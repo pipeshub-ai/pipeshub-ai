@@ -11,11 +11,12 @@ import asyncio
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.agents.agent_credentials import revoke_agent_credentials
 from app.agents.agent_loop.skills.graph_store import (
     erase_skill_author,
     transfer_skill_author,
 )
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.base.user_access import delete_user_everywhere, prune_removals
 from app.connectors.services.connector_delete_request import request_connector_delete
 from app.connectors.sources.local_repo import store as local_repo_store
@@ -27,7 +28,11 @@ from app.services.principal_lifecycle.user_connectors import (
     personal_connectors_of,
 )
 from app.services.principal_lifecycle.user_handover import forget_handover
-from app.services.principal_lifecycle.user_transfer import transfer_user_ownership
+from app.services.principal_lifecycle.user_transfer import (
+    shared_keys,
+    transfer_user_ownership,
+)
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     import logging
@@ -49,6 +54,8 @@ class PurgeDeps:
     # The user's MCP, toolset and API toolset keys (the deletion handler's own steps, run again).
     erase_user_kv: Callable[[], Awaitable[None]]
     logger: logging.Logger
+    # Deletes one knowledge base, no access check (``KnowledgeBaseService.delete_unchecked``); for ``delete_data``.
+    delete_kb: Callable[[str], Awaitable[dict[str, Any]]] | None = None
 
 
 def _answer(state: str, counts: dict[str, int], **extra: Any) -> dict[str, Any]:  # noqa: ANN401
@@ -72,6 +79,60 @@ async def forget_uploader(graph: Any, org_id: str, uploader_ids: list[str | None
     return changed
 
 
+async def private_items(
+    graph: Any, org_id: str, user_id: str, user_key: str | None,  # noqa: ANN401
+) -> dict[str, tuple[str, list[dict[str, Any]]]]:
+    """The live knowledge bases, agents and templates the user still created that nobody else reaches, by kind:
+    ``{name: (collection, docs)}``. Shared ones are left for the heir (``transfer_user_ownership``)."""
+    kinds: dict[str, tuple[str, dict[str, Any]]] = {
+        "kbs": (CollectionNames.APPS.value, {"orgId": org_id, "type": Connectors.KNOWLEDGE_BASE.value, "createdBy": user_id}),
+    }
+    if user_key:
+        kinds["agents"] = (CollectionNames.AGENT_INSTANCES.value, {"createdBy": user_key})
+        kinds["templates"] = (CollectionNames.AGENT_TEMPLATES.value, {"createdBy": user_key})
+    out: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+    for name, (collection, filters) in kinds.items():
+        docs = [
+            d for d in await graph.get_nodes_by_filters(collection, filters, raise_on_error=True)
+            if not d.get("isDeleted")
+        ]
+        shared = await shared_keys(graph, collection, docs, user_key)
+        out[name] = (collection, [d for d in docs if _doc_key(d) and _doc_key(d) not in shared])
+    return out
+
+
+def _doc_key(doc: dict[str, Any]) -> str | None:
+    key = doc.get("id") or doc.get("_key")
+    return str(key) if key else None
+
+
+async def delete_private_items(deps: PurgeDeps, org_id: str, user_id: str, user_key: str | None) -> dict[str, int]:
+    """Deletes what ``private_items`` finds. Knowledge bases go through their own delete (records, vectors and files
+    with them); agents and templates are soft-deleted, so their own purges take them after the grace window, and a
+    service agent's sign-ins go now, as the delete route does. Each step can run again. Returns counts."""
+    if deps.delete_kb is None:
+        raise RuntimeError("delete_data needs delete_kb")
+    graph = deps.graph
+    counts: dict[str, int] = {}
+    now = get_epoch_timestamp_in_ms()
+    for name, (collection, docs) in (await private_items(graph, org_id, user_id, user_key)).items():
+        counts[f"{name}Deleted"] = 0
+        for doc in docs:
+            key = _doc_key(doc)
+            if collection == CollectionNames.APPS.value:
+                result = await deps.delete_kb(key)
+                if not result.get("success"):
+                    raise RuntimeError(f"knowledge base {key} not deleted: {result.get('reason')}")
+            else:
+                await graph.update_node(key, collection, {
+                    "isDeleted": True, "deletedAtTimestamp": now, "deletedByUserId": PURGE_ACTOR,
+                })
+                if doc.get("isServiceAccount"):
+                    await revoke_agent_credentials(deps.config_service, org_id, key, deps.logger)
+            counts[f"{name}Deleted"] += 1
+    return counts
+
+
 async def purge_user(
     deps: PurgeDeps,
     org_id: str,
@@ -81,17 +142,19 @@ async def purge_user(
     *,
     dry_run: bool,
     connector_deletes: list[str] | None = None,
+    delete_data: bool = False,
 ) -> dict[str, Any]:
     """Purges one deleted user and stores the answer: done, busy (connector deletes still running), refused (the
     user is active again), failed (with the step) or dryRun (counts only). ``connector_deletes`` are the connectors an
-    earlier answer listed as deleting (``deleting``), which Node hands back. Raises only when the answer cannot be
-    stored."""
+    earlier answer listed as deleting (``deleting``), which Node hands back. With ``delete_data`` (the admin's choice at
+    the delete) only what someone else reaches passes to the heir; the rest is deleted. Raises only when the answer
+    cannot be stored."""
     counts: dict[str, int] = {}
     step = ["resolve"]
     try:
         result = await _purge(
             deps, org_id, user_id, user_key, heir_user_id, dry_run=dry_run, counts=counts, step=step,
-            connector_deletes=set(connector_deletes or ()),
+            connector_deletes=set(connector_deletes or ()), delete_data=delete_data,
         )
     except Exception:
         deps.logger.error("user purge failed at step %s", step[0], exc_info=True)
@@ -112,6 +175,7 @@ async def _purge(
     counts: dict[str, int],
     step: list[str],
     connector_deletes: set[str],
+    delete_data: bool = False,
 ) -> dict[str, Any]:
     graph = deps.graph
     user = await graph.get_document(user_key, CollectionNames.USERS.value, raise_on_error=True) if user_key else None
@@ -127,19 +191,31 @@ async def _purge(
         if heir_user_id:
             planned = await transfer_user_ownership(
                 graph, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir_user_id, dry_run=True,
+                only_shared=delete_data,
             )
             counts.update(kbs=planned.kbs, agents=planned.agents, templates=planned.templates)
+        if delete_data:
+            private = await private_items(graph, org_id, user_id, user_key)
+            counts.update({f"{name}Deleted": len(docs) for name, (_, docs) in private.items()})
         return _answer("dryRun", counts)
 
     # Again, for a delete whose transfer failed or found no heir then. Without the graph user, what is keyed by the
     # user id (knowledge bases, skills stamped at run time) and by a known stale key still moves.
     step[0] = "transfer"
     if heir_user_id:
-        moved = await transfer_user_ownership(graph, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir_user_id)
+        moved = await transfer_user_ownership(
+            graph, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir_user_id, only_shared=delete_data,
+        )
         counts.update(kbs=moved.kbs, agents=moved.agents, templates=moved.templates)
+    if heir_user_id and not delete_data:
         counts["skills"], _ = await transfer_skill_author(graph, org_id, [user_key, user_id], moved.heir_key)
     else:
+        # Personal skills are erased; team and org ones pass to the org.
         counts["skillsErased"], _ = await erase_skill_author(graph, org_id, [user_key, user_id])
+
+    if delete_data:
+        step[0] = "privateData"
+        counts.update(await delete_private_items(deps, org_id, user_id, user_key))
 
     step[0] = "uploader"
     counts["uploaderCleared"] = await forget_uploader(graph, org_id, [user_id, user_key])

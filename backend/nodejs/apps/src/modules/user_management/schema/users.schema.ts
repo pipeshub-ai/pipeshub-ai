@@ -111,6 +111,7 @@ export const userSchema = new Schema<User>(
         lastError: { type: String },
         heirUserId: { type: String },
         handedOverProjects: { type: [String], default: undefined },
+        deleteData: { type: Boolean },
       },
       default: undefined,
     },

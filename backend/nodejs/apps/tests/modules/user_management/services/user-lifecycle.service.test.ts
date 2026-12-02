@@ -1,14 +1,17 @@
 import { expect } from 'chai';
+import sinon from 'sinon';
 import { setDelegationRepository } from '../../../../src/libs/repositories/delegation';
 import { setOAuthAppRepository } from '../../../../src/libs/repositories/oauth-app';
 import { setOAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { setProjectRepository } from '../../../../src/libs/repositories/project';
 import { setSessionFamilyRepository } from '../../../../src/libs/repositories/session-family';
 import { setUserRepository, type UserDto } from '../../../../src/libs/repositories/user';
+import { ProjectService } from '../../../../src/modules/projects/services/project.service';
 import {
   deactivateUser,
   giveBackProjects,
   pickHeir,
+  settleProjectsForDataDelete,
   userDeletedEvent,
 } from '../../../../src/modules/user_management/services/user-lifecycle.service';
 
@@ -16,6 +19,13 @@ const ORG = '65a000000000000000000001';
 const U = '65a0000000000000000000a1';
 const A1 = '65a0000000000000000000b1';
 const A2 = '65a0000000000000000000b2';
+
+// The person's own projects: p-private only they reach, p-team has a member, p-org is org-wide.
+const OWNED = [
+  { _id: 'p-private', visibility: 'private', members: [] },
+  { _id: 'p-team', visibility: 'private', members: [{ principalId: 't1', principalType: 'team', role: 'viewer' }] },
+  { _id: 'p-org', visibility: 'org', members: [] },
+];
 
 function install(admins: Array<Partial<UserDto> & { _id: string }>) {
   const calls: string[] = [];
@@ -51,6 +61,10 @@ function install(admins: Array<Partial<UserDto> & { _id: string }>) {
       calls.push(onlyIds ? `projects ${from}->${to}:${onlyIds.join(',')}` : `projects->${to}`);
       return onlyIds ?? ['p1'];
     },
+    list: async (_o: string, _u: string, q: { scope: string; skip: number }) => ({
+      rows: q.scope === 'mine' && q.skip === 0 ? OWNED : [],
+      total: OWNED.length,
+    }),
   } as never);
   return calls;
 }
@@ -102,6 +116,25 @@ describe('user lifecycle service', () => {
       `apps->${A1}`,
       `projects->${A1}`,
     ]);
+  });
+
+  it('deactivateUser delete with deleteData hands over only the projects someone else reaches', async () => {
+    const calls = install([{ _id: A1, createdAt: new Date(1) }]);
+    const { handedOverProjects } = await deactivateUser(ORG, U, { actorUserId: A1, reason: 'delete', deleteData: true });
+    expect(handedOverProjects).to.deep.equal(['p-team', 'p-org']);
+    expect(calls.at(-1)).to.equal(`projects ${U}->${A1}:p-team,p-org`);
+  });
+
+  it('settleProjectsForDataDelete hands the shared projects to the heir and deletes the private ones', async () => {
+    const calls = install([{ _id: A1, createdAt: new Date(1) }]);
+    const marked = sinon.stub(ProjectService, 'markDeletedFor').resolves(true);
+    try {
+      expect(await settleProjectsForDataDelete(ORG, U, A1)).to.deep.equal({ transferred: 2, deleted: 1 });
+      expect(marked.calledOnceWithExactly(ORG, 'p-private', U)).to.equal(true);
+      expect(calls).to.deep.equal([`projects ${U}->${A1}:p-team,p-org`]);
+    } finally {
+      marked.restore();
+    }
   });
 
   it('giveBackProjects hands the recorded projects back from the heir, and does nothing without a record', async () => {

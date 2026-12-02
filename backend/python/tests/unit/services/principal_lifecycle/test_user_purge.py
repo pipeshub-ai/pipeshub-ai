@@ -176,6 +176,60 @@ async def test_dry_run_counts_only(dirs: list) -> None:
     assert dirs == [] and g.calls == []
 
 
+def _data_world() -> FakeGraph:
+    """kb-1, ag-p and tp-p only the user reaches; kb-2 is shared with a team, ag-s with another user."""
+    g = _world()
+    g.put("apps", "kb-2", orgId=ORG, type="KB", createdBy="u1", name="Team-kb")
+    g.link("permission", "users", "uk", "apps", "kb-2", role="OWNER")
+    g.link("permission", "teams", "t1", "apps", "kb-2", role="READER")
+    for coll, key in (("agentInstances", "ag-p"), ("agentInstances", "ag-s"), ("agentTemplates", "tp-p")):
+        g.put(coll, key, createdBy="uk")
+        g.link("permission", "users", "uk", coll, key, role="OWNER")
+    g.link("permission", "users", "other", "agentInstances", "ag-s", role="READER")
+    g.put("agentInstances", "ag-gone", createdBy="uk", isDeleted=True)
+    return g
+
+
+async def test_delete_data_deletes_what_only_the_user_reaches_and_hands_over_the_rest(dirs: list) -> None:
+    g, kv = _data_world(), FakeKv({})
+    g.put("agentSkills", "org-1_mine", orgId=ORG, name="mine", createdBy="uk")
+    deps = _deps(g, kv)
+    deps.delete_kb = AsyncMock(return_value={"success": True})
+    result = await purge_user(deps, ORG, "u1", "uk", "admin1", dry_run=False, delete_data=True)
+    assert result["state"] == "done"
+    deps.delete_kb.assert_awaited_once_with("kb-1")
+    assert g.docs["apps"]["kb-2"]["createdBy"] == "admin1"
+    assert g.docs["agentInstances"]["ag-s"]["createdBy"] == "hk"
+    assert g.docs["agentInstances"]["ag-p"]["isDeleted"] is True
+    assert g.docs["agentTemplates"]["tp-p"]["isDeleted"] is True
+    assert "org-1_mine" not in g.docs["agentSkills"]
+    c = result["counts"]
+    assert (c["kbs"], c["agents"], c["templates"]) == (1, 1, 0)
+    assert (c["kbsDeleted"], c["agentsDeleted"], c["templatesDeleted"]) == (1, 1, 1)
+
+
+async def test_delete_data_dry_run_counts_only(dirs: list) -> None:
+    g, kv = _data_world(), FakeKv({})
+    deps = _deps(g, kv)
+    deps.delete_kb = AsyncMock()
+    result = await purge_user(deps, ORG, "u1", "uk", "admin1", dry_run=True, delete_data=True)
+    assert result["counts"] == {
+        "personalConnectors": 0, "kbs": 1, "agents": 1, "templates": 0,
+        "kbsDeleted": 1, "agentsDeleted": 1, "templatesDeleted": 1,
+    }
+    deps.delete_kb.assert_not_awaited()
+    assert "isDeleted" not in g.docs["agentInstances"]["ag-p"]
+
+
+async def test_delete_data_kb_delete_failure_fails_the_step(dirs: list) -> None:
+    g, kv = _data_world(), FakeKv({})
+    deps = _deps(g, kv)
+    deps.delete_kb = AsyncMock(return_value={"success": False, "reason": "x"})
+    result = await purge_user(deps, ORG, "u1", "uk", "admin1", dry_run=False, delete_data=True)
+    assert result["state"] == "failed" and result["error"] == "privateData"
+    assert "uk" in g.docs["users"]  # the graph user stays for the retry
+
+
 async def test_no_heir_erases_skills_instead(dirs: list) -> None:
     g, kv = _world(), FakeKv({})
     g.put("agentSkills", "org-1_mine", orgId=ORG, name="mine", createdBy="uk")

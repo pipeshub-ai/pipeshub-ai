@@ -1258,37 +1258,8 @@ class KnowledgeBaseService:
 
             self.logger.info(f"🔐 User {user_key} has {user_role} permission - proceeding with deletion")
 
-            # Recorded before anything is removed: a lost deleteConnectorEntities
-            # is then still reconciled by the indexing service, and an unfinished
-            # storage release and what indexing writes after the delete by the
-            # connectors service.
-            try:
-                await record_pending_entity_cleanup(
-                    self.config_service, org_id=org_id, connector_id=kb_id,
-                    connector_name=Connectors.KNOWLEDGE_BASE.value,
-                )
-                await record_pending_storage_release(
-                    self.config_service, org_id=org_id, connector_id=kb_id,
-                )
-                await record_pending_late_write_sweep(
-                    self.config_service, self.graph_provider, org_id=org_id, connector_id=kb_id,
-                )
-            except (EntityCleanupIntentError, StorageReleaseIntentError, LateWriteSweepIntentError) as e:
-                self.logger.error("❌ Could not record the cleanup owed by KB %s; not deleting it", kb_id)
-                return _failed(e, action_failed("delete this knowledge base"))
-            self.logger.info("Storage release intent recorded | org=%s connector=%s", org_id, kb_id)
-
-            # Committed before the cascade collects anything: a push that commits
-            # after this sees the marker and refuses; one that committed before it
-            # is collected. A failure before the cascade starts puts the status back.
-            previous = await self._mark_deleting(kb_id)
-            if previous is None:
-                return {"success": False, "code": 404, "reason": "Knowledge base not found"}
-            restore = _KEEP_STATUS if previous[0] == APP_STATUS_DELETING else previous[0]
-
-            result = await self._run_delete(kb_id, org_id, restore_status=restore)
+            result = await self.delete_unchecked(kb_id, org_id)
             if result.get("success"):
-                self._start_storage_cleanup(org_id, kb_id)
                 self.logger.info(f"✅ Knowledge base {kb_id} deleted successfully by user_key={user_key}")
             return result
 
@@ -1302,6 +1273,43 @@ class KnowledgeBaseService:
                 self.logger.error(f"❌ Traceback: {traceback.format_exc()}")
 
             return _failed(e, action_failed("delete this knowledge base"))
+
+    async def delete_unchecked(self, kb_id: str, org_id: str) -> dict:
+        """Delete a knowledge base with no check of who asks: the caller decided (the owner path above, or the purge
+        of a removed user deleting what only they could reach). Same result shape as ``delete_knowledge_base``; may
+        raise."""
+        # Recorded before anything is removed: a lost deleteConnectorEntities
+        # is then still reconciled by the indexing service, and an unfinished
+        # storage release and what indexing writes after the delete by the
+        # connectors service.
+        try:
+            await record_pending_entity_cleanup(
+                self.config_service, org_id=org_id, connector_id=kb_id,
+                connector_name=Connectors.KNOWLEDGE_BASE.value,
+            )
+            await record_pending_storage_release(
+                self.config_service, org_id=org_id, connector_id=kb_id,
+            )
+            await record_pending_late_write_sweep(
+                self.config_service, self.graph_provider, org_id=org_id, connector_id=kb_id,
+            )
+        except (EntityCleanupIntentError, StorageReleaseIntentError, LateWriteSweepIntentError) as e:
+            self.logger.error("❌ Could not record the cleanup owed by KB %s; not deleting it", kb_id)
+            return _failed(e, action_failed("delete this knowledge base"))
+        self.logger.info("Storage release intent recorded | org=%s connector=%s", org_id, kb_id)
+
+        # Committed before the cascade collects anything: a push that commits
+        # after this sees the marker and refuses; one that committed before it
+        # is collected. A failure before the cascade starts puts the status back.
+        previous = await self._mark_deleting(kb_id)
+        if previous is None:
+            return {"success": False, "code": 404, "reason": "Knowledge base not found"}
+        restore = _KEEP_STATUS if previous[0] == APP_STATUS_DELETING else previous[0]
+
+        result = await self._run_delete(kb_id, org_id, restore_status=restore)
+        if result.get("success"):
+            self._start_storage_cleanup(org_id, kb_id)
+        return result
 
     async def finish_delete(self, org_id: str, kb_id: str) -> dict:
         """Run the rest of a delete the owner started: the cascade and its cleanup events.

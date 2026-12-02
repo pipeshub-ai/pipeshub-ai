@@ -979,11 +979,14 @@ class EntityEventService(BaseEventService):
                     config_service, org_id, user_id, heir_user_id=heir, heir_key=heir_key, items=items,
                 )
 
+            # The admin chose to delete their data: only what someone else reaches moves now; the purge deletes the
+            # rest (skills included), so a restore inside the grace window still finds it all.
+            delete_data = payload.get("deleteData") is True
             moved = await transfer_user_ownership(
                 self.graph_provider, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir,
-                record=record if heir_key else None,
+                record=record if heir_key else None, only_shared=delete_data,
             )
-            skills, reassigned = await transfer_skill_author(
+            skills, reassigned = (0, 0) if delete_data else await transfer_skill_author(
                 self.graph_provider, org_id, [user_key, user_id], moved.heir_key, record=record,
             )
             self.logger.info(
@@ -1014,11 +1017,15 @@ class EntityEventService(BaseEventService):
             blobs=BlobStorage(logger=self.logger, config_service=config_service, graph_provider=self.graph_provider),
             erase_user_kv=erase_user_kv,
             logger=self.logger,
+            delete_kb=lambda kb_id: KnowledgeBaseService(
+                self.logger, self.graph_provider, self.app_container.kafka_service(), config_service=config_service,
+            ).delete_unchecked(kb_id, org_id),
         )
         result = await purge_user(
             deps, org_id, user_id, user_key, payload.get("heirUserId") or None,
             dry_run=payload.get("dryRun") is not False,
             connector_deletes=[str(c) for c in payload.get("connectorDeletes") or [] if c],
+            delete_data=payload.get("deleteData") is True,
         )
         if result["state"] == "done":
             await notify_principals_changed(org_id)

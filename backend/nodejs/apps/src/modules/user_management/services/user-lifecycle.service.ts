@@ -1,7 +1,10 @@
 import { getDelegationRepository } from '../../../libs/repositories/delegation';
 import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
 import { getOAuthTokenRepository } from '../../../libs/repositories/oauth-token';
-import { getProjectRepository } from '../../../libs/repositories/project';
+import {
+  getProjectRepository,
+  type ProjectDto,
+} from '../../../libs/repositories/project';
 import { getSessionFamilyRepository } from '../../../libs/repositories/session-family';
 import {
   getUserRepository,
@@ -9,6 +12,7 @@ import {
 } from '../../../libs/repositories/user';
 import { Logger } from '../../../libs/services/logger.service';
 import { resolveOAuthTokenService } from '../../../libs/services/oauth-token-service.provider';
+import { ProjectService } from '../../projects/services/project.service';
 import {
   EventType,
   type Event,
@@ -112,32 +116,94 @@ export async function handOverUserApps(
   if (heirUserId) await apps.transferCreatedBy(orgId, userId, heirUserId);
 }
 
-/** The person's live projects become the heir's; returns their ids. */
+/** The person's live projects become the heir's (only those of `onlyIds` when given); returns their ids. */
 export async function transferProjects(
   orgId: string,
   userId: string,
   heirUserId: string,
+  onlyIds?: string[],
 ): Promise<string[]> {
-  return getProjectRepository().transferOwner(orgId, userId, heirUserId);
+  if (onlyIds?.length === 0) return [];
+  return getProjectRepository().transferOwner(
+    orgId,
+    userId,
+    heirUserId,
+    onlyIds,
+  );
+}
+
+const PROJECT_PAGE = 200;
+
+/** The person's own live projects, archived ones too. */
+export async function ownedProjects(
+  orgId: string,
+  userId: string,
+): Promise<ProjectDto[]> {
+  const out: ProjectDto[] = [];
+  for (let skip = 0; ; skip += PROJECT_PAGE) {
+    const { rows } = await getProjectRepository().list(orgId, userId, {
+      scope: 'mine',
+      includeArchived: true,
+      teamIds: [],
+      skip,
+      limit: PROJECT_PAGE,
+    });
+    out.push(...rows);
+    if (rows.length < PROJECT_PAGE) return out;
+  }
+}
+
+/** Someone besides the owner reaches it: it is org-wide or has a member (the owner is never a member row). */
+export const isSharedProject = (
+  p: Pick<ProjectDto, 'visibility' | 'members'>,
+): boolean => p.visibility === 'org' || p.members.length > 0;
+
+/**
+ * A delete with `deleteData`, at the purge: the shared projects the person still owns go to the heir, the private
+ * ones are deleted (their chats with them; the project purge takes them after its grace window). Returns the counts.
+ */
+export async function settleProjectsForDataDelete(
+  orgId: string,
+  userId: string,
+  heirUserId: string,
+): Promise<{ transferred: number; deleted: number }> {
+  const owned = await ownedProjects(orgId, userId);
+  const shared = owned.filter(isSharedProject).map((p) => p._id);
+  const transferred = await transferProjects(orgId, userId, heirUserId, shared);
+  let deleted = 0;
+  for (const p of owned.filter((x) => !isSharedProject(x))) {
+    if (await ProjectService.markDeletedFor(orgId, p._id, userId)) deleted += 1;
+  }
+  return { transferred: transferred.length, deleted };
 }
 
 /**
  * The shared part of removing a person. `suspend` only revokes access; `delete` also picks the heir and hands the
- * person's OAuth apps and projects over to them. Returns the heir (always null for `suspend`) and the projects it took,
- * for `markDeleted` to keep until a restore or the purge.
+ * person's OAuth apps and projects over to them (with `deleteData`, only the projects someone else reaches: the rest
+ * wait for the purge, which deletes them). Returns the heir (always null for `suspend`) and the projects it took, for
+ * `markDeleted` to keep until a restore or the purge.
  */
 export async function deactivateUser(
   orgId: string,
   userId: string,
-  opts: { actorUserId: string | null; reason: 'delete' | 'suspend' },
+  opts: {
+    actorUserId: string | null;
+    reason: 'delete' | 'suspend';
+    deleteData?: boolean;
+  },
 ): Promise<{ heirUserId: string | null; handedOverProjects: string[] }> {
   await revokeUserAccess(orgId, userId);
   if (opts.reason === 'suspend')
     return { heirUserId: null, handedOverProjects: [] };
   const heirUserId = await pickHeir(orgId, userId, opts.actorUserId);
   await handOverUserApps(orgId, userId, heirUserId);
+  const onlyIds = opts.deleteData
+    ? (await ownedProjects(orgId, userId))
+        .filter(isSharedProject)
+        .map((p) => p._id)
+    : undefined;
   const handedOverProjects = heirUserId
-    ? await transferProjects(orgId, userId, heirUserId)
+    ? await transferProjects(orgId, userId, heirUserId, onlyIds)
     : [];
   return { heirUserId, handedOverProjects };
 }
@@ -167,7 +233,11 @@ export async function giveBackProjects(
 export function userDeletedEvent(
   user: { orgId: unknown; _id: unknown; email: string },
   reason: NonNullable<UserDeletedEvent['reason']>,
-  extra: { heirUserId?: string | null; deletedAt?: number } = {},
+  extra: {
+    heirUserId?: string | null;
+    deletedAt?: number;
+    deleteData?: boolean;
+  } = {},
 ): Event {
   return {
     eventType: EventType.DeleteUserEvent,

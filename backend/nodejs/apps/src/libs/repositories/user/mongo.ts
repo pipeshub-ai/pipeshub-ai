@@ -781,6 +781,7 @@ export class MongoUserRepository implements UserRepository {
       onlyLive?: boolean;
       heirUserId?: string | null;
       handedOverProjects?: string[];
+      deleteData?: boolean;
     },
   ): Promise<UserDto | null> {
     const $set: Partial<User> = { isDeleted: true };
@@ -802,6 +803,7 @@ export class MongoUserRepository implements UserRepository {
               : {}),
           }
         : {};
+    if (extra?.deleteData && stamp.purge) stamp.purge.deleteData = true;
     // One conditional write: the role is judged by the store at the moment it removes the account.
     // `$ne` rather than 'member': a row from before the role backfill has no role and reads as a member.
     const filter = {

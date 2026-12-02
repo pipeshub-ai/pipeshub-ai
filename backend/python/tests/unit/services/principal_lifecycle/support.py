@@ -84,6 +84,15 @@ class FakeGraph:
             for k, props in self.edges.items() if k[0] == edge_collection and k[1] == fc and k[2] == fk
         ]
 
+    async def edge_neighbors(self, collection: str, keys: list[str], *, match: Any, **_: Any) -> dict[str, list[str]]:  # noqa: ANN401
+        """Only ``EdgeSpec(edge collection, "in")``, the one the lifecycle asks for."""
+        assert match.direction == "in"
+        out: dict[str, list[str]] = {}
+        for (ec, fc, fk, tc, tk) in self.edges:
+            if ec == match.collection and tc == collection and tk in keys:
+                out.setdefault(tk, []).append(f"{fc}/{fk}")
+        return out
+
     async def delete_nodes_and_edges(self, keys: list[str], collection: str, **_: Any) -> None:  # noqa: ANN401
         self.calls.append(f"delete_nodes_and_edges:{collection}")
         for key in keys:

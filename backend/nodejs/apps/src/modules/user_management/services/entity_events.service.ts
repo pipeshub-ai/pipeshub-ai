@@ -107,6 +107,8 @@ export interface UserDeletedEvent {
   heirUserId?: string | null;
   /** Epoch ms of the removal (`delete` only). */
   deletedAt?: number;
+  /** `delete` only: hand over only what others reach; the purge deletes the rest. */
+  deleteData?: boolean;
 }
 
 /** A removed account past its grace window: the connectors service erases what it holds for it and writes a result. */
@@ -120,6 +122,8 @@ export interface UserPurgedEvent {
   dryRun: boolean;
   /** The personal connectors the previous answer said were deleting; one that is back to normal had its delete fail. */
   connectorDeletes?: string[];
+  /** Delete what only the person reached (knowledge bases, agents, templates, skills) instead of handing it over. */
+  deleteData?: boolean;
 }
 
 export interface UserUpdatedEvent {

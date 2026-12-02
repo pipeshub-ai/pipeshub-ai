@@ -905,6 +905,7 @@ export class PgUserRepository implements UserRepository, Importable {
       onlyLive?: boolean;
       heirUserId?: string | null;
       handedOverProjects?: string[];
+      deleteData?: boolean;
     },
   ): Promise<UserDto | null> {
     const oid = oidOf(id);
@@ -929,16 +930,17 @@ export class PgUserRepository implements UserRepository, Importable {
       }
       if (extra && 'heirUserId' in extra) {
         values.push(
-          JSON.stringify(
-            extra.heirUserId
+          JSON.stringify({
+            ...(extra.heirUserId
               ? {
                   heirUserId: oidOf(extra.heirUserId) ?? null,
                   ...(extra.handedOverProjects?.length
                     ? { handedOverProjects: extra.handedOverProjects }
                     : {}),
                 }
-              : {},
-          ),
+              : {}),
+            ...(extra.deleteData ? { deleteData: true } : {}),
+          }),
         );
         sets.push(
           `purge = CASE WHEN u.is_deleted THEN u.purge ELSE $${String(values.length)}::jsonb END`,

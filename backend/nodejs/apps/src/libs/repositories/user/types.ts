@@ -22,6 +22,8 @@ export interface UserPurgeState {
   heirUserId?: string;
   /** The projects the heir took over, given back by a restore while the heir still owns them. */
   handedOverProjects?: string[];
+  /** The admin chose to delete what only the person reached: the purge deletes it instead of handing it over. */
+  deleteData?: boolean;
 }
 
 export interface UserDto {
@@ -305,6 +307,8 @@ export interface UserRepository {
       heirUserId?: string | null;
       /** Stored as `purge.handedOverProjects`, with the heir. */
       handedOverProjects?: string[];
+      /** Stored as `purge.deleteData`, with or without an heir. */
+      deleteData?: boolean;
     },
   ): Promise<UserDto | null>;
   /**

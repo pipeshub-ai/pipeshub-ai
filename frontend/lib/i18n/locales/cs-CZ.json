@@ -2464,6 +2464,8 @@
         "removeUserThisOrg": "této organizace",
         "removeUserErases": "Soukromé chaty, nahrané soubory, pracovní prostory, sandboxy pro kód a přihlášení k enginům této osoby budou vymazány. Nelze to vrátit zpět.",
         "removeUserSharedChats": "Chaty, které tato osoba sdílela s ostatními, se nevymažou. Přejdou na správce, takže je ti, se kterými byly sdíleny, zachovají.",
+        "removeUserDeleteData": "Smazat také jejich data",
+        "removeUserDeleteDataHint": "Znalostní báze, agenti, šablony, dovednosti a projekty, ke kterým měl přístup jen tento uživatel, se při trvalém odstranění účtu smažou, místo aby přešly na vás. Vše, co sdílel s ostatními, stále přejde na administrátora.",
         "removeButton": "Odebrat",
         "cancelButton": "Zrušit",
         "removeSuccess": "Uživatel byl úspěšně odebrán",

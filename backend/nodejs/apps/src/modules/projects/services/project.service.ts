@@ -490,7 +490,21 @@ export class ProjectService {
     if (!found) {
       return;
     }
-    const project = found;
+    await this.markDeletedFor(orgId, found._id, userId);
+  }
+
+  /**
+   * Deletes a live project of the org with its chats, recorded as by `deletedBy`; no access check (the caller decided,
+   * as a user purge does for a removed owner's private projects). False when it was not live.
+   */
+  static async markDeletedFor(
+    orgId: string,
+    projectId: string,
+    deletedBy: string,
+  ): Promise<boolean> {
+    const project = { _id: projectId };
+    let marked = false;
+    // shortcut: no org check on the project id; callers pass ids listed in `orgId`. Check it here if that changes.
     // Read before the delete, so the bump below reaches every chat it took.
     const chatIds = keepsAclVersions()
       ? (
@@ -504,13 +518,18 @@ export class ProjectService {
       await getConversationRepository().softDeleteByProject(
         orgId,
         project._id,
-        userId,
+        deletedBy,
         tx,
       );
-      await getProjectRepository().markDeleted(project._id, userId, tx);
+      marked = !!(await getProjectRepository().markDeleted(
+        project._id,
+        deletedBy,
+        tx,
+      ));
     });
     await bumpAclVersions('chat', { _id: { $in: chatIds } });
     await bumpAclVersions('project', { _id: project._id });
+    return marked;
   }
 
   /**

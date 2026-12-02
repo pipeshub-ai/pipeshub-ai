@@ -63,6 +63,10 @@ const UserIdValidationSchema = z.object({
   params: UserIdUrlParams,
   headers: z.object({}),
 });
+// `deleteData=true`: what only the person could reach is deleted at the purge instead of handed to an admin.
+const DeleteUserValidationSchema = UserIdValidationSchema.extend({
+  query: z.object({ deleteData: z.enum(['true', 'false']).optional() }),
+});
 const MultipleUserBody = z.object({
   userIds: z
     .array(
@@ -864,7 +868,7 @@ export function createUserRouter(container: Container) {
     '/:id',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.USER_DELETE),
-    ValidationMiddleware.validate(UserIdValidationSchema),
+    ValidationMiddleware.validate(DeleteUserValidationSchema),
     userAdminCheck,
     userExists,
     async (

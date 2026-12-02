@@ -76,6 +76,15 @@ async def test_delete_transfers_with_heir(steps: dict[str, AsyncMock]) -> None:
     assert steps["transfer_skill_author"].await_args.args[1:] == ("org-1", ["uk", "u1"], "hk")
     # Both record what they move, under the user, for a restore to give back.
     assert kwargs["record"] is steps["transfer_skill_author"].await_args.kwargs["record"]
+    assert kwargs["only_shared"] is False
+    steps["erase_skill_author"].assert_not_called()
+
+
+async def test_delete_data_hands_over_only_what_is_shared(steps: dict[str, AsyncMock]) -> None:
+    # The rest, skills included, waits for the purge, so a restore inside the grace window still finds it.
+    await _service()._handle_user_deleted(_event(reason="delete", heirUserId="admin1", deleteData=True))
+    assert steps["transfer_user_ownership"].await_args.kwargs["only_shared"] is True
+    steps["transfer_skill_author"].assert_not_called()
     steps["erase_skill_author"].assert_not_called()
 
 
@@ -117,9 +126,13 @@ async def test_user_purged_dispatches_to_purge(monkeypatch: pytest.MonkeyPatch) 
     svc = _service()
     assert await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False)) is True
     args, kwargs = purge.await_args
-    assert args[1:] == ("org-1", "u1", "uk", "admin1") and kwargs == {"dry_run": False, "connector_deletes": []}
+    assert args[1:] == ("org-1", "u1", "uk", "admin1")
+    assert kwargs == {"dry_run": False, "connector_deletes": [], "delete_data": False}
     await svc.process_event("userPurged", _event(heirUserId=None, deletedAt=1))
-    assert purge.await_args.kwargs == {"dry_run": True, "connector_deletes": []}
+    assert purge.await_args.kwargs == {"dry_run": True, "connector_deletes": [], "delete_data": False}
     # The connectors an earlier answer listed as deleting come back with the next request.
     await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, connectorDeletes=["c-1"]))
-    assert purge.await_args.kwargs == {"dry_run": False, "connector_deletes": ["c-1"]}
+    assert purge.await_args.kwargs == {"dry_run": False, "connector_deletes": ["c-1"], "delete_data": False}
+    # The admin's choice at the delete reaches the purge, with a way to delete knowledge bases.
+    await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, deleteData=True))
+    assert purge.await_args.kwargs["delete_data"] is True and purge.await_args.args[0].delete_kb is not None

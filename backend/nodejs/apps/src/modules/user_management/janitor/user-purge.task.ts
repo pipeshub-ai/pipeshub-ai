@@ -28,7 +28,10 @@ import {
   EventType,
   type Event,
 } from '../services/entity_events.service';
-import { pickHeir } from '../services/user-lifecycle.service';
+import {
+  pickHeir,
+  settleProjectsForDataDelete,
+} from '../services/user-lifecycle.service';
 
 const NAME = 'userPurge';
 const BATCH = 50;
@@ -108,6 +111,9 @@ export async function eraseUserDocs(
 ): Promise<void> {
   const orgId = user.orgId;
   const userId = user._id;
+  // The admin chose to delete their data: shared projects go to the heir, private ones are deleted.
+  if (user.purge?.deleteData && user.purge.heirUserId)
+    await settleProjectsForDataDelete(orgId, userId, user.purge.heirUserId);
   await getConversationRepository().softDeleteByOwner(
     orgId,
     userId,
@@ -204,6 +210,7 @@ export function createUserPurgeTask(
         deletedAt: deletedAt.getTime(),
         dryRun,
         ...(connectorDeletes?.length ? { connectorDeletes } : {}),
+        ...(user.purge?.deleteData ? { deleteData: true } : {}),
       },
     });
 

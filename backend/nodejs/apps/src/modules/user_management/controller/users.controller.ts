@@ -2076,6 +2076,8 @@ export class UserController {
       if (actorIdRaw == null) {
         throw new UnauthorizedError('Unauthorized to delete the user');
       }
+      // The admin's choice: what only the person reaches is deleted at the purge instead of handed over to them.
+      const deleteData = req.query.deleteData === 'true';
 
       // CLEANUP-G2: with no admin to take their shared conversations nothing is deleted; checked first, writing nothing.
       if (await erasureOnDelete(orgId)) {
@@ -2110,6 +2112,7 @@ export class UserController {
         {
           actorUserId: idOf(actorIdRaw),
           reason: 'delete',
+          deleteData,
         },
       );
 
@@ -2144,6 +2147,7 @@ export class UserController {
         onlyLive: true,
         heirUserId,
         handedOverProjects,
+        deleteData,
       });
       if (!removed) {
         if ((await getUserRepository().getAny(orgId, userId))?.isDeleted) {
@@ -2160,6 +2164,7 @@ export class UserController {
       await this.eventService.publishEvent(
         userDeletedEvent(user, 'delete', {
           heirUserId,
+          ...(deleteData ? { deleteData: true } : {}),
           deletedAt: removed.deletedAt
             ? new Date(removed.deletedAt).getTime()
             : Date.now(),

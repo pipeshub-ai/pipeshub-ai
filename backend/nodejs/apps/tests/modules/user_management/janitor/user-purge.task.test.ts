@@ -165,6 +165,16 @@ describe('userPurge janitor task', () => {
     expect(w.kv.has(key)).to.equal(false);
   });
 
+  it("the admin's choice to delete the data rides on every request, and keeps through a retry", async () => {
+    const w = world({ purge: { heirUserId: HEIR, deleteData: true } });
+    await w.task.runBatch(ctx());
+    expect(w.published[0]!.payload).to.include({ deleteData: true });
+    expect(w.row?.purge?.deleteData).to.equal(true);
+    const plain = world();
+    await plain.task.runBatch(ctx());
+    expect(plain.published[0]!.payload).to.not.have.property('deleteData');
+  });
+
   it('missing result after the wait re-requests and counts attempts', async () => {
     const w = world({ purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 3 * 3600_000, attempts: 1 } });
     await w.task.runBatch(ctx());

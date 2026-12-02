@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.services.graph_db.conditions import EdgeSpec
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 _APPS = CollectionNames.APPS.value
@@ -43,6 +44,17 @@ def _key(doc: dict[str, Any]) -> str | None:
     return str(key) if key else None
 
 
+async def shared_keys(graph: Any, collection: str, docs: list[dict[str, Any]], user_key: str | None) -> set[str]:  # noqa: ANN401
+    """Those of ``docs`` someone besides the user reaches: a permission edge from another user, a team, a group or the
+    org. Without ``user_key`` every edge counts as someone else's, so an item is kept rather than deleted."""
+    keys = [k for d in docs if (k := _key(d))]
+    if not keys:
+        return set()
+    own = f"{_USERS}/{user_key}" if user_key else None
+    found = await graph.edge_neighbors(collection, keys, match=EdgeSpec(_PERMISSION, "in"))
+    return {k for k, others in found.items() if any(o != own for o in others)}
+
+
 def runs_as_creator(agent: dict[str, Any]) -> bool:
     """A service agent with no bound service account searches as its creator (see ``api/routes/agent.py``)."""
     return bool(agent.get("isServiceAccount")) and not agent.get("serviceAccountUserId")
@@ -70,9 +82,11 @@ async def transfer_user_ownership(
     heir_user_id: str,
     dry_run: bool = False,
     record: RecordMoves | None = None,
+    only_shared: bool = False,
 ) -> TransferResult:
     """Moves the user's knowledge bases (created by ``user_id``), agents and templates (created by ``user_key``).
-    Without ``user_key`` (no graph user is known) only the knowledge bases move.
+    Without ``user_key`` (no graph user is known) only the knowledge bases move. With ``only_shared`` (the admin chose
+    to delete the user's data) only those someone else reaches move; the purge deletes the rest.
 
     Agents that would run as their creator are switched off on the way, so none starts running with the heir's
     rights until the heir turns it back on. With ``dry_run`` it only counts. ``record`` gets what is about to move
@@ -93,6 +107,15 @@ async def transfer_user_ownership(
     templates = await graph.get_nodes_by_filters(
         CollectionNames.AGENT_TEMPLATES.value, {"createdBy": user_key}, raise_on_error=True,
     ) if user_key else []
+    if only_shared:
+        kbs, agents, templates = [
+            [d for d in docs if _key(d) in keep]
+            for docs, keep in [
+                (kbs, await shared_keys(graph, _APPS, kbs, user_key)),
+                (agents, await shared_keys(graph, CollectionNames.AGENT_INSTANCES.value, agents, user_key)),
+                (templates, await shared_keys(graph, CollectionNames.AGENT_TEMPLATES.value, templates, user_key)),
+            ]
+        ]
     if dry_run:
         result.kbs, result.agents, result.templates = len(kbs), len(agents), len(templates)
         result.deactivated_agents = sum(1 for a in agents if runs_as_creator(a))

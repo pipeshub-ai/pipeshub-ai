@@ -38785,6 +38785,19 @@ paths:
             type: string
             pattern: '^[a-fA-F0-9]{24}$'
             example: "507f1f77bcf86cd799439011"
+        - name: deleteData
+          in: query
+          required: false
+          description: |
+            `true` deletes what only the user could reach instead of handing it to the calling admin:
+            their knowledge bases, agents, agent templates, personal skills and projects that no other
+            user, team or the organization can access are deleted when the account is purged, after the
+            grace window. Items shared with others still move to an admin. A restore inside the grace
+            window keeps everything. Default `false`: everything the user owned moves to an admin.
+          schema:
+            type: string
+            enum: ['true', 'false']
+            default: 'false'
       responses:
         '200':
           description: User soft-deleted successfully
