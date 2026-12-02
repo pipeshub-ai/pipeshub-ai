@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import logging
 import random
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Never
 from unittest.mock import AsyncMock, MagicMock, call, create_autospec, patch
 
@@ -1941,7 +1941,7 @@ class TestExecuteInTransactionRetriesTransientFailures:
         monkeypatch.setattr("app.connectors.core.base.data_store.graph_data_store.asyncio.sleep", AsyncMock())
 
         @contextlib.asynccontextmanager
-        async def commit_timed_out(*, explicit: bool | None = None):
+        async def commit_timed_out(*, explicit: bool | None = None) -> AsyncIterator[MagicMock]:
             yield MagicMock()
             error = DbTimeout("commit timed out")
             error.commit_outcome_unknown = True  # type: ignore[attr-defined]
