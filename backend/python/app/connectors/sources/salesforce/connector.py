@@ -933,6 +933,8 @@ class SalesforceConnector(BaseConnector):
         # it was asked to (a full sync that skipped a record must not unlink it).
         self._problems = SyncProblems()
         self._read_everything = True
+        # A user whose access could not be read kept stored grants: the licence gate must not lift on this run.
+        self.kept_unread_access = False
         # Set when a paged query ended with "more" but no URL to continue, so what it read is a cut.
         self._soql_cut = False
         # This run's user listing, for the authenticator's link; None until the user sync builds one.
@@ -2649,6 +2651,7 @@ class SalesforceConnector(BaseConnector):
         org admins why, then raises; one that finished with problems sends one warning."""
         self._problems = SyncProblems()
         self._read_everything = True
+        self.kept_unread_access = False
         self._user_listing = None
         await self.drop_authenticator_link_if_listed()
         try:
@@ -6676,6 +6679,7 @@ class SalesforceConnector(BaseConnector):
                 len(unknown_users),
             )
             self._problems.note(ACCESS_KEPT)
+            self.kept_unread_access = True
         org_by_node_id: dict[str, str | None] = {
             (n.get("id") or n.get("_key")): n.get("orgId")
             for n in salesforce_records + salesforce_record_groups
