@@ -227,10 +227,12 @@ the auth middleware bound.
 - `status` is what the client received (for a client that left before the answer, what the route answered), and the level
   follows it: an `HTTPException(500)` an edition handler answers with 402
   is an INFO 4xx line. An unhandled exception before anything was sent is answered here with 500
-  `{"detail": "Internal server error"}` (the same body in all three services) and the connection stays open. A stream that fails
+  `{"detail": "Internal server error"}` (the same body in all three services) and the connection stays open; for a
+  GET, HEAD or OPTIONS whose exception is an outage, 503 + `Retry-After: 5` (see below). A stream that fails
   midway keeps the status already sent, with `outcome=failure`; the exception is re-raised, so uvicorn closes the connection.
 - **An exception is logged once, here.** A route raises (`raise HTTPException(500, …) from e`); it does not log and re-raise. An
-  exception nobody handled is `internal`, whatever its class (a leaked `ConnectionError` is our bug: the client got a 500). A
+  exception nobody handled is `internal` at ERROR with its stack, whatever its class (a leaked `ConnectionError` is our
+  bug: its route has no catch-all). A
   raised `HTTPException` with nothing in its chain is classified by its status (500 `internal`, 503 `unavailable`, 504 `timeout`),
   one raised `from` a failure by that failure. A request whose exception was already logged (lower down, or behind another
   request that failed with the same object) still gets its own line, WARNING at most, without the stack.
@@ -244,7 +246,10 @@ the auth middleware bound.
   create that left its connector behind); its line keeps the cause's class. A group of outages logs
   `unavailable`. Any other status, a 500 with no cause
   and a 500 raised `from None` are answered as raised. A handler registered before `install_request_logging` gets the 503,
-  with the route's 500 as its `__cause__`. Only a raised `HTTPException` is mapped: an exception nobody handled is still our 500.
+  with the route's 500 as its `__cause__`. An exception nobody handled is answered 503 + `Retry-After: 5` (body `SOMETHING_WENT_WRONG`) only for a GET, HEAD
+  or OPTIONS whose exception is an outage (the same test, `CommitOutcomeUnknown` included): a read can be sent again, as
+  Node's own retry policy resends only these methods. Its line stays `internal` at ERROR with its stack, `status=503`.
+  Any other method keeps the 500, since a write may have partly landed: its route needs a catch-all.
 - The client-facing `detail` is not a field. It appears only inside a 5xx line's `error_message` (the exception's text), redacted.
 - The 503 that `app/utils/user_lookup.py` answers for a failed user, org, document or record read stamps its cause
   `hide_text`, so that line has no `error_message`: a driver's text can quote what was sent.
