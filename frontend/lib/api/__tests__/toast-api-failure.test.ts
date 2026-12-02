@@ -90,6 +90,18 @@ describe('toastApiFailure', () => {
     expect(shown()).toEqual([]);
   });
 
+  it('a repeat of the same failure, while its toast shows, retitles that toast', async () => {
+    const first = await failedCall();
+    const apiId = toastApiFailure(first, "Couldn't rename the project");
+    const again = await failedCall();
+
+    expect(toastApiFailure(again, "Couldn't rename the project again")).toBe(apiId);
+    expect(useToastStore.getState().toasts.map((t) => t.id)).toEqual([apiId]);
+    expect(shown()).toEqual([
+      { variant: 'error', title: "Couldn't rename the project again", description: `${REASON}. Reference: req-42` },
+    ]);
+  });
+
   it('says nothing for a request the app cancelled', () => {
     toastApiFailure({ type: 'REQUEST_CANCELLED', message: 'Request was cancelled.' }, 'Failed');
     expect(shown()).toEqual([]);
@@ -107,6 +119,34 @@ describe('a component that still calls toast.error(title) in its catch', () => {
     expect(shown()).toEqual([
       { variant: 'error', title: 'Failed to rename project', description: `${REASON}. Reference: req-42` },
     ]);
+  });
+
+  it('a bare error toast raised later, by something else, does not take that reason', async () => {
+    // A request in the background failed and was toasted; the reader then does
+    // something that fails on its own (no request), well inside 2 s.
+    await failedCall();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    toast.error('Choose a file first');
+
+    expect(shown()).toEqual([{ variant: 'error', title: 'Choose a file first', description: undefined }]);
+  });
+
+  it("a long task's failure does not take the reason of a call that failed while it ran", async () => {
+    let fail: (e: unknown) => void = () => {};
+    const upload = toast.promise(new Promise((_, reject) => { fail = reject; }), {
+      loading: 'Uploading…',
+      success: 'Uploaded',
+      error: "Couldn't upload the file",
+    });
+    // Another request fails while the upload runs; its toast replaces the loading one.
+    await failedCall();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    fail(new Error('The file is too large'));
+    await expect(upload).rejects.toThrow();
+
+    expect(shown()).toEqual([{ variant: 'error', title: "Couldn't upload the file", description: undefined }]);
   });
 
   it('with its own description, still replaces it (the caller chose what to say)', async () => {
@@ -129,6 +169,21 @@ describe('withToast with a string error', () => {
 
     expect(shown()).toEqual([
       { variant: 'error', title: 'Failed to rename project', description: `${REASON}. Reference: req-42` },
+    ]);
+  });
+
+  it('while an Undo toast shows: after it, the one error toast, and no spinner left behind', async () => {
+    toast.success('Chat deleted', { action: { label: 'Undo', onClick: () => {} } });
+
+    await withToast(() => apiClient.put('/api/v1/projects/p1', { name: 'Ops' }), {
+      loading: 'Renaming…',
+      success: 'Renamed',
+      error: 'Failed to rename project',
+    });
+    toast.dismiss(useToastStore.getState().toasts.find((t) => t.action)!.id);
+
+    expect(useToastStore.getState().toasts.filter((t) => !t.isExiting).map((t) => [t.variant, t.title])).toEqual([
+      ['error', 'Failed to rename project'],
     ]);
   });
 

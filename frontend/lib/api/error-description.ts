@@ -42,12 +42,24 @@ export function errorToastIdOf(error: unknown): string | undefined {
 // mock the store with only the calls they use).
 let lastApiErrorToast: { id: string; at: number } | null = null;
 
-/** `showErrorToast` raised (or re-raised) this toast for a failed call. */
+/**
+ * `showErrorToast` raised (or re-raised) this toast for a failed call.
+ *
+ * The failed call's rejection reaches the code that awaited it in the same task
+ * (promise callbacks only), so the mark lasts until that task ends: a bare error
+ * toast raised by that code's `catch` folds into this one, but one raised later
+ * by anything else (a request that failed in the background, a check that fails
+ * with no request) does not take this failure's reason.
+ */
 export function markApiErrorToast(id: string): void {
-  lastApiErrorToast = { id, at: Date.now() };
+  const mark = { id, at: Date.now() };
+  lastApiErrorToast = mark;
+  setTimeout(() => {
+    if (lastApiErrorToast === mark) lastApiErrorToast = null;
+  }, 0);
 }
 
-/** The API client's error toast if it was raised within the last `ms`. */
+/** The API client's error toast if it is still being handled and was raised within the last `ms`. */
 export function recentApiErrorToast(ms: number): string | null {
   return lastApiErrorToast && Date.now() - lastApiErrorToast.at <= ms ? lastApiErrorToast.id : null;
 }
