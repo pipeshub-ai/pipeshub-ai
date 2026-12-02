@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Button, Flex, Heading, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { AgentSignInApi, type AgentSignIn } from '../api';
 
 /** The agents the user approved, each revocable. Renders nothing when there are none; a failed load offers a retry. */
@@ -11,20 +13,20 @@ export function AgentSignIns() {
   const { t, i18n } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
   const [items, setItems] = useState<AgentSignIn[]>([]);
-  const [failed, setFailed] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       setItems(await AgentSignInApi.list());
-      setFailed(false);
-    } catch {
-      setFailed(true);
+      setLoadError(null);
+    } catch (err: unknown) {
+      setLoadError(loadFailureText(t('workspace.agentSignIns.loadError'), err));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void load();
@@ -35,16 +37,16 @@ export function AgentSignIns() {
       await AgentSignInApi.revoke(id);
       addToast({ variant: 'success', title: t('workspace.agentSignIns.revokedTitle'), duration: 3000 });
       void load();
-    } catch {
-      addToast({ variant: 'error', title: t('workspace.agentSignIns.errorTitle'), duration: 4000 });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.agentSignIns.errorTitle'));
     }
   };
 
-  if (failed) {
+  if (loadError) {
     return (
       <Flex align="center" gap="3" style={{ paddingBottom: 'var(--space-5)' }}>
         <Text size="2" style={{ color: 'var(--slate-11)' }}>
-          {t('workspace.agentSignIns.loadError')}
+          {loadError}
         </Text>
         <Button
           type="button"

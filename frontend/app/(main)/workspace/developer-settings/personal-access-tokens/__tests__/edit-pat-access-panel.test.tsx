@@ -57,7 +57,8 @@ function open(t: PatListItem = token) {
   return { onSaved, onOpenChange, onReload, show };
 }
 
-const refused: ProcessedError = { type: ErrorType.VALIDATION_ERROR, statusCode: 400, message: 'bad' };
+// No reason the server wrote for a reader, so the panel's own line shows.
+const refused: ProcessedError = { type: ErrorType.VALIDATION_ERROR, statusCode: 400, message: '' };
 const noAnswer: ProcessedError = { type: ErrorType.NETWORK_ERROR, message: 'Network error.' };
 
 describe('Changing what a personal access token can see', () => {
