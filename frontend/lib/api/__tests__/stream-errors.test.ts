@@ -215,3 +215,66 @@ describe('E3: isReadableServerText', () => {
     expect(isReadableServerText(text)).toBe(false);
   });
 });
+
+describe('E3 review: a 429 with a stock rate-limit sentence keeps the busy line', () => {
+  it.each([
+    'Too many requests. Please try again later.',
+    'Too many requests. Try again in a minute.',
+    'Rate limit exceeded',
+    'Please try again later.',
+  ])('reads "%s" with Retry-After as the busy line that names the seconds', async (message) => {
+    const err = await streamHttpError(
+      jsonResponse(429, { error: { code: 'TOO_MANY_REQUESTS', message, retryAfter: 12 } }, { 'Retry-After': '12' }),
+      CHAT_STREAM_ERROR_MESSAGES,
+    );
+    expect(err.message).toBe('PipesHub is busy right now. Please try again in 12 seconds.');
+    expect(err.serverText).toBe(false);
+    expect(err.code).toBe('TOO_MANY_REQUESTS');
+  });
+
+  it('without Retry-After the stock sentence still reads as the busy line', async () => {
+    const err = await streamHttpError(jsonResponse(429, { error: { message: 'Too many requests. Please try again later.' } }));
+    expect(err.message).toBe('PipesHub is busy right now. Please try again in a few seconds.');
+  });
+
+  it('a 429 that names its quota keeps it, Retry-After or not', async () => {
+    const quota = 'You have used all 200 chat messages for today. Your quota resets at midnight UTC.';
+    const err = await streamHttpError(jsonResponse(429, { error: { code: 'QUOTA', message: quota } }, { 'Retry-After': '30' }));
+    expect(err.message).toBe(quota);
+    expect(err.serverText).toBe(true);
+  });
+
+  it('a 403 that says "Too many requests" is not a 429: its words stay', async () => {
+    const err = await streamHttpError(jsonResponse(403, { error: { message: 'Too many requests from this IP address were blocked by your admin.' } }));
+    expect(err.message).toBe('Too many requests from this IP address were blocked by your admin.');
+  });
+});
+
+describe('E3 review: isReadableServerText drops echoed provider and library errors', () => {
+  it.each([
+    "Error code: 401 - {'error': {'message': 'Incorrect API key provided: sk-proj-abcdefgh1234.', 'type': 'invalid_request_error'}}",
+    "{'detail': 'boom'}",
+    'Incorrect API key provided: sk-proj-abcdefgh12345678. You can find your API key at platform.openai.com.',
+    'Unexpected token < in JSON at position 0',
+    'timeout of 30000ms exceeded',
+    'E11000 duplicate key error collection: db.users index: email_1 dup key: { email: "a@b.c" }',
+    'Cast to ObjectId failed for value "abc" (type string) at path "_id" for model "Conversation"',
+    'Conversation 64b7f0c2a1e4d5f6a7b8c9d0 was not found',
+    'Run 3f2c1a9e-8b7d-4c6e-9f0a-1b2c3d4e5f60 is already active',
+    'Could not reach http://query-service:8000/api/v1/chat',
+    'Could not reach http://localhost/api',
+    'Forbidden',
+    'Not Found',
+  ])('drops: %s', (text) => {
+    expect(isReadableServerText(text)).toBe(false);
+  });
+
+  it.each([
+    'Scheduled runs need a database setup this server doesn\'t have. Ask your administrator to run MongoDB as a replica set.',
+    'The knowledge service could not be reached. Wait a moment, then try again.',
+    'You do not have access to this agent. Ask its owner at https://pipeshub.example.com to share it.',
+    'Too many things are stopped at once. Remove a stop you no longer need, then try again.',
+  ])('keeps: %s', (text) => {
+    expect(isReadableServerText(text)).toBe(true);
+  });
+});

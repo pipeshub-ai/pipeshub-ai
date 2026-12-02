@@ -42,14 +42,12 @@ const { streamMessageForSlot } = await import('../streaming');
 const { CHAT_STREAM_ERROR_MESSAGES } = await import('@/lib/api/stream-errors');
 const { apiClient } = await import('@/lib/api');
 const { ErrorType } = await import('@/lib/api/api-error');
-const { default: i18n } = await import('i18next');
 
 const fetchMock = vi.fn<typeof fetch>();
 const initialState = useChatStore.getState();
 const RAW = 'RAW-SERVER-TEXT internal detail';
 const TECHNICAL = "KeyError: 'orgId'";
 const QUESTION = 'What changed?';
-const generic = () => i18n.t('chatStream.errorFallback');
 
 const refusal = (status: number, code: string | undefined, message = RAW) =>
   jsonResponse(status, { error: { ...(code ? { code } : {}), message } });
@@ -109,6 +107,13 @@ describe('the failed row of a refused send', () => {
     const said = 'You have used all 50 agent runs for today. Your quota resets at midnight UTC.';
     fetchMock.mockResolvedValueOnce(refusal(429, 'QUOTA_EXCEEDED', said));
     expect(getThreadMessagePlainText(await failedRow(chat('conv-1')))).toBe(said);
+  });
+
+  it("E3: a 429 with the rate limiter's stock sentence says the busy line with Retry-After's seconds", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(429, { error: { code: 'TOO_MANY_REQUESTS', message: 'Too many requests. Please try again later.' } }, { 'Retry-After': '20' }),
+    );
+    expect(getThreadMessagePlainText(await failedRow(chat('conv-1')))).toBe('PipesHub is busy right now. Please try again in 20 seconds.');
   });
 
   it('E3: an unknown harness admission code keeps the server\'s reason', async () => {
