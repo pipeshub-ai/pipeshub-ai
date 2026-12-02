@@ -168,6 +168,7 @@ from app.utils.url_redaction import redact_url
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     not_found_at_source,
@@ -711,6 +712,8 @@ class NotionConnector(BaseConnector):
         except ConnectorInitError:
             raise
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Connection test failed: {e}", exc_info=True)
             return False
 

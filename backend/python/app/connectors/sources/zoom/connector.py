@@ -40,6 +40,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     raise_for_stream_fetch,
     to_stream_error,
 )
@@ -1383,6 +1384,8 @@ class ZoomConnector(BaseConnector):
             self.logger.error("❌ Zoom connection test failed: %s", resp.message)
             return False
         except Exception as exc:
+            if is_source_outage(exc):
+                raise
             self.logger.error("❌ Zoom connection test failed: %s", exc, exc_info=True)
             return False
 

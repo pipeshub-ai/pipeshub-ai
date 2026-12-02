@@ -40,6 +40,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.error.stream_errors import is_source_outage
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
@@ -77,6 +78,7 @@ from app.connectors.sources.gitlab.common.apps import GitLabApp
 from app.models.entities import Record
 from app.sources.client.gitlab.gitlab import GitLabClient
 from app.sources.external.gitlab.gitlab_data_source import GitLabDataSource
+from app.utils.api_call import ApiCallError
 from app.utils.oauth_config import resolve_instance_url
 
 from .attachments import AttachmentsHelper
@@ -421,9 +423,15 @@ class GitLabConnector(BaseConnector):
             if response.success and response.data:
                 self.logger.info("GitLab connection test successful.")
                 return True
-            self.logger.error("GitLab connection test failed: %s", response.error)
-            return False
+            # GitLabResponse keeps GitLab's status: raised, so an outage escapes below and anything else answers False.
+            raise ApiCallError(
+                response.error or "GitLab answered no user",
+                status_code=response.status_code,
+                retry_after_seconds=response.retry_after,
+            )
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error("GitLab connection test failed: %s", e, exc_info=True)
             return False
 

@@ -129,6 +129,7 @@ from app.connectors.sources.slack.common.token_renewal import (
     RENEWABLE_ERRORS,
     RenewingSlackDataSource,
     SlackTokenRenewal,
+    source_outage,
 )
 from app.exceptions.non_retryable import NonRetryableError
 from app.models.blocks import (
@@ -5456,6 +5457,11 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         if not resp or not resp.success:
             error = getattr(resp, "error", "no response")
             self.logger.error(f"Slack connection test failed: {error}")
+            outage = source_outage(resp)
+            if outage is not None:
+                raise ConnectorInitError(
+                    f"Slack did not answer the connection test (HTTP {outage.status_code}). Try again in a few minutes."
+                ) from outage
             if error in SLACK_AUTH_ERRORS:
                 raise ConnectorInitError(self._token_refused_message(error))
             raise ConnectorInitError(

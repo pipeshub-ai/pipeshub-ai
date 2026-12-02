@@ -96,6 +96,7 @@ from app.sources.client.gcs.gcs import GCSClient
 from app.sources.external.gcs.gcs import GCSDataSource
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     to_stream_error,
@@ -1409,6 +1410,8 @@ class GCSConnector(BaseConnector):
                 self.logger.error(f"GCS connection test failed: {response.error}")
                 return False
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"GCS connection test failed: {e}", exc_info=True)
             return False
 

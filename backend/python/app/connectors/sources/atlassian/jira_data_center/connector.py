@@ -51,6 +51,7 @@ from app.connectors.core.base.data_processor.record_links import mentions_in
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     not_found_at_source,
@@ -165,6 +166,7 @@ from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.http.http_retry import call_with_retry
 from app.sources.client.jira.jira import JiraClient
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils.api_call import ApiCallError
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import datetime_to_epoch_ms
@@ -1000,8 +1002,9 @@ class JiraDataCenterConnector(BaseConnector):
             response = await datasource.list_projects_get_v2()
 
             if not response or response.status != HttpStatusCode.OK.value:
-                raise RuntimeError(
-                    f"Failed to fetch projects: HTTP {response.status if response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch projects: HTTP {response.status if response else 'No response'}",
+                    status_code=response.status if response else None,
                 )
 
             raw = self._safe_json_parse(response, "project list DC")
@@ -1048,7 +1051,7 @@ class JiraDataCenterConnector(BaseConnector):
             )
         except Exception as e:
             self.logger.error(f"❌ Error fetching projects: {e}")
-            raise RuntimeError(f"Failed to fetch project options: {str(e)}")
+            raise
 
     # ============================================================================
     # Sync Orchestration
@@ -7088,8 +7091,12 @@ class JiraDataCenterConnector(BaseConnector):
             # Test by fetching user info (GET /rest/api/2/myself — DC)
             datasource = await self._get_fresh_datasource()
             response = await datasource.get_current_user_v2()
-            return response.status == HttpStatusCode.OK.value
+            if response.status != HttpStatusCode.OK.value:
+                raise ApiCallError(f"/myself returned {response.status}", status_code=response.status)
+            return True
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"❌ Connection test failed: {e}")
             return False
 

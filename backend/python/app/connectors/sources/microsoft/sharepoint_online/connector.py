@@ -66,6 +66,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     not_found_at_source,
@@ -4144,6 +4145,8 @@ class SharePointConnector(BaseConnector):
             async for _ in self._sharepoint_rest_pages(f"{root_url}/_api/web/roleassignments?$top=1"):
                 pass
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"❌ SharePoint connection test failed: {sanitize_azure_error(e)}")
             return False
         if await graph_sites_fullcontrol_missing(self.client, self.rate_limiter):

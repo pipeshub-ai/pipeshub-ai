@@ -1770,14 +1770,16 @@ class AzureBlobConnector(BaseConnector):
         naming it, which the user sees instead of a generic failure."""
         if not self.data_source:
             return False
+        failure: Exception | None = None
         try:
             problem = await self._connection_problem()
         except Exception as e:
-            problem = azure_error_text(e)
+            problem, failure = azure_error_text(e), e
         if problem:
             self.logger.error(f"Azure Blob connection test failed: {problem}")
             await self._notify_error(NotificationType.CONNECTOR_AUTH_ERROR, "Connection test failed", problem)
-            raise ConnectorInitError(f"{self.display_name}: {problem}")
+            # The cause lets the route answer an outage (rate limit, down, unreachable) with its status.
+            raise ConnectorInitError(f"{self.display_name}: {problem}") from failure
         self.logger.info("Azure Blob connection test successful.")
         return True
 

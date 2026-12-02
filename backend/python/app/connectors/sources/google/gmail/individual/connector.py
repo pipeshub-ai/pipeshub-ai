@@ -31,6 +31,7 @@ from app.connectors.core.base.connector.connector_service import (
 )
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     not_found_at_source,
@@ -1073,6 +1074,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
             await policy.run(lambda: self.gmail_data_source.users_get_profile(userId="me"), "mailbox check")
             return True
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"❌ Gmail connection test failed ({classify(e).value}): {e}")
             return False
 
