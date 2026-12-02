@@ -144,6 +144,9 @@ class OAuthScopes(str, Enum):
     CODE_READ = "code:read"
     CODE_WRITE = "code:write"
 
+    # Data explorer
+    DATA_EXPLORER_READ = "data_explorer:read"
+
     # Teams
     TEAM_READ = "team:read"
     TEAM_WRITE = "team:write"
