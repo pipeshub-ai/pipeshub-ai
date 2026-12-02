@@ -104,10 +104,12 @@ const replacedLoading = new Map<string, ToastSnapshot>();
 const forwardedIds = new Map<string, string>();
 
 // The API client's toast for a failed call carries the server's reason. The
-// component that made the call usually raises its own "Failed to …" toast a
-// moment later, and with one toast at a time that would replace the reason. So
-// an error toast with nothing under its title, raised shortly after, is folded
-// into the API toast instead: its title, the server's reason under it.
+// component that made the call usually raises its own "Failed to …" toast in its
+// `catch`, and with one toast at a time that would replace the reason. So an
+// error toast with nothing under its title, raised while that failure is still
+// being handled (the same task, see `markApiErrorToast`), is folded into the API
+// toast instead: its title, the server's reason under it. A bare error toast
+// raised later is about something else and replaces it as any toast would.
 const API_ERROR_FOLD_MS = 2000;
 
 type NewToast = Omit<Toast, 'id' | 'createdAt' | 'isExiting'>;

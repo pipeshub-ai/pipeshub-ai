@@ -399,6 +399,14 @@ describe("a bare error toast right after the API client's error toast", () => {
     expect(showing().map((t) => t.id)).toEqual([id]);
   });
 
+  it('replaces it once the failure is no longer being handled (a later task, even within 2 s)', () => {
+    apiToast();
+    vi.advanceTimersByTime(1);
+    toast.error('Name is required');
+    expect(showing().map((t) => t.title)).toEqual(['Name is required']);
+    expect(showing()[0].description).toBeUndefined();
+  });
+
   it('replaces it once the moment has passed (an unrelated failure later on)', () => {
     apiToast();
     vi.advanceTimersByTime(2001);
