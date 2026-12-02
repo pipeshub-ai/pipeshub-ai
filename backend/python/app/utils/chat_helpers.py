@@ -3273,8 +3273,10 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
     sorted_new_type_results = sorted(new_type_results, key=lambda x: not x.get("metadata", {}).get("isBlockGroup", False))
     rows_to_be_included = defaultdict[Any, list](list)
 
-    records_to_fetch: dict[str, None] = {}  # insertion-ordered: the order the records are fetched in follows the results, not the process's hash seed
-    for result in sorted_new_type_results:
+    # Insertion-ordered, and in the order of the hits (not the group-first order above, which is only how they are expanded): the records
+    # come back in retrieval's order, the same on every run, not in the process's hash order or the group-first one.
+    records_to_fetch: dict[str, None] = {}
+    for result in new_type_results:
         virtual_record_id = result["metadata"].get("virtualRecordId")
 
         if virtual_record_id and virtual_record_id not in virtual_record_id_to_result:
