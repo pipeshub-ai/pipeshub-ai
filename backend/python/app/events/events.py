@@ -3163,6 +3163,9 @@ class EventProcessor:
                         # was chosen by is what makes the service pick the code
                         # parser over the text one a text/plain mime implies.
                         service_extension = plan.extension
+                        if service_extension in file_types.CODE_LANGUAGE_BY_EXTENSION:
+                            # No grammar: the extension alone would also decide another connector's file.
+                            service_extension = file_types.LINE_SPAN_SERVICE_EXTENSION
 
                 async for event in self._orchestrate_via_services(
                     record_id=record_id,

@@ -55,6 +55,9 @@ A backend and `EncryptedKeyValueStore` raise without logging. `ConfigurationServ
 **`file_types.py` is the one table of file types. Never keep a second extension or mime list.**
 Derive the list from `file_types`. `tests/unit/config/file_types/test_single_source.py` fails on any new literal list of three or more known extensions or mimes outside the registry, apart from an exact allowlist.
 
+**A connector that files by extension asks the registry first.**
+`mime_for_extension` gives the mime to store: `text/plain` for a type with `plain_text` or `code_language`, the type's canonical mime otherwise, and `None` for an extension the registry does not know, which is the only case an OS mime guess (`mimetypes`) may decide. `code_language` names a source language with no tree-sitter grammar (Objective-C, GN, Mojom, IDL, Protobuf, PDL, GRDP): `detect_language` returns it, so a repository file becomes a CODE_FILE, and the code parser reads it as line-spanned `statements` blocks (`engine.LINE_LANGUAGES`) with no symbols. Pinned by `tests/unit/connectors/sources/local_folder/test_extension_first.py`.
+
 **The Node upload table is generated, never edited by hand.**
 After changing a type's `upload`, `upload_mime`, mimes or extensions, run `python -m app.config.file_types --emit node` from `backend/python`. `tests/unit/config/file_types/test_node_parity.py` fails when the generated file and the registry differ.
 

@@ -176,7 +176,9 @@ def test_main_indexed_cells_differ_only_where_listed() -> None:
     rows = {gen.case_key(r): r for r in _PINNED["rows"]}
     changed = {k for k in ALLOWED_DELTAS if delta_rules.main_indexed(rows[k])}
     assert set(delta_rules.EXISTING_CELL_EXCEPTIONS) <= changed
-    others = changed - set(delta_rules.EXISTING_CELL_EXCEPTIONS)
+    line_span = {k for k in changed if "line-span-code" in ALLOWED_DELTA_REASONS[k]}
+    assert all(ALLOWED_DELTAS[k] == {"parse_format": "code"} for k in line_span)
+    others = changed - set(delta_rules.EXISTING_CELL_EXCEPTIONS) - line_span
     sheets = {k for k in others if ALLOWED_DELTAS[k].get("clears_embeddings_first") is False}
     assert {c for k in others for c in ALLOWED_DELTAS[k]} <= {*_TIER_KIND, "clears_embeddings_first"}
     assert all("sheets-reconciled" in ALLOWED_DELTA_REASONS[k] for k in sheets)

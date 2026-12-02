@@ -12,10 +12,11 @@ import pytest
 from app.config import file_types
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.registry.filters import Filter, FilterType, MultiselectOperator
+from app.connectors.sources.local_folder import connector as folder_mod
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import store
 from app.connectors.sources.local_repo.connector import LocalRepoConnector
-from app.models.entities import CodeFileRecord
+from app.models.entities import CodeFileRecord, RecordType
 from app.models.permission import PermissionType
 from tests.unit.connectors.sources.local_folder.harness import (
     FakeSyncPoint,
@@ -380,11 +381,12 @@ def test_the_extension_filter_offers_the_repository_text_types_after_the_indexab
     options = next(f for f in fields if f["name"] == "file_extensions")["options"]
     ids = [o.id for o in options]
     repository_text = ["vue", "svelte", "pl", "pm", "r", "ex", "exs", "erl", "hs", "clj", "cljs", "zsh", "fish", "ps1",
-                       "scss", "sass", "less", "proto", "graphql", "gql", "tf", "tfvars", "css", "sql"]
+                       "scss", "sass", "less", "proto", "graphql", "gql", "tf", "tfvars", "css", "sql",
+                       "m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp"]
     start = ids.index("vue")
-    assert ids[start:start + 24] == repository_text
-    assert ids[start - 1] == "pptm" and ids[start + 24] == file_types.EXCLUDE_ONLY_EXTENSIONS[0]
-    assert len(ids) == len(set(ids)) == 133
+    assert ids[start:start + 34] == repository_text
+    assert ids[start - 1] == "pptm" and ids[start + 34] == file_types.EXCLUDE_ONLY_EXTENSIONS[0]
+    assert len(ids) == len(set(ids)) == 143
     assert {o.id: o.label for o in options}["tfvars"] == ".tfvars"
 
 
@@ -502,3 +504,22 @@ async def test_a_full_sync_does_not_keep_a_file_the_extension_filter_now_exclude
         unlinked = await full_sync_unlinks(env.c, env.graph)
     assert EXCLUDABLE in env.graph.deleted and excluded_id not in env.graph.kept
     assert held <= set(env.graph.kept) and unlinked & {"src", "src/app.py"} == set()
+
+
+async def test_newly_code_typed_files_on_paths_the_code_rule_leaves_out_keep_a_record(env):
+    """.idl, .mojom, .proto and BUILD.gn under a vendored tree were plain records read as text; they stay records."""
+    files = {
+        "third_party/blink/renderer/core/dom/node.idl": "interface Node {};\n",
+        "third_party/blink/public/mojom/frame/frame.mojom": "module blink.mojom;\n",
+        "third_party/android/proto/avd.proto": 'syntax = "proto3";\n',
+        "base/third_party/cityhash/BUILD.gn": 'source_set("cityhash") {}\n',
+        "chrome/app/a.idl": "interface A {};\n",
+    }
+    push(env.repo, **files)
+    with patch.object(folder_mod, "detect_language", lambda _name: None):
+        await env.c.run_sync()  # the previous build: every one a plain record
+    assert set(files) <= set(env.graph.records)
+    await env.c.run_sync()
+    assert set(files) <= set(env.graph.records) and not env.graph.deleted
+    assert env.graph.records["chrome/app/a.idl"].record_type == RecordType.CODE_FILE
+    assert env.graph.records["third_party/blink/renderer/core/dom/node.idl"].record_type == RecordType.FILE

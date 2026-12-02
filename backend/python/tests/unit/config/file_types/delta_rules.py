@@ -48,6 +48,8 @@ REASONS: dict[str, str] = {
                      "application/vnd.ms-excel is read as XLS)",
     "package-not-text": "a FILE stored as text/plain whose bytes are a package (msg, odt, rtf, xlsm, docm, dotx, "
            "potx, pptm) is read as that package, not as text (listed cell by cell below)",
+    "line-span-code": "a .proto is source the code parser reads as line spans: its parse format is code, as the "
+                      "grammar languages' is",
     "sheets-reconciled": "csv, tsv, xlsx and xls are reconciled block by block: an update keeps the record's copy and "
                          "diffs it, so it no longer replaces the whole record (clears_embeddings_first is false)",
 }
@@ -226,6 +228,10 @@ def classify_cell(oracle: Oracle, row: list[Any], column: str, new: object) -> s
     if decided:
         # Binding: no other reason may accept a tier or kind the labels' reader does not have.
         return "reader-labels" if new == expected else ORACLE_EXCEPTIONS.get(_key(row))
+    if column == "parse_format" and new == "code" and (
+        _ext(row[0]) == "proto" or (row[3] == "CODE_FILE" and row[2].rsplit(".", 1)[-1].lower() == "proto")
+    ):
+        return "line-span-code"
     if main_indexed(row):
         return EXISTING_CELL_EXCEPTIONS.get(json.dumps(list(row[:4])))
     ext, mime, name, record_type = row[:4]

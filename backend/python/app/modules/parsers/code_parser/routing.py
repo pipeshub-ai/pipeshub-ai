@@ -13,6 +13,7 @@ import codecs
 from dataclasses import dataclass
 from enum import Enum
 
+from app.config import file_types
 from app.config.constants.arangodb import ExtensionTypes
 from app.modules.parsers.code_parser import engine
 from app.modules.parsers.code_parser.file_role import (
@@ -150,6 +151,16 @@ def plan_code_file(
             return _skip(SkipCause.TOO_LARGE, too_large)
         grammar_extension, cfg = grammar
         return CodeFilePlan(CodeFileRoute.CODE, parser=cfg.name, extension=grammar_extension)
+
+    lines = next(
+        ((e, lang) for e in candidates if e and (lang := file_types.CODE_LANGUAGE_BY_EXTENSION.get(e))), None
+    )
+    if lines and repository_file:
+        if size > limit:
+            return _skip(SkipCause.TOO_LARGE, too_large)
+        if _looks_binary(content):
+            return _skip(SkipCause.BINARY, BINARY_FILE_SKIPPED)
+        return CodeFilePlan(CodeFileRoute.CODE, parser=lines[1], extension=lines[0])
 
     ext = next((ext for ext in candidates if ext), "")
     if ext in _DELIMITED:

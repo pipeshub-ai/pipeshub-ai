@@ -32,6 +32,8 @@ _MAIN: dict[str, Any] = json.loads(PINNED_LISTS.read_text())
 
 _NEW = ("msg", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm")
 _GRAMMARS = ("pyi", "mts", "cts", "scala", "groovy", "gradle", "lua")
+# Source with no grammar, read as line spans (reason line-span-code): repository code with the code parser's format.
+_LINE_SPAN = ("m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp")
 _RTF = ("application/rtf", "text/rtf", "application/x-rtf")
 _NEW_MIMES = (
     "application/vnd.ms-outlook", "application/vnd.oasis.opendocument.text", *_RTF,
@@ -54,7 +56,10 @@ _ADDED: dict[str, object] = {
         _TEMPLATE_MIMES[0]: "dotx", _TEMPLATE_MIMES[1]: "potx", "text/x-log": "log", "text/x-cfg": "cfg",
         _PPTM_MIME: "pptx",
     },
-    "_EXT_TO_FORMAT": {**{k: k for k in _NEW}, "xlsm": "xlsx", "pptm": "pptx"},
+    "_EXT_TO_FORMAT": {
+        **{k: k for k in _NEW}, "xlsm": "xlsx", "pptm": "pptx", "proto": "code", "code_lines": "code", **dict.fromkeys(_LINE_SPAN, "txt"),
+    },
+    "SUPPORTED_CODE_FILE_EXTENSIONS": _LINE_SPAN,
     "mime_to_extension": {
         "application/vnd.ms-outlook": "msg", "application/vnd.oasis.opendocument.text": "odt",
         **dict.fromkeys(_RTF, "rtf"), "application/vnd.ms-excel.sheet.macroEnabled.12": "xlsm",

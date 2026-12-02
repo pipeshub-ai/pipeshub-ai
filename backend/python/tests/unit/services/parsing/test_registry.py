@@ -167,6 +167,7 @@ def test_supported_code_file_extensions_normalize() -> None:
         "html": "html",
         "htm": "html",
         "md": "md",
+        "proto": "code",  # read as line spans; its parse format is code (reviewed delta line-span-code)
     }
     for ext in SUPPORTED_CODE_FILE_EXTENSIONS:
         format_key = _normalize_format("", ext)

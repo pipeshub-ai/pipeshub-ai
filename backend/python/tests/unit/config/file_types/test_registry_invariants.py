@@ -133,6 +133,7 @@ def test_only_the_repository_text_types_are_offered_to_repositories_alone() -> N
     assert repository == {
         "vue", "svelte", "pl", "pm", "r", "ex", "exs", "erl", "hs", "clj", "cljs", "zsh", "fish", "ps1",
         "scss", "sass", "less", "proto", "graphql", "gql", "tf", "tfvars", "css", "sql",
+        "objc", "objcpp", "gn", "mojom", "idl", "pdl", "grdp",
     }
     for ft in _TYPES:
         if ft.filter is FilterRole.OFFER_REPOSITORY:
