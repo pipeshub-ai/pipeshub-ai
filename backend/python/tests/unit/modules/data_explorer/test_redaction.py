@@ -5,6 +5,7 @@ from app.modules.data_explorer.redaction import (
     MAX_LIST,
     MAX_STRING,
     REDACTED,
+    hides_secret,
     redact,
     secret_key,
     secret_value,
@@ -51,6 +52,20 @@ def test_nested_secrets_are_hidden_and_the_rest_kept() -> None:
     assert out["config"]["note"] == REDACTED
     assert out["tokens"] == REDACTED
     assert out["empty"]["password"] == ""                          # nothing to hide
+
+
+def test_a_json_string_is_read_as_its_object_so_nested_secrets_are_hidden() -> None:
+    # Neo4j keeps nested fields as JSON text: the secret inside must be hidden as in any other store.
+    got = redact({"config": '{"host": "db.local", "password": "hunter2", "tls": {"privateKey": "k"}}', "note": "{not json"})
+    assert got == {"config": {"host": "db.local", "password": REDACTED, "tls": {"privateKey": REDACTED}}, "note": "{not json"}
+    assert redact('["a", {"apiKey": "x"}]') == ["a", {"apiKey": REDACTED}]
+
+
+def test_hides_secret_says_whether_showing_a_value_masks_any_of_it() -> None:
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlX2hlcmU"
+    assert hides_secret(jwt) and hides_secret('{"password": "x"}') and hides_secret({"a": {"token": "t"}})
+    assert not hides_secret("Quarterly plan") and not hides_secret('{"host": "db"}') and not hides_secret(None)
+    assert not hides_secret({"token": ""})            # an empty secret is shown as empty, nothing is masked
 
 
 def test_vectors_long_text_and_long_lists_are_summarised() -> None:

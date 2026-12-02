@@ -316,8 +316,9 @@ function Value({ value, redactedLabel }: { value: unknown; redactedLabel: string
       </Text>
     );
   }
-  if (typeof value === 'object' && value && 'vector' in value) {
-    const v = (value as { vector: { dims: number; preview: number[] } }).vector;
+  // The server's summary of an embedding; a stored field that merely happens to be called `vector` is shown as it is.
+  const v = typeof value === 'object' && value ? (value as { vector?: { dims?: unknown; preview?: unknown } }).vector : undefined;
+  if (v && typeof v.dims === 'number' && Array.isArray(v.preview)) {
     return <Text size="1" color="gray">{`vector[${v.dims}] (${v.preview.join(', ')}, …)`}</Text>;
   }
   if (Array.isArray(value)) return <Code size="1" variant="ghost" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(value)}</Code>;

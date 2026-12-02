@@ -46,6 +46,19 @@ async def test_search_filters() -> None:
     assert [x["key"] for x in got["nodes"]] == ["u024"] + [f"u{i}" for i in range(240, 250)]
 
 
+async def test_a_search_never_matches_a_value_the_answer_masks() -> None:
+    # Otherwise repeated "starts with" searches on an ordinary field would spell out a token stored in it.
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlX2hlcmU"
+    graph = world()
+    graph.nodes["users"]["u001"]["note"] = jwt
+    graph.nodes["users"]["u002"]["note"] = '{"password": "hunter2"}'
+    graph.nodes["users"]["u003"]["note"] = "eyJ is how a token starts"
+    svc = DataExplorerService(graph, "o1")
+    for value in ("eyJ", '{"password'):
+        got = await svc.search(SearchRequest(collection="users", filter=Filter(field="note", op="prefix", value=value)))
+        assert [x["key"] for x in got["nodes"]] == (["u003"] if value == "eyJ" else [])
+
+
 async def test_a_filter_on_a_secret_field_is_refused() -> None:
     # The answer masks it, but "starts with" searches would spell it out one character at a time.
     svc = DataExplorerService(world(), "o1")

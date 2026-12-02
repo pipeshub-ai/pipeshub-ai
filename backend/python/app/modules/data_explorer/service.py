@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from app.schema.node_schema_registry import get_node_schema
 
 from .models import FIELD
-from .redaction import redact, secret_key
+from .redaction import hides_secret, redact, secret_key
 from .settings import COUNT_CAP, EDGE_COUNT_CAP
 
 if TYPE_CHECKING:
@@ -102,7 +102,10 @@ class DataExplorerService:
             self._org, req.collection, field=f.field if f else None, op=f.op if f else "eq", value=f.value if f else None,
             limit=req.limit + 1, after=after)
         page, more = docs[:req.limit], len(docs) > req.limit
-        return {"nodes": [node_out(req.collection, str(d["id"]), d) for d in page], "edges": [],
+        # A hit on a value the answer masks (a token in a description, a secret inside a JSON field) is dropped: repeated prefix
+        # or contains searches would otherwise recover the hidden value one character at a time. The cursor still moves past it.
+        shown = [d for d in page if not (f and f.field != "id" and hides_secret(d.get(f.field)))]
+        return {"nodes": [node_out(req.collection, str(d["id"]), d) for d in shown], "edges": [],
                 "nextCursor": encode_cursor(str(page[-1]["id"])) if more and page else None}
 
     async def node(self, req: NodeRequest) -> dict[str, Any] | None:

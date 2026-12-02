@@ -196,6 +196,11 @@ describe('noteFields', () => {
     expect(seen).toEqual({ people: ['active', 'email', 'level', 'name'] });
     expect(noteFields(seen, [b])).toBe(seen);                 // nothing new: the same object, no re-render
   });
+
+  it('never offers a secret-named field, even an empty one the server leaves unmasked', () => {
+    const n: ExplorerNode = { ...node('people', 'p1'), props: { name: 'Ada', apiToken: '', clientSecret: '', note: '' } };
+    expect(noteFields({}, [n])).toEqual({ people: ['name', 'note'] });
+  });
 });
 
 describe('splitId', () => {

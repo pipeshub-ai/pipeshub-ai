@@ -214,7 +214,7 @@ export class ExplorerController {
     if (this.snap.selected === id) this.set({ detail });
     // Every edge collection is read at once and drawn as one change, so all the neighbours spring out together
     // (read one after another, they arrived in waves, one per edge collection).
-    const groups = { ...this.snap.groups };
+    const created: Record<string, NeighbourGroup> = {};
     const small: EdgeCount[] = [];
     for (const c of detail.edgeCounts) {
       if (c.count <= GROUP_AT) {
@@ -222,14 +222,15 @@ export class ExplorerController {
         continue;
       }
       const group = newGroup(id, c);
-      if (!groups[group.id]) {
+      if (!this.snap.groups[group.id]) {
         upsertGroup(this.graph, group);
-        groups[group.id] = group;
+        created[group.id] = group;
       }
     }
     const pages = await inBatches(small, EXPAND_PARALLEL, (c) =>
       this.run((s) => this.api.expand(s, { collection, id: key, edgeCollection: c.edgeCollection, direction: c.direction, limit: GROUP_AT })));
-    this.add(mergePages(pages), id, { groups });
+    // Merged now, not copied before the reads: a group paged in meanwhile keeps its cursor and count.
+    this.add(mergePages(pages), id, { groups: { ...this.snap.groups, ...created } });
   }
 
   async expandEdge(id: string, c: Pick<EdgeCount, 'edgeCollection' | 'direction' | 'count' | 'capped'>): Promise<void> {
@@ -329,6 +330,17 @@ const SEEN_FIELDS_MAX = 200;
  * Adds the top-level field names of `nodes` to `seen`, per collection: only fields a search could filter on (a plain
  * name, a plain value). A masked value means a secret field, which a search refuses, so it is never offered.
  */
+/** The server's rule for a key that names a secret (redaction.py `_SECRET_KEY`): such a field is never offered for search. */
+const SECRET_KEY = new RegExp(
+  'pass(word|phrase|wd)?$|secret|token|api_?key|credential|private_?key|access_?key|cookie|signature|encrypted|'
+    + '^auth(orization)?$|^(salt|otp|pin|totp|hash|hmac|session_?key|bearer)$',
+  'i',
+);
+
+export function secretKey(key: string): boolean {
+  return SECRET_KEY.test(key.replace(/[-\s]/g, '_'));
+}
+
 export function noteFields(seen: Record<string, string[]>, nodes: ExplorerNode[]): Record<string, string[]> {
   let out = seen;
   for (const n of nodes) {
@@ -338,7 +350,7 @@ export function noteFields(seen: Record<string, string[]>, nodes: ExplorerNode[]
     for (const [k, v] of Object.entries(n.props)) {
       if (have.size >= SEEN_FIELDS_MAX) break;
       const plain = typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
-      if (plain && v !== REDACTED && FIELD_NAME.test(k)) have.add(k);
+      if (plain && v !== REDACTED && FIELD_NAME.test(k) && !secretKey(k)) have.add(k);
     }
     if (have.size !== before) out = { ...out, [n.collection]: [...have].sort() };
   }
