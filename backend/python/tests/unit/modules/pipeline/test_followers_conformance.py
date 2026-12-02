@@ -337,7 +337,7 @@ async def test_fast_path_followers_never_write_the_stage_row() -> None:  # M37 (
     world = World(copies=5, page=2)
     world.seed_state(ProgressStatus.COMPLETED)
     before = world.states.states[KEY]
-    assert await world.publisher.publish_fast("org-1", VRID, REV, "classify")
+    assert await world.publisher.publish(FollowerJob(org_id="org-1", virtual_record_id=VRID, rev=REV, stage="classify", row=False))
     await world.drain()
     assert world.owed() == []
     assert world.states.states[KEY] == before  # followers_due and followers_after_key untouched

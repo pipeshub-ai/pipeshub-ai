@@ -1136,6 +1136,25 @@ class TestIndexedCopyFlag:
         assert row["hasIndexedCopy"] is True
 
 
+class TestIndexedWriteAnnouncesTheRecord:
+    """The twin's own cache invalidation is its indexed write's, whatever a later release of its queued copies does."""
+
+    @pytest.mark.asyncio
+    async def test_the_indexed_record_is_announced_once(self, monkeypatch) -> None:
+        notify = AsyncMock()
+        monkeypatch.setattr(
+            "app.modules.transformers.sink_orchestrator.notify_record_indexed", notify
+        )
+        orch = _make_orchestrator()
+        ctx = _make_ctx()
+
+        await orch._update_indexing_status(ctx)
+
+        notify.assert_awaited_once()
+        assert notify.await_args.kwargs["org_id"] == ctx.record.org_id
+        assert notify.await_args.kwargs["connector_id"] == ctx.record.connector_id
+
+
 class TestIndexedWriteWhenRecordWasDeleted:
     """A record deleted while it was being indexed must stay deleted: recreated
     as a bare node, it keeps its vectors from the orphan sweep for good."""

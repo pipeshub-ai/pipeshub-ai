@@ -14,9 +14,9 @@ revision's output holds, even when the twin it was copied from is gone.
   its single due time.
 * ``FollowerPublisher`` publishes the jobs. Stage-terminal jobs, their continuations and the sweep's
   republishes are *row* jobs: they read and advance ``followers_after_key`` on the stage-state row, fenced
-  on the run's attempt and on the key they read. A fast-path job (``publish_fast``: ``row=False``) never
-  touches the row; nothing publishes one yet, so a promoted or attached copy is settled by the stage's terminal
-  follower, the attach's inline settle or the sweep.
+  on the run's attempt and on the key they read. A job with ``row=False`` never touches the row; nothing
+  publishes one, so a promoted or attached copy is settled by the stage's terminal follower, the attach's
+  inline settle or the sweep.
 
 A follower never acks past a copy it could not settle without making that copy durable first: the copy's
 due time is set to now + ``DUPLICATE_RECONCILE_GRACE_MS`` (fenced on its marker) before the page's
@@ -196,12 +196,6 @@ class FollowerPublisher:
                     await self.mark_published(state)
         except Exception:
             self._logger.warning("Follower job of %s published but not marked; the sweep may republish it", job.state_key)
-
-    async def publish_fast(self, org_id: str, virtual_record_id: str, rev: str, stage: str) -> bool:
-        """A fast-path follower job (promotion or attach): ``row=False``, so it never writes the stage row."""
-        return await self.publish(
-            FollowerJob(org_id=org_id, virtual_record_id=virtual_record_id, rev=rev, stage=stage, row=False)
-        )
 
     async def mark_published(self, state: StageState) -> None:
         if isinstance(state.status, ForeignStatus) or state.status not in _TERMINAL:
