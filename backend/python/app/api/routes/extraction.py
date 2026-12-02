@@ -38,8 +38,10 @@ from app.modules.transformers.document_extraction import (
     ExtractionLLMError,
     extraction_error_class,
 )
+from app.services.extraction.client import BUDGET_REFUSED_CODE
 from app.services.llm_gateway import remote_usage
 from app.services.llm_gateway.gateway import JobTrace, llm_job
+from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.model_identity.propagation import scope_from_claims
 from app.services.model_identity.workload import Workload
 from app.utils.env_utils import env_positive_int
@@ -237,17 +239,22 @@ async def classify(
             return JSONResponse(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 content=ClassifyResponse(
-                    success=False, error=str(exc), error_code=LLMNotConfiguredError.code, usage=_usage_of(trace)
+                    success=False, error=str(exc), error_code=exc.code, usage=_usage_of(trace)
                 ).model_dump(),
             )
         except LLMUnavailableError as exc:
             return _unavailable_response(exc, trace.usage() if trace is not None else None)
         except ExtractionLLMError as exc:
-            # The model answered but produced nothing usable for this document: retried a few times.
+            # The model answered but produced nothing usable for this document: retried a few times, unless the
+            # code says the provider's content filter refused it.
             return JSONResponse(
                 status_code=status.HTTP_424_FAILED_DEPENDENCY,
                 content=ClassifyResponse(
-                    success=False, error=str(exc), error_code=ExtractionLLMError.code, usage=_usage_of(trace)
+                    success=False,
+                    error=str(exc),
+                    # A call the gateway refused for budget is not retried per delivery: the caller parks the job.
+                    error_code=BUDGET_REFUSED_CODE if is_budget_refusal(exc) else exc.code,
+                    usage=_usage_of(trace),
                 ).model_dump(),
             )
         except NonRetryableError as exc:

@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from collections.abc import Collection
 from logging import Logger
 from typing import Any, AsyncContextManager, Optional
 
@@ -45,6 +46,12 @@ class DataStoreProvider(ABC):
     def is_transient_error(self, error: BaseException) -> bool:
         """Whether a transaction that failed with *error* rolled back cleanly
         and can simply be run again (a deadlock or a write-write conflict)."""
+        return False
+
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """Whether a transaction that failed with *error* ran out of time and
+        rolled back whole, so it can be run again on a timeout's smaller budget.
+        *explicit* is what the failed block passed to ``transaction``."""
         return False
 
     @abstractmethod
@@ -192,6 +199,19 @@ class BaseDataStore(ABC):
         Find the Slack burst MessageRecord whose startTs <= ts <= endTs
         for the given connector and channel.
         """
+        pass
+
+    @abstractmethod
+    async def get_slack_message_records_in_span(
+        self,
+        connector_id: str,
+        external_group_id: str,
+        start_ms: int,
+        end_ms: int,
+    ) -> list[Record]:
+        """The live MESSAGE records of a Slack channel or thread group whose span
+        (first to last message, in ms) lies inside ``[start_ms, end_ms]``. Raises
+        when the records cannot be read."""
         pass
 
     @abstractmethod
@@ -505,6 +525,7 @@ class BaseDataStore(ABC):
     @abstractmethod
     async def replace_record_entity_relations(
         self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
+        *, keep_edge_types: Collection[str] = (),
     ) -> None:
         """Replace the record's ``entityRelations`` edges of ``origin`` to
         ``to_collections`` with ``edges``, atomically; see
@@ -575,6 +596,10 @@ class TransactionStore(BaseDataStore):
 
     def is_transient_error(self, error: BaseException) -> bool:
         """Whether *error* rolled this transaction back cleanly so it can be run again."""
+        return False
+
+    async def publish_with_commit(self, producer: Any, topic: str, messages: list[tuple[str | None, dict]]) -> bool:  # noqa: ANN401
+        """Publish *messages* inside this transaction; False when the store cannot, and the caller publishes after the commit."""
         return False
 
     @abstractmethod

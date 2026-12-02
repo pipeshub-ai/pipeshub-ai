@@ -7,7 +7,7 @@ pass a remembered offset, an offset retention has deleted must be resolved
 rather than stall the partition, and a restart must lose nothing.
 
 Requires:
-  docker compose -f deployment/docker-compose/docker-compose.integration.messaging.yml up -d
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml up -d
 """
 from __future__ import annotations
 

@@ -18,6 +18,7 @@ from app.edition_config import (
     authMiddleware,
     connector_router,
     ensure_org_context,
+    entity_extension_router,
     knowledge_hub_service_factory,
     oauth_apps_router,
     sharing_router,
@@ -108,6 +109,7 @@ from app.services.messaging.utils import MessagingUtils
 from app.telemetry.flag import telemetry_enabled  # noqa: E402 - like the imports around it, after set_service_suffix()
 from app.telemetry.modules.connector_metrics import set_connector_active
 from app.telemetry.setup import setup_telemetry
+from app.utils.pdf_stream_conversion import document_conversion_available  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -944,6 +946,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     app.state.config_service = app_container.config_service()
     await configure_envelope(app.state.config_service)
+    from app.modules.indexing.replay_set import check_main_redis_eviction_policy
+
+    await check_main_redis_eviction_policy(app.state.config_service, app_container.logger(), "connectors")
 
     # Resolve data_store first - this internally resolves graph_provider
     data_store = await app_container.data_store()
@@ -972,6 +977,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.services.permissions.wiring import register_viewer_scope_version
 
     await register_viewer_scope_version(app_container.config_service(), logger)
+    from app.services.permissions.wiring import register_permission_epochs
+
+    await register_permission_epochs(app_container.config_service(), logger)
     from app.services.permissions.wiring import register_scope_generation
 
     await register_scope_generation(app_container.config_service(), logger)
@@ -1088,6 +1096,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"❌ Web connector identity backfill failed: {e}", exc_info=True)
 
+    if not document_conversion_available():
+        # Without this line a missing converter only showed up as bare 500s on PPTX/DOC previews.
+        logger.warning(
+            "Document conversion is unavailable: soffice (LibreOffice) is not on PATH, "
+            "so PPT/PPTX and DOC previews will offer a download instead"
+        )
+
     logger.debug("🚀 Starting application")
 
     # Start messaging producer first
@@ -1188,6 +1203,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             )
         except Exception as e:
             logger.error(f"❌ Code block nameFolded backfill failed: {e}", exc_info=True)
+
+        # A path is looked up within its connector and repo once this has run; meanwhile across the org, as before.
+        try:
+            from app.migrations.code_path_scope_migration import (
+                run_code_path_scope_backfill,
+            )
+
+            await run_code_path_scope_backfill(graph_provider, logger)
+        except Exception as e:
+            error_class.log_failure(logger, "code_path_scope.backfill.failed", e, include_error_text=False)
 
         # After nameFolded: re-indexes repos whose blocks predate this code
         # graph version, once per version.
@@ -1334,6 +1359,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.info("✅ Accessible-records cache closed")
     except Exception as e:
         logger.error(f"❌ Error closing accessible-records cache: {e}")
+    from app.harness.mcp_hub.hub import process_mcp_hub
+
+    try:
+        await process_mcp_hub.aclose()
+    except Exception as e:
+        logger.error(f"Error closing pooled MCP sessions: {type(e).__name__}")
     try:
         from app.connectors.sources.localKB.push import api as kb_push_api
 
@@ -1391,7 +1422,7 @@ async def authenticate_requests(request: Request, call_next) -> JSONResponse:
         authenticated_request = await authMiddleware(request)
     except HTTPException as exc:
         mark_request_failure(request, exc)
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
     # A route's exception is logged and answered by http.request.end (request_log).
     return await call_next(authenticated_request)
 
@@ -1427,6 +1458,7 @@ async def health_check() -> JSONResponse:
             status_code=503 if required_down else 200,
             content={
                 "status": overall,
+                "documentConversion": "available" if document_conversion_available() else "unavailable",
                 "components": components,
                 "timestamp": get_epoch_timestamp_in_ms(),
             },
@@ -1751,6 +1783,8 @@ async def vector_db_memory_check(request: Request) -> JSONResponse:
 
 # Include routes - more specific routes first
 app.include_router(entity_router)
+if entity_extension_router is not None:
+    app.include_router(entity_extension_router)
 app.include_router(toolsets_router)
 app.include_router(mcp_servers_router)
 app.include_router(api_toolsets_router)

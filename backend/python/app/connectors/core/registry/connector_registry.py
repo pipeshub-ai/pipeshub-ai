@@ -1,3 +1,4 @@
+import contextlib
 import functools
 import json
 from collections.abc import Awaitable, Callable
@@ -5,6 +6,8 @@ from enum import Enum
 from inspect import isawaitable, isclass
 from typing import Any, cast
 from uuid import uuid4
+
+from fastapi import HTTPException
 
 from app.config.constants.arangodb import (
     CollectionNames,
@@ -24,8 +27,13 @@ from app.services.graph_db.common.utils import (
     org_id_from_app_edge,
 )
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
-from app.services.messaging.lanes.lifecycle import assign_lane_to_new_connector
+from app.services.messaging.lanes.lifecycle import (
+    assign_lane_to_new_connector,
+    free_lane_of_deleted_connector,
+)
+from app.utils.error_class import log_failure
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_lookup import await_or_503, get_document_or_503
 
 
 # KB app documents store type == Connectors.KNOWLEDGE_BASE.value ("KB"), but the
@@ -143,6 +151,27 @@ def Connector(
 
         return cls
     return decorator
+
+
+def _org_app_edge(org_id: str, connector_id: str, timestamp: int) -> dict[str, Any]:
+    """The edge from an organisation to one of its connector instances, which the connector list follows."""
+    return {
+        "from_id": org_id,
+        "from_collection": CollectionNames.ORGS.value,
+        "to_id": connector_id,
+        "to_collection": CollectionNames.APPS.value,
+        "createdAtTimestamp": timestamp,
+    }
+
+
+class ConnectorInstanceNotDeletedError(RuntimeError):
+    """The graph answered that it did not delete the connector instance."""
+
+    # The providers answer an outage this way and log its cause themselves.
+    log_error_class = "unavailable"
+
+    def __init__(self, connector_id: str) -> None:
+        super().__init__(f"Connector instance {connector_id} was not deleted")
 
 
 class ConnectorRegistry:
@@ -322,10 +351,12 @@ class ConnectorRegistry:
         return True
 
     async def _org_id_from_edge(self, connector_instance: dict[str, Any]) -> str | None:
+        """The org on the app's org-app edge; an edge read the store could not answer just now is a 503 (other
+        failures are raised as they are)."""
         connector_id = connector_instance.get("_key") or connector_instance.get("id")
         if not connector_id:
             return None
-        return await org_id_from_app_edge(await self._get_graph_provider(), connector_id)
+        return await await_or_503(org_id_from_app_edge(await self._get_graph_provider(), connector_id, raise_on_error=True))
 
     async def _can_delete_connector(
         self,
@@ -387,6 +418,8 @@ class ConnectorRegistry:
 
             return False
 
+        except HTTPException:
+            raise
         except Exception as e:
             self.logger.error(f"Error checking connector access: {e}")
             return False
@@ -475,20 +508,12 @@ class ConnectorRegistry:
             connector_id: Unique key of the connector instance
 
         Returns:
-            Connector instance document or None if not found
+            Connector instance document, or None if there is none. A failed read is a 503, not None, so an outage is
+            not answered as a missing connector (404) or as an unlocked one.
         """
-        try:
-            graph_provider = await self._get_graph_provider()
-            return await graph_provider.get_document(
-                connector_id,
-                self._collection_name
-            )
-
-        except Exception as e:
-            self.logger.debug(
-                f"Could not get connector instance {connector_id} from database: {e}"
-            )
-            return None
+        # The first read builds the data store; a store that is down then is the same outage as a failed read.
+        graph_provider = await await_or_503(self._get_graph_provider())
+        return await get_document_or_503(graph_provider, connector_id, self._collection_name)
 
     async def _create_connector_instance(
         self,
@@ -514,6 +539,7 @@ class ConnectorRegistry:
         Returns:
             Created connector instance document or None if failed
         """
+        node_written = False
         try:
             graph_provider = await self._get_graph_provider()
 
@@ -608,18 +634,11 @@ class ConnectorRegistry:
                 raise Exception(
                     f"Failed to create connector instance for {connector_type}"
                 )
+            node_written = True
 
             # Create relationship edge between organization and instance
-            edge_document = {
-                "from_id": org_id,
-                "from_collection": CollectionNames.ORGS.value,
-                "to_id": instance_key,
-                "to_collection": CollectionNames.APPS.value,
-                "createdAtTimestamp": current_timestamp,
-            }
-
             created_edge = await graph_provider.batch_create_edges(
-                [edge_document],
+                [_org_app_edge(org_id, instance_key, current_timestamp)],
                 CollectionNames.ORG_APP_RELATION.value,
             )
 
@@ -642,13 +661,53 @@ class ConnectorRegistry:
             return instance_document
 
         except ValueError:
-            # Re-raise ValueError (name uniqueness) as-is
+            # Re-raise ValueError (name uniqueness, raised before the node is written) as-is
+            if node_written:
+                await self._discard_unfinished_instance(instance_key, org_id)
             raise
         except Exception as e:
             self.logger.error(
                 f"Error creating connector instance for {connector_type}: {e}"
             )
+            if node_written:
+                await self._discard_unfinished_instance(instance_key, org_id)
             return None
+
+    async def _discard_unfinished_instance(self, connector_id: str, org_id: str) -> None:
+        """Remove a node this create wrote but could not finish: alone it still holds the name, and without its org edge the
+        admin's list may not show it. Raises ConnectorInstanceNotDeletedError, logged once here, when it stays."""
+        try:
+            await self.discard_connector_instance(connector_id, org_id)
+        except Exception as undo_error:
+            log_failure(self.logger, "connector.route.failed", undo_error, include_error_text=False,
+                        op="rollback", step="instance", connector_id=connector_id)
+            raise ConnectorInstanceNotDeletedError(connector_id) from undo_error
+
+    async def discard_connector_instance(self, connector_id: str, org_id: str) -> None:
+        """Remove an instance this process just created, which nothing uses yet: the graph's full delete of it, then
+        its queue lane. Raises when the graph did not delete it."""
+        graph_provider = await self._get_graph_provider()
+        try:
+            result = await graph_provider.delete_connector_instance(connector_id=connector_id, org_id=org_id)
+            if not result.get("success"):
+                raise ConnectorInstanceNotDeletedError(connector_id)
+        except Exception:
+            await self._relink_to_org(graph_provider, connector_id, org_id)
+            raise
+        await free_lane_of_deleted_connector(self.logger, connector_id)
+
+    async def _relink_to_org(self, graph_provider: IGraphDBProvider, connector_id: str, org_id: str) -> None:
+        """Put back the org edge of an instance a failed delete left in place: some stores remove a connector's edges before
+        its node (ArangoDB, outside its transaction), and the list reaches an instance only through that edge. Best effort:
+        the caller logs the failed delete, and docs/logging.md says how to remove an instance left unlisted."""
+        with contextlib.suppress(Exception):
+            instance = await graph_provider.get_document(connector_id, self._collection_name)
+            # Only an instance of this org: a discard asked under another org must never link it there.
+            if instance is not None and await self.belongs_to_org(instance, org_id):
+                await graph_provider.batch_create_edges(
+                    [_org_app_edge(org_id, connector_id, get_epoch_timestamp_in_ms())],
+                    CollectionNames.ORG_APP_RELATION.value,
+                )
 
     async def _deactivate_connector_instance(self, connector_id: str) -> bool:
         """
@@ -729,7 +788,7 @@ class ConnectorRegistry:
 
             # Collect keys of instances that need to be deactivated
             keys_to_deactivate = []
-            stale_permission_models: list[tuple[str, str]] = []
+            stale_permission_models: list[tuple[str, str, Any]] = []
             needs_root_membership: list[str] = []
             for document in all_documents:
                 connector_type = document.get('type')
@@ -751,9 +810,16 @@ class ConnectorRegistry:
                     _KB_REGISTRY_KEY if is_kb else connector_type
                 )
                 if registered and doc_key:
-                    expected = self._permission_model_for(registered)
+                    # A limited instance (accessLimit, see AccessLimit) is held at
+                    # APP_LEVEL: putting its type's model back here would undo
+                    # the limit on every start.
+                    expected = (
+                        PermissionModel.APP_LEVEL.value
+                        if document.get('accessLimit')
+                        else self._permission_model_for(registered)
+                    )
                     if document.get('permissionModel') != expected:
-                        stale_permission_models.append((doc_key, expected))
+                        stale_permission_models.append((doc_key, expected, document.get('accessLimit')))
 
                     # Instances synced before rootRecordGroupId existed have no
                     # roots on their vector points, and search scopes these
@@ -782,11 +848,17 @@ class ConnectorRegistry:
             # Backfill instances created before the flag existed, and pick up
             # reclassifications. Best-effort: a failure here only costs the
             # query service some cache sharing, never correctness.
-            for doc_key, expected in stale_permission_models:
+            for doc_key, expected, access_limit in stale_permission_models:
                 try:
-                    await graph_provider.update_node(
-                        doc_key, self._collection_name, {'permissionModel': expected}
-                    )
+                    # Only while the limit is the one the model was chosen from: a limit
+                    # set or cleared since then wrote its own model with it.
+                    if not await graph_provider.update_node_fields_if_match(
+                        doc_key, self._collection_name, {'permissionModel': expected},
+                        {'accessLimit': access_limit},
+                    ):
+                        self.logger.info(
+                            f"Left permissionModel of connector instance {doc_key}: its access limit changed"
+                        )
                 except Exception as e:
                     self.logger.warning(
                         f"Could not set permissionModel on connector instance {doc_key}: {e}"
@@ -915,16 +987,17 @@ class ConnectorRegistry:
             - All team connectors in the organization (regardless of creator)
         """
         connectors = []
-        graph_provider = await self._get_graph_provider()
+        graph_provider = await await_or_503(self._get_graph_provider())
 
         # Use graph provider method to get user's connector instances
-        documents = await graph_provider.get_user_connector_instances(
+        documents = await await_or_503(graph_provider.get_user_connector_instances(
             collection=self._collection_name,
             user_id=user_id,
             org_id=org_id,
             team_scope=ConnectorScope.TEAM.value,
             personal_scope=ConnectorScope.PERSONAL.value,
-        )
+            raise_on_error=True,
+        ))
 
         for document in documents:
             doc_type = document.get('type')
@@ -1122,10 +1195,10 @@ class ConnectorRegistry:
         Returns:
             Dictionary with connector instances and pagination info
         """
-        graph_provider = await self._get_graph_provider()
+        graph_provider = await await_or_503(self._get_graph_provider())
 
         # Use graph provider method for filtered query with pagination
-        documents, total_count = await graph_provider.get_filtered_connector_instances(
+        documents, total_count = await await_or_503(graph_provider.get_filtered_connector_instances(
             collection=self._collection_name,
             edge_collection=CollectionNames.ORG_APP_RELATION.value,
             org_id=org_id,
@@ -1143,7 +1216,8 @@ class ConnectorRegistry:
             is_configured=is_configured,
             is_agent_active=is_agent_active,
             allowed_connector_types=list(self._connectors),
-        )
+            raise_on_error=True,
+        ))
 
         connector_instances = []
 
@@ -1416,6 +1490,8 @@ class ConnectorRegistry:
             metadata = self._connectors[registry_key]
             return self._build_connector_info(connector_type, metadata, document)
 
+        except HTTPException:
+            raise
         except Exception as e:
             self.logger.error(
                 f"Error getting connector instance {connector_id}: {e}"

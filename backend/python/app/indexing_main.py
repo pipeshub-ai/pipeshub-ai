@@ -148,6 +148,7 @@ from app.services.redis.connection_provider_factory import uses_pg_state
 from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
 from app.services.resource_governor.shared_slots import shared_slots_directory
+from app.services.resource_governor.yield_signal import YieldSignal
 from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
 from app.telemetry.ops_exporter import exporter_from_env
 from app.telemetry.setup import setup_telemetry
@@ -160,6 +161,7 @@ from app.utils.loop_lag_monitor import LoopLagMonitor
 from app.utils.loop_share import LoopShare
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.request_context import set_service_suffix
+from app.utils.spool import spool_status
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
     CONNECTOR_OFF,
@@ -180,13 +182,6 @@ _T = TypeVar("_T")
 
 class CoordinationRunner(Protocol):
     def __call__(self, coro: Awaitable[_T]) -> Awaitable[_T]: ...
-
-# def handle_sigterm(signum, frame) -> None:
-#     print(f"Received signal {signum}, {frame} shutting down gracefully")
-#     sys.exit(0)
-
-# signal.signal(signal.SIGTERM, handle_sigterm)
-# signal.signal(signal.SIGINT, handle_sigterm)
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
@@ -2419,6 +2414,41 @@ async def _republish_stranded_records(
     return republished + rate_limited_resent
 
 
+async def run_pdf_page_limit_audit_once(app_container: IndexingAppContainer, graph_provider: IGraphDBProvider) -> None:
+    """The start-up audit of indexed PDFs over the page limit, on the replica that wins the leader lock."""
+    from app.modules.indexing.pdf_page_limit_audit import (
+        LEASE_KEY,
+        LEASE_TTL_SECONDS,
+        run_pdf_page_limit_audit,
+    )
+    from app.modules.indexing.vector_membership_backfill import (
+        VectorMembershipBackfillLeaderLock,
+    )
+
+    logger = app_container.logger()
+    lock = None
+    try:
+        blob_storage = app_container.blob_storage()
+        if inspect.isawaitable(blob_storage):
+            blob_storage = await blob_storage
+        lock = VectorMembershipBackfillLeaderLock(
+            logger, await MessagingUtils._get_redis_config(app_container), f"pdf_page_limit_audit:{uuid4().hex}",
+            ttl_seconds=LEASE_TTL_SECONDS, key=LEASE_KEY,
+        )
+
+        async def read_prefix(vrid: str, org_id: str, max_bytes: int) -> tuple[bytes, int | None] | None:
+            return await blob_storage.read_stored_prefix(vrid, org_id, max_bytes)
+
+        await run_pdf_page_limit_audit(
+            app_container.config_service(), graph_provider, read_prefix, logger, lock=lock,
+        )
+    except Exception:
+        logger.error("PDF page-limit audit failed", exc_info=True)
+    finally:
+        if lock is not None:
+            await lock.close()
+
+
 async def run_stale_recovery_loop(
     app_container: IndexingAppContainer,
     graph_provider: IGraphDBProvider,
@@ -2563,14 +2593,20 @@ async def _stop_consumers_then_shared_resources(
     tracker and retry producer. A consumer that is still stopping renews leases,
     counts deliveries and re-queues through them, so none may close before the
     last consumer has stopped.
+
+    The consumers stop together: each drains for up to SHUTDOWN_TASK_TIMEOUT, and
+    one after another their drains would outlast the process monitor's wait, so
+    the records still running would be killed and counted as crashes.
     """
-    for item in consumers:
-        name, consumer = item[0], item[1]
-        try:
-            await consumer.stop()
+    results = await asyncio.gather(*(item[1].stop() for item in consumers), return_exceptions=True)
+    for item, result in zip(consumers, results, strict=True):
+        name = item[0]
+        if isinstance(result, Exception):
+            logger.error("❌ Error stopping %s consumer%s: %s", name, during, result)
+        elif isinstance(result, BaseException):
+            raise result
+        else:
             logger.info("✅ %s message consumer stopped%s", str(name).title(), during)
-        except Exception as exc:
-            logger.error("❌ Error stopping %s consumer%s: %s", name, during, exc)
 
     # Injected into the consumers but owned by start_kafka_consumers: consumer.stop()
     # does not close them (that broke restart).
@@ -2604,25 +2640,11 @@ _TOPIC_RETRY_MAX_S = 300.0
 
 
 async def _check_redis_eviction_policy(app_container: Any, logger: logging.Logger) -> None:  # noqa: ANN401
-    """Tell the admin when Redis may evict the keys indexing keeps there (replay set, pause counters, budgets).
+    """Tell the admin when Redis may evict the keys indexing keeps there (replay set, pause counters, budgets), and
+    stop the start on an ``allkeys-*`` policy. The result is also what ``/health`` reports."""
+    from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
-    Reads the Redis the replay set is written to (the configuration service's Redis config, which is also what the
-    record handler uses under the PostgreSQL broker). Best effort: a Redis that cannot be read leaves the warning
-    unset and indexing starts anyway.
-    """
-    from app.modules.indexing.replay_set import check_eviction_policy
-    from app.services.vector_db.rebuild_state import redis_from_config_service
-
-    redis = None
-    try:
-        redis = await redis_from_config_service(app_container.config_service())
-        await check_eviction_policy(redis, logger)
-    except Exception as exc:
-        logger.warning("Redis eviction policy not checked: %s", type(exc).__name__)
-    finally:
-        if redis is not None:
-            with contextlib.suppress(Exception):
-                await redis.aclose()
+    await check_main_redis_eviction_policy(app_container.config_service(), logger, "indexing")
 
 
 def warn_if_deferral_fields_write(logger: logging.Logger) -> None:
@@ -3155,6 +3177,12 @@ async def _bind_fleet_state(app_container: Any, logger: logging.Logger) -> Fleet
     # Trial leases are renewed from this (main) loop, so a stall of the worker loop cannot lapse one.
     get_trial_renewer().start()
     logger.info("Fleet breaker and pause budget bound to Redis (namespace %r)", fleet.namespace)
+    if uses_pg_state():
+        # The state Redis is in-process here (PostgreSQL as KV store and broker): the send budget is this process's own.
+        logger.warning(
+            "The per-document send cap is kept in this process (REDIS_MODE=postgres): with several indexing replicas "
+            "each allows its own 3 sends, and a restart starts every document's budget again"
+        )
     return fleet
 
 
@@ -3170,6 +3198,21 @@ def _on_worker_loop(worker: WorkerLoop, work: Callable[[], Awaitable[object]]) -
     return run
 
 
+async def _send_hold_notice(producer: Any, document: dict[str, Any]) -> bool:  # noqa: ANN401
+    """Publish a provider hold notice in its own org, so it can be signed (and is not dropped where the envelope is
+    enforced), in the shape a signature covers whole."""
+    from app.core.org_context import for_org
+    from app.services.notification.notification_service import notification_message
+
+    org = document.get("orgId")
+    if not org:
+        # A hold re-indexed without its org cannot be told to anyone (no consumer delivers it): handled, not retried.
+        return True
+    key = f"{document.get('type')}-{get_epoch_timestamp_in_ms()}"
+    with for_org(org, job="provider_hold_notice"):
+        return bool(await producer.send_message(topic=Topic.NOTIFICATION.value, message=notification_message(document, org), key=key))
+
+
 async def _run_provider_hold_leader(
     fleet: FleetRedis,
     concurrency_manager: IDistributedLeaseManager | None,
@@ -3183,8 +3226,7 @@ async def _run_provider_hold_leader(
     owner = f"provider_hold:{uuid4().hex}"
 
     async def send(document: dict[str, Any]) -> bool:
-        key = f"{document.get('type')}-{get_epoch_timestamp_in_ms()}"
-        return bool(await producer.send_message(topic=Topic.NOTIFICATION.value, message=document, key=key))
+        return await _send_hold_notice(producer, document)
 
     keeper = HoldKeeper(fleet, FleetBreaker(fleet), sender=send, logger=logger)
 
@@ -3238,6 +3280,54 @@ async def stop_kafka_consumers(container: IndexingAppContainer, *, close_worker_
     if hasattr(container, 'kafka_consumers'):
         container.kafka_consumers = []
 
+def _reports_vector_memory(app: FastAPI) -> bool:
+    """One worker process reports the vector store's memory: the only one, or the holder of cell 0."""
+    if _indexing_worker_count() <= 1:
+        return True
+    claim = getattr(app.state, "cell_claim", None)
+    return claim is not None and claim.index == 0
+
+
+def _start_vector_memory_guardrail(app: FastAPI, app_container: IndexingAppContainer, logger: logging.Logger) -> None:
+    """Report the vector store's search working set against its memory at start and every interval.
+
+    Indexing is where the index grows, so its log is where the warning belongs. The
+    reports use their own client on this loop: the consumers' may live on the worker loop.
+    """
+    from app.services.vector_db.layout_autotune.autotuner import LayoutAutotuner
+    from app.services.vector_db.layout_autotune.rebuild_gate import SharedRebuildGate
+    from app.services.vector_db.memory_guardrail import (
+        check_interval_s,
+        run_memory_guardrail,
+    )
+    from app.services.vector_db.vector_db_provider_factory import (
+        VectorDBProviderFactory,
+    )
+
+    app.state.vector_memory_task = None
+    interval_s = check_interval_s()
+    if interval_s is None:
+        return
+    config_service = app_container.config_service()
+
+    async def make_provider() -> Any:  # noqa: ANN401 - IVectorDBService, imported lazily
+        return await VectorDBProviderFactory.create_provider(logger=logger, config_service=config_service)
+
+    app.state.vector_memory_task = spawn_detached(
+        run_memory_guardrail(
+            make_provider,
+            logger=logger,
+            store=os.getenv("VECTOR_DB_TYPE", "qdrant").lower().strip() or "qdrant",
+            interval_s=interval_s,
+            should_run=lambda: _reports_vector_memory(app),
+            # A short report moves the layout one step toward fitting (docs/deployment/vector-storage-autotune.md).
+            # The rebuild claim is shared, since every indexing pod runs this.
+            observers=(LayoutAutotuner(logger, rebuild_gate=SharedRebuildGate(config_service)),),
+        ),
+        name="vector-db-memory",
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Lifespan context manager for FastAPI"""
@@ -3284,6 +3374,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         reserve_embedding_cpus=await is_local_cpu_embedding_configured(
             app_container.config_service(), logger
         ),
+        # Indexing admits work first in this container, so it alone slows
+        # down for code sandbox runs waiting for memory; parsing and Docling
+        # would brake the same parse a second time.
+        yield_signal=YieldSignal.open_default(role="indexing governor"),
         remote_parse_slots=remote_parse_concurrency(),
     )
     app.state.governor = governor
@@ -3322,6 +3416,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.services.permissions.wiring import register_viewer_scope_version
 
     await register_viewer_scope_version(app_container.config_service(), logger)
+    from app.services.permissions.wiring import register_permission_epochs
+
+    await register_permission_epochs(app_container.config_service(), logger)
     from app.services.permissions.wiring import register_scope_generation
 
     await register_scope_generation(app_container.config_service(), logger)
@@ -3393,6 +3490,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             run_scope_sweep_loop(app_container, graph_provider, _all_org_ids)
         )
 
+    app.state.pdf_page_limit_audit_task = spawn_detached(run_pdf_page_limit_audit_once(app_container, graph_provider))
+    _start_vector_memory_guardrail(app, app_container, logger)
+
     # On every store, not only Neo4j: on the loop records are indexed on, beside the
     # consumers whose slot use (process-wide, see LLMGateway) it yields to. The class-units
     # backfill too: it embeds through their VectorStore, whose clients belong to that loop.
@@ -3428,6 +3528,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             raise
         except Exception as e:
             logger.warning(f"❌ Error stopping telemetry pusher: {e}")
+
+    vector_memory_task = getattr(app.state, "vector_memory_task", None)
+    if vector_memory_task:
+        vector_memory_task.cancel()
+        try:
+            await vector_memory_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"Error during vector memory guardrail shutdown: {str(e)}")
 
     # Cancel background recovery if it's still running.
     recovery_task = getattr(app.state, "recovery_task", None)
@@ -3710,6 +3820,8 @@ async def health_check(request: Request) -> JSONResponse:
                 container.logger().warning("Resource governor stats failed: %s", stats_error)
                 content["resource_governor"] = {"error": "unavailable"}
         from app.modules.parse_engine import wiring as parse_wiring
+
+        content["spool"] = spool_status()
 
         if parse_wiring.classes_enabled():
             # Per cost class: how many wait, how many run, how long the oldest waiter has waited.

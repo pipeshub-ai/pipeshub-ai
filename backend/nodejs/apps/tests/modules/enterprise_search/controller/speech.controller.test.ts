@@ -81,12 +81,26 @@ describe('SpeechController', () => {
       sinon.stub(axios, 'get').resolves({ status: 500, data: { detail: 'broken' } })
       const res = makeRes()
 
-      await getSpeechCapabilities(appConfig)(makeReq(), res, sinon.stub())
+      await getSpeechCapabilities(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
 
       expect(res.status.calledWith(500)).to.be.true
       const body = res.json.firstCall.args[0]
       expect(JSON.stringify(body)).to.not.include('broken')
       expect(body.detail).to.include('check the speech settings')
+    })
+
+    it("should keep the words of a refusal the service sends as a structured detail", async () => {
+      sinon.stub(axios, 'get').resolves({
+        status: 403,
+        data: { detail: { code: 'REQUEST_NOT_ALLOWED', message: 'This request is not allowed right now. Ask your admin.' } },
+      })
+      const res = makeRes()
+      const next = sinon.stub()
+
+      await getSpeechCapabilities(appConfig)(makeReq(), res, next)
+
+      expect(res.status.calledWith(403)).to.be.true
+      expect(res.json.firstCall.args[0].detail).to.equal('This request is not allowed right now. Ask your admin.')
     })
 
     it('should keep a resolved 4xx message and its status', async () => {
@@ -96,7 +110,7 @@ describe('SpeechController', () => {
       })
       const res = makeRes()
 
-      await getSpeechCapabilities(appConfig)(makeReq(), res, sinon.stub())
+      await getSpeechCapabilities(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
 
       expect(res.status.calledWith(409)).to.be.true
       expect(res.json.firstCall.args[0].detail).to.equal('No speech provider is set up yet.')
@@ -173,7 +187,7 @@ describe('SpeechController', () => {
       const stub = sinon.stub(axios, 'get').resolves({ status: 200, data: {} })
       const req = makeReq()
 
-      await getSpeechCapabilities(appConfig)(req, makeRes(), sinon.stub())
+      await getSpeechCapabilities(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       const headers = stub.firstCall.args[1]?.headers as Record<string, string>
       expect(headers).to.not.have.property('host')
@@ -187,7 +201,7 @@ describe('SpeechController', () => {
       const stub = sinon.stub(axios, 'get').resolves({ status: 200, data: {} })
       const req = makeReq({ headers: { 'x-multi': ['a', 'b'], authorization: 'Bearer t' } })
 
-      await getSpeechCapabilities(appConfig)(req, makeRes(), sinon.stub())
+      await getSpeechCapabilities(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       const headers = stub.firstCall.args[1]?.headers as Record<string, string>
       expect(headers['x-multi']).to.equal('a, b')
@@ -197,7 +211,7 @@ describe('SpeechController', () => {
       const stub = sinon.stub(axios, 'get').resolves({ status: 200, data: {} })
       const req = makeReq({ headers: { 'x-null': null, 'x-undef': undefined, authorization: 'Bearer t' } })
 
-      await getSpeechCapabilities(appConfig)(req, makeRes(), sinon.stub())
+      await getSpeechCapabilities(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       const headers = stub.firstCall.args[1]?.headers as Record<string, string>
       expect(headers).to.not.have.property('x-null')
@@ -243,7 +257,7 @@ describe('SpeechController', () => {
       })
       const res = makeRes()
 
-      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub())
+      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
 
       expect(res.setHeader.calledWith('Content-Type', 'application/octet-stream')).to.be.true
     })
@@ -256,7 +270,7 @@ describe('SpeechController', () => {
       })
       const res = makeRes()
 
-      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub())
+      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
 
       const setHeaderCalls = res.setHeader.getCalls().map((c: any) => c.args[0])
       expect(setHeaderCalls).to.not.include('X-TTS-Provider')
@@ -272,7 +286,7 @@ describe('SpeechController', () => {
       })
       const res = makeRes()
 
-      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub())
+      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
 
       expect(res.status.calledWith(400)).to.be.true
       expect(res.json.calledOnce).to.be.true
@@ -287,7 +301,7 @@ describe('SpeechController', () => {
       })
       const res = makeRes()
 
-      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub())
+      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
 
       expect(res.status.calledWith(500)).to.be.true
       const body = res.json.firstCall.args[0]
@@ -304,7 +318,7 @@ describe('SpeechController', () => {
       })
       const res = makeRes()
 
-      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub())
+      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
 
       expect(res.status.calledWith(500)).to.be.true
       // The service's own words described its internals; the reader gets advice.
@@ -321,7 +335,7 @@ describe('SpeechController', () => {
       })
       const res = makeRes()
 
-      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub())
+      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
 
       expect(res.status.calledWith(502)).to.be.true
       const body = res.json.firstCall.args[0]
@@ -337,7 +351,7 @@ describe('SpeechController', () => {
       })
       const res = makeRes()
 
-      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub())
+      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
 
       expect(res.json.firstCall.args[0].detail).to.include('read this message aloud')
     })
@@ -360,7 +374,7 @@ describe('SpeechController', () => {
       })
       const body = { text: 'hello', voice: 'alloy' }
 
-      await synthesizeSpeech(appConfig)(makeReq({ body }), makeRes(), sinon.stub())
+      await synthesizeSpeech(appConfig)(makeReq({ body }), makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[1]).to.deep.equal(body)
     })
@@ -372,7 +386,7 @@ describe('SpeechController', () => {
         headers: {},
       })
 
-      await synthesizeSpeech(appConfig)(makeReq({ body: undefined }), makeRes(), sinon.stub())
+      await synthesizeSpeech(appConfig)(makeReq({ body: undefined }), makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[1]).to.deep.equal({})
     })
@@ -467,7 +481,7 @@ describe('SpeechController', () => {
         body: { language: 'es' },
       })
 
-      await transcribeAudio(appConfig)(req, makeRes(), sinon.stub())
+      await transcribeAudio(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       // The form data is the second arg; language should be appended
       expect(stub.calledOnce).to.be.true
@@ -480,7 +494,7 @@ describe('SpeechController', () => {
         body: { language: 42 },
       })
 
-      await transcribeAudio(appConfig)(req, makeRes(), sinon.stub())
+      await transcribeAudio(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
       // No error — just verifying it doesn't crash
     })
 
@@ -491,7 +505,7 @@ describe('SpeechController', () => {
         body: {},
       })
 
-      await transcribeAudio(appConfig)(req, makeRes(), sinon.stub())
+      await transcribeAudio(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
     })
 
     it('should hide a resolved 5xx service message behind plain advice', async () => {
@@ -502,7 +516,7 @@ describe('SpeechController', () => {
       })
       const res = makeRes()
 
-      await transcribeAudio(appConfig)(req, res, sinon.stub())
+      await transcribeAudio(appConfig)(req, res, sinon.stub<unknown[]>())
 
       expect(res.status.calledWith(500)).to.be.true
       const body = res.json.firstCall.args[0]
@@ -521,7 +535,7 @@ describe('SpeechController', () => {
       })
       const res = makeRes()
 
-      await transcribeAudio(appConfig)(req, res, sinon.stub())
+      await transcribeAudio(appConfig)(req, res, sinon.stub<unknown[]>())
 
       expect(res.status.calledWith(413)).to.be.true
     })
@@ -551,7 +565,7 @@ describe('SpeechController', () => {
         body: {},
       })
 
-      await transcribeAudio(appConfig)(req, makeRes(), sinon.stub())
+      await transcribeAudio(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       const passedHeaders = stub.firstCall.args[2]?.headers as Record<string, string>
       // The original content-type is deleted; form-data library sets its own
@@ -567,11 +581,11 @@ describe('SpeechController', () => {
     it('for a 4xx or 5xx it passes on', async () => {
       const logs = levels()
       sinon.stub(axios, 'post').resolves({ status: 500, data: { detail: 'tts broke for alice@example.com' }, headers: {} })
-      await synthesizeSpeech(appConfig)(makeReq(), makeRes(), sinon.stub())
+      await synthesizeSpeech(appConfig)(makeReq(), makeRes(), sinon.stub() as any)
       sinon.restore()
       const logs2 = levels()
       sinon.stub(axios, 'get').resolves({ status: 409, data: { detail: 'no provider' } })
-      await getSpeechCapabilities(appConfig)(makeReq(), makeRes(), sinon.stub())
+      await getSpeechCapabilities(appConfig)(makeReq(), makeRes(), sinon.stub() as any)
       expect([...logs, ...logs2].map((stub) => stub.callCount)).to.deep.equal([0, 0, 0, 0, 0, 0, 0, 0])
     })
 

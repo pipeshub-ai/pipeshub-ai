@@ -1,10 +1,12 @@
 import asyncio
 import contextlib
+import dataclasses
 import hashlib
 import json
 import logging
 import os
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
@@ -22,6 +24,7 @@ from app.config.constants.arangodb import (
     get_mime_type_for_extension,
 )
 from app.config.file_types import Route
+from app.core.org_context import current_org_id
 from app.events.dedup import (
     DedupDecision,
     DuplicateMatch,
@@ -57,8 +60,19 @@ from app.modules.indexing.embed_resume import (
     chain_end_fields,
     cleared_fields,
     end_attempt,
+    is_first_index_vrid,
+    mark_fresh_vrid,
     marker_of,
     may_resume,
+)
+from app.modules.indexing.page_limit import (
+    Keep,
+    LongDocument,
+    Proceed,
+    Refuse,
+    apply_keep,
+    apply_refuse,
+    check_page_limit,
 )
 from app.modules.indexing.parse_now_marker import (
     current_run,
@@ -83,10 +97,11 @@ from app.modules.parsers.code_parser.routing import CodeFileRoute, plan_code_fil
 from app.modules.parsers.code_parser.secret_scan import redact_secrets_bytes
 from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.file_prep import bound_text, needs_preparing, prepare_file
-from app.modules.parsers.pdf.untrusted_pdf import inspect_untrusted_pdf
+from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untrusted_pdf
+from app.modules.parsers.push_origin import record_is_push_origin
 from app.modules.parsers.worker_verdict import worker_gave_up_on
 from app.modules.pipeline import parser_identity
-from app.modules.pipeline.fingerprint import content_revision
+from app.modules.pipeline.fingerprint import content_revision, content_revision_of_file
 from app.modules.pipeline.ingress import StageIngress
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
@@ -122,6 +137,7 @@ from app.services.paid_cache.run import current_run as current_paid_run
 from app.services.paid_cache.run import refresh_requested
 from app.services.parsing.client import ParsingClient
 from app.services.parsing.interface import ParserProvider, UnsupportedFormatError
+from app.services.parsing.text_fallback import INDEXING_NOTE_KEY, is_text_fallback_note
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.resource_governor import reader_tier
@@ -135,13 +151,41 @@ from app.services.vector_db.strategy import (
 )
 from app.utils.cpu_offload import offload_if_large
 from app.utils.error_class import log_failure
-from app.utils.file_signatures import match_metadata_file_signature
+from app.utils.file_signatures import SIGNATURE_BYTES, match_metadata_file_signature
 from app.utils.indexing_timing import note, stage
+from app.utils.spool import SpoolHandle
+from app.utils.table_row_memory import (
+    PreviousRows,
+    end_previous_rows,
+    offer_previous_rows,
+)
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from app.utils.user_errors import RETRY_SCHEDULED, binary_text_file
+from app.utils.user_errors import (
+    INDEXING_NOTE_FIELD,
+    MAX_INDEXED_PDF_PAGES,
+    PDF_PAGE_LIMIT_NOTE,
+    RETRY_SCHEDULED,
+    binary_text_file,
+)
 
 # The readers that take a file's bytes as text, which the .log/.cfg size cap applies to.
 _TEXT_ROUTES = frozenset({Route.TXT, Route.MD, Route.MDX, Route.CODE})
+#: The readers that take a spool file by its path or as a file object, so a large file of these types is never held
+#: whole in memory (the parse jobs carry the path). A reader not here gets the file's bytes. A test pins this set.
+FILE_READING_ROUTES = frozenset({Route.PDF, Route.DOCX, Route.PPTX, Route.XLSX})
+#: A first-bytes look at the start of a file for a JSON object; more than this many bytes of leading space are not skipped.
+_JSON_PROBE_BYTES = 4096
+
+
+def _first_non_space_byte(path: str, chunk: int = 64 * 1024) -> bytes:
+    """The first byte of the file that is not JSON whitespace, or ``b""`` when there is none. Reads in chunks: the
+    leading space can be any length."""
+    with open(path, "rb") as f:
+        while piece := f.read(chunk):
+            rest = piece.lstrip(b" \t\r\n")
+            if rest:
+                return rest[:1]
+    return b""
 
 
 def _record_key(doc: dict[str, Any] | None) -> str | None:
@@ -158,6 +202,15 @@ def _parsed_like(twin: dict[str, Any]) -> dict[str, str]:
     return {"parsingStatus": status} if status in _PARSE_DONE else {}
 
 
+def _is_meaningful_block_data(data: Any) -> bool:  # noqa: ANN401 - a block's data is any JSON value
+    """Whether a block's ``data`` holds something to compare: a blank Notion line has ``""``."""
+    if isinstance(data, str):
+        return bool(data.strip())
+    if isinstance(data, (list, dict)):
+        return bool(data)
+    return data is not None
+
+
 def _is_code_file(mime_type: str | None, code_ext: str | None) -> bool:
     """Whether this record should be parsed as source and projected into the code graph.
 
@@ -170,6 +223,63 @@ def _is_code_file(mime_type: str | None, code_ext: str | None) -> bool:
 
 # Storage cleanups of abandoned virtual record ids still running in the background.
 _ABANDONED_VRID_CLEANUPS: set[asyncio.Task] = set()
+
+#: Whether a PDF whose page count is not known yet stays on the copy it names until the page limit decides. Only a test turns it
+#: off, to show that the half-moved-record matrix fails without it.
+_DEFER_ISOLATION = True
+
+
+@dataclass
+class PageLimitGate:
+    """What the page-limit gate of an event hands back (see ``EventProcessor._gate_page_limit``)."""
+
+    settled: bool = False
+    """The record was kept or refused: the event ends."""
+    md5: str | None = None
+    """The md5 taken of the PDF's bytes, reused by the duplicate check."""
+    skip_over_limit_twins: bool = False
+    """The page count is not known, so only a twin with a recorded count within the limit is reused."""
+    late_check: Callable[[InspectedPdf], Awaitable[bool]] | None = None
+    """Run after the whole-file inspection when the early count could not decide; True when it refused the file."""
+    inspected: InspectedPdf | None = None
+    """The whole-file inspection, when the gate had to take it (a record with an index to protect and no page count)."""
+
+
+async def _with_page_count(inspected: InspectedPdf, label: str) -> InspectedPdf:
+    """``inspected`` with its page count filled in by pdfium when the inspection had none.
+
+    The inspection reads a file only pdfium can open without a count; pdfium counts the very bytes that will be parsed
+    (its rewrite when the file was repaired). Left as it was when that count cannot be taken either.
+    """
+    if inspected.page_count is not None:
+        return inspected
+    from app.modules.parsers.pdf.page_count import count_pdf_pages
+
+    try:
+        counted = await count_pdf_pages(inspected.content, label=label)
+    except PasswordProtectedError:
+        return inspected
+    return dataclasses.replace(inspected, page_count=counted) if isinstance(counted, int) else inspected
+
+
+def keeps_stored_row_text(
+    event_type: str | None, event_data: dict[str, Any], stored_vrid: str | None, org_id: str | None, *, store_only: bool,
+) -> bool:
+    """Whether this delivery's tables keep the row text the stored version already has (``table_row_memory``).
+
+    Only a content update (an update or a reindex of a record that has a stored version) does. A new record has none, a forced
+    reindex (``forceReindex``, or a refresh of paid outputs) asks for every row again, and a store-only run describes nothing.
+    """
+    paid_run = current_paid_run()
+    return bool(
+        event_type in (EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value)
+        and stored_vrid
+        and org_id
+        and not store_only
+        and not event_data.get("forceReindex")
+        and not (paid_run is not None and paid_run.refresh)
+    )
+
 
 class EventProcessor:
     def __init__(
@@ -187,6 +297,8 @@ class EventProcessor:
         self.logger = logger
         self.logger.info("Initializing EventProcessor")
         self.processor = processor
+        # Records whose in-process run began with a plain-text note, until the run ends.
+        self.stale_fallback_notes: dict[str, dict[str, Any]] = {}
         self.graph_provider = graph_provider
         self.config_service = config_service
         # Optional HTTP service clients (used when USE_PARSING_SERVICE=true)
@@ -431,6 +543,8 @@ class EventProcessor:
         record_id: str,
         content: bytes | str | None,
         content_rev: str,
+        *,
+        spool: SpoolHandle | None = None,
     ) -> None:
         """After a same-bytes skip, put back ``parsingStatus`` and ``md5Checksum`` when the write that sent the update
         reset them: a Collection file replaced with the same bytes is saved again with neither (``NOT_STARTED``, no
@@ -442,10 +556,13 @@ class EventProcessor:
             fields: dict[str, Any] = {}
             if record.get("parsingStatus") != ProgressStatus.COMPLETED.value:
                 fields["parsingStatus"] = ProgressStatus.COMPLETED.value
-            if content:  # as `_check_duplicate_by_md5`: no bytes, no checksum
-                data = content.encode("utf-8") if isinstance(content, str) else content
-                md5 = await offload_if_large(self._hash_for_dedup, data, record.get("recordType"), record.get("mimeType"))
-                if record.get("md5Checksum") != md5:
+            if content or spool is not None:  # as `_check_duplicate_by_md5`: no bytes, no checksum
+                if spool is not None:
+                    md5 = await self._spooled_md5(spool, record.get("recordType"), record.get("mimeType"))
+                else:
+                    data = content.encode("utf-8") if isinstance(content, str) else content
+                    md5 = await offload_if_large(self._hash_for_dedup, data, record.get("recordType"), record.get("mimeType"))
+                if md5 and record.get("md5Checksum") != md5:
                     fields["md5Checksum"] = md5
             if not fields:
                 return
@@ -607,25 +724,50 @@ class EventProcessor:
         except Exception as error:  # diagnostic only
             self.logger.warning("Could not record the page count of %s: %s", record_id, error)
 
-    async def _persist_parsing_completed(self, record_doc: dict[str, Any], pages: object, content_rev: str | None = None) -> None:
+    async def _finish_stale_fallback_note(self, record_id: str, *, completed: bool) -> None:
+        """End of an in-process run that began with a plain-text note on the record.
+
+        The note goes once the run completed and did not fall back to text again (a fallback writes its own fresh note,
+        which stays); a run that failed or timed out keeps the explanation of the copy that is still indexed."""
+        doc = self.stale_fallback_notes.pop(record_id, None)
+        noted = getattr(self.processor, "fallback_noted", None)
+        fell_back = isinstance(noted, set) and record_id in noted
+        if isinstance(noted, set):
+            noted.discard(record_id)
+        if doc is not None and completed and not fell_back and is_text_fallback_note(doc.get(INDEXING_NOTE_FIELD)):
+            await self.update_record_fields(doc, {INDEXING_NOTE_FIELD: None})
+
+    async def _persist_parsing_completed(
+        self, record_doc: dict[str, Any], pages: object, content_rev: str | None = None, note: str | None = None,
+    ) -> None:
         """``parsingStatus=COMPLETED``, with the page count the parsing service reported in the same conditional write
         while the record is still on this revision and attempt. When nothing matches, the plain status write runs, as
         before, without a count. ``content_rev`` is the revision of the bytes that were parsed, never the one of the record read
         afterwards: a record that moved to another revision while the service parsed matches nothing."""
-        fields = {"parsingStatus": ProgressStatus.COMPLETED.value}
+        fields: dict[str, Any] = {"parsingStatus": ProgressStatus.COMPLETED.value}
+        # A file read as plain text says so; a later revision the typed parser reads drops the note it left.
+        if note is not None:
+            fields[INDEXING_NOTE_FIELD] = note
+        elif is_text_fallback_note(record_doc.get(INDEXING_NOTE_FIELD)):
+            fields[INDEXING_NOTE_FIELD] = None
         count = page_count_of(pages)
         record_id = _record_key(record_doc)
-        if count is not None and record_id and content_rev is not None:
+        # The note, written or cleared, and the page count belong to the revision that was parsed: they are written
+        # only while the record is still on it. Where that cannot be checked or does not hold, the note field is left
+        # as it is (a newer revision's own fallback may have written it).
+        if (count is not None or INDEXING_NOTE_FIELD in fields) and record_id and content_rev is not None:
             match: dict[str, Any] = {"contentRev": content_rev}
             if not store_only_active():
                 match["indexingStatus"] = ProgressStatus.IN_PROGRESS.value
-            shaped = shape_status_write({**fields, PAGE_COUNT: count})
+            conditional = {**fields, PAGE_COUNT: count} if count is not None else dict(fields)
+            shaped = shape_status_write(conditional)
             try:
                 if await self.graph_provider.update_node_if_unchanged(record_id, CollectionNames.RECORDS.value, shaped, record_doc, match):
                     record_doc.update(shaped)
                     return
             except Exception as error:  # fall back to the plain write
                 self.logger.warning("Could not record the page count of %s with its status: %s", record_id, error)
+            fields.pop(INDEXING_NOTE_FIELD, None)
         await self.update_record_fields(record_doc, fields)
 
     async def _dispatch_pdf_binary(
@@ -635,22 +777,53 @@ class EventProcessor:
         record_version: int,
         connector: str,
         org_id: str,
-        pdf_binary: bytes,
+        pdf_binary: bytes | None,
         virtual_record_id: str,
         event_type: str | None = None,
         prev_virtual_record_id: str | None = None,
         content_rev: str | None = None,
+        after_inspection: Callable[[InspectedPdf], Awaitable[bool]] | None = None,
+        inspected: InspectedPdf | None = None,
+        leave_old_copy: Callable[[], Awaitable[None]] | None = None,
+        spool: SpoolHandle | None = None,
     ) -> AsyncGenerator[PipelineEvent, None]:
         """Route PDF bytes to OCR, pdfplumber+OpenCV, or Docling — whichever the
         existing PDF pipeline would pick for a native PDF.
+
+        ``spool`` is the record's spool file, given instead of ``pdf_binary`` for a large download. The inspection
+        reads it into bytes for its own length; only the layout parser then takes the file by its path, and it does
+        so for a file the inspection did not rewrite. The OCR and Docling legs take bytes, so a file that goes there
+        is held for them.
+
+        ``after_inspection`` receives the inspected PDF and returns True when it refused the file (the page limit).
+        ``inspected`` is an inspection the caller already took of these bytes: it is used as is, and ``after_inspection``
+        is not run on it (the caller decided on it).
         """
         self.logger.debug("Checking if PDF needs OCR processing")
-        inspected = await inspect_untrusted_pdf(pdf_binary, label=record_name)
+        already_decided = inspected is not None and isinstance(inspected.page_count, int)
+        if inspected is None:
+            to_inspect = pdf_binary if spool is None else await asyncio.to_thread(spool.read_bytes)
+            inspected = await inspect_untrusted_pdf(to_inspect, label=record_name)
+            del to_inspect
+        if not already_decided and after_inspection is not None:
+            # A file only pdfium can open has no count from the inspection: take it from pdfium, so the page limit
+            # decides before anything is persisted or indexed.
+            inspected = await _with_page_count(inspected, record_name)
+        if not already_decided and after_inspection is not None and await after_inspection(inspected):
+            # The check refused the file: it has written the status and taken back the index.
+            yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+            yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+            return
+        if leave_old_copy is not None:
+            await leave_old_copy()
         # The count of the bytes that are parsed (the pdfium rewrite when the file was repaired), written once per revision.
         await self._write_page_count(record_id, content_rev, inspected.page_count)
         # Every parser below reads the bytes that passed inspection.
         pdf_binary = inspected.content
         needs_ocr = inspected.needs_ocr
+        pdf_size = len(pdf_binary)
+        # The layout parser reads the file itself when the bytes that passed inspection are the file's own.
+        from_file = spool is not None and not inspected.repaired
         self.logger.debug("OCR requirement: %s", 'YES - Using OCR handler' if needs_ocr else 'NO - Using layout parser')
 
         if needs_ocr:
@@ -677,16 +850,18 @@ class EventProcessor:
         # local layout parser reads it instead.
         use_pdfplumber = os.environ.get("ENABLE_PDFPLUMBER_PROCESSOR", "false").lower() == "true"
         docling_unavailable: DoclingUnavailableError | None = None
+        docling_attempted = False
         if use_pdfplumber:
             self.logger.debug("Using PdfPlumber+OpenCV processor (ENABLE_PDFPLUMBER_PROCESSOR=true)")
-        elif not within_docling_size_limit(len(pdf_binary)):
+        elif not within_docling_size_limit(pdf_size):
             self.logger.debug("PDF is larger than Docling accepts; using the PdfPlumber+OpenCV processor")
-        elif not docling_takes(len(pdf_binary), inspected.page_count):
+        elif not docling_takes(pdf_size, inspected.page_count):
             self.logger.debug(
                 "PDF has %d pages, more than Docling takes (%s=%d); using the PdfPlumber+OpenCV processor",
                 inspected.page_count, MAX_PAGES_ENV, docling_max_pages(),
             )
         else:
+            docling_attempted = True
             docling_failed = False
             yielded = False
             try:
@@ -732,6 +907,10 @@ class EventProcessor:
                 # The processor already wrote index.parse_fallback for this sentinel.
                 self.logger.debug("Docling could not read the PDF; using the PdfPlumber+OpenCV processor")
 
+        if from_file and not docling_attempted:
+            # Nothing else reads these bytes: the layout parser takes the file, so the copy the inspection made goes.
+            pdf_binary = None
+            inspected = dataclasses.replace(inspected, content=b"")
         parsed = False
         retry: DoclingUnavailableError | None = None
         try:
@@ -742,6 +921,7 @@ class EventProcessor:
                 virtual_record_id=virtual_record_id,
                 event_type=event_type,
                 prev_virtual_record_id=prev_virtual_record_id,
+                **self._spool_kw(spool if from_file else None),
             ):
                 if event.event == IndexingEvent.PARSING_COMPLETE:
                     parsed = True
@@ -810,7 +990,8 @@ class EventProcessor:
         """Hand the now-searchable record to the stage runtime."""
         if self.stage_ingress is None:
             raise RuntimeError("the pipeline stage runtime is not wired into this EventProcessor")
-        _ = await self.stage_ingress.on_indexed(record, trigger=event_type, defer_classify=defer_classify)
+        with stage("stages.handoff"):
+            _ = await self.stage_ingress.on_indexed(record, trigger=event_type, defer_classify=defer_classify)
 
     @staticmethod
     def _scans_for_secrets(record_type: str | None, *, reads_as_code_file: bool) -> bool:
@@ -862,6 +1043,8 @@ class EventProcessor:
         is_code: bool = False,
         file_path: str | None = None,
         content_rev: str | None = None,
+        late_page_limit: Callable[[InspectedPdf], Awaitable[bool]] | None = None,
+        leave_old_copy: Callable[[], Awaitable[None]] | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
         """New orchestration path: parse → index → enrich via standalone services.
 
@@ -896,7 +1079,9 @@ class EventProcessor:
             provider=provider,
             file_path=file_path,
         )
-        # The parsing service has the file; the blocks are what is left to index.
+        # The parsing service has the file; the blocks are what is left to index. The bytes are kept only until the page limit has
+        # decided, when it still has to (a parser that reports no page count is counted by pdfium on them).
+        held_for_count = file_content if late_page_limit is not None else None
         file_content = None
         block_container = parse_result.block_container
         if block_container is None:
@@ -918,6 +1103,29 @@ class EventProcessor:
             len(block_container.blocks),
         )
 
+        parsed_pages = (parse_result.metadata or {}).get("page_count")
+        if late_page_limit is not None and not isinstance(parsed_pages, int) and held_for_count:
+            # The parser gave no count (pdfplumber leaves it out for a file it cannot open): the decision is not final yet, so
+            # pdfium counts the bytes, as it does in process. Only when every counter fails is "proceed" the final decision.
+            parsed_pages = (
+                await _with_page_count(
+                    InspectedPdf(content=bytes(held_for_count), needs_ocr=False, repaired=False, page_count=None), record_name
+                )
+            ).page_count
+        held_for_count = None
+        if late_page_limit is not None and isinstance(parsed_pages, int) and await late_page_limit(
+            InspectedPdf(content=b"", needs_ocr=False, repaired=False, page_count=parsed_pages)
+        ):
+            # The page limit refused the file, as the whole-file inspection does on the in-process path: it has written the
+            # status and taken back the index, and nothing the parse produced is persisted or indexed.
+            yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+            yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+            return
+        if leave_old_copy is not None:
+            # The page limit let the file through, or no counter could count it (the documented hole): only now does the record
+            # leave its old copy.
+            await leave_old_copy()
+
         record_doc = await self.graph_provider.get_document(
             record_id,
             CollectionNames.RECORDS.value,
@@ -928,7 +1136,10 @@ class EventProcessor:
         if record_doc is None:
             raise RecordDeletedError(record_id)
 
-        await self._persist_parsing_completed(record_doc, (parse_result.metadata or {}).get("page_count"), content_rev)
+        # The count the page limit decided on (the parser's, else pdfium's), so the record carries it for the growth check.
+        await self._persist_parsing_completed(
+            record_doc, parsed_pages, content_rev, (parse_result.metadata or {}).get(INDEXING_NOTE_KEY),
+        )
 
         yield PipelineEvent(
             event=IndexingEvent.PARSING_COMPLETE,
@@ -1124,16 +1335,17 @@ class EventProcessor:
         success = False
         try:
             async with leaving_vrid(self.graph_provider, record_id, left_vrid, self.logger) if leaving else contextlib.nullcontext():
-                if attempt_start and "indexingStatus" in fields:
-                    success = await self.graph_provider.write_attempt_start(record_id, fields)
-                elif sets_revision:
-                    success = await write_with_revision_rule(self.graph_provider, record_id, CollectionNames.RECORDS.value, fields)
-                else:
-                    success = await self.graph_provider.update_node(
-                        record_id,
-                        CollectionNames.RECORDS.value,
-                        fields,
-                    )
+                with stage("graph.attempt_start" if attempt_start else "graph.record_write"):
+                    if attempt_start and "indexingStatus" in fields:
+                        success = await self.graph_provider.write_attempt_start(record_id, fields)
+                    elif sets_revision:
+                        success = await write_with_revision_rule(self.graph_provider, record_id, CollectionNames.RECORDS.value, fields)
+                    else:
+                        success = await self.graph_provider.update_node(
+                            record_id,
+                            CollectionNames.RECORDS.value,
+                            fields,
+                        )
         except Exception as e:
             if not success:
                 raise
@@ -1208,18 +1420,69 @@ class EventProcessor:
 
 
 
+    @staticmethod
+    def _spool_kw(spool: SpoolHandle | None) -> dict[str, SpoolHandle]:
+        """``spool_handle=`` for a reader that takes the file, nothing for one that takes bytes (so a reader called with
+        bytes sees exactly the arguments it always did)."""
+        return {} if spool is None else {"spool_handle": spool}
+
+    @staticmethod
+    def _raise_if_spooled_office_encrypted(spool: SpoolHandle, extension: str | None, mime_type: str | None) -> None:
+        """``raise_if_password_protected_office`` of the spool file, over a read-only map: the check reads the header
+        and the directory of the container, so the rest of the file is never loaded."""
+        with spool.mapped() as view:
+            raise_if_password_protected_office(view, extension=extension, mime_type=mime_type)
+
+    def _reads_from_file(
+        self, dispatch: Any, spool: SpoolHandle, *, scans_for_secrets: bool  # noqa: ANN401 - the file dispatch, or None
+    ) -> bool:
+        """Whether this record's parse reads its spool file in place (the other readers are given its bytes).
+
+        Only the in-process readers of a type that opens a file: a record that is scanned for secrets, rewritten
+        before parsing, sent to the parsing service or empty is read into bytes first, as it always was."""
+        return (
+            dispatch is not None
+            and dispatch.route in FILE_READING_ROUTES
+            and spool.size > 0
+            and not scans_for_secrets
+            and not needs_preparing(dispatch.file_type)
+            and not self._use_service_pipeline()
+        )
+
+    async def _spooled_md5(self, spool: SpoolHandle, record_type: str | None, mime_type: str | None) -> str | None:
+        """``_hash_for_dedup`` of the spool file's bytes, taken in a thread in pieces: the same value, no whole-file
+        buffer for the content that is not normalised first (everything but HTML and a JSON object)."""
+        record_type_html = record_type in {"CONFLUENCE_PAGE", "CONFLUENCE_BLOGPOST", "COMMENT", "INLINE_COMMENT"}
+
+        def work() -> str | None:
+            head = spool.read_head(_JSON_PROBE_BYTES)
+            first = _first_non_space_byte(spool.path)
+            # A JSON object after any amount of leading space, or a file of nothing but space, is what the normaliser
+            # rewrites (or empties): hashing the raw file would give the spool path a different value from the bytes.
+            starts_object = first in (b"{", b"")
+            # A byte-order mark or a NUL in the first bytes is UTF-16/32 text (or a BOM'd UTF-8): the normaliser decodes
+            # it before it looks, so it takes the bytes.
+            maybe_other_encoding = head.startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")) or b"\x00" in head[:4]
+            if "html" in (mime_type or "").lower() or record_type_html or starts_object or maybe_other_encoding:
+                return self._hash_for_dedup(spool.read_bytes(), record_type, mime_type)
+            return spool.hash_file(hashlib.md5)
+
+        return await asyncio.to_thread(work)
+
     def _hash_for_dedup(
         self,
         content: bytes,
         record_type: str | None = None,
         mime_type: str | None = None,
-    ) -> str:
-        """Normalise then hash, as one synchronous unit for ``offload_if_large``."""
-        return hashlib.md5(
-            self._normalize_content_for_dedup(
-                content=content, record_type=record_type, mime_type=mime_type
-            )
-        ).hexdigest()
+    ) -> str | None:
+        """Normalise then hash, as one synchronous unit for ``offload_if_large``.
+
+        ``None`` when nothing is left to compare: every blank page would otherwise share one hash, and so one virtual record.
+        """
+        normalized = self._normalize_content_for_dedup(content=content, record_type=record_type, mime_type=mime_type)
+        if not normalized:
+            return None
+        return hashlib.md5(normalized).hexdigest()
 
     def _normalize_content_for_dedup(
         self,
@@ -1248,10 +1511,7 @@ class EventProcessor:
                     tag.attrs.pop("data-emoji-id", None)
                     tag.attrs.pop("data-emoji-fallback", None)
                 text = soup.get_text(separator="\n", strip=True)
-                if text:
-                    return text.encode("utf-8")
-                # self.info(f"🔍 HTML normalized for dedup: {text}")  
-                return content    
+                return text.encode("utf-8")
             except Exception as e:
                 # No text: a UnicodeDecodeError's args carry the document's bytes.
                 log_failure(self.logger, "index.dedup_normalize_failed", e, level=logging.WARNING, include_error_text=False)
@@ -1263,15 +1523,19 @@ class EventProcessor:
 
             if "block_groups" in parsed or "blocks" in parsed:
                 parts: list[str] = []
+                meaningful = False
                 for bg in parsed.get("block_groups", []):
                     if bg.get("data") is not None:
                         parts.append(json.dumps(bg["data"], sort_keys=True, default=str))
+                        meaningful = meaningful or _is_meaningful_block_data(bg["data"])
                 for b in parsed.get("blocks", []):
                     if b.get("data") is not None:
                         parts.append(json.dumps(b["data"], sort_keys=True, default=str))
-                if parts:
-                    return "\n".join(parts).encode("utf-8")
-                return content
+                        meaningful = meaningful or _is_meaningful_block_data(b["data"])
+                # Emptiness is judged apart from `parts`, so a page with any data hashes exactly as before.
+                if not meaningful:
+                    return b""
+                return "\n".join(parts).encode("utf-8")
             return json.dumps(parsed, sort_keys=True, default=str).encode("utf-8")
         except (json.JSONDecodeError, Exception):
             return content
@@ -1343,6 +1607,223 @@ class EventProcessor:
             return False
         return self._resolve_write_collection(duplicate_doc) == current_collection
 
+    async def _gate_page_limit(
+        self,
+        *,
+        record: Mapping[str, Any],
+        doc: dict[str, Any],
+        record_id: str,
+        org_id: str | None,
+        file_content: Any,  # noqa: ANN401 - the event's content: bytes for a file, text for some record types
+        content_rev: str | None,
+        record_type: str | None,
+        mime_type: str | None,
+        event_data: dict[str, Any],
+        dispatch: Any,  # noqa: ANN401 - the file dispatch (route) of the event, None when it has none
+        store_only: bool,
+        embed_marker: Any,  # noqa: ANN401 - the embed-resume marker of the run, if any
+        spool: SpoolHandle | None = None,
+    ) -> PageLimitGate:
+        """The page limit of one event, the only place the event handler applies it (the first of two checks).
+
+        A PDF over the limit is kept or refused here, before dedup, resume and the IN_PROGRESS write: the returned gate is
+        ``settled`` and the caller ends the event. Otherwise the gate carries what the rest of the event needs: the md5 taken
+        of the bytes, whether a twin of unknown size may be reused, and, when the pages could not be counted yet, the check
+        that runs after the whole-file inspection (``late_check``). Anything that is not a PDF passes untouched.
+        """
+        if not (
+            not store_only
+            and dispatch is not None
+            and dispatch.route is Route.PDF
+            and (spool is not None or (isinstance(file_content, (bytes, bytearray)) and file_content))
+        ):
+            return PageLimitGate()
+        # The page count and the inspection take bytes: a spooled PDF is read for the length of this check only.
+        content = await asyncio.to_thread(spool.read_bytes) if spool is not None else bytes(file_content)
+        # This frame can outlive the call (a logged traceback keeps its callers' frames): it holds no reference to the
+        # event's own buffer, which the handler drops when parsing completes.
+        del file_content
+        md5 = await offload_if_large(self._hash_for_dedup, content, record_type, mime_type)
+        long_doc = LongDocument(
+            record_id=record_id,
+            snapshot=record,
+            # With no org in the event, the org the message is bound to. Nothing bound raises, so the event fails and is
+            # retried: an empty org would look up nothing and could take back an index that is there.
+            org_id=org_id or current_org_id(),
+            content=content,
+            content_rev=content_rev,
+            md5=md5,
+            force_reindex=bool(event_data.get("forceReindex")),
+            host=self,
+            released_vrid=event_data.get("virtualRecordId"),
+        )
+        decision = await check_page_limit(long_doc)
+        inspected: InspectedPdf | None = None
+        service = self._use_service_pipeline()
+        if isinstance(decision, Proceed) and decision.pages is None and decision.keep_eligible and not service:
+            # The count could not be taken and the record has an index to protect. The whole-file inspection decides
+            # now, before the record or its virtual record id is written: a keep then leaves everything as it was, and a
+            # file within the limit goes on to be indexed from this same inspection.
+            inspected = await _with_page_count(
+                await inspect_untrusted_pdf(content, label=doc.get("recordName") or record_id),
+                doc.get("recordName") or record_id,
+            )
+            decision = await check_page_limit(
+                LongDocument(
+                    record_id=record_id,
+                    snapshot=record,
+                    org_id=long_doc.org_id,
+                    content=None,
+                    content_rev=content_rev,
+                    md5=md5,
+                    force_reindex=long_doc.force_reindex,
+                    inspected=inspected,
+                    keep_eligible=True,
+                    host=self,
+                )
+            )
+        del content
+        if isinstance(decision, (Keep, Refuse)):
+            if isinstance(decision, Keep):
+                pending = keep_old_copy.pending_of(doc)
+                if pending and pending != record.get("virtualRecordId"):
+                    # An earlier attempt named a replacement copy: a kept record waits for none, and it is released.
+                    await self._clear_pending(doc)
+                    await self._release_pending_copy(org_id, pending)
+                await apply_keep(long_doc, decision)
+            else:
+                await apply_refuse(long_doc, decision)
+            if embed_marker:
+                await self._discard_embed_marker(doc, embed_marker, org_id)
+            await notify_record_indexed(
+                connector_name=doc.get("connectorName"),
+                connector_id=doc.get("connectorId"),
+                external_record_group_id=doc.get("externalGroupId"),
+                org_id=org_id,
+            )
+            return PageLimitGate(settled=True)
+        # A second decision on a gate inspection that gave no count is Proceed with the default flag: the record's
+        # keep-eligibility, decided before the inspection, stands for the late check that follows it.
+        long_doc.keep_eligible = decision.keep_eligible or inspected is not None
+        long_doc.content = None  # the late check reads the inspected file, and the bytes are not kept for the whole event
+        # The page count of a file that goes on to be parsed is written by the parse (``_write_page_count``,
+        # ``_persist_parsing_completed``), tied to the revision it was taken from: not here.
+        if decision.clear_note:
+            self._require_persisted(
+                await self.update_record_fields(doc, {"indexingNote": None}),
+                "Failed to clear the page-limit note of record",
+                doc,
+            )
+        counted = decision.pages is not None or (inspected is not None and isinstance(inspected.page_count, int))
+        gate = PageLimitGate(md5=md5, skip_over_limit_twins=not counted, inspected=inspected)
+        if not counted:
+
+            async def late_check(inspected: InspectedPdf) -> bool:
+                late = LongDocument(
+                    record_id=record_id,
+                    snapshot=record,
+                    org_id=long_doc.org_id,
+                    content=None,
+                    content_rev=content_rev,
+                    md5=md5,
+                    force_reindex=long_doc.force_reindex,
+                    inspected=inspected,
+                    keep_eligible=long_doc.keep_eligible,
+                    host=self,
+                    released_vrid=long_doc.released_vrid,
+                )
+                late_decision = await check_page_limit(late)
+                if isinstance(late_decision, Refuse):
+                    await apply_refuse(late, late_decision)
+                    return True
+                if isinstance(late_decision, Keep):
+                    # The count arrives after the run marked the record IN_PROGRESS (the parser's on the parsing-service
+                    # path, pdfium's on the parsed bytes in process), so what the event found is put back, and only while the
+                    # record still carries the revision this run wrote. A record that moved on is left to its writer.
+                    still_ours = await self._put_back_kept_record(
+                        record=record, doc=doc, record_id=record_id, content_rev=content_rev, org_id=long_doc.org_id,
+                        keep=late_decision, md5=md5, force_reindex=long_doc.force_reindex,
+                    )
+                    if embed_marker and still_ours:
+                        await self._discard_embed_marker(doc, embed_marker, org_id)
+                    await notify_record_indexed(
+                        connector_name=doc.get("connectorName"),
+                        connector_id=doc.get("connectorId"),
+                        external_record_group_id=doc.get("externalGroupId"),
+                        org_id=org_id,
+                    )
+                    return True
+                if isinstance(late_decision, Proceed) and late_decision.clear_note:
+                    self._require_persisted(
+                        await self.update_record_fields(doc, {"indexingNote": None}),
+                        "Failed to persist the page-limit note of record",
+                        doc,
+                    )
+                return False
+
+            gate.late_check = late_check
+        return gate
+
+    async def _put_back_kept_record(
+        self, *, record: Mapping[str, Any], doc: dict[str, Any], record_id: str, content_rev: str | None, org_id: str,
+        keep: Keep, md5: str | None, force_reindex: bool,
+    ) -> bool:
+        """Keep, after the run marked the record IN_PROGRESS: put the record back as the event found it. True while the run
+        owned it.
+
+        The record has not left the copy it names (the virtual record id is only changed once the page limit lets the file
+        through, ``leave_old_copy``), so what is put back is the status the run wrote, and a replacement copy pending under
+        another id is dropped and released. A record that has moved on (a newer revision, or another id) is left to its writer.
+        """
+        # A read that fails raises, so the event is retried: it is not a record that moved on.
+        current = await self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True) or {}
+        old_vrid = record.get("virtualRecordId")
+        if current.get("contentRev") != content_rev or current.get("virtualRecordId") != old_vrid:
+            return False
+        pending = current.get(PENDING_VIRTUAL_RECORD_ID)
+        expected = {"contentRev": content_rev, "virtualRecordId": old_vrid}
+        if pending:
+            expected[PENDING_VIRTUAL_RECORD_ID] = pending
+        put_back = {
+            "indexingStatus": record.get("indexingStatus"),
+            "parsingStatus": record.get("parsingStatus"),
+            "processingStartedAt": record.get("processingStartedAt"),
+            "contentRev": record.get("contentRev"),
+            "reason": record.get("reason"),
+        }
+        applied = await self.graph_provider.update_node_fields_if_match(
+            record_id, CollectionNames.RECORDS.value, put_back, expected,
+            unset=[PENDING_VIRTUAL_RECORD_ID] if pending else (),
+        )
+        if not applied:
+            return True
+        if pending and pending != old_vrid:
+            await self._release_pending_copy(org_id, pending)
+        doc.pop(PENDING_VIRTUAL_RECORD_ID, None)
+        await apply_keep(
+            LongDocument(
+                record_id=record_id, snapshot=record, org_id=org_id, content=None, content_rev=content_rev, md5=md5,
+                force_reindex=force_reindex, host=self,
+            ),
+            keep,
+        )
+        return True
+
+    async def _release_pending_copy(self, org_id: str, pending: str) -> None:
+        """Release the replacement copy a kept record no longer waits for, through the holder-checked deleters."""
+        self._spawn_abandoned_vrid_cleanup(org_id, pending)
+        await self._rewrite_or_delete_vrid_vectors(pending)
+
+    async def vrid_has_stored_content(self, org_id: str, virtual_record_id: str) -> bool:
+        return await self._vrid_has_stored_content(org_id, virtual_record_id)
+
+    async def vrid_has_points(self, org_id: str, virtual_record_id: str) -> bool:
+        """Whether this org still holds vector points of the virtual record. Raises when the store cannot answer."""
+        pipeline = getattr(self.processor, "indexing_pipeline", None)
+        if pipeline is None:
+            return True
+        return org_id in await pipeline.orgs_holding_points(virtual_record_id)
+
     async def _vrid_has_stored_content(self, org_id: str, virtual_record_id: str) -> bool:
         blob_storage = getattr(
             getattr(self.processor, "sink_orchestrator", None), "blob_storage", None
@@ -1364,6 +1845,9 @@ class EventProcessor:
         content_rev: str | None = None,
         scans_for_secrets: bool = False,
         force_index: bool = False,
+        md5: str | None = None,
+        skip_over_limit_twins: bool = False,
+        spool: SpoolHandle | None = None,
     ) -> DedupDecision:
         """Check for duplicate records by MD5 hash and decide whether to skip indexing.
 
@@ -1386,6 +1870,12 @@ class EventProcessor:
         ``force_index`` (a user's Force reindex) never attaches to a twin or waits for one: nothing of the twin's
         identity is copied onto the record, which is indexed itself (a shared VRID it already holds is rebuilt, as
         for a twin whose stored content is gone).
+
+        ``md5`` is the hash the caller already took of these bytes (the page-limit check hashes a PDF first); it is
+        used as is instead of hashing again.
+
+        ``spool`` is the record's spool file when the content is not in memory: it is hashed in pieces in a thread, to
+        the same value as its bytes.
         """
         # Calculate MD5 from content
         existing_md5_checksum = doc.get("md5Checksum")
@@ -1394,7 +1884,7 @@ class EventProcessor:
         mime_type = doc.get("mimeType")
         md5_checksum = None
 
-        if content:
+        if content or spool is not None:
             if isinstance(content, (dict, list)):
                 content = json.dumps(content, sort_keys=True, ensure_ascii=False).encode('utf-8')
             elif isinstance(content, str):
@@ -1403,10 +1893,13 @@ class EventProcessor:
             # both synchronous and both scale with document size, on the one
             # worker loop every in-flight record shares. Offloaded together as
             # a unit so a large document costs one thread hop, not two.
-            md5_checksum = await offload_if_large(
-                self._hash_for_dedup, content, record_type, mime_type
-            )
-            if existing_md5_checksum != md5_checksum:
+            if md5:
+                md5_checksum = md5
+            elif spool is not None:
+                md5_checksum = await self._spooled_md5(spool, record_type, mime_type)
+            else:
+                md5_checksum = await offload_if_large(self._hash_for_dedup, content, record_type, mime_type)
+            if md5_checksum and existing_md5_checksum != md5_checksum:
                 success = await self.update_record_fields(
                     doc,
                     {"md5Checksum": md5_checksum},
@@ -1416,6 +1909,13 @@ class EventProcessor:
                 )
 
             self.logger.debug("Calculated md5_checksum: %s for record type: %s", md5_checksum, record_type)
+
+        if not md5_checksum and existing_md5_checksum:
+            # Blank, zero bytes or no content now: a checksum kept from the text the record had would let a new copy of
+            # that text attach to this record (or park behind it while it runs) and take its EMPTY outcome. Only PDFs
+            # read a source-provided checksum (the page limit), and only non-empty PDF bytes reach it.
+            success = await self.update_record_fields(doc, {"md5Checksum": None})
+            self._require_persisted(success, "Failed to clear md5Checksum for record", doc)
 
         if not md5_checksum:
             return DedupDecision(virtual_record_id=None, skip_indexing=False)
@@ -1427,6 +1927,16 @@ class EventProcessor:
         )
 
         duplicate_records = [r for r in duplicate_records if r is not None]
+        if skip_over_limit_twins:
+            # The page count of this file is not known, so only a twin with a recorded count within the limit is a copy to
+            # reuse: one with no recorded count (indexed before counts were kept, or noted by the start-up audit) is not
+            # proven to be within it, and attaching to it would index this file without its pages being checked.
+            duplicate_records = [
+                r for r in duplicate_records
+                if isinstance(r.get("pageCount"), int)
+                and 1 <= r["pageCount"] <= MAX_INDEXED_PDF_PAGES
+                and r.get("indexingNote") != PDF_PAGE_LIMIT_NOTE
+            ]
 
         if not duplicate_records:
             self.logger.debug(
@@ -1835,17 +2345,25 @@ class EventProcessor:
                 e,
             )
 
-    async def on_event(self, event_data: dict[str, Any]) -> AsyncGenerator[dict[str, Any], None]:
+    async def on_event(
+        self, event_data: dict[str, Any], spool_handle: SpoolHandle | None = None
+    ) -> AsyncGenerator[dict[str, Any], None]:
         """Process an event (``_dispatch_event``); the in-process pipeline's manifest is completed here.
+
+        ``spool_handle`` is the record's spool file when its download was large: the file's content is then not in
+        ``payload["buffer"]``. It is an argument of its own and never goes into the payload, which is serialised and
+        republished. The caller keeps the handle until this generator is closed.
 
         The in-process pipeline indexes inside its ``process_*`` generators, so its run ends where they report
         ``INDEXING_COMPLETE``. A run that failed never gets there and keeps its open manifest.
         """
         before = current_paid_run()
-        inner = self._dispatch_event(event_data)
+        inner = self._dispatch_event(event_data, spool_handle) if spool_handle is not None else self._dispatch_event(event_data)
+        completed = False
         try:
             async for event in inner:
                 if event.event == IndexingEvent.INDEXING_COMPLETE:
+                    completed = True
                     scope = current_paid_run()
                     if scope is not None and scope is not before and scope.in_process and self.config_service is not None:
                         await complete_run(scope, self.config_service, self.logger, sweep=not store_only_active())
@@ -1858,10 +2376,15 @@ class EventProcessor:
             raise
         finally:
             await inner.aclose()
+            record_key = (event_data.get("payload") or {}).get("recordId")
+            if isinstance(record_key, str):
+                await self._finish_stale_fallback_note(record_key, completed=completed)
             # The run's parser identity belongs to this event: a context built later in the task for another record must not read it.
             parser_identity.end_run_identity()
 
-    async def _dispatch_event(self, event_data: dict[str, Any]) -> AsyncGenerator[dict[str, Any], None]:
+    async def _dispatch_event(
+        self, event_data: dict[str, Any], spool_handle: SpoolHandle | None = None
+    ) -> AsyncGenerator[dict[str, Any], None]:
         """
         Process events received from Kafka consumer, yielding phase completion events.
 
@@ -1874,6 +2397,9 @@ class EventProcessor:
                 - connector_name: Name of the connector
                 - metadata_route: Route to get metadata
                 - gateRoute: the reader the record handler's gate accepted the file for, if any
+            spool_handle: the record's spool file, for a large download (see ``on_event``). A file the in-process
+                parser of its type can read from disk is read from there and never held whole in memory; any other
+                is read into bytes here, before anything else uses it.
 
         Yields:
             Dict with 'event' key:
@@ -1918,16 +2444,17 @@ class EventProcessor:
                     details={"event_type": event_type},
                 )
 
-            record = await self.graph_provider.get_document(
-                record_id,
-                CollectionNames.RECORDS.value,
-                # None below drains the message, so it has to mean "deleted" and
-                # nothing else. Without this a graph that is restarting answers
-                # None for every record in flight, each one is drained as though
-                # it had been deleted, and they sit at QUEUED until the stranded
-                # sweep notices an hour later.
-                raise_on_error=True,
-            )
+            with stage("graph.record_read"):
+                record = await self.graph_provider.get_document(
+                    record_id,
+                    CollectionNames.RECORDS.value,
+                    # None below drains the message, so it has to mean "deleted" and
+                    # nothing else. Without this a graph that is restarting answers
+                    # None for every record in flight, each one is drained as though
+                    # it had been deleted, and they sit at QUEUED until the stranded
+                    # sweep notices an hour later.
+                    raise_on_error=True,
+                )
 
             if record is None:
                 # Legitimately reachable: a record can be deleted between an
@@ -1965,6 +2492,8 @@ class EventProcessor:
             record_name = event_data.get("recordName", f"Untitled-{record_id}")
 
             file_content = event_data.get("buffer")
+            # The spool file stands for the content only when the buffer holds none.
+            spool = spool_handle if file_content is None else None
 
             # Connector streaming or JSON API responses may deliver already-parsed
             # Python objects (dict/list) instead of raw bytes.  Serialize them back
@@ -1974,11 +2503,15 @@ class EventProcessor:
                 file_content = json.dumps(file_content, sort_keys=True, ensure_ascii=False).encode("utf-8")
 
             # The revision every stage state and record-status write for this content is tied to.
-            content_rev = content_revision(
-                bytes(file_content) if isinstance(file_content, (bytes, bytearray)) else str(file_content or "").encode("utf-8")
-            )
-
-            content_len = len(file_content) if file_content else 0
+            if spool is not None:
+                # Hashed in pieces in a thread: the file is neither read whole nor read on the event loop.
+                content_rev = await asyncio.to_thread(content_revision_of_file, spool.path)
+                content_len = spool.size
+            else:
+                content_rev = content_revision(
+                    bytes(file_content) if isinstance(file_content, (bytes, bytearray)) else str(file_content or "").encode("utf-8")
+                )
+                content_len = len(file_content) if file_content else 0
             doc_md5_from_connector = doc.get("md5Checksum")
             self.logger.debug(
                 f"[DEBUG] file_content for MD5: type={type(file_content).__name__} len={content_len} "
@@ -1998,6 +2531,10 @@ class EventProcessor:
             scans_for_secrets = self._scans_for_secrets(
                 record_type, reads_as_code_file=reads_as_code_file
             )
+            if spool is not None and not self._reads_from_file(dispatch, spool, scans_for_secrets=scans_for_secrets):
+                # A parser that cannot read a file takes bytes: this is the one place a spool file is read whole.
+                file_content = await asyncio.to_thread(spool.read_bytes)
+                spool = None
 
             # The same bytes again (an update re-delivered, or queued behind one that already indexed
             # them): nothing to parse or embed. Decided before anything is written, so `reason` and the
@@ -2015,7 +2552,7 @@ class EventProcessor:
             ):
                 if parser_ok[1]:
                     await self._adopt_parser_identity(record, record_id, parser_ok[1])
-                await self._restore_indexed_fields(record, record_id, file_content, content_rev)
+                await self._restore_indexed_fields(record, record_id, file_content, content_rev, spool=spool)
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return
@@ -2064,17 +2601,45 @@ class EventProcessor:
 
                 before_reusing_status = _project_duplicate_code
 
+            if self._use_service_pipeline():
+                # The parsing and extraction services act for the org named in
+                # the service token, and refuse a token that names none.
+                org_id = org_id or doc.get("orgId")
+                if not org_id:
+                    raise ProcessingError(
+                        f"Record {record_id} has no organisation: neither the event "
+                        "nor the stored record carries an orgId",
+                        record_id=record_id,
+                        details={"event_type": event_type},
+                    )
+
+            # The page limit decides before dedup, resume and the IN_PROGRESS write, from the record as it was read.
+            page_gate = await self._gate_page_limit(
+                record=record, doc=doc, record_id=record_id, org_id=org_id, file_content=file_content,
+                content_rev=content_rev, record_type=record_type, mime_type=mime_type, event_data=event_data,
+                dispatch=dispatch, store_only=store_only, embed_marker=embed_marker, spool=spool,
+            )
+            if page_gate.settled:
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                return
+            early_md5 = page_gate.md5
+            skip_over_limit_twins = page_gate.skip_over_limit_twins
+            late_page_limit = page_gate.late_check
+
             rebuild_shared_vrid = False
             # Calculate MD5 hash and check for duplicates for ALL record types
             # A store-only run stands on its own: attaching to a finished twin would copy that
             # record's statuses onto one whose statuses must stay as they are.
-            dedup_decision = DedupDecision() if store_only else await self._check_duplicate_by_md5(
-                file_content, doc, before_reusing_status=before_reusing_status,
-                content_rev=content_rev, scans_for_secrets=scans_for_secrets,
-                # A user's Force reindex re-parses and re-embeds: it is never settled by a twin, and a twin's
-                # identity is never copied onto it before the decision is made.
-                force_index=refresh_requested(event_data),
-            )
+            with stage("graph.dedup"):
+                dedup_decision = DedupDecision() if store_only else await self._check_duplicate_by_md5(
+                    file_content, doc, before_reusing_status=before_reusing_status,
+                    content_rev=content_rev, scans_for_secrets=scans_for_secrets, md5=early_md5,
+                    skip_over_limit_twins=skip_over_limit_twins, spool=spool,
+                    # A user's Force reindex re-parses and re-embeds: it is never settled by a twin, and a twin's
+                    # identity is never copied onto it before the decision is made.
+                    force_index=refresh_requested(event_data),
+                )
             if dedup_decision.skip_indexing:
                 self.logger.debug("Duplicate record detected, skipping processing")
                 if embed_marker:
@@ -2099,7 +2664,7 @@ class EventProcessor:
             if isinstance(file_content, str):
                 file_content = file_content.strip()
 
-            if not file_content or file_content == b"":
+            if (not file_content or file_content == b"") and spool is None:
                 if is_code and not store_only:
                     # A file emptied to zero bytes is caught here, before parsing (B3).
                     await self.processor._drop_code_blocks(record_id)
@@ -2112,7 +2677,9 @@ class EventProcessor:
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return
 
-            metadata_file_match = match_metadata_file_signature(file_content)
+            metadata_file_match = match_metadata_file_signature(
+                file_content if spool is None else await asyncio.to_thread(spool.read_head, SIGNATURE_BYTES)
+            )
             if metadata_file_match:
                 self.logger.debug(
                     "Skipping OS metadata file (%s): %s",
@@ -2130,18 +2697,6 @@ class EventProcessor:
                     mime_type, extension, record_name, record_type, pipeline=self._pipeline_label(),
                     file_path=event_data.get("filePath"),
                 ))
-
-            if self._use_service_pipeline():
-                # The parsing and extraction services act for the org named in
-                # the service token, and refuse a token that names none.
-                org_id = org_id or doc.get("orgId")
-                if not org_id:
-                    raise ProcessingError(
-                        f"Record {record_id} has no organisation: neither the event "
-                        "nor the stored record carries an orgId",
-                        record_id=record_id,
-                        details={"event_type": event_type},
-                    )
 
             # Fail fast, before writing IN_PROGRESS, if the parsing service's
             # circuit breaker is already open. This is an in-memory check (no
@@ -2194,7 +2749,7 @@ class EventProcessor:
             )
             delivery_id = event_data.get(DELIVERY_ID_KEY)
             # Kinds whose stored blocks are not the whole content (code is read from the bytes, SQL
-            # tables keep a few rows), and runs that do not index, never resume or leave a marker.
+            # tables keep a few rows), runs that do not index, and pushed records never resume or leave a marker.
             resumable_kind = (
                 not store_only
                 and not is_code
@@ -2204,6 +2759,9 @@ class EventProcessor:
                 and bool(delivery_id)
                 and not rebuild_shared_vrid
                 and not dedup_decision.virtual_record_id
+                # A pushed record's values ride with the downloaded bytes and are not part of the stored blocks, so a
+                # resume could not hand them on and would publish an artifact set without them: parse it again.
+                and not record_is_push_origin(doc)
             )
             keep_old_copy.end_swap()
             # A run that replaces an indexed copy writes the new set under a fresh vrid and keeps the record on the old one until
@@ -2286,9 +2844,26 @@ class EventProcessor:
                     abandoned_virtual_record_id = virtual_record_id
                     virtual_record_id = str(uuid4())
 
+            vrid_minted_here = virtual_record_id is None
             if virtual_record_id is None:
                 virtual_record_id = str(uuid4())
+            # A first index under an id minted just now: the record has never named a vrid, no interrupted run left a marker,
+            # and nothing was resumed, swapped, rebuilt or shared. No point can exist under it.
+            first_index_vrid = is_first_index_vrid(
+                minted_here=vrid_minted_here,
+                stored_vrid=doc.get("virtualRecordId"),
+                marker=embed_marker,
+                resumed=checkpoint is not None,
+                store_only=store_only,
+                rebuild_shared=rebuild_shared_vrid,
+                twin_vrid=dedup_decision.virtual_record_id,
+                swap_old_vrid=swap_old_vrid,
+                prev_vrid=prev_virtual_record_id,
+                abandoned_vrid=abandoned_virtual_record_id,
+            )
 
+            leave_old_copy: Callable[[], Awaitable[None]] | None = None
+            route_is_pdf_for_limit = dispatch is not None and dispatch.route is Route.PDF and not reads_as_code_file
             swap_new = False
             if swap_old_vrid and checkpoint is None and not rebuild_shared_vrid:
                 if virtual_record_id == swap_old_vrid and event_type in (
@@ -2329,18 +2904,20 @@ class EventProcessor:
             ):
                 # The same event again, resuming into the copy it was writing: the pending vrid already names it.
                 keep_old_copy.begin_swap(keep_old_copy.SwapRun(_record_key(doc), org_id, swap_old_vrid, virtual_record_id))
-            elif virtual_record_id != doc.get("virtualRecordId"):
-                await self.update_record_fields(
-                    doc, {"virtualRecordId": virtual_record_id}
-                )
-            if (
-                abandoned_virtual_record_id
-                and abandoned_virtual_record_id != virtual_record_id
-            ):
-                # Off the indexing slot: the cleanup waits to confirm no record
-                # still uses the vrid, and backs off on errors, before deleting.
-                self._spawn_abandoned_vrid_cleanup(org_id, abandoned_virtual_record_id)
-                await self._rewrite_or_delete_vrid_vectors(abandoned_virtual_record_id)
+            else:
+                async def _leave_old_copy(new_vrid: str = virtual_record_id, abandoned: str | None = abandoned_virtual_record_id) -> None:
+                    if new_vrid != doc.get("virtualRecordId"):
+                        await self.update_record_fields(doc, {"virtualRecordId": new_vrid})
+                    if abandoned and abandoned != new_vrid:
+                        self._spawn_abandoned_vrid_cleanup(org_id, abandoned)
+                        await self._rewrite_or_delete_vrid_vectors(abandoned)
+
+                if _DEFER_ISOLATION and late_page_limit is not None and checkpoint is None and route_is_pdf_for_limit:
+                    # The page count is not known yet: the record stays on the copy it names, untouched, until the late check lets the
+                    # file through. A keep or a refusal then decides on the record exactly as the event found it, on any delivery.
+                    leave_old_copy = _leave_old_copy
+                else:
+                    await _leave_old_copy()
 
             if resumable_kind:
                 begin_attempt(EmbedAttempt(
@@ -2370,6 +2947,15 @@ class EventProcessor:
                         "Failed to clear the embedding marker of record",
                         doc,
                     )
+            mark_fresh_vrid(virtual_record_id if first_index_vrid else None)
+            stored_vrid = record.get("virtualRecordId")
+            if keeps_stored_row_text(event_type, event_data, stored_vrid, org_id, store_only=store_only):
+                # Read only if a table asks.
+                offer_previous_rows(PreviousRows(
+                    lambda: self.processor.load_stored_blocks(stored_vrid, org_id), self.logger, record_id,
+                ))
+            else:
+                end_previous_rows()
             if checkpoint is not None:
                 # No parse permit is taken: the START_DOWNLOAD reservation already covers this record's
                 # size until INDEXING_COMPLETE, and the loaded blocks are the parse output it was sized for.
@@ -2405,7 +2991,7 @@ class EventProcessor:
                 else file_types.read_tier(dispatch)
             )
             parse_tier = reader_tier(extension, mime_type, reader)
-            if wants_inspection(extension, mime_type, file_content):
+            if wants_inspection(extension, mime_type, file_content if spool is None else spool):
                 # Before the parse slot: the page count and text layer correct the class the record was admitted
                 # under (a size is rarely known), so a 1000-page file never waits among the small ones.
                 yield PipelineEvent(
@@ -2415,7 +3001,8 @@ class EventProcessor:
                     ),
                 )
                 inspected = await inspect_facts(
-                    file_content, label=record_name, extension=extension, mime_type=mime_type
+                    file_content if spool is None else spool,
+                    label=record_name, extension=extension, mime_type=mime_type,
                 )
             yield PipelineEvent(
                 event=IndexingEvent.START_PARSING,
@@ -2518,21 +3105,30 @@ class EventProcessor:
                     is_code=is_code,
                     file_path=event_data.get("filePath"),
                     content_rev=content_rev,
+                    late_page_limit=late_page_limit,
+                    leave_old_copy=leave_old_copy,
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None
+                        page_gate.inspected = None
                     yield event
                 return
 
             # ── Legacy per-format dispatch (existing behaviour) ──────────────
+            # In process only: a service run writes its own note, with the status, in ``_persist_parsing_completed``.
+            if is_text_fallback_note(doc.get(INDEXING_NOTE_FIELD)):
+                self.stale_fallback_notes[record_id] = doc
             # The same manifest the service pipeline writes: retention is by reference on this path too.
             in_process_run = start_run(content_rev, "index")
             if in_process_run is not None:
                 in_process_run.in_process = True
             # The parsing service makes the same check on its own side.
-            raise_if_password_protected_office(
-                file_content, extension=extension, mime_type=mime_type
-            )
+            if spool is not None:
+                await asyncio.to_thread(self._raise_if_spooled_office_encrypted, spool, extension, mime_type)
+            else:
+                raise_if_password_protected_office(
+                    file_content, extension=extension, mime_type=mime_type
+                )
             if route is Route.GOOGLE_SLIDES:
                 self.logger.debug("Processing Google Slides")
                 async for event in self.processor.process_pptx_document(
@@ -2689,9 +3285,14 @@ class EventProcessor:
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
                     content_rev=content_rev,
+                    after_inspection=late_page_limit,
+                    inspected=page_gate.inspected,
+                    leave_old_copy=leave_old_copy,
+                    **({} if spool is None else {"spool": spool}),
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None
+                        page_gate.inspected = None
                     yield event
 
             elif route is Route.EPUB:
@@ -2721,6 +3322,7 @@ class EventProcessor:
                     virtual_record_id=virtual_record_id,
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
+                    **self._spool_kw(spool),
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None
@@ -2753,6 +3355,7 @@ class EventProcessor:
                     virtual_record_id=virtual_record_id,
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
+                    **self._spool_kw(spool),
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None
@@ -2812,6 +3415,7 @@ class EventProcessor:
                     virtual_record_id=virtual_record_id,
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
+                    **self._spool_kw(spool),
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None

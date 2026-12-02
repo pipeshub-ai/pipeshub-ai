@@ -12,6 +12,13 @@ export class HttpError extends BaseError {
   }
 }
 
+/**
+ * A 4xx that normal operation produces, such as the loser of a claim race. The
+ * domain has already logged the decision with its reason, so the error
+ * middleware records it at info instead of as an error with a stack.
+ */
+export class ExpectedRefusalError extends HttpError {}
+
 export class BadRequestError extends HttpError {
   constructor(message: string, metadata?: ErrorMetadata) {
     super('BAD_REQUEST', message, HTTP_STATUS.BAD_REQUEST, metadata);
@@ -26,7 +33,9 @@ export class UnauthorizedError extends HttpError {
 /**
  * A 401 for a credential the request submitted (a sign-in code, a password, a
  * CAPTCHA, an identity-provider token) that is wrong, expired or already used.
- * Answered like any 401; logged as bad_request, since no session expired.
+ * Answered like any 401; logged as bad_request, since no session expired. On a
+ * route the caller is already signed in to, refuse the field with a
+ * BadRequestError instead: a 401 there reads as the session ending.
  */
 export class WrongCredentialError extends UnauthorizedError {}
 export class GoneError extends HttpError {

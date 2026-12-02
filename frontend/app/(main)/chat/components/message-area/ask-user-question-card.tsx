@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   Button,
@@ -14,15 +14,20 @@ import {
 } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { useInteractionFocus } from '../../hooks/use-interaction-focus';
+import { cardWords, groundingCardOf } from './grounding-card';
+import { isAskUserQuestionTool } from '../../utils/tool-display';
+import { useMinutesLeft } from './use-minutes-left';
 import type {
   AskUserQuestionAnswer,
   AskUserQuestionItem,
   AskUserQuestionOption,
   AskUserQuestionPayload,
+  MessagePart,
   PendingAskUserQuestion,
 } from '../../types';
 
-const SOMETHING_ELSE_ID = '__something_else__';
+export const SOMETHING_ELSE_ID = '__something_else__';
 const NO_PREFERENCE_ID = '__no_preference__';
 const NO_PREFERENCE_LABEL = '[No preference]';
 const MAX_TYPED_ANSWER_CHARS = 1000;
@@ -89,11 +94,13 @@ export function normalizeAskUserQuestionPayload(
       ...(header ? { header } : {}),
     };
   });
+  const grounding = groundingCardOf(raw.grounding);
   return {
     name: 'ask_user_question',
     ...(raw.userIntent ? { userIntent: raw.userIntent } : {}),
     ...(raw.expiresAt ? { expiresAt: raw.expiresAt } : {}),
     ...(raw.repliedInChat ? { repliedInChat: true } : {}),
+    ...(grounding ? { grounding } : {}),
     questions,
   };
 }
@@ -126,27 +133,53 @@ export function mergeAskUserQuestionPayloads(
   };
 }
 
+/** What `a` answers `q` with: the picked labels and typed text, and `skipped` for a skipped question. */
+function answerText(q: AskUserQuestionItem, a: AskUserQuestionAnswer | undefined, skipped: string): string {
+  return (a?.selectedOptionIds ?? [])
+    .map((optId) => {
+      if (optId === NO_PREFERENCE_ID) return skipped;
+      if (optId === SOMETHING_ELSE_ID) {
+        return a?.userInputs?.[optId]?.trim() ?? '';
+      }
+      const opt = q.options.find((o) => o.id === optId);
+      const userText = a?.userInputs?.[optId]?.trim();
+      return opt?.isUserInput && userText ? userText : (opt?.label ?? optId);
+    })
+    .filter(Boolean)
+    .join(', ');
+}
+
+/** The answers among `answers` to `payload`'s own questions: another card's never answer this one. */
+export function answersFor(
+  payload: AskUserQuestionPayload,
+  answers: Record<string, AskUserQuestionAnswer>,
+): Record<string, AskUserQuestionAnswer> {
+  const ids = new Set(normalizeAskUserQuestionPayload(payload).questions.map((q) => q.uuid));
+  return Object.fromEntries(Object.entries(answers).filter(([id]) => ids.has(id)));
+}
+
+/** Each question of a card with what was answered (empty when nothing was), for the row that records the card. */
+export function answeredQuestions(
+  payload: AskUserQuestionPayload,
+  answers: Record<string, AskUserQuestionAnswer>,
+  skipped: string,
+): Array<{ uuid: string; question: string; answer: string }> {
+  const questions = normalizeAskUserQuestionPayload(payload).questions;
+  return questions.map((q) => ({
+    uuid: q.uuid,
+    question: q.question,
+    answer: answerText(q, answerForQuestion(q, answers, questions), skipped),
+  }));
+}
+
 export function buildAnswerMessage(
   payload: AskUserQuestionPayload,
   answers: Record<string, AskUserQuestionAnswer>
 ): string {
   const questions = normalizeAskUserQuestionPayload(payload).questions;
-  const lines = questions.map((q, i) => {
-    const a = answerForQuestion(q, answers, questions);
-    const parts = (a?.selectedOptionIds ?? [])
-      .map((optId) => {
-        if (optId === NO_PREFERENCE_ID) return NO_PREFERENCE_LABEL;
-        if (optId === SOMETHING_ELSE_ID) {
-          return a?.userInputs?.[optId]?.trim() ?? '';
-        }
-        const opt = q.options.find((o) => o.id === optId);
-        const userText = a?.userInputs?.[optId]?.trim();
-        return opt?.isUserInput && userText ? userText : (opt?.label ?? optId);
-      })
-      .filter(Boolean)
-      .join(', ');
-    return `${i + 1}. "${q.question}" → ${parts}`;
-  });
+  const lines = questions.map(
+    (q, i) => `${i + 1}. "${q.question}" → ${answerText(q, answerForQuestion(q, answers, questions), NO_PREFERENCE_LABEL)}`,
+  );
   return `User selections:\n${lines.join('\n')}`;
 }
 
@@ -292,7 +325,8 @@ export function parseAnswerMessage(
   return result;
 }
 
-function answerForQuestion(
+/** A question's answer from a card's answers: by its id, else (answers built against another payload) by its options. */
+export function answerForQuestion(
   q: AskUserQuestionItem,
   answers: Record<string, AskUserQuestionAnswer>,
   siblings: AskUserQuestionItem[],
@@ -364,6 +398,30 @@ function answeredOptions(
   return rows;
 }
 
+/**
+ * What the person chose, as one line for the question's receipt ("You answered: Ancient seven"): each question's
+ * chosen labels, questions apart by " · "; empty when nothing was chosen.
+ */
+export function answerSummary(
+  payload: AskUserQuestionPayload,
+  answers: Record<string, AskUserQuestionAnswer>,
+  somethingElseLabel: string,
+  noPreferenceLabel: string,
+  /** How an option's label reads (a grounding card's, in the reader's language: `cardWords`). */
+  shown: (label: string) => string = (label) => label,
+): string {
+  const questions = normalizeAskUserQuestionPayload(payload).questions;
+  return questions
+    .map((q) =>
+      answeredOptions(q, answerForQuestion(q, answers, questions), somethingElseLabel, noPreferenceLabel)
+        .filter((row) => row.selected)
+        .map((row) => shown(row.label))
+        .join(', '),
+    )
+    .filter(Boolean)
+    .join(' · ');
+}
+
 function validateQuestion(
   q: AskUserQuestionItem,
   a: AskUserQuestionAnswer | undefined,
@@ -384,6 +442,15 @@ function validateQuestion(
     }
   }
   return true;
+}
+
+/** Whether a question has a usable answer: one pick (any for a multi-select), and words wherever a pick asks for them. */
+export function isQuestionAnswered(
+  q: AskUserQuestionItem,
+  answers: Record<string, AskUserQuestionAnswer>,
+  siblings: AskUserQuestionItem[],
+): boolean {
+  return validateQuestion(q, answerForQuestion(q, answers, siblings), [SOMETHING_ELSE_OPTION]);
 }
 
 function firstUnansweredStep(
@@ -432,16 +499,44 @@ export function askUserQuestionOwnsRow(
  *  That is a card row with no answer text, or one closed by chatting
  *  (`repliedInChat`), whose answer went to a new row. A stopped resume merges
  *  its partial answer onto the card row (`loadHistoricalMessages`), so a card
- *  row with answer text keeps the marker. */
+ *  row with answer text keeps the marker, and so does one whose card's answer
+ *  was stopped before its first word (`answerStopped`). */
 export function showsStoppedMarker(row: {
   status: string | undefined;
   isStreaming: boolean;
   hasQuestionCard: boolean;
   hasAnswerText: boolean;
   repliedInChat: boolean;
+  answerStopped?: boolean;
 }): boolean {
   if (row.isStreaming || row.status !== 'stopped') return false;
+  if (row.answerStopped) return true;
   return !(row.hasQuestionCard && (!row.hasAnswerText || row.repliedInChat));
+}
+
+/** Whether a stopped card row was stopped by the run that took its card's
+ *  answer, not by the one that asked the card. That run's reply is merged onto
+ *  the card row, whose `messageId` is then the reply's, and the card the row
+ *  asked last had answers when it ran: a reply that itself stopped on a new
+ *  card has none for that one yet. */
+export function stoppedOnCardAnswer(row: {
+  rowId: string | undefined;
+  messageId: string | undefined;
+  /** The card on this row, while it is live. */
+  pending: Pick<PendingAskUserQuestion, 'status' | 'answers' | 'sentAnswers'> | null;
+  parts: MessagePart[] | undefined;
+  payload: AskUserQuestionPayload | undefined;
+  answers: Record<string, AskUserQuestionAnswer> | undefined;
+}): boolean {
+  if (!row.rowId || !row.messageId || row.rowId === row.messageId) return false;
+  const some = (answers: Record<string, AskUserQuestionAnswer> | undefined) => Object.keys(answers ?? {}).length > 0;
+  if (row.pending) return some(row.pending.status === 'submitted' ? row.pending.answers : row.pending.sentAnswers);
+  const asked = (row.parts ?? []).filter(
+    (part) => part.type === 'tool_call' && isAskUserQuestionTool(part.toolName) && part.status === 'completed',
+  );
+  if (asked.length > 0) return some(asked[asked.length - 1].question?.answers);
+  // A row saved before its steps were: its card holds every question asked on it.
+  return some(row.answers) && row.payload !== undefined && !hasUnansweredQuestions(row.payload, row.answers ?? {});
 }
 
 function hasVisibleSelections(
@@ -457,12 +552,28 @@ function hasVisibleSelections(
 export interface AskUserQuestionCardProps {
   payload: AskUserQuestionPayload;
   initialAnswers: Record<string, AskUserQuestionAnswer>;
-  status: 'pending' | 'submitted' | 'persisted';
+  status: 'pending' | 'submitted' | 'persisted' | 'skipped';
   sentAnswers?: Record<string, AskUserQuestionAnswer>;
   onAnswersChange?: (answers: Record<string, AskUserQuestionAnswer>) => void;
   onSubmit?: (message: string, answers: Record<string, AskUserQuestionAnswer>) => void;
+  /** The reply's one call to action (UXINT-4): it takes focus and answers Enter and Escape. */
+  active?: boolean;
   /** Question to open on. Defaults to the first one without an answer. */
   initialStep?: number;
+  /**
+   * CARDFAIL: the answer is being sent again after a failure: the card stays open on the person's choice, which
+   * cannot be changed or sent a second time meanwhile.
+   */
+  sending?: boolean;
+  /**
+   * The question was put to someone else. The card shows who it waits for and every input is
+   * disabled. `name: null` is a person no longer known.
+   */
+  readOnlyFor?: { name: string | null };
+  /** Answers can be picked but not sent yet; the text says why (someone else's turn is running). */
+  submitHeld?: string;
+  /** Someone else's message in the chat closed it: the words that say so, in place of "You replied in the chat." */
+  repliedByOther?: string;
 }
 
 export function AskUserQuestionCard({
@@ -472,11 +583,22 @@ export function AskUserQuestionCard({
   sentAnswers,
   onAnswersChange,
   onSubmit,
+  active = false,
   initialStep,
+  sending = false,
+  readOnlyFor,
+  submitHeld,
+  repliedByOther,
 }: AskUserQuestionCardProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const ids = useId().replace(/:/g, '');
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const locked = Boolean(readOnlyFor);
+  const held = Boolean(submitHeld);
   const normalized = useMemo(() => normalizeAskUserQuestionPayload(payload), [payload]);
   const questions = normalized.questions;
+  // FU-2: a grounding card reads in the reader's language; its answer still sends the English it was asked in.
+  const words = useMemo(() => cardWords(normalized, t, i18n.language), [normalized, t, i18n.language]);
   const [answers, setAnswers] = useState<Record<string, AskUserQuestionAnswer>>(() => ({
     ...initialAnswers,
   }));
@@ -484,6 +606,9 @@ export function AskUserQuestionCard({
     initialStep ?? firstUnansweredStep(questions, initialAnswers),
   );
   const settled = status === 'submitted' || status === 'persisted';
+  // Nothing else draws a waiting card again when its time runs out: the approval card's clock does, so it turns
+  // read-only then.
+  useMinutesLeft(status === 'pending' ? Date.parse(normalized.expiresAt ?? '') : NaN);
   // A card closed by a typed reply has no selections to wait for, so it is finished too.
   const allAnswered =
     settled && (Boolean(normalized.repliedInChat) || !hasUnansweredQuestions(normalized, answers));
@@ -633,13 +758,13 @@ export function AskUserQuestionCard({
   }, []);
 
   const handleSubmit = useCallback(() => {
-    if (!stepValid || status !== 'pending') return;
+    if (locked || held || !stepValid || status !== 'pending') return;
     const msg = buildResumeMessage(normalized, answers, sentAnswers);
     onSubmit?.(msg, answers);
-  }, [stepValid, status, normalized, answers, sentAnswers, onSubmit]);
+  }, [locked, held, stepValid, status, normalized, answers, sentAnswers, onSubmit]);
 
   const handleSkip = useCallback(() => {
-    if (!currentQ || status !== 'pending') return;
+    if (locked || !currentQ || status !== 'pending' || (held && isLast)) return;
     const next = {
       ...answers,
       [currentQ.uuid]: {
@@ -655,11 +780,11 @@ export function AskUserQuestionCard({
     } else {
       setStep((s) => Math.min(s + 1, total - 1));
     }
-  }, [currentQ, status, answers, syncAnswers, isLast, normalized, sentAnswers, onSubmit, total]);
+  }, [locked, held, currentQ, status, answers, syncAnswers, isLast, normalized, sentAnswers, onSubmit, total]);
 
   // Every question still without an answer gets "[No preference]", and the card is sent.
   const handleSkipAll = useCallback(() => {
-    if (status !== 'pending') return;
+    if (locked || held || status !== 'pending') return;
     const next = { ...answers };
     for (const q of questions) {
       if (validateQuestion(q, answerForQuestion(q, next, questions), [SOMETHING_ELSE_OPTION])) continue;
@@ -667,31 +792,35 @@ export function AskUserQuestionCard({
     }
     syncAnswers(next);
     onSubmit?.(buildResumeMessage(normalized, next, sentAnswers), next);
-  }, [status, answers, questions, syncAnswers, onSubmit, normalized, sentAnswers]);
+  }, [locked, held, status, answers, questions, syncAnswers, onSubmit, normalized, sentAnswers]);
 
   const expired = status === 'pending' && isAskUserQuestionExpired(normalized);
   const closedNote = normalized.repliedInChat
-    ? t('askUserQuestion.repliedInChat')
+    ? repliedByOther ?? t('askUserQuestion.repliedInChat')
     : expired
       ? t('askUserQuestion.expired')
       : null;
 
-  if (status === 'submitted' || status === 'persisted' || expired) {
+
+  const isActive = active && status === 'pending' && !expired;
+  const { onKeyDown } = useInteractionFocus(
+    isActive,
+    headingRef,
+    stepValid ? (isLast ? handleSubmit : handleContinue) : null,
+  );
+
+  if (status === 'submitted' || status === 'persisted' || status === 'skipped' || expired) {
     const heading =
-      status === 'submitted'
-        ? questions.length === 1
-          ? t('askUserQuestion.questionsHeadingSingular')
-          : t('askUserQuestion.questionsHeadingPlural')
-        : questions.length === 1
-          ? t('askUserQuestion.questionAskedSingular')
-          : t('askUserQuestion.questionAskedPlural');
+      questions.length === 1
+        ? t('askUserQuestion.questionsHeadingSingular')
+        : t('askUserQuestion.questionsHeadingPlural');
     return (
       <Card size="2">
         <Flex direction="column" gap="3" p="4">
           <Flex direction="column" gap="1">
             {normalized.userIntent ? (
               <Text size="2" color="gray">
-                {normalized.userIntent}
+                {words.intent(normalized.userIntent)}
               </Text>
             ) : null}
             <Flex align="center" justify="between" gap="3" wrap="wrap">
@@ -744,7 +873,7 @@ export function AskUserQuestionCard({
                 return (
                   <Flex key={q.uuid} direction="column" gap="2">
                     <Text size="2" weight="medium">
-                      {i + 1}. {q.question}
+                      {i + 1}. {words.question(q.question)}
                     </Text>
                     <Flex direction="column" gap="2">
                       {rows.map((row) => (
@@ -756,14 +885,14 @@ export function AskUserQuestionCard({
                                 : (q.multiSelect ? 'check_box_outline_blank' : 'radio_button_unchecked')
                             }
                             size={18}
-                            color={row.selected ? 'var(--jade-11)' : 'var(--slate-8)'}
+                            color={row.selected ? 'var(--jade-11)' : 'var(--slate-11)'}
                           />
                           <Text
                             size="2"
                             weight={row.selected ? 'medium' : 'regular'}
                             color={row.selected ? undefined : 'gray'}
                           >
-                            {row.label}
+                            {words.label(row.label)}
                           </Text>
                         </Flex>
                       ))}
@@ -799,7 +928,7 @@ export function AskUserQuestionCard({
   const optionText = (opt: AskUserQuestionOption) => (
     <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
       <Text weight="medium">
-        {opt.id === SOMETHING_ELSE_ID ? t('askUserQuestion.somethingElse') : opt.label}
+        {opt.id === SOMETHING_ELSE_ID ? t('askUserQuestion.somethingElse') : words.label(opt.label)}
       </Text>
       {opt.description ? (
         <Text size="1" color="gray">
@@ -813,16 +942,36 @@ export function AskUserQuestionCard({
     <Card
       size="2"
       variant="surface"
+      role="region"
+      aria-labelledby={`${ids}-title`}
+      aria-describedby={isActive ? `${ids}-keys` : undefined}
+      data-testid="question-card"
+      data-status={status}
+      data-interaction-active={isActive ? 'true' : undefined}
+      onKeyDown={onKeyDown}
       style={{
-        marginTop: 'var(--space-4)',
+        marginTop: 'var(--space-2)',
         borderRadius: 'var(--radius-4)',
         border: '1px solid var(--accent-a6)',
+        ...(isActive ? { boxShadow: '0 0 0 2px var(--amber-7)' } : {}),
       }}
     >
+      {isActive ? (
+        <span id={`${ids}-keys`} style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}>
+          {t('interaction.keysHintQuestion')}
+        </span>
+      ) : null}
       <Flex direction="column" gap="4" p="4">
         <Flex direction="column" gap="1">
           <Flex align="center" justify="between" gap="3" wrap="wrap">
-            <Heading size="4" style={{ margin: 0 }}>
+            <Heading
+              size="4"
+              id={`${ids}-title`}
+              ref={headingRef}
+              tabIndex={-1}
+              data-testid="interaction-heading"
+              style={{ margin: 0, outlineOffset: 2, outlineColor: 'var(--accent-8)', borderRadius: 4 }}
+            >
               {total === 1
                 ? t('askUserQuestion.quickQuestionSingular')
                 : t('askUserQuestion.quickQuestionPlural')}
@@ -833,20 +982,33 @@ export function AskUserQuestionCard({
           </Flex>
           {normalized.userIntent ? (
             <Text size="2" color="gray">
-              {normalized.userIntent}
+              {words.intent(normalized.userIntent)}
             </Text>
           ) : null}
 
         </Flex>
 
+        {readOnlyFor ? (
+          <Flex align="center" gap="2" role="status" data-testid="ask-card-waiting">
+            <span aria-hidden style={{ display: 'inline-flex' }}>
+              <MaterialIcon name="hourglass_top" size={16} color="var(--text-secondary)" />
+            </span>
+            <Text size="2" color="gray">
+              {t('askUserQuestion.waitingFor', {
+                name: readOnlyFor.name || t('askUserQuestion.unknownPerson'),
+              })}
+            </Text>
+          </Flex>
+        ) : null}
+
         <Flex direction="column" gap="1">
           {currentQ.header ? (
             <Badge size="1" variant="soft" color="gray" style={{ alignSelf: 'flex-start' }}>
-              {currentQ.header}
+              {words.header(currentQ.header)}
             </Badge>
           ) : null}
           <Heading as="h3" size="3" id={questionHeadingId} style={{ margin: 0 }}>
-            {step + 1}. {currentQ.question}
+            {step + 1}. {words.question(currentQ.question)}
           </Heading>
           <Flex align="center" gap="2">
             <Text size="1" color="gray">
@@ -865,7 +1027,7 @@ export function AskUserQuestionCard({
             {augmentedOptions.map((opt, idx) => {
               const checked = selectedIds.includes(opt.id);
               const isSynthetic = opt.id === SOMETHING_ELSE_ID;
-              const isDisabled = false;
+              const isDisabled = sending || locked;
               return (
                 <Flex key={`${opt.id}-${idx}`} direction="column" gap="2">
                   <label
@@ -894,6 +1056,7 @@ export function AskUserQuestionCard({
                       }
                       maxLength={MAX_TYPED_ANSWER_CHARS}
                       rows={3}
+                      disabled={locked}
                       style={{ marginLeft: '28px' }}
                     />
                   ) : null}
@@ -905,12 +1068,13 @@ export function AskUserQuestionCard({
           <RadioGroup.Root
             value={singleValue}
             onValueChange={(v) => handleRadioChange(currentQ, v)}
+            disabled={sending}
             aria-labelledby={questionHeadingId}
           >
             <Flex direction="column" gap="3">
               {augmentedOptions.map((opt, idx) => {
                 const isSynthetic = opt.id === SOMETHING_ELSE_ID;
-                const isDisabled = isSomethingElseSelected && !isSynthetic;
+                const isDisabled = sending || locked || (isSomethingElseSelected && !isSynthetic);
                 const radioValue = String(idx);
                 const isSelected = singleValue === radioValue;
                 return (
@@ -943,6 +1107,7 @@ export function AskUserQuestionCard({
                         }
                         maxLength={MAX_TYPED_ANSWER_CHARS}
                         rows={3}
+                        disabled={locked}
                         style={{ marginLeft: '28px' }}
                       />
                     ) : null}
@@ -954,12 +1119,17 @@ export function AskUserQuestionCard({
         )}
 
         <Flex align="center" justify="between" gap="3" wrap="wrap">
-          <Button type="button" variant="soft" onClick={handleBack} disabled={step === 0}>
+          <Button type="button" variant="soft" onClick={handleBack} disabled={step === 0 || sending} style={{ minHeight: 44 }}>
             {t('askUserQuestion.back')}
           </Button>
+          {submitHeld ? (
+            <Text size="1" color="gray" role="status" data-testid="ask-card-held" style={{ flex: '1 1 12rem', minWidth: 0 }}>
+              {submitHeld}
+            </Text>
+          ) : null}
           <Flex gap="2" wrap="wrap">
             {total > 1 ? (
-              <Button type="button" variant="outline" color="gray" onClick={handleSkipAll}>
+              <Button type="button" variant="outline" color="gray" onClick={handleSkipAll} disabled={sending || locked || held}>
                 {t('askUserQuestion.skipAll')}
               </Button>
             ) : null}
@@ -968,6 +1138,8 @@ export function AskUserQuestionCard({
               variant="outline"
               color="gray"
               onClick={handleSkip}
+              disabled={sending || locked || (held && isLast)}
+              style={{ minHeight: 44 }}
             >
               {t('askUserQuestion.skip')}
             </Button>
@@ -975,7 +1147,8 @@ export function AskUserQuestionCard({
               <Button
                 type="button"
                 onClick={handleContinue}
-                disabled={!stepValid}
+                disabled={locked || !stepValid || sending}
+                style={{ minHeight: 44 }}
               >
                 {t('askUserQuestion.next')}
               </Button>
@@ -983,7 +1156,8 @@ export function AskUserQuestionCard({
               <Button
                 type="button"
                 onClick={handleSubmit}
-                disabled={!stepValid}
+                disabled={locked || held || !stepValid || sending}
+                style={{ minHeight: 44 }}
               >
                 {t('askUserQuestion.submit')}
               </Button>
