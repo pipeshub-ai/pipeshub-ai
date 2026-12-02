@@ -102,7 +102,7 @@ async def wait_out_timeout() -> None:
 def _timeout_retry(store: object, error: BaseException, *, explicit: bool | None, used: int) -> bool:
     """Whether this helper runs the block once more. One retry, from the run's budget, never the conflict count.
     The caller already refused when an outer block owns the retry."""
-    if used >= 1:
+    if used >= 1 or getattr(error, "commit_outcome_unknown", False):
         return False
     if not isinstance(store, GraphDataStore) or store.is_transaction_timeout(error, explicit=explicit) is not True:
         return False
@@ -212,6 +212,7 @@ def is_timeout(instance: object, exception: BaseException, *, explicit: bool | N
     store = getattr(instance, "data_store_provider", None)
     return (
         isinstance(store, DataStoreProvider) and isinstance(exception, Exception)
+        and not getattr(exception, "commit_outcome_unknown", False)
         and not _is_retryable(instance, exception)
         and store.is_transaction_timeout(exception, explicit=explicit) is True
     )

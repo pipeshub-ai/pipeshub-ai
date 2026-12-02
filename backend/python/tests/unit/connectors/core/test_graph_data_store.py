@@ -1933,6 +1933,32 @@ class TestExecuteInTransactionRetriesTransientFailures:
         assert provider.rollback_transaction.await_count == 2
 
     @pytest.mark.asyncio
+    async def test_a_commit_whose_outcome_is_unknown_is_not_retried(self, monkeypatch) -> None:
+        from app.core.db.errors import DbTimeout
+
+        store, provider = self._store(transient=False)
+        provider.is_transaction_timeout = MagicMock(return_value=True)
+        monkeypatch.setattr("app.connectors.core.base.data_store.graph_data_store.asyncio.sleep", AsyncMock())
+
+        @contextlib.asynccontextmanager
+        async def commit_timed_out(*, explicit: bool | None = None):
+            yield MagicMock()
+            error = DbTimeout("commit timed out")
+            error.commit_outcome_unknown = True  # type: ignore[attr-defined]
+            raise error
+
+        monkeypatch.setattr(store, "transaction", commit_timed_out)
+        calls = 0
+
+        async def wrote_once(_tx_store: MagicMock) -> None:
+            nonlocal calls
+            calls += 1
+
+        with pytest.raises(DbTimeout, match="commit timed out"):
+            await store.execute_in_transaction(wrote_once)
+        assert calls == 1
+
+    @pytest.mark.asyncio
     async def test_a_provider_without_a_timeout_classifier_raises_its_own_error(self) -> None:
         class Bare:
             logger = MagicMock()
