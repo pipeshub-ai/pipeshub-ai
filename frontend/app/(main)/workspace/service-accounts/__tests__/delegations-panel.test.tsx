@@ -19,6 +19,7 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import en from '@/lib/i18n/locales/en-US.json';
+import { ErrorType } from '@/lib/api/api-error';
 
 // jsdom has no matchMedia; useIsMobile needs it to resolve the touch-target size.
 Object.defineProperty(window, 'matchMedia', {
@@ -252,7 +253,8 @@ describe('ServiceAccountDelegationsPanel', () => {
         },
       ],
     });
-    listEvents.mockRejectedValue(new Error('log unavailable'));
+    // What the API client rejects with: the server's own words (a local Error's are not shown).
+    listEvents.mockRejectedValue({ type: ErrorType.SERVER_ERROR, statusCode: 503, message: 'log unavailable' });
 
     renderPanel();
 
