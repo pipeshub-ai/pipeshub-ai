@@ -8061,6 +8061,7 @@
       "tryAgain": "다시 시도",
       "offering": "설치 유형: {{offering}}",
       "rulesVersion": "규칙 {{version}}",
+      "reference": "참조 번호: {{id}}",
       "conflict": "연 뒤에 다른 사람이 저장했습니다. 변경 내용을 보려면 새로고침하세요."
     },
     "my": {

@@ -8061,6 +8061,7 @@
       "tryAgain": "重试",
       "offering": "安装类型：{{offering}}",
       "rulesVersion": "规则 {{version}}",
+      "reference": "参考编号：{{id}}",
       "conflict": "你打开后有人保存了此内容。请重新加载以查看其更改。"
     },
     "my": {
