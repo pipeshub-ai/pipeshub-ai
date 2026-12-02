@@ -978,3 +978,13 @@ async def test_a_pull_request_file_change_is_a_few_points_end_to_end(
     assert all(vs._token_len(d.page_content) <= 256 for d in code)
     lines = {line for d in code for line in d.page_content.split("\n")}
     assert all(line in lines for line in diff.split("\n"))
+
+
+def test_a_long_heading_is_cut_so_no_piece_outgrows_its_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    heading = "File change: " + "/".join(f"directory_{i}" for i in range(200))
+    assert vs._token_len(heading) > 256
+    docs = vs._build_text_documents([_code_block(_diff(400))], "v", "o", "en", None, {7: heading})
+    assert all(vs._token_len(d.page_content) <= 256 for d in docs)
+    assert all(d.page_content.startswith("File change: directory_0/") for d in docs)
+    assert len(docs) < 60

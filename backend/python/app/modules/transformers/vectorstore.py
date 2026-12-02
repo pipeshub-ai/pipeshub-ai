@@ -1149,6 +1149,9 @@ def _code_text_pieces(text: str, heading: str) -> list[str]:
     # Counted in cl100k: a 512-token piece is over the default local model's 512-token window (bge reads code in
     # about 1.3x the tokens), and the model drops the rest of the piece from its vector.
     piece_tokens = 256
+    if heading and _token_len(heading) > 64:
+        # A path or group name this long would leave a piece no room for its lines.
+        heading = _split_to_token_ceiling(heading, 64)[0]
     room = piece_tokens - (_token_len(heading) + 1 if heading else 0)
     pieces = _pieces(text, room, _token_len, _split_to_token_ceiling)
     return [f"{heading}\n{p}" if heading else p for p in pieces]
