@@ -31,7 +31,12 @@ def _route_checks() -> Iterator[None]:
 async def _save(body: dict) -> dict:
     request = _request(_config_service(), body)
     await update_connector_instance_filters_sync_config("conn1", request, AsyncMock())
-    return request.app.state.connector_registry.update_connector_instance.await_args.kwargs["updates"]
+    calls = request.app.state.connector_registry.update_connector_instance.await_args_list
+    updates = dict(calls[-1].kwargs["updates"])
+    # The full sync is owed in its own write, made before the filters are saved.
+    if any(c.kwargs["updates"].get(ConnectorStateKeys.PENDING_FULL_SYNC) for c in calls[:-1]):
+        updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True
+    return updates
 
 
 def _row(value: object) -> dict:
@@ -54,6 +59,7 @@ async def test_indexing_filter_change_stamps_and_requests_full_sync() -> None:
 
 async def test_an_unchanged_save_stamps_nothing() -> None:
     updates = await _save({"sync": {"selectedStrategy": "SCHEDULED"}})
+    assert ConnectorStateKeys.PENDING_FULL_SYNC not in updates
     assert ConnectorStateKeys.SCOPE_CHANGED_AT not in updates
     assert ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT not in updates
 
