@@ -2503,7 +2503,9 @@
         "cancelSuccess_one": "{{count}} invite cancelled",
         "cancelSuccess_other": "{{count}} invites cancelled",
         "cancelPartialError_one": "Failed to cancel {{count}} invite",
-        "cancelPartialError_other": "Failed to cancel {{count}} invites"
+        "cancelPartialError_other": "Failed to cancel {{count}} invites",
+        "andMore_one": "and {{count}} more",
+        "andMore_other": "and {{count}} more"
       },
       "inviteDisabledSmtp": "SMTP is not configured. Set up email settings before inviting users.",
       "bulkLabel": "Users"
@@ -2825,6 +2827,8 @@
         "addUsersLabel": "Add members",
         "addUsersPlaceholder": "Search or select user(s) to add to this team",
         "remove": "Remove",
+        "removeAria": "Remove {{name}}",
+        "undoRemoveAria": "Undo removing {{name}}",
         "undo": "Undo",
         "saveSuccess": "Team updated!",
         "saveSuccessDescription": "Changes to '{{name}}' saved successfully",
@@ -3617,7 +3621,10 @@
       "assistantChat": "Assistant chat",
       "agents": "Agents",
       "showMore": "Show more",
-      "moreAgents": "More agents"
+      "moreAgents": "More agents",
+      "loadListError": "Couldn't load archived chats.",
+      "loadConversationError": "Couldn't load this chat.",
+      "searchError": "Couldn't search archived chats."
     },
     "general": {
       "subtitle": "Your company general information",
@@ -3828,8 +3835,7 @@
       "loadError": "MCP access settings could not be loaded. Reload the page to try again.",
       "toasts": {
         "saveSuccess": "MCP access settings saved",
-        "saveError": "Could not save MCP access settings",
-        "saveErrorDescription": "Check your connection and try again."
+        "saveError": "Could not save MCP access settings"
       },
       "status": {
         "on": "On · {{offered}} of {{total}} tools offered",
@@ -3888,7 +3894,6 @@
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
         "saveError": "Failed updating labs settings",
-        "saveErrorDescription": "Some issue has occurred",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
       },
@@ -4658,7 +4663,7 @@
       },
       "teamVisibilityDialog": {
         "title": "Everyone in your organization will see this data",
-        "noPermissions": "In the Community Edition, the {{name}} connector does not apply permissions. Everything a team connector syncs is searchable by everyone in your organization.",
+        "noPermissions": "The {{name}} connector does not apply permissions. Everything a team connector syncs is searchable by everyone in your organization.",
         "usePersonal": "If you only need this data for yourself, set it up as a personal connector instead. Use a team connector only for data the whole organization may read.",
         "teamOnly": "{{name}} is available only as a team connector. Connect it only to data the whole organization may read, and give it credentials that can read nothing else.",
         "cancel": "Cancel",
@@ -5285,8 +5290,7 @@
         "deletedDescription": "{{name}} has been removed.",
         "deleteError": "Failed to delete bot",
         "updateError": "Failed to update bot",
-        "createError": "Failed to create bot",
-        "credentialsError": "Please check your credentials and try again."
+        "createError": "Failed to create bot"
       },
       "configPanel": {
         "title": "Bot configuration",
@@ -5395,6 +5399,7 @@
         "toggleError": "Failed to update skill availability",
         "deleted": "Skill \"{{name}}\" deleted",
         "deleteError": "Failed to delete skill",
+        "deleteInUse": "It is assigned to: {{names}}. Delete it again to unassign it from them, or deprecate it instead.",
         "imported": "Skill \"{{name}}\" imported",
         "importError": "Failed to import skill",
         "resourceAdded": "Resource added",
@@ -5659,8 +5664,7 @@
         "saved": "Prompt saved",
         "savedDescription": "The system prompt has been updated",
         "discarded": "Discarded changes",
-        "discardedDescription": "Your edits have been reverted",
-        "saveErrorDescription": "Failed to save prompt"
+        "discardedDescription": "Your edits have been reverted"
       },
       "heading": "Custom system prompt",
       "systemPrompt": "System prompt",
@@ -5708,7 +5712,11 @@
         "saved": "Web search settings saved",
         "savedDescription": "Your changes have been applied successfully.",
         "oneProviderOnly": "Only one web search provider can be active at a time",
-        "settingError": "Failed to update setting"
+        "settingError": "Failed to update setting",
+        "setDefaultError": "Failed to set the default provider",
+        "deleteError": "Failed to delete the provider",
+        "saveProviderError": "Couldn't save the provider.",
+        "configureFirst": "Configure {{provider}} first"
       },
       "disabledReasons": {
         "notConfigured": "Configure this provider first before enabling it.",
@@ -5800,7 +5808,9 @@
         "validate": "Validate",
         "validSuccess": "{{email}} is valid. Please proceed to receive the verification link.",
         "sending": "Sending…",
-        "sendVerification": "Send verification link"
+        "sendVerification": "Send verification link",
+        "mailFailed": "The verification link could not be sent to {{email}}. Try again in a few minutes.",
+        "sendError": "Couldn't send the verification link. Please try again."
       },
       "changePassword": {
         "title": "Change password",

@@ -2413,7 +2413,9 @@
         "cancelSuccess_one": "{{count}} Einladung zurückgezogen",
         "cancelSuccess_other": "{{count}} Einladungen zurückgezogen",
         "cancelPartialError_one": "{{count}} Einladung konnte nicht zurückgezogen werden",
-        "cancelPartialError_other": "{{count}} Einladungen konnten nicht zurückgezogen werden"
+        "cancelPartialError_other": "{{count}} Einladungen konnten nicht zurückgezogen werden",
+        "andMore_one": "und {{count}} weitere",
+        "andMore_other": "und {{count}} weitere"
       },
       "inviteDisabledSmtp": "SMTP ist nicht konfiguriert. Richten Sie die E-Mail-Einstellungen ein, bevor Sie Benutzer einladen.",
       "bulkLabel": "Benutzer"
@@ -2735,6 +2737,8 @@
         "addUsersLabel": "Mitglieder hinzufügen",
         "addUsersPlaceholder": "Benutzer suchen oder auswählen, um sie diesem Team hinzuzufügen",
         "remove": "Entfernen",
+        "removeAria": "{{name}} entfernen",
+        "undoRemoveAria": "Entfernen von {{name}} rückgängig machen",
         "undo": "Rückgängig",
         "saveSuccess": "Team aktualisiert!",
         "saveSuccessDescription": "Änderungen an '{{name}}' erfolgreich gespeichert",
@@ -3435,7 +3439,10 @@
       "assistantChat": "Assistenten-Chat",
       "agents": "Agenten",
       "showMore": "Mehr anzeigen",
-      "moreAgents": "Weitere Agenten"
+      "moreAgents": "Weitere Agenten",
+      "loadListError": "Archivierte Chats konnten nicht geladen werden.",
+      "loadConversationError": "Dieser Chat konnte nicht geladen werden.",
+      "searchError": "Archivierte Chats konnten nicht durchsucht werden."
     },
     "general": {
       "subtitle": "Allgemeine Informationen Ihres Unternehmens",
@@ -3646,8 +3653,7 @@
       "loadError": "Die MCP-Zugriffseinstellungen konnten nicht geladen werden. Laden Sie die Seite neu, um es erneut zu versuchen.",
       "toasts": {
         "saveSuccess": "MCP-Zugriffseinstellungen gespeichert",
-        "saveError": "MCP-Zugriffseinstellungen konnten nicht gespeichert werden",
-        "saveErrorDescription": "Prüfen Sie Ihre Verbindung und versuchen Sie es erneut."
+        "saveError": "MCP-Zugriffseinstellungen konnten nicht gespeichert werden"
       },
       "status": {
         "on": "An · {{offered}} von {{total}} Tools angeboten",
@@ -3706,7 +3712,6 @@
         "saveSuccess": "Datei-Upload-Limit gespeichert",
         "saveSuccessDescription": "Sie können das Limit später ändern",
         "saveError": "Labs-Einstellungen konnten nicht aktualisiert werden",
-        "saveErrorDescription": "Ein Problem ist aufgetreten",
         "discardSuccess": "Änderungen verworfen",
         "discardSuccessDescription": "Ihre Änderungen wurden zurückgesetzt"
       },
@@ -4476,7 +4481,7 @@
       },
       "teamVisibilityDialog": {
         "title": "Alle in Ihrer Organisation sehen diese Daten",
-        "noPermissions": "In der Community Edition wendet der {{name}}-Connector keine Berechtigungen an. Alles, was ein Team-Connector synchronisiert, kann von allen in Ihrer Organisation durchsucht werden.",
+        "noPermissions": "Der {{name}}-Connector wendet keine Berechtigungen an. Alles, was ein Team-Connector synchronisiert, kann von allen in Ihrer Organisation durchsucht werden.",
         "usePersonal": "Wenn Sie diese Daten nur für sich selbst benötigen, richten Sie stattdessen einen persönlichen Connector ein. Verwenden Sie einen Team-Connector nur für Daten, die die gesamte Organisation lesen darf.",
         "teamOnly": "{{name}} ist nur als Team-Connector verfügbar. Verbinden Sie ihn nur mit Daten, die die gesamte Organisation lesen darf, und geben Sie ihm Zugangsdaten, die nichts anderes lesen können.",
         "cancel": "Abbrechen",
@@ -5103,8 +5108,7 @@
         "deletedDescription": "{{name}} wurde entfernt.",
         "deleteError": "Bot konnte nicht gelöscht werden",
         "updateError": "Bot konnte nicht aktualisiert werden",
-        "createError": "Bot konnte nicht erstellt werden",
-        "credentialsError": "Bitte überprüfen Sie Ihre Anmeldedaten und versuchen Sie es erneut."
+        "createError": "Bot konnte nicht erstellt werden"
       },
       "configPanel": {
         "title": "Bot-Konfiguration",
@@ -5267,8 +5271,7 @@
         "saved": "Prompt gespeichert",
         "savedDescription": "Der Systemprompt wurde aktualisiert",
         "discarded": "Änderungen verworfen",
-        "discardedDescription": "Ihre Änderungen wurden zurückgesetzt",
-        "saveErrorDescription": "Prompt konnte nicht gespeichert werden"
+        "discardedDescription": "Ihre Änderungen wurden zurückgesetzt"
       },
       "heading": "Benutzerdefinierter Systemprompt",
       "systemPrompt": "Systemprompt",
@@ -5316,7 +5319,11 @@
         "saved": "Websuche-Einstellungen gespeichert",
         "savedDescription": "Ihre Änderungen wurden erfolgreich übernommen.",
         "oneProviderOnly": "Es kann jeweils nur ein Websuche-Anbieter aktiv sein",
-        "settingError": "Einstellung konnte nicht aktualisiert werden"
+        "settingError": "Einstellung konnte nicht aktualisiert werden",
+        "setDefaultError": "Standardanbieter konnte nicht festgelegt werden",
+        "deleteError": "Anbieter konnte nicht gelöscht werden",
+        "saveProviderError": "Anbieter konnte nicht gespeichert werden.",
+        "configureFirst": "Richten Sie zuerst {{provider}} ein"
       },
       "disabledReasons": {
         "notConfigured": "Konfigurieren Sie diesen Anbieter, bevor Sie ihn aktivieren.",
@@ -5401,7 +5408,9 @@
         "validate": "Validieren",
         "validSuccess": "{{email}} ist gültig. Fahren Sie fort, um den Bestätigungslink zu erhalten.",
         "sending": "Wird gesendet…",
-        "sendVerification": "Bestätigungslink senden"
+        "sendVerification": "Bestätigungslink senden",
+        "mailFailed": "Der Bestätigungslink konnte nicht an {{email}} gesendet werden. Versuchen Sie es in einigen Minuten erneut.",
+        "sendError": "Der Bestätigungslink konnte nicht gesendet werden. Bitte versuchen Sie es erneut."
       },
       "changePassword": {
         "title": "Passwort ändern",
@@ -5887,6 +5896,7 @@
         "deprecateError": "Skill konnte nicht als veraltet markiert werden",
         "deleted": "Skill „{{name}}“ gelöscht",
         "deleteError": "Skill konnte nicht gelöscht werden",
+        "deleteInUse": "Er ist folgenden Agenten zugewiesen: {{names}}. Löschen Sie ihn erneut, um diese Zuweisungen zu entfernen, oder markieren Sie ihn stattdessen als veraltet.",
         "imported": "Skill „{{name}}“ importiert",
         "importError": "Skill konnte nicht importiert werden",
         "resourceAdded": "Ressource hinzugefügt",

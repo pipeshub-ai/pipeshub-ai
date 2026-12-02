@@ -2475,7 +2475,8 @@
         "resendSuccess_other": "已向 {{count}} 位用户重新发送邀请",
         "resendPartialError_other": "向 {{count}} 位用户重新发送邀请失败",
         "cancelSuccess_other": "已取消 {{count}} 个邀请",
-        "cancelPartialError_other": "取消 {{count}} 个邀请失败"
+        "cancelPartialError_other": "取消 {{count}} 个邀请失败",
+        "andMore_other": "等另外 {{count}} 人"
       },
       "inviteDisabledSmtp": "尚未配置 SMTP。邀请用户前请先设置邮件。",
       "bulkLabel": "用户"
@@ -2797,6 +2798,8 @@
         "addUsersLabel": "添加成员",
         "addUsersPlaceholder": "搜索或选择要添加到此团队的用户",
         "remove": "移除",
+        "removeAria": "移除 {{name}}",
+        "undoRemoveAria": "撤销移除 {{name}}",
         "undo": "撤销",
         "saveSuccess": "团队已更新！",
         "saveSuccessDescription": "对“{{name}}”的更改已成功保存",
@@ -3586,7 +3589,10 @@
       "assistantChat": "助手聊天",
       "agents": "智能体",
       "showMore": "显示更多",
-      "moreAgents": "更多智能体"
+      "moreAgents": "更多智能体",
+      "loadListError": "无法加载已归档的聊天。",
+      "loadConversationError": "无法加载此聊天。",
+      "searchError": "无法搜索已归档的聊天。"
     },
     "general": {
       "subtitle": "您公司的基本信息",
@@ -3797,8 +3803,7 @@
       "loadError": "无法加载 MCP 访问设置。请重新加载页面后重试。",
       "toasts": {
         "saveSuccess": "MCP 访问设置已保存",
-        "saveError": "无法保存 MCP 访问设置",
-        "saveErrorDescription": "请检查网络连接后重试。"
+        "saveError": "无法保存 MCP 访问设置"
       },
       "status": {
         "on": "已开启 · 提供 {{offered}}/{{total}} 个工具",
@@ -3857,7 +3862,6 @@
         "saveSuccess": "文件上传限制已保存",
         "saveSuccessDescription": "您以后可以随时更改此限制",
         "saveError": "更新实验室设置失败",
-        "saveErrorDescription": "发生了一些问题",
         "discardSuccess": "已放弃编辑",
         "discardSuccessDescription": "您的更改已被还原"
       },
@@ -4626,7 +4630,7 @@
       },
       "teamVisibilityDialog": {
         "title": "组织中的所有人都将看到这些数据",
-        "noPermissions": "在社区版中，{{name}} 连接器不会应用权限。团队连接器同步的所有内容，组织中的所有人都可以搜索。",
+        "noPermissions": "{{name}} 连接器不会应用权限。团队连接器同步的所有内容，组织中的所有人都可以搜索。",
         "usePersonal": "如果这些数据只供你自己使用，请改为设置个人连接器。团队连接器只用于整个组织都可以读取的数据。",
         "teamOnly": "{{name}} 仅可作为团队连接器使用。请只连接整个组织都可以读取的数据，并为其提供无法读取其他内容的凭据。",
         "cancel": "取消",
@@ -5248,8 +5252,7 @@
         "deletedDescription": "{{name}} 已被移除。",
         "deleteError": "删除机器人失败",
         "updateError": "更新机器人失败",
-        "createError": "创建机器人失败",
-        "credentialsError": "请检查您的凭据后重试。"
+        "createError": "创建机器人失败"
       },
       "configPanel": {
         "title": "机器人配置",
@@ -5352,6 +5355,7 @@
         "toggleError": "更新技能可用性失败",
         "deleted": "技能“{{name}}”已删除",
         "deleteError": "删除技能失败",
+        "deleteInUse": "它已分配给：{{names}}。再次删除即可取消这些分配，或改为将其弃用。",
         "imported": "技能“{{name}}”已导入",
         "importError": "导入技能失败",
         "resourceAdded": "资源已添加",
@@ -5620,8 +5624,7 @@
         "saved": "提示词已保存",
         "savedDescription": "系统提示词已更新",
         "discarded": "已放弃更改",
-        "discardedDescription": "您的编辑已被还原",
-        "saveErrorDescription": "保存提示词失败"
+        "discardedDescription": "您的编辑已被还原"
       },
       "heading": "自定义系统提示词",
       "systemPrompt": "系统提示词",
@@ -5669,7 +5672,11 @@
         "saved": "网络搜索设置已保存",
         "savedDescription": "您的更改已成功应用。",
         "oneProviderOnly": "同一时间只能启用一个网络搜索提供商",
-        "settingError": "更新设置失败"
+        "settingError": "更新设置失败",
+        "setDefaultError": "设置默认提供商失败",
+        "deleteError": "删除提供商失败",
+        "saveProviderError": "无法保存提供商。",
+        "configureFirst": "请先配置 {{provider}}"
       },
       "disabledReasons": {
         "notConfigured": "请先配置此提供商，然后再启用。",
@@ -5754,7 +5761,9 @@
         "validate": "验证",
         "validSuccess": "{{email}} 有效。请继续以接收验证链接。",
         "sending": "正在发送…",
-        "sendVerification": "发送验证链接"
+        "sendVerification": "发送验证链接",
+        "mailFailed": "无法将验证链接发送到 {{email}}。请几分钟后重试。",
+        "sendError": "无法发送验证链接。请重试。"
       },
       "changePassword": {
         "title": "更改密码",
