@@ -1047,13 +1047,17 @@ class ConnectorRegistry:
         except Exception as e:
             self.logger.error(f"Could not apply the licence gate at startup for org={org_id}: {e}")
             return
+        failed = 0
         for doc in limited:
             key = doc.get('_key') or doc.get('id')
             try:
                 await processor.limit_unlicensed(key, doc)
             except Exception as e:
+                failed += 1
                 self.logger.error(f"Could not limit unlicensed connector {key}: {e}")
-        self.logger.info(f"Unlicensed: {len(limited)} company-wide connector(s) limited (accessLimit)")
+        self.logger.info(
+            f"Unlicensed: {len(limited) - failed} company-wide connector(s) limited (accessLimit), {failed} failed"
+        )
 
     def _build_connector_info(
         self,
