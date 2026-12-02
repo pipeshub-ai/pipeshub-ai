@@ -190,7 +190,6 @@ async def _kh_graph_migrations(
     steps = [
         ("Record link", run_record_link_migration, ()),
         ("Folder mimeType", run_folder_mime_type_migration, ()),
-        ("Departments", run_departments_migration, ()),
     ]
     if kb_apps_done:
         steps += [
@@ -213,6 +212,19 @@ async def _kh_graph_migrations(
                 done.add(name)
         if len(done) == len(steps):
             return kb_apps_done
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, KH_MIGRATION_RETRY_MAX_SECONDS)
+
+
+async def _departments_background(
+    graph_provider: "IGraphDBProvider", config_service: ConfigurationService, logger: logging.Logger,
+) -> None:
+    """Every org's departments, and the one-time relink of the records classified without them, retried until it succeeds. A task of its
+    own: nothing else waits on it, so an org it keeps failing on holds back no other start-up work."""
+    delay = KH_MIGRATION_RETRY_SECONDS
+    while not await _migrated(
+        "Departments", run_departments_migration, logger, graph_provider=graph_provider, config_service=config_service,
+    ):
         await asyncio.sleep(delay)
         delay = min(delay * 2, KH_MIGRATION_RETRY_MAX_SECONDS)
 
@@ -510,6 +522,8 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                     publish_membership=functools.partial(container.kafka_service().publish_events, Topic.RECORD_EVENTS.value))))
             _kh_scope_tasks.add(asyncio.get_running_loop().create_task(
                 _kh_plan_keeper(data_store.graph_provider, config_service, logger)))
+            _kh_scope_tasks.add(asyncio.get_running_loop().create_task(
+                _departments_background(data_store.graph_provider, config_service, logger)))
 
             return True
 

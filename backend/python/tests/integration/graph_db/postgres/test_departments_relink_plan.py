@@ -49,6 +49,9 @@ async def classified(pg_db) -> AsyncIterator[str]:
         yield org
         await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org), write=True)
         await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org), write=True)
+    # statistics of the tables as the other tests find them, without these rows (and with what the test cleared put back), while the folder
+    # lock the test holds still keeps the other tests waiting
+    await _admin("ANALYZE graph.nodes, graph.edges")
 
 
 async def _admin(sql: str) -> None:
@@ -104,12 +107,10 @@ async def test_the_relink_reads_stage_states_and_probes_edges_by_key_with_and_wi
 
     await _admin("ANALYZE graph.nodes, graph.edges")
     seen = {("analysed", mode): plan for mode, plan in (await plans()).items()}
-    try:
-        # as after a restore, before autovacuum analyses: no column statistics (the row counts are there, written by the index builds)
-        await _admin(f"DELETE FROM pg_statistic WHERE starelid IN ({PARTITIONS})")
-        seen |= {("no statistics", mode): plan for mode, plan in (await plans()).items()}
-    finally:
-        await _admin("ANALYZE graph.nodes, graph.edges")
+    # as after a restore, before autovacuum analyses: no column statistics (the row counts are there, written by the index builds); the
+    # fixture analyses again once its rows are gone
+    await _admin(f"DELETE FROM pg_statistic WHERE starelid IN ({PARTITIONS})")
+    seen |= {("no statistics", mode): plan for mode, plan in (await plans()).items()}
 
     for case, plan in seen.items():
         assert not [n["Node Type"] for n in plan_gate.scans(plan, "nodes") if not plan_gate.bounds(n)], (case, "a read of graph.nodes with no index")

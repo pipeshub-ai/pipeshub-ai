@@ -17,6 +17,7 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any, ClassVar, Protocol
 
+from app.config.constants.arangodb import DepartmentNames
 from app.exceptions.indexing_exceptions import (
     EntityLookupStoreUnavailableError,
     EntityLookupUnavailableError,
@@ -118,7 +119,8 @@ class ClassifyStage:
             {
                 "model": await io.model_identity(job.org_id),
                 "prompt": CLASSIFY_PROMPT_VERSION,
-                "departments": sorted(await io.departments(job.org_id)),
+                # The list the prompt offers: an org with none gets the defaults (DocumentExtraction), so seeding them changes nothing.
+                "departments": sorted(await io.departments(job.org_id) or [d.value for d in DepartmentNames]),
                 **(await io.classify_config(job)),
             },
             sort_keys=True,

@@ -20,6 +20,7 @@ def _graph(*, departments: list[dict], relinked: int | Exception = 0, orgs: list
     graph.get_nodes_by_filters = AsyncMock(return_value=departments)
     graph.batch_upsert_nodes = AsyncMock()
     graph.batch_create_edges = AsyncMock()
+    graph.get_edges_from_node = AsyncMock(return_value=[])
     graph.update_node = AsyncMock()
     graph.relink_classified_departments = AsyncMock(
         side_effect=relinked if isinstance(relinked, Exception) else None, return_value={"linked": relinked},
@@ -62,6 +63,18 @@ async def test_once_relinked_a_start_only_ensures_the_departments_and_reruns_not
     config.set_config.assert_not_awaited()
 
 
+async def test_links_the_org_has_are_not_written_again() -> None:
+    present = [{"id": global_department_key(d.value), "departmentName": d.value} for d in DepartmentNames]
+    graph, config = _graph(departments=present), _config({"done": True})
+    graph.get_edges_from_node = AsyncMock(return_value=[{"_to": f"departments/{d['id']}"} for d in present[1:]])
+
+    await run_departments_migration(graph, config, _LOG)
+
+    graph.get_edges_from_node.assert_awaited_once_with(
+        "organizations/org-1", CollectionNames.ORG_DEPARTMENT_RELATION.value, raise_on_error=True)
+    assert [e["to_id"] for e in graph.batch_create_edges.await_args.args[0]] == [present[0]["id"]]
+
+
 async def test_a_store_that_never_lacked_departments_skips_the_relink_and_is_done() -> None:
     present = [{"id": "random-key", "departmentName": d.value} for d in DepartmentNames]
     graph, config = _graph(departments=present, relinked=NotImplementedError()), _config(None)
@@ -96,3 +109,16 @@ async def test_a_failed_department_read_writes_nothing() -> None:
 
     assert (await run_departments_migration(graph, config, _LOG))["success"] is False
     graph.batch_upsert_nodes.assert_not_awaited()
+
+
+async def test_a_marker_clear_that_failed_after_the_relink_is_made_again_by_the_next_run() -> None:
+    graph, config = _graph(departments=[], relinked=5), _config(None)
+    graph.update_node = AsyncMock(side_effect=[RuntimeError("down"), None])
+
+    assert (await run_departments_migration(graph, config, _LOG))["success"] is False
+    graph.get_nodes_by_filters = AsyncMock(return_value=[{"id": global_department_key(d.value), "departmentName": d.value} for d in DepartmentNames])
+    graph.relink_classified_departments = AsyncMock(return_value={"linked": 0})      # the edges are there: nothing left to link
+
+    assert await run_departments_migration(graph, config, _LOG) == {"success": True, "created": 0, "linked": 0}
+    assert graph.update_node.await_count == 2
+    config.set_config.assert_awaited_once()

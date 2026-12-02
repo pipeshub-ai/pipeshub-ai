@@ -104,6 +104,17 @@ class TestFingerprint:
         stage = ClassifyStage()
         assert (await stage.fingerprint(_job(), io_a)).digest() == (await stage.fingerprint(_job(), io_b)).digest()
 
+    @pytest.mark.asyncio
+    async def test_an_org_without_departments_has_the_digest_of_the_defaults_it_is_offered(self) -> None:
+        """Seeding the default departments into an org that had none (PostgreSQL) must not reclassify its records: the prompt offered the
+        same defaults before."""
+        from app.config.constants.arangodb import DepartmentNames
+
+        unseeded, seeded = _IO(), _IO()
+        unseeded.depts, seeded.depts = [], [d.value for d in reversed(DepartmentNames)]
+        stage = ClassifyStage()
+        assert (await stage.fingerprint(_job(), unseeded)).digest() == (await stage.fingerprint(_job(), seeded)).digest()
+
     @pytest.mark.parametrize("change", ["text", "model", "departments", "record", "resolution"])
     @pytest.mark.asyncio
     async def test_changes_with_text_model_or_departments(self, change: str) -> None:

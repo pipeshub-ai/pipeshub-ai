@@ -33,19 +33,22 @@ async def run_departments_migration(
     totals = {"created": 0, "linked": 0}
 
     async def one_org(org_id: str) -> None:
-        created = await ensure_org_departments(graph_provider, org_id)
-        totals["created"] += created
-        linked = 0
+        counts = {"created": 0, "linked": 0}
+        relinked = False
         try:
+            counts["created"] = await ensure_org_departments(graph_provider, org_id)
             if relink:
                 # NotImplementedError: this store always had departments, so nothing was classified without them
                 with contextlib.suppress(NotImplementedError):
-                    linked = int((await graph_provider.relink_classified_departments(org_id)).get("linked", 0))
+                    counts["linked"] = int((await graph_provider.relink_classified_departments(org_id)).get("linked", 0))
+                    relinked = True
         finally:
-            # Also when the relink failed: the departments written above are there, and a later run may link nothing.
-            totals["linked"] += linked
-            if created or linked:
-                # The org's entity-index pass ran without these departments or links: clearing its marker runs it again.
+            totals["created"] += counts["created"]
+            totals["linked"] += counts["linked"]
+            # The org's entity-index pass ran without these departments or links: clearing its marker runs it again. Cleared on every run
+            # of a store that relinks until the relink is flagged done, so a clear that failed after the edges were written is made again
+            # by a later run that links nothing; also when the relink failed after the departments were written.
+            if relinked or counts["created"] or counts["linked"]:
                 await graph_provider.update_node(org_id, CollectionNames.ORGS.value, {"entityIndexState": None})
 
     try:

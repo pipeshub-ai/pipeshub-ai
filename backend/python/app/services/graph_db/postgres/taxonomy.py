@@ -347,7 +347,7 @@ class TaxonomyMixin(PgBase):
         linked, after, size = 0, "", max(1, int(batch_size))
         while True:
             row = await self._q(lambda tx, after=after: tx.fetchrow("""/* pipeshub:graph.relink_classified_departments */
-                WITH page AS (SELECT r.id, r.doc->>'orgId' AS org, (r.doc->>'virtualRecordId') || ':' || (r.doc->>'contentRev') || ':classify' AS skey
+                WITH page AS MATERIALIZED (SELECT r.id, r.doc->>'orgId' AS org, (r.doc->>'virtualRecordId') || ':' || (r.doc->>'contentRev') || ':classify' AS skey
                               FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id > $2::text ORDER BY r.id LIMIT $3),      -- the key's order: a range of the primary key
                 -- one primary-key lookup per record: joined on the key (or on its status too), the planner read every completed state of the
                 -- org per page under row-level security, or without statistics, and a large org ran past the statement timeout
