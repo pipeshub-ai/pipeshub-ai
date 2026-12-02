@@ -11101,5 +11101,168 @@
     "deniedTitle": "Nic nebylo propojeno",
     "deniedLine": "Odkaz je zrušen. Tuto stránku můžete zavřít.",
     "otherOrg": "Tento odkaz je určen pro jinou organizaci. Přihlaste se k účtu PipesHub té organizace, jejíž bot ve Slacku odkaz poslal."
+  },
+  "dataExplorer": {
+    "title": "Průzkumník dat",
+    "readOnly": "Jen pro čtení",
+    "clear": "Vyprázdnit zobrazení",
+    "dismiss": "Zavřít",
+    "gate": {
+      "offTitle": "Průzkumník dat je vypnutý",
+      "offBody": "Správce serveru ho může zapnout pomocí DATA_EXPLORER_ENABLED. Umožňuje správcům organizace procházet uložená data vlastní organizace.",
+      "adminTitle": "Jen pro správce",
+      "adminBody": "Průzkumník dat ukazuje každý uložený záznam organizace, proto ho mohou otevřít jen její správci."
+    },
+    "session": {
+      "subtitle": "Procházejte uložený graf své organizace: kolekce, uzly a hrany mezi nimi.",
+      "expired": "Relace průzkumníka skončila. Začněte novou a pokračujte.",
+      "refused": "Server relaci průzkumníka nepřijal. Začněte novou.",
+      "ended": "Relaci průzkumníka jste ukončili.",
+      "reasonLabel": "Proč se díváte?",
+      "lengthLabel": "Délka relace",
+      "minutes": "{{n}} min",
+      "start": "Zahájit relaci",
+      "startFailed": "Relaci se nepodařilo zahájit. Zkuste to znovu.",
+      "notice": "Každá relace a každé čtení se zapíše do auditního záznamu s vaším jménem a zvoleným důvodem. Tajné údaje jsou skryté a nic zde nemůže měnit data.",
+      "timerHint": "Zbývající čas této relace průzkumníka",
+      "end": "Ukončit relaci"
+    },
+    "reasons": {
+      "debugging": "Ladění",
+      "debuggingHint": "V produktu něco nefunguje",
+      "incident": "Incident",
+      "incidentHint": "Právě se řeší výpadek nebo problém s daty",
+      "support": "Podpora",
+      "supportHint": "Odpověď na dotaz někoho z organizace",
+      "development": "Vývoj",
+      "developmentHint": "Vytváření nebo testování funkce"
+    },
+    "sidebar": {
+      "title": "Kolekce",
+      "refresh": "Obnovit počty",
+      "filter": "Filtrovat kolekce",
+      "nodes": "Kolekce uzlů",
+      "edges": "Kolekce hran",
+      "none": "Žádné",
+      "openHint": "Načíst ukázku z {{name}}"
+    },
+    "query": {
+      "collection": "Kolekce",
+      "field": "Pole",
+      "op": "Porovnání",
+      "ops": {
+        "eq": "rovná se",
+        "prefix": "začíná na",
+        "contains": "obsahuje"
+      },
+      "value": "Hodnota (prázdná načte ukázku)",
+      "search": "Hledat",
+      "sample": "Načíst ukázku",
+      "history": "Nedávná hledání",
+      "loadMore": "Načíst další",
+      "filterToggle": "Filtr podle pole",
+      "fieldsDeclared": "Pole",
+      "fieldsSeen": "Viděno v načtených uzlech",
+      "fieldOther": "Jiné pole…",
+      "pickField": "Vybrat ze seznamu"
+    },
+    "views": {
+      "graph": "Graf",
+      "table": "Tabulka",
+      "raw": "Surová data"
+    },
+    "errors": {
+      "session": "Relace průzkumníka skončila.",
+      "refused": "K průzkumníku dat už nemáte přístup.",
+      "off": "Průzkumník dat byl na tomto serveru vypnut.",
+      "notFound": "V této kolekci není uzel s tímto id.",
+      "tooSlow": "Čtení trvalo příliš dlouho. Zužte ho filtrem.",
+      "rateLimited": "Příliš mnoho čtení za minutu. Chvíli počkejte a zkuste to znovu.",
+      "unavailable": "Úložiště neodpovědělo. Nic se nezměnilo; zkuste to znovu.",
+      "invalid": "Požadavek nebyl platný. Vyprázdněte zobrazení a hledejte znovu.",
+      "full": "Zobrazení obsahuje nejvíce uzlů, které umí vykreslit (50 000). Skryjte některé uzly nebo zobrazení vyprázdněte."
+    },
+    "inspector": {
+      "empty": "Klikněte na uzel a uvidíte jeho vlastnosti. Dvojklikem načtete jeho sousedy.",
+      "group": "Skupina",
+      "missing": "Chybí",
+      "close": "Zavřít",
+      "groupBody": "Vykresleno je {{loaded}} z {{total}} sousedů přes {{edge}}. Načítejte je po stránkách.",
+      "loadMore": "Načíst další stránku",
+      "expandAll": "Rozbalit vše",
+      "focus": "Zaměřit",
+      "hide": "Skrýt",
+      "edges": "Hrany",
+      "noEdges": "Tento uzel nemá žádné hrany.",
+      "out": "Odchozí",
+      "in": "Příchozí",
+      "expand": "Rozbalit",
+      "properties": "Vlastnosti",
+      "noProps": "Žádné uložené vlastnosti.",
+      "copied": "Zkopírováno",
+      "copyId": "Kopírovat id",
+      "redacted": "skryto",
+      "pending": "Zatím nevykresleno",
+      "pendingCount": "Načteno {{loaded}} z {{total}}",
+      "edgeBadge": "Vztah",
+      "from": "Z",
+      "to": "Do"
+    },
+    "table": {
+      "collection": "Kolekce",
+      "label": "Popisek",
+      "key": "Klíč",
+      "edge": "Hrana",
+      "from": "Z",
+      "to": "Do",
+      "nodes": "Uzly",
+      "edges": "Hrany",
+      "rows": "Řádků: {{n}}",
+      "empty": "V zobrazení zatím nic není."
+    },
+    "raw": {
+      "empty": "Zatím žádná odpověď.",
+      "cut": "Dalších {{n}} znaků se nezobrazuje",
+      "copy": "Kopírovat JSON"
+    },
+    "canvas": {
+      "label": "Graf s {{nodes}} uzly a {{edges}} hranami",
+      "emptyTitle": "Začněte kolekcí",
+      "emptyBody": "Vyberte kolekci vlevo nebo vyhledejte uzel podle pole. Dvojklikem uzel rozbalíte.",
+      "zoomIn": "Přiblížit",
+      "zoomOut": "Oddálit",
+      "fit": "Přizpůsobit obrazovce",
+      "relayout": "Znovu rozmístit",
+      "counts": "Uzly: {{nodes}} · hrany: {{edges}}",
+      "large": "Velké zobrazení",
+      "largeHint": "Hrany a popisky se při pohybu velkým grafem skryjí, aby zůstal plynulý.",
+      "keys": {
+        "title": "Klávesové zkratky",
+        "expand": "rozbalit",
+        "hide": "skrýt",
+        "fit": "přizpůsobit obrazovce",
+        "clear": "zrušit výběr",
+        "find": "najít v zobrazení",
+        "panels": "skrýt nebo zobrazit boční panely"
+      },
+      "noWebglTitle": "Tento prohlížeč neumí graf vykreslit",
+      "noWebglBody": "Plynulé vykreslení velkého grafu potřebuje WebGL 2, které tento prohlížeč nebo počítač nenabízí (bez grafické akcelerace). Vše ostatní funguje: tabulka ukazuje stejné uzly a hrany.",
+      "openTable": "Otevřít tabulku",
+      "inView": "hrany v zobrazení: {{n}}"
+    },
+    "find": {
+      "placeholder": "Najít v zobrazení",
+      "count": "{{at}} z {{total}}",
+      "none": "Žádná shoda",
+      "previous": "Předchozí shoda",
+      "next": "Další shoda",
+      "clear": "Vymazat"
+    },
+    "panels": {
+      "hideCollections": "Skrýt kolekce",
+      "showCollections": "Zobrazit kolekce",
+      "hideDetails": "Skrýt podrobnosti",
+      "showDetails": "Zobrazit podrobnosti"
+    }
   }
 }

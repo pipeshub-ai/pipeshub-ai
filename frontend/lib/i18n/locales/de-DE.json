@@ -10707,5 +10707,168 @@
     "deniedTitle": "Nichts wurde verknüpft",
     "deniedLine": "Der Link ist storniert. Du kannst diese Seite schließen.",
     "otherOrg": "Dieser Link gehört zu einer anderen Organisation. Melden Sie sich mit dem PipesHub-Konto der Organisation an, deren Slack-Bot ihn gesendet hat."
+  },
+  "dataExplorer": {
+    "title": "Daten-Explorer",
+    "readOnly": "Nur Lesen",
+    "clear": "Ansicht leeren",
+    "dismiss": "Schließen",
+    "gate": {
+      "offTitle": "Der Daten-Explorer ist ausgeschaltet",
+      "offBody": "Ihr Server-Betreiber kann ihn mit DATA_EXPLORER_ENABLED einschalten. Damit können Organisations-Admins die gespeicherten Daten ihrer eigenen Organisation durchsehen.",
+      "adminTitle": "Nur für Admins",
+      "adminBody": "Der Daten-Explorer zeigt jeden gespeicherten Datensatz der Organisation, daher können ihn nur Organisations-Admins öffnen."
+    },
+    "session": {
+      "subtitle": "Durchsuchen Sie den gespeicherten Graphen Ihrer Organisation: Sammlungen, Knoten und die Kanten dazwischen.",
+      "expired": "Ihre Explorer-Sitzung ist beendet. Starten Sie eine neue, um weiterzumachen.",
+      "refused": "Der Server hat die Explorer-Sitzung nicht akzeptiert. Starten Sie eine neue.",
+      "ended": "Sie haben die Explorer-Sitzung beendet.",
+      "reasonLabel": "Warum sehen Sie nach?",
+      "lengthLabel": "Sitzungsdauer",
+      "minutes": "{{n}} Min.",
+      "start": "Sitzung starten",
+      "startFailed": "Die Sitzung konnte nicht gestartet werden. Versuchen Sie es erneut.",
+      "notice": "Jede Sitzung und jeder Lesezugriff wird mit Ihrem Namen und dem gewählten Grund im Audit-Log festgehalten. Geheimnisse werden maskiert, und hier lassen sich keine Daten ändern.",
+      "timerHint": "Verbleibende Zeit dieser Explorer-Sitzung",
+      "end": "Sitzung beenden"
+    },
+    "reasons": {
+      "debugging": "Fehlersuche",
+      "debuggingHint": "Im Produkt stimmt etwas nicht",
+      "incident": "Störung",
+      "incidentHint": "Ein Ausfall oder Datenproblem wird gerade behandelt",
+      "support": "Support",
+      "supportHint": "Eine Frage aus der Organisation beantworten",
+      "development": "Entwicklung",
+      "developmentHint": "Eine Funktion bauen oder testen"
+    },
+    "sidebar": {
+      "title": "Sammlungen",
+      "refresh": "Zahlen aktualisieren",
+      "filter": "Sammlungen filtern",
+      "nodes": "Knotensammlungen",
+      "edges": "Kantensammlungen",
+      "none": "Keine",
+      "openHint": "Eine Stichprobe von {{name}} laden"
+    },
+    "query": {
+      "collection": "Sammlung",
+      "field": "Feld",
+      "op": "Vergleich",
+      "ops": {
+        "eq": "ist gleich",
+        "prefix": "beginnt mit",
+        "contains": "enthält"
+      },
+      "value": "Wert (leer lädt eine Stichprobe)",
+      "search": "Suchen",
+      "sample": "Stichprobe laden",
+      "history": "Letzte Suchen",
+      "loadMore": "Mehr laden",
+      "filterToggle": "Feldfilter",
+      "fieldsDeclared": "Felder",
+      "fieldsSeen": "In geladenen Knoten gesehen",
+      "fieldOther": "Anderes Feld…",
+      "pickField": "Aus der Liste wählen"
+    },
+    "views": {
+      "graph": "Graph",
+      "table": "Tabelle",
+      "raw": "Rohdaten"
+    },
+    "errors": {
+      "session": "Ihre Explorer-Sitzung ist beendet.",
+      "refused": "Sie haben keinen Zugriff mehr auf den Daten-Explorer.",
+      "off": "Der Daten-Explorer wurde auf diesem Server ausgeschaltet.",
+      "notFound": "Kein Knoten mit dieser ID in dieser Sammlung.",
+      "tooSlow": "Das Lesen hat zu lange gedauert. Grenzen Sie es mit einem Filter ein.",
+      "rateLimited": "Zu viele Lesezugriffe in einer Minute. Warten Sie kurz und versuchen Sie es erneut.",
+      "unavailable": "Der Speicher hat nicht geantwortet. Es wurde nichts geändert; versuchen Sie es erneut.",
+      "invalid": "Die Anfrage war ungültig. Leeren Sie die Ansicht und suchen Sie erneut.",
+      "full": "Die Ansicht enthält die meisten Knoten, die sie zeichnen kann (50.000). Blenden Sie Knoten aus oder leeren Sie die Ansicht, um mehr zu laden."
+    },
+    "inspector": {
+      "empty": "Klicken Sie auf einen Knoten, um seine Eigenschaften zu sehen. Doppelklicken Sie, um seine Nachbarn zu laden.",
+      "group": "Gruppe",
+      "missing": "Fehlt",
+      "close": "Schließen",
+      "groupBody": "{{loaded}} von {{total}} {{edge}}-Nachbarn sind gezeichnet. Laden Sie sie seitenweise.",
+      "loadMore": "Nächste Seite laden",
+      "expandAll": "Alle erweitern",
+      "focus": "Fokussieren",
+      "hide": "Ausblenden",
+      "edges": "Kanten",
+      "noEdges": "Dieser Knoten hat keine Kanten.",
+      "out": "Ausgehend",
+      "in": "Eingehend",
+      "expand": "Erweitern",
+      "properties": "Eigenschaften",
+      "noProps": "Keine gespeicherten Eigenschaften.",
+      "copied": "Kopiert",
+      "copyId": "ID kopieren",
+      "redacted": "verborgen",
+      "pending": "Noch nicht gezeichnet",
+      "pendingCount": "{{loaded}} von {{total}} geladen",
+      "edgeBadge": "Beziehung",
+      "from": "Von",
+      "to": "Nach"
+    },
+    "table": {
+      "collection": "Sammlung",
+      "label": "Bezeichnung",
+      "key": "Schlüssel",
+      "edge": "Kante",
+      "from": "Von",
+      "to": "Nach",
+      "nodes": "Knoten",
+      "edges": "Kanten",
+      "rows": "{{n}} Zeilen",
+      "empty": "Noch nichts in der Ansicht."
+    },
+    "raw": {
+      "empty": "Noch keine Antwort.",
+      "cut": "{{n}} weitere Zeichen nicht angezeigt",
+      "copy": "JSON kopieren"
+    },
+    "canvas": {
+      "label": "Graph mit {{nodes}} Knoten und {{edges}} Kanten",
+      "emptyTitle": "Mit einer Sammlung beginnen",
+      "emptyBody": "Wählen Sie links eine Sammlung oder suchen Sie einen Knoten über ein Feld. Doppelklicken Sie auf einen Knoten, um ihn zu erweitern.",
+      "zoomIn": "Vergrößern",
+      "zoomOut": "Verkleinern",
+      "fit": "An Bildschirm anpassen",
+      "relayout": "Neu anordnen",
+      "counts": "{{nodes}} Knoten · {{edges}} Kanten",
+      "large": "Große Ansicht",
+      "largeHint": "Kanten und Beschriftungen werden beim Bewegen eines großen Graphen ausgeblendet, damit er flüssig bleibt.",
+      "keys": {
+        "title": "Tastenkürzel",
+        "expand": "erweitern",
+        "hide": "ausblenden",
+        "fit": "an Bildschirm anpassen",
+        "clear": "Auswahl aufheben",
+        "find": "in Ansicht suchen",
+        "panels": "Seitenleisten aus- oder einblenden"
+      },
+      "noWebglTitle": "Dieser Browser kann den Graphen nicht zeichnen",
+      "noWebglBody": "Ein großer Graph braucht zum flüssigen Zeichnen WebGL 2, das dieser Browser oder Rechner nicht bietet (keine Grafikbeschleunigung). Alles andere funktioniert: Die Tabelle zeigt dieselben Knoten und Kanten.",
+      "openTable": "Tabelle öffnen",
+      "inView": "Kanten in der Ansicht: {{n}}"
+    },
+    "find": {
+      "placeholder": "In Ansicht suchen",
+      "count": "{{at}} von {{total}}",
+      "none": "Kein Treffer",
+      "previous": "Vorheriger Treffer",
+      "next": "Nächster Treffer",
+      "clear": "Leeren"
+    },
+    "panels": {
+      "hideCollections": "Sammlungen ausblenden",
+      "showCollections": "Sammlungen einblenden",
+      "hideDetails": "Details ausblenden",
+      "showDetails": "Details einblenden"
+    }
   }
 }

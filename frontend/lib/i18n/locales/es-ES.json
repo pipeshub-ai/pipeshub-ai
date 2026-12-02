@@ -10904,5 +10904,168 @@
     "deniedTitle": "No se vinculó nada",
     "deniedLine": "El enlace está cancelado. Puedes cerrar esta página.",
     "otherOrg": "Este enlace es de otra organización. Inicia sesión con la cuenta de PipesHub de la organización cuyo bot de Slack lo envió."
+  },
+  "dataExplorer": {
+    "title": "Explorador de datos",
+    "readOnly": "Solo lectura",
+    "clear": "Vaciar la vista",
+    "dismiss": "Cerrar",
+    "gate": {
+      "offTitle": "El explorador de datos está desactivado",
+      "offBody": "Quien opera el servidor puede activarlo con DATA_EXPLORER_ENABLED. Permite a los administradores de la organización revisar los datos guardados de su propia organización.",
+      "adminTitle": "Solo administradores",
+      "adminBody": "El explorador de datos muestra todos los registros guardados de la organización, por eso solo pueden abrirlo sus administradores."
+    },
+    "session": {
+      "subtitle": "Revisa el grafo guardado de tu organización: colecciones, nodos y las aristas entre ellos.",
+      "expired": "Tu sesión del explorador terminó. Inicia otra para seguir.",
+      "refused": "El servidor no aceptó la sesión del explorador. Inicia otra.",
+      "ended": "Terminaste la sesión del explorador.",
+      "reasonLabel": "¿Por qué lo consultas?",
+      "lengthLabel": "Duración de la sesión",
+      "minutes": "{{n}} min",
+      "start": "Iniciar sesión",
+      "startFailed": "No se pudo iniciar la sesión. Inténtalo de nuevo.",
+      "notice": "Cada sesión y cada lectura se registran en el registro de auditoría con tu nombre y el motivo elegido. Los secretos se ocultan y aquí no se puede cambiar ningún dato.",
+      "timerHint": "Tiempo restante de esta sesión del explorador",
+      "end": "Terminar sesión"
+    },
+    "reasons": {
+      "debugging": "Depuración",
+      "debuggingHint": "Algo no va bien en el producto",
+      "incident": "Incidente",
+      "incidentHint": "Una caída o un problema de datos que se está atendiendo",
+      "support": "Soporte",
+      "supportHint": "Responder una pregunta de alguien de la organización",
+      "development": "Desarrollo",
+      "developmentHint": "Crear o probar una función"
+    },
+    "sidebar": {
+      "title": "Colecciones",
+      "refresh": "Actualizar recuentos",
+      "filter": "Filtrar colecciones",
+      "nodes": "Colecciones de nodos",
+      "edges": "Colecciones de aristas",
+      "none": "Ninguna",
+      "openHint": "Cargar una muestra de {{name}}"
+    },
+    "query": {
+      "collection": "Colección",
+      "field": "Campo",
+      "op": "Comparación",
+      "ops": {
+        "eq": "es igual a",
+        "prefix": "empieza por",
+        "contains": "contiene"
+      },
+      "value": "Valor (vacío carga una muestra)",
+      "search": "Buscar",
+      "sample": "Cargar muestra",
+      "history": "Búsquedas recientes",
+      "loadMore": "Cargar más",
+      "filterToggle": "Filtro por campo",
+      "fieldsDeclared": "Campos",
+      "fieldsSeen": "Vistos en nodos cargados",
+      "fieldOther": "Otro campo…",
+      "pickField": "Elegir de la lista"
+    },
+    "views": {
+      "graph": "Grafo",
+      "table": "Tabla",
+      "raw": "Sin procesar"
+    },
+    "errors": {
+      "session": "Tu sesión del explorador terminó.",
+      "refused": "Ya no tienes acceso al explorador de datos.",
+      "off": "El explorador de datos se desactivó en este servidor.",
+      "notFound": "No hay ningún nodo con ese id en esta colección.",
+      "tooSlow": "La lectura tardó demasiado. Acótala con un filtro.",
+      "rateLimited": "Demasiadas lecturas en un minuto. Espera un momento y vuelve a intentarlo.",
+      "unavailable": "El almacén no respondió. No se cambió nada; inténtalo de nuevo.",
+      "invalid": "La solicitud no era válida. Vacía la vista y busca de nuevo.",
+      "full": "La vista tiene el máximo de nodos que puede dibujar (50.000). Oculta nodos o vacía la vista para cargar más."
+    },
+    "inspector": {
+      "empty": "Haz clic en un nodo para ver sus propiedades. Haz doble clic para cargar sus vecinos.",
+      "group": "Grupo",
+      "missing": "No existe",
+      "close": "Cerrar",
+      "groupBody": "Se dibujan {{loaded}} de {{total}} vecinos por {{edge}}. Cárgalos página a página.",
+      "loadMore": "Cargar la página siguiente",
+      "expandAll": "Expandir todo",
+      "focus": "Centrar",
+      "hide": "Ocultar",
+      "edges": "Aristas",
+      "noEdges": "Este nodo no tiene aristas.",
+      "out": "Salientes",
+      "in": "Entrantes",
+      "expand": "Expandir",
+      "properties": "Propiedades",
+      "noProps": "No hay propiedades guardadas.",
+      "copied": "Copiado",
+      "copyId": "Copiar id",
+      "redacted": "oculto",
+      "pending": "Aún sin dibujar",
+      "pendingCount": "{{loaded}} de {{total}} cargados",
+      "edgeBadge": "Relación",
+      "from": "Desde",
+      "to": "Hasta"
+    },
+    "table": {
+      "collection": "Colección",
+      "label": "Etiqueta",
+      "key": "Clave",
+      "edge": "Arista",
+      "from": "Desde",
+      "to": "Hasta",
+      "nodes": "Nodos",
+      "edges": "Aristas",
+      "rows": "{{n}} filas",
+      "empty": "Todavía no hay nada en la vista."
+    },
+    "raw": {
+      "empty": "Todavía no hay respuesta.",
+      "cut": "{{n}} caracteres más no se muestran",
+      "copy": "Copiar JSON"
+    },
+    "canvas": {
+      "label": "Grafo de {{nodes}} nodos y {{edges}} aristas",
+      "emptyTitle": "Empieza por una colección",
+      "emptyBody": "Elige una colección a la izquierda o busca un nodo por un campo. Haz doble clic en un nodo para expandirlo.",
+      "zoomIn": "Acercar",
+      "zoomOut": "Alejar",
+      "fit": "Ajustar a la pantalla",
+      "relayout": "Volver a distribuir",
+      "counts": "Nodos: {{nodes}} · aristas: {{edges}}",
+      "large": "Vista grande",
+      "largeHint": "Las aristas y etiquetas se ocultan mientras mueves un grafo grande, para que vaya fluido.",
+      "keys": {
+        "title": "Atajos",
+        "expand": "expandir",
+        "hide": "ocultar",
+        "fit": "ajustar a la pantalla",
+        "clear": "quitar la selección",
+        "find": "buscar en la vista",
+        "panels": "ocultar o mostrar los paneles laterales"
+      },
+      "noWebglTitle": "Este navegador no puede dibujar el grafo",
+      "noWebglBody": "Dibujar un grafo grande con fluidez requiere WebGL 2, que este navegador o equipo no ofrece (sin aceleración gráfica). Todo lo demás funciona: la tabla muestra los mismos nodos y aristas.",
+      "openTable": "Abrir la tabla",
+      "inView": "aristas en la vista: {{n}}"
+    },
+    "find": {
+      "placeholder": "Buscar en la vista",
+      "count": "{{at}} de {{total}}",
+      "none": "Sin coincidencias",
+      "previous": "Coincidencia anterior",
+      "next": "Siguiente coincidencia",
+      "clear": "Borrar"
+    },
+    "panels": {
+      "hideCollections": "Ocultar colecciones",
+      "showCollections": "Mostrar colecciones",
+      "hideDetails": "Ocultar detalles",
+      "showDetails": "Mostrar detalles"
+    }
   }
 }
