@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent, act, within, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
+import { PromptLibraryApi } from '@/chat/components/prompt-library/api';
+import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 const streaming = vi.hoisted(() => ({
@@ -191,7 +193,6 @@ import { ASSISTANT_CTX, useChatStore } from '@/chat/store';
 import { applyConversationModelInfoToStore } from '@/chat/utils/apply-conversation-model-info';
 import { useCommandStore } from '@/lib/store/command-store';
 import { useToastStore } from '@/lib/store/toast-store';
-import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { useCommandCatalog } from '@/chat/commands';
 import { useWorkspaceHeads } from '@/chat/builtin-results';
 import { chatSlots, useAuthStore } from '@/config';
@@ -871,6 +872,19 @@ describe('ChatInput — attachments', () => {
     expect(onUploadFile).toHaveBeenCalledTimes(10);
     expect(toastTitles()).toEqual(['Maximum 10 attachments per message.']);
     expect(screen.queryByText('doc-10.pdf')).toBeNull();
+  });
+
+  it('says why an eleventh attachment is not added', () => {
+    const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
+    renderInput({ onUploadFile });
+    pick(...Array.from({ length: 10 }, (_, i) => pdf(`doc-${i}.pdf`)));
+    expect(toastTitles()).toEqual([]);
+
+    pick(pdf('extra.pdf'));
+
+    expect(onUploadFile).toHaveBeenCalledTimes(10);
+    expect(toastTitles()).toEqual(['Maximum 10 attachments per message.']);
+    expect(screen.queryByText('extra.pdf')).toBeNull();
   });
 
   it('shows why an upload failed, and a retry that uploads again', async () => {
@@ -4094,5 +4108,82 @@ describe('ChatInput — composer behaviour that must survive a change of input c
     expect(onSend).toHaveBeenCalledWith('See attached', [ref('r1')], undefined);
     expect(composer().value).toBe('');
     expect(screen.queryByText('report.pdf')).toBeNull();
+  });
+});
+
+describe('ChatInput — prompt library', () => {
+  const saved = { _id: 'p1', orgId: 'o', createdBy: 'me', title: 'Weekly bugs', content: 'Summarise open bugs', visibility: 'private' as const, createdAt: '', updatedAt: '' };
+
+  beforeEach(() => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROMPT_LIBRARY: true } });
+    vi.spyOn(PromptLibraryApi, 'list').mockResolvedValue({ prompts: [saved], pagination: { page: 1, limit: 20, totalCount: 1, totalPages: 1 } });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useFeatureFlagsStore.setState({ flags: null });
+  });
+
+  async function openLibrary() {
+    fireEvent.click(screen.getByRole('button', { name: 'Prompt library' }));
+    return screen.findByRole('button', { name: 'Use prompt: Weekly bugs' });
+  }
+
+  it.each([
+    ['not loaded yet', null],
+    ['absent', {}],
+    ['off', { ENABLE_PROMPT_LIBRARY: false }],
+  ])('shows no library button while the Labs flag is %s', (_state, flags) => {
+    useFeatureFlagsStore.setState({ flags });
+    renderInput();
+    expect(screen.queryByRole('button', { name: 'Prompt library' })).toBeNull();
+  });
+
+  it('takes the button and an open library away when the flag is turned off', async () => {
+    renderInput();
+    await openLibrary();
+    act(() => useFeatureFlagsStore.setState({ flags: { ENABLE_PROMPT_LIBRARY: false } }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Prompt library' })).toBeNull();
+  });
+
+  it('asks the server for nothing until it is opened', () => {
+    renderInput();
+    expect(PromptLibraryApi.list).not.toHaveBeenCalled();
+  });
+
+  it('puts a prompt in the empty composer without sending it', async () => {
+    const { onSend } = renderInput();
+    fireEvent.click(await openLibrary());
+    expect(composer().value).toBe('Summarise open bugs');
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('adds a prompt after the text already typed', async () => {
+    const { onSend } = renderInput();
+    type('first');
+    fireEvent.click(await openLibrary());
+    expect(composer().value).toBe('first\n\nSummarise open bugs');
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('grows the composer to show every line it now holds', async () => {
+    renderInput();
+    type('first');
+    // jsdom lays nothing out: the text's height is stood in for
+    Object.defineProperty(composer(), 'scrollHeight', { configurable: true, get: () => 72 });
+    fireEvent.click(await openLibrary());
+    await vi.waitFor(() => expect(composer().style.height).toBe('72px'));
+  });
+
+  it('does not turn a long paste into the library into a chat attachment', async () => {
+    const onUploadFile = vi.fn();
+    renderInput({ onUploadFile });
+    await openLibrary();
+    const long = 'line\n'.repeat(2000);
+    fireEvent.paste(screen.getByRole('textbox', { name: 'Search prompts' }), {
+      clipboardData: { items: [], getData: () => long },
+    });
+    expect(onUploadFile).not.toHaveBeenCalled();
+    expect(composer().value).toBe('');
   });
 });

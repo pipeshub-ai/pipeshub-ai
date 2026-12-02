@@ -96,6 +96,8 @@ export function ShareSidebar({
   // Bumped by "Try again" to load the lists again.
   const [reloadKey, setReloadKey] = useState(0);
   const membersScrollRef = useRef<HTMLDivElement>(null);
+  // Each members read gets a number; an older answer must not replace a newer list.
+  const membersRead = useRef(0);
 
   // Paginated mode: hook owns search, page, items. Idle when the sidebar is
   // closed or the adapter doesn't support pagination.
@@ -181,46 +183,57 @@ export function ShareSidebar({
   // Fetch non-user data when sidebar opens (paginated users are handled by the hook)
   useEffect(() => {
     if (!open) return;
+    let stale = false;
+    const read = ++membersRead.current;
+    const latest = () => !stale && read === membersRead.current;
 
-    let current = true;
     const fetchData = async () => {
       setIsLoading(true);
       setMembersLoadFailure(null);
-      const promises: Promise<unknown>[] = [adapter.getSharedMembers()];
+      setExistingMembers([]);
+      // Stored as soon as they arrive. Some adapters silence the global toast for this call, so the list itself has
+      // to say it failed: an empty list would read as "shared with no one".
+      const members = adapter.getSharedMembers().then(
+        (list) => {
+          if (latest()) setExistingMembers(list);
+          return list;
+        },
+        (error: unknown) => {
+          if (latest()) setMembersLoadFailure({ cause: error });
+          throw error;
+        },
+      );
+      const promises: Promise<unknown>[] = [members];
+      // Each list is kept as it arrives: a failed suggestions list must not hide who already has access.
       if (!isPaginatedMode) {
-        promises.push(adapter.getSharingUsers ? adapter.getSharingUsers() : ShareCommonApi.getAllUsers());
+        const users = adapter.getSharingUsers ? adapter.getSharingUsers() : ShareCommonApi.getAllUsers();
+        promises.push(
+          users.then((list) => {
+            if (!stale) setNonPaginatedUsers(list);
+          }),
+        );
       }
       if (adapter.supportsTeams) {
-        promises.push(ShareCommonApi.listUserTeams());
+        promises.push(
+          ShareCommonApi.listUserTeams().then((teams) => {
+            if (!stale && teams) setSuggestedTeams(teams);
+          }),
+        );
       }
 
-      // Settled one by one: a failed suggestions list must not hide who already has access.
-      const results = await Promise.allSettled(promises);
-      if (!current) return;
-      const [members, ...rest] = results;
-      if (members.status === 'fulfilled') {
-        setExistingMembers(members.value as SharedMember[]);
-      } else {
-        // An empty list would read as "shared with no one"; say the load failed instead.
-        setExistingMembers([]);
-        setMembersLoadFailure({ cause: members.reason });
+      try {
+        await Promise.all(promises);
+      } catch {
+        // The members failure shows in the list; users and teams errors are toasted by the global interceptor.
+      } finally {
+        // Ends on the first failure too, so a failed suggestions list does not hold up sharing.
+        if (!stale) setIsLoading(false);
       }
-      let idx = 0;
-      if (!isPaginatedMode) {
-        const users = rest[idx];
-        if (users.status === 'fulfilled') setNonPaginatedUsers(users.value as ShareUser[]);
-        idx += 1;
-      }
-      if (adapter.supportsTeams) {
-        const teams = rest[idx];
-        if (teams.status === 'fulfilled' && teams.value) setSuggestedTeams(teams.value as ShareTeam[]);
-      }
-      setIsLoading(false);
     };
 
     void fetchData();
     return () => {
-      current = false;
+      stale = true;
     };
   }, [open, adapter, isPaginatedMode, reloadKey]);
 
@@ -321,11 +334,23 @@ export function ShareSidebar({
         teamIds: selectedItems.filter((s) => s.type === 'team').map((s) => s.id),
         role: adapter.supportsRoles ? selectedRole : 'READER',
       };
+      const sharedFrom = membersRead.current;
       await adapter.share(submission);
 
-      // Refresh members
-      const updatedMembers = await adapter.getSharedMembers();
-      setExistingMembers(updatedMembers);
+      // Reopened for another item while the share ran: refreshing would replace that item's list with this one's.
+      if (sharedFrom === membersRead.current) {
+        const read = ++membersRead.current;
+        // It replaces any read still pending, so its failure is the one the list must show.
+        const updatedMembers = await adapter.getSharedMembers().catch((error: unknown) => {
+          if (read === membersRead.current) setMembersLoadFailure({ cause: error });
+          throw error;
+        });
+        // Reopened for another item while this ran: its list is not this one.
+        if (read === membersRead.current) {
+          setExistingMembers(updatedMembers);
+          setMembersLoadFailure(null);
+        }
+      }
 
       const names = selectedItems.map((s) => s.name).join(', ');
       toast.success(t('shareSidebar.accessShared'), { description: t('shareSidebar.sharedWith', { names }) });
