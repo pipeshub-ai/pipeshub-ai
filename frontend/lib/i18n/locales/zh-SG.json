@@ -432,6 +432,7 @@
       "enterPipeshub": "进入 Pipeshub",
       "finishing": "正在完成…",
       "finishFailed": "无法完成设置。请检查网络连接后重试。",
+      "finishFailedTitle": "无法完成设置",
       "saveLlmFirst": "请先保存 AI 模型步骤以继续"
     },
     "save": "保存",
@@ -517,6 +518,7 @@
     "emptyShared": "暂无与你共享的内容",
     "emptySharedHint": "队友与你共享的产物会显示在这里。",
     "notAvailable": "该产物已不可用",
+    "openFailed": "无法打开此工件",
     "deleteTitle": "删除产物？",
     "deleteConfirmMessage": "\"{{name}}\"及其所有版本将被永久删除。显示它的聊天会将其标记为不再可用。",
     "deleteSuccess": "已删除\"{{name}}\"",
@@ -788,6 +790,7 @@
       "body": "页面的这一部分无法显示。请重试，或返回聊天。",
       "retry": "重试",
       "goToChat": "前往聊天",
+      "reference": "参考编号：{{digest}}",
       "notFoundTitle": "找不到页面",
       "notFoundBody": "此页面不存在或已移动。"
     },
@@ -1074,6 +1077,9 @@
     "listening": "正在聆听…",
     "voiceInputNotSupported": "此浏览器不支持语音输入",
     "voiceError": "无法访问麦克风",
+    "voiceTranscriptionFailed": "无法将您的语音转换为文字。请重试。",
+    "voiceTooLong": "录音太长，无法转写。请录制更短的消息。",
+    "voiceFailed": "语音输入因错误而停止。请重试。",
     "noModelsAvailable": "尚未配置任何 AI 模型",
     "modelUnavailableGroup": "不可用：您的组织只允许部分组使用此模型",
     "failedToLoadModels": "加载 AI 模型失败",
@@ -1504,7 +1510,8 @@
         "instructionsPlaceholder": "助手在此项目中应始终遵循的指令（可选）",
         "create": "创建项目",
         "creating": "创建中…",
-        "nameRequired": "名称为必填项"
+        "nameRequired": "名称为必填项",
+        "createFailed": "无法创建项目。请重试。"
       },
       "workspace": {
         "failedToLoad": "加载此项目失败",
@@ -1522,6 +1529,7 @@
         "uploading": "上传中…",
         "noFiles": "暂无文件",
         "removeFile": "移除文件",
+        "removeFileFailed": "无法移除该文件",
         "connectorsTitle": "连接器",
         "connectorsSubtitle": "此项目中的对话仅搜索这些连接器。",
         "noConnectorsAvailable": "暂无可添加的连接器。",
@@ -4007,6 +4015,7 @@
         "syncStartedLongDescription": "此过程可能需要几分钟。完成后会通知您。",
         "syncError": "启动同步失败",
         "refreshInstancesError": "刷新连接器实例失败",
+        "connectorListsName": "连接器列表",
         "configLoadError": "加载连接器配置失败",
         "createError": "创建连接器失败",
         "createSuccess": "连接器实例“{{name}}”创建成功",
@@ -4018,7 +4027,11 @@
         "syncTurnedOn": "{{name}} 的同步已开启",
         "syncTurnedOff": "{{name}} 的同步已关闭",
         "syncToggleFailed": "无法更改 {{name}} 的同步",
-        "syncToggleFailedDescription": "请重试。如果仍然失败，请检查连接器的设置。"
+        "syncToggleFailedDescription": "请重试。如果仍然失败，请检查连接器的设置。",
+        "fullSyncError": "启动完整同步失败",
+        "stopSyncError": "停止同步失败",
+        "reindexFailedError": "重新索引失败的记录时出错",
+        "manualIndexError": "启动手动索引失败"
       },
       "tabs": {
         "authenticate": "认证实例",
@@ -4157,7 +4170,8 @@
         "oauthAppNameHelperPersonal": "只有你可以查看和使用此 OAuth 应用。你可以在同类型的其他连接器中再次选择它。",
         "oauthAppYours": "{{name}} · 我的",
         "oauthAppNameRequired": "请为新的 OAuth 应用输入名称。",
-        "oauthAppChangeReauthWarning": "更改 OAuth 应用或其凭证后，您需要重新认证连接器。"
+        "oauthAppChangeReauthWarning": "更改 OAuth 应用或其凭证后，您需要重新认证连接器。",
+        "oauthAppsLoadError": "无法加载此连接器的 OAuth 应用。"
       },
       "docSection": {
         "title": "设置文档",
@@ -6537,6 +6551,7 @@
     "agentCreated": "智能体已创建",
     "dismiss": "关闭",
     "saveFailed": "保存失败",
+    "resourcesLoadFailed": "无法加载构建器的模型、技能和工具。",
     "deleteAgentFailed": "删除智能体失败",
     "svcAcctEnableFailed": "启用服务智能体模式失败。",
     "svcAcctNameRequired": "启用服务智能体模式前，请先输入智能体名称。",
@@ -7605,6 +7620,11 @@
     "busyIn_other": "PipesHub 当前繁忙。请在 {{count}} 秒后重试。",
     "serverError": "服务器错误。请稍后重试。",
     "unexpected": "发生意外错误。",
+    "paymentRequired": "需要更改你的套餐或账单设置。请联系工作区管理员。",
+    "gone": "此内容已不再可用。",
+    "preconditionFailed": "自你打开后它已被更改。请刷新后重试。",
+    "unsupportedMediaType": "不支持此类型的文件或内容。",
+    "notImplemented": "服务器暂不支持此操作。",
     "uploadFailed": "上传未成功。请重试；如果仍然失败，请联系你的管理员。"
   },
   "errorToast": {
@@ -7726,7 +7746,8 @@
     "roleOf": "{{role}}，{{name}}",
     "peopleCanSee_other": "{{count}} 人可以查看此聊天",
     "loadingPeople": "正在加载人员…",
-    "membersLoadError": "无法加载有访问权限的成员。请关闭后重试。"
+    "membersLoadFailed": "无法加载有权访问的人员。",
+    "membersRetry": "重试"
   },
   "demoData": {
     "badge": {

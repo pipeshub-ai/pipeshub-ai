@@ -224,7 +224,7 @@ describe('the chat’s Actions tab', () => {
 
     connectJira(row);
 
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to load available actions.'));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to load available actions.', expect.anything()));
     expect(screen.getByText('Slack')).toBeTruthy();
     expect(screen.queryByText('Failed to load available actions.')).toBeNull();
   });
