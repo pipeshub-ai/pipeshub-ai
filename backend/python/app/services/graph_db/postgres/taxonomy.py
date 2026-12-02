@@ -341,7 +341,8 @@ class TaxonomyMixin(PgBase):
         ``classify`` stage state kept in its output; ``{"linked": n}``. Only a record with no department edge at all is linked, so a record
         classified since keeps what that classification wrote, and a second run links nothing. A name picks the org's own department of that
         name, else the global one, the lowest key first (``GraphDBTransformer._department_for_org``). Each page of records is one statement
-        that holds a share lock on its records: a revision written meanwhile is read in its new state, and is not linked."""
+        that holds a share lock on its records and their classify states: a revision written, or a classification claimed, meanwhile is read
+        in its new state, and is not linked."""
         if org_id != current_org_id():
             raise OrgMismatch("the org argument differs from the ambient org")
         linked, after, size = 0, "", max(1, int(batch_size))
@@ -355,7 +356,10 @@ class TaxonomyMixin(PgBase):
                 -- one primary-key lookup per record: joined on the key (or on its status too), the planner read every completed state of the
                 -- org per page under row-level security, or without statistics, and a large org ran past the statement timeout
                 kept AS (SELECT p.id, CASE WHEN pg_input_is_valid(s.doc->>'output', 'jsonb') THEN (s.doc->>'output')::jsonb END AS out FROM page p
-                         CROSS JOIN LATERAL (SELECT x.doc FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = 'stageStates' AND x.id = p.skey LIMIT 1) s
+                         -- the state is locked too: a classification of the same revision claims it (an update) before it writes its
+                         -- edges, so one claimed meanwhile is read as claimed, and none is claimed until the page's edges commit
+                         CROSS JOIN LATERAL (SELECT x.doc FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = 'stageStates' AND x.id = p.skey
+                                             LIMIT 1 FOR SHARE) s
                          -- a keyed count per record too: as NOT EXISTS (or a LIMIT 1 probe), without statistics the planner read every
                          -- department edge the run had written, once per record; a count of a record's few edges is costed as the key range
                          CROSS JOIN LATERAL (SELECT count(*) AS n FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsToDepartment'
