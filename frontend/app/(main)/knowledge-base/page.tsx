@@ -33,6 +33,7 @@ import { useUploadLimits } from '@/lib/hooks/use-upload-limits';
 import { FileRejectionReason, parseFileRejectionReason } from '@/lib/constants/file-rejection-reason';
 import { KnowledgeBaseApi, KnowledgeHubApi, type FileMetadata } from './api';
 import { folderDepthOf, uploadPathOf } from './utils/folder-depth';
+import { uploadStreamErrorMessage } from './utils/upload-stream-error';
 import { collectionStatsTargetOf } from './utils/collection-stats-target';
 import { useKnowledgeBaseStore, DEFAULT_PAGE_SIZE } from './store';
 import { preparingKey, usePreparingRetry } from './hooks/use-preparing-retry';
@@ -118,6 +119,7 @@ import {
   shouldSilentlyRecoverHubNotFound,
 } from './utils/post-delete-navigation';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { FilePreviewSidebar, FilePreviewFullscreen } from '@/app/components/file-preview';
 import {
   acquireRecordForPreview,
@@ -564,9 +566,7 @@ function KnowledgeBasePageContent() {
         await loadRootAppListFirstPage();
       } catch (error) {
         console.error('Error fetching app nodes:', error);
-        toast.error('Failed to load sidebar', {
-          description: 'Could not load app sections. Please refresh the page.',
-        });
+        toastApiFailure(error, 'Failed to load sidebar', 'Could not load app sections. Please refresh the page.');
       } finally {
         setLoadingFlatCollections(false);
       }
@@ -578,9 +578,7 @@ function KnowledgeBasePageContent() {
         await loadRootAppListFirstPage();
       } catch (error) {
         console.error('Error fetching KB app nodes:', error);
-        toast.error('Failed to load Collections', {
-          description: 'Could not load collections. Please refresh the page.',
-        });
+        toastApiFailure(error, 'Failed to load Collections', 'Could not load collections. Please refresh the page.');
         setAppNodes([]);
         setAppRootListPagination(null);
       } finally {
@@ -1692,12 +1690,7 @@ function KnowledgeBasePageContent() {
         console.error('Failed to create folder:', error);
         setIsCreatingFolder(false);
 
-        toast.error('Failed to create folder', {
-          description: getUserFacingErrorMessage(
-            error,
-            "We couldn't create it. Check the name and try again.",
-          ),
-        });
+        toastApiFailure(error, 'Failed to create folder', "We couldn't create it. Check the name and try again.");
         // Keep dialog open so user can retry
       }
     },
@@ -1901,11 +1894,12 @@ function KnowledgeBasePageContent() {
               } else if (evt.event === 'done') {
                 gotDone = true;
               } else if (evt.event === 'error') {
-                gotError =
-                  (data && typeof data.message === 'string' && data.message) ||
+                gotError = uploadStreamErrorMessage(
+                  data,
                   t('uploadProgress.serverError', {
                     defaultValue: 'Upload failed on the server',
-                  });
+                  }),
+                );
               }
             },
             onError: (err) => {
@@ -1995,12 +1989,12 @@ function KnowledgeBasePageContent() {
           try {
             await sendBatch(batch);
           } catch (error) {
-            const errorMessage =
-              error instanceof Error
-                ? error.message
-                : t('uploadProgress.uploadFailedDefault', {
-                    defaultValue: 'Upload failed',
-                  });
+            const errorMessage = getUserFacingErrorMessage(
+              error,
+              t('uploadProgress.uploadFailedDefault', {
+                defaultValue: 'Upload failed',
+              }),
+            );
             batch.forEach((entry) => failUpload(entry.storeId, errorMessage));
             const folder = getTopLevelFolder(batch[0].filePath);
             if (folder) failedFolders.add(folder);
@@ -2033,12 +2027,12 @@ function KnowledgeBasePageContent() {
             try {
               await sendBatch(viableBatches[idx]);
             } catch (error) {
-              const errorMessage =
-                error instanceof Error
-                  ? error.message
-                  : t('uploadProgress.uploadFailedDefault', {
-                      defaultValue: 'Upload failed',
-                    });
+              const errorMessage = getUserFacingErrorMessage(
+                error,
+                t('uploadProgress.uploadFailedDefault', {
+                  defaultValue: 'Upload failed',
+                }),
+              );
               viableBatches[idx].forEach((entry) => failUpload(entry.storeId, errorMessage));
             }
           }
@@ -2576,9 +2570,7 @@ function KnowledgeBasePageContent() {
 
       await refreshData();
     } catch (error: unknown) {
-      toast.error('Failed to rename', {
-        description: getUserFacingErrorMessage(error, "We couldn't rename it. Please try again in a moment."),
-      });
+      toastApiFailure(error, 'Failed to rename', "We couldn't rename it. Please try again in a moment.");
       throw error;
     }
   }, [selectedKbId, refreshData, canEditCollection, assertRenameAllowed]);
@@ -2621,9 +2613,7 @@ function KnowledgeBasePageContent() {
 
       await refreshData();
     } catch (error: unknown) {
-      toast.error('Failed to rename', {
-        description: getUserFacingErrorMessage(error, "We couldn't rename it. Please try again in a moment."),
-      });
+      toastApiFailure(error, 'Failed to rename', "We couldn't rename it. Please try again in a moment.");
       throw error;
     }
   }, [selectedKbId, refreshData, assertRenameAllowed]);
@@ -2908,9 +2898,7 @@ function KnowledgeBasePageContent() {
       } catch (error: unknown) {
         console.error('Failed to move item:', error);
 
-        toast.error('Failed to move item', {
-          description: getUserFacingErrorMessage(error, "We couldn't move it. Please try again in a moment."),
-        });
+        toastApiFailure(error, 'Failed to move item', "We couldn't move it. Please try again in a moment.");
       } finally {
         setIsMoving(false);
       }
@@ -2955,12 +2943,7 @@ function KnowledgeBasePageContent() {
       } catch (error: unknown) {
         console.error('Failed to replace file:', error);
 
-        toast.error('Failed to replace file', {
-          description: getUserFacingErrorMessage(
-            error,
-            "We couldn't replace the file. Please try again in a moment.",
-          ),
-        });
+        toastApiFailure(error, 'Failed to replace file', "We couldn't replace the file. Please try again in a moment.");
       } finally {
         setIsReplacing(false);
       }
@@ -2973,12 +2956,7 @@ function KnowledgeBasePageContent() {
     try {
       await KnowledgeBaseApi.streamDownloadRecord(item.id, item.name);
     } catch (error: unknown) {
-      toast.error('Failed to download', {
-        description: getUserFacingErrorMessage(
-          error,
-          "We couldn't download the file. Check your connection and try again.",
-        ),
-      });
+      toastApiFailure(error, 'Failed to download', "We couldn't download the file. Check your connection and try again.");
     }
   }, []);
 
@@ -3024,8 +3002,9 @@ function KnowledgeBasePageContent() {
         rootKbId: itemToDelete.rootKbId,
       });
     } catch (error: unknown) {
-      const err = error as { response?: { data?: { message?: string } }; message?: string };
-      toast.error(err?.response?.data?.message || `Failed to delete ${kind}`);
+      // The delete is quiet: the server's reason (a ProcessedError's `message`) goes under the title. A refusal
+      // raised here before any request (an unknown node type) names ids, so it gets the generic line instead.
+      toastApiFailure(isProcessedError(error) ? error : null, `Failed to delete ${kind}`);
       setIsDeleting(false);
       return;
     }

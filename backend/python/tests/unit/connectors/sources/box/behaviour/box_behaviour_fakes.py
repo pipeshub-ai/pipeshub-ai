@@ -705,6 +705,9 @@ class FakeBoxRecordsDb:
     methods that raise as if the database were down.
     """
 
+    async def skips_permission_writes(self, connector_id: str | None) -> bool:
+        return False  # licensed: the licence gate has its own tests
+
     def __init__(self, org_id: str = "org-1", *, inherit_at_write: bool = False) -> None:
         self.org_id = org_id
         # With ``inherit_at_write``, what a record inherits from is fixed when it is written, as the graph's edges are

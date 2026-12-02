@@ -432,6 +432,7 @@
       "enterPipeshub": "進入 Pipeshub",
       "finishing": "完成中…",
       "finishFailed": "無法完成設定。請檢查網路連線後再試一次。",
+      "finishFailedTitle": "無法完成設定",
       "saveLlmFirst": "請先儲存 AI 模型步驟以繼續"
     },
     "save": "儲存",
@@ -517,6 +518,7 @@
     "emptyShared": "尚無與你分享的內容",
     "emptySharedHint": "隊友與你分享的產物會顯示在這裡。",
     "notAvailable": "此產物已無法使用",
+    "openFailed": "無法開啟此成品",
     "deleteTitle": "刪除產物？",
     "deleteConfirmMessage": "「{{name}}」及其所有版本將被永久刪除。顯示它的聊天會將其標示為已無法使用。",
     "deleteSuccess": "已刪除「{{name}}」",
@@ -788,6 +790,7 @@
       "body": "頁面的這個部分無法顯示。請重試，或返回聊天。",
       "retry": "重試",
       "goToChat": "前往聊天",
+      "reference": "參考編號：{{digest}}",
       "notFoundTitle": "找不到頁面",
       "notFoundBody": "此頁面不存在或已移動。"
     },
@@ -1074,6 +1077,9 @@
     "listening": "聆聽中...",
     "voiceInputNotSupported": "此瀏覽器不支援語音輸入",
     "voiceError": "無法存取麥克風",
+    "voiceTranscriptionFailed": "無法將您的語音轉換為文字。請再試一次。",
+    "voiceTooLong": "錄音太長，無法轉寫。請錄製較短的訊息。",
+    "voiceFailed": "語音輸入因錯誤而停止。請再試一次。",
     "noModelsAvailable": "尚未設定任何 AI 模型",
     "modelUnavailableGroup": "無法使用：貴組織只允許部分群組使用此模型",
     "failedToLoadModels": "無法載入 AI 模型",
@@ -1504,7 +1510,8 @@
         "instructionsPlaceholder": "助理在此專案中應始終遵循的指令（選填）",
         "create": "建立專案",
         "creating": "建立中…",
-        "nameRequired": "名稱為必填"
+        "nameRequired": "名稱為必填",
+        "createFailed": "無法建立專案。請再試一次。"
       },
       "workspace": {
         "failedToLoad": "載入此專案失敗",
@@ -1522,6 +1529,7 @@
         "uploading": "上傳中…",
         "noFiles": "尚無檔案",
         "removeFile": "移除檔案",
+        "removeFileFailed": "無法移除該檔案",
         "connectorsTitle": "連接器",
         "connectorsSubtitle": "此專案中的對話僅搜尋這些連接器。",
         "noConnectorsAvailable": "尚無可新增的連接器。",
@@ -2475,7 +2483,8 @@
         "resendSuccess_other": "已向 {{count}} 位使用者重新傳送邀請",
         "resendPartialError_other": "向 {{count}} 位使用者重新傳送邀請失敗",
         "cancelSuccess_other": "已取消 {{count}} 個邀請",
-        "cancelPartialError_other": "取消 {{count}} 個邀請失敗"
+        "cancelPartialError_other": "取消 {{count}} 個邀請失敗",
+        "andMore_other": "等另外 {{count}} 人"
       },
       "inviteDisabledSmtp": "尚未設定 SMTP。邀請使用者前請先完成電子郵件設定。",
       "bulkLabel": "使用者"
@@ -3588,7 +3597,10 @@
       "assistantChat": "助理對話",
       "agents": "代理程式",
       "showMore": "顯示更多",
-      "moreAgents": "更多代理程式"
+      "moreAgents": "更多代理程式",
+      "loadListError": "無法載入已封存的聊天。",
+      "loadConversationError": "無法載入此聊天。",
+      "searchError": "無法搜尋已封存的聊天。"
     },
     "general": {
       "subtitle": "您公司的一般資訊",
@@ -3799,8 +3811,7 @@
       "loadError": "無法載入 MCP 存取設定。請重新載入頁面後再試一次。",
       "toasts": {
         "saveSuccess": "MCP 存取設定已儲存",
-        "saveError": "無法儲存 MCP 存取設定",
-        "saveErrorDescription": "請檢查網路連線後再試一次。"
+        "saveError": "無法儲存 MCP 存取設定"
       },
       "status": {
         "on": "已開啟 · 提供 {{offered}}/{{total}} 個工具",
@@ -3859,7 +3870,6 @@
         "saveSuccess": "已儲存檔案上傳限制",
         "saveSuccessDescription": "您日後仍可變更此限制",
         "saveError": "更新實驗室設定失敗",
-        "saveErrorDescription": "發生了一些問題",
         "discardSuccess": "已捨棄編輯",
         "discardSuccessDescription": "您的變更已還原"
       },
@@ -4005,6 +4015,7 @@
         "syncStartedLongDescription": "這可能需要幾分鐘的時間。完成後會通知您。",
         "syncError": "無法啟動同步",
         "refreshInstancesError": "無法重新整理連接器執行個體",
+        "connectorListsName": "連接器列表",
         "configLoadError": "無法載入連接器設定",
         "createError": "無法建立連接器",
         "createSuccess": "已成功建立連接器執行個體「{{name}}」",
@@ -4016,7 +4027,11 @@
         "syncTurnedOn": "{{name}} 的同步已開啟",
         "syncTurnedOff": "{{name}} 的同步已關閉",
         "syncToggleFailed": "無法變更 {{name}} 的同步",
-        "syncToggleFailedDescription": "請再試一次。如果仍然失敗，請檢查連接器的設定。"
+        "syncToggleFailedDescription": "請再試一次。如果仍然失敗，請檢查連接器的設定。",
+        "fullSyncError": "無法啟動完整同步",
+        "stopSyncError": "無法停止同步",
+        "reindexFailedError": "重新索引失敗的記錄時發生錯誤",
+        "manualIndexError": "啟動手動索引失敗"
       },
       "tabs": {
         "authenticate": "驗證執行個體",
@@ -4155,7 +4170,8 @@
         "oauthAppNameHelperPersonal": "只有你可以檢視和使用此 OAuth 應用程式。你可以在同類型的其他連接器中再次選擇它。",
         "oauthAppYours": "{{name}} · 我的",
         "oauthAppNameRequired": "請為新的 OAuth 應用程式輸入名稱。",
-        "oauthAppChangeReauthWarning": "變更 OAuth 應用程式或其憑證後，您必須重新驗證您的連接器。"
+        "oauthAppChangeReauthWarning": "變更 OAuth 應用程式或其憑證後，您必須重新驗證您的連接器。",
+        "oauthAppsLoadError": "無法載入此連接器的 OAuth 應用程式。"
       },
       "docSection": {
         "title": "設定文件",
@@ -5250,8 +5266,7 @@
         "deletedDescription": "{{name}} 已被移除。",
         "deleteError": "無法刪除機器人",
         "updateError": "無法更新機器人",
-        "createError": "無法建立機器人",
-        "credentialsError": "請檢查您的憑證後再試一次。"
+        "createError": "無法建立機器人"
       },
       "configPanel": {
         "title": "機器人設定",
@@ -5354,6 +5369,7 @@
         "toggleError": "更新技能可用性失敗",
         "deleted": "技能「{{name}}」已刪除",
         "deleteError": "刪除技能失敗",
+        "deleteInUse": "它已指派給：{{names}}。再次刪除即可取消這些指派，或改為將其棄用。",
         "imported": "技能「{{name}}」已匯入",
         "importError": "匯入技能失敗",
         "resourceAdded": "已新增資源",
@@ -5622,8 +5638,7 @@
         "saved": "提示詞已儲存",
         "savedDescription": "系統提示詞已更新",
         "discarded": "已捨棄變更",
-        "discardedDescription": "您的編輯已還原",
-        "saveErrorDescription": "儲存提示詞失敗"
+        "discardedDescription": "您的編輯已還原"
       },
       "heading": "自訂系統提示詞",
       "systemPrompt": "系統提示詞",
@@ -5671,7 +5686,11 @@
         "saved": "網頁搜尋設定已儲存",
         "savedDescription": "您的變更已成功套用。",
         "oneProviderOnly": "同一時間只能啟用一個網頁搜尋提供者",
-        "settingError": "無法更新設定"
+        "settingError": "無法更新設定",
+        "setDefaultError": "設定預設提供者失敗",
+        "deleteError": "刪除提供者失敗",
+        "saveProviderError": "無法儲存提供者。",
+        "configureFirst": "請先設定 {{provider}}"
       },
       "disabledReasons": {
         "notConfigured": "請先設定此提供者後再啟用。",
@@ -5756,7 +5775,9 @@
         "validate": "驗證",
         "validSuccess": "{{email}} 有效。請繼續以接收驗證連結。",
         "sending": "傳送中…",
-        "sendVerification": "傳送驗證連結"
+        "sendVerification": "傳送驗證連結",
+        "mailFailed": "無法將驗證連結傳送至 {{email}}。請幾分鐘後再試一次。",
+        "sendError": "無法傳送驗證連結。請再試一次。"
       },
       "changePassword": {
         "title": "變更密碼",
@@ -6530,6 +6551,7 @@
     "agentCreated": "代理已建立",
     "dismiss": "關閉",
     "saveFailed": "儲存失敗",
+    "resourcesLoadFailed": "無法載入建構器的模型、技能和工具。",
     "deleteAgentFailed": "刪除代理失敗",
     "svcAcctEnableFailed": "無法啟用服務代理模式。",
     "svcAcctNameRequired": "請先輸入代理名稱，再啟用服務代理模式。",
@@ -7598,6 +7620,11 @@
     "busyIn_other": "PipesHub 目前忙碌中。請在 {{count}} 秒後再試。",
     "serverError": "伺服器錯誤。請稍後再試。",
     "unexpected": "發生未預期的錯誤。",
+    "paymentRequired": "需要變更你的方案或帳單設定。請聯絡工作區管理員。",
+    "gone": "此內容已無法使用。",
+    "preconditionFailed": "自你開啟後它已被變更。請重新整理後再試一次。",
+    "unsupportedMediaType": "不支援此類型的檔案或內容。",
+    "notImplemented": "伺服器目前尚不支援此操作。",
     "uploadFailed": "上傳未成功。請再試一次；如果仍然失敗，請聯絡你的管理員。"
   },
   "errorToast": {
@@ -7719,7 +7746,8 @@
     "roleOf": "{{role}}，{{name}}",
     "peopleCanSee_other": "{{count}} 人可以查看此對話",
     "loadingPeople": "正在載入人員…",
-    "membersLoadError": "無法載入具有存取權的成員。請關閉後再試一次。"
+    "membersLoadFailed": "無法載入有權存取的人員。",
+    "membersRetry": "重試"
   },
   "demoData": {
     "badge": {

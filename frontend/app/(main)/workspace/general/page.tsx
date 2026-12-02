@@ -19,6 +19,7 @@ import {
   SettingsRow,
 } from '../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { useGeneralStore } from './store';
 import type { GeneralFormData } from './store';
 import { OrgApi, type OrgResponse } from './api';
@@ -247,12 +248,12 @@ export default function GeneralPage() {
         title: t('workspace.general.toasts.saveSuccess'),
         description: t('workspace.general.toasts.saveSuccessDescription'),
       });
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.general.toasts.saveError'),
-        description: t('workspace.general.toasts.saveErrorDescription'),
-      });
+    } catch (error) {
+      toastApiFailure(
+        error,
+        t('workspace.general.toasts.saveError'),
+        t('workspace.general.toasts.saveErrorDescription'),
+      );
     }
   }, [formSeeded, form, savedForm, validate, saveOptIn, markSaved, addToast]);
 
@@ -310,12 +311,12 @@ export default function GeneralPage() {
           title: t('workspace.general.toasts.logoUpdated'),
           description: t('workspace.general.toasts.logoUpdatedDescription'),
         });
-      } catch {
-        addToast({
-          variant: 'error',
-          title: t('workspace.general.toasts.logoUploadError'),
-          description: t('workspace.general.toasts.logoUploadErrorDescription'),
-        });
+      } catch (error) {
+        toastApiFailure(
+          error,
+          t('workspace.general.toasts.logoUploadError'),
+          t('workspace.general.toasts.logoUploadErrorDescription'),
+        );
       } finally {
         URL.revokeObjectURL(previewUrl);
         setPreviewLogoUrl(null);
@@ -334,12 +335,12 @@ export default function GeneralPage() {
         title: t('workspace.general.toasts.logoRemoved'),
         description: t('workspace.general.toasts.logoRemovedDescription'),
       });
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.general.toasts.logoRemoveError'),
-        description: t('workspace.general.toasts.logoRemoveErrorDescription'),
-      });
+    } catch (error) {
+      toastApiFailure(
+        error,
+        t('workspace.general.toasts.logoRemoveError'),
+        t('workspace.general.toasts.logoRemoveErrorDescription'),
+      );
     } finally {
       setLogoDeleting(false);
     }
