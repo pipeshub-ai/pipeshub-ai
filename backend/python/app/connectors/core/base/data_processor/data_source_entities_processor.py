@@ -457,6 +457,11 @@ def _edge_source_record_id(edge: dict) -> str | None:
     return source[len(prefix):] or None
 
 
+def _grant_edge(from_collection: str, from_id: str, record_id: str) -> dict:
+    """A permission edge from a principal to a record, as ``batch_delete_edges`` takes it."""
+    return {"from_id": from_id, "from_collection": from_collection, "to_id": record_id, "to_collection": CollectionNames.RECORDS.value}
+
+
 def _not_stored(record: Record, reason: SkipReason) -> tuple[None, list]:
     """``_process_record``'s answer for a record it leaves unwritten, counted as skipped (a placeholder is not counted)."""
     if not record.is_placeholder:
@@ -745,6 +750,21 @@ class DataSourceEntitiesProcessor:
             run = self._full_sync_run(connector_id)
             if run is not None:
                 run.add(collection, node_id)
+
+    @contextlib.asynccontextmanager
+    async def _delete_transaction(self, **options: object) -> AsyncIterator[TransactionStore]:
+        """``data_store_provider.transaction()``, refused like ``_sync_transaction`` inside :func:`unless_synced_since`.
+
+        A record a reindex classified as out of scope may have been moved back into scope by a sync started since, so
+        its delete commits only while the stamp holds. Not ``_sync_transaction`` itself: a delete counts its own outcome.
+        """
+        stamp = _REINDEX_STAMP.get()
+        if stamp is not None:
+            options = {**options, "explicit": True}
+        async with self.data_store_provider.transaction(**options) as tx_store:
+            yield tx_store
+            if stamp is not None:
+                await stamp.check(tx_store)
 
     def _log_failure(self, message: str, error: Exception, *, exc_info: bool = False) -> None:
         """Log a failure a retried method is about to raise: as a warning when
@@ -4879,7 +4899,7 @@ class DataSourceEntitiesProcessor:
         # record live and searchable but in no folder.
         result: dict | None = None
         trashed = published = False
-        async with self.data_store_provider.transaction(explicit=True) as tx_store:
+        async with self._delete_transaction(explicit=True) as tx_store:
             # A failed read must raise: None would read as "already gone", and
             # the caller does not deliver this delete again. The value is the
             # stored document; Record attributes have no virtualRecordId.
@@ -5314,7 +5334,7 @@ class DataSourceEntitiesProcessor:
         (chunked) ask indexing to remove the vectors, and only the vectors.
         """
         batch_id = str(uuid.uuid4())
-        async with self.data_store_provider.transaction() as tx_store:
+        async with self._delete_transaction() as tx_store:
             result = await tx_store.soft_delete_records(
                 record_ids,
                 connector_id,
@@ -6723,6 +6743,11 @@ class DataSourceEntitiesProcessor:
         async with self.data_store_provider.transaction() as tx_store:
             return await tx_store.get_users(self.org_id, active=True, raise_on_error=raise_on_error)
 
+    async def get_all_users(self, *, raise_on_error: bool = False) -> list[User]:
+        """Every user of the org, active or not. ``raise_on_error`` raises a failed read instead of answering ``[]``."""
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.get_users(self.org_id, active=False, raise_on_error=raise_on_error)
+
     async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False) -> User | None:
         async with self.data_store_provider.transaction() as tx_store:
             raw = await tx_store.get_user_by_user_id(user_id, raise_on_error=raise_on_error)
@@ -7951,6 +7976,93 @@ class DataSourceEntitiesProcessor:
             )
             return False
 
+    @retry_on_deadlock()
+    async def unlink_shared_records_except(
+        self, connector_id: str, external_group_id: str, keep_external_ids: Iterable[str],
+    ) -> int:
+        """Take the records shared into a record group (a user's "Shared with Me") out of it, except ``keep_external_ids``:
+        for a connector that has just read every item the group's user is shared at the source. A record whose own
+        group this is stays. Its membership, inheritance and hierarchy edges to the group go, and a moved record's
+        membership is published again. Reads raise, so a failed read removes nothing. Returns how many left."""
+        keep = set(keep_external_ids)
+        refreshes: list[tuple[str, str]] = []
+        # explicit: on Neo4j each statement commits alone otherwise, and a membership
+        # delete that landed without the other two hides the record from the retry.
+        async with self.data_store_provider.transaction(explicit=True) as tx_store:
+            group = await tx_store.get_record_group_by_external_id(
+                connector_id=connector_id, external_id=external_group_id,
+            )
+            if not group:
+                return 0
+            for edge in await tx_store.get_edges_to_node(
+                f"{CollectionNames.RECORD_GROUPS.value}/{group.id}", CollectionNames.BELONGS_TO.value,
+                raise_on_error=True,
+            ) or []:
+                collection, _, key = (edge.get("_from") or "").partition("/")
+                if edge.get("from_collection"):
+                    collection, key = edge["from_collection"], edge.get("from_id")
+                if collection != CollectionNames.RECORDS.value or not key:
+                    continue
+                doc = await tx_store.get_record_by_key(key, raise_on_error=True) or {}
+                if not doc or doc.get("recordGroupId") == group.id or doc.get("externalRecordId") in keep:
+                    continue
+                if not doc.get("recordGroupId") and not any(
+                    record_group_id_from_edge(e) not in (None, group.id)
+                    for e in await tx_store.get_edges_from_node(
+                        f"{CollectionNames.RECORDS.value}/{key}", CollectionNames.BELONGS_TO.value, raise_on_error=True,
+                    ) or []
+                ):
+                    # Its only group: without it the record would belong nowhere.
+                    continue
+                await self._drop_shared_groups(tx_store, key, [group.id])
+                refreshes.append((doc.get("virtualRecordId"), connector_id))
+        if refreshes:
+            await self._access_changed([connector_id])
+            await self._publish_membership_sync(refreshes)
+        return len(refreshes)
+
+    @retry_on_deadlock()
+    async def link_shared_records(
+        self, connector_id: str, external_group_id: str, external_record_ids: Iterable[str],
+    ) -> int:
+        """Share stored records into a record group (a user's "Shared with Me") they are not in yet: the membership and
+        hierarchy edges a shared-with-me write gives. A record not stored, in the trash, or whose own group this is, is
+        left alone, and a linked record's membership is published again. Reads raise, so a failed read links nothing.
+        Returns how many were linked."""
+        records, groups = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value
+        refreshes: list[tuple[str, str]] = []
+        # explicit: a membership edge committed without its hierarchy edge would read
+        # as already linked on the retry.
+        async with self.data_store_provider.transaction(explicit=True) as tx_store:
+            group = await tx_store.get_record_group_by_external_id(
+                connector_id=connector_id, external_id=external_group_id,
+            )
+            if not group:
+                return 0
+            for external_id in dict.fromkeys(external_record_ids):
+                record = await tx_store.get_record_by_external_id(
+                    connector_id, external_id, RecordVisibility.LIVE, raise_on_error=True,
+                )
+                if record is None or group.id == record.record_group_id or (
+                    record.external_record_group_id == external_group_id
+                ):
+                    continue
+                attached = {
+                    record_group_id_from_edge(edge)
+                    for edge in await tx_store.get_edges_from_node(
+                        f"{records}/{record.id}", CollectionNames.BELONGS_TO.value, raise_on_error=True,
+                    ) or []
+                }
+                if group.id in attached:
+                    continue
+                await tx_store.create_record_group_relation(record.id, group.id)
+                await self._create_hierarchy_edge(tx_store, group.id, groups, record.id, records)
+                refreshes.append((record.virtual_record_id, connector_id))
+        if refreshes:
+            await self._access_changed([connector_id])
+            await self._publish_membership_sync(refreshes)
+        return len(refreshes)
+
     @staticmethod
     async def _collect_group_subtree(
         tx_store: TransactionStore, group_id: str
@@ -8154,22 +8266,149 @@ class DataSourceEntitiesProcessor:
             for start in range(0, len(record_ids), batch):
                 edges: list[dict] = []
                 for record_id in record_ids[start:start + batch]:
-                    for edge in await tx_store.get_edges_to_node(
-                        f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.PERMISSION.value,
-                        raise_on_error=True,
-                    ) or []:
-                        # Arango returns `_from`; Neo4j and PostgreSQL return from_collection and from_id.
-                        collection, _, key = (edge.get("_from") or "").partition("/")
-                        if edge.get("from_collection"):
-                            collection, key = edge["from_collection"], edge.get("from_id")
-                        if collection == users and key in user_ids:
-                            edges.append({
-                                "from_id": key, "from_collection": users,
-                                "to_id": record_id, "to_collection": CollectionNames.RECORDS.value,
-                            })
+                    edges.extend(
+                        _grant_edge(collection, key, record_id)
+                        for collection, key in await self._grant_holders(tx_store, record_id)
+                        if collection == users and key in user_ids
+                    )
                 if edges:
                     removed += await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value) or 0
         return removed
+
+    async def remove_grants_from_records(self, record_ids: list[str], connector_id: str, *, batch: int = 500) -> int:
+        """Delete every permission edge on these records themselves, whoever holds it (what a record inherits stays), a
+        batch of records at a time, as ``remove_user_grants_from_records`` reads them. Returns how many went. A failed
+        read raises, so nothing is left unremoved unreported."""
+        if not record_ids:
+            return 0
+        removed = 0
+        try:
+            async with self.data_store_provider.transaction() as tx_store:
+                for start in range(0, len(record_ids), batch):
+                    edges: list[dict] = []
+                    for record_id in record_ids[start:start + batch]:
+                        edges.extend(
+                            _grant_edge(collection, key, record_id)
+                            for collection, key in await self._grant_holders(tx_store, record_id)
+                        )
+                    if edges:
+                        removed += await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value) or 0
+        except Exception:
+            # On Neo4j without explicit transactions an earlier batch's deletes have already committed.
+            await self._access_changed([connector_id])
+            raise
+        if removed:
+            await self._access_changed([connector_id])
+        return removed
+
+    # A USER grant to someone who is not an org member is an edge from their person node.
+    _PRINCIPAL_COLLECTIONS = {
+        "USER": CollectionNames.USERS.value,
+        "GROUP": CollectionNames.GROUPS.value,
+        "PERSON": CollectionNames.PEOPLE.value,
+    }
+
+    async def remove_principal_grant(
+        self, connector_id: str, record_external_id: str, principal_type: str, principal_id: str,
+    ) -> int:
+        """Delete the one permission edge a principal (``USER``, ``GROUP`` or ``PERSON``, by its node id) holds on the
+        connector's record itself, for a revocation the source announced before its new state is read. Other holders'
+        edges and what the record inherits stay. Returns how many edges went (0 or 1). A failed read or write raises."""
+        collection = self._PRINCIPAL_COLLECTIONS.get(principal_type)
+        if collection is None:
+            raise ValueError(f"unsupported principal type: {principal_type}")
+        if not principal_id:
+            return 0
+        # Dropped even when the write raised: on Neo4j without explicit transactions the delete may have committed.
+        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
+            record = await tx_store.get_record_by_external_id(connector_id, record_external_id)
+            if record is None:
+                return 0
+            edges = [
+                _grant_edge(collection, key, record.id)
+                for holder_collection, key in await self._grant_holders(tx_store, record.id)
+                if holder_collection == collection and key == principal_id
+            ]
+            if not edges:
+                return 0
+            return await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value) or 0
+
+    @staticmethod
+    async def _grant_holders(tx_store: TransactionStore, record_id: str) -> list[tuple[str, str]]:
+        """The collection and key of every principal holding a permission edge on the record itself. A failed read raises."""
+        holders = []
+        for edge in await tx_store.get_edges_to_node(
+            f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.PERMISSION.value, raise_on_error=True,
+        ) or []:
+            # Arango returns `_from`; Neo4j and PostgreSQL return from_collection and from_id.
+            collection, _, key = (edge.get("_from") or "").partition("/")
+            if edge.get("from_collection"):
+                collection, key = edge["from_collection"], edge.get("from_id")
+            if collection and key:
+                holders.append((collection, key))
+        return holders
+
+    async def _owner_node_ids(self, tx_store: TransactionStore, owner_emails: list[str]) -> list[str]:
+        """The nodes a record's stored owner is for these emails, found the way it was linked: the org member with the
+        email or, failing that, the person (a record names a person only while no member has that email; one taking it
+        over gets their edges). Two reads however many emails there are, the second by each person's (org, email) key. A
+        failed read raises."""
+        emails = sorted({e.lower() for e in owner_emails if e})
+        if not emails:
+            return []
+        members = await tx_store.get_users_by_emails(emails, raise_on_error=True, org_id=self.org_id)
+        owner_ids = {u.id for u in members.values() if u.id}
+        unmatched = [e for e in emails if e not in members]
+        if unmatched:
+            # People's emails are stored lowercased; each is read by the org's (org, email) key. Every person with the
+            # address counts: two can share one, and content linked to either must lose its grants.
+            for person_ids in (await tx_store.get_people_by_emails(unmatched, self.org_id)).values():
+                owner_ids.update(person_ids)
+        return sorted(owner_ids)
+
+    async def remove_grants_on_records_owned_by(
+        self, connector_id: str, owner_emails: list[str], owned_group_ids: list[str] | None = None,
+    ) -> int:
+        """Take every grant, whoever holds it, off the connector's records that are these owners' content, for content the
+        source now shows to no one: records whose stored owner has one of these emails, and those in the connector's
+        record groups with an external id in ``owned_group_ids`` (an owner's own drive, which also holds records written
+        before owners were stored). Returns how many edges went. A failed read or write raises, so nothing is left
+        unremoved unreported."""
+        groups = sorted({g for g in owned_group_ids or [] if g})
+        removed = 0
+        try:
+            async with self.data_store_provider.transaction() as tx_store:
+                owner_ids = await self._owner_node_ids(tx_store, owner_emails)
+                if owner_ids or groups:
+                    removed = await tx_store.remove_grants_on_records_owned_by(connector_id, owner_ids, groups) or 0
+        except Exception:
+            # On Neo4j without explicit transactions a delete may have committed before the failure.
+            await self._access_changed([connector_id])
+            raise
+        if removed:
+            await self._access_changed([connector_id])
+        return removed
+
+    async def get_records_owned_by(
+        self, connector_id: str, owner_emails: list[str], owned_group_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """The connector's live records that are these owners' content, found as ``remove_grants_on_records_owned_by``
+        finds them, as ``{"externalRecordId", "mimeType"}`` items. A failed read raises."""
+        groups = sorted({g for g in owned_group_ids or [] if g})
+        async with self.data_store_provider.transaction() as tx_store:
+            owner_ids = await self._owner_node_ids(tx_store, owner_emails)
+            if not owner_ids and not groups:
+                return []
+            return await tx_store.get_records_owned_by(connector_id, owner_ids, groups)
+
+    async def get_record_group_grantees(self, connector_id: str, external_group_ids: list[str]) -> dict[str, list[str]]:
+        """The ids of the users holding a grant on each of the connector's record groups with these external ids; a group
+        no user holds one on, or not stored, is left out. A failed read raises."""
+        wanted = sorted({g for g in external_group_ids if g})
+        if not wanted:
+            return {}
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.get_record_group_grantees(connector_id, wanted)
 
     async def get_app_creator_user(self, connector_id: str) -> User | None:
         """
