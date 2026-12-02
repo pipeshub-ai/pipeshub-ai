@@ -121,6 +121,22 @@ function apiToastToFoldInto(toast: NewToast): string | null {
   return apiToastId && isToastActive(apiToastId) ? apiToastId : null;
 }
 
+/**
+ * What a caller's toast brings to the API toast it is folded into: its title,
+ * and its icon and lifetime when it set them (`duration: null` keeps it up).
+ */
+function foldedUpdate(
+  title: string,
+  options: Pick<ToastOptions, 'icon' | 'duration'> | undefined,
+): Partial<Omit<Toast, 'id' | 'createdAt'>> {
+  return {
+    title,
+    ...(options?.icon ? { icon: options.icon } : {}),
+    // Re-stating the variant restarts the clock with this duration.
+    ...(options?.duration !== undefined ? { variant: 'error' as const, duration: options.duration } : {}),
+  };
+}
+
 function resolveToastId(id: string): string {
   let current = id;
   const seen = new Set<string>();
@@ -240,7 +256,7 @@ export const useToastStore = create<ToastStore>()(
       addToast: (toastData) => {
         const foldInto = apiToastToFoldInto(toastData);
         if (foldInto) {
-          get().updateToast(foldInto, { title: toastData.title });
+          get().updateToast(foldInto, foldedUpdate(toastData.title, toastData));
           return foldInto;
         }
         const id = generateId();
@@ -564,14 +580,15 @@ export const toast = {
       // that toast takes this title, rather than a bare title replacing it.
       const shownId = errorToastIdOf(err);
       if (shownId && isToastActive(shownId) && !ownDescription && !errorOptions?.action) {
-        toast.update(shownId, { title: errorMessage });
+        toast.update(shownId, foldedUpdate(errorMessage, errorOptions));
         toast.dismiss(id);
         throw err;
       }
 
-      // A quiet call's failure: say why under the title, when the server said it for a reader.
+      // A quiet call's failure, or one whose API toast has already gone (as
+      // `toastApiFailure` does): say why under the title, when the server said it for a reader.
       const reason =
-        !ownDescription && !shownId && isProcessedError(err) && !isUntoldFailure(err) ? describeFailure(err) : '';
+        !ownDescription && isProcessedError(err) && !isUntoldFailure(err) ? describeFailure(err) : '';
 
       toast.update(id, {
         variant: 'error',
