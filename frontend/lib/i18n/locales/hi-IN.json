@@ -2374,7 +2374,8 @@
         "cancelSuccess_one": "{{count}} आमंत्रण रद्द किया गया",
         "cancelSuccess_other": "{{count}} आमंत्रण रद्द किए गए",
         "cancelPartialError_one": "{{count}} आमंत्रण रद्द नहीं किया जा सका",
-        "cancelPartialError_other": "{{count}} आमंत्रण रद्द नहीं किए जा सके"
+        "cancelPartialError_other": "{{count}} आमंत्रण रद्द नहीं किए जा सके",
+        "andMore": "और {{count}} अन्य"
       },
       "inviteDisabledSmtp": "SMTP कॉन्फ़िगर नहीं है। उपयोगकर्ताओं को आमंत्रित करने से पहले ईमेल सेटिंग्स सेट करें।",
       "bulkLabel": "उपयोगकर्ता"
@@ -5348,7 +5349,9 @@
         "validate": "Validate",
         "validSuccess": "{{email}} is valid. Please proceed to receive the verification link.",
         "sending": "Sending…",
-        "sendVerification": "Send verification link"
+        "sendVerification": "Send verification link",
+        "mailFailed": "{{email}} पर सत्यापन लिंक नहीं भेजा जा सका। कुछ मिनट बाद फिर से कोशिश करें।",
+        "sendError": "सत्यापन लिंक नहीं भेजा जा सका। कृपया फिर से कोशिश करें।"
       },
       "changePassword": {
         "title": "Change password",

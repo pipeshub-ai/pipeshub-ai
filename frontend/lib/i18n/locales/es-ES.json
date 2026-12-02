@@ -2427,7 +2427,8 @@
         "resendSuccess_many": "Invitación reenviada a {{count}} usuarios",
         "resendPartialError_many": "No se han podido reenviar las invitaciones a {{count}} usuarios",
         "cancelSuccess_many": "{{count}} invitaciones canceladas",
-        "cancelPartialError_many": "No se han podido cancelar {{count}} invitaciones"
+        "cancelPartialError_many": "No se han podido cancelar {{count}} invitaciones",
+        "andMore": "y {{count}} más"
       },
       "inviteDisabledSmtp": "SMTP no está configurado. Configure el correo electrónico antes de invitar usuarios.",
       "bulkLabel": "Usuarios"
@@ -5418,7 +5419,9 @@
         "validate": "Validate",
         "validSuccess": "{{email}} is valid. Please proceed to receive the verification link.",
         "sending": "Sending…",
-        "sendVerification": "Send verification link"
+        "sendVerification": "Send verification link",
+        "mailFailed": "No se pudo enviar el enlace de verificación a {{email}}. Inténtalo de nuevo en unos minutos.",
+        "sendError": "No se pudo enviar el enlace de verificación. Inténtalo de nuevo."
       },
       "changePassword": {
         "title": "Change password",

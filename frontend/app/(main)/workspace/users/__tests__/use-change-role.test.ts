@@ -5,6 +5,8 @@ import type { TFunction } from 'i18next';
 const updateUser = vi.hoisted(() => vi.fn());
 vi.mock('../../profile/api', () => ({ ProfileApi: { updateUser } }));
 
+import { AxiosError, AxiosHeaders } from 'axios';
+import { processError } from '@/lib/api/api-error';
 import { useChangeRole } from '../use-change-role';
 import type { User } from '../types';
 
@@ -83,4 +85,47 @@ describe('useChangeRole', () => {
     expect(addToast.mock.calls[0][0]).toMatchObject({ variant: 'error' });
     expect(addToast.mock.calls[0][0].action).toBeUndefined();
   });
+
+  it('says why Undo failed, and what role the person is left with', async () => {
+    const { change, addToast } = setup();
+    await change(user, 'Admin');
+    updateUser.mockRejectedValueOnce(refusal('An organization must keep at least one admin'));
+
+    addToast.mock.calls[0][0].action.onClick();
+
+    await vi.waitFor(() => expect(addToast).toHaveBeenCalledTimes(2));
+    expect(addToast.mock.calls[1][0]).toMatchObject({
+      variant: 'error',
+      title: 'Could not restore the role',
+      description:
+        'An organization must keep at least one admin. Dave is still Admin. Change the role again to put it back. Reference: req-9',
+    });
+  });
+
+  it("shows the server's reason for a failed change, but never technical text", async () => {
+    const { change, addToast } = setup();
+
+    updateUser.mockRejectedValueOnce(refusal('You cannot change your own role'));
+    await expect(change(user, 'Admin')).rejects.toBeTruthy();
+    expect(addToast.mock.calls[0][0]).toMatchObject({
+      variant: 'error',
+      description: 'You cannot change your own role. Reference: req-9',
+    });
+
+    updateUser.mockRejectedValueOnce(refusal('TypeError: Cannot read properties of undefined'));
+    await expect(change(user, 'Admin')).rejects.toBeTruthy();
+    expect(addToast.mock.calls[1][0].description).not.toMatch(/TypeError/);
+  });
 });
+
+function refusal(message: string) {
+  const error = new AxiosError('Request failed with status code 400');
+  error.response = {
+    status: 400,
+    statusText: '',
+    data: { error: { code: 'HTTP_BAD_REQUEST', message, requestId: 'req-9' } },
+    headers: new AxiosHeaders(),
+    config: { headers: new AxiosHeaders() },
+  } as never;
+  return processError(error as AxiosError<never>);
+}

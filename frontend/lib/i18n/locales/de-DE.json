@@ -2374,7 +2374,8 @@
         "cancelSuccess_one": "{{count}} Einladung zurückgezogen",
         "cancelSuccess_other": "{{count}} Einladungen zurückgezogen",
         "cancelPartialError_one": "{{count}} Einladung konnte nicht zurückgezogen werden",
-        "cancelPartialError_other": "{{count}} Einladungen konnten nicht zurückgezogen werden"
+        "cancelPartialError_other": "{{count}} Einladungen konnten nicht zurückgezogen werden",
+        "andMore": "und {{count}} weitere"
       },
       "inviteDisabledSmtp": "SMTP ist nicht konfiguriert. Richten Sie die E-Mail-Einstellungen ein, bevor Sie Benutzer einladen.",
       "bulkLabel": "Benutzer"
@@ -5358,7 +5359,9 @@
         "validate": "Validieren",
         "validSuccess": "{{email}} ist gültig. Fahren Sie fort, um den Bestätigungslink zu erhalten.",
         "sending": "Wird gesendet…",
-        "sendVerification": "Bestätigungslink senden"
+        "sendVerification": "Bestätigungslink senden",
+        "mailFailed": "Der Bestätigungslink konnte nicht an {{email}} gesendet werden. Versuchen Sie es in einigen Minuten erneut.",
+        "sendError": "Der Bestätigungslink konnte nicht gesendet werden. Bitte versuchen Sie es erneut."
       },
       "changePassword": {
         "title": "Passwort ändern",

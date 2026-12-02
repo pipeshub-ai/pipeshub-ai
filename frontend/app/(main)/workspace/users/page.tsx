@@ -7,6 +7,9 @@ import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore, useMemberAccountActions, UsersPageHeaderActions } from '@/config';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { asSentence } from '@/lib/api/error-description';
 import { useNewestRequest } from '@/lib/hooks/use-newest-request';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { formatDate } from '@/lib/utils/formatters';
@@ -31,7 +34,8 @@ import type { FilterChipConfig } from '../components/entity-filter-bar';
 import type { RowAction } from '../components/entity-row-action-menu';
 import { USER_ROLES, INVITE_ROLE_OPTIONS, userRoleLabel } from '../constants';
 import { useUsersStore } from './store';
-import { UsersApi } from './api';
+import { UsersApi, type BulkResult } from './api';
+import { describeBulkFailures } from './bulk-failures';
 import { useChangeRole } from './use-change-role';
 import { SmtpApi } from '../mail/api';
 import type { User } from './types';
@@ -220,7 +224,7 @@ function UsersPageContent() {
       }
     } catch (err: unknown) {
       if (isStale()) return;
-      const message = err instanceof Error ? err.message : 'Failed to load users';
+      const message = getUserFacingErrorMessage(err, 'Failed to load users');
       setError(message);
     } finally {
       if (!isStale()) setLoading(false);
@@ -431,58 +435,61 @@ function UsersPageContent() {
     [selectedUsersList]
   );
 
-  const handleBulkRemove = useCallback(async () => {
-    const userIds = selectedUsersList.map((u) => u.userId);
-    const { succeeded, failed } = await UsersApi.bulkRemoveUsers(userIds);
-    if (succeeded > 0) {
-      addToast({
-        variant: 'success',
-        title: t('workspace.users.bulk.removeSuccess', {
-          count: succeeded,
-          defaultValue: `${succeeded} user(s) removed from workspace`,
-        }),
-        duration: 3000,
-      });
-    }
-    if (failed > 0) {
+  /**
+   * One toast for a bulk action. When some items failed it is the error toast:
+   * how many went through, then who failed and the server's reason, grouped by
+   * reason. A success toast first would be replaced at once (one toast shows
+   * at a time). The people who failed stay selected, so a retry is one click.
+   */
+  const reportBulkResult = useCallback(
+    (
+      batch: User[],
+      { succeeded, failed }: BulkResult,
+      keys: { success: string; failure: string }
+    ) => {
+      const successLine = t(keys.success, { count: succeeded });
+      if (failed.length === 0) {
+        addToast({ variant: 'success', title: successLine, duration: 3000 });
+        setSelectedUsers(new Set());
+        return;
+      }
+      const byUserId = new Map(batch.map((u) => [u.userId, u]));
+      const failures = describeBulkFailures(
+        failed,
+        (id) => byUserId.get(id)?.name || byUserId.get(id)?.email || id,
+        t
+      );
       addToast({
         variant: 'error',
-        title: t('workspace.users.bulk.removePartialError', {
-          count: failed,
-          defaultValue: `Failed to remove ${failed} user(s)`,
-        }),
-        duration: 5000,
+        title: t(keys.failure, { count: failed.length }),
+        description: succeeded > 0 ? `${asSentence(successLine)} ${failures}` : failures,
+        duration: 10000,
       });
-    }
-    setSelectedUsers(new Set());
+      setSelectedUsers(
+        new Set(failed.map((f) => byUserId.get(f.id)?.id).filter((id): id is string => !!id))
+      );
+    },
+    [addToast, t, setSelectedUsers]
+  );
+
+  const handleBulkRemove = useCallback(async () => {
+    const batch = selectedUsersList;
+    const result = await UsersApi.bulkRemoveUsers(batch.map((u) => u.userId));
+    reportBulkResult(batch, result, {
+      success: 'workspace.users.bulk.removeSuccess',
+      failure: 'workspace.users.bulk.removePartialError',
+    });
     fetchUsers();
-  }, [selectedUsersList, addToast, t, setSelectedUsers, fetchUsers]);
+  }, [selectedUsersList, reportBulkResult, fetchUsers]);
 
   const handleBulkResendInvite = useCallback(async () => {
-    const userIds = selectedUsersList.map((u) => u.userId);
-    const { succeeded, failed } = await UsersApi.bulkResendInvites(userIds);
-    if (succeeded > 0) {
-      addToast({
-        variant: 'success',
-        title: t('workspace.users.bulk.resendSuccess', {
-          count: succeeded,
-          defaultValue: `Invite resent to ${succeeded} user(s)`,
-        }),
-        duration: 3000,
-      });
-    }
-    if (failed > 0) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.users.bulk.resendPartialError', {
-          count: failed,
-          defaultValue: `Failed to resend invite to ${failed} user(s)`,
-        }),
-        duration: 5000,
-      });
-    }
-    setSelectedUsers(new Set());
-  }, [selectedUsersList, addToast, t, setSelectedUsers]);
+    const batch = selectedUsersList;
+    const result = await UsersApi.bulkResendInvites(batch.map((u) => u.userId));
+    reportBulkResult(batch, result, {
+      success: 'workspace.users.bulk.resendSuccess',
+      failure: 'workspace.users.bulk.resendPartialError',
+    });
+  }, [selectedUsersList, reportBulkResult]);
 
   const showDemoteAdminBeforeCancelToast = useCallback(() => {
     addToast({
@@ -507,38 +514,14 @@ function UsersPageContent() {
       showDemoteAdminBeforeCancelToast();
       return;
     }
-    const userIds = selectedUsersList.map((u) => u.userId);
-    const { succeeded, failed } = await UsersApi.bulkCancelInvites(userIds);
-    if (succeeded > 0) {
-      addToast({
-        variant: 'success',
-        title: t('workspace.users.bulk.cancelSuccess', {
-          count: succeeded,
-          defaultValue: `${succeeded} invite(s) cancelled`,
-        }),
-        duration: 3000,
-      });
-    }
-    if (failed > 0) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.users.bulk.cancelPartialError', {
-          count: failed,
-          defaultValue: `Failed to cancel ${failed} invite(s)`,
-        }),
-        duration: 5000,
-      });
-    }
-    setSelectedUsers(new Set());
+    const batch = selectedUsersList;
+    const result = await UsersApi.bulkCancelInvites(batch.map((u) => u.userId));
+    reportBulkResult(batch, result, {
+      success: 'workspace.users.bulk.cancelSuccess',
+      failure: 'workspace.users.bulk.cancelPartialError',
+    });
     fetchUsers();
-  }, [
-    selectedUsersList,
-    addToast,
-    t,
-    setSelectedUsers,
-    fetchUsers,
-    showDemoteAdminBeforeCancelToast,
-  ]);
+  }, [selectedUsersList, reportBulkResult, fetchUsers, showDemoteAdminBeforeCancelToast]);
 
   /** Bulk actions shown in the floating bar — varies by selection composition */
   const hasAdminSelected = useMemo(
@@ -687,14 +670,16 @@ function UsersPageContent() {
       setRemoveTarget(null);
       fetchUsers();
     } catch (error) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.users.actions.removeError'),
-        description: isOwnerHandoverRefusal(error)
-          ? t('workspace.users.actions.removeNoAdminForHandover')
-          : undefined,
-        duration: isOwnerHandoverRefusal(error) ? 8000 : 5000,
-      });
+      if (isOwnerHandoverRefusal(error)) {
+        addToast({
+          variant: 'error',
+          title: t('workspace.users.actions.removeError'),
+          description: t('workspace.users.actions.removeNoAdminForHandover'),
+          duration: 8000,
+        });
+      } else {
+        toastApiFailure(error, t('workspace.users.actions.removeError'));
+      }
     } finally {
       setIsRemoving(false);
     }
@@ -733,12 +718,8 @@ function UsersPageContent() {
       });
       setCancelInviteTarget(null);
       fetchUsers();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.users.actions.cancelInviteError'),
-        duration: 5000,
-      });
+    } catch (error) {
+      toastApiFailure(error, t('workspace.users.actions.cancelInviteError'));
     } finally {
       setIsCancellingInvite(false);
     }
@@ -756,12 +737,8 @@ function UsersPageContent() {
       });
       setUnblockTarget(null);
       fetchUsers();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.users.actions.unblockError', 'Failed to unblock user'),
-        duration: 5000,
-      });
+    } catch (error) {
+      toastApiFailure(error, t('workspace.users.actions.unblockError', 'Failed to unblock user'));
     } finally {
       setIsUnblocking(false);
     }
@@ -783,12 +760,8 @@ function UsersPageContent() {
       });
       setAccountSwitch(null);
       void fetchUsers();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t(`workspace.users.actions.${action}Error`),
-        duration: 5000,
-      });
+    } catch (error) {
+      toastApiFailure(error, t(`workspace.users.actions.${action}Error`));
     } finally {
       setIsSwitchingAccount(false);
     }
@@ -836,12 +809,8 @@ function UsersPageContent() {
           ),
           duration: 3000,
         });
-      } catch {
-        addToast({
-          variant: 'error',
-          title: t('workspace.users.actions.resendInviteError', 'Failed to resend invite'),
-          duration: 5000,
-        });
+      } catch (error) {
+        toastApiFailure(error, t('workspace.users.actions.resendInviteError', 'Failed to resend invite'));
       }
     },
     [addToast, t]
