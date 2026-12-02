@@ -154,6 +154,7 @@
       "auth": "{{tool}} hat die Anmeldedaten der Verbindung abgelehnt. Bitten Sie Ihren Administrator, die Verbindung zu prüfen.",
       "notFound": "{{tool}} konnte nicht finden, wonach der Agent gefragt hat.",
       "invalidCall": "Der Agent hat {{tool}} falsch aufgerufen; er kann es erneut versuchen.",
+      "recovered": "Der Agent hat {{tool}} falsch aufgerufen, dann erneut mit Erfolg.",
       "failed": "{{tool}} ist fehlgeschlagen.",
       "nothingSent": "Es wurde nichts gesendet."
     },
@@ -8746,6 +8747,7 @@
       "running": "Läuft",
       "completed": "Fertig",
       "failed": "Fehlgeschlagen",
+      "retried": "Wiederholt",
       "awaiting": "Wartet auf Freigabe",
       "denied": "Abgelehnt",
       "blocked": "Blockiert",

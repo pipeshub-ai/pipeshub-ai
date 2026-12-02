@@ -239,6 +239,7 @@
       "auth": "{{tool}} 拒绝了该连接的凭据。请让你的管理员检查该连接。",
       "notFound": "{{tool}} 找不到智能体请求的内容。",
       "invalidCall": "智能体调用 {{tool}} 的方式不正确，它可以重试。",
+      "recovered": "智能体调用 {{tool}} 的方式不正确，随后重新调用并成功。",
       "failed": "{{tool}} 失败。",
       "nothingSent": "未发送任何内容。"
     },
@@ -8688,6 +8689,7 @@
       "running": "运行中",
       "completed": "完成",
       "failed": "失败",
+      "retried": "已重试",
       "awaiting": "等待批准",
       "denied": "已拒绝",
       "blocked": "已阻止",

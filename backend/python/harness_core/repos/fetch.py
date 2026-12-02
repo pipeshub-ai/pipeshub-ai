@@ -28,7 +28,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import tarfile
 from dataclasses import dataclass, field
 from functools import partial
@@ -37,6 +36,18 @@ from typing import TYPE_CHECKING, Final
 from harness_core.logs import HarnessLog
 from harness_core.provenance.repository import RepositoryTree
 from harness_core.repos.cache import TAR_FILE, TREE_FILE, RepositoryCache, cache_key
+from harness_core.repos.git_cli import (
+    MIN_GIT,
+    classify_failure,
+    config_args,
+    config_pairs,
+    drain_stderr,
+    git_env,
+    git_version,
+    iter_ls_tree,
+    kill_group,
+    read_git_version,
+)
 from harness_core.repos.location import (
     HTTPS_PORT,
     RepositoryLocation,
@@ -69,32 +80,11 @@ GIB: Final = 1024 * MIB
 RESERVE_SHARE: Final = 0.05
 RESERVE_MIN: Final = 2 * GIB
 RESERVE_MAX: Final = 20 * GIB
-# http.curloptResolve arrived in git 2.37: an older git could not be held to the checked address.
-MIN_GIT: Final = (2, 37)
 # Where the sandbox reads handed-over repositories: their own read-only mount (``EngineControllerConfig.repos_mount``).
 HAND_OFF_DIR: Final = "/pipeshub/repos"
 # What the folder holds beyond the largest repository: the tar's own folders and the file system's bookkeeping.
 HAND_OFF_SLACK_MB: Final = 16
 _WATCH_S: Final = 0.2
-_HARDENED: Final = (
-    ("protocol.allow", "never"),
-    ("protocol.https.allow", "always"),
-    ("protocol.file.allow", "never"),
-    ("protocol.ext.allow", "never"),
-    ("http.followRedirects", "false"),
-    ("http.proxy", ""),
-    ("core.hooksPath", "/dev/null"),
-    ("core.fsmonitor", "false"),
-    ("core.askPass", ""),
-    ("credential.helper", ""),
-    ("submodule.recurse", "false"),
-    ("transfer.fsckObjects", "true"),
-    ("fetch.fsckObjects", "true"),
-    ("init.templateDir", ""),
-    ("filter.lfs.process", ""),
-    ("filter.lfs.smudge", ""),
-    ("filter.lfs.required", "false"),
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,40 +148,13 @@ class FetchedRepository:
         return f"{self.key[:20]}.git"
 
 
-def git_version(text: str) -> tuple[int, int] | None:
-    found = re.search(r"git version (\d+)\.(\d+)", text)
-    return (int(found[1]), int(found[2])) if found else None
-
-
 def git_config_args(address: str, host: str, ca_file: str | None, port: int = HTTPS_PORT) -> list[str]:
     """``-c`` pairs for one fetch: the hardened config, the pinned address, and the authority if configured."""
     pinned = f"[{address}]" if ":" in address else address
-    pairs = [*_HARDENED, ("http.curloptResolve", f"{host}:{port}:{pinned}")]
+    pairs = [*config_pairs(), ("http.curloptResolve", f"{host}:{port}:{pinned}")]
     if ca_file:
         pairs.append(("http.sslCAInfo", ca_file))
-    args: list[str] = []
-    for key, value in pairs:
-        args += ["-c", f"{key}={value}"]
-    return args
-
-
-def git_env(home: Path) -> dict[str, str]:
-    """The fetch's whole environment: nothing of the worker's (no proxy, token or config) reaches git."""
-    return {
-        "PATH": "/usr/bin:/bin",
-        "HOME": str(home),
-        "XDG_CONFIG_HOME": str(home),
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_TERMINAL_PROMPT": "0",
-        "GIT_ASKPASS": "/bin/false",
-        "SSH_ASKPASS": "/bin/false",
-        "GIT_LFS_SKIP_SMUDGE": "1",
-        "GIT_ALLOW_PROTOCOL": "https",
-        "GIT_PROTOCOL_FROM_USER": "0",
-        "GIT_NO_REPLACE_OBJECTS": "1",
-        "LC_ALL": "C",
-    }
+    return config_args(pairs)
 
 
 def clone_argv(
@@ -219,22 +182,21 @@ def _folder_bytes(path: Path) -> int:
 
 def failure_of(stderr: str) -> RepositoryRefused:
     """git's own words as a plain refusal; its stderr is never shown (it may echo the host's pages)."""
-    text = stderr.lower()
-    if re.search(r"returned error: 30[0-9]|redirect", text):
+    failure = classify_failure(stderr)
+    if failure.kind == "redirect":
         return RepositoryRefused(
             "repository_redirect", "The git host answered with a redirect, which is never followed. Use the repository's own URL."
         )
-    if re.search(r"returned error: (401|403|404)|authentication|not found|could not read username", text):
+    # A missing branch reads "not found" too, and has always been answered as a missing repository.
+    if failure.kind in {"auth", "not_found", "ref_not_found"}:
         return RepositoryRefused(
             "repository_not_found",
             "The repository does not exist or is private. Only public repositories can be cloned this way; a private one "
             "is connected as the run's repository.",
         )
-    if "remote branch" in text and "not found" in text:
-        return RepositoryRefused("repository_ref_not_found", "That branch or tag does not exist in the repository.")
-    if "fsck" in text or "bad object" in text or "malformed" in text:
+    if failure.kind == "fsck":
         return RepositoryRefused("repository_corrupt", "The repository sent objects that failed git's checks; nothing was kept.")
-    if "ssl" in text or "certificate" in text or "tls" in text:
+    if failure.kind == "tls":
         return RepositoryRefused("repository_tls_failed", "The git host's certificate could not be verified.")
     return RepositoryRefused("repository_fetch_failed", "The repository could not be fetched from its host.")
 
@@ -244,15 +206,11 @@ def parse_tree_listing(listing: bytes) -> RepositoryTree:
     folders."""
     files: set[str] = set()
     folders: set[str] = set()
-    for record in listing.split(b"\0"):
-        meta, _, raw = record.partition(b"\t")
-        kind = meta.split(b" ")[1] if meta.count(b" ") >= 2 else b""
-        path = raw.decode("utf-8", "replace")
-        if not path:
-            continue
-        if kind == b"tree":
+    for entry in iter_ls_tree([listing]):
+        path = entry.path.decode("utf-8", "replace")
+        if entry.kind == b"tree":
             folders.add(path)
-        elif kind == b"blob":
+        elif entry.kind == b"blob":
             files.add(path)
     return RepositoryTree(frozenset(files), frozenset(folders))
 
@@ -426,11 +384,7 @@ class RepositoryFetcher:
         if self._git_checked:
             return
         try:
-            process = await asyncio.create_subprocess_exec(
-                self.config.git_bin, "--version", env={"PATH": "/usr/bin:/bin"},
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-            )
-            out, _ = await asyncio.wait_for(process.communicate(), 10)
+            version = await read_git_version(self.config.git_bin)
         except (OSError, TimeoutError) as exc:
             # WP-81: a worker without git: the person read "not available" and the operator read nothing.
             self.log.error(
@@ -438,7 +392,6 @@ class RepositoryFetcher:
                 errno=getattr(exc, "errno", None),
             )
             raise RepositoryRefused("repository_unavailable", "Repository fetch is not available on this deployment.") from None
-        version = git_version(out.decode("ascii", "replace"))
         if version is None or version < MIN_GIT:
             self.log.error("repository.git_too_old", version=str(version))
             raise RepositoryRefused("repository_unavailable", "Repository fetch is not available on this deployment.")
@@ -554,7 +507,7 @@ class RepositoryFetcher:
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, start_new_session=True,
         )
         assert process.stderr is not None
-        err_task = asyncio.ensure_future(process.stderr.read(64 * 1024))
+        err_task = drain_stderr(process.stderr)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.config.timeout_s
         refusal: RepositoryRefused | None = None
@@ -576,13 +529,13 @@ class RepositoryFetcher:
                 elif await asyncio.to_thread(_folder_bytes, bare) > cap:
                     refusal = self._too_large(cap)
                 if refusal is not None:
-                    _kill(process)
+                    kill_group(process.pid)
                     _ = await process.wait()
                     raise refusal
         except asyncio.CancelledError:
-            _kill(process)
+            kill_group(process.pid)
             raise
-        stderr = (await err_task).decode("utf-8", "replace")
+        stderr = (await err_task).text()
         if process.returncode != 0:
             failure = failure_of(stderr)
             self.log.info("repository.fetch_failed", reasonCode=failure.reason, exitCode=process.returncode)
@@ -593,12 +546,12 @@ class RepositoryFetcher:
     async def _write_tree(self, bare: Path, home: Path, out: Path) -> None:
         process = await asyncio.create_subprocess_exec(
             self.config.git_bin, "--git-dir", str(bare), "ls-tree", "-r", "-t", "-z", "HEAD",
-            env=git_env(home), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            env=git_env(home, reads=True), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         )
         try:
             listing, _ = await asyncio.wait_for(process.communicate(), 60)
         except TimeoutError:
-            _kill(process)
+            kill_group(process.pid)
             return
         if process.returncode != 0:
             return
@@ -608,7 +561,7 @@ class RepositoryFetcher:
     async def _head(self, bare: Path, home: Path) -> str:
         process = await asyncio.create_subprocess_exec(
             self.config.git_bin, "--git-dir", str(bare), "rev-parse", "HEAD",
-            env=git_env(home), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            env=git_env(home, reads=True), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         )
         out, _ = await asyncio.wait_for(process.communicate(), 30)
         head = out.decode("ascii", "replace").strip()
@@ -628,11 +581,6 @@ def references_mount(config: FetchConfig) -> tuple[str, int]:
     return REFERENCES_DIR, 2 * -(-config.repo_max_bytes // MIB) + HAND_OFF_SLACK_MB
 
 
-def _kill(process: asyncio.subprocess.Process) -> None:
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(process.pid, signal.SIGKILL)
-
-
 __all__ = [
     "HAND_OFF_SLACK_MB",
     "REFERENCES_DIR",
@@ -649,4 +597,5 @@ __all__ = [
     "git_config_args",
     "git_env",
     "git_version",
+    "parse_tree_listing",
 ]

@@ -265,6 +265,7 @@
       "auth": "{{tool}} odmítl přihlašovací údaje připojení. Požádejte správce o kontrolu připojení.",
       "notFound": "{{tool}} nenašel, o co agent žádal.",
       "invalidCall": "Agent zavolal {{tool}} nesprávně; může to zkusit znovu.",
+      "recovered": "Agent zavolal {{tool}} nesprávně, pak znovu a úspěšně.",
       "failed": "{{tool}} selhal.",
       "nothingSent": "Nic nebylo odesláno."
     },
@@ -8960,6 +8961,7 @@
       "running": "Běží",
       "completed": "Hotovo",
       "failed": "Selhalo",
+      "retried": "Zopakováno",
       "awaiting": "Čeká na schválení",
       "denied": "Zamítnuto",
       "blocked": "Blokováno",

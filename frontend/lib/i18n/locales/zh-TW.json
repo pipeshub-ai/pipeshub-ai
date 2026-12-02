@@ -239,6 +239,7 @@
       "auth": "{{tool}} 拒絕了該連線的憑證。請讓你的管理員檢查該連線。",
       "notFound": "{{tool}} 找不到代理請求的內容。",
       "invalidCall": "代理呼叫 {{tool}} 的方式不正確，它可以重試。",
+      "recovered": "代理呼叫 {{tool}} 的方式不正確，隨後重新呼叫並成功。",
       "failed": "{{tool}} 失敗。",
       "nothingSent": "未傳送任何內容。"
     },
@@ -8688,6 +8689,7 @@
       "running": "執行中",
       "completed": "完成",
       "failed": "失敗",
+      "retried": "已重試",
       "awaiting": "等待核准",
       "denied": "已拒絕",
       "blocked": "已封鎖",

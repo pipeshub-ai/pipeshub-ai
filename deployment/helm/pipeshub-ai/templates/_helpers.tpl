@@ -1644,11 +1644,27 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             {{- end }}
             {{- if ne (toString .Values.config.indexingSpoolThresholdBytes) "" }}
             - name: INDEXING_SPOOL_THRESHOLD_BYTES
-              value: {{ .Values.config.indexingSpoolThresholdBytes | quote }}
+              value: {{ .Values.config.indexingSpoolThresholdBytes | int64 | quote }}
             {{- end }}
             {{- if ne (toString .Values.config.indexingSpoolBudgetBytes) "" }}
             - name: INDEXING_SPOOL_BUDGET_BYTES
-              value: {{ .Values.config.indexingSpoolBudgetBytes | quote }}
+              value: {{ .Values.config.indexingSpoolBudgetBytes | int64 | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.githubFullSyncContentSource) "" }}
+            - name: GITHUB_FULL_SYNC_CONTENT_SOURCE
+              value: {{ .Values.config.githubFullSyncContentSource | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorCacheDir) "" }}
+            - name: PIPESHUB_CONNECTOR_CACHE_DIR
+              value: {{ .Values.config.connectorCacheDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorScratchDir) "" }}
+            - name: PIPESHUB_CONNECTOR_SCRATCH_DIR
+              value: {{ .Values.config.connectorScratchDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorCacheMaxBytes) "" }}
+            - name: PIPESHUB_CONNECTOR_CACHE_MAX_BYTES
+              value: {{ .Values.config.connectorCacheMaxBytes | quote }}
             {{- end }}
             {{- if ne (toString .Values.config.embeddingServerMaxConcurrency) "" }}
             - name: EMBEDDING_SERVER_MAX_CONCURRENCY

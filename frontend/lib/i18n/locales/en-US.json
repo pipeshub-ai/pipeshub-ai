@@ -239,6 +239,7 @@
       "auth": "{{tool}} could not use your connection. Connect it again, or ask your admin to check it.",
       "notFound": "{{tool}} could not find what the agent asked for.",
       "invalidCall": "The agent called {{tool}} incorrectly; it can try again.",
+      "recovered": "The agent called {{tool}} incorrectly, then again with success.",
       "failed": "{{tool}} failed.",
       "nothingSent": "Nothing was sent."
     },
@@ -8810,6 +8811,7 @@
       "running": "Running",
       "completed": "Done",
       "failed": "Failed",
+      "retried": "Retried",
       "awaiting": "Waiting for approval",
       "denied": "Denied",
       "blocked": "Blocked",
