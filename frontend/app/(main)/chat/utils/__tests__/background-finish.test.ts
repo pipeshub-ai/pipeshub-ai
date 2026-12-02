@@ -2,7 +2,7 @@
  * An answer that finishes while the user is looking at something else: when it
  * is announced, when it is not, and where the toast takes them.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@/lib/__tests__/test-i18n';
 import { installMemoryStorage } from '@/lib/api/__tests__/sse-response';
 
@@ -11,6 +11,7 @@ installMemoryStorage();
 const { useChatStore } = await import('../../store');
 const { useToastStore } = await import('@/lib/store/toast-store');
 const { notifyAnswerFinishedInBackground } = await import('../background-finish');
+const { chatExtension } = await import('@/config');
 
 const initialState = useChatStore.getState();
 
@@ -183,5 +184,42 @@ describe('an answer that is not announced', () => {
 
     expect(toasts()).toHaveLength(0);
     expect(unread()).toEqual([]);
+  });
+});
+
+describe('the edition hears of every answer of yours that finished (stream.onAnswerReady)', () => {
+  const original = chatExtension.stream.onAnswerReady;
+  const hook = vi.fn();
+  beforeEach(() => {
+    hook.mockReset();
+    chatExtension.stream.onAnswerReady = hook;
+  });
+  afterEach(() => {
+    chatExtension.stream.onAnswerReady = original;
+  });
+
+  it('out of view: told with inView false, the link and the title, and the shared toast still shows', () => {
+    useChatStore.setState({ conversations: [{ id: 'conv-1', title: 'Quarterly revenue' } as never] });
+    notifyAnswerFinishedInBackground(seed('conv-1'), false, 'answer-7');
+    expect(hook).toHaveBeenCalledWith({
+      conversationId: 'conv-1',
+      answerId: 'answer-7',
+      href: '/chat/?conversationId=conv-1&messageId=answer-7',
+      inView: false,
+      title: 'Quarterly revenue',
+    });
+    expect(toasts()).toHaveLength(1);
+  });
+
+  it('in view: told with inView true (the tab may be hidden), and no toast or dot', () => {
+    notifyAnswerFinishedInBackground(seed('conv-1', {}, 'this'), false);
+    expect(hook).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'conv-1', inView: true }));
+    expect(toasts()).toHaveLength(0);
+    expect(unread()).toEqual([]);
+  });
+
+  it('a stopped run is not told', () => {
+    notifyAnswerFinishedInBackground(seed('conv-1'), true);
+    expect(hook).not.toHaveBeenCalled();
   });
 });

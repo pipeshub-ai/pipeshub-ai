@@ -39,22 +39,28 @@ export function notifyAnswerFinishedInBackground(slotId: string, wasStopped: boo
   const { slots, activeSlotId, markConversationUnread } = useChatStore.getState();
   const slot = slots[slotId];
   // A hidden compare branch is not a chat of its own: nothing to open or mark unread.
-  if (!slot?.convId || isSlotInView(slotId, activeSlotId) || turnOfBranchSlot(slotId)) return;
+  if (!slot?.convId || turnOfBranchSlot(slotId)) return;
+
+  const inView = isSlotInView(slotId, activeSlotId);
+  const title = titleOf(slot.convId);
+  const href = buildChatHref({
+    agentId: slot.threadAgentId,
+    projectId: slot.projectId,
+    conversationId: slot.convId,
+    messageId: answerId,
+  });
+  // An edition may also tell a person who left the tab, not only the chat (a desktop notice).
+  chatExtension.stream.onAnswerReady?.({ conversationId: slot.convId, answerId, href, inView, ...(title ? { title } : {}) });
+  if (inView) return;
 
   markConversationUnread(slot.convId);
 
-  const title = titleOf(slot.convId);
   toast.info(i18n.t('chat.answerReady.title'), {
     ...(title ? { description: title } : {}),
     duration: TOAST_DURATION_MS,
     action: {
       label: i18n.t('chat.answerReady.open'),
-      href: buildChatHref({
-        agentId: slot.threadAgentId,
-        projectId: slot.projectId,
-        conversationId: slot.convId,
-        messageId: answerId,
-      }),
+      href,
     },
   });
 }
