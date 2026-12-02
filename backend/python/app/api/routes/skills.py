@@ -48,7 +48,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import JSONResponse, PlainTextResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 from app.agent_loop_lib.commands.render import (
     COMMAND_ARGUMENTS_RULE,
@@ -290,6 +290,10 @@ def _filter_value(enum_cls: type[_E], value: str | None, field: str) -> _E | Non
         return enum_cls(value)
     except ValueError:
         raise HTTPException(status_code=400, detail=f"Unknown {field}: use one of {', '.join(e.value for e in enum_cls)}.") from None
+
+
+# An empty `?status=` or `?source=` means no filter (FastAPI would 422 it); an unknown value stays 422.
+_BLANK_IS_ABSENT = BeforeValidator(lambda value: value or None)
 
 
 def _metadata_to_dict(m: SkillMetadata) -> dict[str, Any]:
@@ -800,8 +804,8 @@ async def list_skills(
     request: Request,
     category: str | None = None,
     subcategory: str | None = None,
-    status: str | None = None,
-    source: str | None = None,
+    status: Annotated[SkillStatus | None, _BLANK_IS_ABSENT] = None,
+    source: Annotated[SkillSource | None, _BLANK_IS_ABSENT] = None,
     tag: str | None = None,
     q: str | None = None,
     invocation: Literal["user"] | None = None,
@@ -1110,6 +1114,8 @@ async def patch_skill_body(
         raise _handle_conflict_error(e) from e
     except RegistryError as e:
         raise _handle_registry_error(e) from e
+    except SkillFormatError as e:
+        raise _handle_format_error(e) from e
     if not ok:
         raise HTTPException(
             status_code=400,
@@ -1150,6 +1156,8 @@ async def deprecate_skill(request: Request, name: str, payload: DeprecateRequest
         raise _handle_conflict_error(e) from e
     except RegistryError as e:
         raise _handle_registry_error(e) from e
+    except SkillFormatError as e:
+        raise _handle_format_error(e) from e
     if not ok:
         raise HTTPException(status_code=404, detail="Skill not found.")
     return JSONResponse(status_code=200, content={"status": "success"})

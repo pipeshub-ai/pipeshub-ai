@@ -486,6 +486,7 @@ EXERCISED_HERE: dict[str, str] = {
     "filter_accessible_record_ids": "test_search_permission_checks",
     "get_records_by_record_group": "test_reindex_walks",
     "get_records_by_parent_record": "test_reindex_walks",
+    "get_records_owned_by": "test_an_owners_records",
     "get_linked_records": "test_linked_records",
     "get_kb_children": "test_kb_listings",
     "get_folder_children": "test_kb_listings",
@@ -510,6 +511,7 @@ EXERCISED_HERE: dict[str, str] = {
     "get_file_record_by_id": "test_point_reads_return_the_trash_with_its_state",
     "filter_nodes_with_permission_role": "test_location_trail_stops_at_a_trashed_folder",
     "get_organization_record_reach": "test_organization_record_reach",
+    "get_slack_message_records_in_span": "test_slack_message_records_in_span",
 }
 
 
@@ -760,6 +762,27 @@ async def test_issue_sites(world: _World) -> None:
     assert await g.get_issue_sites(world.org_id, [Connectors.JIRA.value]) == ["https://live.example"]
 
 
+async def test_slack_message_records_in_span(world: _World) -> None:
+    """The Slack reconcile deletes what this lists, so a trashed message is never listed."""
+    g = world.graph
+    group = f"C-{world.connector_id}"
+    for name, trashed in (("live", False), ("trashed", True)):
+        message_id = f"message-{name}-{uuid.uuid4().hex[:8]}"
+        world.ids[f"message_{name}"] = message_id
+        node = _file(world, "live", trashed=False).to_arango_base_record()
+        node.update(
+            id=message_id, _key=message_id, recordType=RecordType.MESSAGE.value,
+            connectorName=Connectors.SLACK_WORKSPACE.value, externalGroupId=group,
+            externalRecordId=f"ext-{message_id}", sourceCreatedAtTimestamp=1_000,
+            sourceLastModifiedTimestamp=2_000, isDeleted=trashed,
+        )
+        await g.batch_upsert_nodes([node], CollectionNames.RECORDS.value)
+
+    got = await g.get_slack_message_records_in_span(world.connector_id, group, 0, 3_000)
+
+    assert [r.id for r in got] == [world.ids["message_live"]]
+
+
 async def test_entity_candidate_records(world: _World) -> None:
     refs = [
         {"id": world.ids[name], "type": "record", "connectorIds": [world.connector_id]}
@@ -898,6 +921,20 @@ async def test_reindex_walks(world: _World) -> None:
     assert _ids(in_group) == {world.ids["live_shared"]}
     under = _ids(await g.get_records_by_parent_record(world.ids["ref_trash_q"], world.connector_id, world.org_id, 1))
     assert world.ids["live"] in under and world.ids["trashed"] not in under
+
+
+async def test_an_owners_records(world: _World) -> None:
+    """Found by the stored owner and by the record group, as the restore after an owner returns reads them."""
+    g = world.graph
+    await g.batch_create_entity_relations([
+        {"_from": f"{CollectionNames.RECORDS.value}/{world.ids[name]}", "_to": f"{CollectionNames.USERS.value}/{world.user_key}",
+         "edgeType": "OWNED_BY", "origin": "INFERRED", "source": world.connector_id, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+        for name in ("live", "trashed")
+    ])
+    by_owner = await g.get_records_owned_by(world.connector_id, [world.user_key])
+    assert [row["externalRecordId"] for row in by_owner] == [world.ext("live")]
+    by_group = await g.get_records_owned_by(world.connector_id, [], [f"ext-{world.record_group_id}"])
+    assert [row["externalRecordId"] for row in by_group] == [world.ext("live_shared")]
 
 
 async def test_linked_records(world: _World) -> None:

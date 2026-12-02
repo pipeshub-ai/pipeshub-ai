@@ -788,7 +788,7 @@ class ConnectorRegistry:
 
             # Collect keys of instances that need to be deactivated
             keys_to_deactivate = []
-            stale_permission_models: list[tuple[str, str]] = []
+            stale_permission_models: list[tuple[str, str, Any]] = []
             needs_root_membership: list[str] = []
             for document in all_documents:
                 connector_type = document.get('type')
@@ -819,7 +819,7 @@ class ConnectorRegistry:
                         else self._permission_model_for(registered)
                     )
                     if document.get('permissionModel') != expected:
-                        stale_permission_models.append((doc_key, expected))
+                        stale_permission_models.append((doc_key, expected, document.get('accessLimit')))
 
                     # Instances synced before rootRecordGroupId existed have no
                     # roots on their vector points, and search scopes these
@@ -848,11 +848,17 @@ class ConnectorRegistry:
             # Backfill instances created before the flag existed, and pick up
             # reclassifications. Best-effort: a failure here only costs the
             # query service some cache sharing, never correctness.
-            for doc_key, expected in stale_permission_models:
+            for doc_key, expected, access_limit in stale_permission_models:
                 try:
-                    await graph_provider.update_node(
-                        doc_key, self._collection_name, {'permissionModel': expected}
-                    )
+                    # Only while the limit is the one the model was chosen from: a limit
+                    # set or cleared since then wrote its own model with it.
+                    if not await graph_provider.update_node_fields_if_match(
+                        doc_key, self._collection_name, {'permissionModel': expected},
+                        {'accessLimit': access_limit},
+                    ):
+                        self.logger.info(
+                            f"Left permissionModel of connector instance {doc_key}: its access limit changed"
+                        )
                 except Exception as e:
                     self.logger.warning(
                         f"Could not set permissionModel on connector instance {doc_key}: {e}"
@@ -981,16 +987,17 @@ class ConnectorRegistry:
             - All team connectors in the organization (regardless of creator)
         """
         connectors = []
-        graph_provider = await self._get_graph_provider()
+        graph_provider = await await_or_503(self._get_graph_provider())
 
         # Use graph provider method to get user's connector instances
-        documents = await graph_provider.get_user_connector_instances(
+        documents = await await_or_503(graph_provider.get_user_connector_instances(
             collection=self._collection_name,
             user_id=user_id,
             org_id=org_id,
             team_scope=ConnectorScope.TEAM.value,
             personal_scope=ConnectorScope.PERSONAL.value,
-        )
+            raise_on_error=True,
+        ))
 
         for document in documents:
             doc_type = document.get('type')
@@ -1188,10 +1195,10 @@ class ConnectorRegistry:
         Returns:
             Dictionary with connector instances and pagination info
         """
-        graph_provider = await self._get_graph_provider()
+        graph_provider = await await_or_503(self._get_graph_provider())
 
         # Use graph provider method for filtered query with pagination
-        documents, total_count = await graph_provider.get_filtered_connector_instances(
+        documents, total_count = await await_or_503(graph_provider.get_filtered_connector_instances(
             collection=self._collection_name,
             edge_collection=CollectionNames.ORG_APP_RELATION.value,
             org_id=org_id,
@@ -1209,7 +1216,8 @@ class ConnectorRegistry:
             is_configured=is_configured,
             is_agent_active=is_agent_active,
             allowed_connector_types=list(self._connectors),
-        )
+            raise_on_error=True,
+        ))
 
         connector_instances = []
 
@@ -1453,7 +1461,7 @@ class ConnectorRegistry:
             document = await self._get_connector_instance_from_db(connector_id)
 
             if not document:
-                self.logger.error(
+                self.logger.info(
                     f"Connector instance {connector_id} not found in database"
                 )
                 return None

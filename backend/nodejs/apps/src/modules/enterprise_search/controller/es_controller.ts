@@ -3345,6 +3345,7 @@ async function regenerateAnswersInternal(
 
     if (!stream) {
       if (upstreamAbort.isAborted()) return;
+      // eslint-disable-next-line no-restricted-syntax -- our fault, not the caller's: answered as the 500 sentence
       throw new Error('Failed to get stream from AI service');
     }
     runStarted = true;
@@ -6205,7 +6206,6 @@ export const getModelUsage =
 export const listAgents =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    const requestId = req.context?.requestId;
     try {
       const orgId = req.user?.orgId;
       const userId = req.user?.userId;
@@ -6237,7 +6237,8 @@ export const listAgents =
       };
       const aiCommand = new AIServiceCommand(aiCommandOptions);
       const aiResponse = await aiCommand.execute();
-      if (!aiResponse || aiResponse.statusCode !== 200) {
+      // The query service answers 404 for a user it does not hold yet (signed in before the user sync): no agents.
+      if (aiResponse.statusCode === 404) {
         res.status(HTTP_STATUS.OK).json({
           success: true,
           agents: [],
@@ -6251,6 +6252,9 @@ export const listAgents =
           },
         });
         return;
+      }
+      if (aiResponse.statusCode !== 200) {
+        throw handleBackendError(aiResponse, 'load your agents');
       }
       const responsePayload = aiResponse.data as Record<string, unknown>;
       if (
@@ -6268,14 +6272,8 @@ export const listAgents =
         return;
       }
       res.status(HTTP_STATUS.OK).json(aiResponse.data);
-    } catch (error: any) {
-      logger.error('Error getting agents', {
-        requestId,
-        message: 'Error getting agents',
-        error: error.message,
-      });
-      const backendError = handleBackendError(error, 'List Agents');
-      next(backendError);
+    } catch (error) {
+      next(handleBackendError(error, 'load your agents'));
     }
   };
 

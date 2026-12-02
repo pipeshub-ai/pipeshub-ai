@@ -627,9 +627,11 @@ class GraphTransactionStore(TransactionStore):
             key, CollectionNames.RECORDS.value, transaction=self.txn, raise_on_error=raise_on_error
         )
 
-    async def get_app_by_id(self, connector_id: str) -> Optional[AppMetadata]:
+    async def get_app_by_id(self, connector_id: str, *, raise_on_error: bool = False) -> Optional[AppMetadata]:
         """Get app metadata by connector ID."""
-        doc = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value, transaction=self.txn)
+        doc = await self.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=raise_on_error,
+        )
         return AppMetadata.from_db_document(doc) if doc else None
 
     async def get_record_by_external_id(
@@ -707,6 +709,17 @@ class GraphTransactionStore(TransactionStore):
         """Find the Slack burst MessageRecord whose startTs <= ts <= endTs."""
         return await self.graph_provider.find_slack_burst_record_by_ts(
             connector_id, channel_id, ts, transaction=self.txn
+        )
+
+    async def get_slack_message_records_in_span(
+        self,
+        connector_id: str,
+        external_group_id: str,
+        start_ms: int,
+        end_ms: int,
+    ) -> list[Record]:
+        return await self.graph_provider.get_slack_message_records_in_span(
+            connector_id, external_group_id, start_ms, end_ms, transaction=self.txn
         )
 
     async def get_file_record_by_id(self, id: str) -> Optional[FileRecord]:
@@ -811,6 +824,24 @@ class GraphTransactionStore(TransactionStore):
 
     async def remove_unlinked_user_access_to_connector(self, connector_id: str) -> int:
         return await self.graph_provider.remove_unlinked_user_access_to_connector(connector_id, transaction=self.txn)
+
+    async def remove_grants_on_records_owned_by(
+        self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
+    ) -> int:
+        return await self.graph_provider.remove_grants_on_records_owned_by(
+            connector_id, owner_ids, owned_group_ids, transaction=self.txn,
+        )
+
+    async def get_records_owned_by(
+        self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        return await self.graph_provider.get_records_owned_by(connector_id, owner_ids, owned_group_ids, transaction=self.txn)
+
+    async def get_people_by_emails(self, emails: list[str], org_id: str) -> dict[str, list[str]]:
+        return await self.graph_provider.get_people_by_emails(emails, org_id, transaction=self.txn)
+
+    async def get_record_group_grantees(self, connector_id: str, external_group_ids: list[str]) -> dict[str, list[str]]:
+        return await self.graph_provider.get_record_group_grantees(connector_id, external_group_ids, transaction=self.txn)
 
     async def get_user_granted_records(self, connector_id: str, user_id: str) -> list[dict[str, Any]]:
         return await self.graph_provider.get_user_granted_records(connector_id, user_id, transaction=self.txn)
@@ -2270,6 +2301,36 @@ for _name, _of in _CONNECTOR_WRITERS.items():
     _wrap_connector_writer(_name, _of)
 
 
+# writers that name their connector and answer how many edges they removed: a call that removed none changed nothing, so it
+# moves nothing (a connector check runs them every sync)
+_CONNECTOR_WRITERS_WHEN_REMOVED: dict[str, Callable[[dict], str | None]] = {
+    # every grant on the records an owner holds: any of them may be the last on its record
+    "remove_grants_on_records_owned_by": lambda b: b["connector_id"],
+}
+
+
+def _wrap_connector_writer_when_removed(name: str, connector_of: Callable[[dict], str | None]) -> None:
+    original = getattr(GraphTransactionStore, name)
+    signature = inspect.signature(original)
+
+    @functools.wraps(original)
+    async def wrapper(self: GraphTransactionStore, *args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        removed = await original(self, *args, **kwargs)
+        if removed and self.tracked:
+            bound = signature.bind(self, *args, **kwargs)
+            bound.apply_defaults()
+            connector_id = connector_of(dict(bound.arguments))
+            if connector_id:
+                self.structural_connectors.add(str(connector_id))
+        return removed
+
+    setattr(GraphTransactionStore, name, wrapper)
+
+
+for _name, _of in _CONNECTOR_WRITERS_WHEN_REMOVED.items():
+    _wrap_connector_writer_when_removed(_name, _of)
+
+
 # stored key -> what a document without it means
 # Every node field the projector reads (`ScopeProjector` / `StampNode`): the rule, the model, deleted, placeholder; the place comes from edges and
 # from the parent id a connector writes.
@@ -2382,7 +2443,9 @@ _HARMLESS_WRITERS = frozenset({
     # `_CONNECTOR_WRITERS` cannot list it)
     "set_app_access_limit",
 })
-CLASSIFIED_WRITERS = frozenset(_STRUCTURAL_WRITERS) | frozenset(_CONNECTOR_WRITERS) | _HARMLESS_WRITERS
+CLASSIFIED_WRITERS = (
+    frozenset(_STRUCTURAL_WRITERS) | frozenset(_CONNECTOR_WRITERS) | frozenset(_CONNECTOR_WRITERS_WHEN_REMOVED) | _HARMLESS_WRITERS
+)
 
 
 def _scoped(name: str) -> None:

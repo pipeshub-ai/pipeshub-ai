@@ -4,6 +4,7 @@ import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { useRouter } from 'next/navigation';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useComposerResizeAnimation } from '../hooks/use-composer-resize-animation';
+import { useRotatingHint } from '../hooks/use-rotating-hint';
 import { FileIcon } from '@/app/components/ui/file-icon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { Flex, Box, Text, Button, IconButton, Tooltip, Popover, VisuallyHidden } from '@radix-ui/themes';
@@ -22,13 +23,9 @@ import {
   getAppliedReasoningEffortLabel,
   getReasoningEffortLabel,
 } from '@/chat/components/chat-panel/expansion-panels/model-selector/model-selector-panel';
-import {
-  SelectedCollections,
-  useCoarsePointer,
-} from '@/chat/components/selected-collections';
-import {
-  useCompareAvailable,
-} from '@/chat/compare/components/compare-picker-toggle';
+import { useCoarsePointer } from '@/chat/components/selected-collections';
+import { removeSelectedToolGroup, useSelectedToolGroups } from '@/chat/components/selected-tool-chips';
+import { useCompareAvailable } from '@/chat/compare/components/compare-picker-toggle';
 import { useCompareStore } from '@/chat/compare/compare-store';
 import { MAX_COMPARE_MODELS } from '@/chat/compare/types';
 import { resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
@@ -59,9 +56,10 @@ import {
   getModelDefaultReasoningEffort,
   projectCapabilitiesKey,
 } from '@/chat/store';
-import { chatModelOptions, useAuthStore } from '@/config';
+import { chatModelOptions, SelectedFiltersRow, useAuthStore } from '@/config';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useScrollEdges } from '@/lib/hooks/use-scroll-edges';
+import { PromptLibraryDialog } from '@/chat/components/prompt-library/prompt-library-dialog';
 import { touchTarget, TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
 import { FILL_COMPOSER_COMMAND, useCommandStore } from '@/lib/store/command-store';
 import { toast } from '@/lib/store/toast-store';
@@ -104,6 +102,7 @@ import {
   selectAgentHarnessOn,
   selectAgentHarnessResumeEnabled,
   selectMcpEnabled,
+  selectPromptLibraryEnabled,
   selectSkillsEnabled,
   useFeatureFlagsStore,
 } from '@/lib/store/feature-flags-store';
@@ -405,6 +404,8 @@ export function ChatInput({
   /** "+" menu — Attach files & Internal Search / Web Search capability toggles. */
   const [isPlusMenuOpen, setIsPlusMenuOpen] = useState(false);
   const [isMobilePlusMenuOpen, setIsMobilePlusMenuOpen] = useState(false);
+  const [isPromptLibraryOpen, setIsPromptLibraryOpen] = useState(false);
+  const isPromptLibraryEnabled = useFeatureFlagsStore(selectPromptLibraryEnabled);
   const [isWebSearchSetupOpen, setIsWebSearchSetupOpen] = useState(false);
   // Only an unconfigured org (known, not merely loading) blocks the switch. A chat with its own agent
   // searches with the provider that agent was built with, whatever the org default is.
@@ -1312,8 +1313,12 @@ export function ChatInput({
     t,
   ]);
 
-  const showSelectedCollectionsRow =
-    selectedCollections.length > 0 && !isCollectionsPanelOpen && !modeChromeOpen;
+  // Shown while a filter panel is open too, so what is chosen stays in view as it changes.
+  // The universal agent's hand-picked actions and MCP tools, shown beside the sources.
+  const selectedToolGroups = useSelectedToolGroups(
+    !isAgentChat && !isProjectChat && !isRegenerateMode && variant !== 'widget' && settings.queryMode === 'agent'
+  );
+  const showSelectedCollectionsRow = selectedCollections.length > 0 || selectedToolGroups.length > 0;
 
   /**
    * The apps button's dot says the sources or tools are narrowed. Sources shown as chips already say it, so the dot
@@ -2096,9 +2101,7 @@ export function ChatInput({
     // produce duplicate chips and duplicate upload calls.
     const currentCount = uploadedFiles.length;
     const remaining = CHAT_ATTACHMENT_MAX_FILES - currentCount;
-    if (remaining <= 0) return;
-
-    const toAdd = sizeValid.slice(0, remaining);
+    const toAdd = sizeValid.slice(0, Math.max(0, remaining));
     if (toAdd.length < sizeValid.length) {
       toast.error(
         t('chat.attachments.tooManyFiles', {
@@ -2106,6 +2109,7 @@ export function ChatInput({
         })
       );
     }
+    if (toAdd.length === 0) return;
 
     const newFiles: UploadedFile[] = toAdd.map((file) => ({
       id: `${file.name}-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,
@@ -2347,6 +2351,12 @@ export function ChatInput({
     });
   }, [removeFile]);
 
+  // Added after what is already typed, never over it; nothing is sent.
+  const handleInsertPrompt = useCallback((content: string) => {
+    setMessage((prev) => (prev.trim() ? `${prev}\n\n${content}` : content));
+    setTimeout(() => composerRef.current?.focus(), 0);
+  }, []);
+
   // Track Shift key state for the paste-as-plain-text bypass (see handlePaste).
   // ClipboardEvent carries no modifier state, so it has to be tracked globally.
   useEffect(() => {
@@ -2414,6 +2424,8 @@ export function ChatInput({
       ((usesScopedPanel && isAgentResourcesPanelOpen) ||
         (!usesScopedPanel && settings.queryMode === 'agent' && isCollectionsPanelOpen) ||
         (hubFilterQueryMode && isCollectionsPanelOpen)));
+  /** An inline filter panel keeps the chosen sources and tools in view above it; the model and strategy panels do not. */
+  const inlineFilterPanelOpen = inlinePanelOpen && !isModelPanelOpen && !(isAgentChat && isAgentStrategyPanelOpen);
   // A paste waiting in an empty box is what the next question is about.
   const fieldPlaceholder =
     wantsWorkspaceName &&
@@ -2422,6 +2434,31 @@ export function ChatInput({
     uploadedFiles.some((f) => f.source === 'paste-text')
       ? t('chat.askAboutPaste')
       : resolvedPlaceholder;
+  // The empty chat box teaches what it takes, one hint at a time after its placeholder: `@` for sources while the
+  // field mentions them, an edition's own (people, agents, a shared chat's), and `/` while commands are on.
+  const editionHints = composerInput.hints;
+  const composerHints = useMemo(() => {
+    if (!useWorkspacePlaceholder) return [];
+    // Where `@` is off (an agent's or a project's own chat) only a list that replaces the plain chat's is taught.
+    const mentionHints = editionHints?.only
+      ? editionHints.list
+      : mentionsOff
+        ? []
+        : [t('chat.hints.sources'), ...(editionHints?.list ?? [])];
+    const commands = !editionHints?.only && harnessOn ? [t('chat.hints.commands')] : [];
+    return [...mentionHints, ...commands];
+  }, [useWorkspacePlaceholder, editionHints, mentionsOff, harnessOn, t]);
+  const hintList = useMemo(() => [fieldPlaceholder, ...composerHints], [fieldPlaceholder, composerHints]);
+  const rotatingPlaceholder = useRotatingHint(
+    hintList,
+    fieldPlaceholder === resolvedPlaceholder &&
+      !waitingForYou &&
+      !message &&
+      !interimTranscript &&
+      !isListening &&
+      !isActionMode &&
+      !quotedExcerpt,
+  );
   const hasContent = Boolean(message.trim()) || hasSendableAttachment || isListening || Boolean(quotedExcerpt);
   const hasUploadingAttachments = uploadedFiles.some((f) => f.status === 'uploading');
   const canSubmit =
@@ -2477,9 +2514,16 @@ export function ChatInput({
     if (!modeChromeOpen && !isCollectionsPanelOpen && !isModelPanelOpen && !showUploadArea) return;
     function handleClickOutside(e: MouseEvent) {
       if (expansionViewMode === 'overlay') return;
-      // A dialog opened from a panel (an MCP server's key) is portaled outside the input; closing
-      // the panel on a click inside it would unmount the dialog under the person typing.
-      if ((e.target as Element | null)?.closest?.('[role="dialog"], [role="alertdialog"]')) return;
+      // A dialog or menu opened from a panel (an MCP server's key, a row's actions) is portaled outside
+      // the input; closing the panel on a click inside it would unmount what it opened.
+      if (
+        (e.target as Element | null)?.closest?.(
+          '[role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]'
+        )
+      )
+        return;
+      // While a modal opened from a panel is up, a click beside it only closes that modal.
+      if (document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) return;
 
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         dismissExpansionPanelsRef.current();
@@ -3092,23 +3136,29 @@ export function ChatInput({
 
       {/* Attachments ride inside the bar as the first row of the text column, 12px above the text: the selected
           sources and pastes on one rail. */}
-      {!inlinePanelOpen && (showSelectedCollectionsRow || pastedTextFiles.length > 0) && (
-        <SelectedCollections
+      {(inlineFilterPanelOpen ? showSelectedCollectionsRow : !inlinePanelOpen && (showSelectedCollectionsRow || pastedTextFiles.length > 0)) && (
+        <SelectedFiltersRow
           collections={showSelectedCollectionsRow ? selectedCollections : []}
           removable={!isRegenerateMode}
           onRemove={isRegenerateMode ? undefined : handleRemoveCollection}
+          selection={isRegenerateMode ? undefined : mentionSelection}
+          onSelectionChange={isRegenerateMode ? undefined : onMentionSelectionChange}
+          toolGroups={showSelectedCollectionsRow ? selectedToolGroups : []}
+          onRemoveToolGroup={removeSelectedToolGroup}
           onEmptied={() => composerRef.current?.focus()}
         >
-          {pastedTextFiles.map((file) => (
-            <PastedTextChip
-              key={file.id}
-              file={file}
-              onPreview={() => setTextPreviewFileId(file.id)}
-              onRemove={() => removeFile(file.id)}
-              onRetry={() => retryFile(file.id)}
-            />
-          ))}
-        </SelectedCollections>
+          {/* Pastes ride with the text, so they step aside with it. */}
+          {!inlinePanelOpen &&
+            pastedTextFiles.map((file) => (
+              <PastedTextChip
+                key={file.id}
+                file={file}
+                onPreview={() => setTextPreviewFileId(file.id)}
+                onRemove={() => removeFile(file.id)}
+                onRetry={() => retryFile(file.id)}
+              />
+            ))}
+        </SelectedFiltersRow>
       )}
 
       {/* Input or expansion panel (mutually exclusive) */}
@@ -3174,6 +3224,7 @@ export function ChatInput({
             onToggleView={handleToggleView}
             selection={composerFilters}
             onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}
+            onClose={dismissExpansionPanels}
           />
         </ChatInputExpansionPanel>
       ) : hubFilterQueryMode && isCollectionsPanelOpen && expansionViewMode === 'inline' ? (
@@ -3188,6 +3239,7 @@ export function ChatInput({
           <ConnectorsCollectionsPanel
             selection={composerFilters}
             onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}
+            onClose={dismissExpansionPanels}
             viewMode="inline"
             onToggleView={handleToggleView}
           />
@@ -3243,8 +3295,9 @@ export function ChatInput({
             onKeyDown={handleKeyDown}
             onFocus={() => setIsInputFocused(true)}
             onBlur={() => setIsInputFocused(false)}
-            placeholder={isListening ? t('chat.listening') : fieldPlaceholder}
+            placeholder={isListening ? t('chat.listening') : rotatingPlaceholder}
             ariaLabel={isListening ? t('chat.listening') : fieldPlaceholder}
+            ariaDescription={!isActionMode && composerHints.length > 0 ? composerHints.join('. ') : undefined}
             readOnly={isRegenerateMode}
             mentionParent={mentionParent}
             mentionSelection={mentionSelection}
@@ -3365,6 +3418,36 @@ export function ChatInput({
                 gates={gatesMenuEntry}
               />
             )
+          )}
+
+          {isPromptLibraryEnabled && !isSearchMode && (
+            <Tooltip content={t('chat.promptLibrary.title')} side="top">
+              <IconButton
+                type="button"
+                className="touch-size"
+                variant="ghost"
+                color="gray"
+                size="2"
+                disabled={isRegenerateMode}
+                aria-label={t('chat.promptLibrary.title')}
+                onClick={() => {
+                  // an open panel or upload area hides the text field the prompt goes into
+                  dismissExpansionPanels();
+                  setIsPromptLibraryOpen(true);
+                }}
+                style={{ ...composerIconButtonStyle, ...touchTarget(isMobile), cursor: isRegenerateMode ? 'default' : 'pointer' }}
+              >
+                <MaterialIcon name="bookmarks" size={16} color={isRegenerateMode ? 'var(--slate-5)' : toolbarIconColor} />
+              </IconButton>
+            </Tooltip>
+          )}
+          {isPromptLibraryEnabled && isPromptLibraryOpen && (
+            <PromptLibraryDialog
+              open
+              onOpenChange={setIsPromptLibraryOpen}
+              draft={message}
+              onInsert={handleInsertPrompt}
+            />
           )}
         </Flex>
 
@@ -3918,6 +4001,7 @@ export function ChatInput({
           onToggleView={handleToggleView}
           selection={composerFilters}
           onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}
+          onClose={dismissExpansionPanels}
         />
       ) : hubFilterQueryMode ? (
         <ConnectorsCollectionsPanel

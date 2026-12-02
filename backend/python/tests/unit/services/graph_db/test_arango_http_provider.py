@@ -3178,14 +3178,12 @@ class TestDeleteNodesByConnectorIdError:
 
 class TestDeleteSyncPointsByConnectorIdDelegation:
     @pytest.mark.asyncio
-    async def test_delegates(self, connected_provider):
-        with patch.object(
-            connected_provider, "_delete_nodes_by_connector_id",
-            new_callable=AsyncMock, return_value=(5, True)
-        ):
-            total, success = await connected_provider.delete_sync_points_by_connector_id("c1")
-            assert total == 5
-            assert success is True
+    async def test_deletes_all_but_the_lasting_ones(self, connected_provider):
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[1] * 5)
+        total, success = await connected_provider.delete_sync_points_by_connector_id("c1")
+        assert (total, success) == (5, True)
+        query = connected_provider.http_client.execute_aql.await_args.kwargs["query"]
+        assert "doc.keepOnFullSync != true" in query
 
 
 # ---------------------------------------------------------------------------
@@ -5403,6 +5401,11 @@ class TestDeleteRecordsAndRelationsWithTransaction:
 
 
 class TestGetFilteredConnectorInstancesOptions:
+    @pytest.fixture(autouse=True)
+    def _team_keys(self, connected_provider) -> None:
+        # A member's list with no scope reads the team keys to hide limited connectors; a test that cares sets its own.
+        connected_provider._get_user_accessible_team_app_keys = AsyncMock(return_value=[])
+
     @pytest.mark.asyncio
     async def test_personal_scope(self, connected_provider):
         with patch.object(
@@ -10984,13 +10987,10 @@ class TestGetConnectorInstancesWithFiltersExpanded:
 class TestDeleteSyncPointsByConnectorIdExpanded:
     @pytest.mark.asyncio
     async def test_failure(self, connected_provider):
-        with patch.object(
-            connected_provider, "_delete_nodes_by_connector_id",
-            new_callable=AsyncMock, return_value=(0, False)
-        ):
-            total, success = await connected_provider.delete_sync_points_by_connector_id("c1")
-            assert total == 0
-            assert success is False
+        connected_provider.http_client.execute_aql = AsyncMock(side_effect=RuntimeError("down"))
+        total, success = await connected_provider.delete_sync_points_by_connector_id("c1")
+        assert total == 0
+        assert success is False
 
 
 # ---------------------------------------------------------------------------
