@@ -20,6 +20,7 @@ import { registerUpstreams } from '../../../src/libs/http/upstream-call'
 // Concrete implementation for testing the abstract BaseCommand
 class TestCommand extends BaseCommand<string> {
   public executeFn: () => Promise<string>
+  public method: HttpMethod = HttpMethod.GET
 
   constructor(
     uri: string,
@@ -432,6 +433,92 @@ describe('command.interface', () => {
     })
   })
 
+  describe('fetchWithRetry: which methods are resent', () => {
+    // undici's shapes: TypeError('fetch failed') with the socket's code on its cause.
+    const fetchFailed = (cause: object): TypeError => Object.assign(new TypeError('fetch failed'), { cause })
+    const timeout = (): Error => Object.assign(new Error('timed out'), { name: 'TimeoutError' })
+
+    const attempts = async (
+      method: string,
+      errors: Error[],
+      shouldRetry?: (error: unknown) => boolean,
+    ): Promise<{ calls: number; outcome: unknown }> => {
+      const cmd = new TestCommand('http://example.com')
+      cmd.method = method as HttpMethod
+      let calls = 0
+      const fn = async (): Promise<string> => {
+        const error: Error | undefined = errors[calls]
+        calls += 1
+        if (error === undefined) return 'ok'
+        throw error
+      }
+      const outcome = await cmd.testFetchWithRetry(fn, 3, 1, shouldRetry).catch((error: unknown) => error)
+      return { calls, outcome }
+    }
+
+    for (const method of [HttpMethod.GET, HttpMethod.HEAD, HttpMethod.OPTIONS]) {
+      it(`resends a ${method} after any failed attempt`, async () => {
+        const fail = new Error('fail')
+        expect(await attempts(method, [fail, fail, fail])).to.deep.equal({ calls: 3, outcome: fail })
+      })
+    }
+
+    for (const method of [HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH, HttpMethod.DELETE]) {
+      const unanswered: Array<[string, () => Error]> = [
+        ['a plain error', () => new Error('fail')],
+        ['a connection reset', () => fetchFailed({ code: 'ECONNRESET' })],
+        ['a socket closed after the request was sent', () => fetchFailed({ code: 'UND_ERR_SOCKET' })],
+        ['a timeout', timeout],
+      ]
+      for (const [what, make] of unanswered) {
+        it(`sends a ${method} once after ${what}`, async () => {
+          const error = make()
+          expect(await attempts(method, [error, error, error])).to.deep.equal({ calls: 1, outcome: error })
+        })
+      }
+    }
+
+    it('resends a POST whose connection was refused, which sent nothing', async () => {
+      const refused = fetchFailed({ code: 'ECONNREFUSED' })
+      expect(await attempts(HttpMethod.POST, [refused])).to.deep.equal({ calls: 2, outcome: 'ok' })
+    })
+
+    it('finds a refused connection deeper in the cause chain', async () => {
+      const refused = fetchFailed({ cause: { code: 'ECONNREFUSED' } })
+      expect(await attempts(HttpMethod.POST, [refused])).to.deep.equal({ calls: 2, outcome: 'ok' })
+    })
+
+    it('reads the method whatever its case', async () => {
+      const fail = new Error('fail')
+      expect(await attempts('get', [fail])).to.deep.equal({ calls: 2, outcome: 'ok' })
+    })
+
+    it("lets the command's own rule stop a read", async () => {
+      const fail = new Error('fail')
+      expect(await attempts(HttpMethod.GET, [fail], () => false)).to.deep.equal({ calls: 1, outcome: fail })
+    })
+
+    it("does not let the command's own rule resend a write whose connection dropped", async () => {
+      const reset = fetchFailed({ code: 'ECONNRESET' })
+      expect(await attempts(HttpMethod.POST, [reset], () => true)).to.deep.equal({ calls: 1, outcome: reset })
+    })
+
+    it("throws a write's error at once, without waiting a backoff", async () => {
+      const clock = sinon.useFakeTimers()
+      try {
+        const cmd = new TestCommand('http://example.com')
+        cmd.method = HttpMethod.POST
+        const reset = fetchFailed({ code: 'ECONNRESET' })
+        const outcome = cmd.testFetchWithRetry(() => Promise.reject(reset), 3, 300).catch((error: unknown) => error)
+        await clock.runAllAsync()
+        expect(await outcome).to.equal(reset)
+        expect(clock.now).to.equal(0)
+      } finally {
+        clock.restore()
+      }
+    })
+  })
+
   // Callers pass the inbound req.headers to a command: the service must get the sanitised root, not the client's id.
   describe('a command whose redirect is refused', () => {
     let server: http.Server
@@ -464,8 +551,13 @@ describe('command.interface', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     })
 
-    const post = (path: string): Promise<unknown> =>
-      new AIServiceCommand({ uri: `${origin}${path}`, method: HttpMethod.POST, headers: {}, body: { q: 1 } })
+    const send = (path: string, method: HttpMethod = HttpMethod.POST): Promise<unknown> =>
+      new AIServiceCommand({
+        uri: `${origin}${path}`,
+        method,
+        headers: {},
+        body: method === HttpMethod.GET ? undefined : { q: 1 },
+      })
         .execute()
         .then(
           () => 'answered',
@@ -473,7 +565,7 @@ describe('command.interface', () => {
         )
 
     it('sends the POST once and answers the refusal of a 303 to an unregistered URL', async () => {
-      const error = await post('/submit')
+      const error = await send('/submit')
 
       expect(error).to.be.instanceOf(InternalServerError)
       expect((error as Error).message).to.equal('Blocked request: not a registered PipesHub service')
@@ -481,7 +573,7 @@ describe('command.interface', () => {
     })
 
     it('refuses a malformed Location like an invalid URL, once, with no cause and without its text', async () => {
-      const error = await post('/malformed')
+      const error = await send('/malformed')
 
       expect(error).to.be.instanceOf(InternalServerError)
       expect((error as Error).message).to.equal('Blocked request: URL is not valid')
@@ -489,9 +581,14 @@ describe('command.interface', () => {
       expect(received).to.deep.equal(['POST /malformed'])
     })
 
-    it('still retries a transport failure', async () => {
-      expect(await post('/flaky')).to.equal('answered')
-      expect(received).to.deep.equal(['POST /flaky', 'POST /flaky'])
+    it('still retries a read whose connection dropped', async () => {
+      expect(await send('/flaky', HttpMethod.GET)).to.equal('answered')
+      expect(received).to.deep.equal(['GET /flaky', 'GET /flaky'])
+    })
+
+    it('sends a write whose connection dropped once, and its failure reaches the caller', async () => {
+      expect(await send('/flaky')).to.be.instanceOf(TypeError)
+      expect(received).to.deep.equal(['POST /flaky'])
     })
   })
 

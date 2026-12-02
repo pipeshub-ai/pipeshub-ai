@@ -55,7 +55,12 @@ jobs:
         run: npx vitest run "app/(main)/graph"
       - name: Locale parity
         run: npm run i18n:check && npm run i18n:keys
-      - run: npx playwright install chromium --with-deps
+      - name: Install the browser and its system packages
+        run: |
+          # --with-deps runs apt-get itself: have it retry a package fetch that fails once
+          echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/zzz-ci-retries >/dev/null
+          apt-config dump | grep -i 'Acquire::Retries'      # the runner image's own setting sorts before this file: show which one won
+          npx playwright install chromium --with-deps
       - name: Browser tests
         run: npm run test:graph-e2e
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

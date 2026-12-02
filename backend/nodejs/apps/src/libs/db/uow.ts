@@ -29,6 +29,7 @@ import {
   mapPgError,
 } from './errors';
 import { kyselyOn } from './kysely';
+import { Logger } from '../services/logger.service';
 import { TAG_RE, lintSql } from './lint';
 import { LockKey, lockKeyArgs } from './lock-keys';
 import { metrics } from './metrics';
@@ -180,6 +181,8 @@ class Attempt {
 
 export class Tx {
   private active = true;
+  /** @internal run by the runtime after COMMIT, outside the unit; dropped when the attempt rolls back */
+  readonly committedHooks: Array<() => void> = [];
   constructor(
     private readonly client: PgClient,
     private readonly run: Attempt,
@@ -207,6 +210,11 @@ export class Tx {
     return this.active;
   }
 
+  /** Run `fn` once this unit has committed, after its connection is released; never if it rolls back. A throw is logged, not raised. */
+  afterCommit(fn: () => void): void {
+    this.committedHooks.push(fn);
+  }
+
   /**
    * Run `fn` so that a failure inside it can be caught without aborting the transaction (a duplicate key that is
    * handled, a timeout on one optional statement). Rolls back to the savepoint and rethrows when `fn` throws.
@@ -215,11 +223,14 @@ export class Tx {
     if (!/^[a-z_][a-z0-9_]{0,40}$/.test(name))
       throw new UowUsageError(`bad savepoint name '${name}'`);
     await this.exec({ text: `SAVEPOINT ${name}` });
+    const hooks = this.committedHooks.length;
     try {
       const out = await fn();
       await this.exec({ text: `RELEASE SAVEPOINT ${name}` });
       return out;
     } catch (e) {
+      // what the rolled-back work announced did not happen
+      this.committedHooks.length = hooks;
       try {
         await this.exec({ text: `ROLLBACK TO SAVEPOINT ${name}` });
         await this.exec({ text: `RELEASE SAVEPOINT ${name}` });
@@ -458,6 +469,7 @@ export class PgRuntime {
     metrics.poolWait.observe({}, secondsSince(waited));
     let destroy = false;
     let tx: Tx | undefined;
+    let out: T;
     // The pool detaches its own handler while a client is checked out; a connection killed between two statements
     // would otherwise be an uncaught 'error' event. The next statement reports the loss.
     const onClientError = (): void => {
@@ -501,13 +513,12 @@ export class PgRuntime {
         b.requestId,
       );
       const unit = tx;
-      const out = await unitStorage.run(unit, () => fn(unit));
+      out = await unitStorage.run(unit, () => fn(unit));
       if (opts.write) await this.confirmStillOpen(client, run);
       run.commitSent = true;
       const done = await client.query({ text: 'COMMIT' });
       // COMMIT of an aborted transaction answers ROLLBACK without an error: the writes are gone
       if (done.command === 'ROLLBACK') throw new FailedTransaction();
-      return out;
     } catch (e) {
       const mapped = mapPgError(e, run.commitSent);
       if (mapped instanceof ConnectionLost || run.broken) destroy = true;
@@ -524,6 +535,18 @@ export class PgRuntime {
       client.removeListener?.('error', onClientError);
       client.release(destroy || undefined);
     }
+    // the unit has committed: a failing hook is logged, never the unit's failure (a caller would retry and write twice)
+    for (const hook of tx.committedHooks) {
+      try {
+        hook();
+      } catch (e) {
+        Logger.getInstance({ service: 'PgUow' }).warn(
+          'uow.after_commit_failed',
+          { error_type: e instanceof Error ? e.name : typeof e },
+        );
+      }
+    }
+    return out;
   }
 
   /**

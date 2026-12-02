@@ -6,9 +6,9 @@
  */
 import { markMembershipsEnded } from '../../utils/session-ended-marker';
 import {
-  SERVICE_ACCOUNT_ADMIN_ROLE_MESSAGE,
   assertReservedEmailDomainBelongsToServiceAccount,
   assertServiceAccountRole,
+  serviceAccountAdminRoleError,
 } from '../../../modules/user_management/constants/service-account.constants';
 import { stripNul } from '../strip-nul';
 import { ValidationError } from '../../errors/validation.error';
@@ -943,8 +943,7 @@ export class PgUserRepository implements UserRepository, Importable {
         "/* pipeshub:identity.user_promote_check */ SELECT 1 FROM identity.users u WHERE u.org_id = $1 AND u.id = ANY($2::text[]) AND u.kind = 'service' AND NOT u.is_deleted LIMIT 1",
         [k.orgId, list],
       );
-      if (service.rows.length > 0)
-        throw new Error(SERVICE_ACCOUNT_ADMIN_ROLE_MESSAGE);
+      if (service.rows.length > 0) throw serviceAccountAdminRoleError();
       await k.query(
         "/* pipeshub:identity.user_promote */ UPDATE identity.users u SET role = 'admin', updated_at = $3 WHERE u.org_id = $1 AND u.id = ANY($2::text[]) AND NOT u.is_deleted",
         [k.orgId, list, new Date()],
@@ -962,8 +961,7 @@ export class PgUserRepository implements UserRepository, Importable {
           "/* pipeshub:identity.user_role_check */ SELECT 1 FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND u.kind = 'service'",
           [k.orgId, oid],
         );
-        if (service.rows.length > 0)
-          throw new Error(SERVICE_ACCOUNT_ADMIN_ROLE_MESSAGE);
+        if (service.rows.length > 0) throw serviceAccountAdminRoleError();
       }
       await k.query(
         '/* pipeshub:identity.user_set_role */ UPDATE identity.users u SET role = $3, updated_at = $4 WHERE u.org_id = $1 AND u.id = $2::text AND NOT u.is_deleted',

@@ -188,14 +188,25 @@ describe('the viewer access check of one read', () => {
   })
 
   it('a read asks within its own deadline, whatever a call would allow, and asks nothing once it has passed', async () => {
-    const execute = sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(timesOut)
-    const known = newReadable()
-    known.deadline = Date.now() + 40
-    const started = Date.now()
-    expect((await readableRecordIds(appConfig, VIEWER, ['r1'], [], known, 15_000)).failed).to.equal(true)
-    expect(Date.now() - started).to.be.lessThan(1_000)
-    expect((await readableRecordIds(appConfig, VIEWER, ['r2'], [], known, 15_000)).failed).to.equal(true)
-    expect(execute.callCount).to.equal(1)
+    // A fake clock (timers and Date together): the deadline passes when the test says so, not when a loaded host's timers happen to fire.
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const execute = sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(timesOut)
+      const known = newReadable()
+      known.deadline = Date.now() + 40
+      const started = Date.now()
+      const first = readableRecordIds(appConfig, VIEWER, ['r1'], [], known, 15_000)
+      await clock.tickAsync(39)
+      expect(Date.now() - started).to.equal(39)
+      await clock.tickAsync(1)                                 // the deadline: the read gives up, long before the call's own 15 s
+      expect((await first).failed).to.equal(true)
+      expect(Date.now() - started).to.be.lessThan(1_000)
+      await clock.tickAsync(1)                                 // past it: nothing more is asked
+      expect((await readableRecordIds(appConfig, VIEWER, ['r2'], [], known, 15_000)).failed).to.equal(true)
+      expect(execute.callCount).to.equal(1)
+    } finally {
+      clock.restore()
+    }
   })
 
   it('a read that asks no one asks nothing, whatever its deadline, and what it holds stays unknown', async () => {
