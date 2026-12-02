@@ -58,8 +58,20 @@ import {
   type SeatLimit,
 } from './license-seats';
 import {
+  claimCheckout,
+  forgetCheckout,
+  metricsConfigReader,
+  quote,
+  startCheckout,
+  startTrial,
+  verifyTrial,
+  type MetricsConfigReader,
+  type StoreUpdate,
+} from './license-procurement';
+import {
   installLicense,
   licenseStatus,
+  type InstallResult,
   publishPermissionSync,
   type LicenseStatusView,
   type LicenseStore,
@@ -104,6 +116,18 @@ const configuredStore = (): LicenseStore => {
 export const setLicenseStore = (replacement: LicenseStore | null): void => {
   store = replacement;
 };
+let metrics: MetricsConfigReader | null = null;
+/** The usage-metrics config, opened on first use like the store. */
+const defaultMetricsConfig: MetricsConfigReader = () => {
+  if (!metrics) {
+    const config = loadConfigurationManagerConfig();
+    metrics = metricsConfigReader(
+      KeyValueStoreService.getInstance(config),
+      EncryptionService.getInstance(config.algorithm, config.secretKey),
+    );
+  }
+  return metrics();
+};
 /** Opens the configured store on first use, so a store that cannot open fails one check, not start-up. */
 const defaultStore: LicenseStore = {
   read: (key) => configuredStore().read(key),
@@ -127,6 +151,46 @@ export function encryptedClaims(
     release: (key) => kv.delete(key),
   };
 }
+
+/** How often a stored value is read again when another request changed it first. */
+const UPDATE_TRIES = 5;
+
+/**
+ * Changes one encrypted value only if it is still exactly what was read.
+ * Compared on the stored ciphertext: each encryption uses a new IV, so the
+ * same JSON encrypted again would never match.
+ */
+export function encryptedUpdate(
+  kv: Pick<KeyValueStoreService, 'get' | 'compareAndSet'>,
+  encryption: Pick<EncryptionService, 'encrypt' | 'decrypt'>,
+  tries: number = UPDATE_TRIES,
+): StoreUpdate {
+  return async (key, change) => {
+    for (let attempt = 0; attempt < tries; attempt += 1) {
+      const stored = await kv.get<string>(key);
+      const current =
+        stored === null || stored === ''
+          ? null
+          : (JSON.parse(encryption.decrypt(stored)) as unknown);
+      const next = encryption.encrypt(JSON.stringify(change(current)));
+      if (await kv.compareAndSet<string>(key, stored, next)) return true;
+    }
+    return false;
+  };
+}
+
+let update: StoreUpdate | null = null;
+/** The configured store's compare-and-set update, opened on first use like the store. */
+const defaultUpdate: StoreUpdate = (key, change) => {
+  if (!update) {
+    const config = loadConfigurationManagerConfig();
+    update = encryptedUpdate(
+      KeyValueStoreService.getInstance(config),
+      EncryptionService.getInstance(config.algorithm, config.secretKey),
+    );
+  }
+  return update(key, change);
+};
 
 let claims: Pick<GraceReminderDeps, 'claim' | 'release'> | null = null;
 const configuredClaims = (): Pick<GraceReminderDeps, 'claim' | 'release'> => {
@@ -307,6 +371,8 @@ async function noticeSeats(
 export function createLicenseRouter(
   container: Container,
   licenseStore: LicenseStore = defaultStore,
+  metricsConfig: MetricsConfigReader = defaultMetricsConfig,
+  updateStored: StoreUpdate = defaultUpdate,
 ): Router {
   const router = Router();
   // Resolved per request, so mounting needs nothing from the container yet.
@@ -375,32 +441,68 @@ export function createLicenseRouter(
       }
     },
   );
-  // Body: { license: <the license file's JSON> }. Installs it, or replaces the one in force with a newer one.
-  router.post(
-    '/',
-    ...admin,
-    async (req: Request, res: Response, next: NextFunction) => {
-      try {
-        const result = await installLicense(
-          licenseStore,
-          (req.body as { license?: unknown } | undefined)?.license,
-        );
-        if (result.installed) {
-          logger.info('License installed', {
-            licenseId: result.status.license?.licenseId,
-            status: result.status.status,
-            permissionSync: result.status.permissionSync,
-          });
+  /** Installs a key file and answers with the install result; the key itself is never logged. */
+  const install = async (
+    license: unknown,
+    from: string,
+  ): Promise<InstallResult> => {
+    const result = await installLicense(licenseStore, license);
+    if (result.installed) {
+      logger.info('License installed', {
+        from,
+        licenseId: result.status.license?.licenseId,
+        status: result.status.status,
+        permissionSync: result.status.permissionSync,
+      });
+    }
+    return { ...result, status: await withSeats(licenseStore, result.status) };
+  };
+  const adminPost = (
+    path: string,
+    handle: (body: unknown) => Promise<unknown>,
+  ): void => {
+    router.post(
+      path,
+      ...admin,
+      async (req: Request, res: Response, next: NextFunction) => {
+        try {
+          res.json(await handle(req.body));
+        } catch (error) {
+          next(error);
         }
-        res.json({
-          ...result,
-          status: await withSeats(licenseStore, result.status),
-        });
-      } catch (error) {
-        next(error);
-      }
-    },
+      },
+    );
+  };
+  // Body: { license: <the license file's JSON> }. Installs it, or replaces the one in force with a newer one.
+  adminPost('/', (body) =>
+    install((body as { license?: unknown } | undefined)?.license, 'paste'),
   );
+  // The procurement site, server to server, only when an admin presses Start trial or Buy.
+  adminPost('/trial/start', (body) =>
+    startTrial(licenseStore, metricsConfig, body),
+  );
+  adminPost('/trial/verify', async (body) =>
+    install(await verifyTrial(licenseStore, body), 'trial'),
+  );
+  adminPost('/quote', (body) => quote(licenseStore, body));
+  adminPost('/checkout', (body) =>
+    startCheckout(licenseStore, metricsConfig, updateStored, body),
+  );
+  adminPost('/checkout/claim', async (body) => {
+    const claimed = await claimCheckout(licenseStore, body);
+    // `claim`, not `status`: the install result's `status` is the licence view.
+    if (claimed.status === 'pending') return { claim: 'pending' };
+    const result = await install(claimed.key, 'purchase');
+    // The key is in: a token that could not be forgotten is only a stale entry, never a reason to answer an error.
+    await forgetCheckout(updateStored, claimed.claimToken).catch(
+      (error: unknown) => {
+        logger.warn('Could not forget a claimed checkout', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
+    return { claim: 'issued', ...result };
+  });
   return router;
 }
 

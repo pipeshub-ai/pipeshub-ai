@@ -13,7 +13,8 @@ import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { LicenseApi, licenseErrorReason, procurementLink, PROCUREMENT_PATHS } from './api';
-import type { LicenseStatusView, LicenseView } from './types';
+import type { InstallResult, LicenseStatusView, LicenseView } from './types';
+import { BuyFlow, CheckoutReturn, TrialFlow } from './procurement-flows';
 import { installErrorMessage, STATUS_COLOR, statusLabel, typeLabel, upgradeGraceEnd } from './license-text';
 
 function Detail({ label, children }: { label: string; children: React.ReactNode }) {
@@ -91,6 +92,13 @@ export default function LicensePage() {
     if (isProfileInitialized && isAdmin === true) void load();
   }, [isProfileInitialized, isAdmin, load]);
 
+  const installed = (result: InstallResult, title: string) => {
+    setView(result.status);
+    // The banners and connector notices change with the key.
+    revalidateSwrNamespace(SWR_NS.licenseNotice);
+    addToast({ variant: 'success', title });
+  };
+
   const install = async () => {
     setInstallError(null);
     let parsed: unknown;
@@ -103,16 +111,11 @@ export default function LicensePage() {
     setInstalling(true);
     try {
       const result = await LicenseApi.install(parsed);
-      setView(result.status);
       setKeyText('');
-      // The banners and connector notices change with the key.
-      revalidateSwrNamespace(SWR_NS.licenseNotice);
-      addToast({
-        variant: 'success',
-        title: result.alreadyInstalled
-          ? t('workspace.license.toasts.alreadyInstalled')
-          : t('workspace.license.toasts.installed'),
-      });
+      installed(
+        result,
+        result.alreadyInstalled ? t('workspace.license.toasts.alreadyInstalled') : t('workspace.license.toasts.installed'),
+      );
     } catch (error) {
       setInstallError(
         installErrorMessage(t, licenseErrorReason(error), (error as { message?: string })?.message ?? ''),
@@ -144,6 +147,8 @@ export default function LicensePage() {
   const inForce = !!view && (view.status === 'active' || view.status === 'expiring' || view.status === 'grace');
   // No key in force and none waiting to start: none installed, or the last one ended.
   const noKey = !!view && !inForce && !view.upcoming;
+  // A trial is for an install that has never had a key: none valid, none ignored.
+  const neverHadKey = !!view && view.status === 'none' && !view.license && !view.upcoming && view.ignored === 0;
   const keyLacksSync = inForce && !view.license?.features.includes('permissionSync');
   const address = publicUrl ?? undefined;
 
@@ -182,6 +187,8 @@ export default function LicensePage() {
             </Callout.Root>
           )}
 
+          <CheckoutReturn onInstalled={installed} />
+
           {view && (
             <SettingsSection
               title={t('workspace.license.statusTitle')}
@@ -204,6 +211,10 @@ export default function LicensePage() {
               )}
             </SettingsSection>
           )}
+
+          {neverHadKey && <TrialFlow onInstalled={installed} />}
+
+          {view && <BuyFlow />}
 
           <SettingsSection title={t('workspace.license.installTitle')} description={t('workspace.license.installDescription')}>
             <Flex direction="column" gap="3">
