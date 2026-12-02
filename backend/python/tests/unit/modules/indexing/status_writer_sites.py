@@ -86,7 +86,7 @@ SITES: dict[tuple[str, str, str], str] = {
     ("services/graph_db/postgres/trash.py", "TrashMixin.reindex_single_record", "update_indexing_status_for_record_ids"): STATUS_VAR,
     ("services/messaging/kafka/handlers/entity.py", "EntityEventService._handle_app_disabled", "reset_indexing_status_for_connector"): STATUS_VAR,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.on_message_abandoned", "compare_and_set_indexing_status"): CAS,
-    ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._defer_rate_limited_record", "__update_document_status"): FAILED,
+    ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._defer_for_rate_limit", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._index_from_blob._fail", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._refuse_too_large", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.on_message_abandoned", "__update_document_status"): FAILED,
