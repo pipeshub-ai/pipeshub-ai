@@ -1274,11 +1274,13 @@ class DataSourceEntitiesProcessor:
             await tx_store.delete_parent_child_edge_to_record(existing_record.id)
             # The record inherits from its parent record too: a stale inheritance
             # edge would keep granting access through a parent it no longer has.
+            # Removed while unlicensed too, as with a group it leaves: a later licensed
+            # sync sees the new parent as stored and would never remove it.
             old_parent = await tx_store.get_record_by_external_id(
                 connector_id=record.connector_id,
                 external_id=existing_record.parent_external_record_id,
             )
-            if old_parent and not await self.skips_permission_writes(record.connector_id):
+            if old_parent:
                 await tx_store.delete_inherit_permissions_relation_record(
                     existing_record.id, old_parent.id
                 )
@@ -1991,13 +1993,11 @@ class DataSourceEntitiesProcessor:
         return True
 
     async def _unlicensed(self, connector_id: str | None, read: dict[str, Any] | None = None) -> bool:
-        """True when this connector may not copy access from its source: the install has no licence for it, the
-        connector is company-wide, and it is not a storage or database connector (``permission_sync_gate``). A failed
-        read of the licence or the app raises. A processor not yet initialized has no licence to read and changes
-        nothing. The app document, when read here, is put in ``read["app"]``."""
+        """True when this connector may not copy access from its source: the connector is company-wide and not a
+        storage or database connector (``permission_sync_gate``), and the install has no licence for it. The licence is
+        read only for such a connector. A failed read of the licence or the app raises. A processor not yet initialized
+        has no licence to read and changes nothing. The app document, when read here, is put in ``read["app"]``."""
         if not connector_id or not self.__dict__.get("_reads_licence"):
-            return False
-        if await permission_sync_licensed(self.config_service):
             return False
         apps = self.__dict__.setdefault("_gated_apps", {})
         if connector_id not in apps:
@@ -2008,7 +2008,8 @@ class DataSourceEntitiesProcessor:
             if read is not None:
                 read["app"] = app
             apps[connector_id] = _gated(app)
-        return apps[connector_id]
+        # An exempt connector never reads the licence, so it keeps writing while the licence cannot be read.
+        return apps[connector_id] and not await permission_sync_licensed(self.config_service)
 
     async def skips_permission_writes(self, connector_id: str | None) -> bool:
         """Whether a write of this connector's access is skipped: while it is unlicensed (``_unlicensed``), every
@@ -3489,6 +3490,10 @@ class DataSourceEntitiesProcessor:
         })
         if not held:
             return
+        if record.connector_id in self.__dict__.get("_permissions_skipped", ()):
+            # Unlicensed: no access-group edge is removed, so whatever it holds stays as stored and counts as seen.
+            for gid in held:
+                self._note_full_sync_seen(record.connector_id, CollectionNames.RECORD_GROUPS.value, gid)
         if record.external_record_group_id:
             filed = await tx_store.get_record_group_by_external_id(
                 connector_id=record.connector_id, external_id=record.external_record_group_id)
@@ -6095,7 +6100,9 @@ class DataSourceEntitiesProcessor:
                                 "createdAtTimestamp": record_group.created_at,
                                 "updatedAtTimestamp": record_group.updated_at,
                             }
-                            if record_group.inherit_permissions:
+                            if id(record_group) in gated_groups:
+                                pass  # unlicensed: its inherit edge stays as stored
+                            elif record_group.inherit_permissions:
                                 await tx_store.batch_create_edges(
                                     [inherit_app_relation],
                                     collection=CollectionNames.INHERIT_PERMISSIONS.value,
@@ -6160,7 +6167,9 @@ class DataSourceEntitiesProcessor:
                             record_group.id, CollectionNames.RECORD_GROUPS.value,
                         )
 
-                        if record_group.inherit_permissions:
+                        if id(record_group) in gated_groups:
+                            pass  # unlicensed: its inherit edge stays as stored
+                        elif record_group.inherit_permissions:
                             inherit_relation = parent_relation.copy()
                             inherit_relation.pop("entityType", None)
 
@@ -7667,9 +7676,11 @@ class DataSourceEntitiesProcessor:
         this sync, nobody who had access through any copy loses it. A group
         node that on_new_user_groups already rewrote is left as it is. Every group
         handled here counts as seen, so the unlink after this does not touch it.
-        Raises on failure: the caller then owes another full sync.
+        Raises on failure: the caller then owes another full sync. A sync that skipped
+        a permission write while unlicensed, even if the licence came back since,
+        replaces nothing: the members it skipped would lose their access.
         """
-        if await self.skips_permission_writes(connector_id):
+        if connector_id in self.__dict__.get("_permissions_skipped", ()) or await self.skips_permission_writes(connector_id):
             return
         groups = CollectionNames.GROUPS.value
         external_ids = (
@@ -8260,7 +8271,9 @@ class DataSourceEntitiesProcessor:
         """Take the records shared into a record group (a user's "Shared with Me") out of it, except ``keep_external_ids``:
         for a connector that has just read every item the group's user is shared at the source. A record whose own
         group this is stays. Its membership, inheritance and hierarchy edges to the group go, and a moved record's
-        membership is published again. Reads raise, so a failed read removes nothing. Returns how many left."""
+        membership is published again. Reads raise, so a failed read removes nothing. Returns how many left. Runs while
+        unlicensed too: it only narrows what the group reaches, and the full sync that lifts the limit does not prune
+        these edges, so a share taken away meanwhile would otherwise outlive the limit."""
         keep = set(keep_external_ids)
         refreshes: list[tuple[str, str]] = []
         # explicit: on Neo4j each statement commits alone otherwise, and a membership
@@ -8305,7 +8318,9 @@ class DataSourceEntitiesProcessor:
         """Share stored records into a record group (a user's "Shared with Me") they are not in yet: the membership and
         hierarchy edges a shared-with-me write gives. A record not stored, in the trash, or whose own group this is, is
         left alone, and a linked record's membership is published again. Reads raise, so a failed read links nothing.
-        Returns how many were linked."""
+        Returns how many were linked. Unlicensed (``skips_permission_writes``), none is."""
+        if await self.skips_permission_writes(connector_id):
+            return 0
         records, groups = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value
         refreshes: list[tuple[str, str]] = []
         # explicit: a membership edge committed without its hierarchy edge would read
@@ -8567,8 +8582,8 @@ class DataSourceEntitiesProcessor:
     async def remove_grants_from_records(self, record_ids: list[str], connector_id: str, *, batch: int = 500) -> int:
         """Delete every permission edge on these records themselves, whoever holds it (what a record inherits stays), a
         batch of records at a time, as ``remove_user_grants_from_records`` reads them. Returns how many went. A failed
-        read raises, so nothing is left unremoved unreported."""
-        if not record_ids:
+        read raises, so nothing is left unremoved unreported. Unlicensed (``skips_permission_writes``), nothing goes."""
+        if not record_ids or await self.skips_permission_writes(connector_id):
             return 0
         removed = 0
         try:
@@ -8602,11 +8617,12 @@ class DataSourceEntitiesProcessor:
     ) -> int:
         """Delete the one permission edge a principal (``USER``, ``GROUP`` or ``PERSON``, by its node id) holds on the
         connector's record itself, for a revocation the source announced before its new state is read. Other holders'
-        edges and what the record inherits stay. Returns how many edges went (0 or 1). A failed read or write raises."""
+        edges and what the record inherits stay. Returns how many edges went (0 or 1). A failed read or write raises.
+        Unlicensed (``skips_permission_writes``), nothing goes."""
         collection = self._PRINCIPAL_COLLECTIONS.get(principal_type)
         if collection is None:
             raise ValueError(f"unsupported principal type: {principal_type}")
-        if not principal_id:
+        if not principal_id or await self.skips_permission_writes(connector_id):
             return 0
         # Dropped even when the write raised: on Neo4j without explicit transactions the delete may have committed.
         async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
@@ -8662,7 +8678,9 @@ class DataSourceEntitiesProcessor:
         source now shows to no one: records whose stored owner has one of these emails, and those in the connector's
         record groups with an external id in ``owned_group_ids`` (an owner's own drive, which also holds records written
         before owners were stored). Returns how many edges went. A failed read or write raises, so nothing is left
-        unremoved unreported."""
+        unremoved unreported. Unlicensed (``skips_permission_writes``), nothing goes."""
+        if await self.skips_permission_writes(connector_id):
+            return 0
         groups = sorted({g for g in owned_group_ids or [] if g})
         removed = 0
         try:
@@ -8706,6 +8724,18 @@ class DataSourceEntitiesProcessor:
             connector_id, CollectionNames.APPS.value, raise_on_error=True,
         )
         return app.get("accessLimit") if isinstance(app, dict) else None
+
+    async def get_connector_creator(self, connector_id: str) -> dict[str, Any] | None:
+        """The graph user who created this connector, in this processor's org, or None when the connector names no
+        creator or that user is not stored. A failed read raises."""
+        from app.edition_config import user_lookup_scope
+
+        graph = self.data_store_provider.graph_provider
+        app = await graph.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+        created_by = app.get("createdBy") if isinstance(app, dict) else None
+        if not created_by:
+            return None
+        return await graph.get_user_by_user_id(created_by, raise_on_error=True, **user_lookup_scope(self.org_id))
 
     async def get_app_creator_user(self, connector_id: str) -> User | None:
         """

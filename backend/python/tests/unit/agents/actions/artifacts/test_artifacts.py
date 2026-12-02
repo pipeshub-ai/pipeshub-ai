@@ -19,6 +19,7 @@ from app.config.constants.arangodb import OriginTypes
 from app.models.entities import ArtifactType, LifecycleStatus
 from app.services.artifact_registry import ArtifactMetadata, ArtifactVersion, VersionConflictError
 from app.services.artifact_registry.access import AccessDeniedError, ArtifactNotFoundError
+from app.exceptions.graph_db_exceptions import Neo4jUnavailableError
 from app.services.graph_db.neo4j.neo4j_client import describe_neo4j_error
 from app.utils.error_class import mark_error
 from app.web.own_files import ISSUED_DOWNLOAD_LINKS_KEY, IssuedFile, issued_file
@@ -842,8 +843,8 @@ class TestRecordDownloadUrlChecksAccess:
             try:
                 raise ServiceUnavailable("Couldn't connect to 10.0.0.7:7687")
             except ServiceUnavailable as cause:
-                raise RuntimeError("Neo4j reconnection failed") from cause
-        except RuntimeError as err:
+                raise Neo4jUnavailableError("Neo4j reconnection failed") from cause
+        except Neo4jUnavailableError as err:
             down = err
         _, cls, _, hide = describe_neo4j_error(down)  # the stamp the db layer gives it: unavailable, text not hidden
         mark_error(down, cls, hide_text=hide)
