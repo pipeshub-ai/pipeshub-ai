@@ -98,21 +98,59 @@ const MAX_ATTEMPTS = 8;
 /** Waits before trying a failed write again: the store may be back a moment later. */
 const RETRY_DELAYS_MS = [100, 500];
 
+/** How often records that could not be written are tried again, until each is written. */
+const STRANDED_RETRY_MS = 2_000;
+
+/** Records whose write failed every try, by key (the latest end per key), waiting to be written. */
+const stranded = new Map<string, { at: number; type: string }>();
+let strandedTimer: ReturnType<typeof setTimeout> | undefined;
+
 async function record(key: string, at: number, type: string): Promise<void> {
   for (let retry = 0; ; retry++) {
     const error = await recordOnce(key, at, type);
     if (error === undefined) return;
     if (retry >= RETRY_DELAYS_MS.length) {
-      // The Python services still learn of the end from Node's own session check, at the latest once its cached
-      // answer runs out (SESSION_CHECK_CACHE_SECONDS); this record only makes it immediate.
+      // Kept and tried again in the background until written, so the record is in place once the store is back. Until
+      // then the Python services refuse the session from Node's own check once its cached answer runs out
+      // (SESSION_CHECK_CACHE_SECONDS).
       Logger.getInstance({ service: 'SessionEndedMarker' }).error(
         'session_ended_marker.write_failed',
         { error_type: error instanceof Error ? error.name : typeof error },
       );
+      strand(key, at, type);
       return;
     }
     await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[retry]));
   }
+}
+
+function strand(key: string, at: number, type: string): void {
+  const held = stranded.get(key);
+  if (held === undefined || held.at < at) stranded.set(key, { at, type });
+  if (strandedTimer === undefined) {
+    strandedTimer = setTimeout(() => {
+      strandedTimer = undefined;
+      void retryStrandedSessionEnds();
+    }, STRANDED_RETRY_MS);
+    strandedTimer.unref();
+  }
+}
+
+/** Drops every waiting record and its timer (tests). */
+export function clearStrandedSessionEnds(): void {
+  stranded.clear();
+  if (strandedTimer !== undefined) clearTimeout(strandedTimer);
+  strandedTimer = undefined;
+}
+
+/** Tries every waiting record once; those that fail again stay waiting. Answers how many are still waiting. */
+export async function retryStrandedSessionEnds(): Promise<number> {
+  const waiting = [...stranded.entries()];
+  stranded.clear();
+  for (const [key, { at, type }] of waiting) {
+    if ((await recordOnce(key, at, type)) !== undefined) strand(key, at, type);
+  }
+  return stranded.size;
 }
 
 /** One try at the write; answers the failure instead of throwing it. */

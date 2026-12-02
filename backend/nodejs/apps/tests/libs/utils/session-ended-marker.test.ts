@@ -15,6 +15,8 @@ import {
   sessionEndedKey,
   setSessionEndedReader,
   setSessionEndedWriter,
+  clearStrandedSessionEnds,
+  retryStrandedSessionEnds,
 } from '../../../src/libs/utils/session-ended-marker'
 import { setSessionClockSource } from '../../../src/libs/utils/session-clock'
 import { Logger } from '../../../src/libs/services/logger.service'
@@ -49,6 +51,7 @@ describe('the session end the Python services read', () => {
   afterEach(() => {
     setSessionEndedWriter()
     setSessionEndedReader()
+    clearStrandedSessionEnds()
     sinon.restore()
   })
 
@@ -103,6 +106,26 @@ describe('the session end the Python services read', () => {
       await markSessionEndingActivities([{ orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT }])
       expect(calls).to.equal(2)
       expect(stored).to.deep.equal([`${SESSION_ENDED_PREFIX}${ORG}/${USER}`])
+    })
+
+    it('keeps a record that failed every try and writes it once the store is back', async () => {
+      let up = false
+      const stored = new Map<string, string>()
+      setSessionEndedReader(async (key) => {
+        if (!up) throw new Error('store down')
+        return stored.get(key) ?? null
+      })
+      setSessionEndedWriter(async (key, v) => {
+        if (!up) throw new Error('store down')
+        stored.set(key, v)
+        return true
+      })
+      await markSessionEndingActivities([{ orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT }])
+      expect(stored.size).to.equal(0)
+      expect(await retryStrandedSessionEnds()).to.equal(1) // still down: kept
+      up = true
+      expect(await retryStrandedSessionEnds()).to.equal(0)
+      expect(JSON.parse(stored.get(`${SESSION_ENDED_PREFIX}${ORG}/${USER}`) as string).type).to.equal(userActivitiesType.LOGOUT)
     })
 
     it('gives up after its retries and logs the error type only', async () => {
