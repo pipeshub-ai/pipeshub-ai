@@ -26,6 +26,7 @@ from app.config.constants.service import config_node_constants
 from app.core import org_context
 from app.services.ai_models.decision import PredicateQuestion, get_decision_model
 from app.services.model_identity.boundary import principal_from_request_user
+from app.services.model_identity.errors import policy_error_from_exception
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
 from app.services.vector_db.collections import CollectionType
@@ -164,6 +165,20 @@ def _looks_like_connectivity_error(exc: BaseException) -> bool:
         if _is_connectivity_error(current):
             return True
         seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _timed_out(exc: BaseException) -> bool:
+    """Whether a call that reached no answer ran out of time (as opposed to being refused a connection)."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (httpx.TimeoutException, TimeoutError, asyncio.TimeoutError)) or (
+            _from_provider_sdk(current) and "timeout" in type(current).__name__.lower()
+        ):
+            return True
         current = current.__cause__ or current.__context__
     return False
 
@@ -326,7 +341,7 @@ def _names_internal_address(text: str) -> bool:
 
 
 def _answers_from_vendor(provider_key: str, configuration: object) -> bool:
-    """Whether a call with these settings is answered by the vendor's API, not a server the customer runs.
+    """Whether a call with these settings is answered by the vendor's API, not a server run by the deployment's own administrator.
 
     The native OpenAI and Azure providers take an endpoint; pointed at a gateway or a self-hosted
     server, the SDK error is that server's answer.
@@ -351,7 +366,7 @@ def _from_provider_sdk(exc: BaseException) -> bool:
     return any(module == package or module.startswith(package + ".") for package in _PROVIDER_SDK_PACKAGES)
 
 
-def _provider_reason(e: BaseException, model_config: dict) -> str | None:
+def _provider_reason(e: BaseException, model_config: dict, *, policy_refusal: bool = False) -> str | None:
     """A hosted provider's own words for a failed model call, safe to show the admin who configured it.
 
     Taken from the first exception in the chain that the provider's SDK raised, and only for a hosted
@@ -360,10 +375,13 @@ def _provider_reason(e: BaseException, model_config: dict) -> str | None:
     the text is capped.
     """
     provider_key = _normalize_provider_key(model_config.get("provider"))
-    if provider_key not in _HOSTED_PROVIDER_KEYS:
-        return None
-    if not _answers_from_vendor(provider_key, model_config.get("configuration")):
-        return None
+    # A gateway's budget or access refusal is policy wording written to be read ("budget exceeded: 100.0 >= 100.0
+    # dollars"), so it is quoted whatever endpoint sent it. Any other text from a self-hosted server stays in the log.
+    if not policy_refusal:
+        if provider_key not in _HOSTED_PROVIDER_KEYS:
+            return None
+        if not _answers_from_vendor(provider_key, model_config.get("configuration")):
+            return None
     seen: set[int] = set()
     current: BaseException | None = e
     text = ""
@@ -390,6 +408,20 @@ def _provider_reason(e: BaseException, model_config: dict) -> str | None:
     return text or None
 
 
+def _failure_reason(e: BaseException, model_config: dict) -> tuple[str | None, str | None]:
+    """``(quoted, shown)``: the words the message quotes, and the reason sent beside it in ``details``.
+
+    ``quoted`` is the provider's own words (``_provider_reason``), or a gateway's policy refusal in its own words from
+    any endpoint. ``shown`` is that, else, for an endpoint that answered with a status, that status alone: the text of a
+    self-hosted server stays in the log. A failure of our own has neither."""
+    policy = policy_error_from_exception(e)
+    quoted = _provider_reason(e, model_config, policy_refusal=policy is not None and not policy.retryable)
+    if quoted:
+        return quoted, quoted
+    status = provider_response_status(e)
+    return None, (f"the server answered HTTP {status}" if status is not None else None)
+
+
 def _with_provider_reason(message: str, provider: str | None, reason: str | None) -> str:
     if not reason:
         return message
@@ -405,6 +437,20 @@ def _http_exception_response(he: HTTPException) -> JSONResponse:
     if not isinstance(detail, dict):
         detail = {"status": "error", "message": str(detail)}
     return JSONResponse(status_code=he.status_code, content=detail)
+
+
+def _embedding_change_refused(error: str, code: str, *, with_timestamp: bool = True) -> HTTPException:
+    """A 503 for an embedding-model change that could not be validated or applied. The body carries the sentence the admin
+    reads and the same sentence as ``details.reason`` with a machine ``details.error_code``, which is the shape the Node API
+    relays as ``error.reason`` and ``error.reasonCode``."""
+    detail: dict = {
+        "status": "not healthy",
+        "error": error,
+        "details": {"error_code": code, "reason": error[:_PROVIDER_REASON_MAX_CHARS]},
+    }
+    if with_timestamp:
+        detail["timestamp"] = get_epoch_timestamp_in_ms()
+    return HTTPException(status_code=503, detail=detail)
 
 
 def _model_setup_failed_message(kind: str, provider: str | None) -> str:
@@ -513,13 +559,26 @@ async def _model_setup_failed_response(
         configuration = {}
     if isinstance(e, CredentialsRequiredError):
         return _config_error(str(e), model_config, model, error_code="credentials_required")
-    reason = _provider_reason(e, model_config)
+    reason, shown = _failure_reason(e, model_config)
     name = configuration.get("modelFriendlyName") or model_config.get("modelFriendlyName") or model or kind
     code = provider_error_code(e)
     if code in _REJECTED_SETTINGS_CODES:
         return _config_error(
             _with_provider_reason(_rejected_settings_message(code, kind, model_config, model, e), provider, reason),
-            model_config, model, error_code=code,
+            model_config, model, error_code=code, reason=shown,
+        )
+    if _timed_out(e):
+        return JSONResponse(
+            status_code=504,
+            content={
+                "status": "error",
+                "message": _with_provider_reason(
+                    f"{_provider_display_name(provider)} did not answer the test call for {name} in time. "
+                    "The settings may be fine: try again, and check that the endpoint is up and not overloaded.",
+                    provider, reason,
+                ),
+                "details": {"provider": provider, "model": model, "error_code": "timeout", "reason": shown},
+            },
         )
     if _looks_like_connectivity_error(e):
         # With no egress at all, re-typing the endpoint won't help, so say that instead.
@@ -531,18 +590,29 @@ async def _model_setup_failed_response(
                 "Check the endpoint address and that PipesHub can connect to it, then try again.",
                 provider, reason,
             ),
-            model_config, model, error_code="endpoint_unreachable",
+            model_config, model, error_code="endpoint_unreachable", reason=shown,
         )
     if code == "quota_exceeded":
         # OpenAI answers 429 for an empty balance as well as a rate limit; waiting only fixes the second.
         return _config_error(
             _with_provider_reason(
-                f"The {_provider_display_name(provider)} account for {name} is out of credit, so the test "
+                f"Your {_provider_display_name(provider)} account for {name} is out of credit, so the test "
                 "call was turned down. The API key is fine: add credit or raise the usage limit in the "
                 "provider's billing settings, then try again.",
                 provider, reason,
             ),
-            model_config, model, error_code=code,
+            model_config, model, error_code=code, reason=shown,
+        )
+    if code == "budget_exceeded":
+        # A gateway or provider refusing for budget: the key, model name and endpoint all worked, so none of them is to blame.
+        return _config_error(
+            _with_provider_reason(
+                f"{_provider_display_name(provider)} refused the test call for {name} because its usage limit "
+                "or budget has been reached. The API key, model name and endpoint are fine: raise the limit "
+                "with whoever manages the gateway or the provider account, or try again later.",
+                provider, reason,
+            ),
+            model_config, model, error_code=code, reason=shown,
         )
     if code == "rate_limit":
         return _config_error(
@@ -552,7 +622,7 @@ async def _model_setup_failed_response(
                 "or wait a minute, then try again.",
                 provider, reason,
             ),
-            model_config, model, error_code=code,
+            model_config, model, error_code=code, reason=shown,
         )
     if code == "server_error":
         return JSONResponse(
@@ -564,15 +634,29 @@ async def _model_setup_failed_response(
                     "This is usually temporary: try again in a few minutes.",
                     provider, reason,
                 ),
-                "details": {"provider": provider, "model": model, "error_code": "provider_error"},
+                "details": {"provider": provider, "model": model, "error_code": "provider_error", "reason": shown},
             },
+        )
+    upstream = provider_response_status(e)
+    if upstream is not None and 400 <= upstream < 500:
+        # The server answered and refused the call (a 402, 409, 422 ...): that is its refusal to report, not our fault.
+        refused = f"{_provider_display_name(provider)} refused the test call for {name} (HTTP {upstream})."
+        if reason:
+            message = _with_provider_reason(
+                f"{refused} Change what it names, or ask whoever manages the account or gateway.", provider, reason,
+            )
+        else:
+            message = f"{refused} Ask whoever manages the account or gateway; its own words are in the PipesHub logs."
+        return _config_error(
+            message,
+            model_config, model, error_code="provider_refused", reason=shown,
         )
     return JSONResponse(
         status_code=500,
         content={
             "status": "error",
             "message": _with_provider_reason(_model_setup_failed_message(kind, provider), provider, reason),
-            "details": {"provider": provider, "model": model, "error_code": "model_check_failed"},
+            "details": {"provider": provider, "model": model, "error_code": "model_check_failed", "reason": shown},
         },
     )
 
@@ -587,7 +671,13 @@ def _is_settings_failure(e: BaseException) -> bool:
     if isinstance(e, CredentialsRequiredError):
         return True
     code = provider_error_code(e)
-    return code in _REJECTED_SETTINGS_CODES or code == "quota_exceeded" or _looks_like_connectivity_error(e)
+    return code in _REJECTED_SETTINGS_CODES or code in ("quota_exceeded", "budget_exceeded") or _looks_like_connectivity_error(e)
+
+
+def _is_upstream_failure(e: BaseException) -> bool:
+    """Whether a model check failed because of what the provider or the network answered (a settings refusal, a timeout, an
+    unreachable endpoint, any HTTP answer) rather than a fault of ours: those get the same reason and status as the chat check."""
+    return _is_settings_failure(e) or _timed_out(e) or provider_response_status(e) is not None
 
 
 def _chosen_embedding_config(embedding_configs: list[dict]) -> dict:
@@ -1151,19 +1241,13 @@ async def handle_model_change(
             # The rebuild drops each collection before creating it, so the empty
             # collection may be gone; the manifest keeps it, and the write path
             # creates it again at the dimension of the model then in use.
-            raise HTTPException(
-                status_code=503,
-                detail={
-                    "status": "not healthy",
-                    "error": (
-                        "The vector store could not be rebuilt for the new embedding "
-                        "model, so the model was not changed. The empty collection "
-                        "may already have been removed; it is created again on the "
-                        "next upload. Check that the vector store is reachable and "
-                        "try again."
-                    ),
-                    "timestamp": get_epoch_timestamp_in_ms(),
-                },
+            raise _embedding_change_refused(
+                "The vector store could not be rebuilt for the new embedding "
+                "model, so the model was not changed. The empty collection "
+                "may already have been removed; it is created again on the "
+                "next upload. Check that the vector store is reachable and "
+                "try again.",
+                "vector_store_rebuild_failed",
             ) from e
 
 async def recreate_collection(retrieval_service, embedding_size, logger) -> None:
@@ -1272,15 +1356,11 @@ async def check_collection_info(
             org_context.current_org_id()
         except (org_context.MissingOrgContext, org_context.SystemContextNotAllowed):
             logger.error("Refusing to validate the embedding change: no organisation is bound to this request")
-            raise HTTPException(
-                status_code=503,
-                detail={
-                    "status": "not healthy",
-                    "error": (
-                        "Could not tell which organisation's vector space this embedding model change affects, "
-                        "so it cannot be validated. Retry the request."
-                    ),
-                },
+            raise _embedding_change_refused(
+                "Could not tell which organisation's vector space this embedding model change affects, "
+                "so it cannot be validated. Retry the request.",
+                "embedding_change_org_unknown",
+                with_timestamp=False,
             ) from None
     try:
         existing_vector_size, points_count = await survey_managed_collections(
@@ -1313,17 +1393,11 @@ async def check_collection_info(
         # accepted — and collections dropped — on the strength of a survey that
         # never ran, which is unrecoverable; refusing costs a retry.
         logger.error(f"Refusing to validate the embedding change: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "status": "not healthy",
-                "error": (
-                    "Could not verify what the vector store currently holds, so "
-                    "an embedding model change cannot be validated. Check vector "
-                    "store connectivity and retry."
-                ),
-                "timestamp": get_epoch_timestamp_in_ms(),
-            },
+        raise _embedding_change_refused(
+            "Could not verify what the vector store currently holds, so "
+            "an embedding model change cannot be validated. Check vector "
+            "store connectivity and retry.",
+            "vector_store_unverified",
         ) from e
     except Exception as e:
         # Connectivity / not-found errors during startup are non-fatal: log and
@@ -1373,7 +1447,7 @@ async def embedding_health_check(request: Request, embedding_configs: list[dict]
         return JSONResponse(status_code=he.status_code, content=detail)
     except Exception as e:
         logger.error(f"Embedding health check failed: {str(e)}", exc_info=True)
-        if _is_settings_failure(e):
+        if _is_upstream_failure(e):
             config = _chosen_embedding_config(embedding_configs)
             model = (config.get("configuration") or {}).get("model") or ""
             return await _model_setup_failed_response("embedding model", config, model, e)

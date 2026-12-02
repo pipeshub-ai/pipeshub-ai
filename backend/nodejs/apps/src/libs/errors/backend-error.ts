@@ -261,6 +261,16 @@ export const unansweredCallError = (error: unknown): HttpError | null => {
   return withCause(mapped, error);
 };
 
+/** How the failed call was made. */
+export interface BackendCallOptions {
+  /**
+   * `'service'` when the call carried a credential Node minted (a scoped
+   * service token), not the caller's own: a 401 or 403 then refuses Node, so it
+   * is answered 502, never relayed.
+   */
+  credential?: 'service';
+}
+
 /**
  * Turn a failed call to another PipesHub service into the error a caller can
  * hand to the error middleware. Callers read every shape the service commands
@@ -273,7 +283,9 @@ export const unansweredCallError = (error: unknown): HttpError | null => {
  * gets `operation` in plain words, and the upstream's detail stays in the
  * upstream's own log (same request id). It is answered 502, the gateway's
  * status for a service behind it that failed; 501 stays 501, and 503/504 are
- * transient (Retry-After kept).
+ * transient (Retry-After kept). A 401 or 403 to a call made with a credential
+ * Node minted (`{ credential: 'service' }`) refuses Node, not the caller, so it
+ * is that 502 too.
  *
  * Not logged here: the call's `upstream.call.end` line and the error
  * middleware's line report it. A mapped 5xx carries `{ status }` as its cause,
@@ -282,6 +294,7 @@ export const unansweredCallError = (error: unknown): HttpError | null => {
 export const handleBackendError = (
   error: unknown,
   operation: string,
+  { credential }: BackendCallOptions = {},
 ): Error => {
   // Already mapped (e.g. thrown by a pre-check and caught again); re-mapping
   // would turn any status outside the switch below into a 500.
@@ -341,6 +354,11 @@ export const handleBackendError = (
     return cause ? withCause(mapped, cause) : mapped;
   }
 
+  // Node signed this call's credential: the refusal is of Node, not of the caller's session or rights.
+  if (credential === 'service' && (statusCode === 401 || statusCode === 403)) {
+    return upstreamFailure(BadGatewayError, operation, statusCode);
+  }
+
   const refusal = relayedRefusal(data);
   const errorDetail =
     refusal?.message ??
@@ -385,6 +403,19 @@ const statusName = (status: number): string =>
   (STATUS_CODES[status] ?? 'Client Error')
     .toUpperCase()
     .replace(/[^A-Z]+/g, '_');
+
+// A service behind us failed: the plain sentence, and its status as the cause so the log can class why (upstream_5xx,
+// or misconfigured for a 401/403).
+const upstreamFailure = (
+  Failure: typeof BadGatewayError | typeof NotImplementedError,
+  operation: string,
+  status: number,
+  coded?: ErrorMetadata,
+): BaseError =>
+  withCause(
+    markClientSafe(new Failure(serverFailureMessage(operation), coded)),
+    { status },
+  );
 
 const errorForStatus = (
   statusCode: number,
@@ -442,17 +473,12 @@ const errorForStatus = (
   if (integer && statusCode >= 500 && statusCode <= 599) {
     // The service's own words describe its internals, so the reader gets the
     // plain sentence. A 502's code (an MCP server it could not list, a runner
-    // that would not start) tells the reader which. The status as the cause
-    // lets the log class the failure as theirs.
-    const Failure = statusCode === 501 ? NotImplementedError : BadGatewayError;
-    return withCause(
-      markClientSafe(
-        new Failure(
-          serverFailureMessage(operation),
-          statusCode === 502 ? coded : undefined,
-        ),
-      ),
-      { status: statusCode },
+    // that would not start) tells the reader which.
+    return upstreamFailure(
+      statusCode === 501 ? NotImplementedError : BadGatewayError,
+      operation,
+      statusCode,
+      statusCode === 502 ? coded : undefined,
     );
   }
   if (

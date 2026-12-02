@@ -109,10 +109,13 @@ def test_exclude_globs_come_from_the_sync_filter() -> None:
 
 
 def test_a_test_files_toggle_is_a_code_filter_change() -> None:
-    old = {"test_files": {"operator": "is", "value": False}}
-    assert code_indexing_filters_changed(old, {"test_files": {"operator": "is", "value": True}})
-    assert not code_indexing_filters_changed(old, dict(old))
-    assert not code_indexing_filters_changed({}, {"documents": {"value": True}})
+    def section(**switches: bool) -> dict:  # the stored ``filters.indexing`` section
+        return {"values": {k: {"operator": "is", "type": "boolean", "value": v} for k, v in switches.items()}}
+
+    old = section(test_files=False)
+    assert code_indexing_filters_changed(old, section(test_files=True))
+    assert not code_indexing_filters_changed(old, section(test_files=False))
+    assert not code_indexing_filters_changed({}, section(documents=True))
 
 
 def test_a_branch_change_alone_is_no_full_resync() -> None:
