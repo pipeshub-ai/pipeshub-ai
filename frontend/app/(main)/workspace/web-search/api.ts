@@ -105,7 +105,7 @@ export const WebSearchApi = {
     if (data.status === 'success') {
       return data;
     }
-    throw new Error(data.message || 'Failed to add provider');
+    throw new Error(data.message || '');
   },
 
   async updateProvider(providerKey: string, providerData: WebSearchProviderData): Promise<unknown> {
@@ -118,7 +118,7 @@ export const WebSearchApi = {
     if (data.status === 'success') {
       return data;
     }
-    throw new Error(data.message || 'Failed to update provider');
+    throw new Error(data.message || '');
   },
 
   async deleteProvider(providerKey: string): Promise<unknown> {
@@ -126,7 +126,7 @@ export const WebSearchApi = {
     if (data.status === 'success') {
       return data;
     }
-    throw new Error(data.message || 'Failed to delete provider');
+    throw new Error(data.message || '');
   },
 
   async getProviderUsage(provider: string): Promise<WebSearchProviderAgentUsage[]> {
@@ -147,6 +147,6 @@ export const WebSearchApi = {
     if (data.status === 'success') {
       return data;
     }
-    throw new Error(data.message || 'Failed to set default provider');
+    throw new Error(data.message || '');
   },
 };
