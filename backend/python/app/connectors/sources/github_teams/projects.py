@@ -17,14 +17,15 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import PermissionModel
-from app.sources.external.github.github_async import GhObject
-
-from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError, listed
+from app.connectors.core.base.connector.failure_notices import (
+    ReconnectRequiredError,
+    listed,
+)
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
+from app.ee.permission_sync.github_teams import GitHubTeamsPermissionsMixin
 from app.models.entities import RecordGroup, RecordGroupType
 from app.models.permission import Permission, PermissionType
-
-from app.ee.permission_sync.github_teams import GitHubTeamsPermissionsMixin
+from app.sources.external.github.github_async import GhObject
 
 from .constants import HTTP_NOT_FOUND
 
