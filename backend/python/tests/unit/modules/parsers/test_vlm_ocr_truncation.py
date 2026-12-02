@@ -202,6 +202,20 @@ async def test_the_text_layer_is_used_when_no_send_reads_the_page() -> None:
     assert result["unreadable_pages"] == [1]
 
 
+@pytest.mark.parametrize("layer_longer", [True, False])
+async def test_a_half_read_page_keeps_the_longer_of_its_halves_and_its_text_layer(layer_longer: bool) -> None:
+    """One half spends its whole cap without a visible line; the other is read. The page's text layer holds the whole page."""
+    bottom = "bottom line\n" * (40 if not layer_longer else 2)
+    model = _Model(full=[("length", DENSE)], top=[("length", "")], bottom=[("stop", bottom)])
+    strategy = _strategy(model)
+    layer = "whole page text layer " * 20
+    strategy.doc.pages[0].extract_text.return_value = layer
+    with patch.object(OCRStrategy, "has_unreadable_text", return_value=False):
+        result = await _run(strategy)
+    assert result["pages"][0]["markdown"] == (layer.strip() if layer_longer else bottom.strip())
+    assert result["unreadable_pages"] == [1]
+
+
 async def test_an_unreadable_or_short_text_layer_is_not_used() -> None:
     model = _Model(full=[("length", LOOP)], top=[("length", LOOP)], bottom=[("length", LOOP)])
     strategy = _strategy(model)

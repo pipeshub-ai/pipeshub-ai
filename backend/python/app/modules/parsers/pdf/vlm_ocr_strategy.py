@@ -675,8 +675,8 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         """A page whose answer was cut off at the output cap: ``(its text, read whole)``.
 
         Tried in order: one resend at a larger cap (when there is one and the cut-off answer is not a loop, which fills any
-        cap and would only run into the client timeout), the page in two halves, the page's text layer, and the cut-off
-        answers trimmed of their incomplete end.
+        cap and would only run into the client timeout), the page in two halves, then the longer of what the halves read
+        and the page's text layer, and last the cut-off answers trimmed of their incomplete end.
 
         shortcut: a page that ends partial is not cached, so every reindex of the record pays its sends again; storing
         partial results would need a cache entry that says it is partial.
@@ -698,15 +698,17 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             except Exception as error:
                 # A server that refuses the larger cap (a 400 on prompt + max_tokens over its context) still gets the halves.
                 log_failure(self.logger, "vlm_ocr.page_resend_failed", error, include_error_text=False, page=page_number)
+        read = ""
         if image is not None:
             halves = await self._read_halves(image, page_number)
             if halves is not None:
-                text, whole = halves
-                if whole or text:
-                    return text, whole
-        text = await asyncio.to_thread(self._text_layer, page)
-        if text:
-            return text, False
+                read, whole = halves
+                if whole:
+                    return read, True
+        # The halves read in part, or not at all: the page's own text layer may hold more of it.
+        best = max(read, await asyncio.to_thread(self._text_layer, page), key=len)
+        if best:
+            return best, False
         trimmed = [kept for kept in map(_trim_partial, partials) if kept]
         return (max(trimmed, key=len) if trimmed else ""), False
 
