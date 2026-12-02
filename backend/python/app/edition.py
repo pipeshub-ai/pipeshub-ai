@@ -13,6 +13,9 @@ if TYPE_CHECKING:  # annotations only: nothing is imported at run time
 # Used when TELEMETRY_COLLECTION_FLAG is unset.
 TELEMETRY_DEFAULT_ENABLED = True
 
+# The admin's Data Collection switch before an admin has set it.
+METRICS_CONSENT_DEFAULT = True
+
 # The most characters of a tool call's arguments the chat transcript keeps; the live stream sends the
 # same preview as ``argsPreview``, which the chat shows as it is.
 TOOL_ARGS_PREVIEW_CHARS = 2000
@@ -92,5 +95,7 @@ async def kv_copy_prepare(store: "PostgresKeyValueStore[bytes]", key: str, value
 
 def extra_edge_schemas() -> dict[str, dict]:
     """Arango schemas (collection name -> schema) of edge collections this build adds to the shared
-    edge registry in ``app.schema.node_schema_registry``. None by default."""
+    edge registry in ``app.schema.node_schema_registry``. None by default.
+
+    This covers ArangoDB only: the Neo4j and PostgreSQL stores have no matching hook."""
     return {}
