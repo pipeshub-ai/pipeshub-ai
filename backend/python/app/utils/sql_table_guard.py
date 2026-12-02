@@ -33,7 +33,9 @@ class TableName:
 @dataclass(frozen=True)
 class ParsedQuery:
     """What a query reads. ``tables`` are the real tables (a name that refers to a ``WITH`` query is not one).
-    ``functions`` are functions that read tables or files on their own (``query_to_xml``, ``dblink``...)."""
+    ``functions`` lists what the table list cannot vouch for: a function that is not on the allow-list of plain
+    functions (``ts_stat``, ``query_to_xml``, ``dblink``, a user-defined one...), a table function that is not plain,
+    and a table of a system schema. A guard that limits tables refuses the query when it is not empty."""
 
     tables: tuple[TableName, ...] = ()
     functions: tuple[str, ...] = ()

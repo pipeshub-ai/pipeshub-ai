@@ -385,7 +385,7 @@ dependencies = [
     # The text of an RTF body that holds no HTML (BSD-3-Clause).
     "striprtf==0.0.35",
     "talon==1.4.4",
-    "sqlglot>=27,<28",
+    "sqlglot==27.29.0",
     "tenacity==8.5.0",
     "thrift>=0.16.0",
     # Parse inline style declarations without mistaking CSS comments or strings for declarations.

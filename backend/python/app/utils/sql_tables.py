@@ -5,8 +5,10 @@ shape: joins, subqueries, ``UNION``, quoted and schema-qualified names, several 
 refers to a ``WITH`` query is not a table, but only where that ``WITH`` is in scope: a table is never
 mistaken for a ``WITH`` query it cannot see (``WITH t AS (SELECT * FROM t)`` reads the real ``t``).
 
-Anything it cannot resolve is ``None`` (a query that does not parse, a command that is not a query), and
-functions that read tables or files by themselves are listed so a guard can refuse them.
+Anything it cannot resolve is ``None`` (a query that does not parse, a command that is not a query). Anything
+that could read a relation the table list does not show is listed in ``functions`` so a guard can refuse the
+query: every function that is not on an allow-list of plain scalar and aggregate functions, a table function that
+is not plain, ``TABLE(...)``, and any table of a system schema (``information_schema``, ``pg_catalog``...).
 """
 
 from __future__ import annotations
@@ -16,29 +18,94 @@ from app.utils.sql_table_guard import ParsedQuery, TableName
 # The SQL tool's source types, and the sqlglot dialect each one is parsed with.
 _DIALECTS = {"postgres": "postgres", "snowflake": "snowflake", "mariadb": "mysql"}
 
-# Table functions that read nothing from the database.
-_PLAIN_TABLE_FUNCTIONS = frozenset({
-    "generate_series", "exploding_generate_series", "generate_subscripts", "unnest", "flatten", "generator",
-})
-# Functions that read tables, files or other servers from a string they are given.
-_READING_FUNCTION_NAMES = frozenset({
-    "dblink", "pg_read_file", "pg_read_binary_file", "pg_ls_dir", "pg_stat_file", "load_file", "result_scan",
-    "get_ddl", "current_query",
-})
-_READING_FUNCTION_PREFIXES = (
-    "query_to_", "table_to_", "schema_to_", "database_to_", "cursor_to_", "dblink_", "lo_", "system$", "pg_ls_",
+# ----- what a query may call -------------------------------------------------------------------------------------
+#
+# The check is an allow-list. A function is allowed only when it is one of sqlglot's typed function nodes below,
+# or an unqualified name from ``_PLAIN_FUNCTION_NAMES`` that sqlglot has no node for: all of them compute a value
+# from their arguments and read no other relation. Everything else is refused, whatever its name: a function
+# sqlglot does not know (``Anonymous``: ``ts_stat``, ``ts_rewrite``, ``query_to_xml``, ``dblink``,
+# ``pg_read_file``, ``lo_import``, a user-defined function...), a qualified call (``public.lower(x)`` may be a
+# user's function, not the built-in), a table function that is not listed, and ``TABLE(...)`` in Snowflake.
+# Several functions run the query they are given as a string; a deny-list of them cannot be complete, so none is
+# trusted until it is named here.
+_ALLOWED_FUNCTION_NODES = (
+    # aggregates and windows
+    "Count", "Sum", "Avg", "Min", "Max", "Stddev", "StddevPop", "StddevSamp", "Variance", "VariancePop",
+    "ArrayAgg", "GroupConcat", "LogicalAnd", "LogicalOr", "PercentileCont", "PercentileDisc", "RowNumber", "Rank",
+    "DenseRank", "Ntile", "Lag", "Lead", "FirstValue", "LastValue", "NthValue",
+    # conditionals and casts
+    "Case", "If", "Coalesce", "Nullif", "Nvl2", "Greatest", "Least", "Cast", "TryCast", "Exists",
+    # text
+    "Lower", "Upper", "Length", "Trim", "Substring", "Concat", "ConcatWs", "Replace", "Left", "Right", "Initcap",
+    "Pad", "Reverse", "Ascii", "Chr", "StrPosition", "SplitPart", "RegexpLike", "RegexpReplace", "MD5", "ToChar",
+    "ToNumber",
+    # numbers
+    "Abs", "Ceil", "Floor", "Round", "Sqrt", "Exp", "Ln", "Log", "Pow", "Sign", "Pi", "Rand",
+    # dates and times
+    "CurrentDate", "CurrentTime", "CurrentTimestamp", "CurrentDatetime", "Extract", "DateAdd", "DateSub", "DateDiff",
+    "DateTrunc", "TimestampTrunc", "TsOrDsAdd", "TsOrDsDiff", "TsOrDsToDate", "TimeToStr", "StrToTime", "StrToDate",
+    "UnixToTime", "Year", "Month", "Day", "Week", "Quarter", "DayOfWeek", "DayOfMonth", "DayOfYear",
+    # arrays, structs and JSON values
+    "Array", "ArraySize", "Struct", "ParseJSON", "JSONExtract", "JSONExtractScalar", "JSONBExtract",
+    "JSONBExtractScalar",
+    # row sources that generate rows from their arguments
+    "Unnest", "Explode", "ExplodingGenerateSeries", "GenerateSeries",
 )
+# Table functions that read nothing from the database: the only ones allowed in ``FROM`` (and in Snowflake's ``TABLE()``).
+_PLAIN_TABLE_FUNCTION_NODES = ("Unnest", "Explode", "ExplodingGenerateSeries", "GenerateSeries")
+# Scalar functions sqlglot has no node for (it reads them as ``Anonymous``), called without a schema.
+_PLAIN_FUNCTION_NAMES = frozenset({
+    "now", "age", "trunc", "clock_timestamp", "make_date", "make_timestamp", "btrim", "mode", "unix_timestamp", "row",
+    "jsonb_array_length", "jsonb_extract_path_text", "json_extract_path_text", "to_json", "to_jsonb", "json_agg",
+    "jsonb_agg", "json_build_object", "jsonb_build_object", "json_build_array", "jsonb_build_array", "try_to_number",
+    "to_timestamp_ntz",
+})
+# Schemas and databases that describe the server and other people's queries and data. Never reachable when a
+# connector has limits, whatever the connector indexed.
+_SYSTEM_SCHEMAS = frozenset({
+    "information_schema", "pg_catalog", "pg_toast", "sys", "mysql", "performance_schema", "snowflake",
+    "account_usage", "organization_usage", "reader_account_usage",
+})
+
+
+def _node_types(names: tuple[str, ...]) -> tuple[type, ...]:
+    """The sqlglot classes named, leaving out a name this sqlglot does not have (fewer allowed: fail closed)."""
+    from sqlglot import exp
+
+    return tuple(c for c in (getattr(exp, n, None) for n in names) if isinstance(c, type))
+
+
+def _function_label(node: object) -> str:
+    from sqlglot import exp
+
+    return str(node.name if isinstance(node, exp.Anonymous) else getattr(node, "sql_name", lambda: type(node).__name__)())
+
+
+def _refused_function(node: object) -> str | None:
+    """The name of ``node`` when it is a function the allow-list does not cover, else ``None``."""
+    from sqlglot import exp
+
+    parent = getattr(node, "parent", None)
+    if isinstance(parent, exp.Dot) and parent.expression is node:
+        return _function_label(node)  # a qualified call: the schema may hold its own function of that name
+    if isinstance(node, exp.Anonymous):
+        name = str(node.name or "")
+        return None if name.lower() in _PLAIN_FUNCTION_NAMES and isinstance(node.this, str) else _function_label(node)
+    if not isinstance(node, _node_types(_ALLOWED_FUNCTION_NODES)):
+        return _function_label(node)
+    if isinstance(node, exp.Cast):
+        target = node.args.get("to")
+        # A cast to a user-defined type or ``regclass`` and kin names an object in the catalog.
+        kind = getattr(target, "this", None)
+        if not isinstance(kind, exp.DataType.Type) or kind in (exp.DataType.Type.USERDEFINED, exp.DataType.Type.UNKNOWN):
+            return "CAST"
+    return None
 
 
 def _name_of(part: object) -> str | None:
     from sqlglot import exp
 
     return part.name if isinstance(part, exp.Identifier) else None
-
-
-def _is_reading_function(name: str) -> bool:
-    lowered = name.lower()
-    return lowered in _READING_FUNCTION_NAMES or lowered.startswith(_READING_FUNCTION_PREFIXES)
 
 
 def _visible_ctes(table: object) -> set[str]:
@@ -86,22 +153,31 @@ def parse_query_tables(query: str, source_type: str) -> ParsedQuery | None:
         # Only queries: a command, or a statement shape this does not read, cannot be checked.
         if not isinstance(tree, exp.Query) or tree.find(exp.Command) is not None:
             return None
+        table_functions = _node_types(_PLAIN_TABLE_FUNCTION_NODES)
         for table in tree.find_all(exp.Table):
             this = table.this
             if not isinstance(this, exp.Identifier):
-                function = this.sql_name() if isinstance(this, exp.Func) else type(this).__name__
-                if str(function).lower() not in _PLAIN_TABLE_FUNCTIONS:
-                    functions.append(str(function))
+                # A row source that is not a named table: only a plain table function (``generate_series``...).
+                if not isinstance(this, table_functions):
+                    functions.append(_function_label(this) if isinstance(this, exp.Func) else type(this).__name__)
                 continue
             schema, catalog = table.args.get("db"), table.args.get("catalog")
             schema_name, catalog_name = _name_of(schema), _name_of(catalog)
             if (schema is not None and schema_name is None) or (catalog is not None and catalog_name is None):
                 return None
+            if any(n is not None and n.lower() in _SYSTEM_SCHEMAS for n in (schema_name, catalog_name)):
+                functions.append(f"{catalog_name + '.' if catalog_name else ''}{schema_name or ''}.{this.name}")
             if schema is None and catalog is None and this.name.lower() in _visible_ctes(table):
                 continue
             tables.append(TableName(name=this.name, schema=schema_name, catalog=catalog_name))
+        # Row sources that are not ``Table`` nodes: Snowflake's ``TABLE(...)`` reads its argument as a relation
+        # (a table name, ``RESULT_SCAN``, ``INFORMATION_SCHEMA.QUERY_HISTORY()``), so only a plain table function
+        # may sit inside it.
+        for source in tree.find_all(exp.TableFromRows):
+            if not isinstance(source.this, table_functions):
+                functions.append("TABLE")
         for function in tree.find_all(exp.Func):
-            name = function.name if isinstance(function, exp.Anonymous) else function.sql_name()
-            if name and _is_reading_function(str(name)):
-                functions.append(str(name))
+            refused = _refused_function(function)
+            if refused:
+                functions.append(refused)
     return ParsedQuery(tables=tuple(dict.fromkeys(tables)), functions=tuple(dict.fromkeys(functions)))
