@@ -83,6 +83,25 @@ tests:
               summary: "Clients wait for a PostgreSQL connection in PgBouncer"
               description: "The oldest client waiting for a server connection to pipeshub has waited 3 s. Past query_wait_timeout PgBouncer drops it and the request fails: a pool is too small or held by slow transactions."
 
+  - name: pgbouncer server pools nearly full
+    interval: 1m
+    input_series:
+      - series: 'pgbouncer_databases_current_connections{instance="b", job="pgbouncer-exporter", database="pipeshub"}'
+        values: '57x5 58x9'
+      - series: 'pgbouncer_databases_current_connections{instance="b", job="pgbouncer-exporter", database="pgbouncer"}'
+        values: '90x14'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: PgBouncerServerPoolSaturated
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: PgBouncerServerPoolSaturated
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: b, job: pgbouncer-exporter, database: pipeshub}
+            exp_annotations:
+              summary: "PgBouncer has nearly all the server connections its pools allow to a database"
+              description: "58 server connections to pipeshub are open, at least 90 % of what the logins' pools in pgbouncer.ini allow together. Further clients wait for one to be released."
+
   - name: wal archiving fails
     interval: 1m
     input_series:

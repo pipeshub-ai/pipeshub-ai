@@ -12,6 +12,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[5]
 INI = REPO / "deployment/docker-compose/postgres/pgbouncer.ini"
 ENTRYPOINT = REPO / "deployment/docker-compose/postgres/pg-entrypoint.sh"
+RULES = REPO / "deployment/monitoring/prometheus/postgres.rules.yml"
 NODE_DB_FILES = [
     REPO / "backend/nodejs/apps/src/libs/db/runtime-boot.ts",
     REPO / "backend/nodejs/apps/src/libs/repositories/doc-store.ts",
@@ -54,3 +55,16 @@ def test_the_pools_fit_under_max_db_connections() -> None:
 def test_max_db_connections_leaves_postgresql_room_for_direct_connections() -> None:
     pg_max = int(re.search(r"max_connections=\"\$\{PG_MAX_CONNECTIONS:-(\d+)\}\"", ENTRYPOINT.read_text()).group(1))
     assert int(_ini()["pgbouncer"]["max_db_connections"]) + DIRECT_RESERVE <= pg_max
+
+
+def test_the_server_pool_saturation_alert_can_fire() -> None:
+    # The listed pools are all the server connections PgBouncer opens for the services; an alert set above their sum never fires.
+    rule = re.search(r"alert: PgBouncerServerPoolSaturated\n.*?expr: >-\n\s*(.+?)\n", RULES.read_text(), re.S)
+    assert rule, "PgBouncerServerPoolSaturated not found"
+    cap = int(_ini()["pgbouncer"]["max_db_connections"])
+    count = re.fullmatch(r'pgbouncer_databases_current_connections\{database!="pgbouncer"\} >= (\d+)', rule.group(1))
+    share = re.search(r"pgbouncer_databases_max_connections > 0\) >= ([\d.]+)", rule.group(1))
+    assert count or share, f"unrecognised expression: {rule.group(1)}"
+    threshold = int(count.group(1)) if count else float(share.group(1)) * cap
+    total = sum(_pools().values())
+    assert 0.8 * total <= threshold <= min(total, cap)
