@@ -340,26 +340,24 @@ class TaxonomyMixin(PgBase):
         """Write the ``belongsToDepartment`` edges a classified record of the org lacks, from the departments its current revision's completed
         ``classify`` stage state kept in its output; ``{"linked": n}``. Only a record with no department edge at all is linked, so a record
         classified since keeps what that classification wrote, and a second run links nothing. A name picks the org's own department of that
-        name, else the global one, the lowest key first (``GraphDBTransformer._department_for_org``). Each page of records is one statement
-        that holds a share lock on its records and their classify states: a revision written, or a classification claimed, meanwhile is read
-        in its new state, and is not linked."""
+        name, else the global one, the lowest key first (``GraphDBTransformer._department_for_org``).
+
+        Each page of records is one statement and takes no lock a writer waits on (share locks on the records deadlocked with the indexing
+        writers). Its snapshot can be overtaken: a new revision, or a new classification of the same one, can commit and reconcile the
+        record's department edges before the page's edges commit, and those would then stay. So once a page commits, a second statement, in
+        a snapshot of its own, deletes each edge the page wrote whose department the record's current classification no longer names."""
         if org_id != current_org_id():
             raise OrgMismatch("the org argument differs from the ambient org")
         linked, after, size = 0, "", max(1, int(batch_size))
         while True:
-            row = await self._q(lambda tx, after=after: tx.fetchrow("""/* pipeshub:graph.relink_classified_departments */
+            stamp = get_epoch_timestamp_in_ms()
+            row = await self._q(lambda tx, after=after, stamp=stamp: tx.fetchrow("""/* pipeshub:graph.relink_classified_departments */
                 WITH page AS MATERIALIZED (SELECT r.id, r.doc->>'orgId' AS org, (r.doc->>'virtualRecordId') || ':' || (r.doc->>'contentRev') || ':classify' AS skey
-                              FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id > $2::text ORDER BY r.id LIMIT $3
-                              -- a revision written while the page runs is waited for and read (its state is not completed yet), and none is
-                              -- written until the page's edges commit: the statement's snapshot alone could link a superseded revision's names
-                              FOR SHARE OF r),      -- the key's order: a range of the primary key
+                              FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id > $2::text ORDER BY r.id LIMIT $3),      -- the key's order: a range of the primary key
                 -- one primary-key lookup per record: joined on the key (or on its status too), the planner read every completed state of the
                 -- org per page under row-level security, or without statistics, and a large org ran past the statement timeout
                 kept AS (SELECT p.id, CASE WHEN pg_input_is_valid(s.doc->>'output', 'jsonb') THEN (s.doc->>'output')::jsonb END AS out FROM page p
-                         -- the state is locked too: a classification of the same revision claims it (an update) before it writes its
-                         -- edges, so one claimed meanwhile is read as claimed, and none is claimed until the page's edges commit
-                         CROSS JOIN LATERAL (SELECT x.doc FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = 'stageStates' AND x.id = p.skey
-                                             LIMIT 1 FOR SHARE) s
+                         CROSS JOIN LATERAL (SELECT x.doc FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = 'stageStates' AND x.id = p.skey LIMIT 1) s
                          -- a keyed count per record too: as NOT EXISTS (or a LIMIT 1 probe), without statistics the planner read every
                          -- department edge the run had written, once per record; a count of a record's few edges is costed as the key range
                          CROSS JOIN LATERAL (SELECT count(*) AS n FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsToDepartment'
@@ -373,11 +371,37 @@ class TaxonomyMixin(PgBase):
                           ORDER BY k.id, dn.name, d.doc->>'orgId' IS NULL, d.id COLLATE "C"),
                 ins AS (INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
                         SELECT $1, 'belongsToDepartment', 'records', rid, 'departments', did, '', jsonb_build_object('createdAtTimestamp', $4::bigint) FROM picks
-                        ON CONFLICT DO NOTHING RETURNING 1)
-                SELECT (SELECT count(*) FROM ins) AS linked, (SELECT count(*) FROM page) AS n,
-                       (SELECT p.id FROM page p ORDER BY p.id DESC LIMIT 1) AS last""",
-                                                                    current_org_id(), after, size, get_epoch_timestamp_in_ms()), None, write=True)
-            linked += int(row["linked"])
+                        ON CONFLICT DO NOTHING RETURNING from_id)
+                SELECT (SELECT count(*) FROM ins) AS linked, (SELECT coalesce(array_agg(DISTINCT from_id), '{}') FROM ins) AS rids,
+                       (SELECT count(*) FROM page) AS n, (SELECT p.id FROM page p ORDER BY p.id DESC LIMIT 1) AS last""",
+                                                                    current_org_id(), after, size, stamp), None, write=True)
+            if row["linked"]:
+                # In a new snapshot: an edge of this page stays only while the record's current classification (completed) names its
+                # department, by the department's own name. Read by key as the page is (the record, then its state by the key it gives);
+                # deleted whoever wrote it since, as its record's classification does not name it.
+                stale = await self._q(lambda tx, rids=list(row["rids"]), stamp=stamp: tx.fetch("""/* pipeshub:graph.relink_classified_departments_undo */
+                    -- the page's edges record by record: joined to the departments, joined to the page's records as a whole, or read
+                    -- for the whole list at once without statistics, the planner read every department edge of the org
+                    WITH page_edges AS MATERIALIZED (SELECT e.from_id, e.to_id FROM unnest($2::text[]) AS p(id)
+                                 CROSS JOIN LATERAL (SELECT x.from_id, x.to_id, x.to_coll, x.doc FROM graph.edges x
+                                     WHERE x.org_id = $1 AND x.coll = 'belongsToDepartment' AND x.from_coll = 'records' AND x.from_id = p.id
+                                     OFFSET 0) e      -- kept a subquery, so it is read per record and not joined as a whole
+                                 WHERE e.to_coll = 'departments' AND e.doc->'createdAtTimestamp' = to_jsonb($3::bigint)),
+                    mine AS MATERIALIZED (SELECT pe.from_id, pe.to_id, d.doc->>'departmentName' AS name, r.skey
+                                 FROM page_edges pe
+                                 CROSS JOIN LATERAL (SELECT (x.doc->>'virtualRecordId') || ':' || (x.doc->>'contentRev') || ':classify' AS skey
+                                                     FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = 'records' AND x.id = pe.from_id OFFSET 0) r
+                                 JOIN graph.nodes d ON d.org_id = $1 AND d.coll = 'departments' AND d.id = pe.to_id)
+                    SELECT m.from_id, m.to_id FROM mine m
+                    LEFT JOIN LATERAL (SELECT x.doc FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = 'stageStates' AND x.id = m.skey LIMIT 1) s ON true
+                    WHERE NOT coalesce(s.doc->>'status' = 'COMPLETED' AND pg_input_is_valid(s.doc->>'output', 'jsonb')
+                                       AND jsonb_typeof((s.doc->>'output')::jsonb->'departments') = 'array'
+                                       AND ((s.doc->>'output')::jsonb->'departments') ? m.name, false)""", current_org_id(), rids, stamp), None)
+                undone = 0
+                if stale:      # rare: a writer overtook the page
+                    undone = await self.batch_delete_edges([{"from_collection": _C.RECORDS.value, "from_id": r["from_id"], "to_collection": _DEPTS,
+                                                    "to_id": r["to_id"]} for r in stale], _DEPT_EDGE)
+                linked += int(row["linked"]) - int(undone)
             if row["n"] < size:
                 return {"linked": linked}
             after = row["last"]

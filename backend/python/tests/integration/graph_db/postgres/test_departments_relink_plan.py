@@ -28,6 +28,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 RECORDS, PAGE = 20000, 1000      # every record: its completed classify state and three more steps' states; a large org decides the plan
 SITE = "pipeshub:graph.relink_classified_departments "
+UNDO_SITE = "pipeshub:graph.relink_classified_departments_undo "
 PARTITIONS = "SELECT relid FROM pg_partition_tree('graph.nodes'::regclass) UNION ALL SELECT relid FROM pg_partition_tree('graph.edges'::regclass)"
 
 
@@ -75,9 +76,13 @@ async def test_the_relink_reads_stage_states_and_probes_edges_by_key_with_and_wi
     ran: list[tuple] = []
     real = uow.Tx._run
 
+    undo: list[tuple] = []
+
     async def spy(self, op, sql, *args, internal=False) -> object:
         if SITE in sql[:120]:
             ran.append((sql, args))
+        if UNDO_SITE in sql[:120]:
+            undo.append((sql, args))
         return await real(self, op, sql, *args, internal=internal)
 
     with in_org(org):
@@ -86,15 +91,21 @@ async def test_the_relink_reads_stage_states_and_probes_edges_by_key_with_and_wi
         assert await pg_provider.relink_classified_departments(org, batch_size=PAGE) == {"linked": RECORDS}
         monkeypatch.setattr(uow.Tx, "_run", real)
     sql, args = ran[0]
+    undo_sql, undo_args = undo[0]      # every page linked, so every page ran its undo
 
     async def explain(tx) -> dict[str, Any]:
         out = {}
         await tx._con.execute("PREPARE q(text, text, int, bigint) AS " + sql)
+        await tx._con.execute("PREPARE u(text, text[], bigint) AS " + undo_sql)
+        ids = "ARRAY[" + ", ".join(f"'{i}'" for i in undo_args[1]) + "]::text[]"
         for mode in ("force_custom_plan", "force_generic_plan"):
             await tx._con.execute(f"SET LOCAL plan_cache_mode = {mode}")
             out[mode] = json.loads(await tx._con.fetchval(
                 f"EXPLAIN (FORMAT JSON) EXECUTE q('{args[0]}', '', {int(args[2])}, {int(args[3])})"))
+            out[f"undo {mode}"] = json.loads(await tx._con.fetchval(
+                f"EXPLAIN (FORMAT JSON) EXECUTE u('{undo_args[0]}', {ids}, {int(undo_args[2])})"))
         await tx._con.execute("DEALLOCATE q")
+        await tx._con.execute("DEALLOCATE u")
         return out
 
     async def plans() -> dict[str, Any]:
@@ -113,6 +124,14 @@ async def test_the_relink_reads_stage_states_and_probes_edges_by_key_with_and_wi
     seen |= {("no statistics", mode): plan for mode, plan in (await plans()).items()}
 
     for case, plan in seen.items():
+        if "undo" in case[1]:
+            # the page's edges, their records and the records' stage states, each read by its key; the org's departments (a few dozen)
+            # may be read whole
+            assert not (bad := plan_gate.unkeyed(plan, "edges", r"\bfrom_id = ")), (case, bad)
+            unkeyed = [n for n in plan_gate.scans(plan, "nodes") if not plan_gate.keyed(n, r"\bid = ")]
+            assert all(plan_gate.bounds(n) and all("'departments'" in c for _, c in plan_gate.bounds(n)) for n in unkeyed), (
+                case, [plan_gate.bounds(n) or n["Node Type"] for n in unkeyed])
+            continue
         assert not [n["Node Type"] for n in plan_gate.scans(plan, "nodes") if not plan_gate.bounds(n)], (case, "a read of graph.nodes with no index")
         reads = _stage_state_reads(plan)
         assert reads, (case, "no read of the stage states in the plan")

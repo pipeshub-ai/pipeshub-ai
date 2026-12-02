@@ -7,7 +7,6 @@ holds its own copy, written under the org. Needs a migrated database: PG_CORE_UR
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import contextvars
 import logging
 import os
@@ -17,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 import asyncpg
 import pytest
 
+import app.core.db.uow as uow
 from app.config.constants.arangodb import AccountType, CollectionNames, DepartmentNames
 from app.core.org_context import OrgContext, bind
 from app.migrations.departments_migration import run_departments_migration
@@ -25,7 +25,6 @@ from app.modules.transformers.graphdb import GraphDBTransformer
 from app.services.graph_db.taxonomy import global_department_key
 from app.services.messaging.kafka.handlers.entity import EntityEventService
 from tests.integration.graph_db.postgres.pg_support import new_org
-from tests.support.eventually import until
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -209,76 +208,149 @@ async def test_the_relink_pages_through_every_record_and_links_nothing_twice(pg_
         assert len(await _record_links(pg_provider, org)) == 5
 
 
-async def _relink_while_uncommitted(pg_provider: Any, org: str, write: str) -> tuple[dict, bool]:  # noqa: ANN401
-    """The relink run while another connection holds ``write`` (one statement on the org) uncommitted, committed once the relink waits
-    for it or has ended; the relink's answer, and whether it waited."""
+async def _relink_overtaken_by(pg_provider: Any, org: str, *writes: str) -> dict:  # noqa: ANN401
+    """The relink, with ``writes`` (statements on the org) committed by another connection once its first page's statement has run and
+    before that page commits: a writer that overtook the page's snapshot, as a revision and its classification committing while the page
+    ran."""
+    real = uow.Tx._run
     admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
-    watch = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    done: list[bool] = []
+
+    async def spy(self: Any, op: Any, sql: str, *args: Any, internal: bool = False) -> object:  # noqa: ANN401
+        answer = await real(self, op, sql, *args, internal=internal)
+        if "pipeshub:graph.relink_classified_departments " in sql[:120] and not done:
+            done.append(True)
+            for write in writes:
+                await admin.execute(write, org)
+        return answer
+
     try:
-        writer = admin.transaction()
-        await writer.start()
-        await admin.execute(write, org)
-
-        async def relink() -> dict:
-            with _in(org):
-                return await pg_provider.relink_classified_departments(org)
-
-        waits: list[int] = []
-
-        async def watch_for_the_wait() -> None:
-            while True:
-                waits.append(await watch.fetchval("""SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'
-                    AND query LIKE '%pipeshub:graph.relink_classified_departments%'"""))
-
-        task = asyncio.create_task(relink())
-        watcher = asyncio.create_task(watch_for_the_wait())
-        try:
-            await until(lambda: task.done() or any(waits))
-        finally:
-            watcher.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await watcher
-        waited = any(waits)
-        await writer.commit()
-        return await task, waited
+        uow.Tx._run = spy
+        with _in(org):
+            answer = await pg_provider.relink_classified_departments(org)
     finally:
-        await watch.close()
+        uow.Tx._run = real
         await admin.close()
+    assert done, "the relink ran no page"
+    return answer
 
 
-async def test_a_revision_written_while_the_relink_reads_its_page_is_not_linked_with_the_old_names(pg_provider, org: str) -> None:
-    """A new revision of a record commits while the relink's page statement runs: the record is read in its new state, whose
-    classification has not completed, so the superseded revision's department names are not linked to it."""
+def _edge(record: str, department: str) -> str:
+    """A classification's department edge on ``record``, as its reconcile writes it."""
+    return (f"INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc) VALUES ($1, 'belongsToDepartment', "
+            f"'records', '{record}', 'departments', '{global_department_key(department)}', '', '{{\"createdAtTimestamp\": 1}}'::jsonb)")
+
+
+def _state(record: str, rev: str, departments: list[str]) -> str:
+    """A completed classify state of ``record`` at ``rev`` (written or rewritten) whose output names ``departments``."""
+    output = SemanticMetadata(departments=departments).model_dump_json().replace("'", "''")
+    doc = (f"jsonb_build_object('orgId', $1::text, 'stage', 'classify', 'status', 'COMPLETED', 'virtualRecordId', 'v-{record}', 'rev', "
+           f"'{rev}', 'recordIds', jsonb_build_array('{record}'), 'output', '{output}'::text)")
+    return (f"INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES ($1, 'stageStates', 'v-{record}:{rev}:classify', {doc}) "
+            f"ON CONFLICT (org_id, coll, id) DO UPDATE SET doc = EXCLUDED.doc")
+
+
+async def _one_classified_record(pg_provider: Any, org: str) -> None:  # noqa: ANN401
     from app.services.graph_db.departments import ensure_org_departments
 
     with _in(org):
         await pg_provider.batch_upsert_nodes([{"_key": org, "name": "Acme"}], _ORGS)
         await _classified(pg_provider, org, "r1", "1", ["Sales"])
         await ensure_org_departments(pg_provider, org)
-    answer, waited = await _relink_while_uncommitted(
-        pg_provider, org, """UPDATE graph.nodes SET doc = doc || '{"contentRev": "2"}'::jsonb WHERE org_id = $1 AND coll = 'records' AND id = 'r1'""")
-    assert answer == {"linked": 0}, "the old revision's departments were linked"
-    assert waited, "the relink did not wait for the revision being written"
+
+
+async def test_a_new_revision_classified_while_the_page_ran_loses_the_old_revisions_departments(pg_provider, org: str) -> None:
+    """Revision 2 and its classification commit after the page read revision 1 and before its edges were checked; the classification's
+    reconcile read the edges before the page's committed, so it removed none. The undo deletes the page's edge its classification does
+    not name, and leaves the classification's own."""
+    await _one_classified_record(pg_provider, org)
+    answer = await _relink_overtaken_by(
+        pg_provider, org,
+        """UPDATE graph.nodes SET doc = doc || '{"contentRev": "2"}'::jsonb WHERE org_id = $1 AND coll = 'records' AND id = 'r1'""",
+        _state("r1", "2", ["Finance"]), _edge("r1", "Finance"))
+    assert answer == {"linked": 0}
     with _in(org):
-        assert await _record_links(pg_provider, org) == []
+        assert await _record_links(pg_provider, org) == [("r1", global_department_key("Finance"))]
 
 
-async def test_a_classification_of_the_same_revision_started_meanwhile_is_not_linked_from_its_old_output(pg_provider, org: str) -> None:
-    """The record's revision is classified again (a forced reindex) and its stage state is claimed while the relink's page runs: the
-    state is read as claimed, not as the completed output the classification is replacing, so nothing is linked from that output."""
+async def test_the_same_revision_classified_again_while_the_page_ran_loses_the_departments_it_replaced(pg_provider, org: str) -> None:
+    """A forced reindex classifies revision 1 again, with other departments, while the page runs: the page's edge from the replaced
+    output is deleted."""
+    await _one_classified_record(pg_provider, org)
+    answer = await _relink_overtaken_by(pg_provider, org, _state("r1", "1", ["Finance"]), _edge("r1", "Finance"))
+    assert answer == {"linked": 0}
+    with _in(org):
+        assert await _record_links(pg_provider, org) == [("r1", global_department_key("Finance"))]
+
+
+async def test_an_edge_the_new_classification_names_too_is_kept(pg_provider, org: str) -> None:
+    """The undo deletes only what the record's current classification does not name: a page edge its reconcile kept stays."""
+    await _one_classified_record(pg_provider, org)
+    answer = await _relink_overtaken_by(
+        pg_provider, org,
+        """UPDATE graph.nodes SET doc = doc || '{"contentRev": "2"}'::jsonb WHERE org_id = $1 AND coll = 'records' AND id = 'r1'""",
+        _state("r1", "2", ["Sales", "Finance"]), _edge("r1", "Finance"))
+    assert answer == {"linked": 1}
+    with _in(org):
+        assert await _record_links(pg_provider, org) == sorted([("r1", global_department_key("Finance")), ("r1", global_department_key("Sales"))])
+
+
+async def test_the_relink_and_the_indexing_writers_never_deadlock(pg_provider, org: str) -> None:
+    """Writers shaped as the indexing ones run against the relink of a few thousand classified records: a classification's edge write
+    followed by its record update in one unit, and unordered multi-record updates that also write new revisions (the clears of
+    ``batch_upsert_nodes``). They cannot deadlock with each other (one multi-record writer), and the relink takes no record lock, so
+    none of them, and not the relink, ends in a deadlock."""
+    import random
+
     from app.services.graph_db.departments import ensure_org_departments
 
+    records = 3000
     with _in(org):
         await pg_provider.batch_upsert_nodes([{"_key": org, "name": "Acme"}], _ORGS)
-        await _classified(pg_provider, org, "r1", "1", ["Sales"])
+        await pg_provider._q(lambda tx: tx.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc)
+            SELECT $1, 'records', 'r' || lpad(i::text, 5, '0'), jsonb_build_object('orgId', $1::text, 'virtualRecordId', 'v' || i, 'contentRev', '1')
+            FROM generate_series(1, $2::int) i""", org, records), None, write=True)
+        await pg_provider._q(lambda tx: tx.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc)
+            SELECT $1, 'stageStates', 'v' || i || ':1:classify', jsonb_build_object('orgId', $1::text, 'stage', 'classify', 'status', 'COMPLETED',
+                   'virtualRecordId', 'v' || i, 'rev', '1', 'output', '{"departments": ["Sales", "Finance"]}')
+            FROM generate_series(1, $2::int) i""", org, records), None, write=True)
         await ensure_org_departments(pg_provider, org)
-    answer, waited = await _relink_while_uncommitted(
-        pg_provider, org, """UPDATE graph.nodes SET doc = doc || '{"status": "IN_PROGRESS"}'::jsonb
-            WHERE org_id = $1 AND coll = 'stageStates' AND id = 'v-r1:1:classify'""")
-    assert answer == {"linked": 0}, "the output being replaced was linked"
-    assert waited, "the relink did not wait for the stage state being claimed"
-    with _in(org):
-        assert await _record_links(pg_provider, org) == []
+    finance = global_department_key("Finance")
+    ids = [f"r{i:05d}" for i in range(1, records + 1)]
+    deadlocks: list[str] = []
+    stop = asyncio.Event()
+
+    async def writer(kind: str, seed: int) -> None:
+        rnd = random.Random(seed)
+        con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+        try:
+            while not stop.is_set():
+                try:
+                    async with con.transaction():
+                        if kind == "classify":      # GraphDBTransformer.apply: the record's department edges, then its status
+                            rid = rnd.choice(ids)
+                            await con.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+                                VALUES ($1, 'belongsToDepartment', 'records', $2, 'departments', $3, '', '{"createdAtTimestamp": 1}')
+                                ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = EXCLUDED.doc""", org, rid, finance)
+                            await con.execute("""UPDATE graph.nodes SET doc = doc || '{"extractionStatus": "COMPLETED"}'
+                                WHERE org_id = $1 AND coll = 'records' AND id = $2""", org, rid)
+                        else:                       # batch_upsert_nodes' clears, unordered, here writing new revisions too
+                            await con.execute("""UPDATE graph.nodes n SET doc = n.doc - 'x' || jsonb_build_object('contentRev', (random() * 3)::int::text)
+                                FROM unnest($2::text[]) AS u(id) WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = u.id""", org, rnd.sample(ids, 20))
+                except asyncpg.exceptions.DeadlockDetectedError:
+                    deadlocks.append(kind)
+        finally:
+            await con.close()
+
+    writers = [asyncio.create_task(writer(kind, n)) for n, kind in enumerate(["classify"] * 3 + ["clears"])]
+    try:
+        with _in(org):
+            for _ in range(3):      # the whole relink, three times over, while the writers run
+                await pg_provider.relink_classified_departments(org, batch_size=500)
+    finally:
+        stop.set()
+        await asyncio.gather(*writers)
+    assert deadlocks == []
 
 
 async def test_the_relink_refuses_another_org(pg_provider, org: str) -> None:
