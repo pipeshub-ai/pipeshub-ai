@@ -37,6 +37,7 @@ export const INTERNAL_RECORD_FIELDS: ReadonlySet<string> = new Set([
   'entitiesOwed',
   'classifyOwedDueAt',
   'entitiesOwedDueAt',
+  'owedSince',
   'pushOrigin',
   'recordProps',
   'propsSet',

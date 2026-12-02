@@ -56,7 +56,7 @@ RECORD_PROPERTIES = frozenset({
     "virtualRecordId", "webUrl",
     # A duplicate copy that is searchable but still owes its classification and entity mentions: present-or-absent
     # markers with their due times (epoch ms), and the monotonic token that fences the twin's reconcile flag.
-    "classifyOwed", "classifyOwedDueAt", "entitiesOwed", "entitiesOwedDueAt", "duplicateReconcileToken",
+    "classifyOwed", "classifyOwedDueAt", "entitiesOwed", "entitiesOwedDueAt", "duplicateReconcileToken", "owedSince",
     # Record processing diagnostics: facts about how a record's processing went, not pipeline state. This release
     # only accepts them and writes none; the schema carries them first so a process on the older schema never
     # meets a key it rejects once a later release writes them.

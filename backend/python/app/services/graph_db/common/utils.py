@@ -679,6 +679,7 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "entitiesOwed",
     "classifyOwedDueAt",
     "entitiesOwedDueAt",
+    "owedSince",
     "pushOrigin",
     "recordProps",
     "propsSet",

@@ -273,8 +273,11 @@ OWED_FIELDS: Mapping[str, tuple[str, str]] = MappingProxyType({
     "classify": (CLASSIFY_OWED_FIELD, CLASSIFY_OWED_DUE_AT_FIELD),
     "entities": (ENTITIES_OWED_FIELD, ENTITIES_OWED_DUE_AT_FIELD),
 })
+#: When a copy began to owe (epoch ms): the wait before a copy that cannot be settled is read again grows with it, and a copy that has
+#: owed too long is given up (``followers.OWED_GIVE_UP_MS``).
+OWED_SINCE_FIELD = "owedSince"
 #: Every owed-enrichment marker and due time: what a record drops when it leaves its revision or vrid.
-OWED_MARKER_FIELDS = frozenset(name for pair in OWED_FIELDS.values() for name in pair)
+OWED_MARKER_FIELDS = frozenset({*(name for pair in OWED_FIELDS.values() for name in pair), OWED_SINCE_FIELD})
 #: Fields that describe one content revision: every write that moves a record to another
 #: ``contentRev`` (or vrid) drops them in the same statement. Markers are present-or-absent, never false.
 REVISION_BOUND_FIELDS = frozenset({
@@ -283,6 +286,7 @@ REVISION_BOUND_FIELDS = frozenset({
     CLASSIFY_OWED_DUE_AT_FIELD,
     ENTITIES_OWED_FIELD,
     ENTITIES_OWED_DUE_AT_FIELD,
+    OWED_SINCE_FIELD,
 })
 
 
@@ -342,6 +346,8 @@ def copy_enrichment_fields(
     if entities_owed:
         fields[ENTITIES_OWED_FIELD] = True
         fields[ENTITIES_OWED_DUE_AT_FIELD] = due
+    if CLASSIFY_OWED_FIELD in fields or ENTITIES_OWED_FIELD in fields:
+        fields[OWED_SINCE_FIELD] = now_ms
     return fields
 
 

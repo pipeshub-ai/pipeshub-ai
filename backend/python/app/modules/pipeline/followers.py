@@ -58,6 +58,7 @@ from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_GRACE_MS,
     OWED_FIELDS,
+    OWED_SINCE_FIELD,
     IGraphDBProvider,
     copy_enrichment_fields,
 )
@@ -83,6 +84,13 @@ SWEEP_PAGE = 500
 
 #: Why a copy of a revision with no source was finalised without its enrichment.
 NO_ENRICHMENT_SOURCE = "no_enrichment_source"
+#: Why a copy that could not be settled for ``OWED_GIVE_UP_MS`` was finalised without it. A later COMPLETED classification of its revision
+#: marks it owing again (``reowe_finalised_copies``).
+OWED_UNSETTLED = "owed_enrichment_unsettled"
+#: The longest wait before a copy that cannot be settled is read again; the wait is how long it has owed, so it doubles from the grace.
+OWED_RETRY_CAP_MS = 24 * 3_600_000
+#: A copy that has owed this long and still cannot be settled is given up: bounded re-arms (about 14 from the grace period).
+OWED_GIVE_UP_MS = 7 * 24 * 3_600_000
 _LEGACY_LEASE_WAIT_S = 5.0
 #: Extraction statuses of a twin whose enrichment has not ended.
 _IN_FLIGHT_EXTRACTION = frozenset({ProgressStatus.QUEUED.value, ProgressStatus.IN_PROGRESS.value, ProgressStatus.PAUSED.value})
@@ -102,6 +110,17 @@ _IN_FLIGHT = frozenset({ProgressStatus.QUEUED, ProgressStatus.IN_PROGRESS, Progr
 
 def _now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def _stale_extraction_after_ms() -> float:
+    """How long a classification may sit IN_PROGRESS before it counts as abandoned: stale recovery's own window."""
+    from app.services.messaging.config import messaging_env
+
+    return messaging_env.stale_recovery_after_seconds * 1000
+
+
+def _clock_of(value: object) -> int | None:
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
 class FollowerFailed(ProcessingError):
@@ -442,11 +461,7 @@ class FollowerEnrichment:
             # root by the stranded-record sweep (indexed records waiting for classification with no recorded stage state, see
             # ``indexing_main._republish_stranded_records``); the copies only wait. The deferral is fenced on the due time this read saw.
             self.counters["legacy_pending"] += 1
-            _ = await self._graph.set_owed_due_time(
-                copy_id, rev, stage, self._clock_ms() + DUPLICATE_RECONCILE_GRACE_MS,
-                fence_due=True, expected_due_ms=_due_of(row, stage),
-            )
-            return SettleResult.IN_FLIGHT
+            return await self.retry_later(row, stage, SettleResult.IN_FLIGHT, fence_due=True)
         if twin is None and final is not None:
             # A sibling of the same org and revision ended its classification without enrichment to copy (SKIPPED, FAILED): that is the
             # revision's outcome, and the copy takes it as the stage runtime would from a recorded state (``settle``): SKIPPED is final,
@@ -485,13 +500,9 @@ class FollowerEnrichment:
         return await self._finish(copy_id, rev, stage, fields)
 
     async def _keep_owed(self, copy_id: str, rev: str, stage: str, row: Mapping[str, Any]) -> SettleResult:
-        """The snapshot a copy would be finalised on has moved: it stays owed and is read again one grace period later."""
+        """The snapshot a copy would be finalised on has moved: it stays owed and is read again later (``retry_due``)."""
         self.counters["legacy_final_moved"] += 1
-        _ = await self._graph.set_owed_due_time(
-            copy_id, rev, stage, self._clock_ms() + DUPLICATE_RECONCILE_GRACE_MS,
-            fence_due=True, expected_due_ms=_due_of(row, stage),
-        )
-        return SettleResult.IN_FLIGHT
+        return await self.retry_later(row, stage, SettleResult.IN_FLIGHT, fence_due=True)
 
     async def _snapshot_current(self, group: LegacyGroup, final: Mapping[str, Any] | None) -> bool:
         """Whether what a copy is about to be finalised on still holds: the final sibling (if any) has the outcome, revision and indexing
@@ -560,6 +571,8 @@ class FollowerEnrichment:
                 if document.get("lastExtractionTimestamp") is None and not await self._holds_an_enrichment_edge(key, group):
                     continue
                 return document, None, None
+            if status == ProgressStatus.IN_PROGRESS.value and not self._fresh_extraction(document):
+                continue  # a classification abandoned mid-run (stale recovery's window) is nothing to wait for
             if status in _IN_FLIGHT_EXTRACTION or (
                 status == ProgressStatus.NOT_STARTED.value and document.get("extractionDeferred")
             ):
@@ -568,6 +581,10 @@ class FollowerEnrichment:
                 # SKIPPED is a decision about the content; FAILED may be retried, so it is taken only when no sibling decided.
                 final = document
         return None, pending, (final if pending is None else None)
+
+    def _fresh_extraction(self, document: Mapping[str, Any]) -> bool:
+        started = max(_clock_of(document.get("processingStartedAt")) or 0, _clock_of(document.get("lastExtractionTimestamp")) or 0)
+        return self._clock_ms() - started < _stale_extraction_after_ms()
 
     async def _probe_enrichment_edge(self, record_id: str) -> bool:
         links = await self._graph.get_record_taxonomy_links([record_id], include_departments=True)
@@ -704,16 +721,40 @@ class FollowerEnrichment:
             self.counters["copy_fenced"] += 1
             copy_id = str(row.get("id") or row.get("_key") or "")
             self._logger.info("followers.copy_fenced copy=%s stage=%s", copy_id, stage)
-            rev = str(row.get("contentRev") or "")
-            _ = await self._graph.set_owed_due_time(copy_id, rev, stage, self._clock_ms() + DUPLICATE_RECONCILE_GRACE_MS)
-            return SettleResult.SKIPPED_NOOP
+            return await self.retry_later(row, stage, SettleResult.SKIPPED_NOOP)
         except Exception as exc:
             self.counters["settle_failed"] += 1
             copy_id = str(row.get("id") or row.get("_key") or "")
             self._logger.warning("followers.settle_failed copy=%s stage=%s error=%s", copy_id, stage, type(exc).__name__)
-            rev = str(row.get("contentRev") or "")
-            _ = await self._graph.set_owed_due_time(copy_id, rev, stage, self._clock_ms() + DUPLICATE_RECONCILE_GRACE_MS)
-            return SettleResult.SKIPPED_NOOP
+            return await self.retry_later(row, stage, SettleResult.SKIPPED_NOOP)
+
+    def retry_due(self, row: Mapping[str, Any]) -> int | None:
+        """When a copy that cannot be settled now is read again: after as long as it has owed (since ``owedSince``, else its attach), at
+        least the grace period and at most ``OWED_RETRY_CAP_MS``, so the waits double. None once it has owed ``OWED_GIVE_UP_MS``."""
+        now = self._clock_ms()
+        since = _clock_of(row.get(OWED_SINCE_FIELD)) or _clock_of(row.get("lastIndexTimestamp"))
+        owed_for = now - since if since is not None else 0
+        if owed_for >= OWED_GIVE_UP_MS:
+            return None
+        return now + min(max(DUPLICATE_RECONCILE_GRACE_MS, owed_for), OWED_RETRY_CAP_MS)
+
+    async def retry_later(
+        self, row: Mapping[str, Any], stage: str, result: SettleResult, *, fence_due: bool = False
+    ) -> SettleResult:
+        """Read the copy again at ``retry_due`` (fenced on the due time the caller read, when asked), or give it up."""
+        copy_id = str(row.get("id") or row.get("_key") or "")
+        rev = str(row.get("contentRev") or "")
+        due = self.retry_due(row)
+        if due is None:
+            self.counters["owed_given_up"] += 1
+            self._logger.warning(
+                "followers.owed_given_up copy=%s stage=%s owed_since=%s", copy_id, stage, row.get(OWED_SINCE_FIELD) or row.get("lastIndexTimestamp")
+            )
+            return await self._finish(copy_id, rev, stage, self._outcome_fields(stage, ProgressStatus.SKIPPED, OWED_UNSETTLED))
+        _ = await self._graph.set_owed_due_time(
+            copy_id, rev, stage, due, fence_due=fence_due, expected_due_ms=_due_of(row, stage) if fence_due else None
+        )
+        return result
 
 
 class RepresentativePicker:
@@ -967,10 +1008,12 @@ class FollowerSweep:
                 covered = await self._redrive(org_id, stage, vrid, rev, members, state)
             if result in (SettleResult.IN_FLIGHT, SettleResult.REDRIVE):
                 # Visited at most once: the stage's terminal outcome (its follower) carries the copy from here. Where no stage took the copy
-                # (every candidate's lease is busy), the copy stays owed and is read again one grace period later.
-                due = self._clock_ms() + DUPLICATE_RECONCILE_GRACE_MS if result is SettleResult.REDRIVE and not covered else None
+                # (every candidate's lease is busy), the copy stays owed and is read again later (``retry_due``), or is given up.
+                if result is SettleResult.REDRIVE and not covered:
+                    _ = await self._enrichment.retry_later(row, stage, result, fence_due=True)
+                    continue
                 _ = await self._graph.set_owed_due_time(
-                    copy_id, rev, stage, due, fence_due=True, expected_due_ms=_due_of(row, stage)
+                    copy_id, rev, stage, None, fence_due=True, expected_due_ms=_due_of(row, stage)
                 )
 
     async def _redrive(

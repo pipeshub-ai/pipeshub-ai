@@ -603,7 +603,8 @@ class TestOwedCopyFieldsAreWrittenOnlyWhereTheLiveSchemaDeclaresThem:
         from app.schema.arango.documents import record_schema
 
         live = {"schema": {"rule": {"properties": {k: v for k, v in record_schema["rule"]["properties"].items()
-                                                   if k not in ("classifyOwed", "classifyOwedDueAt", "entitiesOwed", "entitiesOwedDueAt", "duplicateReconcileToken")}}}}
+                                                   if k not in ("classifyOwed", "classifyOwedDueAt", "entitiesOwed", "entitiesOwedDueAt", "duplicateReconcileToken",
+                                                                "owedSince")}}}}
         replicas = []
         for _ in range(2):
             provider = _arango()

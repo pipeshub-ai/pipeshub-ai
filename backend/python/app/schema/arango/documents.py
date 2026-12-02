@@ -454,6 +454,7 @@ record_schema = {
             "entitiesOwed": {"type": ["boolean", "null"]},
             "classifyOwedDueAt": {"type": ["number", "null"]},
             "entitiesOwedDueAt": {"type": ["number", "null"]},
+            "owedSince": {"type": ["number", "null"]},  # when the copy began to owe: its retry wait grows with it
             "uploadedBy": {"type": ["string", "null"]},  # uploader userId
             "lastIndexTimestamp": {"type": ["number", "null"]},
             "hasIndexedCopy": {"type": "boolean"},
