@@ -59,7 +59,9 @@ def test_each_arango_path_is_read_as_at_most_one_value(aql: str) -> None:
     for path in ("own_app_rel", "linked_app_rel", "team_app_rel", "direct_perm"):
         assert f"LET {path} = FIRST(" in aql, path
     assert "LET team_kb_roles = (" in aql and "LET team_kb_role = FIRST(" in aql
-    assert aql.count("RETURN (user_app_rel == null") == 1
+    # A user not of the app's organisation gets no role before any path is read; then one null check for all paths.
+    assert aql.count("RETURN (NOT ") == 1
+    assert aql.count("(user_app_rel == null AND team_app_rel == null AND direct_perm == null AND team_kb_role == null) ? null") == 1
 
 
 def test_arango_reads_the_highest_direct_role_when_there_are_several(aql: str) -> None:
