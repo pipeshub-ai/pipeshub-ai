@@ -457,17 +457,57 @@ describe("a bare error toast right after the API client's error toast", () => {
     expect(showing().map((t) => t.title)).toEqual(['Failed to rename project']);
   });
 
-  it("toast.promise's error over a loading toast the API toast replaced: one toast, its title, the reason", async () => {
+  it("toast.promise's error that the API client did not show, over a loading toast an API toast replaced, does not take that toast's reason", async () => {
     let fail: (e: unknown) => void = () => {};
     const work = toast.promise(new Promise((_, reject) => { fail = reject; }), {
       loading: 'Renaming…',
       success: 'Renamed',
       error: 'Failed to rename project',
     });
+    // Another call fails, in the same task as the rejection below: its API toast replaces the loading one.
     const apiId = apiToast();
     fail(new Error('boom'));
     await expect(work).rejects.toThrow('boom');
     expect(showing()).toHaveLength(1);
-    expect(showing()[0]).toMatchObject({ id: apiId, title: 'Failed to rename project', description: expect.stringContaining('Ops') });
+    expect(showing()[0].id).not.toBe(apiId);
+    expect(showing()[0]).toMatchObject({ variant: 'error', title: 'Failed to rename project' });
+    expect(showing()[0].description).toBeUndefined();
+  });
+
+  it("a bare caller's toast keeps its close button and screen edge when folded", () => {
+    const id = apiToast();
+    expect(toast.error('Failed to rename project', { showCloseButton: false, placement: 'top' })).toBe(id);
+    expect(showing()[0]).toMatchObject({
+      id,
+      title: 'Failed to rename project',
+      showCloseButton: false,
+      placement: 'top',
+      description: 'A project named Ops already exists. Reference: r1',
+    });
+  });
+
+  it("toast.promise over the API toast for its error keeps errorOptions' close button and screen edge", async () => {
+    let fail: (e: unknown) => void = () => {};
+    const work = toast.promise(new Promise((_, reject) => { fail = reject; }), {
+      loading: 'Renaming…',
+      success: 'Renamed',
+      error: 'Failed to rename project',
+      errorOptions: { duration: null, showCloseButton: false, placement: 'top' },
+    });
+    const err = new Error('conflict');
+    const apiId = apiToast();
+    markErrorToasted(err, apiId);
+    fail(err);
+    await expect(work).rejects.toThrow('conflict');
+    vi.advanceTimersByTime(60_000);
+    expect(showing()).toHaveLength(1);
+    expect(showing()[0]).toMatchObject({
+      id: apiId,
+      title: 'Failed to rename project',
+      duration: null,
+      showCloseButton: false,
+      placement: 'top',
+      description: 'A project named Ops already exists. Reference: r1',
+    });
   });
 });
