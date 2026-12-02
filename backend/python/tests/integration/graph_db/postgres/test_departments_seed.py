@@ -203,20 +203,25 @@ async def test_the_relink_pages_through_every_record_and_links_nothing_twice(pg_
             await _classified(pg_provider, org, f"r{i}", "1", ["Sales"])
         await ensure_org_departments(pg_provider, org)
 
-        assert await pg_provider.relink_classified_departments(org, batch_size=2) == {"linked": 5}
-        assert await pg_provider.relink_classified_departments(org, batch_size=2) == {"linked": 0}
+        assert await pg_provider.relink_classified_departments(org, batch_size=2) == {"linked": 5, "pending": 0}
+        assert await pg_provider.relink_classified_departments(org, batch_size=2) == {"linked": 0, "pending": 0}
         assert len(await _record_links(pg_provider, org)) == 5
 
 
-async def _relink_overtaken_by(pg_provider: Any, org: str, *writes: str) -> dict:  # noqa: ANN401
+async def _relink_overtaken_by(pg_provider: Any, org: str, *writes: str, fail_settle: bool = False, before_settle: tuple[str, ...] = ()) -> dict:  # noqa: ANN401
     """The relink, with ``writes`` (statements on the org) committed by another connection once its first page's statement has run and
     before that page commits: a writer that overtook the page's snapshot, as a revision and its classification committing while the page
-    ran."""
+    ran. ``before_settle`` are committed after the page and before its settle reads. ``fail_settle`` makes the statement that settles the page's edges fail (a timeout after the page committed): the call raises."""
     real = uow.Tx._run
     admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
     done: list[bool] = []
 
     async def spy(self: Any, op: Any, sql: str, *args: Any, internal: bool = False) -> object:  # noqa: ANN401
+        if "pipeshub:graph.relink_classified_departments_undo " in sql[:120]:
+            for write in before_settle:
+                await admin.execute(write, org)
+            if fail_settle:
+                raise asyncpg.exceptions.QueryCanceledError("statement timeout")
         answer = await real(self, op, sql, *args, internal=internal)
         if "pipeshub:graph.relink_classified_departments " in sql[:120] and not done:
             done.append(True)
@@ -228,6 +233,10 @@ async def _relink_overtaken_by(pg_provider: Any, org: str, *writes: str) -> dict
         uow.Tx._run = spy
         with _in(org):
             answer = await pg_provider.relink_classified_departments(org)
+    except asyncpg.exceptions.QueryCanceledError:
+        if not fail_settle:
+            raise
+        answer = {"failed": True}
     finally:
         uow.Tx._run = real
         await admin.close()
@@ -238,7 +247,8 @@ async def _relink_overtaken_by(pg_provider: Any, org: str, *writes: str) -> dict
 def _edge(record: str, department: str) -> str:
     """A classification's department edge on ``record``, as its reconcile writes it."""
     return (f"INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc) VALUES ($1, 'belongsToDepartment', "
-            f"'records', '{record}', 'departments', '{global_department_key(department)}', '', '{{\"createdAtTimestamp\": 1}}'::jsonb)")
+            f"'records', '{record}', 'departments', '{global_department_key(department)}', '', '{{\"createdAtTimestamp\": 1}}'::jsonb) "
+            f"ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = EXCLUDED.doc")
 
 
 def _state(record: str, rev: str, departments: list[str]) -> str:
@@ -268,7 +278,7 @@ async def test_a_new_revision_classified_while_the_page_ran_loses_the_old_revisi
         pg_provider, org,
         """UPDATE graph.nodes SET doc = doc || '{"contentRev": "2"}'::jsonb WHERE org_id = $1 AND coll = 'records' AND id = 'r1'""",
         _state("r1", "2", ["Finance"]), _edge("r1", "Finance"))
-    assert answer == {"linked": 0}
+    assert answer == {"linked": 0, "pending": 0}
     with _in(org):
         assert await _record_links(pg_provider, org) == [("r1", global_department_key("Finance"))]
 
@@ -278,7 +288,7 @@ async def test_the_same_revision_classified_again_while_the_page_ran_loses_the_d
     output is deleted."""
     await _one_classified_record(pg_provider, org)
     answer = await _relink_overtaken_by(pg_provider, org, _state("r1", "1", ["Finance"]), _edge("r1", "Finance"))
-    assert answer == {"linked": 0}
+    assert answer == {"linked": 0, "pending": 0}
     with _in(org):
         assert await _record_links(pg_provider, org) == [("r1", global_department_key("Finance"))]
 
@@ -290,9 +300,110 @@ async def test_an_edge_the_new_classification_names_too_is_kept(pg_provider, org
         pg_provider, org,
         """UPDATE graph.nodes SET doc = doc || '{"contentRev": "2"}'::jsonb WHERE org_id = $1 AND coll = 'records' AND id = 'r1'""",
         _state("r1", "2", ["Sales", "Finance"]), _edge("r1", "Finance"))
-    assert answer == {"linked": 1}
+    assert answer == {"linked": 1, "pending": 0}
     with _in(org):
         assert await _record_links(pg_provider, org) == sorted([("r1", global_department_key("Finance")), ("r1", global_department_key("Sales"))])
+
+
+_REV2 = """UPDATE graph.nodes SET doc = doc || '{"contentRev": "2"}'::jsonb WHERE org_id = $1 AND coll = 'records' AND id = 'r1'"""
+
+
+def _running(record: str, rev: str) -> str:
+    """The classify state of ``record`` at ``rev`` while a classification of it runs: it had been completed, and is IN_PROGRESS again."""
+    return (f"UPDATE graph.nodes SET doc = doc || '{{\"status\": \"IN_PROGRESS\"}}'::jsonb WHERE org_id = $1 AND coll = 'stageStates' "
+            f"AND id = 'v-{record}:{rev}:classify'")
+
+
+def _completed(record: str, rev: str, departments: list[str]) -> str:
+    output = SemanticMetadata(departments=departments).model_dump_json().replace("'", "''")
+    return (f"UPDATE graph.nodes SET doc = doc || jsonb_build_object('status', 'COMPLETED', 'output', '{output}'::text) WHERE org_id = $1 "
+            f"AND coll = 'stageStates' AND id = 'v-{record}:{rev}:classify'")
+
+
+async def _marked(p: Any, org: str) -> list[tuple]:  # noqa: ANN401
+    return await _rows(p, "SELECT from_id, to_id FROM graph.edges WHERE org_id = $1 AND coll = 'belongsToDepartment' AND doc ? 'relinkUnsettled'", org)
+
+
+async def _again(p: Any, org: str) -> dict:  # noqa: ANN401
+    with _in(org):
+        return await p.relink_classified_departments(org)
+
+
+async def test_an_edge_whose_record_is_being_classified_stays_marked_and_the_next_run_settles_it(pg_provider, org: str) -> None:
+    """A running classification may have read the page's edge and kept it without writing it (it names the department), or have read
+    before it committed. Deleting the edge on the strength of the running state lost the first case for good; the edge now waits, counted
+    in ``pending``, and the next run decides from the completed output: kept when it names the department."""
+    await _one_classified_record(pg_provider, org)
+    answer = await _relink_overtaken_by(pg_provider, org, _running("r1", "1"))
+    sales = global_department_key("Sales")
+    assert answer == {"linked": 1, "pending": 1}
+    with _in(org):
+        assert await _record_links(pg_provider, org) == await _marked(pg_provider, org) == [("r1", sales)]
+
+    assert await _again(pg_provider, org) == {"linked": 0, "pending": 1}      # still running: still undecided
+    admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await admin.execute(_completed("r1", "1", ["Sales"]), org)       # the classification ended, naming the department
+    finally:
+        await admin.close()
+    assert await _again(pg_provider, org) == {"linked": 0, "pending": 0}
+    with _in(org):
+        assert await _record_links(pg_provider, org) == [("r1", sales)]
+        assert await _marked(pg_provider, org) == []
+
+
+async def test_an_edge_the_ended_classification_does_not_name_is_deleted_by_the_next_run(pg_provider, org: str) -> None:
+    """The classification read the record's edges before the page committed, so its reconcile removed nothing: once it ended without the
+    department, the next run deletes the page's edge, though the record has a department edge by then."""
+    await _one_classified_record(pg_provider, org)
+    assert await _relink_overtaken_by(pg_provider, org, _running("r1", "1")) == {"linked": 1, "pending": 1}
+    admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await admin.execute(_completed("r1", "1", ["Finance"]), org)
+    finally:
+        await admin.close()
+    assert await _again(pg_provider, org) == {"linked": 0, "pending": 0}
+    with _in(org):
+        assert await _record_links(pg_provider, org) == []
+
+
+async def test_a_settle_that_failed_after_the_page_committed_is_made_by_the_next_run(pg_provider, org: str) -> None:
+    """The settle times out after the page's edge committed. The record has a department edge now, so the page skips it on the next run;
+    the marker kept with the edge is what finds it, and the classification that replaced the revision then removes it."""
+    await _one_classified_record(pg_provider, org)
+    answer = await _relink_overtaken_by(pg_provider, org, _REV2, _state("r1", "2", ["Finance"]), _edge("r1", "Finance"), fail_settle=True)
+    assert answer == {"failed": True}
+    with _in(org):
+        assert await _marked(pg_provider, org) == [("r1", global_department_key("Sales"))]
+
+    assert await _again(pg_provider, org) == {"linked": 0, "pending": 0}
+    with _in(org):
+        assert await _record_links(pg_provider, org) == [("r1", global_department_key("Finance"))]
+
+
+async def test_an_edge_a_classification_wrote_over_the_pages_is_never_deleted(pg_provider, org: str) -> None:
+    """A classifier that re-runs a revision read the record's edges before the page committed, found no Sales edge and wrote one, which
+    replaced the page's row. Its state is still IN_PROGRESS (or completed without the name) when the settle reads it; the edge is the
+    classifier's, not the page's, and stays."""
+    await _one_classified_record(pg_provider, org)
+    answer = await _relink_overtaken_by(pg_provider, org, _state("r1", "1", ["Finance"]), before_settle=(_edge("r1", "Sales"),))
+    assert answer == {"linked": 1, "pending": 0}      # the page wrote it; the classifier's write replaced it
+    with _in(org):
+        assert await _record_links(pg_provider, org) == [("r1", global_department_key("Sales"))]
+        assert await _marked(pg_provider, org) == []
+
+
+async def test_a_department_edge_another_writer_wrote_in_the_same_millisecond_is_not_the_pages(pg_provider, org: str, monkeypatch) -> None:
+    """The page's edges are told apart by their marker, not by the timestamp they share with a writer that stamped the same millisecond."""
+    from app.services.graph_db.postgres import taxonomy
+
+    monkeypatch.setattr(taxonomy, "get_epoch_timestamp_in_ms", lambda: 1)
+    await _one_classified_record(pg_provider, org)
+    # a classification of the next revision is running, and wrote its Finance edge with the page's stamp
+    answer = await _relink_overtaken_by(pg_provider, org, _REV2, _state("r1", "2", ["Sales"]), _running("r1", "2"), _edge("r1", "Finance"))
+    with _in(org):
+        links = await _record_links(pg_provider, org)
+    assert (answer["pending"], links) == (1, sorted([("r1", global_department_key("Finance")), ("r1", global_department_key("Sales"))]))
 
 
 async def test_the_relink_and_the_indexing_writers_never_deadlock(pg_provider, org: str) -> None:
@@ -318,11 +429,14 @@ async def test_the_relink_and_the_indexing_writers_never_deadlock(pg_provider, o
     finance = global_department_key("Finance")
     ids = [f"r{i:05d}" for i in range(1, records + 1)]
     deadlocks: list[str] = []
+    written: dict[str, int] = {"classify": 0, "clears": 0}      # the units each kind committed
     stop = asyncio.Event()
+    ready = [asyncio.Event() for _ in range(4)]       # a writer sets its own once connected, so the relink starts against running writers
 
     async def writer(kind: str, seed: int) -> None:
         rnd = random.Random(seed)
         con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+        ready[seed].set()
         try:
             while not stop.is_set():
                 try:
@@ -337,6 +451,7 @@ async def test_the_relink_and_the_indexing_writers_never_deadlock(pg_provider, o
                         else:                       # batch_upsert_nodes' clears, unordered, here writing new revisions too
                             await con.execute("""UPDATE graph.nodes n SET doc = n.doc - 'x' || jsonb_build_object('contentRev', (random() * 3)::int::text)
                                 FROM unnest($2::text[]) AS u(id) WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = u.id""", org, rnd.sample(ids, 20))
+                    written[kind] += 1
                 except asyncpg.exceptions.DeadlockDetectedError:
                     deadlocks.append(kind)
         finally:
@@ -344,6 +459,7 @@ async def test_the_relink_and_the_indexing_writers_never_deadlock(pg_provider, o
 
     writers = [asyncio.create_task(writer(kind, n)) for n, kind in enumerate(["classify"] * 3 + ["clears"])]
     try:
+        await asyncio.wait_for(asyncio.gather(*(e.wait() for e in ready)), timeout=30)
         with _in(org):
             for _ in range(3):      # the whole relink, three times over, while the writers run
                 await pg_provider.relink_classified_departments(org, batch_size=500)
@@ -351,6 +467,9 @@ async def test_the_relink_and_the_indexing_writers_never_deadlock(pg_provider, o
         stop.set()
         await asyncio.gather(*writers)
     assert deadlocks == []
+    # the writers wrote while the relink ran, each kind: a run whose writers wrote nothing would show no deadlock either
+    assert written["classify"] > 0
+    assert written["clears"] > 0
 
 
 async def test_the_relink_refuses_another_org(pg_provider, org: str) -> None:

@@ -31,6 +31,7 @@ async def run_departments_migration(
     except Exception:
         relink = True  # an unread flag runs the relink again, which links nothing twice
     totals = {"created": 0, "linked": 0}
+    waiting: list[str] = []    # the orgs with an edge whose classification is still running: not settled, so the relink is not done
 
     async def one_org(org_id: str) -> None:
         counts = {"created": 0, "linked": 0}
@@ -40,8 +41,11 @@ async def run_departments_migration(
             if relink:
                 # NotImplementedError: this store always had departments, so nothing was classified without them
                 with contextlib.suppress(NotImplementedError):
-                    counts["linked"] = int((await graph_provider.relink_classified_departments(org_id)).get("linked", 0))
+                    answer = await graph_provider.relink_classified_departments(org_id)
+                    counts["linked"] = int(answer.get("linked", 0))
                     relinked = True
+                    if int(answer.get("pending", 0)):
+                        waiting.append(org_id)
         finally:
             totals["created"] += counts["created"]
             totals["linked"] += counts["linked"]
@@ -57,6 +61,10 @@ async def run_departments_migration(
         return {"success": False, "error": type(e).__name__}
     if failed:
         return {"success": False, "error": f"{len(failed)} org(s) failed", **totals}
+    if waiting:
+        # An edge the relink wrote stays marked while its record is being classified, as that classification may or may not have read it;
+        # the next run settles it, once the classification has ended. Until then the relink is not flagged done.
+        return {"success": False, "error": f"{len(waiting)} org(s) wait for a running classification", **totals}
     if relink:
         try:
             await config_service.set_config(RELINK_FLAG_KEY, {"done": True, "timestamp": get_epoch_timestamp_in_ms()})

@@ -36,6 +36,8 @@ if TYPE_CHECKING:
     from app.core.db import Tx
 
 _C = CollectionNames
+_EDGE_KEY = ("WHERE e.org_id = $1 AND e.coll = 'belongsToDepartment' AND e.from_coll = 'records' AND e.from_id = $2 AND e.to_coll = 'departments' "
+             "AND e.to_id || '' = $3 AND e.ekey = '' AND e.doc ? 'relinkUnsettled'")
 _DEPT_EDGE, _DEPTS = _C.BELONGS_TO_DEPARTMENT.value, _C.DEPARTMENTS.value
 # The edge collections a record reaches its taxonomy over, each with the node collections it reaches (Neo4j's _TAXONOMY_EDGE_GROUPS, in its order).
 _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -338,17 +340,27 @@ class TaxonomyMixin(PgBase):
     # ---- departments -------------------------------------------------------------------------------------------
     async def relink_classified_departments(self, org_id: str, batch_size: int = 1000) -> dict:
         """Write the ``belongsToDepartment`` edges a classified record of the org lacks, from the departments its current revision's completed
-        ``classify`` stage state kept in its output; ``{"linked": n}``. Only a record with no department edge at all is linked, so a record
-        classified since keeps what that classification wrote, and a second run links nothing. A name picks the org's own department of that
-        name, else the global one, the lowest key first (``GraphDBTransformer._department_for_org``).
+        ``classify`` stage state kept in its output; ``{"linked": n, "pending": m}``. Only a record with no department edge at all is linked,
+        so a record classified since keeps what that classification wrote, and a second run links nothing. A name picks the org's own
+        department of that name, else the global one, the lowest key first (``GraphDBTransformer._department_for_org``).
 
         Each page of records is one statement and takes no lock a writer waits on (share locks on the records deadlocked with the indexing
         writers). Its snapshot can be overtaken: a new revision, or a new classification of the same one, can commit and reconcile the
-        record's department edges before the page's edges commit, and those would then stay. So once a page commits, a second statement, in
-        a snapshot of its own, deletes each edge the page wrote whose department the record's current classification no longer names."""
+        record's department edges before the page's edges commit, and those would then stay. So each edge the page writes carries
+        ``relinkUnsettled`` until it is settled, and a second statement, in a snapshot of its own, settles the edges of the page's records
+        by what their classification has become:
+        - completed and naming the department: the edge stays and is released (the marker removed);
+        - completed and not naming it: the edge is deleted;
+        - running (``IN_PROGRESS``): undecided, a classifier that is running may or may not have read the edge, so it stays marked and is
+          counted in ``pending``;
+        - no state yet or ended otherwise: the classification will reconcile the edge when it runs, so it is released.
+        A classification that writes the pair replaces the edge, and with it the marker, so a settle never touches an edge a writer wrote.
+        The marker is stored with the edge, so a run that stopped between a page's commit and its settle, or that left edges pending, is
+        finished by the next run, whose walk settles every marked edge of the records it reads. ``pending`` above zero means the
+        relink is not complete."""
         if org_id != current_org_id():
             raise OrgMismatch("the org argument differs from the ambient org")
-        linked, after, size = 0, "", max(1, int(batch_size))
+        linked, dropped, pending, after, size = 0, 0, 0, "", max(1, int(batch_size))
         while True:
             stamp = get_epoch_timestamp_in_ms()
             row = await self._q(lambda tx, after=after, stamp=stamp: tx.fetchrow("""/* pipeshub:graph.relink_classified_departments */
@@ -370,38 +382,55 @@ class TaxonomyMixin(PgBase):
                             AND coalesce(d.doc->>'orgId', $1) = $1
                           ORDER BY k.id, dn.name, d.doc->>'orgId' IS NULL, d.id COLLATE "C"),
                 ins AS (INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
-                        SELECT $1, 'belongsToDepartment', 'records', rid, 'departments', did, '', jsonb_build_object('createdAtTimestamp', $4::bigint) FROM picks
+                        SELECT $1, 'belongsToDepartment', 'records', rid, 'departments', did, '',
+                               jsonb_build_object('createdAtTimestamp', $4::bigint, 'relinkUnsettled', true) FROM picks
                         ON CONFLICT DO NOTHING RETURNING from_id)
-                SELECT (SELECT count(*) FROM ins) AS linked, (SELECT coalesce(array_agg(DISTINCT from_id), '{}') FROM ins) AS rids,
+                SELECT (SELECT count(*) FROM ins) AS linked, (SELECT coalesce(array_agg(p.id ORDER BY p.id), '{}') FROM page p) AS ids,
                        (SELECT count(*) FROM page) AS n, (SELECT p.id FROM page p ORDER BY p.id DESC LIMIT 1) AS last""",
                                                                     current_org_id(), after, size, stamp), None, write=True)
-            if row["linked"]:
-                # In a new snapshot: an edge of this page stays only while the record's current classification (completed) names its
-                # department, by the department's own name. Read by key as the page is (the record, then its state by the key it gives);
-                # deleted whoever wrote it since, as its record's classification does not name it.
-                stale = await self._q(lambda tx, rids=list(row["rids"]), stamp=stamp: tx.fetch("""/* pipeshub:graph.relink_classified_departments_undo */
+            if row["ids"]:
+                # In a new snapshot, after the page committed: settle the marked edges of the page's records (see above), read by key as the
+                # page is (the record's edges, the record, then its state by the key it gives).
+                verdicts = await self._q(lambda tx, ids=list(row["ids"]): tx.fetch("""/* pipeshub:graph.relink_classified_departments_undo */
                     -- the page's edges record by record: joined to the departments, joined to the page's records as a whole, or read
                     -- for the whole list at once without statistics, the planner read every department edge of the org
                     WITH page_edges AS MATERIALIZED (SELECT e.from_id, e.to_id FROM unnest($2::text[]) AS p(id)
                                  CROSS JOIN LATERAL (SELECT x.from_id, x.to_id, x.to_coll, x.doc FROM graph.edges x
                                      WHERE x.org_id = $1 AND x.coll = 'belongsToDepartment' AND x.from_coll = 'records' AND x.from_id = p.id
                                      OFFSET 0) e      -- kept a subquery, so it is read per record and not joined as a whole
-                                 WHERE e.to_coll = 'departments' AND e.doc->'createdAtTimestamp' = to_jsonb($3::bigint)),
+                                 WHERE e.to_coll = 'departments' AND e.doc ? 'relinkUnsettled'),
                     mine AS MATERIALIZED (SELECT pe.from_id, pe.to_id, d.doc->>'departmentName' AS name, r.skey
                                  FROM page_edges pe
                                  CROSS JOIN LATERAL (SELECT (x.doc->>'virtualRecordId') || ':' || (x.doc->>'contentRev') || ':classify' AS skey
                                                      FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = 'records' AND x.id = pe.from_id OFFSET 0) r
-                                 JOIN graph.nodes d ON d.org_id = $1 AND d.coll = 'departments' AND d.id = pe.to_id)
-                    SELECT m.from_id, m.to_id FROM mine m
-                    LEFT JOIN LATERAL (SELECT x.doc FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = 'stageStates' AND x.id = m.skey LIMIT 1) s ON true
-                    WHERE NOT coalesce(s.doc->>'status' = 'COMPLETED' AND pg_input_is_valid(s.doc->>'output', 'jsonb')
-                                       AND jsonb_typeof((s.doc->>'output')::jsonb->'departments') = 'array'
-                                       AND ((s.doc->>'output')::jsonb->'departments') ? m.name, false)""", current_org_id(), rids, stamp), None)
-                undone = 0
-                if stale:      # rare: a writer overtook the page
-                    undone = await self.batch_delete_edges([{"from_collection": _C.RECORDS.value, "from_id": r["from_id"], "to_collection": _DEPTS,
-                                                    "to_id": r["to_id"]} for r in stale], _DEPT_EDGE)
-                linked += int(row["linked"]) - int(undone)
+                                 LEFT JOIN graph.nodes d ON d.org_id = $1 AND d.coll = 'departments' AND d.id = pe.to_id),
+                    verdict AS MATERIALIZED (SELECT m.from_id, m.to_id, CASE
+                        WHEN s.doc->>'status' = 'COMPLETED' THEN CASE WHEN coalesce(pg_input_is_valid(s.doc->>'output', 'jsonb')
+                                 AND jsonb_typeof((s.doc->>'output')::jsonb->'departments') = 'array'
+                                 AND ((s.doc->>'output')::jsonb->'departments') ? m.name, false) THEN 'release' ELSE 'drop' END
+                        WHEN s.doc->>'status' = 'IN_PROGRESS' THEN 'wait'
+                        ELSE 'release' END AS v
+                      FROM mine m LEFT JOIN LATERAL (SELECT x.doc FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = 'stageStates' AND x.id = m.skey LIMIT 1) s ON true)
+                    SELECT v.from_id, v.to_id, v.v FROM verdict v""", current_org_id(), ids), None)
+                pending += sum(1 for r in verdicts if r["v"] == "wait")
+                # Each write names the marker again: an edge a writer replaced since the read has lost it, and stays. Read by the
+                # record's key, as the reads are.
+                # Each edge by its own record, one statement apiece (a set of keys in one statement was planned, without statistics, as a read of
+                # the org's department edges). The department is compared as an expression so that the department's index, which a generic plan
+                # ties with the primary key and reads for every edge to that department, is not a choice.
+                gone = [(current_org_id(), r["from_id"], r["to_id"]) for r in verdicts if r["v"] == "drop"]
+                freed = [(current_org_id(), r["from_id"], r["to_id"]) for r in verdicts if r["v"] == "release"]
+                if gone:
+                    async def drop(tx: Any, gone: list[tuple] = gone) -> int:  # noqa: ANN401
+                        n = 0
+                        for g in gone:
+                            n += len(await tx.fetch(f"/* pipeshub:graph.relink_classified_departments_drop */ DELETE FROM graph.edges e {_EDGE_KEY} RETURNING 1", *g))
+                        return n
+                    dropped += int(await self._q(drop, None, write=True))
+                if freed:
+                    await self._q(lambda tx, freed=freed: tx.executemany(
+                        f"/* pipeshub:graph.relink_classified_departments_release */ UPDATE graph.edges e SET doc = e.doc - 'relinkUnsettled' {_EDGE_KEY}", freed), None, write=True)
+            linked += int(row["linked"])
             if row["n"] < size:
-                return {"linked": linked}
+                return {"linked": max(0, linked - dropped), "pending": pending}
             after = row["last"]

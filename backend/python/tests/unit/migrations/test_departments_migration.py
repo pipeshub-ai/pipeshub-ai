@@ -83,6 +83,16 @@ async def test_a_failed_relink_leaves_it_pending_and_still_reports_and_reruns_fo
     config.set_config.assert_not_awaited()
 
 
+async def test_an_edge_left_for_a_running_classification_keeps_the_relink_from_being_flagged_done() -> None:
+    graph, config = _graph(departments=[], relinked=2), _config(None)
+    graph.relink_classified_departments = AsyncMock(return_value={"linked": 2, "pending": 1})
+
+    result = await run_departments_migration(graph, config, _LOG)
+
+    assert result == {"success": False, "error": "1 org(s) wait for a running classification", "created": len(DepartmentNames), "linked": 2}
+    config.set_config.assert_not_awaited()      # the next run settles the edge, and flags the relink then
+
+
 async def test_a_failed_org_list_is_a_failure_not_no_orgs() -> None:
     graph, config = _graph(departments=[]), _config(None)
     graph.get_all_orgs = AsyncMock(side_effect=RuntimeError("down"))
