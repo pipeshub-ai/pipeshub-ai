@@ -4066,6 +4066,81 @@ apply_mongo_rseq_tunable() {
 MONGO_BACKUP_DIR="${SCRIPT_DIR}/backups"
 MONGO_PROBE_WAIT_SECS=60
 
+# Redis writes every change to an append-only log. A host that loses power or crashes mid-write can leave a damaged
+# entry at its end; Redis then refuses to start ("Bad file format reading the append only file"), and all Compose
+# reports is that redis is unhealthy.
+REDIS_AOF_HEAL_TRIED=false
+REDIS_AOF_MANIFEST=/data/appendonlydir/appendonly.aof.manifest
+
+# Offered once per run, and only when Redis's own log names a damaged append-only file. The log is copied to the
+# backups folder, then redis-check-aof cuts it at the first bad entry. What is cut is lost, so --yes never does it.
+# Returns 0 when it repaired the log, so the caller can retry the start.
+repair_redis_aof() {
+  if $REDIS_AOF_HEAL_TRIED; then return 1; fi
+  local id started logs image volume report line file size cut backup reply
+  id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+    --filter "label=com.docker.compose.service=redis" 2>/dev/null | head -1)" || id=""
+  [[ -n "$id" ]] || return 1
+  # Only since its last start: a container keeps its log across restarts, so an error from before a repair would
+  # otherwise stop a Redis that now starts. Read in full before matching: grep -q closing the pipe early fails
+  # `docker logs` under pipefail.
+  started="$(docker inspect -f '{{.State.StartedAt}}' "$id" 2>/dev/null)" || started=""
+  [[ -n "$started" ]] || return 1
+  logs="$(docker logs --since "$started" "$id" 2>&1)" || logs=""
+  [[ "$logs" == *"Bad file format reading the append only file"* ]] || return 1
+
+  REDIS_AOF_HEAL_TRIED=true
+  image="$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null)" || image=""
+  volume="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$id" 2>/dev/null)" || volume=""
+  [[ -n "$image" && -n "$volume" ]] || return 1
+  warn "Redis will not start: the end of its append-only log in ${volume} is damaged."
+  warn "This usually follows a power loss or crash while Redis was writing."
+  docker stop "$id" >/dev/null 2>&1 || { warn "Could not stop Redis to check its log."; return 1; }
+  if [[ -n "$(docker ps -q --filter "volume=${volume}" 2>/dev/null)" ]]; then
+    warn "Another running container uses ${volume}; its log was left as it is."
+    return 1
+  fi
+
+  # Exits non-zero on a damaged log, which is the case being handled. It needs the volume writable even to check.
+  report="$(docker run --rm --network none -v "${volume}:/data" --entrypoint redis-check-aof "$image" \
+    "$REDIS_AOF_MANIFEST" </dev/null 2>&1)" || true
+  line="$(grep 'AOF analyzed:.*diff=[1-9]' <<<"$report" | tail -1)" || line=""
+  file="${line#*filename=}"; file="${file%%,*}"
+  size="${line#*size=}"; size="${size%%,*}"
+  cut="${line##*diff=}"
+  if ! [[ "$cut" =~ ^[0-9]+$ && "$size" =~ ^[0-9]+$ ]]; then
+    warn "redis-check-aof found no damaged entry it can cut. Its report:"
+    printf '%s\n' "$report" | tail -5
+    return 1
+  fi
+  if $FLAG_YES; then
+    warn "Cutting the damaged ${cut} bytes from ${file} removes data, so --yes does not do it."
+    warn "Run install.sh again without --yes to be asked."
+    return 1
+  fi
+  backup="${MONGO_BACKUP_DIR}/redis-aof-${PROJECT_NAME}-$(date +%Y%m%d%H%M%S).tar"
+  printf "\n  ${BOLD}Cut the damaged last %s bytes of %s (%s bytes)? A copy goes to %s first. [Y/n]: ${RESET}" \
+    "$cut" "$file" "$size" "$backup"
+  read -r reply
+  if [[ "${reply:-Y}" =~ ^[Nn] ]]; then return 1; fi
+
+  mkdir -p "$MONGO_BACKUP_DIR"
+  if ! (umask 077; docker run --rm --network none -v "${volume}:/data:ro" --entrypoint tar "$image" \
+      -C /data -cf - appendonlydir >"$backup"); then
+    rm -f "$backup"
+    warn "Could not copy the log to ${backup}; nothing was changed. Free disk space and run install.sh again."
+    return 1
+  fi
+  # --fix asks before it truncates; the answer was given above.
+  if ! printf 'y\n' | docker run --rm -i --network none -v "${volume}:/data" --entrypoint redis-check-aof "$image" \
+      --fix "$REDIS_AOF_MANIFEST" >/dev/null 2>&1; then
+    warn "redis-check-aof --fix failed. The original log is in ${backup}."
+    return 1
+  fi
+  success "Cut ${cut} damaged bytes from ${file}. The original log is in ${backup}."
+  return 0
+}
+
 # "db.collection count" per line. Authenticates only when the container carries
 # the root credentials (the compose service does; the throwaway probe does not).
 mongo_counts_js() {
@@ -4866,8 +4941,8 @@ _PROGRESS=(--progress "$(resolve_compose_progress "$_is_tty")")
 compose_up()        { docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d "$@"; }
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
-# Start the stack, healing a MongoDB rseq segfault once if that is what stopped
-# it. A segfault fails `up` within seconds rather than later: the app's
+# Start the stack, healing a MongoDB rseq segfault or a damaged Redis log once if
+# that is what stopped it. A segfault fails `up` within seconds rather than later: the app's
 # `depends_on: mongodb: condition: service_healthy` is never satisfied, so
 # compose reports "dependency failed to start" and exits non-zero long before the
 # health poll could react.
@@ -4890,6 +4965,16 @@ compose_up_with_mongo_heal() {
     warn "MongoDB is still not starting, so something else is wrong. Read the logs"
     warn "above first. Do not recreate the mongo data volume yet — that destroys"
     warn "your data and will not fix a crash the tunable did not resolve."
+    return 1
+  fi
+
+  if repair_redis_aof; then
+    if compose_up; then
+      success "Startup recovered after repairing Redis's append-only log."
+      return 0
+    fi
+    error "docker compose up failed again after repairing Redis's append-only log."
+    compose_logs_tail
     return 1
   fi
 
