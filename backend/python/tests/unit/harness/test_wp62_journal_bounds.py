@@ -342,6 +342,7 @@ def test_a_delta_over_its_bound_is_logged_with_its_size_after_even_when_nothing_
         kwargs = log.warning.call_args.kwargs
         assert kwargs["bytesAfter"] == len(canonical_json(data))
         assert kwargs["fit"] is fits
+        assert "dropped" not in kwargs and (kwargs["trimmed"] > 0) is fits, "stubbed entries are not lost ones"
 
 
 def test_restore_leaves_trimmed_entries_out_of_the_tools_state() -> None:

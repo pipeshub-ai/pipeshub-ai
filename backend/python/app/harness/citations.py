@@ -274,7 +274,7 @@ def bound_delta(data: dict[str, Any], *, log: HarnessLog, call_id: str | None = 
         log.warning(
             "citations.delta_bounded",
             callId=call_id,
-            dropped=trimmed,
+            trimmed=trimmed,  # stubbed or dropped
             maxBytes=DELTA_MAX_BYTES,
             bytesBefore=before,
             bytesAfter=after,
