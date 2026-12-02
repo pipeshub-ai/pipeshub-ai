@@ -333,7 +333,7 @@ def _upload_record(**overrides) -> SimpleNamespace:
     fields = {
         "id": "rec-1", "org_id": "org-1", "origin": OriginTypes.UPLOAD,
         "external_record_id": "doc-1", "record_name": "salaries.xlsx",
-        "mime_type": "application/vnd.ms-excel", "weburl": "https://drive.example/x",
+        "mime_type": "application/vnd.ms-excel", "weburl": "https://drive.example/x", "hide_weburl": False,
     }
     fields.update(overrides)
     return SimpleNamespace(**fields)
@@ -506,6 +506,24 @@ class TestRecordDownloadLinksAreRemembered:
         await manager.get_record_download_url(record_id="rec-1")
 
         assert not manager.chat_state.get(ISSUED_DOWNLOAD_LINKS_KEY)
+
+    async def test_connector_record_gives_its_source_link(self) -> None:
+        graph = _record_graph(record=_upload_record(origin=OriginTypes.CONNECTOR), acl_access=True)
+        manager, _ = _make_manager(graph_provider=graph)
+
+        _, payload = await manager.get_record_download_url(record_id="rec-1")
+
+        assert json.loads(payload)["source_url"] == "https://drive.example/x"
+
+    async def test_connector_record_with_a_hidden_link_gives_no_source_link(self) -> None:
+        """A link the record hides (an object-store console link) never reaches the model."""
+        record = _upload_record(origin=OriginTypes.CONNECTOR, hide_weburl=True)
+        manager, _ = _make_manager(graph_provider=_record_graph(record=record, acl_access=True))
+
+        _, payload = await manager.get_record_download_url(record_id="rec-1")
+
+        assert "drive.example" not in payload
+        assert json.loads(payload)["source_url"] is None
 
     async def test_refused_request_remembers_nothing(self) -> None:
         blob = MagicMock()

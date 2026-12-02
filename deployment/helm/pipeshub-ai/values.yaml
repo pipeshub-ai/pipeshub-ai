@@ -193,6 +193,13 @@ telemetry:
   collection:
     enabled: ""
 
+# Data explorer (DATA_EXPLORER_ENABLED): an org admin's read-only, time-boxed view of
+# the org's raw stored data at /data-explorer. Off by default; see docs/data-explorer.md.
+dataExplorer:
+  enabled: false
+  # Longest explorer session in minutes (DATA_EXPLORER_SESSION_MAX_MINUTES, at most 480).
+  sessionMaxMinutes: 120
+
 # Express `trust proxy` (TRUST_PROXY): how many proxies in front of the app
 # may set X-Forwarded-For, or a comma-separated list of their CIDRs. Empty
 # means "1" when ingress.enabled, otherwise trust no proxy. Use "2" when an L7

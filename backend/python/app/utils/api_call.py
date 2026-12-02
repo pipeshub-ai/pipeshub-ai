@@ -13,7 +13,11 @@ from tenacity import (  # type: ignore
 )
 
 from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.core.base.error.stream_errors import SOURCE_REFUSAL_HEADER
+from app.connectors.core.base.error.stream_errors import (
+    SOURCE_PAUSED_SCOPE_CONNECTOR,
+    SOURCE_PAUSED_SCOPE_HEADER,
+    SOURCE_REFUSAL_HEADER,
+)
 from app.exceptions.non_retryable import NonRetryableError
 from app.services.base_client import parse_retry_after
 from app.utils.request_context import inject_request_headers
@@ -100,6 +104,8 @@ class ApiCallError(Exception):
     ``retry_after_seconds`` when the response said how long to wait.
     ``source_reason`` is set when the answer relayed the source's own refusal
     (``SOURCE_REFUSAL_HEADER``): its detail, written for people.
+    ``connector_paused`` is set when the answer said the wait holds for the
+    whole connector (``SOURCE_PAUSED_SCOPE_HEADER``), not this item alone.
     """
 
     def __init__(
@@ -108,11 +114,14 @@ class ApiCallError(Exception):
         status_code: int | None = None,
         retry_after_seconds: float | None = None,
         source_reason: str | None = None,
+        *,
+        connector_paused: bool = False,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.retry_after_seconds = retry_after_seconds
         self.source_reason = source_reason
+        self.connector_paused = connector_paused
 
 
 def _source_reason(headers: object, body: str) -> str | None:
@@ -124,6 +133,10 @@ def _source_reason(headers: object, body: str) -> str | None:
     except (ValueError, AttributeError):
         return None
     return detail if isinstance(detail, str) and detail.strip() else None
+
+
+def _connector_paused(headers: object) -> bool:
+    return hasattr(headers, "get") and headers.get(SOURCE_PAUSED_SCOPE_HEADER) == SOURCE_PAUSED_SCOPE_CONNECTOR
 
 
 def _should_retry(exc: BaseException) -> bool:
@@ -212,6 +225,7 @@ async def _call_once(
                         status_code=response.status,
                         retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
                         source_reason=_source_reason(response.headers, error_text),
+                        connector_paused=_connector_paused(response.headers),
                     )
 
                 content_type = response.headers.get("Content-Type", "").lower()
@@ -304,6 +318,7 @@ async def relay_stored_file(
                 status_code=response.status,
                 retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
                 source_reason=_source_reason(response.headers, error_text),
+                connector_paused=_connector_paused(response.headers),
             )
         declared = _decoded_length(response.headers)
         if max_bytes is not None and declared is not None and declared > max_bytes:

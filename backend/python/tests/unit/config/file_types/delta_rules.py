@@ -48,6 +48,8 @@ REASONS: dict[str, str] = {
                      "application/vnd.ms-excel is read as XLS)",
     "package-not-text": "a FILE stored as text/plain whose bytes are a package (msg, odt, rtf, xlsm, docm, dotx, "
            "potx, pptm) is read as that package, not as text (listed cell by cell below)",
+    "log-cfg-over-tabular-mime": "a .log or .cfg a source labels text/csv or text/tab-separated-values is read as "
+                                 "capped plain text, not as a table (listed cell by cell below)",
     "sheets-reconciled": "csv, tsv, xlsx and xls are reconciled block by block: an update keeps the record's copy and "
                          "diffs it, so it no longer replaces the whole record (clears_embeddings_first is false)",
 }
@@ -60,10 +62,17 @@ GLOBAL_REASONS: dict[str, str] = {
 }
 
 # The only cells main already indexed (gate ok, a handler reached) whose decision may change, each
-# reviewed: the raw package bytes main read as Markdown text. Any other such cell changing fails.
+# reviewed: the raw package bytes main read as Markdown text, and the logs and configs main read as tables.
+# Any other such cell changing fails.
 EXISTING_CELL_EXCEPTIONS: dict[str, str] = {
-    json.dumps([ext, "text/plain", f"file.{ext}", "FILE"]): "package-not-text"
-    for ext in ("msg", "odt", "rtf", "xlsm", "docm", "dotx", "potx", "pptm")
+    **{
+        json.dumps([ext, "text/plain", f"file.{ext}", "FILE"]): "package-not-text"
+        for ext in ("msg", "odt", "rtf", "xlsm", "docm", "dotx", "potx", "pptm")
+    },
+    **{
+        json.dumps([ext, mime, f"file.{ext}", "FILE"]): "log-cfg-over-tabular-mime"
+        for ext in ("log", "cfg") for mime in ("text/csv", "text/tab-separated-values")
+    },
 }
 
 NEW_TYPES = frozenset({"msg", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm"})

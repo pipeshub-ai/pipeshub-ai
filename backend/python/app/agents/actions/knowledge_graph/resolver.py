@@ -184,7 +184,7 @@ def _record_to_match(
             name=record.record_name or "",
             record_type=record.record_type.value if record.record_type else None,
             connector_name=record.connector_name.value if record.connector_name else None,
-            web_url=record.weburl,
+            web_url=None if record.hide_weburl else record.weburl,
             indexing_status=record.indexing_status,
             identifier_used=identifier_used,
             external_id=record.external_record_id or None,

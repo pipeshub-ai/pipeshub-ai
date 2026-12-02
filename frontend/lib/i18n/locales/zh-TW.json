@@ -10644,5 +10644,168 @@
     "deniedTitle": "未連結任何內容",
     "deniedLine": "連結已取消。你可以關閉此頁面。",
     "otherOrg": "此連結屬於另一個組織。請登入傳送此連結的 Slack 機器人所屬組織的 PipesHub 帳戶。"
+  },
+  "dataExplorer": {
+    "title": "資料瀏覽器",
+    "readOnly": "唯讀",
+    "clear": "清空檢視",
+    "dismiss": "關閉",
+    "gate": {
+      "offTitle": "資料瀏覽器已關閉",
+      "offBody": "伺服器維運人員可以透過 DATA_EXPLORER_ENABLED 開啟它。開啟後，組織管理員可以查看本組織儲存的資料。",
+      "adminTitle": "僅限管理員",
+      "adminBody": "資料瀏覽器會顯示組織儲存的所有記錄，因此只有組織管理員可以開啟。"
+    },
+    "session": {
+      "subtitle": "查看組織儲存的圖：集合、節點以及它們之間的邊。",
+      "expired": "瀏覽器工作階段已結束。請開始新的工作階段繼續查看。",
+      "refused": "伺服器未接受瀏覽器工作階段。請開始新的工作階段。",
+      "ended": "你已結束瀏覽器工作階段。",
+      "reasonLabel": "查看原因",
+      "lengthLabel": "工作階段長度",
+      "minutes": "{{n}} 分鐘",
+      "start": "開始工作階段",
+      "startFailed": "無法開始工作階段，請重試。",
+      "notice": "每個工作階段和每次讀取都會連同你的姓名和所選原因寫入稽核記錄。機密資訊會被遮蔽，這裡無法修改任何資料。",
+      "timerHint": "本次瀏覽器工作階段的剩餘時間",
+      "end": "結束工作階段"
+    },
+    "reasons": {
+      "debugging": "除錯",
+      "debuggingHint": "產品中有異常",
+      "incident": "事故",
+      "incidentHint": "正在處理的中斷或資料問題",
+      "support": "支援",
+      "supportHint": "回答組織成員的問題",
+      "development": "開發",
+      "developmentHint": "開發或測試功能"
+    },
+    "sidebar": {
+      "title": "集合",
+      "refresh": "重新整理數量",
+      "filter": "篩選集合",
+      "nodes": "節點集合",
+      "edges": "邊集合",
+      "none": "無",
+      "openHint": "載入 {{name}} 的樣本"
+    },
+    "query": {
+      "collection": "集合",
+      "field": "欄位",
+      "op": "比較",
+      "ops": {
+        "eq": "等於",
+        "prefix": "開頭為",
+        "contains": "包含"
+      },
+      "value": "值（留空則載入樣本）",
+      "search": "搜尋",
+      "sample": "載入樣本",
+      "history": "最近搜尋",
+      "loadMore": "載入更多",
+      "filterToggle": "欄位篩選",
+      "fieldsDeclared": "欄位",
+      "fieldsSeen": "已載入節點中出現的欄位",
+      "fieldOther": "其他欄位…",
+      "pickField": "從清單中選擇"
+    },
+    "views": {
+      "graph": "圖",
+      "table": "表格",
+      "raw": "原始"
+    },
+    "errors": {
+      "session": "瀏覽器工作階段已結束。",
+      "refused": "你已無權存取資料瀏覽器。",
+      "off": "此伺服器已關閉資料瀏覽器。",
+      "notFound": "此集合中沒有該 id 的節點。",
+      "tooSlow": "讀取耗時過長。請用篩選條件縮小範圍。",
+      "rateLimited": "一分鐘內讀取次數過多。請稍後重試。",
+      "unavailable": "儲存區沒有回應。沒有任何變更，請重試。",
+      "invalid": "要求無效。請清空檢視後重新搜尋。",
+      "full": "檢視已達到可繪製的節點上限（50,000）。請隱藏部分節點或清空檢視後再載入。"
+    },
+    "inspector": {
+      "empty": "點選節點查看其屬性，按兩下節點載入其相鄰節點。",
+      "group": "群組",
+      "missing": "不存在",
+      "close": "關閉",
+      "groupBody": "已繪製 {{edge}} 的 {{total}} 個相鄰節點中的 {{loaded}} 個。可逐頁載入。",
+      "loadMore": "載入下一頁",
+      "expandAll": "全部展開",
+      "focus": "聚焦",
+      "hide": "隱藏",
+      "edges": "邊",
+      "noEdges": "此節點沒有邊。",
+      "out": "出邊",
+      "in": "入邊",
+      "expand": "展開",
+      "properties": "屬性",
+      "noProps": "沒有儲存的屬性。",
+      "copied": "已複製",
+      "copyId": "複製 id",
+      "redacted": "已隱藏",
+      "pending": "尚未繪製",
+      "pendingCount": "已載入 {{loaded}} / {{total}}",
+      "edgeBadge": "關係",
+      "from": "起點",
+      "to": "終點"
+    },
+    "table": {
+      "collection": "集合",
+      "label": "標籤",
+      "key": "鍵",
+      "edge": "邊",
+      "from": "起點",
+      "to": "終點",
+      "nodes": "節點",
+      "edges": "邊",
+      "rows": "{{n}} 列",
+      "empty": "檢視中還沒有內容。"
+    },
+    "raw": {
+      "empty": "還沒有回應。",
+      "cut": "另有 {{n}} 個字元未顯示",
+      "copy": "複製 JSON"
+    },
+    "canvas": {
+      "label": "包含 {{nodes}} 個節點和 {{edges}} 條邊的圖",
+      "emptyTitle": "從一個集合開始",
+      "emptyBody": "在左側選擇一個集合，或依欄位搜尋節點。按兩下節點即可展開。",
+      "zoomIn": "放大",
+      "zoomOut": "縮小",
+      "fit": "符合螢幕",
+      "relayout": "重新配置",
+      "counts": "{{nodes}} 個節點 · {{edges}} 條邊",
+      "large": "大型檢視",
+      "largeHint": "移動大型圖時會隱藏邊和標籤，以保持流暢。",
+      "keys": {
+        "title": "快速鍵",
+        "expand": "展開",
+        "hide": "隱藏",
+        "fit": "符合螢幕",
+        "clear": "取消選取",
+        "find": "在檢視中尋找",
+        "panels": "隱藏或顯示側邊面板"
+      },
+      "noWebglTitle": "此瀏覽器無法繪製圖",
+      "noWebglBody": "流暢繪製大型圖需要 WebGL 2，而此瀏覽器或裝置不支援（沒有圖形加速）。其他功能皆可使用：表格會顯示相同的節點和邊。",
+      "openTable": "開啟表格",
+      "inView": "檢視中的邊：{{n}}"
+    },
+    "find": {
+      "placeholder": "在檢視中尋找",
+      "count": "第 {{at}} 個，共 {{total}} 個",
+      "none": "無相符項目",
+      "previous": "上一個相符項目",
+      "next": "下一個相符項目",
+      "clear": "清除"
+    },
+    "panels": {
+      "hideCollections": "隱藏集合",
+      "showCollections": "顯示集合",
+      "hideDetails": "隱藏詳細資料",
+      "showDetails": "顯示詳細資料"
+    }
   }
 }
