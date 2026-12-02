@@ -4173,6 +4173,7 @@
         "syncStartedLongDescription": "Může to trvat několik minut. Po dokončení budete upozorněni.",
         "syncError": "Synchronizaci se nepodařilo spustit",
         "refreshInstancesError": "Instance konektoru se nepodařilo obnovit",
+        "connectorListsName": "Seznam konektorů",
         "configLoadError": "Konfiguraci konektoru se nepodařilo načíst",
         "createError": "Konektor se nepodařilo vytvořit",
         "createSuccess": "Instance konektoru '{{name}}' byla úspěšně vytvořena",

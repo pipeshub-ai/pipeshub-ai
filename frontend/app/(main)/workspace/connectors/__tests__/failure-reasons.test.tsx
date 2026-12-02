@@ -32,7 +32,10 @@ const { InlineEditableName } = await import('../components/inline-editable-name'
 const { instanceNameOf, refreshAllConnectorInstances, refreshConnectorInstanceDetails } = await import(
   '../utils/refresh-instance-details'
 );
-const { toastItemFailures } = await import('../utils/failure-messages');
+const { CONNECTOR_LISTS_ITEM, ItemFailuresError, refreshListsThenInstances, toastItemFailures } = await import(
+  '../utils/failure-messages'
+);
+const { apiClient } = await import('@/lib/api/axios-instance');
 const { removeDemoData } = await import('../demo-data/remove-demo-data');
 const { useDemoSwitch } = await import('../demo-data/use-demo-switch');
 const { installDomShims, makeInstance, renderInTheme } = await import('./fixtures');
@@ -231,6 +234,69 @@ describe('Refresh all instances, some refused', () => {
         variant: 'error',
         title: 'Failed to refresh connector instances',
         description: 'You no longer have access to this connector. Reference: req-a',
+      },
+    ]);
+  });
+});
+
+describe('Refresh all: the lists and some instances refused', () => {
+  const nameOf = (id: string) => (id === CONNECTOR_LISTS_ITEM ? 'Connector list' : instanceNameOf(id));
+
+  it("names the lists' failure beside the instances' failures, each with its reason", async () => {
+    useConnectorsStore.setState({ activeConnectors: [makeInstance({ _key: 'a', name: 'Sales Drive' })] });
+    fakeApi({
+      'GET /api/v1/connectors/registry': refusal(403, 'Connectors are turned off for your role', 'req-l'),
+      'GET /api/v1/connectors/a': { status: 404, data: { error: { code: 'HTTP_NOT_FOUND', message: 'This connector was deleted', requestId: 'req-a' } } },
+    });
+    const refreshInstances = vi.fn(() => refreshAllConnectorInstances(['a'], refreshConnectorInstanceDetails));
+
+    let caught: unknown;
+    try {
+      await refreshListsThenInstances(async () => {
+        await apiClient.get('/api/v1/connectors/registry');
+      }, refreshInstances);
+    } catch (error) {
+      caught = error;
+    }
+    toastItemFailures(caught, 'Failed to refresh connector instances', nameOf);
+
+    expect(refreshInstances).toHaveBeenCalledTimes(1);
+    expect(shown()).toEqual([
+      {
+        variant: 'error',
+        title: 'Failed to refresh connector instances',
+        description: 'Connector list: Connectors are turned off for your role.\nSales Drive: This connector was deleted.',
+      },
+    ]);
+  });
+
+  it("a grouped toast gives an error the app raised the fallback, not that error's own wording", async () => {
+    useConnectorsStore.setState({
+      activeConnectors: [makeInstance({ _key: 'a', name: 'Sales Drive' }), makeInstance({ _key: 'b', name: 'HR Drive' })],
+    });
+    fakeApi({ 'GET /api/v1/connectors/a': refusal(403, 'You no longer have access to this connector', 'req-a') });
+    let refused: unknown;
+    try {
+      await refreshConnectorInstanceDetails('a');
+    } catch (error) {
+      refused = error;
+    }
+
+    toastItemFailures(
+      new ItemFailuresError('Some instances failed', [
+        { id: 'a', error: refused },
+        { id: 'b', error: new Error('Local cache is unavailable') },
+      ]),
+      'Failed to refresh connector instances',
+      instanceNameOf,
+      'Try again.'
+    );
+
+    expect(shown()).toEqual([
+      {
+        variant: 'error',
+        title: 'Failed to refresh connector instances',
+        description: 'Sales Drive: You no longer have access to this connector.\nHR Drive: Try again.',
       },
     ]);
   });

@@ -3853,6 +3853,7 @@
         "syncStartedLongDescription": "Dies kann einige Minuten dauern. Sie werden benachrichtigt, sobald es abgeschlossen ist.",
         "syncError": "Synchronisierung konnte nicht gestartet werden",
         "refreshInstancesError": "Konnektor-Instanzen konnten nicht aktualisiert werden",
+        "connectorListsName": "Konnektorliste",
         "configLoadError": "Konnektor-Konfiguration konnte nicht geladen werden",
         "createError": "Konnektor konnte nicht erstellt werden",
         "createSuccess": "Konnektor-Instanz „{{name}}“ wurde erfolgreich erstellt",

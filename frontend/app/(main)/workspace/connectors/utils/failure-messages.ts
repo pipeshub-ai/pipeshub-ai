@@ -1,3 +1,4 @@
+import { isAxiosError } from 'axios';
 import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
 import { asSentence, describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 import { toastApiFailure } from '@/lib/api/error-toast';
@@ -30,6 +31,36 @@ export function failuresOf(ids: string[], results: PromiseSettledResult<unknown>
   );
 }
 
+/** The id under which a refresh-all failure names the connector lists (never an instance id). */
+export const CONNECTOR_LISTS_ITEM = '__connector-lists__';
+
+/**
+ * Refresh all: the connector lists, then every instance, even when the lists
+ * did not load. When both fail, the lists' failure joins the instances' as one
+ * more item (`CONNECTOR_LISTS_ITEM`), so neither reason is lost.
+ */
+export async function refreshListsThenInstances(
+  refreshLists: () => Promise<void>,
+  refreshInstances: () => Promise<void>
+): Promise<void> {
+  const listFailure = await refreshLists().then(
+    () => undefined,
+    (error: unknown) => ({ error })
+  );
+  try {
+    await refreshInstances();
+  } catch (error) {
+    if (listFailure && error instanceof ItemFailuresError) {
+      throw new ItemFailuresError(error.message, [
+        { id: CONNECTOR_LISTS_ITEM, error: listFailure.error },
+        ...error.failures,
+      ]);
+    }
+    throw error;
+  }
+  if (listFailure) throw listFailure.error;
+}
+
 /**
  * The toast for a failed batch. One reason (one item, or every item refused
  * for the same reason): `toastApiFailure`, so the API client's toast takes the
@@ -45,7 +76,12 @@ export function toastItemFailures(
   if (!(error instanceof ItemFailuresError)) return toastApiFailure(error, title, fallback);
   const told = error.failures.filter((f) => !isUntoldFailure(f.error));
   if (told.length === 0) return undefined;
-  const reasons = told.map((f) => asSentence(getUserFacingErrorMessage(f.error, fallback ?? title)));
+  // As in `describeFailure`: only a server's answer brings its own words; an
+  // error our code raised shows the fallback.
+  const reasons = told.map((f) => {
+    const fromServer = isProcessedError(f.error) || isAxiosError(f.error);
+    return asSentence(fromServer ? getUserFacingErrorMessage(f.error, fallback ?? title) : (fallback ?? title));
+  });
   if (new Set(reasons).size === 1) return toastApiFailure(told[0].error, title, fallback);
   // One line per reason, naming every item that failed for it, so many items that
   // share a few reasons do not repeat each reason once per item.

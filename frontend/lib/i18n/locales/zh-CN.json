@@ -4003,6 +4003,7 @@
         "syncStartedLongDescription": "此过程可能需要几分钟。完成后会通知您。",
         "syncError": "启动同步失败",
         "refreshInstancesError": "刷新连接器实例失败",
+        "connectorListsName": "连接器列表",
         "configLoadError": "加载连接器配置失败",
         "createError": "创建连接器失败",
         "createSuccess": "连接器实例“{{name}}”创建成功",

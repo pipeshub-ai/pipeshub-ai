@@ -3839,6 +3839,7 @@
         "syncStartedLongDescription": "This may take a few minutes. You'll be notified when it's done.",
         "syncError": "Failed to start sync",
         "refreshInstancesError": "Failed to refresh connector instances",
+        "connectorListsName": "Connector list",
         "configLoadError": "Failed to load connector configuration",
         "createError": "Failed to create connector",
         "createSuccess": "Connector instance '{{name}}' created successfully",

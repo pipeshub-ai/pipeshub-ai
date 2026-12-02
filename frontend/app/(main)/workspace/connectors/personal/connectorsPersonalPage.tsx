@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { toastApiFailure } from '@/lib/api/error-toast';
-import { toastItemFailures } from '../utils/failure-messages';
+import { CONNECTOR_LISTS_ITEM, refreshListsThenInstances, toastItemFailures } from '../utils/failure-messages';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { isElectron } from '@/lib/electron';
@@ -334,15 +334,14 @@ function PersonalConnectorsPageContent() {
 
     setIsRefreshingAllInstances(true);
     try {
-      // The instances refresh even when a list did not load; that failure is told after theirs.
-      const listFailure = await refreshConnectorsListsQuiet().then(
-        () => undefined,
-        (error: unknown) => error
+      // The instances refresh even when a list did not load; a failure of both names both.
+      await refreshListsThenInstances(refreshConnectorsListsQuiet, () =>
+        refreshAllConnectorInstances(instanceIds, refreshInstanceDetailsForPage)
       );
-      await refreshAllConnectorInstances(instanceIds, refreshInstanceDetailsForPage);
-      if (listFailure !== undefined) throw listFailure;
     } catch (error) {
-      toastItemFailures(error, t('workspace.connectors.toasts.refreshInstancesError'), instanceNameOf);
+      toastItemFailures(error, t('workspace.connectors.toasts.refreshInstancesError'), (id) =>
+        id === CONNECTOR_LISTS_ITEM ? t('workspace.connectors.toasts.connectorListsName') : instanceNameOf(id)
+      );
     } finally {
       setIsRefreshingAllInstances(false);
     }

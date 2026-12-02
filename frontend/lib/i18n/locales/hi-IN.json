@@ -3843,6 +3843,7 @@
         "syncStartedLongDescription": "This may take a few minutes. You'll be notified when it's done.",
         "syncError": "Failed to start sync",
         "refreshInstancesError": "कनेक्टर इंस्टेंस रीफ़्रेश नहीं हो सके",
+        "connectorListsName": "कनेक्टर सूची",
         "configLoadError": "Failed to load connector configuration",
         "createError": "Failed to create connector",
         "createSuccess": "कनेक्टर इंस्टेंस '{{name}}' सफलतापूर्वक बनाया गया",

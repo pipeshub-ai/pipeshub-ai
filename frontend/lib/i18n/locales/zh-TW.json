@@ -4003,6 +4003,7 @@
         "syncStartedLongDescription": "這可能需要幾分鐘的時間。完成後會通知您。",
         "syncError": "無法啟動同步",
         "refreshInstancesError": "無法重新整理連接器執行個體",
+        "connectorListsName": "連接器列表",
         "configLoadError": "無法載入連接器設定",
         "createError": "無法建立連接器",
         "createSuccess": "已成功建立連接器執行個體「{{name}}」",
