@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import logging
 import mimetypes
 import uuid
@@ -216,6 +217,27 @@ ITEM_FIELDS = (
     'type,id,name,size,created_at,modified_at,path_collection,etag,sha1,shared_link,'
     'owned_by,created_by,modified_by,has_collaborations,file_version,content_modified_at,item_status'
 )
+
+
+# What the reindex's filter check read at the source for this batch: each file's response, by record id. The same task's
+# reindex_records of that batch uses these instead of reading the files again; the next check replaces them. A reindex
+# runs in its own task, so they never reach another reindex.
+_REINDEX_READS: contextvars.ContextVar[dict[str, object] | None] = contextvars.ContextVar(
+    "box_reindex_reads", default=None
+)
+
+
+def _read_succeeded(response: object) -> bool:
+    return isinstance(response, BoxResponse) and response.success and response.data is not None
+
+
+def _stored_entry(record: Record) -> dict:
+    """A stored file as the file-type and date filters read a Box entry: its name and its source dates."""
+    def iso(ms: int | None) -> str | None:
+        return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat() if ms is not None else None
+
+    return {'type': 'file', 'name': record.record_name, 'modified_at': iso(record.source_updated_at),
+            'created_at': iso(record.source_created_at)}
 
 
 def content_revision(entry: dict) -> str | None:
@@ -1144,6 +1166,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         listing: Listing | None = None,
         place: Ancestry | None = None,
         scope: BoxScope | None = None,
+        file_filters: tuple[FilterCollection, tuple[datetime | None, ...]] | None = None,
     ) -> Optional[RecordUpdate]:
         """
         Process a single Box entry and detect changes. ``ds`` is the identity its collaborators are read as, unless
@@ -1152,7 +1175,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
 
         Nothing the folder and owner filters leave out is written: ``place`` (or ``listing.place``) is where the entry
         sits among the folders; without one, an entry its owner read is placed by its path, and any other cannot be
-        placed, so it is not written. ``scope`` (a reindex's, read just before) replaces this run's.
+        placed, so it is not written. ``scope`` (a reindex's, read just before) replaces this run's, and so do
+        ``file_filters`` (the saved sync filters and the dates read from them) for the file-type and date filters.
         """
         try:
             entry_type = entry.get('type')
@@ -1175,7 +1199,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 return None
 
             # Apply file extension filter for files
-            if entry_type == 'file' and not self._should_include_file(entry):
+            if entry_type == 'file' and not self._should_include_file(entry, *(file_filters or ())):
                 self.logger.debug(f"File {entry_name} filtered out by extension filter")
                 return None
 
@@ -3626,6 +3650,109 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 unsure |= check.unsure | check.outside
         return SyncFilterCheck(frozenset(outside), frozenset(unsure - outside))
 
+    async def records_excluded_by_indexing_filters(self, records: list[Record]) -> set[str]:
+        """The files a reindex leaves as they are because the saved file-type, date or sharing filters keep them out.
+
+        Read now and strictly: this instance's own may be stale, or empty in a process that never synced. A sync writes
+        nothing for a file the file-type or date filters leave out (and removes nothing stored), and stores one a sharing
+        switch turns off as AUTO_INDEX_OFF; neither is indexed. While any of these filters is set, each file is read at
+        the source as ``reindex_records`` reads it, as the owner of its drive, and judged as it is now: a file renamed
+        or edited since it was stored is judged by what the reindex would write. ``reindex_records`` then uses these
+        reads instead of reading the files again, and judges them against the same saved filters.
+
+        A file that cannot be read now is left as it is. One the bulk call cap refused is counted as held by the cap
+        (``box.reindex.held_by_cap``, as ``reindex_records`` counts it), not as filtered. One stored with no drive is an
+        outside owner's, shared with this Box account; with no user to read it as, its stored name and dates are judged.
+        The switches are read for themselves: manual indexing decides only that nothing is indexed automatically, and
+        "Manual index" must still index what they keep. Asked again for files this batch already read, it reads none of
+        them again.
+        """
+        sync_filters, indexing_filters = await read_saved_filters(self.config_service, self.connector_id, self.logger)
+        earlier = _REINDEX_READS.get() or {}
+        _REINDEX_READS.set(None)
+        files = [r for r in records if r.mime_type != MimeTypes.FOLDER.value]
+        extensions = sync_filters.get(SyncFilterKey.FILE_EXTENSIONS)
+        dates = self._get_date_filters(sync_filters)
+        by_type_or_date = (extensions is not None and not extensions.is_empty()) or any(dates)
+        shared_on = indexing_filters.get_value(IndexingFilterKey.SHARED, default=True) is not False
+        shared_with_me_on = indexing_filters.get_value(IndexingFilterKey.SHARED_WITH_ME, default=True) is not False
+        if not by_type_or_date and shared_on and shared_with_me_on:
+            return set()
+
+        excluded: set[str] = set()
+        if not shared_with_me_on:
+            # Stored with no drive: its owner is outside this Box account, and it is here only through a share.
+            excluded.update(r.id for r in files if not r.external_record_group_id)
+        to_read = [r for r in files if r.id not in excluded and self._reindex_owner(r)]
+        responses = {r.id: earlier[r.id] for r in to_read if r.id in earlier}
+        responses.update(await self._read_for_reindex([r for r in to_read if r.id not in responses]))
+        held_by_cap = unreadable = 0
+        for record in files:
+            if record.id in excluded:
+                continue
+            owner = self._reindex_owner(record)
+            if not owner:
+                # Nobody to read it as, so reindex_records writes nothing new for it: judged as stored.
+                if by_type_or_date and not self._should_include_file(_stored_entry(record), sync_filters, dates):
+                    excluded.add(record.id)
+                continue
+            response = responses.get(record.id)
+            entry = self._to_dict(response.data) if _read_succeeded(response) else {}
+            if not entry:
+                if isinstance(response, BoxResponse) and response.code == BudgetExhausted.code:
+                    held_by_cap += 1
+                else:
+                    unreadable += 1
+                excluded.add(record.id)
+                continue
+            if by_type_or_date and not self._should_include_file(entry, sync_filters, dates):
+                excluded.add(record.id)
+                continue
+            entry_owner = str((entry.get('owned_by') or {}).get('id') or '')
+            # As _process_box_entry stamps it for the identity reindex_records reads it as.
+            shared_with_me = bool(entry_owner and entry_owner != owner)
+            if (shared_with_me and not shared_with_me_on) or (
+                bool(entry.get('shared_link')) and not shared_with_me and not shared_on
+            ):
+                excluded.add(record.id)
+        _REINDEX_READS.set({i: r for i, r in responses.items() if i not in excluded})
+        if held_by_cap:
+            # Left as they are: a reindex asked for again next month, or after the cap is raised, reads them.
+            self.logger.warning("box.reindex.held_by_cap", extra={"records": held_by_cap})
+        if unreadable:
+            self.logger.info("box.reindex.filter_read_failed", extra={"records": unreadable})
+        return excluded
+
+    def _reindex_owner(self, record: Record) -> str | None:
+        """Whom ``reindex_records`` reads a stored record as: the owner of its drive, else the connector's user."""
+        return record.external_record_group_id or self.current_user_id
+
+    async def _read_for_reindex(self, records: list[Record]) -> dict[str, object]:
+        """Each file as ``reindex_records`` reads it, as bulk work the cap bounds: its response (or the error raised), by
+        record id. Every file of an owner who cannot be acted as is absent."""
+        by_owner: dict[str, list[Record]] = {}
+        for record in records:
+            by_owner.setdefault(self._reindex_owner(record), []).append(record)
+        responses: dict[str, object] = {}
+        for owner_id, owned in by_owner.items():
+            try:
+                ds = self.data_source.for_user(owner_id)
+                with call_class(CallClass.BULK):
+                    for start in range(0, len(owned), REINDEX_CHUNK):
+                        chunk = owned[start:start + REINDEX_CHUNK]
+                        answers = await asyncio.gather(
+                            *(ds.files_get_file_by_id(r.external_record_id, fields=ITEM_FIELDS) for r in chunk),
+                            return_exceptions=True,
+                        )
+                        responses.update((r.id, answer) for r, answer in zip(chunk, answers))
+            except Exception as e:
+                # Left out of this reindex, not indexed against filters it could not check.
+                error_class.log_failure(
+                    self.logger, "box.reindex.filter_read_failed", e, level=logging.WARNING,
+                    include_error_text=False, source_user_id=owner_id,
+                )
+        return responses
+
     async def _ensure_virtual_groups(self) -> None:
         """
         Creates 'stub' groups for Public and Organization-wide access.
@@ -5130,10 +5257,15 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             if not scope.owners.exclude and scope.owners.missing:
                 scope = scope.found_owner_keys((await self._walk_state.read_owner_scope(scope.owners.key())).found)
 
+            file_filters = (saved_sync, self._get_date_filters(saved_sync))
+            # What the filter check just read for this batch, and judged as it is now: not read again.
+            reads = _REINDEX_READS.get() or {}
+            _REINDEX_READS.set(None)
+
             # 1. Group records by Owner
             records_by_owner: Dict[str, List[Record]] = {}
             for record in records:
-                owner_id = record.external_record_group_id or self.current_user_id
+                owner_id = self._reindex_owner(record)
                 if owner_id:
                     records_by_owner.setdefault(owner_id, []).append(record)
 
@@ -5146,16 +5278,19 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 try:
                     ds = self.data_source.for_user(owner_id)
 
-                    responses: list[object] = []
+                    to_fetch = [rec for rec in owner_records if rec.id not in reads]
+                    fetched: list[object] = []
                     with call_class(CallClass.BULK):
-                        for start in range(0, len(owner_records), REINDEX_CHUNK):
+                        for start in range(0, len(to_fetch), REINDEX_CHUNK):
                             tasks = []
-                            for rec in owner_records[start:start + REINDEX_CHUNK]:
+                            for rec in to_fetch[start:start + REINDEX_CHUNK]:
                                 if rec.mime_type != MimeTypes.FOLDER.value:
                                     tasks.append(ds.files_get_file_by_id(rec.external_record_id, fields=ITEM_FIELDS))
                                 else:
                                     tasks.append(ds.folders_get_folder_by_id(rec.external_record_id, fields=ITEM_FIELDS))
-                            responses.extend(await asyncio.gather(*tasks, return_exceptions=True))
+                            fetched.extend(await asyncio.gather(*tasks, return_exceptions=True))
+                    by_id = dict(zip((rec.id for rec in to_fetch), fetched))
+                    responses = [reads[rec.id] if rec.id in reads else by_id[rec.id] for rec in owner_records]
 
                     for record, response in zip(owner_records, responses):
                         if isinstance(response, BoxResponse) and response.code == BudgetExhausted.code:
@@ -5177,6 +5312,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                             record_group_id=owner_id,
                             ds=ds,
                             scope=scope,
+                            file_filters=file_filters,
                         )
 
                         if update_result:
@@ -5206,9 +5342,11 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             self.logger.error(f"Error during Box reindex: {e}", exc_info=True)
             raise
 
-    def _get_date_filters(self) -> Tuple[Optional[datetime], Optional[datetime], Optional[datetime], Optional[datetime]]:
+    def _get_date_filters(
+        self, sync_filters: FilterCollection | None = None,
+    ) -> Tuple[Optional[datetime], Optional[datetime], Optional[datetime], Optional[datetime]]:
         """
-        Extract date filter values from sync_filters.
+        Extract date filter values from ``sync_filters``, this run's unless given.
 
         Returns:
             Tuple of (modified_after, modified_before, created_after, created_before)
@@ -5218,8 +5356,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         created_after: Optional[datetime] = None
         created_before: Optional[datetime] = None
 
-        # Get modified date filter
-        modified_date_filter = self.sync_filters.get(SyncFilterKey.MODIFIED)
+        sync_filters = sync_filters if sync_filters is not None else self.sync_filters
+        modified_date_filter = sync_filters.get(SyncFilterKey.MODIFIED)
         if modified_date_filter and not modified_date_filter.is_empty():
             after_iso, before_iso = modified_date_filter.get_datetime_iso()
             if after_iso:
@@ -5229,8 +5367,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 modified_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
                 self.logger.info(f"Applying modified date filter: before {modified_before}")
 
-        # Get created date filter
-        created_date_filter = self.sync_filters.get(SyncFilterKey.CREATED)
+        created_date_filter = sync_filters.get(SyncFilterKey.CREATED)
         if created_date_filter and not created_date_filter.is_empty():
             after_iso, before_iso = created_date_filter.get_datetime_iso()
             if after_iso:
@@ -5242,9 +5379,15 @@ class BoxConnector(FolderIdScoped, BaseConnector):
 
         return modified_after, modified_before, created_after, created_before
 
-    def _should_include_file(self, entry: Dict) -> bool:
+    def _should_include_file(
+        self,
+        entry: Dict,
+        sync_filters: FilterCollection | None = None,
+        date_filters: tuple[datetime | None, ...] | None = None,
+    ) -> bool:
         """
-        Determines if a file should be included based on the file extension filter and date filters.
+        Determines if a file should be included based on the file extension filter and date filters: this run's, unless
+        ``sync_filters`` and the ``date_filters`` read from them are given.
 
         Args:
             entry: Box file entry dict
@@ -5257,7 +5400,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             return True
 
         # Get date filters from cache (performance optimization)
-        modified_after, modified_before, created_after, created_before = getattr(
+        modified_after, modified_before, created_after, created_before = date_filters or getattr(
             self, '_cached_date_filters', (None, None, None, None)
         )
 
@@ -5314,7 +5457,9 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 return False
 
         # Get the extensions filter
-        extensions_filter = self.sync_filters.get(SyncFilterKey.FILE_EXTENSIONS)
+        extensions_filter = (sync_filters if sync_filters is not None else self.sync_filters).get(
+            SyncFilterKey.FILE_EXTENSIONS
+        )
 
         # If no filter configured or filter is empty, allow all files
         if extensions_filter is None or extensions_filter.is_empty():

@@ -187,6 +187,31 @@ async def _records_in_scope(
     return kept
 
 
+_INDEXING_FILTER_CHECK = "records_excluded_by_indexing_filters"
+
+
+async def _records_to_reindex(
+    graph_provider: IGraphDBProvider,
+    connector: object,
+    connector_id: str,
+    records: list[Record],
+    logger: logging.Logger,
+) -> list[Record]:
+    """The records a reindex may queue again: those the saved sync filters keep (``_records_in_scope``), less those the
+    connector says its saved filters keep out of the index. Those are left as they are, their status untouched, as a sync
+    leaves them; a failed read of the filters stops the reindex. A connector without the check gets every record back.
+    """
+    records = await _records_in_scope(graph_provider, connector, connector_id, records, logger)
+    check = getattr(type(connector), _INDEXING_FILTER_CHECK, None)
+    if not records or check is None or check is getattr(BaseConnector, _INDEXING_FILTER_CHECK, None):
+        return records
+    excluded = await getattr(connector, _INDEXING_FILTER_CHECK)(records)
+    if not excluded:
+        return records
+    log_event(logger, "reindex.indexing_filters_applied", connector_id=connector_id, left_out=len(excluded))
+    return [r for r in records if r.id not in excluded]
+
+
 def _reindexing_here(connector_id: str) -> bool:
     prefix = f"reindex:{connector_id}:"
     return any(key.startswith(prefix) for key in reindex_task_manager.active_keys())
@@ -1541,7 +1566,7 @@ class EventService:
             and r.indexing_status == expected and not (parked and r.reason)
             and not r.is_placeholder and not r.is_deleted
         ]
-        records = await _records_in_scope(self.graph_provider, connector, connector_id, records, self.logger)
+        records = await _records_to_reindex(self.graph_provider, connector, connector_id, records, self.logger)
         if records:
             await connector.requeue_records(records)
         self.logger.info(f"Re-queued {len(records)} of {len(record_ids)} record(s) for {connector_id}")
@@ -1673,7 +1698,7 @@ class EventService:
                 )).node_ids
                 records = [r for r in records if r.id in allowed]
             # Ahead of both the stage re-run and the status reset, so no mode queues what the filters leave out.
-            records = await _records_in_scope(self.graph_provider, connector, connector_id, records, self.logger)
+            records = await _records_to_reindex(self.graph_provider, connector, connector_id, records, self.logger)
 
             if not records:
                 if not last_id or fetched_count < batch_size:
@@ -1843,7 +1868,7 @@ class EventService:
                         user_key, org_id, node_ids=[r.id for r in records],
                     )).node_ids
                     records = [r for r in records if r.id in allowed]
-                records = await _records_in_scope(self.graph_provider, connector, connector_id, records, self.logger)
+                records = await _records_to_reindex(self.graph_provider, connector, connector_id, records, self.logger)
                 if records:
                     self.logger.info(
                         f"Re-running {stages} for {len(records)} records ({stage} {status}, after {after_key})"
