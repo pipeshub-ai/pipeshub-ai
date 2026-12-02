@@ -11,7 +11,7 @@ metadata:
     source: builtin
     requires: [office-utils]
     pack_name: pptx
-    pack_version: 1.3.0
+    pack_version: 1.3.1
 ---
 
 # PowerPoint presentations (.pptx)
@@ -23,6 +23,8 @@ metadata:
 | Create a new deck from scratch | `pptxgenjs` — write a TypeScript program (packages: ["pptxgenjs"]) and run it via your coding tool |
 | Edit an existing .pptx | office-utils: unpack → edit XML → pack (see that skill) |
 | Read / extract text from a .pptx | `python-pptx` (Python, already installed) |
+
+**A template from another skill comes first.** If a skill you loaded provides a presentation template (for example `assets/template.pptx`) and says how to fill it, follow that skill instead of building the file from scratch: the template carries the organization's layouts, styles and branding.
 
 **Always CREATE decks with `pptxgenjs` in TypeScript — never with `python-pptx`.** `python-pptx` is in this environment only for *reading* existing decks; its creation API produces flat, template-default output and is not the supported path here. Run the TypeScript program via whatever coding surface you have: the `run_code` tool directly (language="typescript", packages=["pptxgenjs"]), or the `coding_agent` delegate — in that case restate these library/language requirements in its goal. `pptxgenjs` is pre-installed in the standard sandbox image, so the install step is an instant no-op there, and the `packages` arg covers any sandbox where it isn't.
 

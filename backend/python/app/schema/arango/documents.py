@@ -1940,6 +1940,12 @@ agent_skills_schema = {
             # because Neo4j node properties only allow primitives/arrays of
             # primitives and this schema is shared by both graph backends.
             "resourcePaths": {"type": "array", "items": {"type": "string"}, "default": []},
+            # The files are blob documents (see `resource_blobs.py`); index-aligned with `resourcePaths`.
+            "resourceDocIds": {"type": "array", "items": {"type": "string"}},
+            "resourceSizes": {"type": "array", "items": {"type": "number"}},
+            "resourceSha256": {"type": "array", "items": {"type": "string"}},
+            "resourceContentTypes": {"type": "array", "items": {"type": "string"}},
+            # Inline file contents of documents written before blob storage; emptied on their next write.
             "resourceContents": {"type": "array", "items": {"type": "string"}, "default": []},
             # Legacy nested {path: content} map from before the parallel-array
             # encoding — read-tolerated so pre-existing Arango docs still
@@ -2029,6 +2035,12 @@ agent_skill_versions_schema = {
             # compatibility — no nested maps); legacy `resources` map
             # read-tolerated for pre-encoding snapshots.
             "resourcePaths": {"type": "array", "items": {"type": "string"}, "default": []},
+            # The files are blob documents (see `resource_blobs.py`); index-aligned with `resourcePaths`.
+            "resourceDocIds": {"type": "array", "items": {"type": "string"}},
+            "resourceSizes": {"type": "array", "items": {"type": "number"}},
+            "resourceSha256": {"type": "array", "items": {"type": "string"}},
+            "resourceContentTypes": {"type": "array", "items": {"type": "string"}},
+            # Inline file contents of documents written before blob storage; emptied on their next write.
             "resourceContents": {"type": "array", "items": {"type": "string"}, "default": []},
             "resources": {"type": "object"},
             "summary": {"type": "string", "default": ""},
@@ -2041,6 +2053,8 @@ agent_skill_versions_schema = {
             # write keeps the version) has a row per state, and readers take the latest.
             "stateUpdatedAtTimestamp": {"type": "number"},
             "createdAtTimestamp": {"type": "number"},
+            # The conversations the archived state came from: a deleted skill's history goes with them.
+            "sourceSessionIds": {"type": "array", "items": {"type": "string"}},
         },
         "required": ["orgId", "skillKey", "name", "version", "content", "createdAtTimestamp"],
         "additionalProperties": False,

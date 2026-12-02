@@ -8,7 +8,11 @@ import pytest
 from fastapi import HTTPException
 
 from app.agent_loop_lib.core.exceptions import RegistryError
-from app.agent_loop_lib.modules.providers.skills.base import SkillReferentialUsage
+from app.agent_loop_lib.modules.providers.skills.base import (
+    SkillConflictError,
+    SkillPermissionError,
+    SkillReferentialUsage,
+)
 from app.agent_loop_lib.modules.providers.skills.validator import SkillFormatError
 from app.agents.agent_loop.skills.graph_store import collect_referential_usage
 from app.agents.agent_loop.skills.graph_store import edge_source_key as _edge_source_key
@@ -1012,6 +1016,105 @@ class TestResourceRoutes:
                 await remove_resource(req, "x", path="missing.json")
             assert exc.value.status_code == 404
 
+    @pytest.mark.asyncio
+    async def test_get_binary_resource_is_a_download(self) -> None:
+        req = _mock_request()
+        manager, ctx = _mock_manager_and_ctx()
+        manager.load_resource = AsyncMock(return_value=b"PK\x03\x04\xff")
+
+        with patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)):
+            from app.api.routes.skills import get_resource
+            resp = await get_resource(req, "test-skill", path="assets/deck.pptx")
+        assert resp.body == b"PK\x03\x04\xff"
+        assert resp.media_type == "application/octet-stream"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+        assert resp.headers["content-disposition"] == 'attachment; filename="deck.pptx"'
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("error", "status"),
+        [
+            (SkillPermissionError("x"), 403),
+            (RegistryError("Skill 'x' not found"), 404),
+            (SkillConflictError("changed meanwhile", current_updated_at=2, current_version="1.0.1"), 409),
+            (SkillFormatError("bad path"), 400),
+        ],
+    )
+    async def test_write_routes_map_store_errors(self, error: Exception, status: int) -> None:
+        from app.api.routes.skills import upload_resource, write_resource
+
+        for call in (
+            lambda req: write_resource(req, "x", ResourceWriteRequest(path="a.md", content="x")),
+            lambda req: upload_resource(req, "x", path="a.md", file=_upload(b"x")),
+        ):
+            req = _mock_request()
+            manager, ctx = _mock_manager_and_ctx()
+            manager.write_resource = AsyncMock(side_effect=error)
+            with (
+                patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)),
+                patch(f"{MODULE}._reject_if_builtin_skill", new_callable=AsyncMock),
+            ):
+                with pytest.raises(HTTPException) as exc:
+                    await call(req)
+            assert exc.value.status_code == status
+
+    @pytest.mark.asyncio
+    async def test_upload_stores_utf8_as_text_and_refuses_binary_without_a_policy(self) -> None:
+        from app.api.routes.skills import upload_resource
+
+        req = _mock_request()
+        manager, ctx = _mock_manager_and_ctx()
+        manager.write_resource = AsyncMock(return_value=True)
+        with (
+            patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)),
+            patch(f"{MODULE}._reject_if_builtin_skill", new_callable=AsyncMock),
+            patch("app.services.skills.binary_resources.binary_resource_policy", return_value=None),
+        ):
+            resp = await upload_resource(req, "x", path="notes.md", file=_upload("héllo".encode()))
+            assert resp.status_code == 200
+            manager.write_resource.assert_awaited_once_with("x", "notes.md", "héllo")
+            with pytest.raises(HTTPException) as exc:
+                await upload_resource(req, "x", path="assets/deck.pptx", file=_upload(b"\xff\xfe"))
+        assert exc.value.status_code == 415
+
+
+def _upload(data: bytes) -> MagicMock:
+    file = MagicMock()
+    file.read = AsyncMock(return_value=data)
+    return file
+
+
+class TestSkillFilesUnavailable:
+    """Storage that can't store or read skill files answers 503 on every skill route (`_SkillRoute`)."""
+
+    def test_every_skill_route_answers_503(self) -> None:
+        from fastapi import APIRouter, FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.agents.agent_loop.skills.resource_blobs import (
+            SkillResourcesUnavailable,
+        )
+        from app.api.routes.skills import SKILL_FILES_UNAVAILABLE, _SkillRoute, router
+
+        assert router.route_class is _SkillRoute
+        probe = APIRouter(route_class=_SkillRoute)
+
+        @probe.get("/down")
+        async def down() -> None:
+            raise SkillResourcesUnavailable("a skill file could not be read from storage")
+
+        @probe.get("/up")
+        async def up() -> dict[str, str]:
+            return {"status": "ok"}
+
+        app = FastAPI()
+        app.include_router(probe)
+        client = TestClient(app)
+        resp = client.get("/down")
+        assert resp.status_code == 503
+        assert resp.json() == {"detail": SKILL_FILES_UNAVAILABLE}
+        assert client.get("/up").json() == {"status": "ok"}
+
 
 # ============================================================================
 # Candidates
@@ -1105,6 +1208,7 @@ class TestImportRoutes:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "npm:pkg"
 
         with patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)), \
@@ -1158,6 +1262,7 @@ class TestImportRoutes:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "url"
 
         from app.services.skills.npm_command_parser import UrlSpec
@@ -1187,6 +1292,7 @@ class TestImportRoutes:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "catalog"
 
         from app.services.skills.npm_command_parser import CatalogSpec
@@ -1216,6 +1322,7 @@ class TestImportRoutes:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "url"
 
         with patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)), \
@@ -1253,6 +1360,7 @@ class TestImportRoutes:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "upload"
 
         mock_file = MagicMock()
@@ -1308,7 +1416,9 @@ class TestFinalizeImport:
             from app.api.routes.skills import finalize_import
             resp = await finalize_import(req, payload)
         assert resp.status_code == 201
+        # One write: the files go in with the skill, so a failed import leaves nothing half-made.
         assert manager.create.await_args.args[4] == {"ref.md": "# ref"}
+        manager.write_resource.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_no_frontmatter_raises_400(self):
@@ -1429,6 +1539,7 @@ class TestFinalizeImport:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "url"
         seeder = MagicMock(pack_versions={"pptx": "1.0.0"})
 

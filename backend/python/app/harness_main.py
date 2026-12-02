@@ -124,6 +124,13 @@ async def run_worker(
     # The run hints and control-plane changes it consumes are signed envelopes (main #4703): without the key, an
     # enforcing deployment rejects every one of them as no_key.
     await configure_envelope(services.config_service())
+    # Skill files live in blob storage (graph_store.py); every service that reads or writes skills needs this.
+    from app.agents.agent_loop.skills.resource_blobs import (
+        StorageSkillResourceBlobs,
+        configure_skill_resource_blobs,
+    )
+
+    configure_skill_resource_blobs(StorageSkillResourceBlobs(services.config_service(), logger))
     # The worker writes to the main Redis (live bus, run hints, leases): one that evicts any key refuses to start (#6335).
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 

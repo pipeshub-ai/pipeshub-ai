@@ -169,8 +169,10 @@ class _RacingGraph(FakeGraphProvider):
         self.arrived = 0
         self.both_read = asyncio.Event()
 
-    async def get_document(self, document_key: str, collection: str, transaction: str | None = None) -> dict | None:
-        doc = await super().get_document(document_key, collection, transaction)
+    async def get_document(
+        self, document_key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> dict | None:
+        doc = await super().get_document(document_key, collection, transaction, raise_on_error=raise_on_error)
         if collection == "agentSkills" and doc is None:
             self.arrived += 1
             if self.arrived >= 2:
@@ -513,8 +515,10 @@ class _ReplacedAfterTheRead(FakeGraphProvider):
         super().__init__()
         self.armed = False
 
-    async def get_document(self, document_key: str, collection: str, transaction: str | None = None) -> dict | None:
-        doc = await super().get_document(document_key, collection, transaction)
+    async def get_document(
+        self, document_key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> dict | None:
+        doc = await super().get_document(document_key, collection, transaction, raise_on_error=raise_on_error)
         if self.armed and collection == "agentSkills" and doc is not None:
             self.armed = False
             fresh = dict(doc, createdBy="user-b", content="---\nname: deploy-service\ndescription: Use when new\n---\n\nNew owner body.\n",
@@ -634,7 +638,7 @@ class TestEveryWriteIsBoundToTheDocItRead:
         graph._col("agentSkills")[_KEY].update(updatedAtTimestamp=read["updatedAtTimestamp"] + 7, version="1.0.9")
 
         with pytest.raises(SkillConflictError) as exc:
-            await owner._write_resources(_NAME, read, {"x.md": "x"})
+            await owner._commit_files(_NAME, read, {}, {}, "Added file x.md", owner._next_file_version(read))
         assert exc.value.current_updated_at == read["updatedAtTimestamp"] + 7
         assert exc.value.current_version == "1.0.9"
 
@@ -876,15 +880,17 @@ class TestAWriteThatLosesItsCommitArchivesNothingOverTheWinner:
         winner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
 
         async def resource_write_then_an_edit() -> None:
-            await winner.write_resource(_NAME, "notes.md", "Y")  # same version 1.0.0, new state
+            await winner.write_resource(_NAME, "notes.md", "Y")  # a new version, 1.0.1
             await winner.update_skill(_NAME, _OTHER_MD.replace("entirely", "by the winner"))
 
         graph.interleave = resource_write_then_an_edit
         with pytest.raises(SkillConflictError):
             await loser.update_skill(_NAME, _OTHER_MD.replace("entirely", "by the loser"))
 
-        assert (await loser.content_files(_NAME, "1.0.0"))["notes.md"] == "Y"
-        assert [v.version for v in await loser.list_versions(_NAME)] == ["1.0.0"]
+        # The loser archived the 1.0.0 it read, the same row the winner's file write archived: nothing over it.
+        assert (await loser.content_files(_NAME, "1.0.0"))["notes.md"] == "X"
+        assert (await loser.content_files(_NAME, "1.0.1"))["notes.md"] == "Y"
+        assert sorted(v.version for v in await loser.list_versions(_NAME)) == ["1.0.0", "1.0.1"]
 
     async def test_a_resource_write_alone_wins_and_the_loser_archives_nothing(self) -> None:
         graph = _OthersWriteBeforeTheCommit()
@@ -893,19 +899,20 @@ class TestAWriteThatLosesItsCommitArchivesNothingOverTheWinner:
         winner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
 
         async def resource_write() -> None:
-            await winner.write_resource(_NAME, "notes.md", "Y")  # same version 1.0.0, new state; no edit lands
+            await winner.write_resource(_NAME, "notes.md", "Y")  # a new version, 1.0.1; no edit lands
 
         graph.interleave = resource_write
         with pytest.raises(SkillConflictError):
             await loser.update_skill(_NAME, _OTHER_MD.replace("entirely", "by the loser"))
 
-        # The loser archived the state it read before its commit failed; that version is still live, so it is not served.
-        assert await loser.list_versions(_NAME) == []
-        assert await loser.content_versions(_NAME) == ["1.0.0"]
-        assert (await loser.content_files(_NAME, "1.0.0"))["notes.md"] == "Y"
+        # The loser archived the 1.0.0 it read before its commit failed: the row the winner's write archived too.
+        assert [v.version for v in await loser.list_versions(_NAME)] == ["1.0.0"]
+        assert await loser.content_versions(_NAME) == ["1.0.1", "1.0.0"]
+        assert (await loser.content_files(_NAME, "1.0.0"))["notes.md"] == "X"
+        assert (await loser.content_files(_NAME, "1.0.1"))["notes.md"] == "Y"
         await winner.update_skill(_NAME, _OTHER_MD.replace("entirely", "by the winner"))
-        assert (await loser.content_files(_NAME, "1.0.0"))["notes.md"] == "Y"
-        await winner.rollback(_NAME, "1.0.0")
+        assert (await loser.content_files(_NAME, "1.0.1"))["notes.md"] == "Y"
+        await winner.rollback(_NAME, "1.0.1")
         assert (await loser.content_files(_NAME))["notes.md"] == "Y"
 
 

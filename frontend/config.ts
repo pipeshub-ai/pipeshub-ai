@@ -39,6 +39,8 @@ export { useMemberAccountActions } from '@/app/(main)/workspace/users/components
 export { isMcpInstanceReadOnly, McpInheritedBadge, McpInheritedCallout, McpInstanceBadges } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-inheritance-guards';
 // Who may use an organization MCP server (OSS: everyone, so nothing to manage)
 export { McpManageAccess } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-manage-access';
+// Adding a file to a skill from an upload (OSS: none; skill files are written as text)
+export { SkillFileUpload } from '@/app/(main)/workspace/skills/personal/components/skill-file-upload';
 export { useUserPermission } from '@/lib/hooks/use-user-permission';
 export { PermissionLockIcon } from '@/app/components/ui/permission-lock-icon';
 export { PermissionDeniedDialog, usePermissionDeniedDialog } from '@/app/components/ui/permission-denied-dialog';

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import posixpath
 import re
+import unicodedata
+from collections.abc import Mapping
 from typing import Any
 
 from pydantic import BaseModel
@@ -10,6 +12,8 @@ from app.agent_loop_lib import composition
 from app.agent_loop_lib.commands.render import is_reserved, parse_arguments
 from app.agent_loop_lib.core.exceptions import AgentLoopError
 from app.agent_loop_lib.modules.providers.skills.base import Skill
+from harness_core.skills.types import SKILL_ENTRYPOINT, SkillBundleLimits
+from harness_core.workspace.types import MAX_WORKSPACE_PATH_DEPTH
 
 """Deterministic, stateless spec enforcement for skills — extracted from the
 original loader.py so both the loader (reading) and the store/manager
@@ -29,12 +33,37 @@ MAX_BODY_LENGTH = 200_000  # generous cap against a runaway learning-loop write
 MAX_CATEGORY_LENGTH = 64
 MAX_RESOURCE_PATH_LENGTH = 255
 # Per-file and per-skill caps on bundled resources (scripts/references/assets/...).
-# `agentSkills.resourceContents` is a graph-doc string field (see graph_store.py),
-# not a blob store, so these stay small; env-overridable for deployments that
-# need more headroom before the blob-storage follow-up lands.
-_RESOURCE_FILE_LIMIT, _SKILL_RESOURCE_LIMIT = composition.skills_resource_limits()
-MAX_RESOURCE_FILE_BYTES = max(1, _RESOURCE_FILE_LIMIT)
-MAX_SKILL_RESOURCE_BYTES = max(1, _SKILL_RESOURCE_LIMIT)
+# The files live in blob storage (see graph_store.py). A run pins SKILL.md and its files
+# under the harness's `SkillBundleLimits`, so the env can lower these caps but never raise
+# them past it: a skill that saves is a skill a run can pin. The per-skill cap counts
+# SKILL.md, as the harness does.
+_BUNDLE_LIMITS = SkillBundleLimits()
+
+
+def resource_limits(per_file: int, per_skill: int) -> tuple[int, int]:
+    """The configured ``(per-file, per-skill)`` caps, at least 1 byte and at most the harness's."""
+    return (
+        min(max(1, per_file), _BUNDLE_LIMITS.max_file_bytes),
+        min(max(1, per_skill), _BUNDLE_LIMITS.max_total_bytes),
+    )
+
+
+MAX_RESOURCE_FILE_BYTES, MAX_SKILL_RESOURCE_BYTES = resource_limits(*composition.skills_resource_limits())
+# Files beside SKILL.md.
+MAX_RESOURCE_FILES = _BUNDLE_LIMITS.max_files - 1
+# DEL, the C1 controls, and the bidirectional overrides and isolates (a path that reads as another).
+_UNSAFE_PATH_CHARS = re.compile("[\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+# Marks that show nothing (zero-width space, the left-to-right / right-to-left / Arabic letter marks, the byte order
+# mark): with one, a path looks like another. The joiners U+200C/U+200D are left alone, since some scripts spell
+# words with them.
+_INVISIBLE_PATH_CHARS = re.compile("[\u200b\u200e\u200f\u061c\ufeff]")
+
+
+
+def resource_bytes(content: str | bytes) -> bytes:
+    """A resource as stored: text is UTF-8, a binary file is its bytes."""
+    return content.encode("utf-8") if isinstance(content, str) else content
+
 
 _NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _CATEGORY_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -116,30 +145,77 @@ class SkillValidator:
             raise SkillFormatError(
                 f"Resource path {path!r} exceeds the {MAX_RESOURCE_PATH_LENGTH}-character limit"
             )
-        if any(ord(ch) < 0x20 for ch in path):
+        if any(ord(ch) < 0x20 for ch in path) or _UNSAFE_PATH_CHARS.search(path):
             raise SkillFormatError(f"Resource path {path!r} contains control characters")
+        if "<" in path or ">" in path:
+            # The API gateway refuses such a path on reads and deletes, so a file stored under it could not be reached.
+            raise SkillFormatError(f"Resource path {path!r} must not contain '<' or '>'")
+        if _INVISIBLE_PATH_CHARS.search(path):
+            raise SkillFormatError(f"Resource path {path!r} contains invisible characters")
+        if unicodedata.normalize("NFC", path) != path:
+            # The harness keys a pinned file by its NFC form: another form would be a second name for it.
+            raise SkillFormatError(f"Resource path {path!r} must be in Unicode NFC form")
         if "\\" in path:
             raise SkillFormatError(f"Resource path {path!r} must use forward slashes, not backslashes")
         if path.startswith("/"):
             raise SkillFormatError(f"Resource path {path!r} must be relative, not absolute")
         normalized = posixpath.normpath(path)
-        if normalized != path or normalized == ".." or normalized.startswith("../"):
+        if ".." in path.split("/"):
             raise SkillFormatError(f"Resource path {path!r} must not contain '..' traversal segments")
-        if normalized == "SKILL.md":
+        if normalized != path or normalized == ".":
+            raise SkillFormatError(
+                f"Resource path {path!r} must be a plain file path: no '.' segments, empty segments or trailing '/'"
+            )
+        # SKILL.md is a file beside every resource, so nothing may sit under that name either.
+        if normalized.split("/", 1)[0].casefold() == SKILL_ENTRYPOINT.casefold():
             raise SkillFormatError(
                 "Resource path must not be 'SKILL.md' — that name is reserved for the "
                 "skill's own instructions file"
             )
+        if normalized.count("/") + 1 > MAX_WORKSPACE_PATH_DEPTH:
+            raise SkillFormatError(f"Resource path {path!r} is nested deeper than {MAX_WORKSPACE_PATH_DEPTH} levels")
 
-    def validate_resource_budget(self, resources: dict[str, str]) -> None:
+    def validate_resource_budget(
+        self, resources: Mapping[str, str | bytes], *, skill_md: str | None = None,
+    ) -> None:
         """Per-file and per-skill byte caps on bundled resources — called
         after `validate_resource_path` on every write path that persists a
         full `{path: content}` map (create/update with `resources=`, the
         importer's preview, and each store's `write_resource` post-merge
-        check)."""
-        total = 0
-        for path, content in resources.items():
-            size = len(content.encode("utf-8"))
+        check). ``skill_md``, the SKILL.md text written beside them, counts
+        towards the per-skill cap."""
+        self.validate_resource_sizes(
+            {path: len(resource_bytes(c)) for path, c in resources.items()},
+            skill_md_bytes=len(skill_md.encode("utf-8")) if skill_md is not None else 0,
+        )
+
+    def validate_resource_sizes(self, sizes: Mapping[str, int], *, skill_md_bytes: int = 0) -> None:
+        """`validate_resource_budget` over sizes already known (a store that keeps only metadata), all of a
+        skill's paths at once: also the file count, and no two paths that are one file to the harness (the same
+        after NFC normalisation and case folding; it would refuse the bundle)."""
+        if len(sizes) > MAX_RESOURCE_FILES:
+            raise SkillFormatError(
+                f"A skill bundles at most {MAX_RESOURCE_FILES} resource files ({len(sizes)})"
+            )
+        seen: dict[str, str] = {}
+        for path in sizes:
+            alias = unicodedata.normalize("NFC", path).casefold()
+            if alias in seen:
+                raise SkillFormatError(f"Resource paths {seen[alias]!r} and {path!r} differ only by case or form")
+            seen[alias] = path
+        # A file and a folder of the same name can't both be written to a sandbox.
+        for alias, path in seen.items():
+            parts = alias.split("/")
+            for depth in range(1, len(parts)):
+                folder = seen.get("/".join(parts[:depth]))
+                if folder is not None:
+                    raise SkillFormatError(f"Resource {folder!r} is a file, so {path!r} can't be inside it")
+        if skill_md_bytes > MAX_RESOURCE_FILE_BYTES:
+            raise SkillFormatError(
+                f"SKILL.md is {skill_md_bytes} bytes, exceeding the {MAX_RESOURCE_FILE_BYTES}-byte per-file limit"
+            )
+        total = skill_md_bytes
+        for path, size in sizes.items():
             if size > MAX_RESOURCE_FILE_BYTES:
                 raise SkillFormatError(
                     f"Resource {path!r} is {size} bytes, exceeding the "
@@ -148,7 +224,7 @@ class SkillValidator:
             total += size
         if total > MAX_SKILL_RESOURCE_BYTES:
             raise SkillFormatError(
-                f"Bundled resources total {total} bytes, exceeding the "
+                f"Bundled resources and SKILL.md total {total} bytes, exceeding the "
                 f"{MAX_SKILL_RESOURCE_BYTES}-byte per-skill limit"
             )
 

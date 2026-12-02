@@ -47,6 +47,9 @@ ALLOWED = {
         "a learning-loop candidate, bound to its org",
     ("remove_candidate", "delete_node_if_match"):
         "a learning-loop candidate, bound to its org",
+    ("_move_document", "update_node_fields_if_match"):
+        "the startup move to blob storage: only the file columns of a skill or revision doc, bound to the token it "
+        "read (a skill's updatedAtTimestamp, which every write moves on; a revision's createdAtTimestamp)",
 }
 
 
@@ -196,9 +199,8 @@ def test_the_store_binds_every_write_to_the_doc_it_read(source: str) -> None:
             id="detach-by-key",
         ),
         pytest.param(
-            "        await self._write_resources(skill_name, doc, resources)\n        return True\n\n    async def remove_resource",
-            "        await self._graph.update_node(self._key(skill_name), _SKILLS, {})\n        return True\n\n"
-            "    async def remove_resource",
+            "            await self._commit_files(skill_name, doc, held, {**held, path: stored[path]}, note, version)\n",
+            "            await self._graph.update_node(self._key(skill_name), _SKILLS, {})\n",
             id="update-node-by-key",
         ),
         pytest.param(

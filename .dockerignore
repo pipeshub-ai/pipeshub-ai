@@ -94,7 +94,10 @@ backend/nodejs/apps/dist/
 # Builtin agent skill packs are runtime content, not documentation — the
 # SKILL.md files excluded by `**/*.md` above must ship in the image or the
 # BuiltinSkillSeeder finds zero packs and orgs get an empty skill catalog.
-!backend/python/app/agents/agent_loop/skills/builtin_packs/**/*.md
+# Every `builtin_packs/` directory under app/, not only the agent loop's:
+# a pack root added elsewhere (edition_services.extra_builtin_pack_roots)
+# would otherwise lose its SKILL.md without a sound.
+!backend/python/app/**/builtin_packs/**/*.md
 
 # Tests
 **/tests/
