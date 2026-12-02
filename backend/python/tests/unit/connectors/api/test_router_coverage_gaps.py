@@ -1778,11 +1778,9 @@ class TestUpdateFiltersSyncConfigGaps:
         assert result["success"] is True
         assert result["syncFiltersChanged"] is True
         
-        # Verify update_connector_instance was called with pendingFullSync=True
-        registry.update_connector_instance.assert_called_once()
-        call_kwargs = registry.update_connector_instance.call_args[1]
-        updates = call_kwargs["updates"]
-        assert updates[ConnectorStateKeys.PENDING_FULL_SYNC] is True
+        # The marker is written first, before the filters are saved (see _owe_full_sync).
+        first = registry.update_connector_instance.call_args_list[0].kwargs["updates"]
+        assert first == {ConnectorStateKeys.PENDING_FULL_SYNC: True}
 
     @pytest.mark.asyncio
     async def test_a_branch_change_alone_does_not_set_pending_full_sync(self) -> None:

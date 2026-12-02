@@ -81,7 +81,7 @@ import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middlewa
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { runWithRequestContext } from '../../../../src/libs/context/request-context'
 import * as conversationArtifacts from '../../../../src/modules/artifacts/services/conversation-artifacts.service'
-import { BadRequestError, ConflictError, InternalServerError, NotFoundError, ServiceUnavailableError, UnauthorizedError } from '../../../../src/libs/errors/http.errors'
+import { BadRequestError, ConflictError, ForbiddenError, InternalServerError, NotFoundError, ServiceUnavailableError, UnauthorizedError } from '../../../../src/libs/errors/http.errors'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { IAMServiceCommand } from '../../../../src/libs/commands/iam/iam.service.command'
@@ -6529,7 +6529,8 @@ describe('Enterprise Search Controller', () => {
       await handler(req, res, next)
 
       expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+      // The edition refuses the deployment shape; the bot's token is fine, so not a 401.
+      expect(next.firstCall.args[0]).to.be.instanceOf(ForbiddenError)
       // Refused before any user lookup, so no tenant's data is touched.
       expect(usersFindOne.called).to.be.false
     })

@@ -79,6 +79,17 @@ export interface ContentProjects {
   updated_at: Date;
 }
 
+export interface ContentPrompts {
+  org_id: string;
+  id: string;
+  created_by: string;
+  title: string;
+  content: string;
+  visibility: Generated<string>;
+  created_at: Date;
+  updated_at: Date;
+}
+
 export interface ConversationChatMessages {
   org_id: string;
   session_id: string;
@@ -684,6 +695,7 @@ export interface DB {
   'content.documents': ContentDocuments;
   'content.project_members': ContentProjectMembers;
   'content.projects': ContentProjects;
+  'content.prompts': ContentPrompts;
   'conversation.chat_messages': ConversationChatMessages;
   'conversation.chat_session_members': ConversationChatSessionMembers;
   'conversation.chat_sessions': ConversationChatSessions;

@@ -42,7 +42,10 @@ from app.agents.actions.knowledge_graph.models import (
     NodeRow,
     PaginationInfo,
 )
-from app.agents.actions.knowledge_graph.navigator import GraphNavigator, ListingFailedError
+from app.agents.actions.knowledge_graph.navigator import (
+    GraphNavigator,
+    ListingFailedError,
+)
 from app.agents.actions.knowledge_graph.ops.time_range import (
     parse_time_range,
     time_range_to_kh_filters,
@@ -78,7 +81,10 @@ from app.api.middlewares.request_log import (
 from app.api.middlewares.token_policy import has_service_scope
 from app.api.request_body import read_json_object, text_field
 from app.config import file_types
-from app.config.configuration_service import ConfigurationService, delete_config_confirmed
+from app.config.configuration_service import (
+    ConfigurationService,
+    delete_config_confirmed,
+)
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
     AppStatus,
@@ -97,32 +103,8 @@ from app.config.constants.service import (
     config_node_constants,
 )
 from app.config.redaction import REDACTED_PLACEHOLDER
-from app.connectors.core.registry.code_indexing_flags import (
-    code_indexing_filters_changed,
-    sync_filters_changed_beyond_branch,
-)
-from app.connectors.services.reindex_events import build_reindex_event
-from app.edition_config import (
-    allowed_connector_list_scopes,
-    annotate_oauth_inheritance,
-    authorize_connector_stats,
-    build_graph_data_store,
-    can_reveal_secrets,
-    default_connector_scope,
-    ensure_oauth_default,
-    forbid_inherited_oauth_mutation,
-    mask_oauth_config_for_response,
-    oauth_create_extra_fields,
-    resolve_config_service,
-    resolve_oauth_config,
-    resolve_oauth_configs,
-    resolve_shared_oauth_config_for_flow,
-    schedule_token_refresh_kwargs,
-    strip_redacted_fields,
-    vector_store_rebuild_available,
-)
 from app.connectors.api.connector_stats_cache import connector_stats
-from app.edition_services import get_data_entities_processor_cls
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectionCheckResult,
@@ -132,7 +114,6 @@ from app.connectors.core.base.connector.connector_service import (
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
-from app.services.rate_budget import account_scope
 from app.connectors.core.base.error.stream_errors import (
     connection_failure,
     not_downloadable,
@@ -157,19 +138,41 @@ from app.connectors.core.constants import (
 )
 from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.registry.auth_builder import AuthType
-from app.connectors.core.address_policy import public_only_for_scope
+from app.connectors.core.registry.code_indexing_flags import (
+    code_filters_need_full_sync,
+    exclude_path_problems,
+)
 from app.connectors.core.registry.connector_builder import ConnectorScope
-from app.connectors.core.registry.connector_registry import ConnectorInstanceNotDeletedError, ConnectorRegistry
-from app.connectors.core.registry.filters import SyncFilterKey, sync_filter_selection_problems
-from app.connectors.core.registry.sync_field_validation import sync_custom_field_problems
-from app.connectors.sources.atlassian.core.auth_fields import apply_confluence_jira_scope
-from app.connectors.core.sync.sync_coordinator import get_coordinator
-from app.edition_services import max_connector_workers, sync_executor_enabled
+from app.connectors.core.registry.connector_registry import (
+    ConnectorInstanceNotDeletedError,
+    ConnectorRegistry,
+)
+from app.connectors.core.registry.filters import (
+    SyncFilterKey,
+    sync_filter_selection_problems,
+)
+from app.connectors.core.registry.folder_scope import (
+    folder_path_problems,
+    saved_folder_values,
+)
+from app.connectors.core.registry.sync_field_validation import (
+    sync_custom_field_problems,
+)
+from app.connectors.core.sync.sync_coordinator import (
+    connector_processes,
+    get_coordinator,
+)
 from app.connectors.core.sync.sync_dispatcher import get_dispatcher
-from app.connectors.core.sync.sync_runner import write_app_status
-from app.connectors.core.registry.folder_scope import folder_path_problems, saved_folder_values
-from app.connectors.services.kafka_service import KafkaService
+from app.connectors.core.sync.sync_runner import (
+    STALE_SYNC_REPAIR_INTERVAL_SEC,
+    repair_stale_sync,
+    stale_sync_after_ms,
+    sync_progress_is_stale,
+    write_app_status,
+)
 from app.connectors.services.event_service import evict_cached_connector
+from app.connectors.services.kafka_service import KafkaService
+from app.connectors.services.reindex_events import build_reindex_event
 from app.connectors.services.vector_cleanup_events import (
     build_soft_delete_events,
     build_stored_document_cleanup_events,
@@ -179,20 +182,52 @@ from app.connectors.services.vector_store_rebuild import (
     VectorStoreRebuildConflictError,
     acquire_rebuild_lock,
     assert_no_indexing_in_flight,
-    precision_wait_in_force,
     list_rebuild_apps,
+    precision_wait_in_force,
     release_rebuild_lock,
     schedule_vector_store_job_async,
     start_vector_store_cleanup,
     start_vector_store_reindex,
 )
-from app.edition_containers import ConnectorAppContainer
+from app.connectors.sources.atlassian.core.auth_fields import (
+    apply_confluence_jira_scope,
+)
 from app.core.org_context import current_org_id, system
 from app.core.org_jobs import for_each_org, of_org
 from app.core.signed_url import SIGNED_URL_PURPOSE, SignedUrlHandler
+from app.edition_config import (
+    allowed_connector_list_scopes,
+    annotate_oauth_inheritance,
+    authorize_connector_stats,
+    build_graph_data_store,
+    can_reveal_secrets,
+    default_connector_scope,
+    ensure_oauth_default,
+    forbid_inherited_oauth_mutation,
+    mask_oauth_config_for_response,
+    oauth_create_extra_fields,
+    resolve_config_service,
+    resolve_oauth_config,
+    resolve_oauth_configs,
+    resolve_shared_oauth_config_for_flow,
+    schedule_token_refresh_kwargs,
+    strip_redacted_fields,
+    vector_store_rebuild_available,
+)
+from app.edition_containers import ConnectorAppContainer
+from app.edition_services import (
+    get_data_entities_processor_cls,
+    max_connector_workers,
+    sync_executor_enabled,
+)
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.service import KnowledgePublications
-from app.models.entities import ArtifactRecord, Record, RecordType, deserialize_artifact_versions
+from app.models.entities import (
+    ArtifactRecord,
+    Record,
+    RecordType,
+    deserialize_artifact_versions,
+)
 from app.modules.authz.chat_content_access import (
     SERVED_VERSION,
     can_read_record,
@@ -201,11 +236,15 @@ from app.modules.authz.chat_content_access import (
     served_version,
 )
 from app.modules.demo_data.access import refuse_hidden_demo_record
-from app.services.artifact_registry.models import Actor
-from app.utils.untrusted_content import untrusted_content_headers
-from app.services.artifact_registry.viewer_access import artifact_viewer_access, is_artifact_record
+from app.modules.indexing import refresh_intent
 from app.modules.pipeline.models import RETRYABLE_STAGES
+from app.modules.pipeline.parse_now import ParseNow, optional_redis
 from app.modules.pipeline.state import stage_summaries
+from app.services.artifact_registry.models import Actor
+from app.services.artifact_registry.viewer_access import (
+    artifact_viewer_access,
+    is_artifact_record,
+)
 from app.services.cache.invalidation_hooks import notify_kb_records_changed
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import (
@@ -217,35 +256,45 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.permissions import access_status
 from app.services.permissions.currency import MODE_KEY, chosen_mode
 from app.services.permissions.mode import AclFilterMode
-from app.services.storage_documents import BoundReadChanged, BoundReadOutOfRange, StorageDocumentInfo
-from app.utils.byte_range import ByteRange, resolve_range
-from app.utils.content_tag import SERVED_VERSION_TIMEOUT_SECONDS, content_tag, if_none_match_matches, preview_pdf_pipeline
-from app.services.permissions.structure_generation import note_structure_change, store_now
+from app.services.permissions.structure_generation import (
+    note_structure_change,
+    store_now,
+)
+from app.services.rate_budget import account_scope
+from app.services.storage_documents import (
+    BoundReadChanged,
+    BoundReadOutOfRange,
+    StorageDocumentInfo,
+)
 from app.services.vector_db.rebuild_state import PHASE_DROPPING, get_cleanup_phase
+from app.sources.client.http.address_guard import (
+    AddressNotAllowedError,
+    check_url_allowed,
+)
+from app.telemetry.modules.soft_delete_metrics import record_soft_deleted
 from app.utils.api_call import ResponseTooLargeError, make_api_call, relay_stored_file
+from app.utils.byte_range import ByteRange, resolve_range
 from app.utils.chat_helpers import (
     accessible_node_ids,
     keep_context_blocks_inside_connection,
     keep_row_summaries_inside_connection,
     record_to_text,
 )
-from app.utils.render_budget import FETCH_MAX_CHARS
+from app.utils.content_tag import (
+    SERVED_VERSION_TIMEOUT_SECONDS,
+    content_tag,
+    if_none_match_matches,
+    preview_pdf_pipeline,
+)
+from app.utils.credential_refresh_log import token_endpoint_error_class
+from app.utils.desktop_state import mark_desktop_state, strip_desktop_state
 from app.utils.egress_ips import get_egress_ips
 from app.utils.error_class import log_failure
 from app.utils.fetch_full_record import _fetch_multiple_records_impl
-from app.modules.pipeline.parse_now import ParseNow, optional_redis
-from app.utils.not_indexed import not_indexed_note
-from app.utils.user_messages import (
-    DATABASE_UNREACHABLE,
-    EPUB_PREVIEW_UNAVAILABLE,
-    action_failed,
-    not_found,
-    provider_failure,
-)
 from app.utils.filename_utils import upload_extension
 from app.utils.jwt import generate_jwt
 from app.utils.logger import create_logger
-from app.sources.client.http.address_guard import AddressNotAllowedError, check_url_allowed
+from app.utils.not_indexed import not_indexed_note
 from app.utils.oauth_config import (
     OAUTH_APP_OWNER_FIELD,
     SALESFORCE_LOGIN_URL_ERROR,
@@ -257,16 +306,14 @@ from app.utils.oauth_config import (
     oauth_app_usable_by,
     pin_oauth_urls,
 )
-from app.telemetry.modules.soft_delete_metrics import record_soft_deleted
-from app.utils.credential_refresh_log import token_endpoint_error_class
-from app.utils.desktop_state import mark_desktop_state, strip_desktop_state
 from app.utils.oauth_errors import authorization_error_class, authorization_error_code
 from app.utils.oauth_redirect import resolve_oauth_base_url
+from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
+from app.utils.render_budget import FETCH_MAX_CHARS
 from app.utils.retry import retry_async
 from app.utils.streaming import create_stream_record_response, start_streaming_response
-from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
-from app.modules.indexing import refresh_intent
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.untrusted_content import untrusted_content_headers
 from app.utils.user_lookup import (
     await_or_503,
     check_record_access_or_503,
@@ -276,6 +323,13 @@ from app.utils.user_lookup import (
     get_user_or_503,
     raise_if_unavailable,
     read_or_503,
+)
+from app.utils.user_messages import (
+    DATABASE_UNREACHABLE,
+    EPUB_PREVIEW_UNAVAILABLE,
+    action_failed,
+    not_found,
+    provider_failure,
 )
 from harness_core.knowledge.errors import PublicationAnswerOnly
 from harness_core.knowledge.publications import require_raw
@@ -1507,6 +1561,29 @@ def _require_valid_auth_config(connector_type: str, auth_config: dict[str, Any])
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problems[0])
 
 
+async def _owe_full_sync(
+    connector_registry: ConnectorRegistry, connector_id: str, user_id: str, org_id: str, is_admin: bool, logger: logging.Logger,  # noqa: FBT001
+) -> None:
+    """Record that the next sync must be a full one, before the filters that make it so are saved.
+
+    Written first, so a failure here refuses the save and a retry still sees the change; written after, a failed write would leave the new
+    filters stored with no sync owed, and the retry (which compares equal values) would never write it.
+    """
+    owed = await connector_registry.update_connector_instance(
+        connector_id=connector_id,
+        updates={ConnectorStateKeys.PENDING_FULL_SYNC: True},
+        user_id=user_id,
+        org_id=org_id,
+        is_admin=is_admin,
+    )
+    if not owed:
+        logger.error(f"Failed to record the full sync owed to connector {connector_id}")
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+            detail=action_failed("save this connector's settings"),
+        )
+
+
 async def _validate_sync_filter_selections(
     connector_registry: ConnectorRegistry,
     connector_type: str,
@@ -1529,9 +1606,15 @@ async def _validate_sync_filter_selections(
     exact-match on the registered name ("GitHub Teams"), so an upper- or lower-cased
     variant resolves to no metadata and skips validation entirely.
     """
+    sync_values = ((config.get("filters") or {}).get("sync") or {}).get("values") or {}
+    # Exclude entries are checked whatever the metadata says: a connector the registry does not know cannot be the reason a
+    # pattern git reads differently is stored (and stored values are never judged again).
+    path_problems = exclude_path_problems(sync_values, stored_sync_values) if new_folder_rules and isinstance(sync_values, dict) else []
     metadata = await connector_registry.get_connector_metadata(connector_type)
     if not isinstance(metadata, dict):
-        return  # unknown connector type: nothing to validate against
+        if path_problems:
+            raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=path_problems[0])
+        return  # unknown connector type: nothing else to validate against
     schema_fields = (
         metadata.get("config", {})
         .get("filters", {})
@@ -1552,6 +1635,7 @@ async def _validate_sync_filter_selections(
         stored=saved_folder_values(stored_sync_values, sync_values),
         new_rules=new_folder_rules and folder_field is not None,
     )
+    problems += path_problems
     if problems:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problems[0])
 
@@ -5411,6 +5495,12 @@ async def create_connector_instance(
             _require_valid_auth_config(connector_type, config[OAuthConfigKeys.AUTH])
         # Before the instance exists, so a refused save leaves nothing behind.
         _reject_auth_the_connector_refuses(connector_type, _auth_section(config) or None, None)
+        # Filters can arrive with the new connector too: the same Exclude Paths admission as on every save (a new connector
+        # has no stored value, so every entry is judged).
+        if isinstance(config, dict):
+            create_problems = exclude_path_problems(_saved_sync_values(config), {})
+            if create_problems:
+                raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=create_problems[0])
 
         # ============================================================
         # 8. Create Connector Instance in Database
@@ -5882,22 +5972,39 @@ async def stop_connector_sync(
         # then a per-process dict. Repairing writes IDLE over a sync still
         # running elsewhere, and unlike the case below there is no claim left to
         # decline the follow-up, so a genuinely concurrent second sync can start.
-        if max_connector_workers() > 1 or sync_executor_enabled():
+        if connector_processes(max_connector_workers()) > 1 or sync_executor_enabled():
             if coordinator is None or not getattr(
                 coordinator, "reports_liveness", False
             ):
-                logger.warning(
-                    "Not repairing %s: sync state in another process cannot be "
-                    "told from a stale status here", connector_id,
-                )
+                # The stop was sent above, to this worker only. A running sync moves its
+                # heartbeat every minute, so a status with none for the stale window is left by a worker that died, and
+                # is repaired while the document still shows that run.
+                now = get_epoch_timestamp_in_ms()
+                # Not owing a resync: the person asked to stop, and the flag was cleared above.
+                if sync_progress_is_stale(app_doc, now, logger) and await repair_stale_sync(
+                    graph_provider, connector_id, app_doc, now, owe_resync=False,
+                ):
+                    logger.warning("Repaired a sync status with no progress for the stale window", extra={"connector_id": connector_id})
+                    return {
+                        "success": True,
+                        "stopped": False,
+                        "status": AppStatus.IDLE.value,
+                        "message": "The sync had made no progress for a long time and was marked failed.",
+                    }
+                logger.info("Stop sent; the sync may be running in another worker", extra={"connector_id": connector_id})
+                message = "Stop sent, but another worker may be running this sync, and this one cannot stop it there."
+                # The periodic repair only picks up a running status: a queued or locked connector is not promised it.
+                if app_doc.get("status") in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value):
+                    message += (
+                        " If no sync is running, the connector is marked failed automatically within "
+                        f"{STALE_SYNC_REPAIR_INTERVAL_SEC // 60} minutes after it has shown no progress for "
+                        f"{stale_sync_after_ms() // 60000} minutes."
+                    )
                 return {
                     "success": True,
                     "stopped": False,
                     "status": app_doc.get("status"),
-                    "message": (
-                        "Could not determine whether a sync is running on "
-                        "another process. Nothing was changed."
-                    ),
+                    "message": message,
                 }
 
         # Second: a transient error inside request_stop returns False, which is
@@ -6328,9 +6435,6 @@ async def update_connector_instance_filters_sync_config(
         # refused below must leave it as it was.
         new_config = copy.deepcopy(existing_config) if existing_config else {}
 
-        # Snapshot old sync filters before merge
-        old_sync_filters = existing_config.get("filters", {}).get("sync", {})
-        old_indexing_filters = existing_config.get("filters", {}).get("indexing", {})
         stored_sync_values = _saved_sync_values(existing_config)
 
         # Update sync section if provided
@@ -6358,17 +6462,12 @@ async def update_connector_instance_filters_sync_config(
                 stored_sync_values=stored_sync_values, new_folder_rules=True,
             )
 
-        # Only delete sync points and edges when sync filters change
-        new_sync_filters = new_config.get("filters", {}).get("sync", {})
-        first_time_sync_filters = not old_sync_filters and bool(new_sync_filters)
-        sync_filters_changed = sync_filters_changed_beyond_branch(old_sync_filters, new_sync_filters)
-        # Turning "Index Test Files" on applies to files already synced only if
-        # they are synced again: a record's indexing status is set at sync time (P-6).
-        code_filters_changed = code_indexing_filters_changed(
-            old_indexing_filters, new_config.get("filters", {}).get("indexing", {}),
-        )
-        needs_full_resync = sync_filters_changed or first_time_sync_filters or code_filters_changed
+        # Sync points and edges are deleted only when the filters change what is indexed (one rule for every
+        # route that saves filters).
+        needs_full_resync = code_filters_need_full_sync(existing_config, new_config)
         secret_auth_fields = await _secret_auth_field_names(connector_registry, instance.get("type", ""))
+        if needs_full_resync:
+            await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
         # Save configuration
         await config_service.set_config(config_path, new_config)
         logger.info(f"Updated filters-sync config for instance {connector_id}")
@@ -6386,9 +6485,6 @@ async def update_connector_instance_filters_sync_config(
             "updatedBy": user_id
         }
 
-        # Set pendingFullSync flag when sync filters change to ensure next sync is a full sync
-        if needs_full_resync:
-            updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True
         updated_instance = await connector_registry.update_connector_instance(
             connector_id=connector_id,
             updates=updates,
@@ -6788,6 +6884,9 @@ async def update_connector_instance_config(
             new_config[OAuthConfigKeys.CREDENTIALS] = None
             new_config["oauth"] = None
 
+        # This route saves filters too: the same rule as the filters route decides whether the next sync is a full one.
+        if isinstance(body.get("filters"), dict) and code_filters_need_full_sync(existing_config, new_config):
+            await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
         # Save configuration
         config_saved = await config_service.set_config(config_path, new_config)
         if not config_saved:

@@ -30,7 +30,7 @@ export function unitsAreAtomic(rsAvailable: boolean): boolean {
 
 /** The newest revisions of each schema branch this code needs. */
 const CONVERSATION_EPOCH = 9;
-const CONTENT_EPOCH = 2;
+const CONTENT_EPOCH = 4;
 // conversation_0005-0009 (message labels, answer shares, unavailable tools, authorship and removal, answer closures) and platform_data_0012 (notification dedupe key) are read by this code
 const PLATFORM_DATA_EPOCH = 12;
 const IDENTITY_EPOCH = 6;
@@ -60,7 +60,7 @@ export function schemaRequirements(): SchemaRequirements {
     // an edition's own branches; listed first, so it can never loosen a shipped one
     ...EDITION_SCHEMA_REQUIREMENTS,
     platform: { requires: 1, code: 1 },
-    ...(['document', 'project'].some(onPg)
+    ...(['document', 'project', 'prompt'].some(onPg)
       ? { content: { requires: CONTENT_EPOCH, code: CONTENT_EPOCH } }
       : {}),
     ...(['notification', 'mail-log', 'outbox', 'connectors-config'].some(onPg)

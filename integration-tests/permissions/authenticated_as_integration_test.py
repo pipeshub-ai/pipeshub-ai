@@ -43,6 +43,7 @@ import logging
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.connector.source_user_listing import Presence
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import KnowledgeHubService
 
 logger = logging.getLogger(__name__)
@@ -281,8 +282,10 @@ class TestAuthenticatedAs:
 
         new_email, new_source_id = "it-aa-fresh@source.test", "it-aa-src-99"
         try:
+            # The source's listing proved the authenticator absent: only then is a link made.
             await processor.link_authenticator_to_source_user(
-                app, seeded_graph["creator_uid"], new_email, new_source_id, Connectors.GITLAB)
+                app, seeded_graph["creator_uid"], new_email, new_source_id, Connectors.GITLAB,
+                presence=Presence.ABSENT)
 
             stub = await graph_provider.get_user_by_email(new_email, org_id=org)
             assert stub is not None, "a source account with no PipesHub login gets an inactive stub"
@@ -294,7 +297,7 @@ class TestAuthenticatedAs:
             # A source account whose email matches the authenticating user drops the link
             await processor.link_authenticator_to_source_user(
                 app, seeded_graph["creator_uid"], f"{seeded_graph['creator']}@pipeshub.test",
-                "it-aa-src-self", Connectors.GITLAB)
+                "it-aa-src-self", Connectors.GITLAB, presence=Presence.ABSENT)
             assert app not in await _links_of(graph_provider, seeded_graph["creator"])
         finally:
             await graph_provider.remove_authenticated_as(app)

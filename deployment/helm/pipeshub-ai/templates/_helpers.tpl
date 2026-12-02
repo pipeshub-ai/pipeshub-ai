@@ -1487,6 +1487,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: QUERY_UVICORN_WORKERS
               value: {{ .Values.config.queryUvicornWorkers | quote }}
             {{- end }}
+            - name: CONNECTOR_SYNC_STALE_AFTER_SEC
+              value: {{ .Values.config.connectorSyncStaleAfterSec | quote }}
             - name: PIPESHUB_AGENT_TRANSPORT
               value: {{ .Values.config.agentTransport | quote }}
             - name: PIPESHUB_ACCESSIBLE_RECORDS_CACHE
@@ -1644,6 +1646,22 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             {{- if ne (toString .Values.config.indexingSpoolBudgetBytes) "" }}
             - name: INDEXING_SPOOL_BUDGET_BYTES
               value: {{ .Values.config.indexingSpoolBudgetBytes | int64 | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.githubFullSyncContentSource) "" }}
+            - name: GITHUB_FULL_SYNC_CONTENT_SOURCE
+              value: {{ .Values.config.githubFullSyncContentSource | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorCacheDir) "" }}
+            - name: PIPESHUB_CONNECTOR_CACHE_DIR
+              value: {{ .Values.config.connectorCacheDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorScratchDir) "" }}
+            - name: PIPESHUB_CONNECTOR_SCRATCH_DIR
+              value: {{ .Values.config.connectorScratchDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorCacheMaxBytes) "" }}
+            - name: PIPESHUB_CONNECTOR_CACHE_MAX_BYTES
+              value: {{ .Values.config.connectorCacheMaxBytes | quote }}
             {{- end }}
             {{- if ne (toString .Values.config.embeddingServerMaxConcurrency) "" }}
             - name: EMBEDDING_SERVER_MAX_CONCURRENCY

@@ -1784,8 +1784,9 @@ class TestNavigateTimeFilters:
             new=AsyncMock(side_effect=AssertionError("get_nodes must not be called on bad input")),
         ):
             tool = KnowledgeGraph(state=state)
-            success, text = await tool.navigate(created_after="not-a-date")
-        assert not success
+            out = await tool.navigate(created_after="not-a-date")
+        assert not out.success and out.error_code == "invalid_call"
+        text = out.error or ""
         assert "not a valid ISO 8601 date" in text
 
     @pytest.mark.asyncio
@@ -1796,26 +1797,29 @@ class TestNavigateTimeFilters:
         still accepted and interpreted as UTC — see test_created_after_only."""
         state = self._state()
         tool = KnowledgeGraph(state=state)
-        success, text = await tool.navigate(created_after="2026-07-01T00:00:00")
-        assert not success
+        out = await tool.navigate(created_after="2026-07-01T00:00:00")
+        assert not out.success and out.error_code == "invalid_call"
+        text = out.error or ""
         assert "timezone" in text.lower()
 
     @pytest.mark.asyncio
     async def test_inverted_range_returns_error(self):
         state = self._state()
         tool = KnowledgeGraph(state=state)
-        success, text = await tool.navigate(
+        out = await tool.navigate(
             created_after="2026-07-31", created_before="2026-07-01"
         )
-        assert not success
+        assert not out.success and out.error_code == "invalid_call"
+        text = out.error or ""
         assert "on or before" in text.lower() or "inverted" in text.lower()
 
     @pytest.mark.asyncio
     async def test_future_created_after_returns_error(self):
         state = self._state()
         tool = KnowledgeGraph(state=state)
-        success, text = await tool.navigate(created_after="2099-01-01")
-        assert not success
+        out = await tool.navigate(created_after="2099-01-01")
+        assert not out.success and out.error_code == "invalid_call"
+        text = out.error or ""
         assert "future" in text.lower()
 
 
