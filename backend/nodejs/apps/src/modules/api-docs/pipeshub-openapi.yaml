@@ -30630,6 +30630,14 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    PerUserNoEmail:
+      description: >-
+        The caller's account has no email address, and per-user connectors need one (a per-user sync gives
+        access by email). An admin adds it; nothing in the request can change it.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     CodeToolResult:
       description: The code tool's result, as the matching `pipeshub_code_*` MCP tool returns it.
       content:
@@ -65483,6 +65491,15 @@ paths:
                             invited:
                               type: boolean
                               description: True when an admin has asked the caller to connect.
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
+        '404':
+          description: |-
+            The caller has no PipesHub user record (`User not found.`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           $ref: '#/components/responses/StoreUnavailable'
   /connectors/{connectorId}/user-access:
@@ -65514,8 +65531,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConnectorUserConnectionStatus'
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: No per-user connector with this ID in the caller's organization
+          description: |-
+            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -65562,8 +65582,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: No per-user connector with this ID in the caller's organization
+          description: |-
+            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -65603,8 +65626,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConnectorUserConnectionStatus'
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: No per-user connector with this ID in the caller's organization
+          description: |-
+            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -65652,8 +65678,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: No per-user connector with this ID in the caller's organization
+          description: |-
+            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -65901,8 +65930,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: Not an admin, or no per-user connector with this ID in the caller's organization
+          description: |-
+            Not an admin, or no per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -65947,8 +65979,11 @@ paths:
                 properties:
                   optedOut:
                     type: boolean
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: No per-user connector with this ID in the caller's organization
+          description: |-
+            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -70021,6 +70056,7 @@ paths:
           description: |-
             No agent with this key that the caller can see (`Agent not found.`); an agent the caller
             has no access to answers the same.
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -70132,6 +70168,7 @@ paths:
           description: |-
             No agent with this key that the caller can see (`Agent not found.`), or no instance with
             this id in the caller's organization.
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -70237,6 +70274,7 @@ paths:
             No agent with this key that the caller can see (`Agent not found.`), no instance with
             this id in the caller's organization, or the agent has saved no credentials for it (`No existing
             credentials found for this instance. Please authenticate first.`).
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -70313,6 +70351,7 @@ paths:
         '404':
           description: |-
             No agent with this key that the caller can see (`Agent not found.`).
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -70404,6 +70443,7 @@ paths:
           description: |-
             No agent with this key that the caller can see (`Agent not found.`), or no instance with
             this id in the caller's organization.
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -70518,6 +70558,7 @@ paths:
           description: |-
             No agent with this key that the caller can see (`Agent not found.`), or no instance with
             this id in the caller's organization.
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -74429,7 +74470,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent not found
+          description: |-
+            Agent not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -74510,7 +74552,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent or instance not found
+          description: |-
+            Agent or instance not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -74595,7 +74638,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent or instance not found
+          description: |-
+            Agent or instance not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -74668,7 +74712,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent or instance not found
+          description: |-
+            Agent or instance not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -74751,7 +74796,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent or instance not found
+          description: |-
+            Agent or instance not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -74832,7 +74878,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent or instance not found
+          description: |-
+            Agent or instance not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
