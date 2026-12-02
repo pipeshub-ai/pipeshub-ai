@@ -195,14 +195,22 @@ export async function addShareRequest(
 
 export async function closeShareRequests(
   row: AnswerRowRef,
-  asks: OpenAsks & { state: ClosedShareRequestState },
+  asks: OpenAsks & { state: ClosedShareRequestState; quiet?: boolean },
   tx?: Tx,
 ): Promise<string[]> {
-  const changeRev = await reserveChangeRev(row, tx);
+  // A quiet close takes no change stamp: the row and its chat read as before, so nobody's feed or socket hears of it.
+  // The row's org is still held by `rowFilter`.
+  const changeRev =
+    asks.quiet === true ? undefined : await reserveChangeRev(row, tx);
   if (changeRev === null) return [];
   const before = await ChatSessionMessage.findOneAndUpdate(
     { ...rowFilter(row), shareRequests: { $elemMatch: openAsk(asks) } },
-    { $set: { 'shareRequests.$[ask].state': asks.state, changeRev } },
+    {
+      $set: {
+        'shareRequests.$[ask].state': asks.state,
+        ...(changeRev !== undefined && { changeRev }),
+      },
+    },
     {
       arrayFilters: [openAskFilter(asks)],
       returnDocument: 'before',
