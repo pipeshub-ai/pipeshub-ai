@@ -667,6 +667,13 @@ class UsersSync:
             if account_unusable or (
                 isinstance(membership := getattr(member, "membership_state", None), str) and membership != "active"
             ):
+                # Not linked, but still a row GitLab listed: the listing names an account whatever its state.
+                seen_as = (member, (listed or {}).get(member_id))
+                own = _shown_emails("email", *seen_as)
+                for email in (*own, *_shown_emails("public_email", *seen_as)):
+                    listing.add_row(email, str(member_id))
+                if not own:
+                    listing.add_row(None, str(member_id))
                 total_users_skipped += 1
                 continue
             raw_email = getattr(member, "public_email", None)

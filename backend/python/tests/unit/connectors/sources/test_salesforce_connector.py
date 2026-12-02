@@ -10174,8 +10174,10 @@ class TestAuthenticatorLink:
         connector.records_sync_point = MagicMock()
         connector.records_sync_point.read_sync_point = AsyncMock(return_value={})
 
-        def stream(*_a: object, **_k: object) -> AsyncIterator[list]:
+        def stream(*_a: object, q: str = "", **_k: object) -> AsyncIterator[list]:
             async def _gen() -> AsyncIterator[list]:
+                if "FROM UserLogin" in q:          # the frozen users, read before the list: none
+                    return
                 order.append("list")
                 connector._soql_cut = cut
                 for p in pages:
