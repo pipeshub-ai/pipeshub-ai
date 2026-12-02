@@ -5706,7 +5706,8 @@
         "settingError": "Failed to update setting",
         "setDefaultError": "Failed to set the default provider",
         "deleteError": "Failed to delete the provider",
-        "saveProviderError": "Couldn't save the provider."
+        "saveProviderError": "Couldn't save the provider.",
+        "configureFirst": "Configure {{provider}} first"
       },
       "disabledReasons": {
         "notConfigured": "Configure this provider first before enabling it.",

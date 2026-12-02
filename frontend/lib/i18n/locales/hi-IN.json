@@ -5304,7 +5304,8 @@
         "settingError": "Failed to update setting",
         "setDefaultError": "डिफ़ॉल्ट प्रदाता सेट नहीं हो सका",
         "deleteError": "प्रदाता हटाया नहीं जा सका",
-        "saveProviderError": "प्रदाता सहेजा नहीं जा सका।"
+        "saveProviderError": "प्रदाता सहेजा नहीं जा सका।",
+        "configureFirst": "पहले {{provider}} कॉन्फ़िगर करें"
       },
       "disabledReasons": {
         "notConfigured": "Configure this provider first before enabling it.",

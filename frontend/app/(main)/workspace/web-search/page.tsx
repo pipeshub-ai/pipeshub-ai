@@ -221,7 +221,7 @@ export default function WebSearchPage() {
         } else {
           addToast({
             variant: 'error',
-            title: `Configure ${label} first`,
+            title: t('workspace.webSearch.toasts.configureFirst', { provider: label }),
             duration: 4000,
           });
           return;

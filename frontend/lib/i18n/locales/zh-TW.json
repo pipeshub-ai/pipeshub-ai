@@ -5667,7 +5667,8 @@
         "settingError": "無法更新設定",
         "setDefaultError": "設定預設提供者失敗",
         "deleteError": "刪除提供者失敗",
-        "saveProviderError": "無法儲存提供者。"
+        "saveProviderError": "無法儲存提供者。",
+        "configureFirst": "請先設定 {{provider}}"
       },
       "disabledReasons": {
         "notConfigured": "請先設定此提供者後再啟用。",

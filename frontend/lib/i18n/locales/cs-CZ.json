@@ -5876,7 +5876,8 @@
         "settingError": "Nepodařilo se aktualizovat nastavení",
         "setDefaultError": "Výchozího poskytovatele se nepodařilo nastavit",
         "deleteError": "Poskytovatele se nepodařilo smazat",
-        "saveProviderError": "Poskytovatele se nepodařilo uložit."
+        "saveProviderError": "Poskytovatele se nepodařilo uložit.",
+        "configureFirst": "Nejprve nastavte {{provider}}"
       },
       "disabledReasons": {
         "notConfigured": "Před povolením tohoto poskytovatele jej nejprve nakonfigurujte.",

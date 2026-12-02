@@ -5667,7 +5667,8 @@
         "settingError": "설정 업데이트에 실패했습니다",
         "setDefaultError": "기본 제공자를 설정하지 못했습니다",
         "deleteError": "제공자를 삭제하지 못했습니다",
-        "saveProviderError": "제공자를 저장하지 못했습니다."
+        "saveProviderError": "제공자를 저장하지 못했습니다.",
+        "configureFirst": "먼저 {{provider}}을(를) 구성하세요"
       },
       "disabledReasons": {
         "notConfigured": "활성화하기 전에 먼저 이 공급자를 구성하세요.",

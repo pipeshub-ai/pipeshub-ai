@@ -5314,7 +5314,8 @@
         "settingError": "Einstellung konnte nicht aktualisiert werden",
         "setDefaultError": "Standardanbieter konnte nicht festgelegt werden",
         "deleteError": "Anbieter konnte nicht gelöscht werden",
-        "saveProviderError": "Anbieter konnte nicht gespeichert werden."
+        "saveProviderError": "Anbieter konnte nicht gespeichert werden.",
+        "configureFirst": "Richten Sie zuerst {{provider}} ein"
       },
       "disabledReasons": {
         "notConfigured": "Konfigurieren Sie diesen Anbieter, bevor Sie ihn aktivieren.",

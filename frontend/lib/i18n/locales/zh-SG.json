@@ -5667,7 +5667,8 @@
         "settingError": "更新设置失败",
         "setDefaultError": "设置默认提供商失败",
         "deleteError": "删除提供商失败",
-        "saveProviderError": "无法保存提供商。"
+        "saveProviderError": "无法保存提供商。",
+        "configureFirst": "请先配置 {{provider}}"
       },
       "disabledReasons": {
         "notConfigured": "请先配置此提供商，然后再启用。",

@@ -5374,7 +5374,8 @@
         "settingError": "Failed to update setting",
         "setDefaultError": "No se pudo establecer el proveedor predeterminado",
         "deleteError": "No se pudo eliminar el proveedor",
-        "saveProviderError": "No se pudo guardar el proveedor."
+        "saveProviderError": "No se pudo guardar el proveedor.",
+        "configureFirst": "Configura primero {{provider}}"
       },
       "disabledReasons": {
         "notConfigured": "Configure this provider first before enabling it.",
