@@ -56,6 +56,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "ensure_team_app_edge": (PROJECTED, ""),
     "increment_node_field": (NO_PROJECTION, "the counter that serializes an app's structural writes (scopeProjectionGeneration): kg holds no field of it"),
     "remove_authenticated_as": (PROJECTED, ""),
+    "remove_listed_authenticator_links": (PROJECTED, ""),
     "restore_external_memberships": (NO_PROJECTION, "clears a note on permission edges (keptExternal): kg holds no field of it"),
     "remove_orphan_owed_markers": (NO_PROJECTION, _OWED),
     "set_owed_due_time": (NO_PROJECTION, _OWED),
