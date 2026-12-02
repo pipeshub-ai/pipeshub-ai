@@ -184,3 +184,149 @@ class TestGroupDeleteKeepsRecordsSharedIntoIt:
         assert list(refreshes) == [("vrid-2", "conn-1")]
         # Read with raise_on_error: a failed read answered None would delete the record.
         assert all(c.kwargs == {"raise_on_error": True} for c in tx_store.get_record_by_key.await_args_list)
+
+
+class TestUnlinkSharedRecordsExcept:
+    @staticmethod
+    def _setup(docs: dict[str, dict], belongs_to: dict[str, list[str]] | None = None) -> tuple:
+        proc, tx_store = _make_processor(), _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        group = MagicMock()
+        group.id = "0s-cat"
+        tx_store.get_record_group_by_external_id.return_value = group
+        tx_store.get_edges_to_node = AsyncMock(return_value=[{"_from": f"{RECORDS}/{k}"} for k in docs])
+        tx_store.get_record_by_key = AsyncMock(side_effect=lambda key, raise_on_error: docs[key])
+        tx_store.get_edges_from_node = AsyncMock(
+            side_effect=lambda node, _collection, raise_on_error: _belongs_to(*(belongs_to or {}).get(node, []))
+        )
+        proc._publish_membership_sync = AsyncMock()
+        proc._access_changed = AsyncMock()
+        return proc, tx_store
+
+    @pytest.mark.asyncio
+    async def test_only_records_not_kept_leave_the_group(self) -> None:
+        proc, tx_store = self._setup({
+            "r1": {"recordGroupId": "drive-ann", "externalRecordId": "fold-t", "virtualRecordId": "v1"},
+            "r2": {"recordGroupId": "drive-ann", "externalRecordId": "plan", "virtualRecordId": "v2"},
+        })
+
+        left = await proc.unlink_shared_records_except("conn-1", "0S:cat@acme.test", {"plan"})
+
+        assert left == 1
+        assert tx_store.delete_edge.await_args_list == _dropped(tx_store, "r1", "0s-cat")
+        proc._publish_membership_sync.assert_awaited_once_with([("v1", "conn-1")])
+        proc._access_changed.assert_awaited_once_with(["conn-1"])
+        assert all(c.kwargs == {"raise_on_error": True} for c in tx_store.get_record_by_key.await_args_list)
+
+    @pytest.mark.asyncio
+    async def test_the_three_edge_deletes_commit_together(self) -> None:
+        """Without one transaction, a membership delete that commits alone hides the record from the retry."""
+        proc, _tx_store = self._setup({"r1": {"recordGroupId": "drive-ann", "externalRecordId": "a"}})
+
+        await proc.unlink_shared_records_except("conn-1", "0S:cat@acme.test", set())
+
+        proc.data_store_provider.transaction.assert_called_once_with(explicit=True)
+
+    @pytest.mark.asyncio
+    async def test_a_record_whose_own_group_it_is_or_with_no_other_group_stays(self) -> None:
+        proc, tx_store = self._setup(
+            {
+                "r1": {"recordGroupId": "0s-cat", "externalRecordId": "a"},
+                "r2": {"recordGroupId": None, "externalRecordId": "b"},
+                "r3": {"recordGroupId": None, "externalRecordId": "c", "virtualRecordId": "v3"},
+            },
+            belongs_to={f"{RECORDS}/r2": ["0s-cat"], f"{RECORDS}/r3": ["0s-cat", "0s-bob"]},
+        )
+
+        assert await proc.unlink_shared_records_except("conn-1", "0S:cat@acme.test", set()) == 1
+
+        assert tx_store.delete_edge.await_args_list == _dropped(tx_store, "r3", "0s-cat")
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_group_removes_nothing(self) -> None:
+        proc, tx_store = self._setup({})
+        tx_store.get_record_group_by_external_id.return_value = None
+
+        assert await proc.unlink_shared_records_except("conn-1", "0S:cat@acme.test", set()) == 0
+
+        tx_store.delete_edge.assert_not_awaited()
+        proc._publish_membership_sync.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_read_removes_nothing(self) -> None:
+        proc, tx_store = self._setup({"r1": {"recordGroupId": "drive-ann", "externalRecordId": "fold-t"}})
+        tx_store.get_edges_to_node = AsyncMock(side_effect=RuntimeError("graph down"))
+
+        with pytest.raises(RuntimeError):
+            await proc.unlink_shared_records_except("conn-1", "0S:cat@acme.test", set())
+
+        tx_store.delete_edge.assert_not_awaited()
+        assert tx_store.get_edges_to_node.await_args.kwargs == {"raise_on_error": True}
+
+
+class TestLinkSharedRecords:
+    @staticmethod
+    def _setup(stored: dict[str, FileRecord | None], attached: dict[str, list[str]]) -> tuple:
+        proc, tx_store = _make_processor(), _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        group = MagicMock()
+        group.id = "0s-cat"
+        tx_store.get_record_group_by_external_id.return_value = group
+        tx_store.get_record_by_external_id = AsyncMock(side_effect=lambda _c, ext, _v, raise_on_error: stored[ext])
+        tx_store.get_edges_from_node = AsyncMock(
+            side_effect=lambda node, _collection, raise_on_error: _belongs_to(*attached.get(node, []))
+        )
+        tx_store.create_record_group_relation = AsyncMock()
+        proc._create_hierarchy_edge = AsyncMock()
+        proc._publish_membership_sync = AsyncMock()
+        proc._access_changed = AsyncMock()
+        return proc, tx_store
+
+    @staticmethod
+    def _stored(record_id: str, own_group: str, vrid: str) -> FileRecord:
+        record = _make_record()
+        record.id, record.record_group_id, record.external_record_group_id = record_id, own_group, "u-ann"
+        record.virtual_record_id = vrid
+        return record
+
+    @pytest.mark.asyncio
+    async def test_only_stored_records_not_linked_yet_are_linked(self) -> None:
+        proc, tx_store = self._setup(
+            {"fold-t": self._stored("r1", "drive-ann", "v1"), "plan": self._stored("r2", "drive-ann", "v2"),
+             "gone": None},
+            {f"{RECORDS}/r2": ["drive-ann", "0s-cat"]},
+        )
+
+        assert await proc.link_shared_records("conn-1", "0S:cat@acme.test", ["fold-t", "plan", "gone"]) == 1
+
+        tx_store.create_record_group_relation.assert_awaited_once_with("r1", "0s-cat")
+        proc._create_hierarchy_edge.assert_awaited_once_with(tx_store, "0s-cat", GROUPS, "r1", RECORDS)
+        proc._publish_membership_sync.assert_awaited_once_with([("v1", "conn-1")])
+        assert all(c.kwargs == {"raise_on_error": True} for c in tx_store.get_record_by_external_id.await_args_list)
+
+    @pytest.mark.asyncio
+    async def test_membership_and_hierarchy_commit_together(self) -> None:
+        """A membership edge committed alone would read as linked on the retry, so the hierarchy edge never comes."""
+        proc, _tx_store = self._setup({"a": self._stored("r1", "drive-ann", "v1")}, {})
+
+        await proc.link_shared_records("conn-1", "0S:cat@acme.test", ["a"])
+
+        proc.data_store_provider.transaction.assert_called_once_with(explicit=True)
+
+    @pytest.mark.asyncio
+    async def test_a_record_whose_own_group_it_is_is_not_linked(self) -> None:
+        proc, tx_store = self._setup({"a": self._stored("r1", "0s-cat", "v1")}, {})
+
+        assert await proc.link_shared_records("conn-1", "0S:cat@acme.test", ["a"]) == 0
+
+        tx_store.create_record_group_relation.assert_not_awaited()
+        proc._publish_membership_sync.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_group_links_nothing(self) -> None:
+        proc, tx_store = self._setup({"a": self._stored("r1", "drive-ann", "v1")}, {})
+        tx_store.get_record_group_by_external_id.return_value = None
+
+        assert await proc.link_shared_records("conn-1", "0S:cat@acme.test", ["a"]) == 0
+
+        tx_store.create_record_group_relation.assert_not_awaited()
