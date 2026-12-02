@@ -944,10 +944,13 @@ class QdrantService(IVectorDBService):
         infos = dict(zip(names, await asyncio.gather(*(_info(n) for n in names))))
 
         host_ram_bytes = None
+        resident_bytes = None
         try:
             telemetry = await self._rest_get("/telemetry", params={"details_level": 1})
             ram_kib = ((telemetry.get("app") or {}).get("system") or {}).get("ram_size")
             host_ram_bytes = int(ram_kib) * 1024 if ram_kib else None
+            resident = (telemetry.get("memory") or {}).get("resident_bytes")
+            resident_bytes = int(resident) if resident else None
         except Exception as e:
             logger.debug("Qdrant telemetry unavailable for the memory report: %s", e)
 
@@ -973,6 +976,7 @@ class QdrantService(IVectorDBService):
             host_ram_bytes=host_ram_bytes,
             nodes=nodes,
             reported_is_container_limit=version is not None and version >= _CONTAINER_AWARE_RAM_SIZE,
+            process_resident_bytes=resident_bytes,
         )
 
     # ------------------------------------------------------------------

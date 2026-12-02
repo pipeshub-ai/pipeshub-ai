@@ -10,6 +10,7 @@ import pytest
 from app.services.vector_db.qdrant.memory_sizing import (
     BASE_BYTES,
     GIB,
+    MIN_BASE_BYTES,
     MIN_INDEX_BYTES_TO_WARN,
     SOURCE_CONFIGURED,
     SOURCE_HOST,
@@ -531,3 +532,60 @@ class TestColdHotPath:
         info = copy.deepcopy(SITE_COLLECTION)
         info["points_count"] = 0
         assert collection_footprint("records", info).cold_hot_path == ()
+
+
+class TestMeasuredBase:
+    """The base is what Qdrant's allocator holds beyond the counted heap, not a 2 GiB constant: a small install
+    otherwise left the pinned layout long before its memory ran short."""
+
+    MIB = 1024**2
+
+    def _pinned_site(self, points: int) -> dict:
+        info = copy.deepcopy(SITE_COLLECTION)
+        info["points_count"] = points
+        info["config"]["quantization_config"]["turbo"].update(memory="pinned", always_ram=True)
+        info["config"]["hnsw_config"]["memory"] = "cached"
+        for schema in info["payload_schema"].values():
+            schema["points"] = points
+        return info
+
+    def test_the_base_is_resident_memory_minus_the_counted_heap(self) -> None:
+        info = self._pinned_site(750_000)
+        fp = collection_footprint("records", info)
+        heap = fp.quantized_vectors_bytes + fp.payload_index_bytes
+        report = assess_memory({"records": info}, configured_limit_bytes=2400 * self.MIB, host_ram_bytes=None,
+                               process_resident_bytes=heap + 600 * self.MIB)
+        assert report.base_bytes == 600 * self.MIB
+        assert report.needed_bytes == int(report.index_bytes * 1.2) + 600 * self.MIB
+        assert report.status == STATUS_OK
+
+    def test_the_measured_base_has_a_floor(self) -> None:
+        report = assess_memory({"records": self._pinned_site(750_000)}, configured_limit_bytes=2400 * self.MIB,
+                               host_ram_bytes=None, process_resident_bytes=10 * self.MIB)
+        assert report.base_bytes == MIN_BASE_BYTES
+
+    def test_a_cached_copy_is_not_subtracted(self) -> None:
+        """Only heap structures are in the allocator's figure; a cached copy lives in the page cache."""
+        info = copy.deepcopy(SITE_COLLECTION)
+        info["config"]["quantization_config"]["turbo"]["memory"] = "cached"
+        fp = collection_footprint("records", info)
+        report = assess_memory({"records": info}, configured_limit_bytes=6 * GIB, host_ram_bytes=None,
+                               process_resident_bytes=fp.payload_index_bytes + 700 * self.MIB)
+        assert report.base_bytes == 700 * self.MIB
+
+    def test_without_telemetry_the_constant_stays(self) -> None:
+        report = assess_memory({"records": self._pinned_site(750_000)}, configured_limit_bytes=2400 * self.MIB,
+                               host_ram_bytes=None)
+        assert report.base_bytes == BASE_BYTES
+
+    @pytest.mark.asyncio
+    async def test_the_service_reads_resident_memory_from_telemetry(self) -> None:
+        service, _ = TestQdrantServiceMemoryReport._service({
+            "/collections/records": self._pinned_site(150_000),
+            "/telemetry": {"app": {"system": {}}, "memory": {"resident_bytes": 900 * self.MIB}},
+            "/cluster": {},
+        })
+        with patch.dict(os.environ, {"QDRANT_MEMORY_LIMIT": "2400m"}):
+            report = await service.memory_report()
+        fp = report.collections[0]
+        assert report.base_bytes == 900 * self.MIB - fp.quantized_vectors_bytes - fp.payload_index_bytes

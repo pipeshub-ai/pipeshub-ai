@@ -94,4 +94,12 @@ describe('VectorDbMemoryWarning', () => {
     const { container: none } = renderWarning(null);
     expect(none.querySelector('[role="alert"]')).toBeNull();
   });
+
+  it('warns that part of the index is on disk when the server reports layout_cold', () => {
+    renderWarning({ status: 'layout_cold', neededBytes: 5 * GIB, availableBytes: 6 * GIB });
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.getByText('Part of the search index is read from disk')).toBeTruthy();
+    expect(screen.getByText(/kept on disk, so searches are slower/)).toBeTruthy();
+    expect(screen.getByRole('link').getAttribute('href')).toBe(VECTOR_DB_SIZING_GUIDE_URL);
+  });
 });

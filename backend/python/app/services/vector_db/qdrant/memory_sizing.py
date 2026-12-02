@@ -46,6 +46,8 @@ GIB = 1024**3
 # Qdrant's own process memory on a large collection (id tracker, segment
 # metadata, allocator), outside the page cache the indexes need.
 BASE_BYTES = 2 * GIB
+# Floor for the base measured from Qdrant's own allocator: a fresh Qdrant 1.20.2 is resident at about 160 MiB.
+MIN_BASE_BYTES = 256 * 1024**2
 # Scalar quantization stores one byte per dimension plus one float per vector.
 SCALAR_CORRECTION_BYTES_PER_POINT = 4
 # HNSW links per point at m=16 (70-83 B measured); the graph grows linearly with m.
@@ -261,6 +263,7 @@ def assess_memory(
     host_ram_bytes: Optional[int],
     nodes: int = 1,
     reported_is_container_limit: bool = False,
+    process_resident_bytes: Optional[int] = None,
 ) -> VectorDBMemoryReport:
     """Compare the per-node working set of every collection with Qdrant's memory.
 
@@ -271,6 +274,10 @@ def assess_memory(
     host figure the status is ``insufficient`` or ``unknown``, never ``ok``. From
     1.20 Qdrant reports its container limit there (``reported_is_container_limit``),
     which is as good as a configured limit.
+
+    ``process_resident_bytes`` is Qdrant's allocator-resident memory (telemetry ``memory.resident_bytes``). The base
+    is then what it holds beyond the heap structures counted here (pinned quantized copies and payload indexes),
+    floored at ``MIN_BASE_BYTES``; without it the base is ``BASE_BYTES``, sized for a large collection.
     """
     footprints = [collection_footprint(name, info) for name, info in collections.items()]
     index_bytes = int(
@@ -279,7 +286,15 @@ def assess_memory(
             for fp in footprints
         )
     )
-    needed = int(index_bytes * HEADROOM) + BASE_BYTES
+    base = BASE_BYTES
+    if process_resident_bytes:
+        heap = sum(
+            ((fp.quantized_vectors_bytes if fp.always_ram else 0) + fp.payload_index_bytes)
+            * node_share(collections[fp.name], nodes)
+            for fp in footprints
+        )
+        base = max(MIN_BASE_BYTES, int(process_resident_bytes - heap))
+    needed = int(index_bytes * HEADROOM) + base
     points = sum(fp.points for fp in footprints)
 
     available: Optional[int] = None
@@ -306,7 +321,7 @@ def assess_memory(
         status=status,
         needed_bytes=needed,
         index_bytes=index_bytes,
-        base_bytes=BASE_BYTES,
+        base_bytes=base,
         available_bytes=available,
         available_source=source,
         points=points,

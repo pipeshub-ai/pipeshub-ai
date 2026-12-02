@@ -104,7 +104,8 @@ with only it, the autotuner reports `no_budget` and changes nothing. Each pass p
 | 3 `write_indexes_cold` | cached | cached | cold | graph, sparse index, search filter indexes |
 | 4 `all_cold` | cold | cold | cold | search filter indexes |
 
-"Fits" is 1.2 × that part of the working set + Qdrant's base + one segment of it, which is what a rewrite holds
+"Fits" is 1.2 × that part of the working set + Qdrant's base (its measured process memory outside the counted
+structures, [vector-db-sizing.md](./vector-db-sizing.md#how-much-memory)) + one segment of it, which is what a rewrite holds
 twice while it runs: a step never needs more than the budget. A tier heavier than a collection's current one needs
 10% to spare, so a store near a line is not rewritten back and forth. Figures per million points:
 [vector-db-sizing.md](./vector-db-sizing.md#ram-per-million-points). The search filter indexes are never moved

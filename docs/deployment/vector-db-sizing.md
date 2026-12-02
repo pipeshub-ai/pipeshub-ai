@@ -56,7 +56,10 @@ memory needed ≈ 1.2 × points × (dimensions × bits / 8 + 80 + 50 + 33 × ind
   `GET /collections/{name}/memory`.
 - **1.2** is Qdrant's "~20% headroom" (capacity guide): the optimizer builds
   segments in it.
-- **2 GiB** is Qdrant's own process memory on a large collection.
+- **2 GiB** is Qdrant's own process memory on a large collection, for planning. The report and the autotuner
+  measure it instead: the memory Qdrant's allocator holds (`memory.resident_bytes` in its telemetry) less the
+  pinned copies and payload indexes counted above, and at least 256 MiB. A fresh Qdrant 1.20 holds about 160 MiB.
+  Only when the telemetry cannot be read do they use the 2 GiB.
 
 ### RAM per million points
 
