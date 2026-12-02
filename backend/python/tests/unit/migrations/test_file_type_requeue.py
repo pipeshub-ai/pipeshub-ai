@@ -243,6 +243,19 @@ async def test_a_flag_of_an_older_registry_runs_it_again() -> None:
     assert kafka.ids() == ["r1"] and config.values[FLAG_KEY]["version"] == file_types.REGISTRY_VERSION
 
 
+async def test_a_markdown_file_refused_at_registry_version_4_is_requeued_once() -> None:
+    """`.markdown` became readable after version 4: an install already at 4 must still take its refused records back."""
+    graph = FakeGraph([DRIVE], [_file("r1", "notes.markdown", ext="markdown"), _file("r2", "x.zzqx", ext="zzqx")])
+    config = FakeConfig({FLAG_KEY: {"version": 4, "skipped_disabled": []}})
+
+    _, config, kafka = await _run(graph, config=config)
+    assert kafka.ids() == ["r1"] and graph.status("r2") == FTNS
+    assert config.values[FLAG_KEY]["version"] == file_types.REGISTRY_VERSION
+
+    _, _, again = await _run(graph, config=config)
+    assert again.events == []
+
+
 async def test_the_switch_off_skips_it_without_a_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FILE_TYPE_REQUEUE", "false")
     graph = FakeGraph([DRIVE], [_file("r1", "plan.docm", ext="docm")])

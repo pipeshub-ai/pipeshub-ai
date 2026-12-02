@@ -254,7 +254,7 @@ def test_the_registry_decides_the_mime_of_what_it_maps_to_one_reader(ext):
 
 # --- other connectors keep what they read ------------------------------------------------------------------
 
-LINE_SPAN_EXTENSIONS = sorted(set(file_types.CODE_LANGUAGE_BY_EXTENSION) - {"proto"})
+LINE_SPAN_EXTENSIONS = sorted(set(file_types.CODE_LANGUAGE_BY_EXTENSION))
 MIMES = (None, "text/plain", "application/octet-stream", "unknown", "application/x-matlab", "application/zip")
 
 
@@ -316,3 +316,10 @@ def test_line_spans_do_work_linear_in_the_lines():
 
     small, large = events(4000), events(16000)
     assert large <= small * 5, (small, large)  # four times the lines, nowhere near sixteen times the work
+
+
+def test_a_proto_of_another_connector_stays_text_and_a_repository_one_goes_to_the_service_as_code_lines():
+    for mime in (None, "text/plain", "application/octet-stream"):
+        assert file_types.parse_format(mime, "proto") != "code", mime
+    assert "proto" in file_types.CODE_LANGUAGE_BY_EXTENSION
+    assert file_types.parse_format("text/plain", file_types.LINE_SPAN_SERVICE_EXTENSION) == "code"

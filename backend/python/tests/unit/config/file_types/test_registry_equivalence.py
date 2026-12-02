@@ -57,7 +57,7 @@ _ADDED: dict[str, object] = {
         _PPTM_MIME: "pptx",
     },
     "_EXT_TO_FORMAT": {
-        **{k: k for k in _NEW}, "xlsm": "xlsx", "pptm": "pptx", "proto": "code", "code_lines": "code", "markdown": "md", **dict.fromkeys(_LINE_SPAN, "txt"),
+        **{k: k for k in _NEW}, "xlsm": "xlsx", "pptm": "pptx", "code_lines": "code", "markdown": "md", **dict.fromkeys(_LINE_SPAN, "txt"),
     },
     "SUPPORTED_CODE_FILE_EXTENSIONS": (*_LINE_SPAN, "markdown"),
     "FILE_MIME_TYPES": {".markdown": "text/markdown"},

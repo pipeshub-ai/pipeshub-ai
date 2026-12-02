@@ -23,7 +23,10 @@ from typing import TYPE_CHECKING, Final, Literal
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-REGISTRY_VERSION: Final = 4
+REGISTRY_VERSION: Final = 5
+# An extension an existing type gained after it was first indexable, with the version that did: the re-queue runs
+# again for it so a record the gate refused before is taken back, with no change to the type's own routing.
+EXTENSION_ADDED_IN: Final = {"markdown": 5}
 TEXT_PLAIN_MIME: Final = "text/plain"
 LINE_SPAN_SERVICE_EXTENSION: Final = "code_lines"
 
@@ -590,7 +593,7 @@ FILE_TYPES: tuple[FileType, ...] = (
     # Repository sources read as text; offered by the repository extension filter only.
     *(_repo_text(k) for k in ("vue", "svelte", "pl", "pm", "r", "ex", "exs", "erl", "hs", "clj", "cljs",
                               "zsh", "fish", "ps1", "scss", "sass", "less")),
-    _repo_text("proto", code_language="protobuf", fmt="code"),
+    _repo_text("proto", code_language="protobuf"),
     *(_repo_text(k) for k in ("graphql", "gql", "tf", "tfvars")),
     _repo_text("css", "text/css"),
     _repo_text("sql", "application/sql"),

@@ -1,7 +1,7 @@
 // Generated from backend/python/app/config/file_types.py. Do not edit by hand:
 // run `python -m app.config.file_types --emit node` from backend/python.
 
-export const REGISTRY_VERSION = 4;
+export const REGISTRY_VERSION = 5;
 
 export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   '3gp': 'video/3gpp',
@@ -240,4 +240,4 @@ export const INDEXABLE_EXTENSIONS: readonly string[] = [
 ];
 
 export const CONTENT_SHA256 =
-  '2f632d9bbdc72b544fdbe501ee7674975bb1b091d8206d09125aa202e86c6d0b';
+  '36fb1cf1d6128a27c37284bf15658802cbc299bb6a8d135d82dc5671d8120a76';
