@@ -800,6 +800,10 @@ class DropboxConnector(BaseConnector):
         missed = self.__dict__.get("_creator_missed_at")
         if missed is not None and time.monotonic() - missed < _LOOKUP_TTL_S:
             return None
+        failed = self.__dict__.get("_creator_failed")
+        if failed is not None and time.monotonic() - failed[0] < _LOOKUP_TTL_S:
+            # A failure, not a miss: raised again (a retryable stream error), never read as "nobody can open it".
+            raise RuntimeError(failed[1])
         from dropbox.team import UserSelectorArg
 
         member_id: str | None = None
@@ -808,9 +812,10 @@ class DropboxConnector(BaseConnector):
         if email:
             response = await self.data_source.team_members_get_info([UserSelectorArg.email(email)])
             if not response.success:
-                # Remembered as a miss too: the next file does not ask Dropbox again within the interval.
-                self.__dict__["_creator_missed_at"] = time.monotonic()
-                raise RuntimeError(f"Could not look up the connector creator's team member: {response.error}")
+                # Remembered for the interval, so the next file does not ask Dropbox again; it raises the same error.
+                message = f"Could not look up the connector creator's team member: {response.error}"
+                self.__dict__["_creator_failed"] = (time.monotonic(), message)
+                raise RuntimeError(message)
             for item in response.data or []:
                 if not item.is_member_info():
                     continue

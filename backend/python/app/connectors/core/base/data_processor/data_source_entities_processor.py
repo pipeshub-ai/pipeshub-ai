@@ -8201,7 +8201,10 @@ class DataSourceEntitiesProcessor:
         """Take the records shared into a record group (a user's "Shared with Me") out of it, except ``keep_external_ids``:
         for a connector that has just read every item the group's user is shared at the source. A record whose own
         group this is stays. Its membership, inheritance and hierarchy edges to the group go, and a moved record's
-        membership is published again. Reads raise, so a failed read removes nothing. Returns how many left."""
+        membership is published again. Reads raise, so a failed read removes nothing. Returns how many left. Unlicensed
+        (``skips_permission_writes``), none does: share edges stay as stored."""
+        if await self.skips_permission_writes(connector_id):
+            return 0
         keep = set(keep_external_ids)
         refreshes: list[tuple[str, str]] = []
         # explicit: on Neo4j each statement commits alone otherwise, and a membership
@@ -8246,7 +8249,9 @@ class DataSourceEntitiesProcessor:
         """Share stored records into a record group (a user's "Shared with Me") they are not in yet: the membership and
         hierarchy edges a shared-with-me write gives. A record not stored, in the trash, or whose own group this is, is
         left alone, and a linked record's membership is published again. Reads raise, so a failed read links nothing.
-        Returns how many were linked."""
+        Returns how many were linked. Unlicensed (``skips_permission_writes``), none is."""
+        if await self.skips_permission_writes(connector_id):
+            return 0
         records, groups = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value
         refreshes: list[tuple[str, str]] = []
         # explicit: a membership edge committed without its hierarchy edge would read
@@ -8602,7 +8607,9 @@ class DataSourceEntitiesProcessor:
         source now shows to no one: records whose stored owner has one of these emails, and those in the connector's
         record groups with an external id in ``owned_group_ids`` (an owner's own drive, which also holds records written
         before owners were stored). Returns how many edges went. A failed read or write raises, so nothing is left
-        unremoved unreported."""
+        unremoved unreported. Unlicensed (``skips_permission_writes``), nothing goes."""
+        if await self.skips_permission_writes(connector_id):
+            return 0
         groups = sorted({g for g in owned_group_ids or [] if g})
         removed = 0
         try:

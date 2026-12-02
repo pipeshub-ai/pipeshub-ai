@@ -150,10 +150,14 @@ async def test_a_failed_dropbox_lookup_is_not_repeated_within_the_interval(monke
     monkeypatch.setattr(dropbox_connector.time, "monotonic", lambda: clock[0])
     connector = _connector(limited=True)
     connector.data_source.team_members_get_info = AsyncMock(return_value=MagicMock(success=False, error="rate limited"))
-    with pytest.raises(RuntimeError):
-        await connector._members_with_access(MagicMock(id="r1", external_record_group_id="ns:team"), 25)
-    assert await connector._members_with_access(MagicMock(id="r2", external_record_group_id="ns:team"), 25) == []
+    for record_id in ("r1", "r2"):
+        # Raised again, never "nobody": a 422 would end the file's indexing for good.
+        with pytest.raises(RuntimeError, match="rate limited"):
+            await connector._members_with_access(MagicMock(id=record_id, external_record_group_id="ns:team"), 25)
     connector.data_source.team_members_get_info.assert_awaited_once()
+    clock[0] += dropbox_connector._LOOKUP_TTL_S
+    connector.data_source.team_members_get_info = AsyncMock(return_value=MagicMock(success=True, data=[_member("dbmid:ann")]))
+    assert await connector._members_with_access(MagicMock(id="r3", external_record_group_id="ns:team"), 25) == ["dbmid:ann"]
 
 
 @pytest.mark.asyncio

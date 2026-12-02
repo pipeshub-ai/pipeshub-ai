@@ -630,12 +630,15 @@ async def test_grant_edits_and_withdrawals_are_skipped() -> None:
 
 @pytest.mark.asyncio
 async def test_announced_revocations_and_ungranted_records_keep_their_grants() -> None:
-    """Box's event revocations (``remove_principal_grant``) and its ungranted-record sweep (``remove_grants_from_records``)
-    are withdrawals too: skipped while unlicensed."""
+    """Box's event revocations, ungranted-record and owner sweeps, and "Shared with me" links and unlinks change access
+    too: skipped while unlicensed."""
     proc, tx_store = _gate_processor(UNLICENSED)
 
     assert await proc.remove_principal_grant(CONNECTOR, "ext-1", "USER", "u-1") == 0
     assert await proc.remove_grants_from_records(["rec-1"], CONNECTOR) == 0
+    assert await proc.remove_grants_on_records_owned_by(CONNECTOR, ["a@x.com"], ["drive-1"]) == 0
+    assert await proc.link_shared_records(CONNECTOR, "swm-1", ["ext-1"]) == 0
+    assert await proc.unlink_shared_records_except(CONNECTOR, "swm-1", []) == 0
 
     assert _no_writes(tx_store) == []
     tx_store.get_record_by_external_id.assert_not_awaited()
