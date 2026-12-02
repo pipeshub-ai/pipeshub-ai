@@ -1456,6 +1456,16 @@ class TestOnlyAccountsReadThroughTheConnector:
         ])
         (_, permissions), = connector.data_entities_processor.on_new_record_groups.call_args[0][0]
         assert [p.email for p in permissions] == ["s@example.com"]
+        assert connector.kept_unread_access is False
+
+    @pytest.mark.asyncio
+    async def test_unreadable_product_readers_keep_the_stored_grants_and_the_limit(self) -> None:
+        connector = _make_connector()
+        eligibility = MagicMock()
+        eligibility.product_reader_ids = AsyncMock(return_value=None)
+        await connector._sync_product_readers(eligibility, [{"Id": "005S", "Email": "s@example.com", "UserType": "Standard"}])
+        connector.data_entities_processor.on_new_record_groups.assert_not_called()
+        assert connector.kept_unread_access is True, "a licence gate's limit must not lift after this run"
 
 
 # ===========================================================================
