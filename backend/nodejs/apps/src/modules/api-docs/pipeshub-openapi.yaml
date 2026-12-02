@@ -6299,7 +6299,9 @@ components:
               additionalProperties: true
               description: |
                 Public, structured context for a domain error (for example the run that holds a
-                conversation). Present in every environment, only for domain errors; absent otherwise.
+                conversation), or, for a 4xx relayed from another PipesHub service, the other fields of
+                that service's refusal (for example a skill edit conflict's `currentUpdatedAt`, or a
+                connector's `blockers`). Present in every environment, only for those; absent otherwise.
             metadata:
               type: object
               description: Additional context (only present in development environments)
