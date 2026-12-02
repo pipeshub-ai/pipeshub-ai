@@ -636,7 +636,8 @@ function UsersPageContent() {
         width: '130px',
         render: (user) => (
           <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {user.updatedAtTimestamp ? formatDate(user.updatedAtTimestamp) : '-'}
+            {/* An invitation nobody accepted has no activity or join date yet. */}
+            {user.hasLoggedIn && user.updatedAtTimestamp ? formatDate(user.updatedAtTimestamp) : '-'}
           </Text>
         ),
       },
@@ -647,7 +648,7 @@ function UsersPageContent() {
         width: '130px',
         render: (user) => (
           <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {user.createdAtTimestamp ? formatDate(user.createdAtTimestamp) : '-'}
+            {user.hasLoggedIn && user.createdAtTimestamp ? formatDate(user.createdAtTimestamp) : '-'}
           </Text>
         ),
       },

@@ -259,6 +259,7 @@ export const firstSendStream = (
         upstreamAbort.dispose();
         // The lost-lease or abandon path already ended the turn.
         if (upstreamAbort.isAborted()) return;
+        // eslint-disable-next-line no-restricted-syntax -- our fault, not the caller's: answered as the 500 sentence
         throw new Error('Failed to get stream from AI service');
       }
       upstreamAbort.bindStream(stream);
