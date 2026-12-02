@@ -715,10 +715,18 @@ class DropboxConnector(BaseConnector):
     async def _members_with_access(self, record: Record, limit: int, *, reader_fallback: bool = True) -> list[str]:
         """Team member ids to act as when reading a record: those the graph says can open it (``_stored_readers``),
         then, with ``reader_fallback``, for a connector limited to its creator, ``_members_for_limited``: one of the
-        stored readers may no longer reach the file, and while unlicensed none is stored."""
+        stored readers may no longer reach the file, and while unlicensed none is stored. When the stored readers name
+        someone, a failed creator lookup is logged and they are still tried; with none, it raises."""
         members = await self._stored_readers(record, limit)
         if reader_fallback and await self._limited():
-            members += [m for m in await self._members_for_limited(record) if m not in members]
+            try:
+                fallback = await self._members_for_limited(record)
+            except Exception as e:
+                if not members:
+                    raise
+                self.logger.warning(f"Could not look up the creator of connector {self.connector_id}: {e}")
+                fallback = []
+            members += [m for m in fallback if m not in members]
         return members
 
     async def _stored_readers(self, record: Record, limit: int) -> list[str]:

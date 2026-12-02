@@ -142,6 +142,17 @@ async def test_a_failed_creator_read_raises() -> None:
 
 
 @pytest.mark.asyncio
+async def test_stored_readers_are_still_tried_when_the_creator_lookup_fails() -> None:
+    connector = _connector(limited=True)
+    connector.data_source.team_members_get_info = AsyncMock(return_value=MagicMock(success=False, error="rate limited"))
+    connector.data_entities_processor.get_users_with_permission_to_node = AsyncMock(
+        return_value=[MagicMock(email="bob@example.com")])
+    connector.data_entities_processor.get_app_user_by_email = AsyncMock(
+        return_value=MagicMock(is_active=True, source_user_id="dbmid:bob"))
+    assert await connector._members_with_access(MagicMock(id="r1", external_record_group_id="ns:team"), 25) == ["dbmid:bob"]
+
+
+@pytest.mark.asyncio
 async def test_the_creator_is_looked_up_in_the_connectors_org(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.edition_config.user_lookup_scope", user_lookup_scope)
     processor = object.__new__(DataSourceEntitiesProcessor)
