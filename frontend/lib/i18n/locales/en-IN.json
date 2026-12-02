@@ -3852,6 +3852,7 @@
         "syncStartedLongDescription": "This may take a few minutes. You'll be notified when it's done.",
         "syncError": "Failed to start sync",
         "refreshInstancesError": "Failed to refresh connector instances",
+        "connectorListsName": "Connector list",
         "configLoadError": "Failed to load connector configuration",
         "createError": "Failed to create connector",
         "createSuccess": "Connector instance '{{name}}' created successfully",
@@ -3863,7 +3864,11 @@
         "syncTurnedOn": "Sync is on for {{name}}",
         "syncTurnedOff": "Sync is off for {{name}}",
         "syncToggleFailed": "Couldn't change sync for {{name}}",
-        "syncToggleFailedDescription": "Try again. If it keeps failing, check the connector's settings."
+        "syncToggleFailedDescription": "Try again. If it keeps failing, check the connector's settings.",
+        "fullSyncError": "Failed to start full sync",
+        "stopSyncError": "Failed to stop sync",
+        "reindexFailedError": "Failed to reindex failed records",
+        "manualIndexError": "Failed to start manual indexing"
       },
       "tabs": {
         "authenticate": "Authenticate",
@@ -4002,7 +4007,8 @@
         "oauthAppNameHelperPersonal": "Only you can see and use this OAuth app. You can choose it again for your other connectors of this type.",
         "oauthAppYours": "{{name}} · Yours",
         "oauthAppNameRequired": "Enter a name for the new OAuth app.",
-        "oauthAppChangeReauthWarning": "Changing the OAuth app or its credentials will require you to authenticate your connector again."
+        "oauthAppChangeReauthWarning": "Changing the OAuth app or its credentials will require you to authenticate your connector again.",
+        "oauthAppsLoadError": "Could not load OAuth apps for this connector."
       },
       "docSection": {
         "title": "Setup guides",
