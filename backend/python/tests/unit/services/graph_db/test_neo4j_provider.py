@@ -3497,14 +3497,14 @@ class TestVirtualAccessAndRecordLookup:
     @pytest.mark.asyncio
     async def test_get_accessible_kb_ids_excludes_hidden_by_default(self, neo4j_provider: Neo4jProvider):
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
-        await neo4j_provider._get_accessible_kb_ids("user-1")
+        await neo4j_provider._get_accessible_kb_ids("user-1", "org-1")
         params = neo4j_provider.client.execute_query.await_args.kwargs["parameters"]
         assert params["includeHidden"] is False
 
     @pytest.mark.asyncio
     async def test_get_accessible_kb_ids_includes_hidden_when_flagged(self, neo4j_provider: Neo4jProvider):
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
-        await neo4j_provider._get_accessible_kb_ids("user-1", include_hidden=True)
+        await neo4j_provider._get_accessible_kb_ids("user-1", "org-1", include_hidden=True)
         params = neo4j_provider.client.execute_query.await_args.kwargs["parameters"]
         assert params["includeHidden"] is True
 
@@ -3964,6 +3964,20 @@ class TestRecordRelationOperations:
 class TestNeo4jGetFilteredConnectorInstances:
     """Tests for Neo4jProvider.get_filtered_connector_instances."""
 
+    @pytest.fixture(autouse=True)
+    def _team_ids(self, neo4j_provider: Neo4jProvider) -> None:
+        # A member's list with no scope reads the team ids to hide limited connectors; a test that cares sets its own.
+        neo4j_provider._get_user_accessible_team_app_ids = AsyncMock(return_value=[])
+
+    @pytest.mark.asyncio
+    async def test_no_scope_hides_a_limited_team_connector_the_limit_does_not_admit(self, neo4j_provider: Neo4jProvider) -> None:
+        neo4j_provider._get_user_accessible_team_app_ids = AsyncMock(return_value=["mine"])
+        neo4j_provider.client.execute_query = AsyncMock(side_effect=[[{"total": 1}], [{"doc": {"id": "mine"}}]])
+        await neo4j_provider.get_filtered_connector_instances(collection="App", edge_collection="orgAppRelation", org_id="org1", user_id="u1")
+        call = neo4j_provider.client.execute_query.await_args_list[0]
+        assert "(doc.scope <> $team_scope OR doc.accessLimit IS NULL OR doc.id IN $accessible_team_ids)" in call.args[0]
+        assert call.kwargs["parameters"]["accessible_team_ids"] == ["mine"]
+
     @pytest.mark.asyncio
     async def test_basic_no_filters_returns_two_tuple(self, neo4j_provider: Neo4jProvider):
         """Returns (list[dict], int) — 2-tuple, not 3."""
@@ -4032,7 +4046,7 @@ class TestNeo4jGetFilteredConnectorInstances:
         )
         assert total == 2
         assert len(docs) == 2
-        neo4j_provider._get_user_accessible_team_app_ids.assert_awaited_once_with("user1", None)
+        neo4j_provider._get_user_accessible_team_app_ids.assert_awaited_once_with("user1", "org1", None)
 
     @pytest.mark.asyncio
     async def test_team_scope_non_admin_empty_ids_logs_warning(self, neo4j_provider: Neo4jProvider):
@@ -4254,7 +4268,7 @@ class TestNeo4jGetUserAccessibleTeamAppIds:
         neo4j_provider.client.execute_query = AsyncMock(
             return_value=[{"app_id": "app1"}, {"app_id": "app2"}]
         )
-        result = await neo4j_provider._get_user_accessible_team_app_ids("user1")
+        result = await neo4j_provider._get_user_accessible_team_app_ids("user1", "org1")
         assert result == ["app1", "app2"]
         neo4j_provider.client.execute_query.assert_awaited_once()
 
@@ -4262,14 +4276,14 @@ class TestNeo4jGetUserAccessibleTeamAppIds:
     async def test_returns_empty_list_when_user_has_no_team_edges(self, neo4j_provider: Neo4jProvider):
         """User exists but has no team app edges — returns []."""
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
-        result = await neo4j_provider._get_user_accessible_team_app_ids("user_no_edges")
+        result = await neo4j_provider._get_user_accessible_team_app_ids("user_no_edges", "org1")
         assert result == []
 
     @pytest.mark.asyncio
     async def test_returns_empty_when_query_returns_none(self, neo4j_provider: Neo4jProvider):
         """Falsy query result (None) treated as empty list."""
         neo4j_provider.client.execute_query = AsyncMock(return_value=None)
-        result = await neo4j_provider._get_user_accessible_team_app_ids("user1")
+        result = await neo4j_provider._get_user_accessible_team_app_ids("user1", "org1")
         assert result == []
 
     @pytest.mark.asyncio
@@ -4279,7 +4293,7 @@ class TestNeo4jGetUserAccessibleTeamAppIds:
             side_effect=RuntimeError("Connection refused")
         )
         with pytest.raises(RuntimeError, match="Connection refused"):
-            await neo4j_provider._get_user_accessible_team_app_ids("user1")
+            await neo4j_provider._get_user_accessible_team_app_ids("user1", "org1")
 
     @pytest.mark.asyncio
     async def test_with_transaction_parameter(self, neo4j_provider: Neo4jProvider):
@@ -4287,7 +4301,7 @@ class TestNeo4jGetUserAccessibleTeamAppIds:
         neo4j_provider.client.execute_query = AsyncMock(
             return_value=[{"app_id": "app-txn"}]
         )
-        result = await neo4j_provider._get_user_accessible_team_app_ids("user1", "txn-123")
+        result = await neo4j_provider._get_user_accessible_team_app_ids("user1", "org1", "txn-123")
         assert result == ["app-txn"]
         _, kwargs = neo4j_provider.client.execute_query.call_args
         assert kwargs.get("txn_id") == "txn-123"
@@ -4296,7 +4310,7 @@ class TestNeo4jGetUserAccessibleTeamAppIds:
     async def test_query_uses_userId_not_id(self, neo4j_provider: Neo4jProvider):
         """Cypher must look up the user by userId (MongoDB ID), not by id (graph key)."""
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
-        await neo4j_provider._get_user_accessible_team_app_ids("mongo-user-123")
+        await neo4j_provider._get_user_accessible_team_app_ids("mongo-user-123", "org1")
         call_args = neo4j_provider.client.execute_query.call_args
         query = call_args[0][0] if call_args[0] else call_args.args[0]
         assert "userId" in query, "query must match on user.userId, not user.id"

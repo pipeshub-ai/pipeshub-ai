@@ -24,9 +24,11 @@ import {
   PaymentRequiredError,
   ServiceUnavailableError,
   TooManyRequestsError,
+  UnauthorizedError,
   UnprocessableEntityError,
 } from '../../../src/libs/errors/http.errors'
 import { BaseError } from '../../../src/libs/errors/base.error'
+import { isClientSafeError, serverFailureMessage } from '../../../src/libs/errors/reader-friendly'
 
 describe('handleBackendError', () => {
   describe('a 4xx keeps the service\'s own words', () => {
@@ -585,6 +587,94 @@ describe('handleBackendError', () => {
       const result = handleBackendError({ statusCode: 400, data: { detail: 'Pick a folder.' } }, 'sync')
       expect(result.message).to.equal('Pick a folder.')
       expect((result as BaseError).metadata).to.equal(undefined)
+    })
+  })
+
+  // The call carried a token Node signed: a 401/403 refuses Node, so the browser must not read it as its session or rights.
+  describe('a refusal of a credential Node minted', () => {
+    const OP = 'delete conversation artifacts'
+    const SERVICE = { credential: 'service' } as const
+    const causeOf = (error: Error) => (error as Error & { cause?: unknown }).cause
+
+    for (const status of [401, 403]) {
+      for (const [shape, failure] of [
+        ['command', { statusCode: status, data: { detail: 'Invalid token' } }],
+        ['axios', { response: { status, data: { detail: 'Invalid token' } } }],
+      ] as const) {
+        it(`a ${status} (${shape} shape) is our 502 in our words, its status the cause, classed misconfigured`, () => {
+          const result = handleBackendError(failure, OP, SERVICE)
+          expect(result).to.be.instanceOf(BadGatewayError)
+          expect((result as BaseError).statusCode).to.equal(502)
+          expect(result.message).to.equal(serverFailureMessage(OP))
+          expect(isClientSafeError(result)).to.equal(true)
+          expect(causeOf(result)).to.deep.equal({ status })
+          expect(classifyRequestError(result, 502)).to.equal('misconfigured')
+        })
+      }
+
+      it(`a ${status} with a typed refusal body carries no reasonCode`, () => {
+        const result = handleBackendError(
+          { statusCode: status, data: { detail: { reasonCode: 'scope_missing', message: 'needs entity:user:write' } } },
+          OP,
+          SERVICE,
+        ) as BaseError
+        expect(result).to.be.instanceOf(BadGatewayError)
+        expect(result.metadata?.reasonCode).to.equal(undefined)
+        expect(result.message).to.equal(serverFailureMessage(OP))
+      })
+    }
+
+    for (const [status, type] of [
+      [400, BadRequestError],
+      [404, NotFoundError],
+      [409, ConflictError],
+      [422, UnprocessableEntityError],
+    ] as const) {
+      it(`a ${status} keeps its status and the service's words`, () => {
+        const result = handleBackendError({ statusCode: status, data: { detail: 'their words' } }, OP, SERVICE)
+        expect(result).to.be.instanceOf(type)
+        expect((result as BaseError).statusCode).to.equal(status)
+        expect(result.message).to.equal('their words')
+      })
+    }
+
+    for (const status of [429, 503, 504]) {
+      it(`a ${status} stays transient with its Retry-After`, () => {
+        const result = handleBackendError(
+          { response: { status, data: {}, headers: { 'retry-after': '7' } } },
+          OP,
+          SERVICE,
+        ) as BaseError
+        expect(result.statusCode).to.equal(status)
+        expect(result.metadata?.retryAfter).to.equal('7')
+      })
+    }
+
+    it('a 500 is the 502 it always was, classed upstream_5xx; a 502 keeps its code', () => {
+      const failed = handleBackendError({ statusCode: 500, data: { detail: 'boom' } }, OP, SERVICE)
+      expect(failed).to.be.instanceOf(BadGatewayError)
+      expect(causeOf(failed)).to.deep.equal({ status: 500 })
+      expect(classifyRequestError(failed, 502)).to.equal('upstream_5xx')
+      const coded = { statusCode: 502, data: { detail: { reasonCode: 'runner_start_failed', message: 'x' } } }
+      expect((handleBackendError(coded, OP, SERVICE) as BaseError).metadata?.reasonCode).to.equal('runner_start_failed')
+    })
+
+    it('an unreachable service is a 503 as without the option', () => {
+      expect(handleBackendError(new TypeError('fetch failed'), OP, SERVICE)).to.be.instanceOf(ServiceUnavailableError)
+    })
+
+    it('without the option a 401/403 keeps its class and words (the caller\'s own credential)', () => {
+      const expired = handleBackendError({ statusCode: 401, data: { detail: 'Could not validate credentials' } }, OP)
+      const refused = handleBackendError({ statusCode: 403, data: { detail: 'You do not own this' } }, OP)
+      expect(expired).to.be.instanceOf(UnauthorizedError)
+      expect(expired.message).to.equal('Could not validate credentials')
+      expect(refused).to.be.instanceOf(ForbiddenError)
+      expect(refused.message).to.equal('You do not own this')
+    })
+
+    it('an error already mapped comes back as the same instance', () => {
+      const mapped = new UnauthorizedError('already mapped')
+      expect(handleBackendError(mapped, OP, SERVICE)).to.equal(mapped)
     })
   })
 
