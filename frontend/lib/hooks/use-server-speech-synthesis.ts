@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { apiClient } from '@/lib/api';
-import { refusalMessage } from '@/lib/api/api-error';
+import { isRequestCancelledError, refusalMessage } from '@/lib/api/api-error';
 
 interface UseServerSpeechSynthesisOptions {
   /** Optional voice override (otherwise the provider default is used). */
@@ -330,6 +330,11 @@ export function useServerSpeechSynthesis(
         blob = await job.promise;
       } catch (err) {
         if (session.cancelled) return;
+        // A request the client cancelled (sign-out, account switch) ends the reading without a report.
+        if (isRequestCancelledError(err)) {
+          endSession(session, 'cancelled');
+          return;
+        }
         // The request's own failure goes along, so the caller can say the server's reason.
         endSession(session, 'error', 'speech-synthesis-failed', refusalMessage(err), err);
         return;
