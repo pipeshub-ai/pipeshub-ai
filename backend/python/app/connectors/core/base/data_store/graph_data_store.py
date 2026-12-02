@@ -1855,7 +1855,11 @@ class GraphDataStore(DataStoreProvider):
         return self.graph_provider.is_transient_error(error, explicit=explicit)
 
     def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
-        return self.graph_provider.is_transaction_timeout(error, explicit=explicit)
+        # A test double that is not a full provider has no classifier. The interface's own answer then is False.
+        classify = getattr(self.graph_provider, "is_transaction_timeout", None)
+        if not callable(classify):
+            return False
+        return classify(error, explicit=explicit) is True
 
     async def compare_and_set_indexing_status(
         self, record_ids: list[str], expected: str, new_status: str

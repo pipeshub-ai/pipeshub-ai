@@ -1932,6 +1932,37 @@ class TestExecuteInTransactionRetriesTransientFailures:
             await store.execute_in_transaction(always_times_out)
         assert provider.rollback_transaction.await_count == 2
 
+    @pytest.mark.asyncio
+    async def test_a_provider_without_a_timeout_classifier_raises_its_own_error(self) -> None:
+        class Bare:
+            logger = MagicMock()
+
+            async def begin_transaction(self, *_args: object, **_kwargs: object) -> str:
+                return "txn-1"
+
+            async def commit_transaction(self, *_args: object, **_kwargs: object) -> None:
+                return None
+
+            async def rollback_transaction(self, *_args: object, **_kwargs: object) -> None:
+                return None
+
+            def is_transient_error(self, _error: BaseException, *, explicit: bool | None = None) -> bool:
+                return False
+
+            def is_write_conflict(self, _error: BaseException) -> bool:
+                return False
+
+            def opens_explicit_transaction(self, explicit: bool | None = None) -> bool:
+                return True
+
+        store = GraphDataStore(MagicMock(), Bare())
+
+        async def failing(tx_store: object) -> None:
+            raise ConnectionError("graph database unreachable")
+
+        with pytest.raises(ConnectionError, match="unreachable"):
+            await store.execute_in_transaction(failing)
+
 
 # The exception text ArangoDB's HTTP client raised in the 2 October nightly, when an
 # SMB sync's on_new_records collided with indexing writing the same record.
