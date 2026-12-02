@@ -7942,7 +7942,7 @@ class IGraphDBProvider(ABC):
         linked from several organizations is left alone and counted."""
         raise NotImplementedError
 
-    async def relink_classified_departments(self, org_id: str, batch_size: int = 1000) -> dict:
+    async def relink_classified_departments(self, org_id: str, batch_size: int = 500) -> dict:
         """Write the ``belongsToDepartment`` edges the org's classified records lack, from the department names their current
         revision's classification kept, for records classified while the org had no departments. Returns ``{"linked": n}``.
         Only PostgreSQL ever classified without them (it seeded none before ``app.services.graph_db.departments``); the

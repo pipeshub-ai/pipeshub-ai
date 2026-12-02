@@ -26,15 +26,16 @@ if TYPE_CHECKING:
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
-RECORDS, PAGE = 20000, 1000      # every record: its completed classify state and three more steps' states; a large org decides the plan
+RECORDS, PAGE = 20000, 500      # every record: its completed classify state and three more steps' states; a large org decides the plan
 SITE = "pipeshub:graph.relink_classified_departments "
 UNDO_SITE = "pipeshub:graph.relink_classified_departments_undo "
 PARTITIONS = "SELECT relid FROM pg_partition_tree('graph.nodes'::regclass) UNION ALL SELECT relid FROM pg_partition_tree('graph.edges'::regclass)"
 
 
-@pytest.fixture
-async def classified(pg_db) -> AsyncIterator[str]:
+@pytest.fixture(params=[10, 0], ids=["other-edges", "department-edges-only"])
+async def classified(pg_db, request: pytest.FixtureRequest) -> AsyncIterator[str]:
     org = new_org()
+    others = request.param
     with in_org(org):
         await pg_db.run(lambda tx: tx.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc)
             SELECT $1, 'records', 'r' || lpad(i::text, 6, '0'), jsonb_build_object('orgId', $1::text, 'virtualRecordId', 'v' || i, 'contentRev', '1')
@@ -43,10 +44,12 @@ async def classified(pg_db) -> AsyncIterator[str]:
             SELECT $1, 'stageStates', 'v' || i || ':1:' || st, jsonb_build_object('orgId', $1::text, 'stage', st, 'status', 'COMPLETED', 'virtualRecordId', 'v' || i,
                    'rev', '1', 'output', CASE WHEN st = 'classify' THEN '{"departments": ["Sales"]}' END)
             FROM generate_series(1, $2::int) i, unnest(ARRAY['classify', 'embed', 'entities', 'parse']) st""", org, RECORDS), write=True)
-        # the org's other edges, ten a record: the planner weighs a key range of the record's edges against the size of the edge table
+        # the org's other edges, ten a record or none: the planner weighs a key range of the record's edges against the size of the edge
+        # table, and with no other edges and no statistics it read the page's edges through every department edge of the org (the page's
+        # count probe too: it is judged with the other edges, as an install has them; the undo reads no edge and is judged in both)
         await pg_db.run(lambda tx: tx.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
             SELECT $1, 'permission', 'users', 'u' || u, 'records', 'r' || lpad(i::text, 6, '0'), 'USER', '{}'::jsonb
-            FROM generate_series(1, $2::int) i, generate_series(1, 10) u""", org, RECORDS), write=True)
+            FROM generate_series(1, $2::int) i, generate_series(1, $3::int) u""", org, RECORDS, others), write=True)
         yield org
         await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org), write=True)
         await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org), write=True)
@@ -71,8 +74,11 @@ def _stage_state_reads(plan: Any) -> list[dict]:  # noqa: ANN401
 
 
 @pytest.mark.pg_table_lock           # analyses the shared nodes table and clears its statistics
-async def test_the_relink_reads_stage_states_and_probes_edges_by_key_with_and_without_statistics(pg_provider, classified, monkeypatch) -> None:
+async def test_the_relink_reads_stage_states_and_probes_edges_by_key_with_and_without_statistics(
+    pg_provider, classified, monkeypatch, request: pytest.FixtureRequest,
+) -> None:
     org = classified
+    with_other_edges = request.node.callspec.params["classified"] > 0
     ran: list[tuple] = []
     real = uow.Tx._run
 
@@ -96,14 +102,14 @@ async def test_the_relink_reads_stage_states_and_probes_edges_by_key_with_and_wi
     async def explain(tx) -> dict[str, Any]:
         out = {}
         await tx._con.execute("PREPARE q(text, text, int, bigint) AS " + sql)
-        await tx._con.execute("PREPARE u(text, text[], bigint) AS " + undo_sql)
-        ids = "ARRAY[" + ", ".join(f"'{i}'" for i in undo_args[1]) + "]::text[]"
+        await tx._con.execute("PREPARE u(text, text[], text[]) AS " + undo_sql)
+        records, departments = ("ARRAY[" + ", ".join(f"'{i}'" for i in ids) + "]::text[]" for ids in (undo_args[1], undo_args[2]))
         for mode in ("force_custom_plan", "force_generic_plan"):
             await tx._con.execute(f"SET LOCAL plan_cache_mode = {mode}")
             out[mode] = json.loads(await tx._con.fetchval(
                 f"EXPLAIN (FORMAT JSON) EXECUTE q('{args[0]}', '', {int(args[2])}, {int(args[3])})"))
             out[f"undo {mode}"] = json.loads(await tx._con.fetchval(
-                f"EXPLAIN (FORMAT JSON) EXECUTE u('{undo_args[0]}', {ids}, {int(undo_args[2])})"))
+                f"EXPLAIN (FORMAT JSON) EXECUTE u('{undo_args[0]}', {records}, {departments})"))
         await tx._con.execute("DEALLOCATE q")
         await tx._con.execute("DEALLOCATE u")
         return out
@@ -122,15 +128,21 @@ async def test_the_relink_reads_stage_states_and_probes_edges_by_key_with_and_wi
     # fixture analyses again once its rows are gone
     await _admin(f"DELETE FROM pg_statistic WHERE starelid IN ({PARTITIONS})")
     seen |= {("no statistics", mode): plan for mode, plan in (await plans()).items()}
+    # and no row counts either (tables never vacuumed or analysed): only the undo is judged here (the page statement reads the stage
+    # states through a partial index without a row count)
+    await _admin(f"UPDATE pg_class SET reltuples = -1, relpages = 0 WHERE oid IN ({PARTITIONS})")
+    seen |= {("no row counts", mode): plan for mode, plan in (await plans()).items() if "undo" in mode}
 
     for case, plan in seen.items():
         if "undo" in case[1]:
-            # the page's edges, their records and the records' stage states, each read by its key; the org's departments (a few dozen)
-            # may be read whole
-            assert not (bad := plan_gate.unkeyed(plan, "edges", r"\bfrom_id = ")), (case, bad)
+            # no edge read (it takes the page's own insert); the page's records and their stage states each read by its key; the org's
+            # departments (a few dozen) may be read whole
+            assert not plan_gate.scans(plan, "edges"), (case, [plan_gate.bounds(n) or n["Node Type"] for n in plan_gate.scans(plan, "edges")])
             unkeyed = [n for n in plan_gate.scans(plan, "nodes") if not plan_gate.keyed(n, r"\bid = ")]
             assert all(plan_gate.bounds(n) and all("'departments'" in c for _, c in plan_gate.bounds(n)) for n in unkeyed), (
                 case, [plan_gate.bounds(n) or n["Node Type"] for n in unkeyed])
+            continue
+        if not with_other_edges:
             continue
         assert not [n["Node Type"] for n in plan_gate.scans(plan, "nodes") if not plan_gate.bounds(n)], (case, "a read of graph.nodes with no index")
         reads = _stage_state_reads(plan)
