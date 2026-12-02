@@ -584,3 +584,92 @@ async def test_a_stream_opens_its_object_and_finishes_its_check_off_the_event_lo
     response = await c.stream_record(graph.records["a.py"])
     assert b"".join([chunk async for chunk in response.body_iterator]) == b"x = 1\n"
     assert seen["open"] != loop_thread and seen["finish"] != loop_thread
+
+
+def test_a_lease_does_not_wait_for_the_repository_lock_another_process_holds(world):
+    import subprocess
+    import sys
+
+    from tests.support.read_while_held import returns_while_held
+
+    push(world, **{"a.py": "abc\n"})
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import fcntl,os,sys\nfd=os.open(sys.argv[1],os.O_RDWR|os.O_CREAT)\nfcntl.flock(fd,fcntl.LOCK_EX)\nprint('held',flush=True)\nsys.stdin.readline()", str(world.dir / ".repo.lock")],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+
+        def release():
+            holder.stdin.write("\n")
+            holder.stdin.flush()
+
+        lease_id, g = returns_while_held(lambda: world.pin_lease(60), release)
+        assert lease_id >= 1 and g >= 0
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+def test_a_database_that_goes_while_a_write_opens_is_a_missing_repository_not_an_io_error(world, monkeypatch):
+    import sqlite3
+
+    from app.connectors.sources.local_repo.manifest_db import ManifestDB
+
+    push(world, **{"a.py": "abc\n"})
+    db = world._db()
+
+    def vanish(conn):
+        world.destroy()
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(ManifestDB, "_count_objects", staticmethod(vanish))
+    with pytest.raises(FileNotFoundError), db.tx():
+        pass
+
+
+async def test_a_resend_request_for_a_file_that_left_the_repository_is_forgotten(world, monkeypatch):
+    push(world, **{"a.py": "x = 1\n", "b.py": "y = 2\n"})
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
+    c, graph = connector()
+    await c.run_sync()
+    world._object(sha("x = 1\n")).unlink()
+    assert world.repair_objects() == 1 and "a.py" in world.resend_paths()
+    world.diff([], False, ["a.py"])  # the file is removed before the sync that would have sent it again
+    world.commit()
+    await c.run_sync()
+    assert world.resend_paths() == set()
+
+
+async def test_a_stream_cancelled_while_its_object_is_being_opened_does_not_leak_the_descriptor(world, monkeypatch):
+    import asyncio
+    import os
+    import threading
+
+    push(world, **{"a.py": "x = 1\n"})
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
+    c, graph = connector()
+    await c.run_sync()
+    before = len(os.listdir("/proc/self/fd"))
+    entered, go = threading.Event(), threading.Event()
+    real = c._open_for_reading
+
+    def slow(rel):
+        entered.set()
+        assert go.wait(20)
+        return real(rel)
+
+    monkeypatch.setattr(c, "_open_for_reading", slow)
+    for _ in range(3):
+        entered.clear()
+        task = asyncio.create_task(c.stream_record(graph.records["a.py"]))
+        await asyncio.to_thread(entered.wait, 20)  # the worker thread is inside the open
+        task.cancel()
+        go.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        go.clear()
+    for _ in range(100):  # the worker threads finish, and the callbacks close what they opened
+        if len(os.listdir("/proc/self/fd")) <= before and not getattr(c, "_opened", {}):
+            break
+        await asyncio.sleep(0.02)
+    assert len(os.listdir("/proc/self/fd")) <= before and not getattr(c, "_opened", {})

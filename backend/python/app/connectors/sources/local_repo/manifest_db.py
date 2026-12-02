@@ -262,8 +262,10 @@ class ManifestDB:
                 if repair is None:
                     return conn
                 conn.execute("ROLLBACK")
-            except BaseException:
+            except BaseException as exc:
                 conn.close()
+                if isinstance(exc, sqlite3.OperationalError) and not self.path.is_file():
+                    raise FileNotFoundError(str(self.path)) from exc  # the database went while it was opened (a removed repository): not a fault of the database
                 raise
             conn.close()
             repair()

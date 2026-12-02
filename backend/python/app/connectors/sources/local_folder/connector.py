@@ -9,6 +9,7 @@ Filesystem watching is not implemented: a scheduled rescan is cheap with the man
 """
 
 import asyncio
+import contextlib
 import json
 import mimetypes
 import os
@@ -646,6 +647,24 @@ class FolderConnector(BaseConnector):
         return await self._delete([x for x in (stored or ()) if x not in seen_ids])
 
     # ---------------------------------------------------------- content
+    async def _open_off_loop(self, rel: str) -> int:
+        """``_open_for_reading`` in a worker thread. A request cancelled while the thread works still gets the descriptor it opens, and it is closed
+        there: nothing is left to close it."""
+        opening = asyncio.ensure_future(asyncio.to_thread(self._open_for_reading, rel))
+        try:
+            return await asyncio.shield(opening)
+        except asyncio.CancelledError:
+            def discard(done: asyncio.Future[int]) -> None:
+                if done.cancelled() or done.exception() is not None:
+                    return
+                fd = done.result()
+                getattr(self, "_opened", {}).pop(fd, None)
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+
+            opening.add_done_callback(discard)
+            raise
+
     async def stream_record(
         self, record: Record, user_id: str | None = None, convertTo: str | None = None
     ) -> StreamingResponse:
@@ -658,7 +677,7 @@ class FolderConnector(BaseConnector):
         # The id is NFC; the disk name may be NFD (macOS-created files on Linux).
         for cand in (rel, unicodedata.normalize("NFD", rel)):
             try:
-                fd = await asyncio.to_thread(self._open_for_reading, cand)  # it may read repository state: not on the shared loop
+                fd = await self._open_off_loop(cand)  # it may read repository state: not on the shared loop
                 break
             except scan.PathRefused as exc:
                 last = exc

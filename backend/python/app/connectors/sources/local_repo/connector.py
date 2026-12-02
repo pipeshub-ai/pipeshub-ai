@@ -146,8 +146,10 @@ class LocalRepoConnector(FolderConnector):
         self._resend = {scan.safe_name(p): p for p in repo.resend_paths()}
         self._resend_done = set()  # the requests whose file was read and decided this run
         rows = repo.snapshot_entries(g)
-        return [e for e in snapshot_walk.entries(rows, lambda folder: self._read_ignore_file(repo, g, folder), self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES)
-                if _ext_allowed(e.rel, sync_filters)]
+        entries = [e for e in snapshot_walk.entries(rows, lambda folder: self._read_ignore_file(repo, g, folder), self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES)
+                   if _ext_allowed(e.rel, sync_filters)]
+        self._resend_done |= set(self._resend) - {e.rel for e in entries}  # a request for a file that is no longer listed has nothing to be sent again: forgotten
+        return entries
 
     @staticmethod
     def _read_ignore_file(repo: store.Repo, g: int, folder: str) -> str | None:
