@@ -135,7 +135,11 @@ from app.utils.llm import get_embedding_model_config, get_llm, get_llm_for_role
 from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import enhance_tables_with_llm
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from app.utils.user_errors import SCANNED_DOCUMENT_NEEDS_OCR, text_file_too_large
+from app.utils.user_errors import (
+    SCANNED_DOCUMENT_NEEDS_OCR,
+    text_file_too_large,
+    unreadable_pages_note,
+)
 
 if TYPE_CHECKING:
     from app.modules.pipeline.ingress import StageIngress
@@ -630,6 +634,7 @@ class Processor:
 
             if provider == OCRProvider.VLM_OCR.value:
                 pages = ocr_result.get("pages", [])
+                unreadable_pages = ocr_result.get("unreadable_pages") or []
                 self.logger.debug(f"Processing {len(pages)} pages from VLM OCR")
 
                 # Phase 1: Parse all pages with Docling (no LLM calls yet)
@@ -717,6 +722,9 @@ class Processor:
                 ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
                 pipeline = self._pipeline()
                 await pipeline.apply(ctx)
+
+                if unreadable_pages:
+                    await self._note_unreadable_pages(recordId, unreadable_pages)
 
                 # Signal indexing complete
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -2686,6 +2694,16 @@ class Processor:
                 doc_id=recordId,
                 details={"error": str(e)},
             ) from e
+
+    async def _note_unreadable_pages(self, recordId: str, pages: list[int]) -> None:
+        """Say on the record which pages OCR could not read whole; marked fresh so the end of the run keeps it."""
+        self.__dict__.setdefault("fallback_noted", set()).add(recordId)
+        try:
+            await self.graph_provider.update_node(
+                recordId, CollectionNames.RECORDS.value, {"indexingNote": unreadable_pages_note(pages)},
+            )
+        except Exception as exc:
+            self.logger.warning("Could not note the unread pages of %s: %s", recordId, type(exc).__name__)
 
     async def _read_as_text(
         self, recordName: str, recordId: str, text: str, virtual_record_id: str, extension: str,
