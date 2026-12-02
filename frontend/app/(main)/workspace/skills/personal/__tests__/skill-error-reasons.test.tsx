@@ -27,6 +27,7 @@ vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => null }
 vi.mock('@/app/components/ui/service-gate', () => ({
   ServiceGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock('@/lib/hooks/use-feature-flag-guard', () => ({ useFeatureFlagGuard: () => ({ ready: true }) }));
 
 const { useAuthStore } = await import('@/lib/store/auth-store');
@@ -153,6 +154,34 @@ describe('skill editor › save that lost a race', () => {
     expect(screen.queryByDisplayValue('Reads PDFs')).toBeNull();
   });
 
+  it('a Reload takes the sharing scope saved elsewhere, so choosing "Only you" again is saved', async () => {
+    const command = { ...SKILL, invocation: { user: true, model: true }, scope: 'personal' };
+    const reloaded = { ...command, scope: 'org', updatedAt: CONFLICT_FIELDS.currentUpdatedAt };
+    const api = fakeApi({
+      [`GET ${BASE}/${NAME}`]: [{ status: 200, data: command }, { status: 200, data: reloaded }],
+      [`GET ${BASE}/commands/share-targets`]: { status: 200, data: { org: true, teams: [] } },
+      [`PUT ${BASE}/${NAME}`]: [{ status: 409, data: { detail: { message: CONFLICT_MESSAGE, ...CONFLICT_FIELDS } } }, { status: 200, data: reloaded }],
+      [`POST ${BASE}/${NAME}/publish`]: { status: 200, data: {} },
+      [`GET ${BASE}`]: { status: 200, data: { skills: [reloaded] } },
+    });
+    renderInTheme(<SkillEditorPanel />);
+    act(() => useSkillsStore.getState().openEditEditor(NAME));
+    await screen.findByDisplayValue('Reads PDFs');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(shown().map((t) => t.action)).toEqual(['Reload']));
+    act(() => useToastStore.getState().toasts[0].action!.onClick!());
+    await waitFor(() => expect(api.count(`GET ${BASE}/${NAME}`)).toBe(2));
+    act(() => useSkillsStore.getState().setEditorTab('command'));
+
+    await waitFor(() =>
+      expect((screen.getByRole('radio', { name: 'Everyone in your organization' }) as HTMLButtonElement).getAttribute('data-state')).toBe('checked')
+    );
+    fireEvent.click(screen.getByRole('radio', { name: 'Only you' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.count(`POST ${BASE}/${NAME}/publish`)).toBe(1));
+    expect(api.sent.find((r) => r.method === 'POST')?.body).toEqual({ scope: 'personal' });
+  });
+
   it("any other refusal keeps the server's reason under the editor's title", async () => {
     await openEditorAndSave({
       status: 400,
@@ -246,6 +275,44 @@ describe('danger zone › the confirm that unassigns is a fresh one', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(api.count(`DELETE ${BASE}/${NAME}`)).toBe(1);
+  });
+});
+
+describe('danger zone › a usage read that settles after a refusal', () => {
+  it('does not erase the agents the refusal named, so the next confirm unassigns them', async () => {
+    let failUsage: () => void = () => {};
+    const api = fakeApi({
+      [`GET ${BASE}/${NAME}/usage`]: () =>
+        new Promise((resolve) => {
+          failUsage = () => resolve({ status: 503, data: { error: { code: 'HTTP_SERVICE_UNAVAILABLE', message: 'Try again' } } });
+        }),
+      [`DELETE ${BASE}/${NAME}`]: [
+        { status: 409, data: { detail: { message: 'in use', usedByAgents: [{ id: 'ag-1', name: 'Payroll' }], requiredBySkills: [] } } },
+        { status: 200, data: { status: 'success' } },
+      ],
+    });
+    const onDone = vi.fn();
+    renderInTheme(<DangerZone skillName={NAME} onDone={onDone} nestedHost={null} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(api.count(`GET ${BASE}/${NAME}/usage`)).toBe(1));
+    const confirm = async () => {
+      fireEvent.change(await screen.findByRole('textbox'), { target: { value: NAME } });
+      const buttons = screen.getAllByRole('button', { name: 'Delete' });
+      fireEvent.click(buttons[buttons.length - 1]);
+    };
+
+    await confirm();
+    expect(await screen.findByText(/This skill is assigned to: Payroll\./)).toBeTruthy();
+    await act(async () => {
+      failUsage();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(screen.getByText(/This skill is assigned to: Payroll\./)).toBeTruthy();
+
+    await confirm();
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+    const deletes = api.sent.filter((r) => r.method === 'DELETE');
+    expect(deletes.map((r) => r.config.params)).toEqual([{ detach: false }, { detach: true }]);
   });
 });
 

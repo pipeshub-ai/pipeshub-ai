@@ -644,13 +644,20 @@ export function DangerZone({
     }
   }, [reason, replacedBy, busy, skillName, onDone, t]);
 
+  // Bumped when the dialog opens and when a refusal supplies the usage: a usage read that settles
+  // after either is stale and must not replace (or erase) what the refusal said.
+  const usageGenerationRef = useRef(0);
+
   const openDelete = useCallback(async () => {
     setShowDelete(true);
+    const generation = ++usageGenerationRef.current;
+    let read: SkillUsage | null;
     try {
-      setUsage(await SkillsApi.getUsage(skillName));
+      read = await SkillsApi.getUsage(skillName);
     } catch {
-      setUsage(null);
+      read = null;
     }
+    if (usageGenerationRef.current === generation) setUsage(read);
   }, [skillName]);
 
   const handleDelete = useCallback(async () => {
@@ -670,6 +677,7 @@ export function DangerZone({
       }
       // Someone assigned or required it since the dialog opened: the dialog now shows who, and a
       // second confirm unassigns it from those agents (a skill another skill requires stays refused).
+      usageGenerationRef.current += 1;
       setUsage(inUse);
       setConfirmRound((round) => round + 1);
       toast.error(t('workspace.skills.toasts.deleteError'), {
