@@ -299,6 +299,16 @@ _EXT_HINT_OVERRIDES: dict[str, str] = {
 }
 
 
+def requeue_extensions_since(version: int) -> frozenset[str] | None:
+    """The extensions a re-queue from registry *version* must look at, or None when it must look at every refused record.
+
+    When no type became indexable or routed after *version*, the only news is an extension an existing type gained
+    (``EXTENSION_ADDED_IN``): a refused record of any other extension is as it was, and stays so."""
+    if any(max(ft.since, ft.route_since) > version for ft in FILE_TYPES):
+        return None
+    return frozenset(ext for ext, added in EXTENSION_ADDED_IN.items() if added > version)
+
+
 def _offer(**kw: object) -> FileType:
     """An indexable type the extension filter offers."""
     return FileType(**{"ext_indexable": True, "filter": FilterRole.OFFER, "preview": True, **kw})  # type: ignore[arg-type]

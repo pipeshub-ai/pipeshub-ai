@@ -350,3 +350,19 @@ async def test_a_repository_line_span_source_is_read_by_the_code_reader_not_the_
     """An .idl has a line-span language, so it is code with no symbols (as the registry says), not a data or text file."""
     routed = await _routed_as("CODE_FILE", "idl", "text/plain", connector, b"interface A {\n * x\n};\n")
     assert routed == ["process_code_document"]
+    from app.modules.pipeline import parser_identity as pi
+
+    for service in (False, True):  # the label is not the lines reader's: the code reader builds this record
+        assert pi.parser_key("text/plain", "idl", "a.idl", "CODE_FILE", service=service, connector_name=connector) is None
+
+
+@pytest.mark.parametrize("mime", [None, "text/plain", "text/markdown", "application/json", "application/yaml", "image/png"])
+def test_a_markdown_extension_is_labelled_as_md_is_whatever_its_stored_mime(mime: str | None) -> None:
+    """`.markdown` is `.md`'s other name: the parsing service and the identity key read it exactly as they read `.md`."""
+    from app.config import file_types
+    from app.modules.pipeline import parser_identity as pi
+
+    assert file_types.parse_format(mime, "markdown") == file_types.parse_format(mime, "md")
+    for service in (False, True):
+        assert pi.parser_key(mime, "markdown", "a.markdown", "FILE", service=service) == \
+            pi.parser_key(mime, "md", "a.md", "FILE", service=service)

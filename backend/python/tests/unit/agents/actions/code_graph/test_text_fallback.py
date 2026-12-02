@@ -268,15 +268,24 @@ def test_a_line_indented_past_a_window_keeps_its_indentation() -> None:
 
 
 def test_a_long_line_is_scanned_for_text_once_however_many_windows_it_spans() -> None:
-    from unittest.mock import patch
+    import sys
 
     from app.modules.parsers.text import plain_text_parser as parser
 
     text = " " * (parser.WINDOW_CHARS * 50) + "x\nnext\n"  # one line over 50 windows, then one more line, then the end
-    calls: list[int] = []
-    real = parser._has_text
-    with patch.object(parser, "_has_text", lambda line: calls.append(len(line)) or real(line)):
+    calls = 0
+
+    def count(frame, event, arg) -> None:
+        nonlocal calls
+        if event == "c_call" and getattr(arg, "__name__", "") in ("strip", "lstrip", "rstrip"):
+            calls += 1
+
+    sys.setprofile(count)
+    try:
         windows = parser._numbered_windows(text)
+    finally:
+        sys.setprofile(None)
     assert len(windows) > 50
-    assert len(calls) == len(text.split("\n"))  # once per line, not once per window
+    # Three scans close a window, one scans a line: a scan per window of a long line would be over this.
+    assert calls <= 3 * len(windows) + len(text.split("\n")), calls
     assert "".join(w for _, w in windows) == text.rstrip("\n")
