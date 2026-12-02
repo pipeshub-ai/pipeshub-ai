@@ -23,7 +23,7 @@ export default function GlobalError({ error, reset }: { error: Error & { digest?
       <body style={{ backgroundColor: 'var(--surface-raised)' }}>
         <I18nextProvider i18n={i18n}>
           <ThemeProvider>
-            <ErrorFallback error={error} reset={reset} />
+            <ErrorFallback error={error} reset={reset} documentNavigation />
           </ThemeProvider>
         </I18nextProvider>
       </body>

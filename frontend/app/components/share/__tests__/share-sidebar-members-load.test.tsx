@@ -15,6 +15,7 @@ vi.mock('../api', () => ({ ShareCommonApi: { listUserTeams, getAllUsers: vi.fn(a
 
 import { ShareSidebar } from '../share-sidebar';
 import type { ShareAdapter, SharedMember } from '../types';
+import { ErrorType, type ProcessedError } from '@/lib/api/api-error';
 
 const MEMBERS: SharedMember[] = [
   { id: 'u1', type: 'user', name: 'Walter Writer', role: 'WRITER', isOwner: false, isCurrentUser: false },
@@ -159,6 +160,27 @@ describe('share sidebar members, refresh after a share fails', () => {
     await act(async () => firstRead(MEMBERS));
     await waitFor(() => expect(failed()).toBeTruthy());
     expect(screen.queryByText('Walter Writer')).toBeNull();
+  });
+});
+
+describe('share sidebar members, refresh after a share succeeds', () => {
+  it('drops the earlier load failure once the refreshed list arrives', async () => {
+    const loadFailed: ProcessedError = { type: ErrorType.SERVER_ERROR, message: 'Server error. Please try again later.', statusCode: 500 };
+    const users = { users: [{ id: 'u9', name: 'Pat Picker', email: 'p@x.com', isInOrg: true }], totalCount: 1 };
+    const a = adapter({
+      getSharedMembers: vi.fn().mockRejectedValueOnce(loadFailed).mockResolvedValueOnce(MEMBERS),
+      share: vi.fn().mockResolvedValue(undefined),
+      getSharingUsersPaginated: vi.fn().mockResolvedValue(users),
+    });
+    renderInTheme(sidebar(a));
+    await waitFor(() => expect(failed()).toBeTruthy());
+
+    // The suggestions loaded, so sharing still works; its refresh brings the list back.
+    fireEvent.click(await screen.findByText('Pat Picker'));
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+
+    expect(await screen.findByText('Walter Writer')).toBeTruthy();
+    expect(failed()).toBeNull();
   });
 });
 
