@@ -455,6 +455,11 @@ export interface ComposerInputExtension {
   resolveSend(message: string, resubmit: () => void): { text: string; extra?: ComposerSendExtra } | null;
   /** Rendered under the composer field. */
   overlay: ReactNode;
+  /**
+   * What the empty field teaches after its placeholder, one hint at a time (`useRotatingHint`): `list` follows the
+   * plain chat's own hints, or replaces them with `only`. Unset: the plain chat's hints alone.
+   */
+  hints?: { list: readonly string[]; only?: boolean };
 }
 
 export interface ComposerFieldProps extends ComposerInputProps {
