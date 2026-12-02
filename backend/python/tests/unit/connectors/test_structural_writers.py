@@ -637,7 +637,7 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
         "permission and is-of-type edges of conversation attachments: no connector, never stamped"
     ),
     # the organisation-to-app edge of a new connector instance
-    ("app/connectors/core/registry/connector_registry.py", "update_node"): "the permissionModel of a connector instance (an app), not of a record group",
+    ("app/connectors/core/registry/connector_registry.py", "update_node_fields_if_match"): "the permissionModel of a connector instance (an app), written only while its access limit is still the one read; not of a record group",
     ("app/connectors/core/registry/connector_registry.py", "batch_create_edges"): "the organisation-to-app edge of a new connector instance",
     # the text is a docstring that names batch_create_edges; the edges it describes are permission and type edges
     ("app/agents/agent_loop/artifact_store.py", "batch_create_edges"): "a docstring; the edges are permission and is-of-type edges",
