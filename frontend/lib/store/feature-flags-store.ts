@@ -44,6 +44,8 @@ interface FeatureFlagsState {
 
 interface FeatureFlagsActions {
   fetchFlags: () => Promise<void>;
+  /** Reads the flags again when the last answer is older than `maxAgeMs`. */
+  refreshIfStale: (maxAgeMs: number) => Promise<void>;
 }
 
 export type FeatureFlagsStore = FeatureFlagsState & FeatureFlagsActions;
@@ -52,6 +54,10 @@ const EFFECTIVE_FLAGS_URL =
   '/api/v1/configurationManager/platform/feature-flags/effective';
 
 let fetchPromise: Promise<void> | null = null;
+/** When the server last answered with the flags (0 = never). */
+let lastAnsweredAt = 0;
+/** When refreshIfStale last asked (0 = never), so a failing read is not retried on every focus. */
+let lastStaleRefreshAt = 0;
 
 /**
  * The waits before each retry of a failed read (UIADOPT1-FU-1): a transient network error on first load, such as
@@ -152,6 +158,7 @@ export const useFeatureFlagsStore = create<FeatureFlagsStore>()(
               state.retrying = false;
             });
             attempt = 0;
+            lastAnsweredAt = Date.now();
           } catch {
             // Mark the load as finished rather than leaving `flags` null forever.
             // An indefinite `null` would permanently block pages that wait for
@@ -183,6 +190,13 @@ export const useFeatureFlagsStore = create<FeatureFlagsStore>()(
           fetchPromise = null;
         }
       },
+
+      refreshIfStale: async (maxAgeMs: number) => {
+        const now = Date.now();
+        if (now - lastAnsweredAt < maxAgeMs || now - lastStaleRefreshAt < maxAgeMs) return;
+        lastStaleRefreshAt = now;
+        await useFeatureFlagsStore.getState().fetchFlags();
+      },
     })),
     { name: 'FeatureFlagsStore' },
   ),
@@ -192,6 +206,8 @@ export const useFeatureFlagsStore = create<FeatureFlagsStore>()(
 // own through HealthGate. A switch to another org keeps the app on screen, so it loads them here.
 onSessionEnd(({ refetch }) => {
   fetchPromise = null;
+  lastAnsweredAt = 0;
+  lastStaleRefreshAt = 0;
   generation += 1;
   attempt = 0;
   if (retryTimer) clearTimeout(retryTimer);
