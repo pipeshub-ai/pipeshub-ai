@@ -505,6 +505,36 @@ describe("a bare error toast right after the API client's error toast", () => {
     });
   });
 
+  it('a second fold that sets only a duration keeps the close button an earlier fold turned off', () => {
+    const id = apiToast();
+    expect(toast.error('Failed to rename project', { showCloseButton: false })).toBe(id);
+    expect(toast.error('Failed to save project', { duration: 10_000 })).toBe(id);
+    expect(showing()[0]).toMatchObject({
+      id,
+      title: 'Failed to save project',
+      duration: 10_000,
+      showCloseButton: false,
+      description: 'A project named Ops already exists. Reference: r1',
+    });
+  });
+
+  it("toast.promise folding a duration over an earlier fold keeps that fold's close button", async () => {
+    let fail: (e: unknown) => void = () => {};
+    const work = toast.promise(new Promise((_, reject) => { fail = reject; }), {
+      loading: 'Renaming…',
+      success: 'Renamed',
+      error: 'Failed to rename project',
+      errorOptions: { duration: 10_000 },
+    });
+    const err = new Error('conflict');
+    const apiId = apiToast();
+    expect(toast.error('Failed to save project', { showCloseButton: false })).toBe(apiId);
+    markErrorToasted(err, apiId);
+    fail(err);
+    await expect(work).rejects.toThrow('conflict');
+    expect(showing()[0]).toMatchObject({ id: apiId, title: 'Failed to rename project', duration: 10_000, showCloseButton: false });
+  });
+
   it("toast.promise over the API toast for its error keeps errorOptions' close button and screen edge", async () => {
     let fail: (e: unknown) => void = () => {};
     const work = toast.promise(new Promise((_, reject) => { fail = reject; }), {

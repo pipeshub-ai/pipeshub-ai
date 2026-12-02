@@ -134,18 +134,23 @@ function apiToastToFoldInto(toast: NewToast): string | null {
 /**
  * What a caller's toast brings to the API toast it is folded into: its title,
  * and the icon, lifetime (`duration: null` keeps it up), close button and screen
- * edge it set. The API toast's description stays.
+ * edge it set. The API toast's description stays, and so does a close button an
+ * earlier fold set when this one does not say.
  */
 function foldedUpdate(
+  foldInto: string,
   title: string,
   options: Pick<ToastOptions, 'icon' | 'duration' | 'showCloseButton' | 'placement'> | undefined,
 ): Partial<Omit<Toast, 'id' | 'createdAt'>> {
+  const current = useToastStore.getState().toasts.find((t) => t.id === foldInto);
+  const showCloseButton = options?.showCloseButton ?? current?.showCloseButton;
   return {
     title,
     ...(options?.icon ? { icon: options.icon } : {}),
-    ...(options?.showCloseButton !== undefined ? { showCloseButton: options.showCloseButton } : {}),
+    ...(showCloseButton !== undefined ? { showCloseButton } : {}),
     ...(options?.placement ? { placement: options.placement } : {}),
-    // Re-stating the variant restarts the clock with this duration.
+    // Re-stating the variant restarts the clock with this duration. It would also
+    // reset an omitted close button, which is why the current one is carried above.
     ...(options?.duration !== undefined ? { variant: 'error' as const, duration: options.duration } : {}),
   };
 }
@@ -269,7 +274,7 @@ export const useToastStore = create<ToastStore>()(
       addToast: (toastData) => {
         const foldInto = apiToastToFoldInto(toastData);
         if (foldInto) {
-          get().updateToast(foldInto, foldedUpdate(toastData.title, toastData));
+          get().updateToast(foldInto, foldedUpdate(foldInto, toastData.title, toastData));
           return foldInto;
         }
         const id = generateId();
@@ -593,7 +598,7 @@ export const toast = {
       // that toast takes this title, rather than a bare title replacing it.
       const shownId = errorToastIdOf(err);
       if (shownId && isToastActive(shownId) && !ownDescription && !errorOptions?.action) {
-        toast.update(shownId, foldedUpdate(errorMessage, errorOptions));
+        toast.update(shownId, foldedUpdate(shownId, errorMessage, errorOptions));
         toast.dismiss(id);
         throw err;
       }
