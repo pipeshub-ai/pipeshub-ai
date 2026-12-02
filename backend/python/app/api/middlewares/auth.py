@@ -34,6 +34,7 @@ from app.api.middlewares.token_policy import (
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
 from app.core.org_context import OrgContext, set_request_context
+from app.utils import error_class
 from app.utils.logging_fields import log_once
 from app.utils.request_context import get_context as get_request_context
 from app.utils.request_context import set_context_org
@@ -269,6 +270,7 @@ async def isJwtTokenValid(request: Request) -> dict:
         except Exception as e:
             # An outage is retried; any other failed read is a config fault, never the token's.
             raise_if_unavailable(e)
+            error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
             raise ValueError("Secret keys configuration could not be read") from e
 
         if not secret_keys:
@@ -328,7 +330,7 @@ async def isJwtTokenValid(request: Request) -> dict:
             status.HTTP_500_INTERNAL_SERVER_ERROR, "Authentication configuration error", reason="auth_config",
         ) from e
     except Exception as e:
-        logger.error(f"Unexpected error during authentication: {e}", exc_info=True)
+        error_class.log_failure(logger, "auth.unexpected_error", e, error_class="internal", include_error_text=False)
         raise _invalid_credentials("auth_error") from e
 
 
@@ -364,7 +366,7 @@ async def authMiddleware(request: Request) -> Request:
         raise e
     except Exception as e:
         raise_if_unavailable(e)
-        logger.error(f"Unexpected error in authentication middleware: {e}", exc_info=True)
+        error_class.log_failure(logger, "auth.unexpected_error", e, error_class="internal", include_error_text=False)
         raise AuthRejected(status.HTTP_401_UNAUTHORIZED, "Not authenticated", reason="auth_error", headers=_BEARER) from e
 
     return request

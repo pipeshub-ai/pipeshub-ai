@@ -142,9 +142,9 @@ SUPPORT: dict[str, tuple[str, ...]] = {
     # R49-PLAN (ADR-MEM-01 D7): a memory kept for one conversation, on the loop paths whose runs the person starts.
     "memory.session": ("assistant.agent", "agent.quick", "assistant.mode"),
     # ADR-MEM-04: "forget that" asks its person on a card; denied it keeps the memory, allowed it forgets it for good.
-    # MEM04-FU-1: the turn's own chat model is offered it, before any hand-off; an engine or a child never is (deep
-    # mode's coordinator holds only its planning tools: MEM04-FU-2).
-    "memory.forget": ("assistant.agent", "agent.quick", "assistant.mode", "job.opencode", "job.codex",
+    # MEM04-FU-1/2: the turn's own chat model is offered it (deep mode's coordinator too), before any hand-off; an
+    # engine or a child never is.
+    "memory.forget": ("assistant.agent", "agent.quick", "assistant.mode", "agent.deep", "job.opencode", "job.codex",
                       "job.claude_code", "job.acp-opencode", "job.acp-gemini", "job.acp-goose", "job.acp-qwen",
                       "job.acp-dsh"),
     "memory": ("assistant.agent", "agent.quick", "agent.deep", "job.opencode", "job.codex", "job.claude_code",
