@@ -1,4 +1,4 @@
-"""The include rule and the truncated-walk viability test equal git's pathspec selection (TC-4, TC-5, TC-19 rows).
+"""The include rule and the truncated-walk viability test equal git's pathspec selection (rows).
 
 Oracle: ``GIT_INDEX_FILE=<tmp> git read-tree <sha>`` then ``git ls-files -- ':(top,glob)<spec>' ':(top,glob)<spec>/**'``.
 Generators draw wildcard specs, classes and ``?`` against multi-byte names (2, 3, 4 bytes, NFC and NFD).

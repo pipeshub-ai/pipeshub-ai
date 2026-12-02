@@ -51,7 +51,7 @@ async def test_only_included_paths_are_indexed_and_roots_are_anchored(world, rep
 
 
 async def test_changing_the_list_prunes_what_it_drops_and_sends_the_delete_events(world, repo) -> None:
-    """TC-17 / TC-18: the removed records leave the graph, and a deleteRecord event is sent for each, the message that makes
+    """the removed records leave the graph, and a deleteRecord event is sent for each, the message that makes
     the indexing side remove their vectors."""
     world.set_includes([f"{repo.full_name}:src/", f"{repo.full_name}:docs/"])
     await world.sync()
@@ -78,7 +78,7 @@ async def test_changing_the_list_prunes_what_it_drops_and_sends_the_delete_event
 
 
 async def test_an_include_that_matches_nothing_deletes_nothing_and_does_not_advance(world, repo) -> None:
-    """TC-14: a typo must not wipe the repository (REST mode used to delete everything) nor be remembered as success."""
+    """a typo must not wipe the repository (REST mode used to delete everything) nor be remembered as success."""
     await world.sync()
     before = await _code(world)
     cp_before = await world.checkpoint(f"{repo.id}-code-repository")

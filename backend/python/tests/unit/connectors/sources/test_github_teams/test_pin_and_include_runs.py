@@ -121,6 +121,47 @@ class TestPinnedRuns:
         sync._full_sync.assert_not_awaited()
         assert _checkpoint(c)["default_branch"] == "pin:v2"
 
+    @pytest.mark.parametrize("filters", [{"includes": ["acme/widgets:chrome/"]}, {"excludes": ["docs/"]}], ids=["include", "exclude"])
+    async def test_moving_the_pin_under_path_filters_takes_a_guarded_full_listing_not_the_difference(self, filters: dict) -> None:
+        """A difference sync has no "selects nothing" guard: moved to a commit that lacks the included folder it deleted every record under it,
+        where a full listing refuses and removes nothing."""
+        git = _git()
+        c = _connector(
+            git, _filters(pins=["acme/widgets@v2"], **filters), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"},
+        )
+        sync = _sync(c)
+
+        assert await sync.run(make_repo()) is True
+
+        sync._full_sync.assert_awaited_once()
+        assert sync._full_sync.await_args.args[1] == B
+        sync._incremental_sync.assert_not_awaited()
+        assert _checkpoint(c)["default_branch"] == "pin:v2"
+
+    async def test_a_refused_move_under_an_include_keeps_the_checkpoint_and_deletes_nothing(self) -> None:
+        git = _git()
+        c = _connector(
+            git, _filters(pins=["acme/widgets@v2"], includes=["acme/widgets:chrome/"]),
+            checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"},
+        )
+        sync = _sync(c)
+        sync._full_sync = AsyncMock(return_value=False)  # the guard refused: chrome/ selects no file at v2
+        assert await sync.run(make_repo()) is False
+        sync._incremental_sync.assert_not_awaited()
+        assert _checkpoint(c)["last_commit_sha"] == A and _checkpoint(c)["default_branch"] == "pin:v1"
+
+    async def test_a_move_to_the_same_commit_under_path_filters_needs_no_listing(self) -> None:
+        git = _git()
+        git.refs["tags/v1b"] = ("commit", A)
+        c = _connector(
+            git, _filters(pins=["acme/widgets@v1b"], includes=["acme/widgets:chrome/"]),
+            checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"},
+        )
+        sync = _sync(c)
+        assert await sync.run(make_repo()) is True
+        sync._full_sync.assert_not_awaited()
+        sync._incremental_sync.assert_not_awaited()
+
     async def test_a_pin_that_cannot_be_applied_keeps_the_records_and_reads_nothing_else(self) -> None:
         git = _git()
         c = _connector(git, _filters(pins=["acme/widgets@v9"]), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"})
@@ -403,12 +444,21 @@ class TestRefOutsideARun:
             await ReposSync(c).ref_of(make_repo())
 
     async def test_a_tag_whose_name_is_forty_hex_characters_is_read_after_a_restart_with_no_proof(self) -> None:
-        # ``resolve`` accepts such a tag and writes no containment proof (only a commit id has one); the read outside a run must reach the tag lookup.
+        # ``resolve`` accepts such a tag (when no commit has that id) and writes no containment proof; the read outside a run must reach the tag lookup.
         git = _git()
-        git.refs[f"tags/{C}"] = ("commit", A)
-        c = _connector(git, _filters(pins=[f"acme/widgets@{C}"]))
+        d = "d" * 40  # not a commit of this repository
+        git.refs[f"tags/{d}"] = ("commit", A)
+        c = _connector(git, _filters(pins=[f"acme/widgets@{d}"]))
         c.record_sync_point.read_sync_point = AsyncMock(return_value=None)
         assert await ReposSync(c).ref_of(make_repo()) == A
+
+    async def test_a_forty_hex_name_that_is_a_commit_and_a_tag_is_the_commit_as_in_a_run_so_it_fails_closed_without_proof(self) -> None:
+        git = _git()
+        git.refs[f"tags/{C}"] = ("commit", A)  # C is a commit of this repository, and a tag of the same name points elsewhere
+        c = _connector(git, _filters(pins=[f"acme/widgets@{C}"]))
+        c.record_sync_point.read_sync_point = AsyncMock(return_value=None)
+        with pytest.raises(PinError):
+            await ReposSync(c).ref_of(make_repo())  # never the tag's commit A: the run syncs C
 
     async def test_a_pin_whose_ref_was_edited_is_not_read_on_the_old_refs_proof(self) -> None:
         # ``S~release/a`` proved, then edited to ``S~release/b``: no sync point is deleted by that save, and the new ref has not been shown to contain S.
@@ -555,7 +605,7 @@ class TestRefOutsideARun:
         record = SimpleNamespace(
             id="r1", external_record_group_id="1001-code-repository", file_path="src/a.py", file_hash=None, size_in_bytes=None, commit_sha=B,
         )
-        with pytest.raises(Exception):  # noqa: B017 - the final 404 is the point; the requests made are what is asserted
+        with pytest.raises(Exception):
             await sync.fetch_code_file_content(record)
         # Both reads ask for the record's commit B, never the pin's commit A and never the branch; the second goes to the new name.
         assert calls == [("widgets", "src/a.py", B), ("renamed", "src/a.py", B)]
@@ -564,7 +614,7 @@ class TestRefOutsideARun:
 
 class TestAnUnreadableStoredEntry:
     async def test_the_repository_it_names_is_not_synced_and_nothing_is_read(self) -> None:
-        """QA-GH2-2: `acme/widgets#1001:a:b` cannot be applied; the run fails with the reason, never "include everything"."""
+        """`acme/widgets#1001:a:b` cannot be applied; the run fails with the reason, never "include everything"."""
         c = _connector(_git(), _filters(includes=["acme/widgets#1001:a:b"]))
         sync = _sync(c)
 
@@ -578,7 +628,7 @@ class TestAnUnreadableStoredEntry:
 
 class TestTheContentRetryIsGuardedLikeTheFirstRead:
     async def test_a_pin_that_goes_missing_during_the_404_retry_is_a_503_not_an_unhandled_error(self) -> None:
-        """QA-GH2-4: a legacy record (no commit) of a renamed, pinned repository whose tag is gone when the retry asks."""
+        """a legacy record (no commit) of a renamed, pinned repository whose tag is gone when the retry asks."""
         from fastapi import HTTPException
 
         c = _connector(_git(), _filters(pins=["acme/widgets@v1"]))

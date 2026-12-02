@@ -43,7 +43,7 @@ def test_a_stored_pattern_the_matcher_does_not_admit_keeps_its_old_meaning_and_i
 
 
 def test_a_legacy_pattern_is_applied_with_its_old_meaning_not_only_listed() -> None:
-    """QA-GH2D0-6 (M16): `!keep.txt` was a literal name under the old reader; it still excludes that file, and only it."""
+    """`!keep.txt` was a literal name under the old reader; it still excludes that file, and only it."""
     policy = _policy("!keep.txt")
     assert policy.legacy_patterns
     assert not policy.keeps_file("src/!keep.txt")
@@ -84,7 +84,7 @@ class TestIncludeSpecs:
 
 
 def test_a_repositorys_specs_are_compiled_once_whatever_their_number(monkeypatch) -> None:
-    """QA-GH2-3: a fixed-size cache fell off a cliff above 256 specs (10 ms per path); the policy holds its own compiled specs."""
+    """a fixed-size cache fell off a cliff above 256 specs (10 ms per path); the policy holds its own compiled specs."""
     from app.modules.parsers.code_parser import path_match
 
     compiled = 0

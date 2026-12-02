@@ -6,12 +6,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.connectors.core.registry.filters import SyncFilterKey
 from app.connectors.core.registry.code_repo_canonical import (
     CanonicalisationError,
     canonicalise_entries,
     needs_canonicalisation,
 )
+from app.connectors.core.registry.filters import SyncFilterKey
 from tests.support.fake_github_git import FakeGitRepo
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     make_mock_connector,
@@ -159,7 +159,7 @@ class TestCanonicalisation:
 
 
 class TestOnePinPerRepositoryOnTheCanonicalList:
-    """QA-GH2-1: two typed names can be one repository; the duplicate check runs after the ids are written."""
+    """Two typed names can be one repository; the duplicate check runs after the ids are written."""
 
     async def test_two_names_of_one_repository_are_refused(self) -> None:
         c, _ = _connector()

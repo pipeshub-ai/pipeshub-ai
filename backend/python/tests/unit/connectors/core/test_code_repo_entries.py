@@ -1,4 +1,4 @@
-"""Pin and include entries: parsing, canonical form, matching by repository id, and tag-name syntax equal to git's (TC-6, TC-19)."""
+"""Pin and include entries: parsing, canonical form, matching by repository id, and tag-name syntax equal to git's ."""
 
 from __future__ import annotations
 
@@ -166,7 +166,7 @@ class TestSaveProblems:
 
 
 class TestAStoredEntryThatDoesNotParseFailsItsOwnRepository:
-    """QA-GH2-2: skipped, such an entry would sync its repository unpinned or whole; the reason is named."""
+    """skipped, such an entry would sync its repository unpinned or whole; the reason is named."""
 
     def test_a_malformed_include_names_its_reason_for_its_repository_only(self) -> None:
         filters = _filters(includes=["o/new#7:a:b"])

@@ -3,7 +3,7 @@
 A pin is a tag, or a full commit id with the branch or tag of THIS repository that must contain it. A commit id is
 never trusted on its own: git protocol v2 serves any object the server holds, and GitHub keeps one object store per
 fork network, so ``commits/{sha}``, a git fetch by sha and ``git/commits/{sha}`` all succeed for a commit that exists only
-in a fork (verified live, see the GH2 spike). The proof is ancestry: ``compare/{sha}...{tip}`` is ``ahead`` (the sha is an
+in a fork (verified live). The proof is ancestry: ``compare/{sha}...{tip}`` is ``ahead`` (the sha is an
 ancestor of the tip) or ``identical``. ``behind`` (the sha descends from the tip: a force-pushed-away commit, or a fork's
 child) and ``diverged`` are refused.
 
@@ -42,10 +42,10 @@ class Target:
 
 
 class PinResolver:
-    def __init__(self, connector: Any) -> None:  # noqa: ANN401 - the connector is duck-typed (runtime, data_source, logger)
+    def __init__(self, connector: Any) -> None:
         self.c = connector
 
-    async def _call(self, method: Any, *args: Any) -> Any:  # noqa: ANN401
+    async def _call(self, method: Any, *args: Any) -> Any:
         return await self.c.runtime.ds_call(method, *args)
 
     async def tag_commit(self, owner: str, name: str, tag: str) -> str | None:
@@ -57,7 +57,7 @@ class PinResolver:
             raise PinError(f"could not read tag {tag!r} of {owner}/{name}: {res.error}")
         return await self._peel(owner, name, res.data.object)
 
-    async def _peel(self, owner: str, name: str, obj: Any) -> str:  # noqa: ANN401
+    async def _peel(self, owner: str, name: str, obj: Any) -> str:
         seen: set[str] = set()
         while True:
             kind, sha = getattr(obj, "type", None), getattr(obj, "sha", None)
@@ -74,7 +74,7 @@ class PinResolver:
             obj = res.data.object
 
     async def ref_tip(self, owner: str, name: str, qualified: str) -> str:
-        """The commit a qualified ``refs/heads/x`` or ``refs/tags/x`` of this repository points at (N1)."""
+        """The commit a qualified ``refs/heads/x`` or ``refs/tags/x`` of this repository points at."""
         if qualified.startswith("refs/heads/"):
             path = "heads/" + qualified[len("refs/heads/"):]
         elif qualified.startswith("refs/tags/"):
@@ -92,9 +92,15 @@ class PinResolver:
         """A stored ref is qualified; a typed one (before canonicalisation) is looked up under heads/ then tags/ and refused if both exist."""
         if typed.startswith("refs/"):
             return typed
-        heads = await self._call(self.c.data_source.get_git_ref, owner, name, f"heads/{typed}")
-        tags = await self._call(self.c.data_source.get_git_ref, owner, name, f"tags/{typed}")
-        in_heads, in_tags = bool(heads.success and heads.data), bool(tags.success and tags.data)
+        async def exists(path: str) -> bool:
+            res = await self._call(self.c.data_source.get_git_ref, owner, name, path)
+            if res.success and res.data:
+                return True
+            if getattr(res, "status_code", None) == 404:
+                return False  # only a 404 is absence: a rate limit or a server error says nothing about the ref
+            raise PinError(f"could not read {path} of {owner}/{name}: {getattr(res, 'error', None)}")
+
+        in_heads, in_tags = await exists(f"heads/{typed}"), await exists(f"tags/{typed}")
         if in_heads and in_tags:
             raise PinError(f"{typed!r} is both a branch and a tag of {owner}/{name}; write refs/heads/{typed} or refs/tags/{typed}")
         if in_heads:
@@ -104,12 +110,12 @@ class PinResolver:
         raise PinError(f"{typed!r} is not a branch or tag of {owner}/{name}")
 
     async def resolve(
-        self, repo: Any, entry: PinEntry, *, verified: dict[str, Any] | None = None,  # noqa: ANN401
+        self, repo: Any, entry: PinEntry, *, verified: dict[str, Any] | None = None,
     ) -> Target:
         """The pinned target of ``repo``. ``verified`` is the last containment proof ``{sha, ref, tip}`` for this repository.
 
         A tag is resolved every run (one or two calls). A commit id is proven against its ref's current tip every run
-        (one call); the compare is repeated only when the tip moved or no proof is remembered (N3: the proof lives in a
+        (one call); the compare is repeated only when the tip moved or no proof is remembered (the proof lives in a
         sync point the full-sync prep deletes, which only costs one compare).
         """
         owner, name = repo.owner.login, repo.name
@@ -130,7 +136,7 @@ class PinResolver:
         hint = " Use the full 40-character commit id, not an abbreviation." if looks_abbreviated(revision) else ""
         raise PinError(f"{repo.full_name} has no tag {revision!r}.{hint}")
 
-    async def _contained_commit(self, repo: Any, entry: PinEntry, sha: str, label: str, verified: dict[str, Any] | None) -> Target:  # noqa: ANN401
+    async def _contained_commit(self, repo: Any, entry: PinEntry, sha: str, label: str, verified: dict[str, Any] | None) -> Target:
         owner, name = repo.owner.login, repo.name
         typed = entry.ref or (f"refs/heads/{repo.default_branch}" if repo.default_branch else None)
         if not typed:

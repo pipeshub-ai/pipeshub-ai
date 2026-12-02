@@ -152,7 +152,7 @@ class TestTheOtherWaysToSaveAFilter:
     @patch(f"{_ROUTER}.get_epoch_timestamp_in_ms", return_value=1)
     @patch(f"{_ROUTER}.get_validated_connector_instance", new_callable=AsyncMock)
     async def test_filters_sync_marks_the_next_sync_full_like_put_config(self, mock_get_inst: AsyncMock, _ts: object) -> None:
-        """QA-GH2D0-6 (M18): both routes decide the same, so each is tested."""
+        """both routes decide the same, so each is tested."""
         mock_get_inst.return_value = _instance(auth_type="NONE")
         config_service, registry, request = _put(_config("a/"), {"filters": {"sync": _values("a/", "web_tests")}})
         with patch(f"{_ROUTER}._trim_connector_config", side_effect=lambda x: x):
@@ -165,7 +165,7 @@ class TestTheOtherWaysToSaveAFilter:
 
     @pytest.mark.asyncio
     async def test_an_unknown_connector_type_is_still_held_to_the_exclude_rules(self) -> None:
-        """QA-GH2D0-7c: no metadata is no reason to store a pattern git reads differently."""
+        """no metadata is no reason to store a pattern git reads differently."""
         registry = AsyncMock()
         registry.get_connector_metadata = AsyncMock(return_value=None)
         bad = {"filters": {"sync": _values("fine/", "a\\b")}}
@@ -175,8 +175,37 @@ class TestTheOtherWaysToSaveAFilter:
         await _validate_sync_filter_selections(registry, "Nothing", {"filters": {"sync": _values("fine/")}}, "saving", new_folder_rules=True)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("declared", [[], ["include_paths"], None], ids=["no-fields", "only-include", "unknown-type"])
+    async def test_pinned_revisions_and_include_paths_are_refused_on_a_connector_that_does_not_declare_them(self, declared: list | None) -> None:
+        """Another connector type has no repository to look up: a 400, not an error from the lookup."""
+        registry = AsyncMock()
+        meta = None if declared is None else {"config": {"filters": {"sync": {"schema": {"fields": [{"name": n} for n in declared]}}}}}
+        registry.get_connector_metadata = AsyncMock(return_value=meta)
+        values = {SyncFilterKey.INCLUDE_PATHS.value: {"operator": "in", "value": ["o/r:src/"]}}
+        with pytest.raises(HTTPException) as refused:
+            await _validate_sync_filter_selections(
+                registry, "Other", {"filters": {"sync": {"values": values}}}, "saving", stored_sync_values={}, new_folder_rules=True,
+            )
+        assert refused.value.status_code == 400 and "not available for this connector" in refused.value.detail
+
+    @pytest.mark.asyncio
+    async def test_a_connector_that_declares_both_filters_accepts_them_and_a_saved_entry_never_blocks_a_save(self) -> None:
+        registry = AsyncMock()
+        fields = [{"name": SyncFilterKey.PINNED_REVISIONS.value}, {"name": SyncFilterKey.INCLUDE_PATHS.value}]
+        registry.get_connector_metadata = AsyncMock(return_value={"config": {"filters": {"sync": {"schema": {"fields": fields}}}}})
+        values = {SyncFilterKey.INCLUDE_PATHS.value: {"operator": "in", "value": ["o/r:src/"]}}
+        await _validate_sync_filter_selections(
+            registry, "GitHub Teams", {"filters": {"sync": {"values": values}}}, "saving", stored_sync_values={}, new_folder_rules=True,
+        )
+        # an entry that is already stored is not "added": a connector that dropped the filter later still saves its other changes
+        registry.get_connector_metadata = AsyncMock(return_value={"config": {"filters": {"sync": {"schema": {"fields": []}}}}})
+        await _validate_sync_filter_selections(
+            registry, "Old", {"filters": {"sync": {"values": values}}}, "saving", stored_sync_values=values, new_folder_rules=True,
+        )
+
+    @pytest.mark.asyncio
     async def test_creating_a_connector_with_a_bad_exclude_is_refused_before_it_exists(self) -> None:
-        """QA-GH2D0-7b: the create route stores filters too."""
+        """the create route stores filters too."""
         registry = AsyncMock()
         registry.get_connector_metadata = AsyncMock(return_value={
             "config": {"auth": {"schemas": {}}}, "scope": ["team"], "supportedAuthTypes": ["OAUTH_ADMIN_CONSENT"],

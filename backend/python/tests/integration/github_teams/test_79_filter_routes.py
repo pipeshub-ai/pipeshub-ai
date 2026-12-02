@@ -20,6 +20,7 @@ from app.connectors.api.router import (
     update_connector_instance_filters_sync_config,
 )
 from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.registry.filters import SyncFilterKey
 from tests.unit.connectors.api.test_router_update_config import (
     _build_config_service,
     _build_connector_registry,
@@ -58,6 +59,10 @@ async def _save(
     if set_config_error is not None:
         config_service.set_config = AsyncMock(side_effect=set_config_error)
     registry = _build_connector_registry()
+    # The sync schema GitHub Teams declares: the save refuses pinned revisions and include paths on a connector that does not declare them.
+    declared = [{"name": SyncFilterKey.PINNED_REVISIONS.value}, {"name": SyncFilterKey.INCLUDE_PATHS.value}]
+    metadata = await registry.get_connector_metadata("GitHub Teams")
+    metadata.setdefault("config", {}).setdefault("filters", {})["sync"] = {"schema": {"fields": declared}}
     if seen is not None:
         seen.update(config_service=config_service, registry=registry)  # for a test whose save raises, and so returns nothing
     container = _build_container(config_service, has_connectors_map=True, connectors_map={world.connector_id: connector})
@@ -109,7 +114,7 @@ async def test_a_configuration_write_that_fails_after_the_owed_sync_was_recorded
     repo = org["repo"]
     body = _sync_values(repo, include_paths=[f"{repo.full_name}:src/"])
     seen: dict[str, Any] = {}
-    with pytest.raises(Exception) as failed:  # noqa: PT011 - the route's own error for a failed store write
+    with pytest.raises(Exception) as failed:
         await _save(world, route, body, seen=seen, set_config_error=RuntimeError("config store down"))
     assert getattr(failed.value, "status_code", 500) == 500
     owed = [call.kwargs["updates"] for call in seen["registry"].update_connector_instance.call_args_list]

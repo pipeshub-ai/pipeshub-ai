@@ -272,8 +272,13 @@ class ReposSync:
             if entry.ref is not None:
                 # A pin with a containing ref names a commit; a tag that happens to be named like it must never stand in for it.
                 raise PinError(f"{repo.full_name} has no proof that commit {entry.revision[:10]} is on {entry.ref} yet")
-            # No proof and no ref: the id may still be a TAG whose name is 40 hex characters (``PinResolver.resolve`` accepts one and writes no
-            # proof), so the tag lookup below decides. An unproven commit id fails closed there too.
+            # No proof and no ref: the id may still be a TAG whose name is 40 hex characters. A run tries the commit first (``PinResolver.resolve``),
+            # so a name that is a commit is that commit, never the tag of the same name: ask the same way, and fail closed on a commit with no proof.
+            commit = await self.c.runtime.ds_call(self.c.data_source.get_commit, repo.owner.login, repo.name, entry.revision)
+            if getattr(commit, "success", False) and getattr(commit, "data", None):
+                raise PinError(f"{repo.full_name} has no proof that commit {entry.revision[:10]} belongs to it yet")
+            if getattr(commit, "status_code", None) not in (404, 422):
+                raise PinError(f"could not read commit {entry.revision[:10]} of {repo.full_name}: {getattr(commit, 'error', None)}")
         key = (repo.id, entry.revision)
         if key not in self._tag_commits:
             sha = await self.pins.tag_commit(repo.owner.login, repo.name, entry.revision)
@@ -293,7 +298,7 @@ class ReposSync:
         except Exception:
             return None
 
-    async def _pinned_target(self, repo: GhObject, entry: Any) -> Target | None:  # noqa: ANN401
+    async def _pinned_target(self, repo: GhObject, entry: Any) -> Target | None:
         """Resolve a repository's pin; None (nothing read or written, records kept) when it cannot be applied."""
         verified = await self._read_point(repo.id, "pin-check")
         # Dropped before resolving, so a tag that no longer resolves is not served from an earlier run's answer by a read outside the run.
@@ -408,7 +413,16 @@ class ReposSync:
             # Saved Exclude entries are read differently than when this repository was last synced: only a walk removes what they now exclude.
             self.logger.info("Exclude Paths of %s are read differently now; running one full sync", repo.full_name)
             last_sha = None
-        if last_sha is None or dirty:
+        # A pin or branch edit keeps the checkpoint (it is not a reason to walk everything), but a difference sync carries no guard: with Include or
+        # Exclude entries set, a commit that lacks the included path would have its records deleted (and a full listing would have refused it).
+        # So the move is one guarded listing, as a first sync is.
+        moved_under_filters = bool(
+            last_sha is not None and last_sha != current_sha and last_branch and last_branch != branch
+            and (self._policy.include_specs or self._policy.exclude_globs)
+        )
+        if moved_under_filters:
+            self.logger.info("Synced ref of %s changed (%s -> %s) under path filters; checking the filters on a full listing", repo.full_name, last_branch, branch)
+        if last_sha is None or dirty or moved_under_filters:
             if dirty:
                 self.logger.warning("Code sync of %s was interrupted before; syncing it in full at %s", repo.full_name, current_sha[:8])
                 marker_written = await self._mark_applying(repo, target)
@@ -665,7 +679,7 @@ class ReposSync:
         # A failed prune holds the checkpoint back, so the next sync walks and prunes again.
         return persisted_ok and await self._prune_deleted_paths(repo, {path for path, *_ in entries})
 
-    async def _tree_nodes(self, repo: GhObject, head_sha: str, walk: "_Walk"):  # noqa: ANN202
+    async def _tree_nodes(self, repo: GhObject, head_sha: str, walk: "_Walk"):
         """Walk a truncated tree one node at a time and yield each node's entries (``(path, type, sha, size)``), nothing written.
 
         Each queued node is fetched *recursively*, so one call normally covers a whole subtree; only a node that itself comes back truncated is split
@@ -1320,7 +1334,7 @@ class ReposSync:
         path: str,
         sha: str | None,
         code_files_enabled: bool,
-        test_files_enabled: bool,  # noqa: FBT001 - callers pass it positionally, like code_files_enabled
+        test_files_enabled: bool,
         size: int | None = None,
         commit_sha: str | None = None,
     ) -> CodeFileRecord:

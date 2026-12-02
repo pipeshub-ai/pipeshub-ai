@@ -2,7 +2,7 @@
 
 The containment rule is "the sha is an ancestor of the repository's ref": ``compare/{sha}...{tip}`` is ``ahead`` or
 ``identical``. A commit that exists only in a fork (a child of the tip) is ``behind`` and is refused although
-``commits/{sha}`` answers for it; verified live on GitHub (see the GH2 spike).
+``commits/{sha}`` answers for it; verified live on GitHub.
 """
 from __future__ import annotations
 
@@ -167,3 +167,23 @@ class TestTags:
         git.refs[f"tags/{name}"] = ("commit", "a" * 40)
         target = await _resolve(resolver, f"acme/widgets@{name}")
         assert target.sha == "a" * 40  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("status", [403, 429, 500])
+async def test_an_unqualified_ref_whose_lookup_fails_is_an_error_not_an_absent_ref(status: int) -> None:
+    from unittest.mock import MagicMock
+
+    git, resolver = _world()
+    git.refs["heads/both"] = ("commit", "a" * 40)
+    real = git.get_git_ref
+
+    async def flaky(owner: str, repo: str, ref: str) -> MagicMock:
+        if ref == "heads/both":
+            res = MagicMock()
+            res.success, res.data, res.error, res.status_code = False, None, "boom", status
+            return res
+        return await real(owner, repo, ref)
+
+    resolver.c.data_source.get_git_ref = flaky
+    with pytest.raises(PinError, match="could not read heads/both"):
+        await resolver._qualify("acme", "widgets", "both", "main")

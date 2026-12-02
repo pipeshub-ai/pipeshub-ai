@@ -1,4 +1,4 @@
-"""Stop a filter change from emptying a repository (the guards before any prune; D5 of the GH2 slice).
+"""Stop a filter change from emptying a repository (the guards before any prune).
 
 Only the admin's filters can be blamed. ``builtin_kept`` is what the built-in rules (dependency, build output, generated,
 credentials, ``.gitattributes``) keep with no admin filter; ``kept`` is what is left after Exclude and Include.

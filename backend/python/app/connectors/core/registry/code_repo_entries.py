@@ -8,7 +8,7 @@ never applies one repository's pin or include to another:
   stored qualified (``refs/heads/x`` or ``refs/tags/x``).
 * ``owner/repo#<id>:<spec>`` (Include paths): a root-anchored glob pathspec, see ``path_match.spec_selects``.
 
-``#<id>`` is the repository's numeric id, written by the server at save (D-B, pending owner sign-off); entries match by
+``#<id>`` is the repository's numeric id, written by the server at save; entries match by
 id first, so a rename keeps them and a new repository that reuses a name does not inherit them. A typed entry without
 ``#<id>`` matches by name until it is canonicalised on save.
 """
@@ -118,7 +118,10 @@ def _split_repo(text: str, entry: str | None = None) -> tuple[str, str, int | No
 
 
 def parse_pin_entry(text: str) -> PinEntry:
-    """``owner/repo[#id]@revision[~ref]``. A ``~ref`` is only valid on a full commit id."""
+    """``owner/repo[#id]@revision[~ref]``. A ``~ref`` is only valid on a full commit id.
+
+    A 40-character hex revision is read as a commit id and lower-cased, so a tag whose name is 40 hex characters can be pinned only when that
+    name is lower case (tag names are case-sensitive; an upper-case one is not worth a second spelling)."""
     repo_part, at, rest = text.strip().partition("@")
     if not at or not rest:
         raise EntryError(f"{text!r}: expected `owner/repo@<tag or 40-character commit id>`")

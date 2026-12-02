@@ -113,7 +113,7 @@ async def test_a_tag_moved_upstream_is_followed_and_a_deleted_tag_fails_closed(w
 
 
 async def test_a_commit_pin_is_accepted_only_when_it_is_an_ancestor_of_the_branch(world, org) -> None:
-    """TC-9. The simulator, like GitHub (live spike), answers ``commits/{sha}`` for a commit that only a fork holds and for a
+    """The simulator, like GitHub (live spike), answers ``commits/{sha}`` for a commit that only a fork holds and for a
     force-pushed-away one, and ``compare`` calls both ``behind`` the tip. Only the ancestor is accepted."""
     gh, repo = world.gh, org["repo"]
     shas = _history(gh, repo)
@@ -165,8 +165,31 @@ async def test_a_branch_whose_name_starts_with_two_underscores_is_a_branch(world
     assert (await world.checkpoint(f"{repo.id}-pin-check"))["ref"] == "refs/heads/__release"
 
 
+async def test_moving_the_pin_to_a_commit_without_the_included_folder_refuses_and_deletes_nothing(world, org) -> None:
+    """A pin edit keeps the checkpoint, and a difference sync has no "selects nothing" guard: it used to delete every record under the Include.
+    Under path filters a moved pin takes a guarded full listing, which refuses, keeps the records and does not advance."""
+    gh, repo = world.gh, org["repo"]
+    v1 = repo.head().sha
+    gh.tag(repo, "v1", v1)
+    gh.commit(repo, {"src/app.py": None, "src/two.py": None, "lib/x.py": "x = 1\n"})  # v2 has no src/
+    gh.tag(repo, "v2", repo.head().sha)
+    world.set_includes([f"{repo.full_name}:src/"])
+    world.set_pins([f"{repo.full_name}@v1"])
+    await world.sync()
+    before = await _code_ids(world)
+    assert before == _code(repo, "src/app.py")
+
+    world.set_pins([f"{repo.full_name}@v2"])
+    exc = await world.sync(expect_error=True)
+
+    assert exc is not None and "selects no file" in world.logs.text()
+    assert await _code_ids(world) == before
+    assert not world.deleted_records()
+    assert (await world.checkpoint(f"{repo.id}-code-repository"))["default_branch"] == "pin:v1"
+
+
 async def test_an_interrupted_difference_sync_is_repaired_when_the_pin_goes_back(world, org, monkeypatch) -> None:
-    """TC-16: the run toward B writes some records and dies; the pin is put back to A, the commit the checkpoint still says.
+    """the run toward B writes some records and dies; the pin is put back to A, the commit the checkpoint still says.
     Without the marker that run would say "unchanged" and leave a mixed index."""
     gh, repo = world.gh, org["repo"]
     _history(gh, repo)
@@ -200,7 +223,7 @@ async def test_an_interrupted_difference_sync_is_repaired_when_the_pin_goes_back
 
 
 async def test_a_stream_after_a_restart_and_a_filter_save_asks_for_the_pinned_commit(world, org) -> None:
-    """TC-13: saving changed filters runs the full-sync prep, which deletes every checkpoint. Until the next full sync,
+    """saving changed filters runs the full-sync prep, which deletes every checkpoint. Until the next full sync,
     a stream (here of a file added by a difference sync, whose record has no size and is read through the Contents API)
     must ask for the pinned commit, never the moving branch."""
     gh, repo = world.gh, org["repo"]
@@ -219,7 +242,7 @@ async def test_a_stream_after_a_restart_and_a_filter_save_asks_for_the_pinned_co
 
 
 async def test_a_connector_with_several_repositories_pins_only_the_one_that_names_one(world, org) -> None:
-    """TC-12: one repository pinned to a tag, one pinned to a commit, one following its branch; a pin that cannot be applied
+    """one repository pinned to a tag, one pinned to a commit, one following its branch; a pin that cannot be applied
     fails only its own repository."""
     gh = world.gh
     first = org["repo"]
