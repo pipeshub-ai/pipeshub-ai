@@ -267,13 +267,16 @@ def test_a_line_indented_past_a_window_keeps_its_indentation() -> None:
     assert windows[0][0] == 1
 
 
-def test_a_very_long_indented_line_is_cut_in_linear_time() -> None:
-    import time
+def test_a_long_line_is_scanned_for_text_once_however_many_windows_it_spans() -> None:
+    from unittest.mock import patch
 
-    from app.modules.parsers.text.plain_text_parser import _numbered_windows
+    from app.modules.parsers.text import plain_text_parser as parser
 
-    text = " " * (16 * 1024 * 1024) + "x\n"
-    started = time.perf_counter()
-    windows = _numbered_windows(text)
-    assert time.perf_counter() - started < 3.0
+    text = " " * (parser.WINDOW_CHARS * 50) + "x\nnext\n"  # one line over 50 windows, then one more line, then the end
+    calls: list[int] = []
+    real = parser._has_text
+    with patch.object(parser, "_has_text", lambda line: calls.append(len(line)) or real(line)):
+        windows = parser._numbered_windows(text)
+    assert len(windows) > 50
+    assert len(calls) == len(text.split("\n"))  # once per line, not once per window
     assert "".join(w for _, w in windows) == text.rstrip("\n")
