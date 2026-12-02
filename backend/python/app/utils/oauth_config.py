@@ -240,8 +240,8 @@ def _salesforce_https_host(value: object, error: str, domains: tuple[str, ...]) 
 def normalize_salesforce_instance_url(value: object) -> str:
     """Return ``https://<host>`` for a Salesforce Instance URL, or "" when it is blank.
 
-    Every API call sends the org's Salesforce access token to this host, so only hosts
-    Salesforce owns are accepted. Raises ValueError for anything else.
+    API calls go to this host, so it must be a Salesforce host (https, no path, user
+    info or port). Raises ValueError for anything else.
     """
     host = _salesforce_https_host(value, SALESFORCE_INSTANCE_URL_ERROR, _SALESFORCE_INSTANCE_DOMAINS)
     return f"https://{host}" if host else ""

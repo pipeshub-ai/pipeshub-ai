@@ -466,23 +466,23 @@ class TestAgentToolset:
 
 
 class TestInstanceUrlMustBeASalesforceHost:
-    """Every API call sends the org's access token to the Instance URL, so it gets the
-    same rule as the Login URL: https, a Salesforce-owned host, nothing after the host."""
+    """The Instance URL follows the same validation as the Login URL: https, a Salesforce
+    host, nothing after the host."""
 
     @pytest.mark.parametrize(
         "instance_url",
         [
-            "https://attacker.example",
+            "https://other-host.example",
             "http://10.0.0.5",
             "https://10.0.0.5",
             "http://yourcompany.my.salesforce.com",
-            "https://salesforce.com.attacker.example",
+            "https://salesforce.com.other-host.example",
             "https://yourcompany.my.salesforce.com/path",
             "https://user@yourcompany.my.salesforce.com",
             "https://yourcompany.my.salesforce.com:8443",
         ],
     )
-    def test_an_off_site_or_private_instance_url_is_refused_on_save(self, instance_url: str) -> None:
+    def test_a_non_salesforce_instance_url_is_refused_on_save(self, instance_url: str) -> None:
         with pytest.raises(ValueError, match="Instance URL"):
             check_salesforce_login_url_setting("Salesforce", {"instance_url": instance_url})
 
@@ -499,12 +499,12 @@ class TestInstanceUrlMustBeASalesforceHost:
         check_salesforce_login_url_setting("Salesforce", {"instance_url": instance_url})
         assert normalize_salesforce_instance_url(instance_url).startswith("https://")
 
-    async def test_creating_an_oauth_app_with_an_off_site_instance_url_is_refused(self) -> None:
+    async def test_creating_an_oauth_app_with_a_non_salesforce_instance_url_is_refused(self) -> None:
         config_service = AsyncMock()
         body = {
-            "oauthInstanceName": "Off-site app",
+            "oauthInstanceName": "Other host app",
             "connectorScope": "team",
-            "config": {"clientId": "c", "clientSecret": "s", "instance_url": "https://attacker.example"},
+            "config": {"clientId": "c", "clientSecret": "s", "instance_url": "https://other-host.example"},
         }
         with patch(f"{_ROUTER}._get_user_context", return_value=_ADMIN), \
              patch(f"{_ROUTER}._validate_admin_only"):

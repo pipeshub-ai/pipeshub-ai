@@ -1174,8 +1174,8 @@ class SalesforceConnector(BaseConnector):
             if not instance_url:
                 self.logger.error("Salesforce instance URL not found in configuration.")
                 return False
-            # Every API call carries the access token, so an app saved before the
-            # Instance URL rule existed must not send it off Salesforce.
+            # API calls go only to the saved Instance URL host, which must be a Salesforce
+            # host. Apps saved before this check are checked again here.
             try:
                 instance_url = normalize_salesforce_instance_url(instance_url)
             except ValueError:
