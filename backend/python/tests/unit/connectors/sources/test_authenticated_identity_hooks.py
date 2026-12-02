@@ -1304,6 +1304,9 @@ class TestJiraCloudSyncOrder:
         conn._unlicensed_ids = MagicMock(return_value=set())
         conn._note_newly_listed = step("noted", set())
         conn._withdraw_ineligible_app_users = step("withdraw")
+        # The link step decides to link (its other outcomes are cases of their own): it registers the account with this sync's listing.
+        conn._link_authenticated_account = partial(JiraConnector._link_authenticated_account, conn)
+        conn._authenticated_link = MagicMock(return_value="link")
         conn.register_authenticated_source_user = step("register", error=_AtlassianStop())
         return conn
 
@@ -2411,7 +2414,7 @@ class TestGitHubTeamsSyncOrder:
     async def test_the_removal_pass_runs_before_anything_that_can_raise(self) -> None:
         order: list[str] = []
         conn = _connector(GitHubTeamsConnector, record_sync_point=MagicMock(), repos=MagicMock(), runtime=MagicMock())
-        conn.data_entities_processor = MagicMock(org_id="org")
+        conn.data_entities_processor = MagicMock(org_id="org", withdraw_team_app_edge=AsyncMock())
         conn.drop_authenticator_link_if_listed = _steps(order)("drop")
         conn.repos.timestamps.cancel = AsyncMock(side_effect=RuntimeError("down"))
 
@@ -2541,7 +2544,7 @@ class TestUserSyncRaisesNoFullPass:
             GitHubTeamsConnector, record_sync_point=MagicMock(), repos=MagicMock(), runtime=MagicMock(),
             users=MagicMock(), projects=MagicMock(), config_service=MagicMock(),
         )
-        conn.data_entities_processor = MagicMock(org_id="org")
+        conn.data_entities_processor = MagicMock(org_id="org", withdraw_team_app_edge=AsyncMock())
         conn.repos.timestamps.cancel = AsyncMock()
         conn.runtime.refresh_token_if_needed = AsyncMock()
         conn.drop_authenticator_link_if_listed = step("drop")

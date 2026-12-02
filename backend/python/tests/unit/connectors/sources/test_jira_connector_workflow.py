@@ -48,6 +48,12 @@ from app.models.permission import EntityType, Permission, PermissionType
 # ===========================================================================
 
 
+def _links(dep: MagicMock) -> list[tuple]:
+    """The links asked for, as (connector, user, email, account, app). A call with no email never links: the listing's removal pass, and an account that
+    hides its email (whose earlier link ``unlink_authenticator`` removes)."""
+    return [c.args[:5] for c in dep.link_authenticator_to_source_user.await_args_list if c.args[2]]
+
+
 def _make_mock_deps():
     logger = logging.getLogger("test.jira.workflow")
     data_entities_processor = MagicMock()
@@ -738,7 +744,7 @@ class TestJiraFullSync:
             connector._handle_issue_deletions = AsyncMock()
             connector.notify = AsyncMock()
             await connector.run_sync()
-        assert dep.link_authenticator_to_source_user.await_count == (1 if linked else 0)
+        assert len(_links(dep)) == (1 if linked else 0)
         assert dep.unlink_authenticator.await_args_list == ([] if linked else [call("conn-jira-1")])
 
     @pytest.mark.asyncio
@@ -769,7 +775,7 @@ class TestJiraFullSync:
             connector._handle_issue_deletions = AsyncMock()
             connector.notify = AsyncMock()
             await connector.run_sync()
-        dep.link_authenticator_to_source_user.assert_not_awaited()
+        assert _links(dep) == []
         dep.unlink_authenticator.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -804,11 +810,10 @@ class TestJiraFullSync:
             connector.notify = AsyncMock()
             await connector.run_sync()
         if linked:
-            dep.link_authenticator_to_source_user.assert_awaited_once_with(
-                "conn-jira-1", "test-user-id", "b@test.com", "b1", Connectors.JIRA)
+            assert _links(dep) == [("conn-jira-1", "test-user-id", "b@test.com", "b1", Connectors.JIRA)]
             dep.unlink_authenticator.assert_not_awaited()
         else:
-            dep.link_authenticator_to_source_user.assert_not_awaited()
+            assert _links(dep) == []
             dep.unlink_authenticator.assert_awaited_once_with("conn-jira-1")
 
     @staticmethod
@@ -861,7 +866,7 @@ class TestJiraFullSync:
                 await connector.run_sync()
         connector._fetch_users.assert_not_awaited()
         connector._link_authenticated_account.assert_not_awaited()
-        dep.link_authenticator_to_source_user.assert_not_awaited()
+        assert _links(dep) == []
         dep.unlink_authenticator.assert_not_awaited()
         reconnect.assert_awaited_once()
 
@@ -872,8 +877,7 @@ class TestJiraFullSync:
                    new_callable=AsyncMock, return_value=(FilterCollection(), FilterCollection())):
             await connector.run_sync()
         connector._link_authenticated_account.assert_awaited_once()
-        dep.link_authenticator_to_source_user.assert_awaited_once_with(
-            "conn-jira-1", "test-user-id", "sync@test.com", "a1", Connectors.JIRA)
+        assert _links(dep) == [("conn-jira-1", "test-user-id", "sync@test.com", "a1", Connectors.JIRA)]
         dep.unlink_authenticator.assert_not_awaited()
 
     @staticmethod
@@ -924,7 +928,7 @@ class TestJiraFullSync:
             with patch("app.connectors.sources.atlassian.jira_cloud.connector.load_connector_filters",
                        new_callable=AsyncMock, return_value=(FilterCollection(), FilterCollection())):
                 await connector.run_sync()
-            dep.link_authenticator_to_source_user.assert_not_awaited()
+            assert _links(dep) == []
             assert dep.unlink_authenticator.await_args_list == [call("conn-jira-1")]
 
     @pytest.mark.asyncio
@@ -941,7 +945,7 @@ class TestJiraFullSync:
                 patch("app.connectors.sources.atlassian.jira_cloud.connector.absent_accounts_due",
                       new_callable=AsyncMock, return_value=(False, False)):
             await connector.run_sync()
-        assert dep.link_authenticator_to_source_user.await_count == (1 if decision == "link" else 0)
+        assert len(_links(dep)) == (1 if decision == "link" else 0)
         assert dep.unlink_authenticator.await_count == (1 if decision == "unlink" else 0)
 
     @pytest.mark.asyncio

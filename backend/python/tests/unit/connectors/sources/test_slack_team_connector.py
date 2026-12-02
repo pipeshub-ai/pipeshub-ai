@@ -10546,12 +10546,12 @@ class TestTheTokenOwnersLink:
     async def test_an_owner_missing_from_the_user_list_is_read_directly(self, info: object, expected: tuple) -> None:
         c = self._connector(info)
         await c._register_authenticated_identity()
-        c.register_authenticated_source_user.assert_awaited_once_with(*expected)
+        c.register_authenticated_source_user.assert_awaited_once_with(*expected, listing=None)
 
     @pytest.mark.asyncio
     async def test_an_owner_in_the_user_list_is_not_read_again(self) -> None:
         c = self._connector(MagicMock(success=True, data={}))
         c.user_id_to_email_cache = {"U1": "owner@acme.com"}
         await c._register_authenticated_identity()
-        c.register_authenticated_source_user.assert_awaited_once_with("owner@acme.com", "U1")
+        c.register_authenticated_source_user.assert_awaited_once_with("owner@acme.com", "U1", listing=None)
         (await c._fresh_datasource()).users_info.assert_not_awaited()

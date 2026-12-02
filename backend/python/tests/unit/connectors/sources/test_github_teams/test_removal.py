@@ -523,6 +523,7 @@ class TestConnectorGuards:
         c.users = MagicMock()
         c.users.resolved_email = MagicMock(return_value=None)
         c.register_authenticated_source_user = AsyncMock()
+        c.drop_authenticator_link_if_listed = AsyncMock()      # the listing's removal pass, which never links
         c.connector_id, c.created_by, c.logger = "gh-1", "user-1", MagicMock()
         c.data_entities_processor = MagicMock()
         c.data_entities_processor.get_linked_source_user_id = (
