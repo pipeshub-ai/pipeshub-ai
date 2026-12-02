@@ -137,6 +137,18 @@ async def test_a_role_given_through_a_group_counts_and_a_connector_s_own_delete_
     assert (await p.delete_record("g2", "ext-m", p.org, soft_delete=True, delete_source=DeleteSource.CONNECTOR))["success"]
 
 
+@pytest.mark.parametrize("member", ["groups", "roles", "teams"])
+async def test_a_group_that_no_longer_exists_gives_no_deleting_role(pg_db, member: str) -> None:
+    """The user is a member of ``gone`` (no node: its edges outlived it) whose OWNER grant on the record is still stored. As the access check, it grants nothing."""
+    p = bound(pg_db)
+    await p.batch_upsert_nodes([rec(p.org, "g1")], "records")
+    await p.batch_upsert_nodes([{"_key": "k-m", "userId": "ext-m", "orgId": p.org}], "users")
+    await p.batch_create_edges([{"from_id": "k-m", "from_collection": "users", "to_id": "gone", "to_collection": member, "type": "USER", "role": "READER"},
+                                {"from_id": "gone", "from_collection": member, "to_id": "g1", "to_collection": "records", "type": "GROUP", "role": "OWNER"}], "permission")
+    assert (await p.delete_record("g1", "ext-m", p.org))["code"] == 403
+    assert (await p.get_document("g1", "records")).get("isDeleted") is not True
+
+
 async def test_a_belongs_to_edge_to_a_group_is_not_membership_for_a_deleting_role(pg_db) -> None:
     """Membership is what the access check reads: a USER permission edge from the user to the group, not a belongsTo edge."""
     p = bound(pg_db)

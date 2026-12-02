@@ -271,6 +271,36 @@ async def test_the_collaborator_reaper_keeps_only_whom_an_existing_group_still_g
     assert {w.plain(r["id"]) for r in rows} == {"u", "ext-own-live", "ext-direct"}
 
 
+async def _kept_external(w: _World) -> dict[str, list[str]]:
+    """The holders of a grant on the world's records that note collaborators (``keptExternal``), and whom each notes, as plain ids."""
+    g, records = w.graph, [w.sid(f"r-{h}") for h in HOLDERS]
+    if hasattr(g, "client"):
+        rows = await g.client.execute_query("MATCH (h)-[p:PERMISSION]->(r:Record) WHERE r.id IN $ids AND p.keptExternal IS NOT NULL "
+                                            "RETURN h.id AS holder, p.keptExternal AS kept", parameters={"ids": records})
+    else:
+        rows = await g.http_client.execute_aql("FOR p IN permission FILTER p._to IN @ids AND p.keptExternal != null "
+                                               "RETURN {holder: PARSE_IDENTIFIER(p._from).key, kept: p.keptExternal}",
+                                               {"ids": [f"records/{r}" for r in records]})
+    return {w.plain(r["holder"]): sorted(w.plain(k.split("/", 1)[1]) for k in r["kept"]) for r in rows}
+
+
+async def test_a_trashed_record_keeps_and_restores_only_collaborators_an_existing_group_holds(world: _World) -> None:
+    """Trashing notes the external collaborators each grant holds on the App, and restoring gives back those still held. own-gone's node is gone
+    when r-own-gone is trashed: it notes no one. own-live exists then and is removed before the restore: it gives back no one. ext-direct's
+    own grant is given back. Same case as ``postgres/test_access_live_group.py``."""
+    w, g = world, world.graph
+    await g.stash_external_memberships([w.sid(f"r-{h}") for h in HOLDERS])
+    assert await _kept_external(w) == {"own-live": ["ext-own-live"], "ext-direct": ["ext-direct"]}
+    live = [w.sid("own-live")]
+    if hasattr(g, "client"):
+        await g.client.execute_query("MATCH (n) WHERE n.id IN $ids DETACH DELETE n", parameters={"ids": live})
+    else:
+        coll = NODE_TARGETS[w.kind]
+        await g.http_client.execute_aql(f"FOR d IN {coll} FILTER d._key IN @ids REMOVE d IN {coll}", {"ids": live})      # its edges outlive it
+    restored = await g.restore_external_memberships([w.sid(f"r-{h}") for h in HOLDERS])
+    assert [(c, w.plain(p), w.plain(a)) for c, p, a in restored] == [("users", "ext-direct", APP)]
+
+
 async def test_the_reaper_keeps_a_collaborator_granted_while_it_runs(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """ext-own-gone is held by nothing when the reaper starts. A direct grant to it commits just before the statement that removes the
     reaper's edges runs: the removal decides on the grant as it is then, so the collaborator stays."""

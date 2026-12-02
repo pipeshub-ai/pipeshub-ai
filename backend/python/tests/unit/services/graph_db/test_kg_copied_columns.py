@@ -42,15 +42,7 @@ ALLOWED = {
     ("python/app/services/graph_db/postgres/kg/grant_marks.py", "rule"),
 }
 # (source, tag or start of the statement): statements that name kg.records and that sqlglot does not parse, with the reason they need no reading
-_LISTING = "python/app/services/graph_db/postgres/kg/listing.py"
-_SEEK_REASON = (
-    "the per-grant seek is a fragment spliced into the filtered count (the closing parenthesis belongs to the statement it is spliced into); "
-    "the rendered count statement, which holds it whole, is parsed and read"
-)
-UNPARSED: dict[tuple[str, str], str] = {
-    (_LISTING, "SELECT DISTINCT g.sk FROM unnest({granted}::bigint[]) AS g(s"): _SEEK_REASON,
-    (_LISTING, "SELECT DISTINCT g.id, c.coll FROM unnest({granted}::text[]) "): _SEEK_REASON,
-}
+UNPARSED: dict[tuple[str, str], str] = {}
 
 _VERB = re.compile(r"(?:SELECT|WITH|INSERT|UPDATE|DELETE)\b", re.I)
 _CONTINUES = re.compile(r"^\s*(?:FROM|WHERE|AND|OR|JOIN|LEFT|RIGHT|INNER|CROSS|FULL|ON|ORDER|GROUP|HAVING|LIMIT|OFFSET|RETURNING|USING)\b", re.I)
@@ -491,7 +483,7 @@ def listing_statements() -> list[str]:
                     out.append(kgl.page_sql(field_, sort_dir, direction, where, branches, kgl.class_admit("w", p, viewer)))
     p = kgl.Params([None, None, None])
     where = kgl.filters_sql(filters, p)
-    out += [kgl.scan_sql(where, "$4"), kgl.undecided_sql(where, "$4"), kgl.count_sql(where, "$4", "$5", "$6", "$7"), kgl.arrows_sql(kgl.class_admit("c", p, viewer))]
+    out += [kgl.scan_sql(where, "$4"), kgl.undecided_sql(where, "$4"), kgl.count_sql(where, "$4", "$5", "$6", "$7"), kgl.count_sql(where, "$4", "$5", "$6", "$7", by_sk=True), kgl.arrows_sql(kgl.class_admit("c", p, viewer))]
     # a browse: a node's children by its own ranges, and by the keys of its linked children and chain-tops ($5)
     for links in (None, "$5"):
         for field_ in ("name", "updatedAt"):

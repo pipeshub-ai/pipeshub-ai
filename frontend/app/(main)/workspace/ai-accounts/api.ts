@@ -8,11 +8,15 @@ import {
   type AccountsError,
   type CodingEngineOption,
   type CodingEngineView,
+  type EngineSetup,
   type ModelAccessView,
   type ModelChoice,
   type OrgAccessPolicy,
   type RowOutcome,
   type RuleStatus,
+  type SetupCheck,
+  type SetupFix,
+  type SetupState,
 } from './types';
 
 const HARNESS = '/api/v1/agent-harness';
@@ -125,6 +129,43 @@ function toCodingEngineOption(value: unknown): CodingEngineOption | null {
   };
 }
 
+const SETUP_CHECK_IDS: readonly SetupCheck['id'][] = ['engine_sandbox', 'engine_runs', 'isolation', 'images', 'models', 'labs'];
+const FIX_KINDS: readonly SetupFix['kind'][] = ['server_command', 'app_link', 'doc_link'];
+
+/** A state this build does not know reads as `unknown`: never as ok, never as a failure. */
+const toSetupState = (value: unknown): SetupState =>
+  value === 'ok' || value === 'action_needed' ? value : 'unknown';
+
+function toSetupCheck(value: unknown): SetupCheck | null {
+  if (!isObject(value)) return null;
+  const id = SETUP_CHECK_IDS.find((known) => known === value.id);
+  if (id === undefined) return null;
+  const check: SetupCheck = { id, state: toSetupState(value.state) };
+  if (Array.isArray(value.engines)) {
+    check.engines = value.engines
+      .filter(isObject)
+      .map((engine) => ({ kind: text(engine.kind) ?? '', state: toSetupState(engine.state) }))
+      .filter((engine) => engine.kind !== '');
+  }
+  const fix = isObject(value.fix) ? value.fix : null;
+  const kind = FIX_KINDS.find((known) => known === fix?.kind);
+  const fixValue = text(fix?.value);
+  if (kind !== undefined && fixValue) check.fix = { kind, value: fixValue };
+  return check;
+}
+
+/** ENGINE-SETUP from the view; null when the server did not answer it (a `PUT`, or a server older than it). */
+function toEngineSetup(value: unknown): EngineSetup | null {
+  if (!isObject(value) || !Array.isArray(value.checks)) return null;
+  return {
+    ready: value.ready === true,
+    readyEngines: Array.isArray(value.readyEngines)
+      ? value.readyEngines.filter((kind): kind is string => typeof kind === 'string')
+      : [],
+    checks: value.checks.map(toSetupCheck).filter((check): check is SetupCheck => check !== null),
+  };
+}
+
 export function toCodingEngineView(data: unknown): CodingEngineView {
   const view = isObject(data) ? data : {};
   return {
@@ -137,6 +178,7 @@ export function toCodingEngineView(data: unknown): CodingEngineView {
     gvisorSyscallFilter: typeof view.gvisorSyscallFilter === 'boolean' ? view.gvisorSyscallFilter : null,
     // A server older than DEEPROUTE does not say: it never hands off on its own, so the switch reads off there.
     autoRoute: view.autoRoute === true,
+    setup: toEngineSetup(view.setup),
   };
 }
 
@@ -191,7 +233,13 @@ export const isAccountsError = (value: unknown): value is AccountsError =>
 export const ModelAccountsApi = {
   access: () => call(async () => toAccessView((await apiClient.get(ACCESS, QUIET)).data)),
 
-  codingEngine: () => call(async () => toCodingEngineView((await apiClient.get(CODING_ENGINE, QUIET)).data)),
+  /** `fresh`: an admin's re-check, which asks the sandbox broker again rather than its answer of the last seconds. */
+  codingEngine: (options: { fresh?: boolean } = {}) =>
+    call(async () =>
+      toCodingEngineView(
+        (await apiClient.get(CODING_ENGINE, options.fresh ? { ...QUIET, params: { fresh: '1' } } : QUIET)).data,
+      ),
+    ),
 
   putCodingEngine: async (choice: string) => {
     try {

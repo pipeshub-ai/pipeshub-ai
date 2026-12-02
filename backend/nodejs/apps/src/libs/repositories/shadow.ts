@@ -83,6 +83,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'findLiveIdentity',
   'findMessage',
   'findOpen',
+  'findOpeningMessage',
   'findOwned',
   'findOwnedByInitiator',
   'findRefreshByHash',
@@ -162,7 +163,11 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listLiveMembershipsByEmail',
   'listLiveOrgs',
   'listMembersPage',
+  'listAnswerClosures',
+  'listMessageLabels',
   'listMessages',
+  'listMessagesOfRuns',
+  'listShareMarks',
   'listMessagesOfSessions',
   'listNamesByIds',
   'listOwned',
@@ -182,8 +187,10 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'memberIdsOfTypes',
   'pageByConnector',
   'pageFlatEnvelopes',
+  'resolveAgentClaimOrg',
   'resolveClient',
   'resolveCodeOrg',
+  'resolveDeviceOrg',
   'resolveRefresh',
   'resolveRefreshOrg',
   'resolveToken',
@@ -201,6 +208,10 @@ export const COMPARE_VIEW: Record<string, (v: unknown) => unknown> = {
   memberIdsOfTypes: unordered,
   summariesForUsers: unordered,
   getWithFingerprintState: (v) => (v as { row?: unknown } | null)?.row ?? null,
+  // Which org runs a grant: MongoDB needs none and always answers null, PostgreSQL names it, so the two answers are not comparable.
+  'identity-lookup.resolveCodeOrg': () => null,
+  'identity-lookup.resolveRefreshOrg': () => null,
+  'identity-lookup.resolveDeviceOrg': () => null,
   'identity.find': (v) => {
     if (v === null || typeof v !== 'object') return v;
     const {
