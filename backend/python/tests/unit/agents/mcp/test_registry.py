@@ -108,6 +108,7 @@ class TestMCPRegistry:
         assert "miro" in type_ids
         assert "canva" in type_ids
         assert "instantly" in type_ids
+        assert "smartlead" in type_ids
         assert "apollo" in type_ids
         assert "zapmail" in type_ids
         assert "clay" in type_ids
@@ -204,6 +205,26 @@ class TestMCPRegistry:
         assert instantly.default_scopes == []
         assert instantly.icon == "/icons/connectors/instantly.svg"
         assert instantly.documentation_url == "https://developer.instantly.ai/mcp/introduction"
+
+    def test_smartlead_catalog_entry(self) -> None:
+        registry = MCPRegistry()
+        registry.auto_discover_templates()
+        smartlead = registry.get_template("smartlead")
+
+        assert smartlead is not None
+        assert smartlead.display_name == "Smartlead"
+        assert smartlead.transport == MCPTransport.STREAMABLE_HTTP
+        assert smartlead.default_url == "https://mcp.smartlead.ai/mcp"
+        assert smartlead.default_auth_mode == MCPAuthMode.OAUTH
+        assert smartlead.supported_auth_modes == [MCPAuthMode.OAUTH, MCPAuthMode.API_TOKEN]
+        assert smartlead.supports_dcr is True
+        assert smartlead.require_oauth_client is False
+        assert smartlead.url_editable is False
+        assert smartlead.authorization_url == "https://app.smartlead.ai/oauth/authorize"
+        assert smartlead.token_url == "https://server.smartlead.ai/api/mcp-oauth/token"
+        assert smartlead.default_scopes == []
+        assert smartlead.icon == "/icons/connectors/smartlead.png"
+        assert smartlead.documentation_url == "https://api.smartlead.ai/mcp/overview"
 
     def test_lucid_catalog_entry(self) -> None:
         registry = MCPRegistry()
@@ -453,7 +474,9 @@ class TestMCPRegistry:
         assert template.icon == icon
         assert template.documentation_url == docs
 
-    @pytest.mark.parametrize("type_id", ["intercom", "granola", "fireflies", "fathom", "instantly", "clay"])
+    @pytest.mark.parametrize(
+        "type_id", ["intercom", "granola", "fireflies", "fathom", "instantly", "smartlead", "clay"]
+    )
     def test_new_catalog_entry_logo_file_exists(self, type_id: str) -> None:
         """The template's `icon` path must point at a file the frontend actually serves."""
         registry = MCPRegistry()

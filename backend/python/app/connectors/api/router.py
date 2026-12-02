@@ -1568,6 +1568,10 @@ async def _owe_full_sync(
 
     Written first, so a failure here refuses the save and a retry still sees the change; written after, a failed write would leave the new
     filters stored with no sync owed, and the retry (which compares equal values) would never write it.
+
+    The caller writes it once more in its instance update after the save. The route checks ``isActive`` only once, so an enable racing
+    the save can start a sync that sees this flag, clears it and reads the old filters; the second write keeps a full sync owed for
+    the new ones. At worst a run that already read the new filters runs full once more.
     """
     owed = await connector_registry.update_connector_instance(
         connector_id=connector_id,
@@ -1575,6 +1579,7 @@ async def _owe_full_sync(
         user_id=user_id,
         org_id=org_id,
         is_admin=is_admin,
+        raise_on_error=True,
     )
     if not owed:
         logger.error(f"Failed to record the full sync owed to connector {connector_id}")
@@ -4782,7 +4787,7 @@ async def _handle_oauth_config_creation(
     to write, before the write: a write that answers failure may still have landed.
 
     Raises:
-        HTTPException: 500 when the app could not be saved.
+        HTTPException: 500 when the store refused the save without raising. A failed store call raises its own error.
     """
     # Only OAUTH links an OAuth app (not OAUTH_ADMIN_CONSENT or others).
     if auth_type.upper() != AuthType.OAUTH:
@@ -5518,7 +5523,8 @@ async def create_connector_instance(
                 created_by=user_id,
                 org_id=org_id,
                 is_admin=is_admin,
-                selected_auth_type=selected_auth_type
+                selected_auth_type=selected_auth_type,
+                raise_on_error=True,
             )
         except ValueError as e:
             logger.error("create_connector_instance rejected: %s", e, exc_info=True)
@@ -5644,7 +5650,7 @@ async def create_connector_instance(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error creating connector instance: {e}")
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="create")
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("set up this connector")
@@ -6311,7 +6317,7 @@ async def update_connector_instance_auth_config(
         new_config[OAuthConfigKeys.AUTH]["connectorScope"] = connector_scope
 
         # Save configuration
-        if not await config_service.set_config(config_path, new_config):
+        if not await config_service.set_config(config_path, new_config, raise_on_error=True):
             raise HTTPException(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                 detail=action_failed("save this connector's sign-in details"),
@@ -6339,7 +6345,8 @@ async def update_connector_instance_auth_config(
             updates=updates,
             user_id=user_id,
             org_id=org_id,
-            is_admin=is_admin
+            is_admin=is_admin,
+            raise_on_error=True,
         )
         if not updated_instance:
             logger.error(f"Failed to update {instance.get('name')} connector instance")
@@ -6360,7 +6367,7 @@ async def update_connector_instance_auth_config(
             raise
         raise explained from e
     except Exception as e:
-        logger.error(f"Error updating auth config for instance {connector_id}: {e}")
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="auth_config", connector_id=connector_id)
         error = HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("save this connector's sign-in details")
@@ -6474,7 +6481,12 @@ async def update_connector_instance_filters_sync_config(
         if needs_full_resync:
             await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
         # Save configuration
-        await config_service.set_config(config_path, new_config)
+        if not await config_service.set_config(config_path, new_config, raise_on_error=True):
+            logger.error(f"Failed to save filters-sync config for instance {connector_id}")
+            raise HTTPException(
+                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+                detail=action_failed("save what this connector syncs"),
+            )
         logger.info(f"Updated filters-sync config for instance {connector_id}")
 
         if needs_full_resync:
@@ -6489,13 +6501,16 @@ async def update_connector_instance_filters_sync_config(
             "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
             "updatedBy": user_id
         }
+        if needs_full_resync:
+            updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True  # Again, after the save: see _owe_full_sync.
 
         updated_instance = await connector_registry.update_connector_instance(
             connector_id=connector_id,
             updates=updates,
             user_id=user_id,
             org_id=org_id,
-            is_admin=is_admin
+            is_admin=is_admin,
+            raise_on_error=True,
         )
         if not updated_instance:
             logger.error(f"Failed to update {instance.get('name')} connector instance")
@@ -6514,7 +6529,7 @@ async def update_connector_instance_filters_sync_config(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error updating filters-sync config for instance {connector_id}: {e}")
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="filters_sync", connector_id=connector_id)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("save what this connector syncs")
@@ -6552,6 +6567,7 @@ async def update_connector_instance_config(
     connector_registry = request.app.state.connector_registry
     saved_app = _SavedApp()
     config_saved = False
+    signs_out = False
 
     try:
         # Use dependency to validate and retrieve connector instance
@@ -6890,10 +6906,12 @@ async def update_connector_instance_config(
             new_config["oauth"] = None
 
         # This route saves filters too: the same rule as the filters route decides whether the next sync is a full one.
-        if isinstance(body.get("filters"), dict) and code_filters_need_full_sync(existing_config, new_config):
+        full_sync_owed = isinstance(body.get("filters"), dict) and code_filters_need_full_sync(existing_config, new_config)
+        if full_sync_owed:
             await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
         # Save configuration
-        config_saved = await config_service.set_config(config_path, new_config)
+        signs_out = auth_credentials_changed
+        config_saved = await config_service.set_config(config_path, new_config, raise_on_error=True)
         if not config_saved:
             logger.error(f"Failed to save config for instance {connector_id}")
             raise HTTPException(
@@ -6929,12 +6947,15 @@ async def update_connector_instance_config(
                 "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
                 "updatedBy": user_id
             }
+        if full_sync_owed:
+            updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True  # Again, after the save: see _owe_full_sync.
         updated_instance = await connector_registry.update_connector_instance(
             connector_id=connector_id,
             updates=updates,
             user_id=user_id,
             org_id=org_id,
-            is_admin=is_admin
+            is_admin=is_admin,
+            raise_on_error=True,
         )
         if not updated_instance:
             logger.error(f"Failed to update {instance.get('name')} connector instance")
@@ -6949,18 +6970,27 @@ async def update_connector_instance_config(
             "message": "Configuration saved successfully."
         }
 
-    except HTTPException as e:
-        explained = e if config_saved else saved_app.explain(e)
-        if explained is e:
-            raise
-        raise explained from e
     except Exception as e:
-        logger.error(f"Error updating config for instance {connector_id}: {e}")
+        # The new credentials may be stored already (here, or in an app whose write answer was lost): a retry then sees no
+        # change and skips the sign-out, leaving the connector active with no tokens. So no failure of such a save answers a
+        # 503 (an outage HTTPException, say from the instance update's org edge read, included): a 4xx keeps its answer.
+        retry_unsafe = bool(signs_out or saved_app.attempted_app_ids)
+        if isinstance(e, HTTPException) and (e.status_code < HttpStatusCode.INTERNAL_SERVER_ERROR.value or not retry_unsafe):
+            explained = e if config_saved else saved_app.explain(e)
+            if explained is e:
+                raise
+            raise explained from e
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="config", connector_id=connector_id)
         error = HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("save this connector's settings")
         )
-        raise (error if config_saved else saved_app.explain(error)) from e
+        if not config_saved:
+            error = saved_app.explain(error)
+        if retry_unsafe:
+            # Not retry_safe, so an outage keeps this a 500 (as _created_but_not_saved).
+            error.retry_safe = False  # type: ignore[attr-defined]
+        raise error from e
 
 @router.put("/api/v1/connectors/{connector_id}/name", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(require_connector_not_locked)])
 async def update_connector_instance_name(
@@ -7047,7 +7077,8 @@ async def update_connector_instance_name(
                 updates=updates,
                 user_id=user_id,
                 org_id=org_id,
-                is_admin=is_admin
+                is_admin=is_admin,
+                raise_on_error=True,
             )
         except ValueError as e:
             # Handle name uniqueness validation error
@@ -7077,7 +7108,7 @@ async def update_connector_instance_name(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error updating instance name for {connector_id}: {e}")
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="rename", connector_id=connector_id)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("rename this connector")
@@ -9344,6 +9375,7 @@ async def toggle_connector_instance(
                     org_id=org_id,
                     is_admin=is_admin,
                     transaction=txn,
+                    raise_on_error=True,
                 )
                 if not success:
                     await graph_provider.rollback_transaction(txn)
@@ -9358,7 +9390,8 @@ async def toggle_connector_instance(
                 updates=updates,
                 user_id=user_id,
                 org_id=org_id,
-                is_admin=is_admin
+                is_admin=is_admin,
+                raise_on_error=True,
             )
         if not success:
             logger.error(f"Failed to update {instance.get('name')} connector instance status")
@@ -9435,7 +9468,7 @@ async def toggle_connector_instance(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to toggle connector instance {connector_id} {toggle_type}: {e}")
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="toggle", connector_id=connector_id, toggle_type=toggle_type)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("turn this connector on or off")
@@ -9878,7 +9911,7 @@ async def check_connector_connection(connector_type: str, request: Request) -> d
         # An instance keeps its own scope: a member's personal connector stays personal.
         scope = instance.get("scope") or ConnectorScope.PERSONAL.value
         config_service = resolve_config_service(container, org_id)
-        saved = await config_service.get_config(_get_config_path_for_instance(connector_id)) or {}
+        saved = await await_or_503(read_oauth_config(config_service, _get_config_path_for_instance(connector_id)))
         stored_auth = _auth_section(cast(object, saved))
         # The auth type is fixed once a connector exists: the instance's wins.
         fixed_type = instance.get("authType") or stored_auth.get("authType")
@@ -10429,134 +10462,129 @@ async def _create_or_update_oauth_config(
             failure may still have landed)
 
     Returns:
-        OAuth config ID if created/updated successfully, None otherwise
+        OAuth config ID if created/updated successfully; None when the app to update is gone or the store answers
+        False without raising. A failed store call raises.
     """
     if logger is None:
         import logging
         logger = logging.getLogger(__name__)
 
-    # Raised before the try below, which turns every failure into a None return.
     _check_oauth_app_urls(connector_type, auth_config)
 
-    try:
-        # Get OAuth field names from registry (dynamic, no hardcoding)
-        oauth_field_names = _get_oauth_field_names_from_registry(connector_type)
+    # Get OAuth field names from registry (dynamic, no hardcoding)
+    oauth_field_names = _get_oauth_field_names_from_registry(connector_type)
 
-        # Get OAuth configs for this connector type
-        oauth_config_path = _get_oauth_config_path(connector_type)
-        # Uncached: the whole list is written back, and people now save their own apps into it. A failed
-        # read raises (into the None below): read as empty, the write would drop every other app.
-        oauth_configs = await config_service.get_config(oauth_config_path, default=[], use_cache=False, raise_on_error=True)
+    # Get OAuth configs for this connector type
+    oauth_config_path = _get_oauth_config_path(connector_type)
+    # Uncached: the whole list is written back, and people now save their own apps into it. A failed
+    # read raises: read as empty, the write would drop every other app.
+    oauth_configs = await config_service.get_config(oauth_config_path, default=[], use_cache=False, raise_on_error=True)
 
-        if not isinstance(oauth_configs, list):
-            oauth_configs = []
+    if not isinstance(oauth_configs, list):
+        oauth_configs = []
 
-        if oauth_app_id:
-            # Update existing OAuth config (when user selects existing OAuth app and provides credentials)
-            # This allows overriding/updating existing OAuth config credentials
-            oauth_config = None
-            for idx, oauth_cfg in enumerate(oauth_configs):
-                if oauth_cfg.get("_id") == oauth_app_id and _may_edit_oauth_app(
-                    oauth_cfg, user_id=user_id, org_id=org_id, is_admin=is_admin, connector_scope=connector_scope
-                ):
-                    # Update the config with new credentials from form
-                    if OAuthConfigKeys.CONFIG not in oauth_cfg:
-                        oauth_cfg[OAuthConfigKeys.CONFIG] = {}
+    if oauth_app_id:
+        # Update existing OAuth config (when user selects existing OAuth app and provides credentials)
+        # This allows overriding/updating existing OAuth config credentials
+        oauth_config = None
+        for idx, oauth_cfg in enumerate(oauth_configs):
+            if oauth_cfg.get("_id") == oauth_app_id and _may_edit_oauth_app(
+                oauth_cfg, user_id=user_id, org_id=org_id, is_admin=is_admin, connector_scope=connector_scope
+            ):
+                # Update the config with new credentials from form
+                if OAuthConfigKeys.CONFIG not in oauth_cfg:
+                    oauth_cfg[OAuthConfigKeys.CONFIG] = {}
 
-                    # Update all OAuth credential fields dynamically from auth_config
-                    # This allows overriding existing OAuth config credentials
-                    for field_name in oauth_field_names:
-                        # Try both camelCase and snake_case variants
-                        value = auth_config.get(field_name) or auth_config.get(
-                            field_name.replace("Id", "_id").replace("Secret", "_secret")
-                        )
-                        # Update field if value is provided (including empty strings for clearing)
-                        if value is not None:
-                            oauth_cfg[OAuthConfigKeys.CONFIG][field_name] = value
-                            # The app's top-level provider URLs, which some readers use,
-                            # follow a new value; the fill-in below keeps an existing one.
-                            if value and field_name in (AuthFieldKeys.AUTHORIZE_URL, AuthFieldKeys.TOKEN_URL):
-                                oauth_cfg[field_name] = value
-                        # If value is None and field exists, keep existing value
+                # Update all OAuth credential fields dynamically from auth_config
+                # This allows overriding existing OAuth config credentials
+                for field_name in oauth_field_names:
+                    # Try both camelCase and snake_case variants
+                    value = auth_config.get(field_name) or auth_config.get(
+                        field_name.replace("Id", "_id").replace("Secret", "_secret")
+                    )
+                    # Update field if value is provided (including empty strings for clearing)
+                    if value is not None:
+                        oauth_cfg[OAuthConfigKeys.CONFIG][field_name] = value
+                        # The app's top-level provider URLs, which some readers use,
+                        # follow a new value; the fill-in below keeps an existing one.
+                        if value and field_name in (AuthFieldKeys.AUTHORIZE_URL, AuthFieldKeys.TOKEN_URL):
+                            oauth_cfg[field_name] = value
+                    # If value is None and field exists, keep existing value
 
-                    # Ensure OAuth infrastructure fields (prefer config URLs, then registry)
-                    await _update_oauth_infrastructure_fields(oauth_cfg, connector_type, config_service, base_url)
+                # Ensure OAuth infrastructure fields (prefer config URLs, then registry)
+                await _update_oauth_infrastructure_fields(oauth_cfg, connector_type, config_service, base_url)
 
-                    oauth_cfg["updatedAtTimestamp"] = get_epoch_timestamp_in_ms()
-                    oauth_cfg["updatedBy"] = user_id
-                    # The planned name: the request's, or the app's own when it sent none.
-                    oauth_cfg[OAUTH_INSTANCE_NAME] = instance_name
-                    oauth_configs[idx] = oauth_cfg
-                    oauth_config = oauth_cfg
-                    logger.info(f"Updated existing OAuth config for connector {connector_type}")
-                    break
+                oauth_cfg["updatedAtTimestamp"] = get_epoch_timestamp_in_ms()
+                oauth_cfg["updatedBy"] = user_id
+                # The planned name: the request's, or the app's own when it sent none.
+                oauth_cfg[OAUTH_INSTANCE_NAME] = instance_name
+                oauth_configs[idx] = oauth_cfg
+                oauth_config = oauth_cfg
+                logger.info(f"Updated existing OAuth config for connector {connector_type}")
+                break
 
-            if not oauth_config:
-                if owner_user_id and not _has_required_oauth_credentials(auth_config, connector_type):
-                    # Gone since the save was planned: part of a client is no app to sign in with.
-                    logger.warning(f"OAuth app to update is gone for {connector_type}; part of a client creates nothing")
-                    return None
-                logger.warning(f"OAuth config not found or access denied for {connector_type}, will create new one if credentials provided")
-                oauth_app_id = None  # Will create new one below if credentials are provided
+        if not oauth_config:
+            if owner_user_id and not _has_required_oauth_credentials(auth_config, connector_type):
+                # Gone since the save was planned: part of a client is no app to sign in with.
+                logger.warning(f"OAuth app to update is gone for {connector_type}; part of a client creates nothing")
+                return None
+            logger.warning(f"OAuth config not found or access denied for {connector_type}, will create new one if credentials provided")
+            oauth_app_id = None  # Will create new one below if credentials are provided
 
-        if not oauth_app_id:
-            # Create new OAuth config
-            logger.info(f"Auto-creating OAuth config for connector {connector_type}")
+    if not oauth_app_id:
+        # Create new OAuth config
+        logger.info(f"Auto-creating OAuth config for connector {connector_type}")
 
-            now = get_epoch_timestamp_in_ms()
-            new_oauth_config = {
-                "_id": _generate_oauth_config_id(),
-                OAUTH_INSTANCE_NAME: instance_name,
-                "connectorType": connector_type,
-                "userId": user_id,
-                "orgId": org_id,
-                "config": {},
-                "createdAtTimestamp": now,
-                "updatedAtTimestamp": now,
-                "createdBy": user_id,
-                "updatedBy": user_id,
-                # Without connectorScope, scope-filtered lists (the connector
-                # panel's OAuth app picker) never show this app.
-                **oauth_create_extra_fields(
-                    connector_scope=connector_scope,
-                    oauth_instance_name=instance_name,
-                ),
-            }
-            if owner_user_id:
-                new_oauth_config[OAUTH_APP_OWNER_FIELD] = owner_user_id
+        now = get_epoch_timestamp_in_ms()
+        new_oauth_config = {
+            "_id": _generate_oauth_config_id(),
+            OAUTH_INSTANCE_NAME: instance_name,
+            "connectorType": connector_type,
+            "userId": user_id,
+            "orgId": org_id,
+            "config": {},
+            "createdAtTimestamp": now,
+            "updatedAtTimestamp": now,
+            "createdBy": user_id,
+            "updatedBy": user_id,
+            # Without connectorScope, scope-filtered lists (the connector
+            # panel's OAuth app picker) never show this app.
+            **oauth_create_extra_fields(
+                connector_scope=connector_scope,
+                oauth_instance_name=instance_name,
+            ),
+        }
+        if owner_user_id:
+            new_oauth_config[OAUTH_APP_OWNER_FIELD] = owner_user_id
 
-            # Populate all OAuth credential fields dynamically from auth_config first
-            for field_name in oauth_field_names:
-                # Try both camelCase and snake_case variants
-                value = auth_config.get(field_name) or auth_config.get(
-                    field_name.replace("Id", "_id").replace("Secret", "_secret")
-                )
-                if value is not None:
-                    new_oauth_config[OAuthConfigKeys.CONFIG][field_name] = value
+        # Populate all OAuth credential fields dynamically from auth_config first
+        for field_name in oauth_field_names:
+            # Try both camelCase and snake_case variants
+            value = auth_config.get(field_name) or auth_config.get(
+                field_name.replace("Id", "_id").replace("Secret", "_secret")
+            )
+            if value is not None:
+                new_oauth_config[OAuthConfigKeys.CONFIG][field_name] = value
 
-            # Then set infrastructure fields (prefer config URLs, then registry)
-            await _update_oauth_infrastructure_fields(new_oauth_config, connector_type, config_service, base_url)
+        # Then set infrastructure fields (prefer config URLs, then registry)
+        await _update_oauth_infrastructure_fields(new_oauth_config, connector_type, config_service, base_url)
 
-            # A person's own app is never the org's default, which others' connectors may fall back to.
-            if not owner_user_id:
-                ensure_oauth_default(oauth_configs, new_oauth_config, org_id)
+        # A person's own app is never the org's default, which others' connectors may fall back to.
+        if not owner_user_id:
+            ensure_oauth_default(oauth_configs, new_oauth_config, org_id)
 
-            oauth_configs.append(new_oauth_config)
-            oauth_app_id = new_oauth_config["_id"]
-            logger.info(f"Created new OAuth config for connector {connector_type}")
+        oauth_configs.append(new_oauth_config)
+        oauth_app_id = new_oauth_config["_id"]
+        logger.info(f"Created new OAuth config for connector {connector_type}")
 
-        if attempted_app_ids is not None:
-            attempted_app_ids.append(oauth_app_id)
-        # Save OAuth configs. The store reports a failed write by returning False.
-        if not await config_service.set_config(oauth_config_path, oauth_configs):
-            logger.error(f"Failed to save OAuth config for connector {connector_type}")
-            return None
-        logger.info(f"Successfully saved OAuth config for connector {connector_type}")
-        return oauth_app_id
-
-    except Exception as e:
-        logger.error(f"Error creating/updating OAuth config: {e}", exc_info=True)
+    if attempted_app_ids is not None:
+        attempted_app_ids.append(oauth_app_id)
+    # A failed write raises (an outage answers 503); False is a store that refused without raising.
+    if not await config_service.set_config(oauth_config_path, oauth_configs, raise_on_error=True):
+        logger.error(f"Failed to save OAuth config for connector {connector_type}")
         return None
+    logger.info(f"Successfully saved OAuth config for connector {connector_type}")
+    return oauth_app_id
 
 
 async def _get_oauth_configs_from_etcd(
@@ -10800,7 +10828,7 @@ async def create_oauth_config(
 
         # Save to etcd
         config_path = _get_oauth_config_path(connector_type)
-        success = await config_service.set_config(config_path, existing_configs)
+        success = await config_service.set_config(config_path, existing_configs, raise_on_error=True)
 
         if not success:
             logger.error(f"Failed to save OAuth config for {connector_type}")
@@ -10821,7 +10849,7 @@ async def create_oauth_config(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error creating OAuth config for {connector_type}: {e}")
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="oauth_app_create", connector_type=connector_type)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("save this sign-in app")
@@ -11135,7 +11163,7 @@ async def update_oauth_config(
 
         # Save to etcd
         config_path = _get_oauth_config_path(connector_type)
-        success = await config_service.set_config(config_path, oauth_configs)
+        success = await config_service.set_config(config_path, oauth_configs, raise_on_error=True)
 
         if not success:
             logger.error(f"Failed to update OAuth config {config_id} for {connector_type}")
@@ -11156,7 +11184,7 @@ async def update_oauth_config(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error updating OAuth config {config_id} for {connector_type}: {e}")
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="oauth_app_update", connector_type=connector_type, config_id=config_id)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("save this sign-in app")
@@ -11220,7 +11248,7 @@ async def delete_oauth_config(
 
         # Save to etcd (if empty array, still save it)
         config_path = _get_oauth_config_path(connector_type)
-        success = await config_service.set_config(config_path, oauth_configs)
+        success = await config_service.set_config(config_path, oauth_configs, raise_on_error=True)
 
         if not success:
             logger.error(f"Failed to delete OAuth config {config_id} for {connector_type}")
@@ -11239,7 +11267,7 @@ async def delete_oauth_config(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error deleting OAuth config {config_id} for {connector_type}: {e}")
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="oauth_app_delete", connector_type=connector_type, config_id=config_id)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("delete this sign-in app")
