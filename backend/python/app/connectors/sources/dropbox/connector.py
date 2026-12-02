@@ -770,7 +770,8 @@ class DropboxConnector(BaseConnector):
         return [creator] if creator else []
 
     async def _creator_member_id(self) -> str | None:
-        """The active team member whose email is the connector creator's, or None. Found once per connector object."""
+        """The active team member whose email is the connector creator's, or None. Found once per connector object;
+        a miss is looked up again next time, since the creator may join the team or be reactivated."""
         if "_creator_member" in self.__dict__:
             return self.__dict__["_creator_member"]
         from dropbox.team import UserSelectorArg
@@ -794,7 +795,8 @@ class DropboxConnector(BaseConnector):
                 profile = item.get_member_info().profile
                 if profile.status.is_active():
                     member_id = profile.team_member_id
-        self.__dict__["_creator_member"] = member_id
+        if member_id:
+            self.__dict__["_creator_member"] = member_id
         return member_id
 
     async def _process_dropbox_items_generator(

@@ -915,11 +915,15 @@ async def _lift_access_limit(
     connector: "BaseConnector", processor: DataSourceEntitiesProcessor, connector_id: str, logger: logging.Logger
 ) -> None:
     """After a full sync with a licence that read the whole source: it rewrote the access of everything it holds, so
-    the limit set while the connector was unlicensed goes, and its type's permission model comes back. A failure is
+    the limit set while the connector was unlicensed goes, and its type's permission model comes back. Not after one
+    that kept stored grants for a user it could not read (``kept_unread_access``). A failure is
     logged: the limit stays, and the next sync owes another full sync (``apply_licence_gate``)."""
     coverage = getattr(connector, "full_sync_coverage", None)
     coverage = coverage() if callable(coverage) else None
     if isinstance(coverage, FullSyncCoverage) and not coverage.complete:
+        return
+    # Grants it kept for a user whose access it could not read may be ones the source has since withdrawn.
+    if getattr(connector, "kept_unread_access", False) is True:
         return
     from app.connectors.core.registry.connector_registry import ConnectorRegistry
 
