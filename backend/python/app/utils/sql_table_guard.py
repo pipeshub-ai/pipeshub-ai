@@ -11,7 +11,7 @@ Imports stay lazy: ``app.edition_services`` is imported early.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -52,10 +52,13 @@ class SqlTableGuard:
         org_id: str,
         user_id: str,
         connector_id: str,
-        parsed: ParsedQuery | None,
+        query: str,
+        source_type: str,
     ) -> str | None:
-        """A refusal the caller may be shown, or ``None`` to run the query. ``parsed`` is ``None`` when the query
-        could not be parsed into tables (a guard that limits tables must refuse then). Default: run it."""
+        """A refusal the caller may be shown, or ``None`` to run the query. ``query`` is the text that will run and
+        ``source_type`` the dialect the caller named: a guard that limits tables takes the dialect from the connector
+        itself (the caller's word is not trusted), parses with ``app.utils.sql_tables.parse_query_tables`` and refuses
+        what it cannot resolve. Default: run it."""
         return None
 
     async def visible_table_ids(
@@ -95,14 +98,12 @@ async def refuse_unlisted_tables(
     connector_id: str,
     guard: SqlTableGuard | None = None,
 ) -> str | None:
-    """Run the installed guard on ``query``. A refusal, or ``None`` to run it. The query is parsed only when the
-    guard looks at queries, so the default costs nothing."""
+    """Run the installed guard on ``query``. A refusal, or ``None`` to run it. A guard that does not look at queries
+    is not called, so the default costs nothing."""
     guard = guard or get_sql_table_guard()
     if not guard.active:
         return None
-    from app.utils.sql_tables import parse_query_tables
-
-    parsed: Any = parse_query_tables(query, source_type)
     return await guard.check(
-        graph_provider=graph_provider, org_id=org_id, user_id=user_id, connector_id=connector_id, parsed=parsed,
+        graph_provider=graph_provider, org_id=org_id, user_id=user_id, connector_id=connector_id,
+        query=query, source_type=source_type,
     )

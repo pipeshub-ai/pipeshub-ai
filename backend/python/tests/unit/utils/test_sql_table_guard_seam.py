@@ -8,9 +8,7 @@ import pytest
 
 from app import edition_services
 from app.utils.sql_table_guard import (
-    ParsedQuery,
     SqlTableGuard,
-    TableName,
     default_sql_table_guard,
     get_sql_table_guard,
     refuse_unlisted_tables,
@@ -38,9 +36,10 @@ def test_the_default_guard_is_inactive_and_allows_every_table() -> None:
 async def test_the_default_guard_allows_everything() -> None:
     guard = default_sql_table_guard()
     assert await guard.check(
-        graph_provider=None, org_id="o", user_id="u", connector_id="c", parsed=ParsedQuery(tables=(TableName("t"),)),
+        graph_provider=None, org_id="o", user_id="u", connector_id="c", query="SELECT * FROM t", source_type="postgres",
     ) is None
-    assert await guard.check(graph_provider=None, org_id="o", user_id="u", connector_id="c", parsed=None) is None
+    assert await guard.check(graph_provider=None, org_id="o", user_id="u", connector_id="c", query="SHOW x",
+        source_type="postgres") is None
     assert await guard.visible_table_ids(
         graph_provider=None, org_id="o", user_id="u", connector_id="c", table_ids=["a", "b"],
     ) == {"a", "b"}
@@ -51,34 +50,25 @@ def test_the_edition_installs_a_guard() -> None:
     assert isinstance(edition_services.sql_table_guard(), SqlTableGuard)
 
 
-async def test_the_default_guard_never_parses_the_query() -> None:
-    with patch("app.utils.sql_tables.parse_query_tables") as parse:
-        assert await refuse_unlisted_tables(
-            query="SELECT * FROM t", source_type="postgres", graph_provider=None, org_id="o", user_id="u",
-            connector_id="c", guard=default_sql_table_guard(),
-        ) is None
-    parse.assert_not_called()
-
-
-async def test_an_active_guard_is_given_the_parsed_tables() -> None:
+async def test_an_active_guard_is_given_the_query_and_the_dialect_the_caller_named() -> None:
     guard = _Recorder()
     assert await refuse_unlisted_tables(
-        query="WITH c AS (SELECT * FROM a.t1) SELECT * FROM c JOIN t2 ON true", source_type="postgres",
+        query="SELECT * FROM a.t1 JOIN t2 ON true", source_type="mariadb",
         graph_provider="graph", org_id="org", user_id="user", connector_id="conn", guard=guard,  # type: ignore[arg-type]
     ) is None
     call = guard.calls[0]
-    # The order follows the parse tree and is not part of the contract.
-    assert set(call["parsed"].tables) == {TableName("t1", schema="a"), TableName("t2")}
+    assert (call["query"], call["source_type"]) == ("SELECT * FROM a.t1 JOIN t2 ON true", "mariadb")
     assert (call["org_id"], call["user_id"], call["connector_id"], call["graph_provider"]) == ("org", "user", "conn", "graph")
 
 
-async def test_an_unparsable_query_reaches_the_guard_as_none() -> None:
+async def test_an_inactive_guard_is_never_called() -> None:
     guard = _Recorder("no")
+    guard.active = False
     assert await refuse_unlisted_tables(
-        query="SHOW x", source_type="postgres", graph_provider=None, org_id="o", user_id="u", connector_id="c",
+        query="SELECT 1", source_type="postgres", graph_provider=None, org_id="o", user_id="u", connector_id="c",
         guard=guard,
-    ) == "no"
-    assert guard.calls[0]["parsed"] is None
+    ) is None
+    assert guard.calls == []
 
 
 class TestTheToolCallsTheGuard:
@@ -105,7 +95,7 @@ class TestTheToolCallsTheGuard:
         result, impl = await self._invoke(guard)
         assert result["ok"] is True
         impl.assert_awaited_once()
-        assert guard.calls[0]["parsed"].tables == (TableName("t"),)
+        assert (guard.calls[0]["query"], guard.calls[0]["source_type"]) == ("SELECT * FROM t", "postgres")
         assert (guard.calls[0]["org_id"], guard.calls[0]["user_id"], guard.calls[0]["connector_id"]) == ("org-1", "u1", "conn-1")
 
     @pytest.mark.parametrize("refusal", ["No tables for you"])
