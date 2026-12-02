@@ -5,7 +5,6 @@ Neo4j and ArangoDB; a record that shows it keeps it. The same tree on PostgreSQL
 from __future__ import annotations
 
 import logging
-from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -74,7 +73,7 @@ def provider(request: pytest.FixtureRequest) -> object:
     return request.getfixturevalue(f"{request.param}_provider")
 
 
-async def test_a_listing_row_leaves_out_a_hidden_link_and_keeps_a_shown_one(links_graph, provider: Any) -> None:
+async def test_a_listing_row_leaves_out_a_hidden_link_and_keeps_a_shown_one(links_graph, provider: object) -> None:
     access = await provider.get_knowledge_hub_access_v3(user_key=USER_U, org_id=ORG)
     page = await provider.get_knowledge_hub_connector_page_v3(
         app_id=APP, org_id=ORG, grantee_ids=access["grantee_ids"], gated_app_ids=access["gated_app_ids"],
@@ -86,21 +85,21 @@ async def test_a_listing_row_leaves_out_a_hidden_link_and_keeps_a_shown_one(link
     assert rows["hw-shown"]["webUrl"] == SHOWN_LINK
 
 
-async def test_an_opened_node_leaves_out_a_hidden_link_and_keeps_a_shown_one(links_graph, provider: Any) -> None:
+async def test_an_opened_node_leaves_out_a_hidden_link_and_keeps_a_shown_one(links_graph, provider: object) -> None:
     hidden = await provider.get_knowledge_hub_node_access("hw-hidden", USER_U, ORG, [])
     shown = await provider.get_knowledge_hub_node_access("hw-shown", USER_U, ORG, [])
     assert hidden is not None and hidden["webUrl"] is None
     assert shown is not None and shown["webUrl"] == SHOWN_LINK
 
 
-async def test_a_linked_record_leaves_out_a_hidden_link_and_keeps_a_shown_one(links_graph, provider: Any) -> None:
+async def test_a_linked_record_leaves_out_a_hidden_link_and_keeps_a_shown_one(links_graph, provider: object) -> None:
     from_shown = await provider.get_linked_records("hw-shown", ORG, USER_U, ["RELATED"])
     from_hidden = await provider.get_linked_records("hw-hidden", ORG, USER_U, ["RELATED"])
     assert [(r["id"], r["webUrl"]) for r in from_shown] == [("hw-hidden", None)]
     assert [(r["id"], r["webUrl"]) for r in from_hidden] == [("hw-shown", SHOWN_LINK)]
 
 
-async def test_named_nodes_listed_as_rows_leave_out_a_hidden_link_and_keep_a_shown_one(links_graph, provider: Any) -> None:
+async def test_named_nodes_listed_as_rows_leave_out_a_hidden_link_and_keep_a_shown_one(links_graph, provider: object) -> None:
     """The rows a selection or a connection names (``readable_named_nodes`` → ``named_node_items``)."""
     named = await readable_named_nodes(provider, USER_U, ORG, {"records": ["hw-hidden", "hw-shown"]}, [])
     service = KnowledgeHubService(logger=logging.getLogger("kh-hidden-weburl"), graph_provider=provider)
@@ -110,7 +109,7 @@ async def test_named_nodes_listed_as_rows_leave_out_a_hidden_link_and_keep_a_sho
     assert items["hw-shown"].webUrl == SHOWN_LINK
 
 
-async def test_neo4j_hides_a_link_whose_setting_is_neither_absent_nor_false(links_graph, neo4j_provider: Any) -> None:
+async def test_neo4j_hides_a_link_whose_setting_is_neither_absent_nor_false(links_graph, neo4j_provider: object) -> None:
     """The rule every store keeps: a link is shown only when hideWeburl is absent or false."""
     await neo4j_provider.client.execute_query("MATCH (n:Record {id: 'hw-shown'}) SET n.hideWeburl = 'yes'")
     try:
@@ -122,9 +121,9 @@ async def test_neo4j_hides_a_link_whose_setting_is_neither_absent_nor_false(link
     assert [(r["id"], r["webUrl"]) for r in linked] == [("hw-shown", None)]
 
 
-async def test_arango_refuses_to_store_a_setting_that_is_not_a_boolean(links_graph, arango_provider: Any) -> None:
+async def test_arango_refuses_to_store_a_setting_that_is_not_a_boolean(links_graph, arango_provider: object) -> None:
     """The record schema keeps hideWeburl boolean on ArangoDB, so no other value reaches its listing."""
-    with pytest.raises(Exception):
+    with pytest.raises(Exception, match="(?i)schema"):
         await arango_provider.http_client.execute_aql(
             "FOR r IN records FILTER r._key == 'hw-shown' UPDATE r WITH {hideWeburl: 'yes'} IN records", {},
         )
