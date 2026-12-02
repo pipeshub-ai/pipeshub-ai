@@ -21,7 +21,6 @@ from app.models.blocks import (
     DataFormat,
     GroupType,
 )
-from app.modules.transformers.code_units import UNIT_TOKENS
 from app.modules.transformers.transformer import ReconciliationContext, TransformContext
 from tests.support.bound_org import bind_test_org
 from tests.unit.modules.transformers.test_vectorstore_deep import _make_vectorstore_p1
@@ -856,8 +855,12 @@ def test_a_long_code_block_is_packed_by_line_not_split_per_line(policy: str, mon
     assert not vs._exceeds_token_ceiling(text, vs._embed_token_ceiling())  # the sentence path, not the oversized one
     packed: Counter = Counter()
     docs = vs._build_text_documents([_code_block(text)], "v", "o", "en", None, {7: "File change: src/app.py"}, packed)
-    assert len(docs) <= math.ceil(vs._token_len(text) / UNIT_TOKENS) + 1
-    assert all(vs._token_len(d.page_content) <= UNIT_TOKENS for d in docs)
+    # 256 cl100k tokens: a 512-token piece is over the default local model's 512-token window and is cut there.
+    # Whole lines: every piece but the last is filled to within one line of its room.
+    costs = [vs._token_len(line) + 1 for line in text.split("\n")]
+    room = 256 - vs._token_len("File change: src/app.py") - 1
+    assert len(docs) <= math.ceil(sum(costs) / (room - max(costs))) + 1
+    assert all(vs._token_len(d.page_content) <= 256 for d in docs)
     assert all(d.page_content.startswith("File change: src/app.py\n") for d in docs)
     assert all(d.metadata["blockId"] == "c" and d.metadata["isBlock"] is False for d in docs)
     assert packed == {"code": 1}
@@ -971,6 +974,7 @@ async def test_a_pull_request_file_change_is_a_few_points_end_to_end(
     headings = vs.code_text_headings(text_blocks, container.block_groups, "")
     docs = vs._process_text_blocks(text_blocks, "v", "o", None, headings)
     code = [d for d in docs if d.page_content.startswith("File change: src/app.py\n")]
-    assert code and len(docs) <= math.ceil(vs._token_len(diff) / UNIT_TOKENS) + 4
+    assert code and len(docs) <= math.ceil(vs._token_len(diff) / 256) + 5
+    assert all(vs._token_len(d.page_content) <= 256 for d in code)
     lines = {line for d in code for line in d.page_content.split("\n")}
     assert all(line in lines for line in diff.split("\n"))

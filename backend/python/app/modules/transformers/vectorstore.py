@@ -103,7 +103,6 @@ from app.modules.parsers.text_splitting import detect_language, split_into_sente
 from app.modules.pipeline.leases import LeaseLost, RecordBusy
 from app.modules.transformers.code_units import (
     RESIDUE_UNIT_KIND,
-    UNIT_TOKENS,
     _pieces,
     class_header_unit,
     code_units,
@@ -1045,7 +1044,7 @@ def _build_text_documents(
     and A does the same past ``EMBED_SENTENCE_POINTS_CAP`` sentences.
     Under A and W a sentence point with too few letters and digits is not
     written (``_min_alnum_for_sentence_point``), and a code block (a diff, a
-    fenced snippet) is cut into whole lines up to a code unit instead of
+    fenced snippet) is cut into whole lines up to 256 tokens instead of
     sentences, each piece led by ``headings[block.index]``.
     ``packed`` counts the blocks packed either way.
 
@@ -1146,8 +1145,11 @@ def _is_code_text(block: object) -> bool:
 
 
 def _code_text_pieces(text: str, heading: str) -> list[str]:
-    """*text*'s whole lines packed into code-unit pieces, each led by *heading*. No line is left out."""
-    room = UNIT_TOKENS - (_token_len(heading) + 1 if heading else 0)
+    """*text*'s whole lines packed into pieces of up to 256 tokens, each led by *heading*. No line is left out."""
+    # Counted in cl100k: a 512-token piece is over the default local model's 512-token window (bge reads code in
+    # about 1.3x the tokens), and the model drops the rest of the piece from its vector.
+    piece_tokens = 256
+    room = piece_tokens - (_token_len(heading) + 1 if heading else 0)
     pieces = _pieces(text, room, _token_len, _split_to_token_ceiling)
     return [f"{heading}\n{p}" if heading else p for p in pieces]
 
