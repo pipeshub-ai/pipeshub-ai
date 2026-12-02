@@ -1160,16 +1160,17 @@ class ConnectorRegistry:
             - All team connectors in the organization (regardless of creator)
         """
         connectors = []
-        graph_provider = await self._get_graph_provider()
+        graph_provider = await await_or_503(self._get_graph_provider())
 
         # Use graph provider method to get user's connector instances
-        documents = await graph_provider.get_user_connector_instances(
+        documents = await await_or_503(graph_provider.get_user_connector_instances(
             collection=self._collection_name,
             user_id=user_id,
             org_id=org_id,
             team_scope=ConnectorScope.TEAM.value,
             personal_scope=ConnectorScope.PERSONAL.value,
-        )
+            raise_on_error=True,
+        ))
 
         for document in documents:
             doc_type = document.get('type')
@@ -1367,10 +1368,10 @@ class ConnectorRegistry:
         Returns:
             Dictionary with connector instances and pagination info
         """
-        graph_provider = await self._get_graph_provider()
+        graph_provider = await await_or_503(self._get_graph_provider())
 
         # Use graph provider method for filtered query with pagination
-        documents, total_count = await graph_provider.get_filtered_connector_instances(
+        documents, total_count = await await_or_503(graph_provider.get_filtered_connector_instances(
             collection=self._collection_name,
             edge_collection=CollectionNames.ORG_APP_RELATION.value,
             org_id=org_id,
@@ -1388,7 +1389,8 @@ class ConnectorRegistry:
             is_configured=is_configured,
             is_agent_active=is_agent_active,
             allowed_connector_types=list(self._connectors),
-        )
+            raise_on_error=True,
+        ))
 
         connector_instances = []
 
