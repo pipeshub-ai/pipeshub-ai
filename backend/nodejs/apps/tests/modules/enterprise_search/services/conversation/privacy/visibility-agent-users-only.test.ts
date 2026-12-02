@@ -391,6 +391,22 @@ describe('a turn kept to the users of an agent (agentUsersOnly)', () => {
       expect((forUser.rows[0] as Row).replyTo).to.deep.include({ messageId: a._id, kind: 'answer' })
     })
 
+    it('with the label rule off, an agent-only answer also given earlier results stays absent, so a reply to it quotes nothing', async () => {
+      const { q, a } = hiddenTurn()
+      const given = { ...a, earlierResults: true }
+      const toAnswer = {
+        ...question('Nice.', { authorUserId: USER, messageType: 'note' }),
+        replyTo: { messageId: given._id, authorUserId: ASKER, kind: 'answer', agentKey: AGENT, excerpt: 'It says hello.', ver: given.labelVer },
+      }
+      const w = world([q, given, toAnswer])
+      w.deps.labelRule = async () => false
+      const view = { deps: w.deps, member: true, perRecordView: async <R extends object>(list: R[]) => list }
+      const { rows } = await readerView(reader(OTHER), session, [q, given, toAnswer], view)
+      expect(rows[2] as Row).to.include({ content: 'Nice.' })
+      expect(rows[2] as Row).to.not.have.property('replyTo')
+      expect(JSON.stringify(rows[2])).to.not.include('hello')
+    })
+
     it('a question quoting an answer of a row the reader may not have at all is a reply to nothing, not a withheld quote', async () => {
       const { q } = hiddenTurn()
       const quoting = {
