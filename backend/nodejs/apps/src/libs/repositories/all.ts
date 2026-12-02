@@ -20,6 +20,7 @@ import { getOrgMetricsJobRepository } from './org-metrics-job';
 import { getOutboxRepository } from './outbox';
 import { getPictureRepository } from './picture';
 import { getProjectRepository } from './project';
+import { getPromptRepository } from './prompt';
 import { getResetLinkRepository } from './reset-link';
 import { getSemanticSearchRepository } from './semantic-search';
 import { getSessionFamilyRepository } from './session-family';
@@ -49,6 +50,7 @@ export const REPOSITORIES: Record<string, () => unknown> = {
   outbox: getOutboxRepository,
   picture: getPictureRepository,
   project: getProjectRepository,
+  prompt: getPromptRepository,
   'reset-link': getResetLinkRepository,
   'semantic-search': getSemanticSearchRepository,
   'session-family': getSessionFamilyRepository,
