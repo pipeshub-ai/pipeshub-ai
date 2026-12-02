@@ -147,6 +147,12 @@ def provider_rate_limit_wait(exc: BaseException) -> float | None:
         wait = getattr(cause, "retry_after", None)
         if getattr(cause, "rate_limited", False) is True and isinstance(wait, (int, float)) and not isinstance(wait, bool):
             return max(0.0, float(wait)) if math.isfinite(float(wait)) else None
+    # The model gateway refused for budget: it names no wait, so the hand-back's own growing backoff sets it, bounded by
+    # the same total as a rate limit.
+    from app.services.messaging.error_classifier import is_budget_refusal
+
+    if is_budget_refusal(exc):
+        return 0.0
     return None
 
 

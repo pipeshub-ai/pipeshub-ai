@@ -94,6 +94,13 @@ class FakeRecordGraph:
         assert collection == CollectionNames.APPS.value
         return {"_key": key, "isActive": True, "name": self.connector_names.get(key, key)}
 
+    async def update_node_fields_if_match(self, key: str, collection: str, updates: dict, expected: dict, *_args: object, **_kwargs: object) -> bool:
+        """The compare-and-set the stores run: the fields apply only while every ``expected`` field still holds (``None`` is absent)."""
+        record = self.records.get(key)
+        if record is None or any(record.get(name) != value for name, value in expected.items()):
+            return False
+        return await self.update_node(key, collection, updates)
+
     async def update_node(self, key: str, collection: str, fields: dict) -> bool:
         assert collection == CollectionNames.RECORDS.value
         record = self.records[key]

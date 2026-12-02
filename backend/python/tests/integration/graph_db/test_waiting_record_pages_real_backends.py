@@ -20,6 +20,7 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.integration.graph_db.waiting_pages_support import (  # noqa: F401  (world is a fixture)
     RECORDS,
     World,
+    analyze_as_owner,
     record_doc,
     world,
 )
@@ -115,6 +116,26 @@ async def test_the_whole_document_comes_back_with_its_key(world: World) -> None:
     [doc] = await world.page(world.org, c, QUEUED, None, 10)
     assert doc["_key"] == world.key("only")
     assert doc["connectorId"] == c and doc["indexingStatus"] == QUEUED and doc["queuedAtTimestamp"] == 123 and doc["orgId"] == world.org
+
+
+async def test_a_republish_claim_on_the_page_snapshot_applies_once_and_not_again_on_any_store(world: World) -> None:  # noqa: F811
+    """The sweep's claim is ``update_node_fields_if_match`` on (indexingStatus, lastRepublishedAt, republishCount) as the page read them, absent fields
+    as None: the first claim applies, a second sweep holding the same snapshot is refused, and a row that left its status is refused."""
+    c = world.connector("c1")
+    await world.seed([record_doc(world.key("claim"), world.org, c, QUEUED), record_doc(world.key("moved"), world.org, c, QUEUED)])
+    key, moved = world.key("claim"), world.key("moved")
+    snapshot = {"indexingStatus": QUEUED, "lastRepublishedAt": None, "republishCount": None}
+    claim = {"lastRepublishedAt": 1234, "republishCount": 1}
+    with for_org(world.org, job="test"):
+        assert await world.provider.update_node_fields_if_match(key, RECORDS, claim, snapshot) is True
+        assert await world.provider.update_node_fields_if_match(key, RECORDS, {"lastRepublishedAt": 5678, "republishCount": 2}, snapshot) is False
+        doc = await world.provider.get_document(key, RECORDS)
+        assert doc["lastRepublishedAt"] == 1234 and doc["republishCount"] == 1
+        # The next scan reads the claimed values and claims against them.
+        assert await world.provider.update_node_fields_if_match(key, RECORDS, {"republishCount": 2}, {"indexingStatus": QUEUED, "lastRepublishedAt": 1234, "republishCount": 1}) is True
+        # A row a writer moved to another status since the page was read is refused.
+        assert await world.provider.update_node(moved, RECORDS, {"indexingStatus": COMPLETED})
+        assert await world.provider.update_node_fields_if_match(moved, RECORDS, claim, snapshot) is False
 
 
 async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: World) -> None:  # noqa: F811
@@ -243,8 +264,7 @@ async def test_the_plan_reads_the_connectors_index_in_order_without_sorting(worl
         # the partial index (its partitions' indexes) counted within the transaction that calls the function tell whether the page was served from it.
         # (On a few hundred rows the planner's own cost choice is a scan: the world needs the size at which an index is the plan.)
         await world.seed([record_doc(world.key(f"f{i:06d}"), world.org, world.connector(f"c{i % 7}"), COMPLETED) for i in range(30_000)])
-        with for_org(world.org, job="test"):
-            await world.provider._q(lambda tx: tx.execute("ANALYZE graph.nodes"), None, write=True)
+        await analyze_as_owner(world)          # as the owner: the connectors login's ANALYZE is refused with a warning, so the statistics were whatever autovacuum left
 
         async def served_by_the_partial_index(tx: Any) -> int:  # noqa: ANN401
             await tx.fetch("SELECT node_id FROM graph.records_waiting_page($1, 'QUEUED', '', 100)", c)
@@ -329,8 +349,7 @@ async def test_a_page_costs_the_same_in_a_store_ten_times_as_large(world: World)
             for _ in range(20):
                 await world.page(world.org, c, QUEUED, world.key("w01000"), 100)
             return (time.perf_counter() - start) / 20 * 1000          # ms: ArangoDB reports no db hits; the plan test pins the shape
-        with for_org(world.org, job="test"):
-            await world.provider._q(lambda tx: tx.execute("ANALYZE graph.nodes"), None, write=True)
+        await analyze_as_owner(world)          # as the owner: the connectors login's ANALYZE is refused with a warning, so the statistics were whatever autovacuum left
         return float(await postgres_buffers(world, c, world.key("w01000")))      # warm, the least of three calls of one session: a cold read cannot widen the bound
 
     async def main_cost() -> float:

@@ -428,7 +428,7 @@ class RecordsMixin(PgBase):
         return [{"_key": r["id"], **{f: _doc(r["doc"]).get(f) for f in UNSUPPORTED_PAGE_FIELDS}} for r in rows]
 
     async def get_waiting_record_page(self, org_id: str, connector_id: str, status: str, after_key: str | None, limit: int, *, count_foreign: bool = True) -> list[dict[str, Any]]:
-        """Pages of the vetted read of graph_0027 (partial index nodes_record_waiting), in byte order of the id; a page of more than the function's 1,000 rows is
+        """Pages of the vetted read of graph_0028 (partial index nodes_record_waiting), in byte order of the id; a page of more than the function's 1,000 rows is
         several calls, each after the last key of the one before. Arguments the function refuses (a connector id or a cursor longer than 200 characters) take the
         plain statement, which reads the same rows in the same order, with the status and connector in its ORDER BY as the function has them (without them
         the planner sorts every waiting record of the org under row-level security). A failure raises: an empty page reads as "nothing left"."""

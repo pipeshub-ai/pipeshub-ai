@@ -76,6 +76,9 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "find_next_queued_duplicate": (Rule.LIVE, "dedup never hands work to a trashed record"),
     "update_queued_duplicates_status": (Rule.LIVE, "dedup never copies status onto a trashed record"),
     "get_failed_records_by_org": (Rule.LIVE, "retrying a trashed record would re-index it"),
+    "get_slack_message_records_in_span": (
+        Rule.LIVE, "the Slack reconcile deletes what it returns; a trashed record is already gone",
+    ),
     "get_records_by_record_group": (Rule.LIVE, "reindex keyset walk"),
     "get_records_by_parent_record": (Rule.LIVE, "reindex keyset walk"),
     "get_record_by_weburl": (Rule.LIVE, "resolves links and agent references"),
