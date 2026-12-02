@@ -669,3 +669,65 @@ def test_the_commit_route_asks_to_be_told_when_a_long_build_publishes_and_then_s
     finally:
         loop.call_soon_threadsafe(loop.stop)
         thread.join(5)
+
+
+# ---- a repository whose stored state cannot be read: one refusal on every route, the others still listed, and it can be deleted ----------------
+def _damage(world, key: str, table: str) -> None:
+    import sqlite3
+
+    from app.connectors.sources.local_repo import store as store_mod
+
+    db = store_mod.Repo("org1", "u1", key).dir / "manifest.db"
+    con = sqlite3.connect(db)
+    for name in [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")]:
+        con.execute(f"DROP TRIGGER {name}")
+    con.execute(f"DROP TABLE {table}")
+    con.commit()
+    con.close()
+
+
+def _pushed(world, key: str) -> None:
+    world.c.put(f"/api/v1/local-repos/{key}", json={"name": "shop"})
+    world.c.put(f"/api/v1/local-repos/{key}/files", json={"files": [{"path": "a.py", "sha256": sha("a = 1\n"), "content": "a = 1\n"}]})
+    world.c.post(f"/api/v1/local-repos/{key}/commit")
+
+
+@pytest.mark.parametrize("table", ["meta", "files"])
+@pytest.mark.parametrize("call", ["status", "register", "manifest", "files", "commit"])
+def test_every_route_refuses_a_repository_that_lost_a_state_table_with_one_409(world, table, call):
+    _pushed(world, KEY)
+    _damage(world, KEY, table)
+    base = f"/api/v1/local-repos/{KEY}"
+    r = {
+        "status": lambda: world.c.get(base),
+        "register": lambda: world.c.put(base, json={"name": "shop"}),
+        "manifest": lambda: world.c.post(f"{base}/manifest", json={"complete": True, "files": [{"path": "b.py", "sha256": sha("b\n"), "size": 2}]}),
+        "files": lambda: world.c.put(f"{base}/files", json={"files": [{"path": "b.py", "sha256": sha("b\n"), "content": "b\n"}]}),
+        "commit": lambda: world.c.post(f"{base}/commit"),
+    }[call]()
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["reasonCode"] == "state_unreadable" and r.json()["detail"]["reasonCode"] == "state_unreadable"
+
+
+def test_the_list_marks_a_damaged_repository_and_still_lists_the_others(world):
+    other = "repo-key-0002"
+    _pushed(world, KEY)
+    _pushed(world, other)
+    _damage(world, KEY, "meta")
+    r = world.c.get("/api/v1/local-repos")
+    assert r.status_code == 200, r.text
+    by_key = {x["repoKey"]: x for x in r.json()["repos"]}
+    assert by_key[KEY]["state"] == "unreadable" and by_key[KEY]["error"]["reasonCode"] == "state_unreadable"
+    assert by_key[other].get("name") == "shop"
+
+
+@pytest.mark.parametrize("table", ["meta", "files"])
+def test_a_damaged_repository_can_be_deleted(world, table):
+    from app.connectors.sources.local_repo import store as store_mod
+
+    _pushed(world, KEY)
+    _damage(world, KEY, table)
+    r = world.c.delete(f"/api/v1/local-repos/{KEY}")
+    assert r.status_code == 202, r.text
+    assert not store_mod.Repo("org1", "u1", KEY).dir.exists()
+    world.graph_module.delete_connector_instance.assert_awaited()  # its connector went with it (named by repo.json)

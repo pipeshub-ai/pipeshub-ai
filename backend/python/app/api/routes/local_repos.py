@@ -20,6 +20,7 @@ import unicodedata
 from typing import Any, TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.routing import APIRoute
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -109,7 +110,31 @@ COMMIT_WAIT_SECONDS = float(os.environ.get("PIPESHUB_LOCAL_REPO_COMMIT_WAIT_SECO
 # How long a resumable manifest page may work before it returns what it has judged: half the gateway's 120 s timeout (local_repos.controller.ts).
 CALL_BUDGET_SECONDS = float(os.environ.get("PIPESHUB_LOCAL_REPO_CALL_BUDGET_SECONDS") or 60)
 
-router = APIRouter(prefix="/api/v1/local-repos", tags=["Local repositories"])
+UNREADABLE = {
+    "reasonCode": "state_unreadable",
+    "message": "This repository's stored state is damaged or was written by a newer release, so it was not read or changed. Delete it and push it again.",
+}
+
+
+class _Refusing(APIRoute):
+    """Every route of this router answers a repository whose stored state cannot be read with one refusal (409 ``state_unreadable``), whichever call
+    found it, not a 500."""
+
+    def get_route_handler(self) -> Callable[[Request], Any]:
+        handler = super().get_route_handler()
+
+        async def guarded(request: Request) -> Any:  # noqa: ANN401
+            try:
+                return await handler(request)
+            except store.StoreError as exc:
+                if exc.reason != "state_unreadable":
+                    raise
+                return JSONResponse(status_code=409, content={"detail": UNREADABLE, "error": {"reasonCode": "state_unreadable", "message": UNREADABLE["message"]}})
+
+        return guarded
+
+
+router = APIRouter(prefix="/api/v1/local-repos", tags=["Local repositories"], route_class=_Refusing)
 WRITE = Depends(require_scopes(OAuthScopes.CODE_WRITE))
 READ = Depends(require_scopes(OAuthScopes.CODE_READ, OAuthScopes.CODE_WRITE))
 
@@ -515,13 +540,26 @@ async def list_repos(request: Request) -> dict[str, Any]:
             key = (await asyncio.to_thread(lambda d=d: json.loads((d / "repo.json").read_text("utf-8")) if (d / "repo.json").is_file() else {})).get("repoKey")
             if key:
                 keys.append(key)
-    return {"repos": [await _status(request, store.Repo(org_id, user_id, k)) for k in keys]}
+    repos = []
+    for k in keys:
+        try:
+            repos.append(await _status(request, store.Repo(org_id, user_id, k)))
+        except store.StoreError as exc:
+            if exc.reason != "state_unreadable":
+                raise
+            repos.append({"repoKey": k, "state": "unreadable", "error": {"reasonCode": "state_unreadable", "message": UNREADABLE["message"]}})  # one damaged repository does not hide the others
+    return {"repos": repos}
 
 
 @router.delete("/{repo_key}", dependencies=[Depends(require_scopes(OAuthScopes.CODE_WRITE))])
 async def remove(request: Request, repo_key: str) -> JSONResponse:
     repo = _existing(request, repo_key)
-    meta = await asyncio.to_thread(repo.meta)
+    try:
+        meta = await asyncio.to_thread(repo.meta)
+    except store.StoreError as exc:
+        if exc.reason != "state_unreadable":
+            raise
+        meta = await asyncio.to_thread(store.read_json_object, repo.dir / "repo.json")  # a damaged repository can still be deleted: its connector from repo.json, no database read
     if meta.get("connectorId") and await _instance(request, meta["connectorId"]) is not None:
         await delete_connector_instance(meta["connectorId"], request, await get_graph_provider(request))
     try:

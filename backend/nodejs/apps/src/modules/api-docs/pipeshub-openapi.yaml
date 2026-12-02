@@ -30542,14 +30542,16 @@ components:
       type: object
       description: |
         A refusal of the Local Repository API. `detail.reasonCode` names the limit or condition and `error.reasonCode` repeats it in the
-        envelope the other routes use, so one key reads the same whichever layer refused.
+        envelope the other routes use, so one key reads the same whichever layer refused. A repository whose stored state cannot be read (damaged, or written
+        by a newer release) is refused with `409` and `state_unreadable` on every route; `GET /local-repos` lists it with `state: unreadable` and the same
+        `error`, and `DELETE` removes it.
       properties:
         detail:
           type: object
           properties:
             reasonCode:
               type: string
-              enum: [body_too_large, too_many_entries, batch_too_large, repository_busy, disk_full]
+              enum: [body_too_large, too_many_entries, batch_too_large, repository_busy, disk_full, state_unreadable]
             message:
               type: string
             limit:
