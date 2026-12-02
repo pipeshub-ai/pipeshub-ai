@@ -35,6 +35,7 @@ from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_GRACE_MS,
     OWED_FIELDS,
+    OWED_SINCE_FIELD,
     REVISION_BOUND_FIELDS,
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
@@ -161,7 +162,7 @@ async def _owed_copy(provider: IGraphDBProvider, key: str, org: str, **fields: A
     row = {
         "indexingStatus": "COMPLETED", "extractionStatus": "NOT_STARTED", "contentRev": REV,
         "virtualRecordId": f"vr-{org}", "hasIndexedCopy": True,
-        CLASSIFY_OWED: True, CLASSIFY_DUE: now + 1000, ENTITIES_OWED: True, ENTITIES_DUE: now + 1000, **fields,
+        CLASSIFY_OWED: True, CLASSIFY_DUE: now + 1000, ENTITIES_OWED: True, ENTITIES_DUE: now + 1000, OWED_SINCE_FIELD: now, **fields,
     }
     await _put(provider, _record(key, org, **{k: v for k, v in row.items() if v is not None}))
 
@@ -844,8 +845,14 @@ class _LegacyRig:
         self.handler = FollowerJobHandler(provider, self.none, self.enrichment, MagicMock(), self.none, RepresentativePicker(), logger=logger)  # type: ignore[arg-type]
 
     async def sweep_pass(self) -> int:
-        self.clock[0] += DUPLICATE_RECONCILE_GRACE_MS + 1
+        """The next pass that finds due every copy the last one deferred: at least a grace period later, and no earlier than their due times (a
+        copy that could not be settled waits as long as it has owed, at most OWED_RETRY_CAP_MS)."""
+        from app.modules.pipeline.followers import OWED_RETRY_CAP_MS
+
         with for_org(self.org, job="dup-legacy-rig"):
+            horizon = self.clock[0] + OWED_RETRY_CAP_MS + DUPLICATE_RECONCILE_GRACE_MS
+            dues = [row[due] for stage, (_marker, due) in OWED_FIELDS.items() for row in await self.provider.owed_copies_due(self.org, stage, horizon, None, 1000)]
+            self.clock[0] = max(self.clock[0] + DUPLICATE_RECONCILE_GRACE_MS + 1, max(dues, default=0))
             return await self.sweep.run_org(self.org)
 
 
@@ -1008,7 +1015,7 @@ async def test_the_real_twin_repoint_keeps_an_owing_copys_markers_and_revision(w
     [
         {"indexingStatus": "IN_PROGRESS"},  # the twin runs again on the same revision
         {"indexingStatus": "QUEUED"},  # a transient failure requeued it
-        {"extractionStatus": "IN_PROGRESS"},
+        {"extractionStatus": "IN_PROGRESS", "processingStartedAt": int(time.time() * 1000)},  # a run within stale recovery's window
         {"extractionStatus": "PAUSED"},
         {"indexingStatus": "AUTO_INDEX_OFF", "reason": CONNECTOR_OFF},  # parked by a connector turned off meanwhile
     ],

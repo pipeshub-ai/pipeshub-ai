@@ -694,7 +694,8 @@ async def test_the_real_twin_repoint_keeps_an_owing_copys_markers_and_revision(w
 
 @pytest.mark.parametrize(
     "twin_fields",
-    [{"indexingStatus": "IN_PROGRESS"}, {"indexingStatus": "QUEUED"}, {"extractionStatus": "IN_PROGRESS"}, {"extractionStatus": "PAUSED"},
+    [{"indexingStatus": "IN_PROGRESS"}, {"indexingStatus": "QUEUED"}, {"extractionStatus": "IN_PROGRESS", "processingStartedAt": int(time.time() * 1000)},
+     {"extractionStatus": "PAUSED"},
      {"indexingStatus": "AUTO_INDEX_OFF", "reason": CONNECTOR_OFF}],
     ids=["indexing-in-progress", "indexing-queued", "extraction-in-progress", "extraction-paused", "connector-turned-off"],
 )

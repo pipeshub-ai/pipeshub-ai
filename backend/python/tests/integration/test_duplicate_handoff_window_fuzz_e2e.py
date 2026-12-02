@@ -27,6 +27,7 @@ from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.core.org_context import for_org
 from app.modules.pipeline.coordinator import Coordinator
 from app.modules.pipeline.followers import (
+    OWED_RETRY_CAP_MS,
     FollowerEnrichment,
     FollowerJobHandler,
     FollowerPublisher,
@@ -42,6 +43,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     CLASSIFY_OWED_FIELD,
     DUPLICATE_RECONCILE_GRACE_MS,
     ENTITIES_OWED_FIELD,
+    OWED_FIELDS,
 )
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration import test_duplicate_searchable_while_classifying_e2e as e2e
@@ -86,6 +88,15 @@ def _rig(world: e2e._World):  # noqa: F811, ANN202
     return g, states, io, clock, handler, sweep
 
 
+async def _due_pass(g, sweep, clock: list[int], org_id: str) -> None:
+    """The next sweep pass that finds due every copy the last one deferred: at least a grace period later, and no earlier than their due times
+    (a copy that could not be settled waits as long as it has owed, at most ``OWED_RETRY_CAP_MS``)."""
+    horizon = clock[0] + OWED_RETRY_CAP_MS + DUPLICATE_RECONCILE_GRACE_MS
+    dues = [row[due] for stage, (_marker, due) in OWED_FIELDS.items() for row in await g.owed_copies_due(org_id, stage, horizon, None, 1000)]
+    clock[0] = max(clock[0] + DUPLICATE_RECONCILE_GRACE_MS + 1, max(dues, default=0))
+    _ = await sweep.run_org(org_id)
+
+
 async def _observe(g, attached, seen: dict[str, set]) -> None:
     for f in attached:
         copy = await g.get_document(f.copy_id, RECORDS)
@@ -108,6 +119,8 @@ async def test_random_handoff_schedules_end_with_the_twins_classification(world:
         for f in attached:
             status, deferred = rng.choice(pending_states)
             fields = {"extractionStatus": status}
+            if status == "IN_PROGRESS":
+                fields["lastExtractionTimestamp"] = clock[0]  # the stage's headline write stamps a classification it starts
             if deferred:
                 fields["extractionDeferred"] = True
             assert await g.update_node(f.twin_id, RECORDS, fields)
@@ -119,8 +132,7 @@ async def test_random_handoff_schedules_end_with_the_twins_classification(world:
             assert (await processor._check_duplicate_by_md5(f.content, dict(doc))).skip_indexing is True
         await _observe(g, attached, seen)
         for _ in range(rng.randint(0, 3)):
-            clock[0] += DUPLICATE_RECONCILE_GRACE_MS + 1
-            _ = await sweep.run_org(world.org_id)
+            await _due_pass(g, sweep, clock, world.org_id)
             await _observe(g, attached, seen)
         lost = 0
         for f in order:
@@ -141,12 +153,10 @@ async def test_random_handoff_schedules_end_with_the_twins_classification(world:
                     await handler.handle(FollowerJob(org_id=world.org_id, virtual_record_id=f.vrid, rev=f.rev, stage=stage,
                                                      row=True, attempt=1))
             if rng.random() < 0.3:
-                clock[0] += DUPLICATE_RECONCILE_GRACE_MS + 1
-                _ = await sweep.run_org(world.org_id)
+                await _due_pass(g, sweep, clock, world.org_id)
                 await _observe(g, attached, seen)
         for _ in range(3):
-            clock[0] += DUPLICATE_RECONCILE_GRACE_MS + 1
-            _ = await sweep.run_org(world.org_id)
+            await _due_pass(g, sweep, clock, world.org_id)
             await _observe(g, attached, seen)
 
     wrong = []
