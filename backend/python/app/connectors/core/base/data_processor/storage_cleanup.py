@@ -201,6 +201,8 @@ class StorageCleanupHelper:
             except Exception:
                 if transaction is not None:
                     raise
+                self.logger.warning("get_record_group_by_id failed")
+                return None
         return _build_record_group_path(connector_id, leaf) if leaf else None
 
     # ------------------------------------------------------------------

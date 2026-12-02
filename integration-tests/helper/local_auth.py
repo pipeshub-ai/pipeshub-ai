@@ -56,6 +56,7 @@ TEST_CLIENT_SCOPES = (
     "connector:delete",
     "code:read",
     "code:write",
+    "data_explorer:read",
     "config:read",
     "crawl:read",
     "crawl:write",

@@ -1233,12 +1233,16 @@ class _FailingOnlyWhenAskedProvider:
     def __init__(self) -> None:
         self.get_record_group_by_id = AsyncMock(return_value={"groupName": "Leaf"})
 
-    async def get_record_group_path(self, record_group_id, *, transaction=None, raise_on_error=False):
+    async def get_record_group_path(
+        self, record_group_id: str, *, transaction: str | None = None, raise_on_error: bool = False,
+    ) -> list[str]:
         if raise_on_error:
             raise RuntimeError("graph down")
         return []
 
-    async def get_record_path_segments(self, record_id, *, transaction=None, raise_on_error=False):
+    async def get_record_path_segments(
+        self, record_id: str, *, transaction: str | None = None, raise_on_error: bool = False,
+    ) -> list[str]:
         if raise_on_error:
             raise RuntimeError("graph down")
         return []
@@ -1280,15 +1284,21 @@ class TestGraphErrorsAreUnknownAncestry:
         record = _Record(record_group_id="grp-1", id=None, record_name="f.txt")
 
         class _EmptyPath:
-            async def get_record_group_path(self, record_group_id, *, transaction=None, raise_on_error=False):
+            async def get_record_group_path(
+                self, record_group_id: str, *, transaction: str | None = None, raise_on_error: bool = False,
+            ) -> list[str]:
                 return []
 
-            async def get_record_group_by_id(self, record_group_id, *, transaction=None, raise_on_error=False):
+            async def get_record_group_by_id(
+                self, record_group_id: str, *, transaction: str | None = None, raise_on_error: bool = False,
+            ) -> dict | None:
                 if raise_on_error:
                     raise RuntimeError("graph down")
                 return None
 
-            async def get_record_path_segments(self, record_id, *, transaction=None, raise_on_error=False):
+            async def get_record_path_segments(
+                self, record_id: str, *, transaction: str | None = None, raise_on_error: bool = False,
+            ) -> list[str]:
                 return []
 
         with pytest.raises(RuntimeError, match="graph down"):
