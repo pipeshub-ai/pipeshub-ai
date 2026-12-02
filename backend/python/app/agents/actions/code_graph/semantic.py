@@ -29,6 +29,7 @@ from .ops import (
     _unwrap,
     attach_file_paths,
     get_record_roles,
+    indexing_behind,
     repo_names,
 )
 from .repos import repo_not_found_message
@@ -56,6 +57,8 @@ _SUMMARY_CHARS = 200
 # its records whole (the provider call takes no row limit), so a query holds few of them.
 _FETCH_RECORDS = 5
 _FETCH_ROW_CEILING = 20_000
+_BEHIND = ("Some files here are synced but not indexed yet (or failed to index), so this search cannot see them "
+           "and may miss a match. Use search_code with `path` to read them, or query_code_graph for their symbols.")
 _FETCH_STOPPED = ("Some matches were left out: their files hold too much code to read in one search. "
                   "Narrow it with `repo`, or use search_code for a name you know.")
 # Retrieval statuses that mean the search ran; any other says why it did not.
@@ -85,12 +88,14 @@ async def search_semantic_impl(
     limit = max(1, min(int(limit or DEFAULT_SEMANTIC_LIMIT), MAX_SEMANTIC_LIMIT))
 
     filter_groups: dict[str, list[str]] = {"apps": [connector_id]}
+    repo_group_ids: list[str] = []
     if repo:
         # Scoped in the search itself, so other repos' hits cannot use up the limit.
         groups = await _repo_groups(graph_provider, org_id, connector_id, repo)
         if not groups:
             return {"error": repo_not_found_message(repo)}
         filter_groups["recordGroups"] = groups
+        repo_group_ids = groups
     async def search(groups: dict[str, list[str]]) -> dict[str, Any]:
         # The search checks the caller's access to every record it returns.
         response = await retrieval_service.search_with_filters(
@@ -105,13 +110,16 @@ async def search_semantic_impl(
         # by repo yet; the repo filter below still applies, so hits can come up short.
         response = await search({"apps": [connector_id]})
     hits = _code_hits(response)
+    # The vector index holds only indexed files: say so, as search_code does, so the caller reads the rest another way.
+    behind = await indexing_behind(graph_provider, org_id, connector_id, set(repo_group_ids) or None)
     if not hits:
         message = response.get("message")
         # A search that did not run is not "nothing matched".
         if response.get("status") not in _NO_HITS_STATUSES:
             return {"error": message or "The search failed; try again or use search_code."}
-        return {"connector_id": connector_id, "matches": [], "total": 0,
-                "hint": message or "Nothing matched; try other words, or search_code for a name."}
+        hint = message or "Nothing matched; try other words, or search_code for a name."
+        return {"connector_id": connector_id, "matches": [], "total": 0, "hint": f"{hint} {_BEHIND}" if behind else hint,
+                **({"complete": False} if behind else {})}
 
     # The search already checks access; a hit reaches this tool's answer only through a readable record
     # here too, as every other code-graph tool's does (S-7).
@@ -150,8 +158,12 @@ async def search_semantic_impl(
         "total": len(ranked),
         "truncated": len(ranked) > limit or fetch_stopped,
     }
-    if fetch_stopped:
-        out["note"] = _FETCH_STOPPED
+    notes = [_FETCH_STOPPED] if fetch_stopped else []
+    if behind:
+        notes.append(_BEHIND)
+        out["complete"] = False
+    if notes:
+        out["note"] = " ".join(notes)
     if hidden:
         out["hidden_tests"] = hidden
     return out

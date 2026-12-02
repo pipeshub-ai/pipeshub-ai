@@ -137,7 +137,7 @@ docker run -d --name redis --restart always -p 6379:6379 redis:7.4.12-bookworm
 **Qdrant** (vektory). API klíč musí odpovídat `QDRANT_API_KEY` v `.env`:
 
 ```bash
-docker run -p 6333:6333 -p 6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_secret_api_key qdrant/qdrant:v1.15.5
+docker run -p 6333:6333 -p 6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_secret_api_key qdrant/qdrant:v1.20.2
 ```
 
 **Neo4j** (graf). Heslo musí odpovídat `NEO4J_PASSWORD` v `.env`. Místo kontejneru lze použít i Neo4j Desktop; Bolt zůstává na `localhost:7687`.

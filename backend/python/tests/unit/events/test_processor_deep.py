@@ -148,7 +148,8 @@ class TestProcessHtmlDocument:
 
         with pytest.raises(DocumentProcessingError, match="parse failure"):
             await _collect_events(
-                proc.process_html_document("t.html", "r1", "1", "w", "o1", b"<p>Hi</p>", "vr1")
+                # NUL bytes: not text, so the parse error stands instead of the plain-text fallback.
+                proc.process_html_document("t.html", "r1", "1", "w", "o1", b"<p>Hi</p>\x00\x00\x00" * 8, "vr1")
             )
 
 

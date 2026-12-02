@@ -27,9 +27,9 @@ from app.services.graph_db.postgres.kg.drainer import drain_org
 from tests.permissions import gen
 from tests.permissions.graph import Namespace
 from tests.permissions.runner import ConformanceRunner, targets
-from tests.permissions.scenario import load_all
 from tests.support import plan_gate
 
+from .pg_support import corpus
 from .test_conformance import CHUNK, PgLayer, _describe
 
 if TYPE_CHECKING:
@@ -189,7 +189,7 @@ async def _gate(layer: KgLayer, prov, worlds: list, tag: str, decided: Counter, 
 
 @pytest.mark.parametrize("tier", ["rules", "golden"])
 async def test_the_corpus_answered_from_kg_equals_the_walk_and_the_oracle(layer, pg_provider, decided, tier) -> None:
-    worlds = [s.final_world() for s in load_all() if ("rules" in s.tags) == (tier == "rules")]
+    worlds = [s.final_world() for s in corpus() if ("rules" in s.tags) == (tier == "rules")]
     for start in range(0, len(worlds), CHUNK):
         chunk = worlds[start:start + CHUNK]
         await _gate(layer, pg_provider, chunk, f"{tier}{start}x", decided)
@@ -536,7 +536,9 @@ async def test_every_statement_of_the_reader_is_answered_by_index_searches(layer
     wants = {
         "by id": (kg_read.BY_ID, [ids], ("records_id", "Index Cond: ((org_id = ", "id = q.id", "coll = 1"), {"records_id", "node_keys_org_id_sk_key"}),
         "classes": (kg_read.CLASSES, [[1, 2, 3]], ("scope_classes_pkey", "Index Cond: ((org_id = ", "id = q.id"), {"scope_classes_pkey"}),
-        "literals": (kg_read.LITERALS, [sks], ("records_pkey", "Index Cond: ((org_id = ", "sk = q.sk", "records_parent", "links_pkey"), {"records_pkey", "records_parent", "links_pkey"}),
+        # records_id: the seeks of a literal's id in the other collections
+        "literals": (kg_read.LITERALS, [sks], ("records_pkey", "Index Cond: ((org_id = ", "sk = q.sk", "records_parent", "links_pkey", "records_id"),
+                     {"records_pkey", "records_parent", "links_pkey", "records_id"}),
     }
     levels = await _btree_levels(set(KEY_OF))
     for state in ("fresh", "analysed"):
