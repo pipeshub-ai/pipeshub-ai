@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 import app.services.graph_db.postgres.access as access_module
-
 from tests.permissions.scenario import load_all
 
 from .pg_support import statements
