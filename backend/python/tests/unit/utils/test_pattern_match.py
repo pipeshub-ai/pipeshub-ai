@@ -4090,3 +4090,21 @@ class TestGrepHitsOnLoadedRecords:
         ]
         entries = grep_hits_on_loaded_records(raw, {v: self._loaded(v) for v in "ab"})
         assert [e["virtual_record_id"] for e in entries] == ["a", "b"]
+
+
+class TestFallbackMetadataKeepsAHiddenLinkHidden:
+    """When the record will not build, the plain block still leaves a hidden source link out."""
+
+    @pytest.mark.parametrize(("setting", "shown"), [(True, False), ("yes", False), (False, True), (None, True)])
+    def test_the_fallback_block_shows_a_link_only_when_the_record_shows_it(self, monkeypatch, setting, shown) -> None:
+        from app.utils import pattern_match
+
+        def refuse(*_a: object, **_k: object) -> None:
+            raise ValueError("will not build")
+        monkeypatch.setattr(pattern_match, "create_record_instance_from_dict", refuse)
+        doc = {"id": "rec-1", "recordName": "item.pdf", "recordType": "FILE", "connectorName": "S3",
+               "webUrl": "https://console.example.com/bucket/item.pdf", "hideWeburl": setting}
+
+        block = pattern_match._render_graph_record_metadata(doc)
+
+        assert ("Web URL: https://console.example.com/bucket/item.pdf" in block) is shown

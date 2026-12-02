@@ -47,7 +47,7 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import Record
+from app.models.entities import Record, shown_weburl
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 
@@ -196,7 +196,7 @@ def _record_to_match(
             name=record.get("recordName") or record.get("name") or "",
             record_type=record.get("recordType"),
             connector_name=record.get("connectorName"),
-            web_url=record.get("webUrl"),
+            web_url=shown_weburl(record),
             indexing_status=record.get("indexingStatus"),
             identifier_used=identifier_used,
             external_id=record.get("externalRecordId") or record.get("external_record_id"),

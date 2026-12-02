@@ -192,7 +192,7 @@ from app.core.org_jobs import for_each_org, of_org
 from app.core.signed_url import SIGNED_URL_PURPOSE, SignedUrlHandler
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.service import KnowledgePublications
-from app.models.entities import ArtifactRecord, Record, RecordType, deserialize_artifact_versions
+from app.models.entities import ArtifactRecord, Record, RecordType, deserialize_artifact_versions, shown_weburl
 from app.modules.authz.chat_content_access import (
     SERVED_VERSION,
     can_read_record,
@@ -2643,7 +2643,7 @@ async def _named_root_view(
             is_record=node.node_type in ("record", "folder"),
             has_children=node.node_type != "record",
             detail=None,
-            web_url=node.doc.get("webUrl"),
+            web_url=shown_weburl(node.doc),
             indexing_status=node.doc.get("indexingStatus"),
             source_created_at=node.created_at,
             source_modified_at=node.updated_at,

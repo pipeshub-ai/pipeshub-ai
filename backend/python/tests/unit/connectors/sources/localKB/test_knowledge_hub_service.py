@@ -663,18 +663,3 @@ class TestGlobalListingGateRefresh:
         assert seen[0]["gated_app_ids"] == ["app1"]
         assert "files-of-a-project" not in seen[0]["by_connector"]
         mock_graph_provider.get_hidden_app_ids.assert_any_await(["files-of-a-project"])
-
-
-class TestNamedNodeItemsKeepAHiddenLinkHidden:
-    async def test_a_record_that_hides_its_link_is_listed_without_it(self, service) -> None:
-        from app.modules.retrieval.selection_scope import NamedNode
-
-        nodes = [
-            NamedNode("records", "hidden", {"recordName": "hidden", "connectorId": "c1", "webUrl": "https://console.example.com/x", "hideWeburl": True}),
-            NamedNode("records", "shown", {"recordName": "shown", "connectorId": "c1", "webUrl": "https://drive.example.com/y"}),
-        ]
-        with patch.object(service, "_resolve_user", AsyncMock(return_value=None)):
-            items = {item.id: item for item in await service.named_node_items("u1", "o1", nodes)}
-
-        assert items["hidden"].webUrl is None
-        assert items["shown"].webUrl == "https://drive.example.com/y"

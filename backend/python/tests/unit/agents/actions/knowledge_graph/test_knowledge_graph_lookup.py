@@ -544,6 +544,15 @@ class TestEnrichedLookupOutput:
         assert "Web URL" in text
         assert "* Status" in text
 
+    def test_a_hidden_link_is_not_carried_on_a_match_built_from_a_row(self) -> None:
+        from app.agents.actions.knowledge_graph.resolver import _record_to_match
+
+        row = {"id": "r1", "recordName": "item.pdf", "webUrl": "https://console.example.com/bucket/item.pdf", "hideWeburl": True}
+
+        match = _record_to_match(row, "item.pdf")
+
+        assert match is not None and match.web_url is None
+
     def test_a_hidden_link_is_not_carried_on_the_match(self) -> None:
         from app.agents.actions.knowledge_graph.resolver import _record_to_match
 

@@ -558,7 +558,7 @@ def _kh_check_limits(timeout: float | None) -> dict[str, float]:
 
 
 def _aql_shown_weburl(v: str) -> str:
-    """``v``'s webUrl, or null when ``v`` hides it (``hideWeburl``), as ``entities.shown_weburl`` reads a document."""
+    """``v``'s webUrl, or null unless ``hideWeburl`` is absent or false, as ``entities.shown_weburl`` reads a document."""
     return f"({v}.hideWeburl ? null : {v}.webUrl)"
 
 

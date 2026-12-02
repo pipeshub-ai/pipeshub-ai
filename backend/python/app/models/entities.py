@@ -65,8 +65,8 @@ def read_access_rule(doc: dict) -> AccessRule:
 
 
 def shown_weburl(doc: Mapping[str, Any]) -> str | None:
-    """A stored record or group document's ``webUrl``, or None when the document hides it (``hideWeburl``)."""
-    return None if doc.get("hideWeburl") else doc.get("webUrl")
+    """A stored record or group document's ``webUrl``; None unless ``hideWeburl`` is absent or false (any other value hides it)."""
+    return None if bool(doc.get("hideWeburl")) else doc.get("webUrl")
 
 
 def resolve_weburl(weburl: str | None, frontend_url: str | None) -> str | None:

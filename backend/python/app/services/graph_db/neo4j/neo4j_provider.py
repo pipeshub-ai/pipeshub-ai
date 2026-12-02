@@ -475,8 +475,8 @@ def _cypher_hub_origin(v: str) -> str:
 
 
 def _cypher_shown_weburl(v: str) -> str:
-    """``v``'s webUrl, or null when ``v`` hides it (``hideWeburl``), as ``entities.shown_weburl`` reads a document."""
-    return f"CASE WHEN {v}.hideWeburl = true THEN null ELSE {v}.webUrl END"
+    """``v``'s webUrl, or null unless ``hideWeburl`` is absent or false, as ``entities.shown_weburl`` reads a document."""
+    return f"CASE WHEN coalesce({v}.hideWeburl, false) <> false THEN null ELSE {v}.webUrl END"
 
 
 def _cypher_kh_date(v: str, source: str, ingest: str) -> str:

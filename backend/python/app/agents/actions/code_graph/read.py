@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.models.entities import shown_weburl
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.parsers.code_parser.models import FILLER_KINDS
 
@@ -104,7 +105,7 @@ async def read_code_impl(
         ref = SymbolRef.from_block(block)
         ref["connector_id"] = connector_id
         ref["code"] = found
-        if link := line_link(record_doc.get("webUrl"), ref.get("start_line"), ref.get("end_line")):
+        if link := line_link(shown_weburl(record_doc), ref.get("start_line"), ref.get("end_line")):
             ref["web_url"] = link
         ref["_record_id"] = record_id
         return ref
@@ -117,7 +118,7 @@ async def read_code_impl(
     names = await repo_names(graph_provider, org_id, [(record_doc or {}).get("recordGroupId")])
     if names:
         out["repo"] = next(iter(names.values()))
-    if link := line_link(record_doc.get("webUrl"), *(span or (None, None))):
+    if link := line_link(shown_weburl(record_doc or {}), *(span or (None, None))):
         out["web_url"] = link
     out["_record_id"] = record_id
     return out
