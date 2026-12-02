@@ -610,10 +610,8 @@ async def test_a_value_copy_that_a_newer_revision_of_the_target_overtakes_does_n
         return await real(self, rows, target_key, copied, transaction, fenced)
 
     monkeypatch.setattr(graph_ops.NamedEntityGraph, "_copy_values", overtaken)
-    try:
+    with contextlib.suppress(CopyFenceError):
         await provider.copy_named_entity_mentions(source, target, fence=CopyFence(target_rev="r1", source_rev="r1"))
-    except CopyFenceError:
-        pass
     await asyncio.wait_for(newer[0], 30)
     monkeypatch.undo()
     assert await provider.update_node(target, RECORDS, {"contentRev": "r2"})
