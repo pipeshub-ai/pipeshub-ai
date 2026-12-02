@@ -377,8 +377,11 @@ def planning_message(registry: ToolRegistry) -> str:
 
 def sub_agent_pool(names: Sequence[str]) -> list[str]:
     """The tools a sub-agent with no ``tools`` of its own is given: the run's, but planning and spawning, which only
-    the run that delegates can do (a sub-agent offered them planned, then failed its spawn: QA-CLASSIC-FU-5)."""
-    return [n for n in names if n not in COORDINATION_TOOLS]
+    the run that delegates can do (a sub-agent offered them planned, then failed its spawn: QA-CLASSIC-FU-5), and
+    ``forget_memory``, which only the coordinator the person talks to holds (ADR-MEM-04, MEM04-FU-2)."""
+    from app.agents.agent_loop.loops.orchestrator import COORDINATOR_MEMORY_TOOLS
+
+    return [n for n in names if n not in COORDINATION_TOOLS and n not in COORDINATOR_MEMORY_TOOLS]
 
 
 def not_for_sub_agent(name: str) -> str:
