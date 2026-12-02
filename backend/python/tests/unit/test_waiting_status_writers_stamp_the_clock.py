@@ -17,6 +17,7 @@ CLOCK = "queuedAtTimestamp"
 
 # (file, function) -> why no clock is set in that dict. A dict with a ``**spread`` is judged by the spread's own name below.
 NOT_STAMPED = {
+    ("connectors/sources/github_teams/git_sync.py", "_count_pending"): "a filter of a count of the waiting records, not a write",
     ("modules/transformers/sink_orchestrator.py", "sink_only_end_fields"): "a sink-only record's end state: it is never queued for indexing and the sweep does not walk it",
     ("services/chat_attachments/uploads.py", "attachment_record_doc"): "a chat attachment's record: an upload the sweep never republishes (not eligible), created in place",
 }
