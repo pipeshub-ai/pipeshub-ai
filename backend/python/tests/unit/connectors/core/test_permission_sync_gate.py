@@ -629,6 +629,19 @@ async def test_grant_edits_and_withdrawals_are_skipped() -> None:
 
 
 @pytest.mark.asyncio
+async def test_announced_revocations_and_ungranted_records_keep_their_grants() -> None:
+    """Box's event revocations (``remove_principal_grant``) and its ungranted-record sweep (``remove_grants_from_records``)
+    are withdrawals too: skipped while unlicensed."""
+    proc, tx_store = _gate_processor(UNLICENSED)
+
+    assert await proc.remove_principal_grant(CONNECTOR, "ext-1", "USER", "u-1") == 0
+    assert await proc.remove_grants_from_records(["rec-1"], CONNECTOR) == 0
+
+    assert _no_writes(tx_store) == []
+    tx_store.get_record_by_external_id.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_licensed_again_writes_resume_while_the_limit_is_still_set() -> None:
     proc, tx_store = _gate_processor(LICENSED, _app(limit=AccessLimit.CREATOR.value))
     user = AppUser(app_name=Connectors.JIRA, connector_id=CONNECTOR, source_user_id="s1", email="a@x.com", full_name="A")
