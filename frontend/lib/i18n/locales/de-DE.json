@@ -3860,7 +3860,7 @@
         "syncTurnedOn": "Synchronisierung für {{name}} ist aktiv",
         "syncTurnedOff": "Synchronisierung für {{name}} ist deaktiviert",
         "syncToggleFailed": "Synchronisierung für {{name}} konnte nicht geändert werden",
-        "syncToggleFailedDescription": "Versuchen Sie es erneut. Wenn es weiter fehlschlägt, prüfen Sie die Einstellungen des Connectors.",
+        "syncToggleFailedDescription": "Versuchen Sie es erneut. Wenn es weiter fehlschlägt, prüfen Sie die Einstellungen des Konnektors.",
         "fullSyncError": "Vollständige Synchronisierung konnte nicht gestartet werden",
         "stopSyncError": "Synchronisierung konnte nicht gestoppt werden",
         "reindexFailedError": "Fehlgeschlagene Datensätze konnten nicht neu indexiert werden",
@@ -4004,7 +4004,7 @@
         "oauthAppYours": "{{name}} · Ihre",
         "oauthAppNameRequired": "Geben Sie einen Namen für die neue OAuth-App ein.",
         "oauthAppChangeReauthWarning": "Wenn Sie die OAuth-App oder ihre Anmeldedaten ändern, müssen Sie den Konnektor erneut authentifizieren.",
-        "oauthAppsLoadError": "OAuth-Apps für diesen Connector konnten nicht geladen werden."
+        "oauthAppsLoadError": "OAuth-Apps für diesen Konnektor konnten nicht geladen werden."
       },
       "docSection": {
         "title": "Einrichtungsdokumentation",

@@ -322,9 +322,10 @@ function PersonalConnectorsPageContent() {
 
   /** Re-sync catalog lists without toggling page `isLoading` (e.g. after sync toggle). */
   const refreshConnectorsListsQuiet = useCallback(async () => {
-    const { registry, active } = await fetchFilteredConnectorLists('personal');
+    const { registry, active, failure } = await fetchFilteredConnectorLists('personal');
     if (registry) setRegistryConnectors(registry);
     if (active) setActiveConnectors(active);
+    if (failure !== undefined) throw failure;
   }, [setRegistryConnectors, setActiveConnectors]);
 
   const handleRefreshAllInstances = useCallback(async () => {
@@ -333,8 +334,13 @@ function PersonalConnectorsPageContent() {
 
     setIsRefreshingAllInstances(true);
     try {
-      await refreshConnectorsListsQuiet();
+      // The instances refresh even when a list did not load; that failure is told after theirs.
+      const listFailure = await refreshConnectorsListsQuiet().then(
+        () => undefined,
+        (error: unknown) => error
+      );
       await refreshAllConnectorInstances(instanceIds, refreshInstanceDetailsForPage);
+      if (listFailure !== undefined) throw listFailure;
     } catch (error) {
       toastItemFailures(error, t('workspace.connectors.toasts.refreshInstancesError'), instanceNameOf);
     } finally {

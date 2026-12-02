@@ -255,11 +255,12 @@ function TeamConnectorsPageContent() {
 
   /** Re-sync catalog lists without toggling page `isLoading` (e.g. after sync toggle). */
   const refreshConnectorsListsQuiet = useCallback(async () => {
-    const { registry, active, activeResponse } = await fetchFilteredConnectorLists('team');
+    const { registry, active, activeResponse, failure } = await fetchFilteredConnectorLists('team');
     if (registry) setRegistryConnectors(registry);
     if (active) setActiveConnectors(active);
     // The page re-applies the cached list on mount, so the cache must hold this newer answer.
     if (activeResponse) writeSwrKey(ACTIVE_TEAM_CONNECTORS_KEY, activeResponse);
+    if (failure !== undefined) throw failure;
   }, [setRegistryConnectors, setActiveConnectors]);
 
   const handleRefreshAllInstances = useCallback(async () => {
@@ -268,8 +269,13 @@ function TeamConnectorsPageContent() {
 
     setIsRefreshingAllInstances(true);
     try {
-      await refreshConnectorsListsQuiet();
+      // The instances refresh even when a list did not load; that failure is told after theirs.
+      const listFailure = await refreshConnectorsListsQuiet().then(
+        () => undefined,
+        (error: unknown) => error
+      );
       await refreshAllConnectorInstances(instanceIds, refreshConnectorInstanceDetails);
+      if (listFailure !== undefined) throw listFailure;
     } catch (error) {
       toastItemFailures(error, t('workspace.connectors.toasts.refreshInstancesError'), instanceNameOf);
     } finally {
