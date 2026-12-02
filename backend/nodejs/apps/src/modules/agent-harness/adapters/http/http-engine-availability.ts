@@ -1,4 +1,11 @@
-import { EngineAvailability } from '../../ports/engine-availability';
+import {
+  BrokerHealthError,
+  EngineAvailability,
+} from '../../ports/engine-availability';
+import {
+  harnessLogMeta,
+  type HarnessLogger,
+} from '../../application/harness-log';
 
 /** How long one admission waits for the broker before it admits without the answer. */
 export const AVAILABILITY_TIMEOUT_MS = 2_000;
@@ -34,6 +41,9 @@ export function parseEngineImages(
  * `EngineAvailability` over the broker's `GET {endpoint}/v1/health`, with the
  * deployment's worker credential, as every broker client authenticates (P5.1).
  * The endpoint and credential are read on every call; an answer is cached.
+ * A failed question is logged once per outage (`engine.broker_unreachable`, or
+ * `engine.broker_unreadable` for an answer refused or unreadable), and the
+ * first answer after it once (`engine.broker_reachable`), whoever asked.
  */
 export class HttpEngineAvailability implements EngineAvailability {
   private cached: { at: number; value: BrokerAnswer } | null = null;
@@ -41,11 +51,20 @@ export class HttpEngineAvailability implements EngineAvailability {
   /** One question in flight: a view asks for several fields at once, and they share the one broker call. */
   private asking: Promise<BrokerAnswer> | null = null;
 
+  /** The outage last logged, so it logs once; null while the broker answers. */
+  private outage: 'unreachable' | 'unreadable' | null = null;
+
   constructor(
     private readonly endpoint: () => Promise<string | null>,
     private readonly credential: () => Promise<string | null>,
     private readonly fetchImpl: typeof fetch = fetch,
-    private readonly options: { ttlMs?: number; now?: () => number } = {},
+    private readonly options: {
+      ttlMs?: number;
+      now?: () => number;
+      logger?: HarnessLogger;
+      /** Which reader this client serves, in its log lines (each binder holds its own client). */
+      reader?: string;
+    } = {},
   ) {}
 
   async unavailable(): Promise<ReadonlySet<string> | null> {
@@ -84,10 +103,20 @@ export class HttpEngineAvailability implements EngineAvailability {
       return this.cached.value;
     }
     if (this.asking === null) {
-      const asking = this.ask().then((value) => {
-        if (this.asking === asking) this.cached = { at: now, value };
-        return value;
-      });
+      const asking = this.ask().then(
+        // A question forget() superseded neither caches nor moves the outage log: only the current one speaks.
+        (value) => {
+          if (this.asking === asking) {
+            this.cached = { at: now, value };
+            if (value.configured) this.answered();
+          }
+          return value;
+        },
+        (error: unknown) => {
+          if (this.asking === asking) this.failed(error);
+          throw error;
+        },
+      );
       const done = (): void => {
         if (this.asking === asking) this.asking = null;
       };
@@ -97,6 +126,34 @@ export class HttpEngineAvailability implements EngineAvailability {
     return this.asking;
   }
 
+  private failed(error: unknown): void {
+    const known = error instanceof BrokerHealthError ? error : null;
+    const outage = known?.unreachable === true ? 'unreachable' : 'unreadable';
+    if (this.outage === outage) return;
+    this.outage = outage;
+    const event = `engine.broker_${outage}`;
+    const cause = known?.cause ?? error;
+    this.options.logger?.warn(
+      event,
+      harnessLogMeta(event, {
+        reader: this.options.reader,
+        errorCode: known?.code ?? 'unknown',
+        errorType: cause instanceof Error ? cause.name : typeof cause,
+      }),
+    );
+  }
+
+  private answered(): void {
+    if (this.outage === null) return;
+    this.outage = null;
+    this.options.logger?.info(
+      'engine.broker_reachable',
+      harnessLogMeta('engine.broker_reachable', {
+        reader: this.options.reader,
+      }),
+    );
+  }
+
   private async ask(): Promise<BrokerAnswer> {
     const [endpoint, credential] = await Promise.all([
       this.endpoint(),
@@ -104,6 +161,7 @@ export class HttpEngineAvailability implements EngineAvailability {
     ]);
     if (endpoint === null) {
       return {
+        configured: false,
         unavailable: null,
         untrusted: null,
         modes: null,
@@ -112,22 +170,58 @@ export class HttpEngineAvailability implements EngineAvailability {
         gvisorSyscallFilter: null,
       };
     }
-    if (credential === null)
-      throw new Error('worker credential not provisioned');
-    const response = await this.fetchImpl(
-      `${endpoint.replace(/\/+$/, '')}/v1/health`,
-      {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${credential}` },
-        signal: AbortSignal.timeout(AVAILABILITY_TIMEOUT_MS),
-      },
-    );
-    if (!response.ok) {
-      throw new Error(`sandbox broker health: HTTP ${response.status}`);
+    if (credential === null) {
+      throw new BrokerHealthError(
+        'credential_missing',
+        false,
+        'worker credential not provisioned',
+      );
     }
-    const body = (await response.json()) as unknown;
+    let response: Response;
+    try {
+      response = await this.fetchImpl(
+        `${endpoint.replace(/\/+$/, '')}/v1/health`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${credential}` },
+          signal: AbortSignal.timeout(AVAILABILITY_TIMEOUT_MS),
+        },
+      );
+    } catch (error) {
+      const code = unreachableCode(error);
+      throw new BrokerHealthError(
+        code,
+        true,
+        `sandbox broker unreachable: ${code}`,
+        { cause: error },
+      );
+    }
+    if (!response.ok) {
+      throw new BrokerHealthError(
+        `http_${String(response.status)}`,
+        false,
+        `sandbox broker health: HTTP ${response.status}`,
+      );
+    }
+    let body: unknown;
+    try {
+      body = (await response.json()) as unknown;
+    } catch (error) {
+      throw new BrokerHealthError(
+        'malformed',
+        false,
+        'malformed broker health',
+        {
+          cause: error,
+        },
+      );
+    }
     if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-      throw new Error('malformed broker health');
+      throw new BrokerHealthError(
+        'malformed',
+        false,
+        'malformed broker health',
+      );
     }
     const record = body as Record<string, unknown>;
     const detail = record['detail'];
@@ -138,6 +232,7 @@ export class HttpEngineAvailability implements EngineAvailability {
     const modes = record['modes'];
     const filter = fields[GVISOR_SYSCALL_FILTER];
     return {
+      configured: true,
       unavailable: engineSet(fields[ENGINES_UNAVAILABLE]),
       untrusted: engineSet(fields[ENGINES_UNTRUSTED]),
       modes: Array.isArray(modes)
@@ -153,6 +248,19 @@ export class HttpEngineAvailability implements EngineAvailability {
   }
 }
 
+/** A failed fetch's code: `timeout` (AbortSignal.timeout), the socket's own (`ENOTFOUND`, ...), else `network`. */
+function unreachableCode(error: unknown): string {
+  if (error instanceof Error && error.name === 'TimeoutError') return 'timeout';
+  const cause =
+    error instanceof Error
+      ? (error.cause as { code?: unknown } | undefined)
+      : undefined;
+  const code = cause?.code;
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)
+    ? code
+    : 'network';
+}
+
 /** A comma-separated engine list of the broker's health; null when it does not say. */
 function engineSet(raw: unknown): ReadonlySet<string> | null {
   return typeof raw === 'string'
@@ -162,6 +270,8 @@ function engineSet(raw: unknown): ReadonlySet<string> | null {
 
 /** One broker health answer: unrunnable engines (and those of them with an untrusted profile), offered runtimes (null when not said), whether engines have no sandbox, their image digests, and whether gVisor filters its guests' syscalls (null when not said). */
 interface BrokerAnswer {
+  /** False when no broker address is configured: nothing was asked. */
+  configured: boolean;
   unavailable: ReadonlySet<string> | null;
   untrusted: ReadonlySet<string> | null;
   modes: ReadonlySet<string> | null;

@@ -6,6 +6,7 @@ import { useToastStore } from '@/lib/store/toast-store';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { SettingsSection } from '../../components/settings-section';
 import { ModelAccountsApi, isAccountsError, toAccountsError } from '../api';
+import { failureText } from '../failure-text';
 import { engineName } from '../access-copy';
 import { isSetupPending } from '../engine-setup';
 import type { CodingEngineView } from '../types';
@@ -48,11 +49,7 @@ export function MyCodingEngine() {
       }));
       addToast({ variant: 'success', title: t(`${K}.saved`) });
     } catch (caught) {
-      setError(
-        isAccountsError(caught) && caught.kind === 'invalid' && caught.message
-          ? caught.message
-          : t('aiAccounts.common.failed'),
-      );
+      setError(failureText(t, caught, t('aiAccounts.common.failed')));
     } finally {
       setSaving(false);
     }
