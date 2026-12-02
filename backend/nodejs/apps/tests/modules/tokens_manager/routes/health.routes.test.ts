@@ -1,6 +1,7 @@
 import 'reflect-metadata'
 import { JOURNAL_DETAIL, recordJournalCapability } from '../../../../src/modules/agent-harness/config'
 import { envGuard } from '../../../helpers/env-guard'
+import { captureLogRecords, inRequestContext, LogRecord, newRequestId, recordsOf } from '../../../helpers/log-capture'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { ConfigService } from '../../../../src/modules/tokens_manager/services/cm.service'
@@ -306,71 +307,70 @@ describe('tokens_manager/routes/health.routes', () => {
         }
       })
 
-      it('warns once per unreadable source, then at debug until it reads again', async () => {
+      describe('an unreadable source in the log', () => {
+        const UNREADABLE_LINE = 'Could not read a health warning source'
         // An encrypted value (iv:ciphertext:tag) where the plain verdict belongs: JSON.parse rejects it.
         const unreadable = '0'.repeat(24) + ':ab:' + '0'.repeat(32)
-        let stored: unknown = unreadable
-        mockKV.get = sinon.stub().callsFake(async (key: string) => (key === PRECISION_KEY ? stored : null))
-        sinon.stub(require('axios'), 'get').resolves({ status: 200 })
-        const LoggerModule = require('../../../../src/libs/services/logger.service')
-        const warnStub = sinon.stub(LoggerModule.Logger.prototype, 'warn')
-        const debugStub = sinon.stub(LoggerModule.Logger.prototype, 'debug')
-        const unreadableLines = (stub: sinon.SinonStub) =>
-          stub.getCalls().filter((c: any) => c.args[0] === 'Could not read a health warning source')
-        const call = async () => {
-          const res = mockRes()
-          await findHandler('/', 'get')({}, res, sinon.stub())
-          expect(res.status.firstCall.args[0]).to.equal(200)
-          return res.json.firstCall.args[0]
-        }
-
-        for (const body of [await call(), await call()]) {
-          expect(body.status).to.equal('healthy')
-          expect(body.warnings).to.equal(undefined)
-        }
-        expect(unreadableLines(warnStub)).to.have.length(1)
-        expect(unreadableLines(warnStub)[0].args[1].source).to.equal('the weight-precision state')
-        expect(unreadableLines(debugStub)).to.have.length(1)
-
-        stored = { mismatch: false }
-        await call()
-        stored = unreadable
-        await call()
-        expect(unreadableLines(warnStub)).to.have.length(2)
-      })
-
-      it('does not count a stalled read as a recovery', async () => {
-        const unreadable = '0'.repeat(24) + ':ab:' + '0'.repeat(32)
-        let stall = false
-        mockKV.get = sinon.stub().callsFake((key: string) => {
-          if (key !== PRECISION_KEY) return Promise.resolve(null)
-          return stall ? new Promise(() => undefined) : Promise.resolve(unreadable)
+        let records: LogRecord[]
+        beforeEach(() => {
+          records = captureLogRecords()
+          sinon.stub(require('axios'), 'get').resolves({ status: 200 })
         })
-        sinon.stub(require('axios'), 'get').resolves({ status: 200 })
-        const LoggerModule = require('../../../../src/libs/services/logger.service')
-        const warnStub = sinon.stub(LoggerModule.Logger.prototype, 'warn')
-        const unreadableWarnings = () =>
-          warnStub.getCalls().filter((c: any) => c.args[0] === 'Could not read a health warning source')
-        const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-        try {
+
+        /** The level of each unreadable-source line this request wrote, with its source. */
+        const linesOf = (requestId: string) =>
+          recordsOf(records, requestId)
+            .filter((r) => r.message === UNREADABLE_LINE)
+            .map((r) => `${r.level}:${r.metadata?.source ?? r.source}`)
+
+        it('warns once per unreadable source, then at debug until it reads again', async () => {
+          let stored: unknown = unreadable
+          mockKV.get = sinon.stub().callsFake(async (key: string) => (key === PRECISION_KEY ? stored : null))
           const call = async () => {
+            const id = newRequestId('health')
             const res = mockRes()
-            const answered = findHandler('/', 'get')({}, res, sinon.stub())
-            await clock.tickAsync(2000)
-            await answered
-            return res.json.firstCall.args[0]
+            await inRequestContext(id, () => findHandler('/', 'get')({}, res, sinon.stub()))
+            expect(res.status.firstCall.args[0]).to.equal(200)
+            expect(res.json.firstCall.args[0].status).to.equal('healthy')
+            expect(res.json.firstCall.args[0].warnings).to.equal(undefined)
+            return linesOf(id)
           }
 
-          await call()
-          stall = true
-          expect((await call()).warnings).to.equal(undefined)
-          stall = false
-          await call()
+          expect(await call()).to.deep.equal(['warning:the weight-precision state'])
+          expect(await call()).to.deep.equal(['debug:the weight-precision state'])
+          stored = { mismatch: false }
+          expect(await call()).to.deep.equal([])
+          stored = unreadable
+          expect(await call()).to.deep.equal(['warning:the weight-precision state'])
+        })
 
-          expect(unreadableWarnings()).to.have.length(1)
-        } finally {
-          clock.restore()
-        }
+        it('does not count a stalled read as a recovery', async () => {
+          let stall = false
+          mockKV.get = sinon.stub().callsFake((key: string) => {
+            if (key !== PRECISION_KEY) return Promise.resolve(null)
+            return stall ? new Promise(() => undefined) : Promise.resolve(unreadable)
+          })
+          const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+          try {
+            const call = async () => {
+              const id = newRequestId('health')
+              const res = mockRes()
+              const answered = inRequestContext(id, () => findHandler('/', 'get')({}, res, sinon.stub()))
+              await clock.tickAsync(2000)
+              await answered
+              expect(res.json.firstCall.args[0].warnings).to.equal(undefined)
+              return linesOf(id)
+            }
+
+            expect(await call()).to.deep.equal(['warning:the weight-precision state'])
+            stall = true
+            expect(await call()).to.deep.equal([])
+            stall = false
+            expect(await call()).to.deep.equal(['debug:the weight-precision state'])
+          } finally {
+            clock.restore()
+          }
+        })
       })
     })
 
