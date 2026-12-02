@@ -9944,7 +9944,7 @@ async def check_connector_connection(connector_type: str, request: Request) -> d
         # An instance keeps its own scope: a member's personal connector stays personal.
         scope = instance.get("scope") or ConnectorScope.PERSONAL.value
         config_service = resolve_config_service(container, org_id)
-        saved = await config_service.get_config(_get_config_path_for_instance(connector_id)) or {}
+        saved = await await_or_503(read_oauth_config(config_service, _get_config_path_for_instance(connector_id)))
         stored_auth = _auth_section(cast(object, saved))
         # The auth type is fixed once a connector exists: the instance's wins.
         fixed_type = instance.get("authType") or stored_auth.get("authType")

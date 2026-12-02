@@ -8,7 +8,8 @@ const addToast = vi.hoisted(() => vi.fn());
 
 vi.mock('react-i18next', () => {
   const t = (k: string) => k;
-  return { useTranslation: () => ({ t }) };
+  // The page's error toasts import the app's i18n setup, which needs initReactI18next.
+  return { useTranslation: () => ({ t }), initReactI18next: { type: '3rdParty', init: () => undefined } };
 });
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }) }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));

@@ -2475,7 +2475,8 @@
         "resendSuccess_other": "사용자 {{count}}명에게 초대를 다시 보냈습니다",
         "resendPartialError_other": "사용자 {{count}}명에게 초대를 다시 보내지 못했습니다",
         "cancelSuccess_other": "초대 {{count}}건을 취소했습니다",
-        "cancelPartialError_other": "초대 {{count}}건을 취소하지 못했습니다"
+        "cancelPartialError_other": "초대 {{count}}건을 취소하지 못했습니다",
+        "andMore_other": "외 {{count}}명"
       },
       "inviteDisabledSmtp": "SMTP가 구성되지 않았습니다. 사용자를 초대하기 전에 이메일 설정을 완료하세요.",
       "bulkLabel": "사용자"
@@ -3588,7 +3589,10 @@
       "assistantChat": "어시스턴트 채팅",
       "agents": "에이전트",
       "showMore": "더 보기",
-      "moreAgents": "더 많은 에이전트"
+      "moreAgents": "더 많은 에이전트",
+      "loadListError": "보관된 채팅을 불러오지 못했습니다.",
+      "loadConversationError": "이 채팅을 불러오지 못했습니다.",
+      "searchError": "보관된 채팅을 검색하지 못했습니다."
     },
     "general": {
       "subtitle": "회사의 일반 정보",
@@ -3799,8 +3803,7 @@
       "loadError": "MCP 액세스 설정을 불러오지 못했습니다. 페이지를 새로 고쳐 다시 시도하세요.",
       "toasts": {
         "saveSuccess": "MCP 액세스 설정을 저장했습니다",
-        "saveError": "MCP 액세스 설정을 저장하지 못했습니다",
-        "saveErrorDescription": "연결을 확인한 후 다시 시도하세요."
+        "saveError": "MCP 액세스 설정을 저장하지 못했습니다"
       },
       "status": {
         "on": "켜짐 · 도구 {{total}}개 중 {{offered}}개 제공",
@@ -3859,7 +3862,6 @@
         "saveSuccess": "파일 업로드 제한이 저장되었습니다",
         "saveSuccessDescription": "나중에 제한을 변경할 수 있습니다",
         "saveError": "Labs 설정 업데이트에 실패했습니다",
-        "saveErrorDescription": "문제가 발생했습니다",
         "discardSuccess": "편집 내용을 취소했습니다",
         "discardSuccessDescription": "변경 사항이 되돌려졌습니다"
       },
@@ -5250,8 +5252,7 @@
         "deletedDescription": "{{name}}이(가) 제거되었습니다.",
         "deleteError": "봇을 삭제하지 못했습니다",
         "updateError": "봇을 업데이트하지 못했습니다",
-        "createError": "봇을 생성하지 못했습니다",
-        "credentialsError": "자격 증명을 확인하고 다시 시도해 주세요."
+        "createError": "봇을 생성하지 못했습니다"
       },
       "configPanel": {
         "title": "봇 구성",
@@ -5354,6 +5355,7 @@
         "toggleError": "스킬 사용 가능 여부를 업데이트하지 못했습니다",
         "deleted": "스킬 \"{{name}}\"이(가) 삭제되었습니다",
         "deleteError": "스킬을 삭제하지 못했습니다",
+        "deleteInUse": "다음에 할당되어 있습니다: {{names}}. 다시 삭제하면 할당이 해제되며, 대신 사용 중단할 수도 있습니다.",
         "imported": "스킬 \"{{name}}\"이(가) 가져와졌습니다",
         "importError": "스킬을 가져오지 못했습니다",
         "resourceAdded": "리소스가 추가되었습니다",
@@ -5622,8 +5624,7 @@
         "saved": "프롬프트가 저장되었습니다",
         "savedDescription": "시스템 프롬프트가 업데이트되었습니다",
         "discarded": "변경 사항이 취소되었습니다",
-        "discardedDescription": "편집 내용이 되돌려졌습니다",
-        "saveErrorDescription": "프롬프트 저장에 실패했습니다"
+        "discardedDescription": "편집 내용이 되돌려졌습니다"
       },
       "heading": "사용자 지정 시스템 프롬프트",
       "systemPrompt": "시스템 프롬프트",
@@ -5671,7 +5672,11 @@
         "saved": "웹 검색 설정이 저장되었습니다",
         "savedDescription": "변경 사항이 성공적으로 적용되었습니다.",
         "oneProviderOnly": "한 번에 하나의 웹 검색 공급자만 활성화할 수 있습니다",
-        "settingError": "설정 업데이트에 실패했습니다"
+        "settingError": "설정 업데이트에 실패했습니다",
+        "setDefaultError": "기본 제공자를 설정하지 못했습니다",
+        "deleteError": "제공자를 삭제하지 못했습니다",
+        "saveProviderError": "제공자를 저장하지 못했습니다.",
+        "configureFirst": "먼저 {{provider}}을(를) 구성하세요"
       },
       "disabledReasons": {
         "notConfigured": "활성화하기 전에 먼저 이 공급자를 구성하세요.",
@@ -5756,7 +5761,9 @@
         "validate": "확인",
         "validSuccess": "{{email}}은(는) 유효합니다. 계속 진행하여 확인 링크를 받으세요.",
         "sending": "전송 중…",
-        "sendVerification": "확인 링크 보내기"
+        "sendVerification": "확인 링크 보내기",
+        "mailFailed": "{{email}}(으)로 인증 링크를 보내지 못했습니다. 몇 분 후에 다시 시도하세요.",
+        "sendError": "인증 링크를 보내지 못했습니다. 다시 시도하세요."
       },
       "changePassword": {
         "title": "비밀번호 변경",
