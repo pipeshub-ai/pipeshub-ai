@@ -32,7 +32,7 @@ async def _code(world) -> set[str]:
 
 
 @pytest.fixture
-def repo(world, org):
+def repo(world, org):  # noqa: ANN201 - a fixture; its type is the simulator's repository
     r = org["repo"]
     org_repo = world.gh.commit(r, FILES)  # the standard repository, with a richer tree
     assert org_repo
@@ -124,7 +124,7 @@ async def test_a_repository_the_builtin_rules_alone_empty_does_not_fail_every_ru
     that repeats on every run."""
     await world.sync()
     assert await _code(world)
-    world.gh.commit(repo, {p: None for p in FILES} | {"package-lock.json": "{}\n", "yarn.lock": "x\n"})
+    world.gh.commit(repo, dict.fromkeys(FILES) | {"package-lock.json": "{}\n", "yarn.lock": "x\n"})
     world.set_excludes(["docs/"])  # an unrelated admin filter, so the guard is armed
     await world.sync()  # no error
     await world.sync()  # and again

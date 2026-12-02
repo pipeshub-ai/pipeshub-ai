@@ -40,8 +40,8 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.sync import sync_runner
 from app.connectors.sources.github_teams import runtime as runtime_module
 from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
-from app.core.org_context import OrgContext, bind
 from app.connectors.sources.github_teams.git_sync import GitSync
+from app.core.org_context import OrgContext, bind
 from app.sources.client.github import github as client_module
 from app.sources.external.github import github_async as ds_module
 from app.utils.time_conversion import get_epoch_timestamp_in_ms

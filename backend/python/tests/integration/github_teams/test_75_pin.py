@@ -8,10 +8,14 @@ and a connector with several repositories.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 import pytest
 
 from app.connectors.sources.github_teams.repos import ReposSync
-from tests.integration.github_teams.sim.model import Repo
+
+if TYPE_CHECKING:
+    from tests.integration.github_teams.sim.model import Repo
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 BOTH_TRASH_MODES = True
@@ -68,7 +72,7 @@ async def test_moving_the_pin_syncs_only_the_difference_and_links_never_name_the
     walks: list[str] = []
     walk = ReposSync._full_sync
 
-    async def counted(self, *args):
+    async def counted(self, *args: Any) -> bool:
         walks.append(args[1])
         return await walk(self, *args)
 
@@ -172,11 +176,11 @@ async def test_an_interrupted_difference_sync_is_repaired_when_the_pin_goes_back
 
     real_incremental = ReposSync._incremental_sync
 
-    async def writes_then_dies(self, *args):
+    async def writes_then_dies(self, *args: Any) -> bool:
         await real_incremental(self, *args)  # the records of B are written
         return False
 
-    async def full_dies(self, *args):
+    async def full_dies(self, *args: Any) -> bool:
         return False
 
     with monkeypatch.context() as broken:

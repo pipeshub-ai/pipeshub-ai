@@ -103,7 +103,7 @@ def merge_newly_served(existing: dict, fresh: dict) -> tuple[dict, list[str]]:
                 added.append(f"{method.upper()} {template}")
     components = fresh["components"]
     kept = existing["components"]
-    pending = _refs({t: {m: o for m, o in item.items()} for t, item in existing["paths"].items()})
+    pending = _refs({t: dict(item.items()) for t, item in existing["paths"].items()})
     while pending:
         ref = pending.pop()
         _, _, kind, name = ref.split("/", 3)

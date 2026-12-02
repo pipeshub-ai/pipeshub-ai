@@ -15,7 +15,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import HTTPException
 
-from app.connectors.api.router import update_connector_instance_config, update_connector_instance_filters_sync_config
+from app.connectors.api.router import (
+    update_connector_instance_config,
+    update_connector_instance_filters_sync_config,
+)
 from app.connectors.core.constants import ConnectorStateKeys
 from tests.unit.connectors.api.test_router_update_config import (
     _build_config_service,
@@ -36,7 +39,7 @@ def _sync_values(repo, **entries: list[str]) -> dict[str, Any]:
     return {"filters": {"sync": {"values": values}}}
 
 
-async def _save(world, route, body: dict[str, Any], *, existing: dict[str, Any] | None = None):
+async def _save(world, route, body: dict[str, Any], *, existing: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Run one save route as the product does. Returns (config as stored, the updates sent to the registry)."""
     connector = world.connector or await world.start()
     config_service = _build_config_service(existing_config=existing or {"auth": {"connectorScope": "team"}})
