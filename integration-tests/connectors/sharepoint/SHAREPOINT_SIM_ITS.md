@@ -15,7 +15,7 @@ read its oracle through a control API (`/_sim/...`) on a published port.
 
 **Reaching it from PipesHub.** The connector calls fixed hosts over HTTPS: `graph.microsoft.com`,
 `login.microsoftonline.com`, `contoso.sharepoint.com` and `contoso-my.sharepoint.com`. Nothing in PipesHub
-can point it elsewhere. So the compose override `deployment/docker-compose/docker-compose.integration.sharepoint-sim.yml`
+can point it elsewhere. So the compose override `deployment/docker-compose/integration/docker-compose.integration.sharepoint-sim.yml`
 adds:
 
 - `sharepoint-sim`, the simulator;
@@ -23,7 +23,7 @@ adds:
   certificate from a CA made for the run, and passes each request on with its Host header;
 - `SSL_CERT_FILE` in the PipesHub container, pointing at the normal public roots plus that CA.
 
-`deployment/docker-compose/sharepoint-sim/make-certs.sh` makes the certificate and the bundle. No
+`deployment/docker-compose/integration/sharepoint-sim/make-certs.sh` makes the certificate and the bundle. No
 PipesHub code changes. Every Microsoft call from that stack goes to the simulator, so never run the live
 `sharepoint` suite on it.
 
@@ -79,11 +79,13 @@ suites must never share its shard.
 
 1. Build the simulator image from connectors-simulator (`docker build -t pipeshub/connectors-simulator:it .`). The override uses that tag unless
    `SHAREPOINT_SIM_IMAGE` names another.
-2. Make the TLS material: `deployment/docker-compose/sharepoint-sim/make-certs.sh /some/dir` and export
+2. Make the TLS material: `deployment/docker-compose/integration/sharepoint-sim/make-certs.sh /some/dir` and export
    `SHAREPOINT_SIM_TLS_DIR=/some/dir`.
 3. Start the stack with the override. From the repository root, in a subshell so you stay there:
-   `(cd deployment/docker-compose && docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.sharepoint-sim.yml up -d)`
-   (or the ArangoDB file), create the org and admin as CI does.
+   `(cd deployment/docker-compose && docker compose -f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.integration.sharepoint-sim.yml up -d)`
+   (or the ArangoDB file), create the org and admin as CI does. The stack reads `SECRET_KEY` from
+   `deployment/docker-compose/integration/.env` (copy `integration/env.template` there and set the
+   value `.env.local` has).
 4. Load `integration-tests/connectors/sharepoint_sim.env` into the environment, with the usual
    integration-test variables (base URL, admin login, graph database, Mongo, Redis, AI models).
 5. Run `pytest -m sharepoint_sim connectors/sharepoint` from `integration-tests`, once with

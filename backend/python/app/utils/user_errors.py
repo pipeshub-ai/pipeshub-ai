@@ -34,6 +34,7 @@ from app.exceptions.indexing_exceptions import (
 from app.exceptions.storage_exceptions import StorageRequestRejectedError
 from app.modules.parsers.worker_deaths import is_retrying_death
 from app.services.base_client import ServiceCallError
+from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.parsing.interface import ParseErrorCode
 from app.utils.api_call import ApiCallError
 from app.utils.embedding_retry import is_quota_exhausted
@@ -414,6 +415,11 @@ def _ai_messages(model: str) -> dict[str, str]:
             "An admin can add credit with the provider or choose another model in "
             "Workspace → AI Models, then Reindex the file."
         ),
+        "budget_exceeded": (
+            f"The {model}'s usage limit has been reached, so this file wasn't indexed. It is tried "
+            "again on its own; an admin can raise the limit or choose another model in "
+            "Workspace → AI Models."
+        ),
         "auth_error": (
             f"The {model} rejected PipesHub's API key, so this file wasn't indexed. An "
             "admin can update the key in Workspace → AI Models, then Reindex the file."
@@ -489,7 +495,13 @@ _CONTENT_ERRORS = (
 )
 _STORAGE_ERRORS = (VectorStoreError, RecordStatusUpdateError)
 _EMBEDDING_ERRORS = (EmbeddingError, EmbeddingModelUnavailableError)
-_PASSWORD_HINTS = ("password", "encrypted", "decrypt")
+# Exception types libraries raise for a locked file, by module and class name (a bare name is not enough: jwt and nats
+# also have an ``InvalidKeyError``). Only the type counts: an error's text can quote a file's name or content.
+_PASSWORD_ERROR_TYPES = frozenset({
+    "pypdf.errors.FileNotDecryptedError", "pypdf.errors.WrongPasswordError", "PyPDF2.errors.FileNotDecryptedError",
+    "PyPDF2.errors.WrongPasswordError", "pikepdf._core.PasswordError", "pikepdf.PasswordError",
+    "msoffcrypto.exceptions.InvalidKeyError", "msoffcrypto.exceptions.DecryptionError",
+})
 _TOO_LARGE_HINTS = ("file too large", "file is too large", "file size exceeds", "exceeds the maximum")
 _TOO_LARGE_FOR_MODEL_HINTS = ("context length", "context_length", "maximum context", "too many tokens", "token limit")
 
@@ -601,6 +613,10 @@ def _provider_code(chain: list[BaseException]) -> str:
     chars") that read as status codes, and their status codes are ours.
     """
     theirs = [e for e in chain if not _ours(e)]
+    # A gateway's budget refusal is read from its body, whatever status it came with (400, 401, 402, 403 or 429
+    # by gateway version), before any status advice that would blame the file or the settings.
+    if chain and is_budget_refusal(chain[0]):
+        return "budget_exceeded"
     for e in theirs:
         # Bedrock documents NotAuthorized, a missing permission, as HTTP 400,
         # which would otherwise read as a request the model could not process.
@@ -708,7 +724,7 @@ def _file_problem(chain: list[BaseException]) -> str | None:
     text = " ".join(str(e) for e in chain).lower()
     if any(isinstance(e, MemoryError) for e in chain) or any(h in text for h in _TOO_LARGE_HINTS):
         return FILE_TOO_LARGE
-    if any(h in text for h in _PASSWORD_HINTS):
+    if any(f"{type(e).__module__}.{type(e).__qualname__}" in _PASSWORD_ERROR_TYPES for e in chain):
         return PASSWORD_PROTECTED
     return None
 
@@ -760,8 +776,8 @@ def is_password_protected(exc: BaseException | None) -> bool:
     ``PASSWORD_PROTECTED`` rather than ``FAILED``.
 
     Only the typed error counts, or the parsing service's PASSWORD_REQUIRED code.
-    The wording of an error does not: a reason can still read "password-protected"
-    from ``_PASSWORD_HINTS`` for a file nothing recognised as encrypted.
+    The wording of an error does not. A library's own error type can still give the reason (``_PASSWORD_ERROR_TYPES``)
+    for a file nothing recognised as encrypted.
     """
     if exc is None:
         return False

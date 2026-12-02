@@ -49,12 +49,19 @@ export interface UpstreamAbortHandle {
    * it keeps draining the upstream stream and saves its own result. */
   isClientDisconnected(): boolean;
   /** True only once we tore the upstream down ourselves (the detached-run cap
-   * expired). Lets `stream.on('error')` tell that apart from a genuine
-   * upstream failure. */
+   * expired, or `abort()` ran). Lets `stream.on('error')` tell that apart from
+   * a genuine upstream failure. */
   isAborted(): boolean;
   /** Bind the `Readable` returned by `executeStream()` so the detached-run cap
    * can destroy it and stops counting once the stream ends. */
   bindStream(stream: Readable): void;
+  /** Stops the upstream on the server's initiative (a lost lease), not the client's. */
+  abort(): void;
+  /**
+   * Ends the watch when the handler finishes without a stream to bind (opening it failed): the detached cap is
+   * cancelled, so it never later saves the run as stopped over the failure the handler recorded.
+   */
+  dispose(): void;
 }
 
 /**
@@ -77,6 +84,7 @@ export function attachUpstreamAbort(
   res: ResponseWatchable,
   onAbandon?: () => void,
   maxDetachedMs: number = DETACHED_RUN_MAX_MS,
+  options: { detached?: boolean } = {},
 ): UpstreamAbortHandle {
   const controller = new AbortController();
   let clientDisconnected = false;
@@ -91,8 +99,9 @@ export function attachUpstreamAbort(
     }
   };
 
+  let disposed = false;
   const onClose = (): void => {
-    if (clientDisconnected) return;
+    if (clientDisconnected || disposed) return;
     if (res.writableEnded || res.writableFinished) return;
     clientDisconnected = true;
     // DEBUG: the run's end line reports the client leaving.
@@ -109,6 +118,8 @@ export function attachUpstreamAbort(
     }, maxDetachedMs);
     abandonTimer.unref();
   };
+  // A run no browser ever watches (a schedule's turn) is detached from the start: its cap runs from now.
+  if (options.detached === true) onClose();
   // A socket's close is emitted outside any request: run the listener in the request it was attached in.
   const requestContext = getRequestContext();
   res.on(
@@ -124,12 +135,25 @@ export function attachUpstreamAbort(
     signal: controller.signal,
     isClientDisconnected: () => clientDisconnected,
     isAborted: () => controller.signal.aborted,
+    abort() {
+      clearAbandonTimer();
+      controller.abort();
+      boundStream?.destroy();
+    },
+    dispose() {
+      disposed = true;
+      clearAbandonTimer();
+    },
     bindStream(stream: Readable) {
       boundStream = stream;
       stream.once('close', () => {
         streamClosed = true;
         clearAbandonTimer();
       });
+      // `abort()` may have run while `executeStream()` was still resolving.
+      if (controller.signal.aborted && !stream.destroyed) {
+        stream.destroy();
+      }
     },
   };
 }

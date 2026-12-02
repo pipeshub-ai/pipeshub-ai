@@ -450,20 +450,23 @@ async def test_the_search_answer_is_exactly_what_the_published_schema_documents(
     empty, _ = await _search_answer([])
     cut_short, _ = await _search_answer(EntitySearchHits([EntityHit("o1", "organization", "Acme", 0.8, [row], False)],
                                                          incomplete=True))
+    cut, _ = await _search_answer(EntitySearchHits([EntityHit("o1", "organization", "Acme", 0.8, [row], False)],
+                                                   cut=[EntityHit("ne1", "named_entity", "Acme", 0.7, [row], False)] * 2))
     # A type filter (and a word that is no type) that matches no name: matches of other types are listed apart.
     other_types, _ = await _search_answer(
         [EntityHit("g1", "record_group", "Sales", 0.5, [], False)],
         wider=[EntityHit(RID, "record", "Acme plan", 0.7, [row], False)], matching={"Acme plan"},
         entityTypes=["record_group", "project"],
     )
-    for payload in (found, empty, cut_short, other_types):
+    for payload in (found, empty, cut_short, other_types, cut):
         _validate("EntitySearchResponse", payload)
     schemas = openapi_spec()["components"]["schemas"]
     schema = schemas["EntitySearchResponse"]
     item = schemas["EntitySearchResult"]["properties"]
     # every field the route writes is documented, and every documented field is one the route writes
-    assert set(found) | set(empty) | set(cut_short) | set(other_types) == set(schema["properties"])
+    assert set(found) | set(empty) | set(cut_short) | set(other_types) | set(cut) == set(schema["properties"])
     assert cut_short["incomplete"] is True and "incomplete" not in found
+    assert cut["more"] is True and cut["moreByType"] == {"named_entity": 2} and "more" not in found
     assert [m["entityId"] for m in other_types["otherTypeMatches"]] == [RID]
     assert other_types["ignoredEntityTypes"] == ["project"]
     assert {k for r in found["results"] for k in r} == set(item)

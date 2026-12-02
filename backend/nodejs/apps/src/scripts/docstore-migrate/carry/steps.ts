@@ -17,4 +17,4 @@ export const carryPg =
     );
 
 export const carryMongo = (rt: MigrationRuntime): CarryMongo =>
-  mongoCarry(rt.db());
+  mongoCarry(() => rt.db());
