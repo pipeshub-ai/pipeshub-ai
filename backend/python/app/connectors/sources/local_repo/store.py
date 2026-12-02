@@ -1503,10 +1503,11 @@ class Repo:
     # ------------------------------------------------------------ leases, cursors and snapshots
     def pin_lease(self, seconds: float, owner: str = "") -> tuple[int, int]:
         """Read the current generation and take a lease on it in one transaction, so no commit or collection sits between the read and the mark."""
-        if not self.exists():
-            raise FileNotFoundError(str(self.dir))  # a repository removed under the sync is not made again by its lease
-        db = self._db(create=True)
-        with db.tx() as conn:
+        with self._lock:  # decided under the repository lock, so a destroy cannot land between the check and the database
+            if not self.exists():
+                raise FileNotFoundError(str(self.dir))  # a repository removed under the sync is not made again by its lease
+            db = self._db(create=True)
+        with db.tx() as conn:  # the database is not created here: one removed since is FileNotFoundError
             g = ManifestDB.generation(conn)
             cur = conn.execute("INSERT INTO pins (g, lease_until, owner) VALUES (?, ?, ?)", (g, time.time() + seconds, owner))
             return int(cur.lastrowid), g

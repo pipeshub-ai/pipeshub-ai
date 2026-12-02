@@ -586,7 +586,13 @@ async def list_repos(request: Request) -> dict[str, Any]:
 
 @router.delete("/{repo_key}", dependencies=[Depends(require_scopes(OAuthScopes.CODE_WRITE))])
 async def remove(request: Request, repo_key: str) -> JSONResponse:
-    repo = _existing(request, repo_key)
+    repo = _repo(request, repo_key)
+    if not repo.exists():
+        if not await asyncio.to_thread(repo.dir.exists):
+            raise HTTPException(status_code=404, detail="Repository not found")
+        # a leftover with no repo.json (a removal or a creation that was cut off): there is nothing to name a connector, and the folder goes
+        await asyncio.to_thread(repo.destroy)
+        return JSONResponse(status_code=202, content={"repoKey": repo_key, "state": "deleting"})
     try:
         meta = await asyncio.to_thread(repo.meta)
     except store.StoreError as exc:

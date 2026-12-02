@@ -4,6 +4,7 @@ anything is deleted, change detection by sha, and the object reader's checks."""
 # ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
+import contextlib
 import os
 import random
 from unittest.mock import AsyncMock, patch
@@ -503,3 +504,27 @@ def test_a_lease_on_a_removed_repository_is_refused_and_leaves_nothing(world):
     with pytest.raises(FileNotFoundError):
         world.pin_lease(60)
     assert not world.dir.exists()
+
+
+def test_a_lease_racing_the_removal_of_its_repository_never_brings_the_database_back(tmp_path, monkeypatch):
+    import threading
+
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    for i in range(40):
+        key = f"race-lease-{i:04d}"
+        repo = store.Repo("org-1", "u1", key)
+        repo.save_meta(name="x")
+        push(repo, **{"a.py": "abc\n"})
+        start = threading.Barrier(2)
+
+        def lease(repo=repo, start=start):
+            start.wait()
+            with contextlib.suppress(FileNotFoundError, store.StoreError):
+                repo.pin_lease(60)
+
+        thread = threading.Thread(target=lease)
+        thread.start()
+        start.wait()
+        store.Repo("org-1", "u1", key).destroy()
+        thread.join()
+        assert not repo.dir.exists(), sorted(p.name for p in repo.dir.rglob("*"))

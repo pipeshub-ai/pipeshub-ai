@@ -75191,6 +75191,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
+        '503':
+          description: A newer release of the server wrote this repository (`state_newer_release`); nothing was changed. Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '411':
           description: The request has no Content-Length (a chunked body)
         '413':

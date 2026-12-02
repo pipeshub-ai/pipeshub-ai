@@ -901,3 +901,28 @@ def test_the_list_marks_a_busy_repository_and_drops_a_vanished_one(world, monkey
 
     monkeypatch.setattr(store.Repo, "file_count", gone)
     assert [x["repoKey"] for x in world.c.get("/api/v1/local-repos").json()["repos"]] == [other]
+
+
+def test_delete_removes_a_leftover_folder_that_has_no_repo_json(world):
+    from app.connectors.sources.local_repo import store as store_mod
+
+    _pushed(world, KEY)
+    repo = store_mod.Repo("org1", "u1", KEY)
+    (repo.dir / "repo.json").unlink()
+    assert world.c.get(f"/api/v1/local-repos/{KEY}").status_code == 404
+    r = world.c.delete(f"/api/v1/local-repos/{KEY}")
+    assert r.status_code == 202, r.text
+    assert not repo.dir.exists()
+    assert world.c.delete(f"/api/v1/local-repos/{KEY}").status_code == 404  # nothing there now
+
+
+def test_the_spec_declares_the_503_of_a_newer_release_on_register(world):
+    spec = _spec_schema("LocalRepoRefusal")  # the schema the 503 refers to
+    assert "state_newer_release" in spec["properties"]["detail"]["properties"]["reasonCode"]["enum"]
+    from pathlib import Path
+
+    import yaml
+
+    spec_path = next(p for p in Path(__file__).resolve().parents if (p / "nodejs").is_dir()) / "nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml"
+    put = yaml.safe_load(spec_path.read_text("utf-8"))["paths"]["/local-repos/{repoKey}"]["put"]["responses"]
+    assert "503" in put and "Retry-After" in put["503"]["headers"]
