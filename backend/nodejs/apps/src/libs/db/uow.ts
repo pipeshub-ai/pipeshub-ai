@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { Logger } from '../services/logger.service';
 import { createHash } from 'node:crypto';
 import type { Kysely } from 'kysely';
 import {
@@ -175,14 +174,12 @@ class Attempt {
   startedAt?: string;
   /** The connection no longer holds the unit's transaction; it is discarded, never returned to the pool. */
   broken = false;
-  /** Work for after the COMMIT of this attempt (see `Tx.afterCommit`); an attempt that rolls back drops it. */
-  afterCommit: Array<() => Promise<void>> = [];
 }
 
 export class Tx {
   private active = true;
   /** @internal run by the runtime after COMMIT, outside the unit; dropped when the attempt rolls back */
-  readonly committedHooks: Array<() => void> = [];
+  readonly committedHooks: Array<() => void | Promise<void>> = [];
   constructor(
     private readonly client: PgClient,
     private readonly run: Attempt,
@@ -197,21 +194,16 @@ export class Tx {
     this.active = false;
   }
 
-  /**
-   * Runs `fn` once this unit has committed, and never when it rolls back (or when an attempt that a retry replaces did).
-   * For effects outside the database that must describe only what was kept: a failure of `fn` is logged, not thrown,
-   * since the unit is already committed.
-   */
-  afterCommit(fn: () => Promise<void>): void {
-    this.run.afterCommit.push(fn);
-  }
-
   get isActive(): boolean {
     return this.active;
   }
 
-  /** Run `fn` once this unit has committed, after its connection is released; never if it rolls back. A throw is logged, not raised. */
-  afterCommit(fn: () => void): void {
+  /**
+   * Run `fn` once this unit has committed, after its connection is released; never if it rolls back, nor for an
+   * attempt that a retry replaces. An async `fn` is awaited before the unit returns, so what it records is in place
+   * when the caller answers. A throw or rejection is logged, not raised.
+   */
+  afterCommit(fn: () => void | Promise<void>): void {
     this.committedHooks.push(fn);
   }
 
@@ -415,16 +407,6 @@ export class PgRuntime {
           { service, outcome: 'commit' },
           secondsSince(started),
         );
-        for (const after of run.afterCommit) {
-          try {
-            await after();
-          } catch (error) {
-            Logger.getInstance({ service: 'PgUnitOfWork' }).error(
-              'Work that follows a commit failed',
-              { error: error instanceof Error ? error.message : String(error) },
-            );
-          }
-        }
         return out;
       } catch (e) {
         const lostEarly =
@@ -538,7 +520,7 @@ export class PgRuntime {
     // the unit has committed: a failing hook is logged, never the unit's failure (a caller would retry and write twice)
     for (const hook of tx.committedHooks) {
       try {
-        hook();
+        await hook();
       } catch (e) {
         Logger.getInstance({ service: 'PgUow' }).warn(
           'uow.after_commit_failed',
