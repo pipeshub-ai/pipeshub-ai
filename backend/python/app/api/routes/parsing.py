@@ -102,6 +102,7 @@ from app.services.resource_governor.models import ParseTier
 from app.services.resource_governor.org_share import OrgShare, max_org_share
 from app.services.resource_governor.policy import INDEX_LIGHT_WORKING_SET_GB
 from app.utils.error_class import already_logged, classify_error, level_for, log_failure
+from app.utils.llm import LLMUnavailableError
 from app.utils.logging_fields import log_event
 from app.utils.request_context import current_display_id
 from app.utils.semaphore_logger import SemaphoreLogger
@@ -721,6 +722,24 @@ async def _parse_file(
                         "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
                         "message": "Docling is not serving; retry later",
                         "details": {"requestId": message_id, "reason": DOCLING_UNAVAILABLE_REASON},
+                    },
+                },
+            )
+        except LLMUnavailableError as exc:
+            # The model provider could not serve a call (VLM OCR): not a fault of the parsing service. As a 500 the client
+            # re-sent the whole parse and charged its breaker for it; a 424 is neither, and the indexer retries the record.
+            logger.warning(
+                "Parse deferred: provider=%s, the model provider could not serve (%s)",
+                provider_enum.value, type(exc).__name__,
+            )
+            return JSONResponse(
+                status_code=status.HTTP_424_FAILED_DEPENDENCY,
+                content={
+                    "success": False,
+                    "error": {
+                        "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
+                        "message": "The model provider could not serve; retry later",
+                        "details": {"requestId": message_id, "error_type": type(exc).__name__},
                     },
                 },
             )

@@ -35,6 +35,7 @@ from app.modules.retrieval.selection_scope import (
     allowed_filters,
     has_selection,
     resolve_request_scopes,
+    resolve_user_key,
     selection_app_ids,
 )
 from app.models.source_dates import (
@@ -2295,8 +2296,7 @@ async def merge_pattern_match_results(
     try:
         scopes: list[SelectionScope] = []
         if has_selection(filters) or allowed_filters(filters):
-            user = await graph_provider.get_user_by_user_id(user_id=user_id, org_id=org_id)
-            user_key = (user.get("_key") or user.get("id")) if user else None
+            user_key = await resolve_user_key(graph_provider, user_id, org_id)
             if not user_key:
                 return []
             selection, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
