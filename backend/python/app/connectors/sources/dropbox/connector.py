@@ -766,18 +766,20 @@ class DropboxConnector(BaseConnector):
 
     async def _limited(self) -> bool:
         """Whether this connector is limited to its creator (``accessLimit``): it then stores no grants or app users
-        while unlicensed, so the graph names nobody to read a file as. Read at most once per ``_LOOKUP_TTL_S``, not on
-        every download. A failed read answers no: the file is then not read as anyone, as before."""
+        while unlicensed, so the graph names nobody to read a file as. A "limited" answer is kept for ``_LOOKUP_TTL_S``,
+        not read on every download; "not limited" is read every time, so a limit written meanwhile is seen at once. A
+        failed read answers no: the file is then not read as anyone, as before."""
         now = time.monotonic()
-        cached = self.__dict__.get("_limited_read")
-        if cached and now - cached[0] < _LOOKUP_TTL_S:
-            return cached[1]
+        limited_at = self.__dict__.get("_limited_at")
+        if limited_at is not None and now - limited_at < _LOOKUP_TTL_S:
+            return True
         try:
             limited = bool(await self.data_entities_processor.get_access_limit(self.connector_id))
         except Exception as e:
             self.logger.warning(f"Could not read whether connector {self.connector_id} is limited: {e}")
             return False
-        self.__dict__["_limited_read"] = (now, limited)
+        if limited:
+            self.__dict__["_limited_at"] = now
         return limited
 
     async def _members_for_limited(self, record: Record) -> list[str]:
@@ -806,6 +808,8 @@ class DropboxConnector(BaseConnector):
         if email:
             response = await self.data_source.team_members_get_info([UserSelectorArg.email(email)])
             if not response.success:
+                # Remembered as a miss too: the next file does not ask Dropbox again within the interval.
+                self.__dict__["_creator_missed_at"] = time.monotonic()
                 raise RuntimeError(f"Could not look up the connector creator's team member: {response.error}")
             for item in response.data or []:
                 if not item.is_member_info():

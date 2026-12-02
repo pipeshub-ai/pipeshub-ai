@@ -121,16 +121,39 @@ async def test_a_creator_who_joins_later_is_found_once_the_miss_expires(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_the_limit_is_read_once_per_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_limit_is_read_once_per_interval(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = [1000.0]
     monkeypatch.setattr(dropbox_connector.time, "monotonic", lambda: clock[0])
-    connector = _connector(limited=False)
+    connector = _connector(limited=True)
+    connector.data_source.team_members_get_info = AsyncMock(return_value=MagicMock(success=True, data=[_member("dbmid:ann")]))
     for _ in range(3):
         await connector._members_with_access(MagicMock(id="r1", external_record_group_id="ns:team"), 25)
     connector.data_entities_processor.get_access_limit.assert_awaited_once()
     clock[0] += dropbox_connector._LOOKUP_TTL_S
     await connector._members_with_access(MagicMock(id="r1", external_record_group_id="ns:team"), 25)
     assert connector.data_entities_processor.get_access_limit.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_limit_written_after_a_read_is_seen_at_once() -> None:
+    connector = _connector(limited=False)
+    connector.data_source.team_members_get_info = AsyncMock(return_value=MagicMock(success=True, data=[_member("dbmid:ann")]))
+    record = MagicMock(id="r1", external_record_group_id="ns:team")
+    assert await connector._members_with_access(record, 25) == []
+    connector.data_entities_processor.get_access_limit = AsyncMock(return_value="CREATOR")   # the gate limits it now
+    assert await connector._members_with_access(record, 25) == ["dbmid:ann"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_dropbox_lookup_is_not_repeated_within_the_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr(dropbox_connector.time, "monotonic", lambda: clock[0])
+    connector = _connector(limited=True)
+    connector.data_source.team_members_get_info = AsyncMock(return_value=MagicMock(success=False, error="rate limited"))
+    with pytest.raises(RuntimeError):
+        await connector._members_with_access(MagicMock(id="r1", external_record_group_id="ns:team"), 25)
+    assert await connector._members_with_access(MagicMock(id="r2", external_record_group_id="ns:team"), 25) == []
+    connector.data_source.team_members_get_info.assert_awaited_once()
 
 
 @pytest.mark.asyncio
