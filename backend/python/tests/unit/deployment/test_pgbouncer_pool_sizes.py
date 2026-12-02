@@ -16,6 +16,7 @@ NODE_DB_FILES = [
     REPO / "backend/nodejs/apps/src/libs/db/runtime-boot.ts",
     REPO / "backend/nodejs/apps/src/libs/repositories/doc-store.ts",
 ]
+SLACK_BOT = REPO / "backend/nodejs/apps/src/integrations/slack-bot/src/index.ts"
 # Connections that bypass PgBouncer: superuser_reserved_connections (3), one LISTEN session per process (PG_LISTEN_URL, about
 # a dozen processes), migrations, backups and the metrics exporter.
 DIRECT_RESERVE = 40
@@ -38,9 +39,11 @@ def _node_default(var: str) -> int:
     return max(found)
 
 
-def test_the_node_login_has_a_server_pool_at_least_the_node_client_pool() -> None:
-    # The Node API is one process whose PostgreSQL clients serve user requests: with fewer server connections than clients it
-    # queues behind itself here, and a request is dropped after query_wait_timeout.
+def test_the_node_login_has_a_server_pool_at_least_the_largest_node_client_pool() -> None:
+    # Two Node processes use this login: the API and the Slack bot, which builds the same pool through initDocStore. A process
+    # with more clients in transactions than server connections queues behind itself here and is dropped after
+    # query_wait_timeout. Their sum (2 x 10 by default) may exceed the pool: the bot is mostly idle.
+    assert "initDocStore(" in SLACK_BOT.read_text(), "the Slack bot no longer opens the node pool; revisit this rule"
     assert _pools()["pipeshub_node_login"] >= _node_default("PG_NODE_POOL_MAX")
 
 
