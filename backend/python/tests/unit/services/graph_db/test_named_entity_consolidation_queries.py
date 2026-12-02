@@ -40,6 +40,7 @@ from app.modules.named_entities.graph_ops import (
     MOVE_MENTIONS_FIND_AQL,
     MOVE_MENTIONS_FIND_CYPHER,
     MOVE_MENTIONS_FOLD_AQL,
+    MOVE_MENTIONS_FOLD_COUNTS_AQL,
     MOVE_MENTIONS_FOLD_REMOVE_AQL,
     MOVE_MENTIONS_REPOINT_AQL,
     MOVE_MENTIONS_TARGET_AQL,
@@ -415,6 +416,7 @@ class TestMoveNamedEntityMentions:
     async def test_arango_move_folds_repoints_and_transfers_same_as(self) -> None:
         left = ["k1", "k2"]
         seen_repoint_keys: list[list[str]] = []
+        seen_fold_binds: list[dict[str, Any]] = []
         seen_txns: list[tuple[str, str | None]] = []
 
         async def answer(stmt: str, binds: dict[str, Any], transaction: str | None = None) -> list[Any]:
@@ -423,7 +425,10 @@ class TestMoveNamedEntityMentions:
                 return [{"orgId": ORG, "mergedInto": None}]
             if stmt == MOVE_MENTIONS_FIND_AQL:
                 return list(left[: binds["batch"]])
+            if stmt == MOVE_MENTIONS_FOLD_COUNTS_AQL:
+                return [{"key": "k1", "mentionCount": 3}] if "k1" in binds["keys"] else []
             if stmt == MOVE_MENTIONS_FOLD_AQL:
+                seen_fold_binds.append(dict(binds))
                 return ["k1"] if "k1" in binds["keys"] else []
             if stmt == MOVE_MENTIONS_FOLD_REMOVE_AQL:
                 for k in binds["foldedKeys"]:
@@ -444,10 +449,19 @@ class TestMoveNamedEntityMentions:
         moved = await p.move_named_entity_mentions(ORG, "loser", "winner", set_merged_from="loser")
         assert moved == 2
         assert seen_repoint_keys == [["k2"]]
+        assert seen_fold_binds == [{
+            "orgId": ORG,
+            "fromId": f"{CollectionNames.NAMED_ENTITIES.value}/loser",
+            "toId": f"{CollectionNames.NAMED_ENTITIES.value}/winner",
+            "onlyMergedFrom": None,
+            "keys": ["k1"],
+            "mentionCounts": {"k1": 3},
+        }]
         stmts = [c.args[0] for c in p.execute_query.await_args_list]
         assert stmts == [
             MOVE_MENTIONS_TARGET_AQL,
             MOVE_MENTIONS_FIND_AQL,
+            MOVE_MENTIONS_FOLD_COUNTS_AQL,
             MOVE_MENTIONS_FOLD_AQL,
             MOVE_MENTIONS_FOLD_REMOVE_AQL,
             MOVE_MENTIONS_REPOINT_AQL,
@@ -456,10 +470,12 @@ class TestMoveNamedEntityMentions:
             REPOINT_MOVE_SAME_AS_AQL,
         ]
         assert (MOVE_MENTIONS_FIND_AQL, "txn-1") in seen_txns
+        assert (MOVE_MENTIONS_FOLD_COUNTS_AQL, "txn-1") in seen_txns
         assert (MOVE_MENTIONS_FOLD_AQL, "txn-1") in seen_txns
         assert (MOVE_MENTIONS_FOLD_REMOVE_AQL, "txn-1") in seen_txns
         assert (MOVE_MENTIONS_REPOINT_AQL, "txn-1") in seen_txns
         assert "onlyMergedFrom" in MOVE_MENTIONS_FOLD_AQL and "onlyMergedFrom" in MOVE_MENTIONS_REPOINT_AQL
+        assert "HAS(@mentionCounts, e._key)" in MOVE_MENTIONS_FOLD_AQL
         assert f"REMOVE e IN {CollectionNames.MENTIONS_ENTITY.value}" not in MOVE_MENTIONS_FOLD_AQL
         assert "existing.maxEvidence != null OR e.maxEvidence != null" in MOVE_MENTIONS_FOLD_AQL
         assert p.commit_transaction.await_count >= 2
@@ -482,6 +498,8 @@ class TestMoveNamedEntityMentions:
                 return [{"orgId": ORG, "mergedInto": None}]
             if stmt == MOVE_MENTIONS_FIND_AQL:
                 return ["k1"]
+            if stmt == MOVE_MENTIONS_FOLD_COUNTS_AQL:
+                return [{"key": "k1", "mentionCount": 2}]
             if stmt == MOVE_MENTIONS_FOLD_AQL:
                 return ["k1"]
             if stmt == MOVE_MENTIONS_FOLD_REMOVE_AQL:
@@ -502,6 +520,8 @@ class TestMoveNamedEntityMentions:
             async def one_batch(kind: str, sql: str, args: tuple[object, ...]) -> Any:  # noqa: ANN401
                 if kind == "fetchrow":
                     return {"v": {"orgId": ORG, "mergedInto": None}}
+                if kind == "fetch" and "move_named_entity_mentions_lock" in sql:
+                    return [{"fi": "r1"}]
                 if kind == "fetchval":
                     return 0
                 return []
@@ -577,6 +597,8 @@ class TestMoveNamedEntityMentions:
         async def handler(kind: str, sql: str, args: tuple[object, ...]) -> Any:  # noqa: ANN401
             if "move_named_entity_mentions_target" in sql:
                 return {"v": {"orgId": ORG, "mergedInto": None}}
+            if "move_named_entity_mentions_lock" in sql:
+                return [{"fi": "r1"}]
             if "pipeshub:graph.move_named_entity_mentions */" in sql:
                 return counts.pop(0)
             return "OK"
@@ -996,13 +1018,19 @@ class TestOrgLinksAndOrphanCleanup:
         assert mention_edges_match({**base_edge, "migratedFrom": "legacy-1"}, dict(base_edge), ORG) is False
         assert mention_edges_match({**base_edge, "extraTag": "v2"}, dict(base_edge), ORG) is False
 
+        from app.modules.named_entities.graph_ops import (
+            repair_diverged_named_entity_aliases,
+        )
+
         client = AsyncMock()
-        client.ensure_persistent_index = AsyncMock()
+        client.ensure_persistent_index = AsyncMock(return_value=True)
         client.execute_aql = AsyncMock(side_effect=[
             [{"_key": "e1", "kind": "organization", "aliases": ["Acme"], "normalizedAliases": ["other"]}],
             [],
         ])
-        await ensure_named_entity_indexes(client)
+        assert await ensure_named_entity_indexes(client) is True
+        client.execute_aql.assert_not_awaited()
+        await repair_diverged_named_entity_aliases(client)
         aql_calls = client.execute_aql.await_args_list
         assert aql_calls[0].args[0] == FIND_UNPAIRED_ALIASES_AQL
         assert aql_calls[1].args[0] == REPAIR_ALIAS_PAIRS_AQL
@@ -1023,3 +1051,122 @@ class TestOrgLinksAndOrphanCleanup:
             )
         assert len(tx.calls) == 1
         assert "sync_named_entity_org_links_lock" in tx.calls[0][1]
+
+    async def test_additional_coderabbit_fixes_coverage(self) -> None:
+        from app.modules.named_entities.graph_ops import _pair_legacy_aliases
+
+        # 1. ensure_named_entity_indexes propagates ensure_unique_same_as failure (False),
+        #    and ArangoHTTPProvider returns False without logging response bodies.
+        fail_client = AsyncMock()
+        fail_client.ensure_persistent_index = AsyncMock(
+            side_effect=lambda col, fields, *args, **kwargs: not (col == SAME_AS and list(fields) == ["_from", "_to"]),
+        )
+        fail_client.execute_aql = AsyncMock(return_value=[])
+        assert await ensure_named_entity_indexes(fail_client) is False
+
+        arango_bad = _arango([])
+        arango_bad.http_client.get_graph = AsyncMock(return_value={"graph": {"edgeDefinitions": "bad"}})
+        assert await arango_bad._ensure_edge_definitions_up_to_date("kg") is False
+
+        # 2. _pair_legacy_aliases & add_named_entity_aliases retain unpaired normalized keys;
+        #    REMOVE_ALIAS_AQL matches normalized key unconditionally.
+        pairs, aliases_out, norms_out = _pair_legacy_aliases("organization", ["Acme"], ["acme", "acme co"])
+        assert pairs == [{"alias": "Acme", "normalized": "acme"}]
+        assert aliases_out == ["Acme"] and norms_out == ["acme", "acme co"]
+        assert "p.normalized NOT IN @normalized" in REMOVE_ALIAS_AQL
+
+        arango_alias = _arango([])
+        await arango_alias.add_named_entity_aliases(ORG, "organization", "e1", [], ["unpaired norm"])
+        assert arango_alias.execute_query.await_args.args[1]["normalized"] == ["unpaired norm"]
+        await arango_alias.remove_named_entity_aliases(ORG, "organization", "e1", ["A"] * 25, ["a"] * 25)
+        assert len(arango_alias.execute_query.await_args.args[1]["normalized"]) == 25
+
+        # 3. batch_delete_edges acquires mention lock in a separate statement before DELETE on PG.
+        pg_del, tx_del = _pg(AsyncMock(return_value=1))
+        with _in_org():
+            deleted = await pg_del.batch_delete_edges(
+                [{"from_collection": "records", "from_id": "r1", "to_collection": "namedEntities", "to_id": "e1"}],
+                "mentionsEntity",
+            )
+        assert deleted == 1
+        assert [c[0] for c in tx_del.calls] == ["execute", "fetchval"]
+        assert "batch_delete_edges_lock" in tx_del.calls[0][1] and "pg_advisory_xact_lock" in tx_del.calls[0][1]
+        assert "pg_advisory_xact_lock" not in tx_del.calls[1][1]
+
+        # 4. restore_named_entity_mentions rejects unexpected live loser edge when expectedAbsent or unlisted.
+        base_edge = {
+            "from_id": "r1", "from_collection": "records", "to_id": "win", "to_collection": "namedEntities",
+            "orgId": ORG, "createdAtTimestamp": 1, "updatedAtTimestamp": 2, "mentionCount": 1,
+        }
+        loser_write = {**base_edge, "to_id": "lose"}
+        pg_unexp, _ = _pg(AsyncMock(return_value=[
+            {"from_id": "r1", "to_id": "win", "doc": base_edge},
+            {"from_id": "r1", "to_id": "lose", "doc": loser_write},
+        ]))
+        with _in_org(), pytest.raises(ValueError, match="cannot safely reconstruct"):
+            await pg_unexp.restore_named_entity_mentions(
+                ORG,
+                [base_edge, loser_write],
+                expected_edges=[base_edge, {"from_id": "r1", "from_collection": "records", "to_id": "lose", "to_collection": "namedEntities", "expectedAbsent": True}],
+            )
+
+        # 5. assemble_pair_evidence drops co-mentions from records no longer mentioning sampled entity via checkedKeys.
+        ev = assemble_pair_evidence(
+            [("a", "b")],
+            [],
+            [{"entityId": "a", "recordId": "r1", "names": ["A"]}, {"entityId": "b", "recordId": "r2", "names": ["B"]}],
+            [
+                {"recordId": "r1", "id": "p1", "kind": "person", "name": "Ada", "checkedKeys": []},
+                {"recordId": "r2", "id": "p1", "kind": "person", "name": "Ada", "checkedKeys": ["b"]},
+            ],
+            5,
+            5,
+        )
+        assert ev == []
+
+        # 6. sync_org_links locks entity nodes on Neo4j & rejects drift before upsert/prune.
+        neo_sync = _neo4j([{"id": "e1", "name": "Acme", "aliases": ["Changed"], "mergedInto": None}])
+        with pytest.raises(NamedEntityStateChangedError):
+            await neo_sync.sync_named_entity_org_links(
+                ORG,
+                [{"entityId": "e1", "organizationId": "o1", "normalizedName": "acme", "linkSource": "normalized_name"}],
+                prune_entity_ids=["e1"],
+                expected_entity_states={"e1": {"name": "Acme", "aliases": []}},
+            )
+        lock_cypher = neo_sync.execute_query.await_args_list[0].args[0]
+        assert "SET n.orgId = n.orgId" in lock_cypher
+        assert neo_sync.execute_query.await_count == 1
+
+    async def test_arango_edge_def_failure_logs_no_response_body_and_neo_restore_locks_rels(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        resp = AsyncMock()
+        resp.status = 500
+        resp.text = AsyncMock(return_value="SENSITIVE_UPSTREAM_BODY_TEXT")
+        ctx = AsyncMock()
+        ctx.__aenter__ = AsyncMock(return_value=resp)
+        ctx.__aexit__ = AsyncMock(return_value=None)
+        arango = _arango([])
+        arango.http_client.base_url = "http://localhost:8529"
+        arango.http_client.database = "test_db"
+        arango.http_client._get_headers = MagicMock(return_value={})
+        session = MagicMock()
+        session.post = MagicMock(return_value=ctx)
+        arango.http_client._get_session = AsyncMock(return_value=session)
+        arango.logger = logging.getLogger("tests.arango.edge_def_no_body")
+        with caplog.at_level(logging.WARNING, logger=arango.logger.name):
+            assert await arango._add_edge_definition(
+                "kg",
+                {"edge_collection": "sameAs", "from_vertex_collections": ["a"], "to_vertex_collections": ["b"]},
+            ) is False
+        assert "SENSITIVE_UPSTREAM_BODY_TEXT" not in caplog.text
+
+        # Neo4j restore verify locks relationships with SET e.orgId = e.orgId before property compare.
+        edge = {
+            "from_id": "r1", "from_collection": "records", "to_id": "win", "to_collection": "namedEntities",
+            "orgId": ORG, "createdAtTimestamp": 1, "updatedAtTimestamp": 2, "mentionCount": 1,
+        }
+        neo = _neo4j([{"recordId": "r1", "entityId": "win", "props": edge}])
+        assert await neo.restore_named_entity_mentions(ORG, [edge], expected_edges=[edge]) == 0
+        verify_cypher = neo.execute_query.await_args_list[0].args[0]
+        assert "SET e.orgId = e.orgId" in verify_cypher

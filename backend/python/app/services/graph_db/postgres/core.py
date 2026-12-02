@@ -554,15 +554,31 @@ class CoreMixin(PgBase):
         if not pairs:
             return 0
         colls, kind = _edge_scope(collection, pair=True)
-        return await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.batch_delete_edges */ WITH held AS (
-            SELECT count(pg_advisory_xact_lock(hashtextextended('mentions:' || $1 || ':' || m.fi, 0))) AS n
-            FROM (SELECT DISTINCT y.fi COLLATE "C" AS fi FROM jsonb_to_recordset($3::jsonb) AS y(fc text, fi text)
-                  WHERE 'mentionsEntity' = ANY($2::text[]) AND y.fc = 'records' ORDER BY fi) m
-        ),
-        d AS (DELETE FROM graph.edges e USING
-            jsonb_to_recordset($3::jsonb) x(fc text, fi text, tc text, ti text) WHERE (SELECT n FROM held) >= 0 AND e.org_id = $1 AND e.coll = ANY($2::text[]) AND e.from_coll = x.fc
-            AND e.from_id = x.fi AND e.to_coll = x.tc AND e.to_id = x.ti AND ($4::int = 0 OR ($4::int = 1 AND e.ekey = '') OR ($4::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> '')))
-            RETURNING 1) SELECT count(*) FROM d""", current_org_id(), colls, _j(pairs), kind), transaction, write=True)
+        org = current_org_id()
+        pairs_json = _j(pairs)
+        has_record_mentions = "mentionsEntity" in colls and any(p["fc"] == "records" for p in pairs)
+
+        async def _run(tx: Tx) -> int:
+            if has_record_mentions:
+                # Acquire record-level advisory locks in a separate statement first so the
+                # subsequent DELETE gets a fresh READ COMMITTED snapshot after waiters commit.
+                await tx.execute(
+                    """/* pipeshub:graph.batch_delete_edges_lock */
+                    SELECT pg_advisory_xact_lock(hashtextextended('mentions:' || $1 || ':' || m.fi, 0))
+                    FROM (
+                        SELECT DISTINCT y.fi COLLATE "C" AS fi
+                        FROM jsonb_to_recordset($2::jsonb) AS y(fc text, fi text)
+                        WHERE y.fc = 'records'
+                        ORDER BY fi
+                    ) m""",
+                    org, pairs_json,
+                )
+            return int(await tx.fetchval("""/* pipeshub:graph.batch_delete_edges */ WITH d AS (DELETE FROM graph.edges e USING
+                jsonb_to_recordset($3::jsonb) x(fc text, fi text, tc text, ti text) WHERE e.org_id = $1 AND e.coll = ANY($2::text[]) AND e.from_coll = x.fc
+                AND e.from_id = x.fi AND e.to_coll = x.tc AND e.to_id = x.ti AND ($4::int = 0 OR ($4::int = 1 AND e.ekey = '') OR ($4::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> '')))
+                RETURNING 1) SELECT count(*) FROM d""", org, colls, pairs_json, kind) or 0)
+
+        return await self._q(_run, transaction, write=True)
 
     async def delete_edge(self, from_id: str, from_collection: str, to_id: str, to_collection: str, collection: str, transaction: str | None = None) -> bool:
         return await self.batch_delete_edges([{"from_id": from_id, "from_collection": from_collection, "to_id": to_id, "to_collection": to_collection}],

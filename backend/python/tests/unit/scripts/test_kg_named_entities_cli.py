@@ -14,6 +14,7 @@ from app.modules.named_entities.consolidation import (
     NamedEntityNode,
     OrgConsolidationResult,
     PairEvidence,
+    UnmergeConflictError,
 )
 from app.modules.named_entities.org_linking import OrgLinkResult
 from app.scripts.kg_named_entities import (
@@ -293,3 +294,42 @@ async def test_consolidate_emits_and_counts_failed_merges() -> None:
         "error_type": "RuntimeError",
         "partial_commit": True,
     }]
+
+
+async def test_unmerge_distinguishes_invalid_args_from_post_checkpoint_conflict() -> None:
+    graph = MagicMock()
+    graph.ensure_schema = AsyncMock(return_value=True)
+    graph.disconnect = AsyncMock()
+
+    c_invalid = _consolidator()
+    c_invalid.unmerge = AsyncMock(side_effect=ValueError("named entity 'e1' is not merged"))
+    err_invalid = io.StringIO()
+    code_invalid = await execute(
+        build_parser().parse_args(["unmerge", "--org", ORG, "--loser", "e1", "--apply"]),
+        graph,
+        lambda store: c_invalid,
+        AsyncMock(return_value=None),
+        logging.getLogger("cli-test"),
+        io.StringIO(),
+        err_invalid,
+    )
+    assert code_invalid == EXIT_INVALID
+
+    c_conflict = _consolidator()
+    c_conflict.unmerge = AsyncMock(side_effect=UnmergeConflictError("cannot safely reconstruct mention edge"))
+    err_conflict = io.StringIO()
+    code_conflict = await execute(
+        build_parser().parse_args(["unmerge", "--org", ORG, "--loser", "e1", "--apply"]),
+        graph,
+        lambda store: c_conflict,
+        AsyncMock(return_value=None),
+        logging.getLogger("cli-test"),
+        io.StringIO(),
+        err_conflict,
+    )
+    assert code_conflict == EXIT_FAILED
+    payload = json.loads(err_conflict.getvalue().strip())
+    assert payload["action"] == "unmerge"
+    assert payload["loser"] == "e1"
+    assert payload["status"] == "partial"
+    assert payload["pending"] is True

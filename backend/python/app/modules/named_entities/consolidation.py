@@ -16,6 +16,7 @@ import inspect
 import json
 import logging
 import re
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from itertools import combinations
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -260,6 +261,10 @@ def _entity_token_forms(node: NamedEntityNode, kind: EntityKind) -> list[tuple[s
     return forms
 
 
+class UnmergeConflictError(ValueError):
+    """Apply-time state conflict during ``unmerge`` after pending checkpoints exist."""
+
+
 def _index_tokens_for_forms(forms: list[tuple[str, ...]]) -> set[str]:
     keys: set[str] = set()
     for tokens in forms:
@@ -271,10 +276,21 @@ def _index_tokens_for_forms(forms: list[tuple[str, ...]]) -> set[str]:
             best = max(tokens, key=len, default="")
             if len(best) >= 2:
                 keys.add(best)
-        # Index multi-token prefixes whose leading tokens have no long informative token separately
-        # (e.g. "AB CD" <-> "AB CD Research") while avoiding all-generic stop prefixes.
-        if len(tokens) >= 2 and any(tok not in _GENERIC_TOKENS for tok in tokens[:2]):
-            keys.add(f"{tokens[0]} {tokens[1]}")
+        # Index every non-generic adjacent bigram and short-token pair so subset forms
+        # like "AB CD" <-> "Research AB CD" share a bucket without indexing all-generic phrases.
+        for idx in range(len(tokens) - 1):
+            pair = (tokens[idx], tokens[idx + 1])
+            if any(tok not in _GENERIC_TOKENS for tok in pair):
+                keys.add(f"{pair[0]} {pair[1]}")
+        short_non_generic = [
+            tok for tok in tokens if len(tok) < _MIN_SINGLE_TOKEN_CHARS and tok not in _GENERIC_TOKENS
+        ]
+        if 2 <= len(short_non_generic) <= 6:
+            for i, left_tok in enumerate(short_non_generic):
+                for right_tok in short_non_generic[i + 1 :]:
+                    if left_tok != right_tok:
+                        a, b = (left_tok, right_tok) if left_tok <= right_tok else (right_tok, left_tok)
+                        keys.add(f"{a} {b}")
     return keys
 
 
@@ -671,17 +687,32 @@ class NamedEntityConsolidator:
             oversized_checks = 0
             for kind_str, ordered, forms_by_idx, buckets in prepared:
                 for tok in sorted(buckets):
+                    if start_after is not None and (kind_str, tok) < start_after[:2]:
+                        continue
                     bucket = buckets[tok]
                     if len(bucket) < 2:
                         continue
                     is_oversized = len(bucket) > _MAX_TOKEN_BUCKET
-                    for pos_idx, left_idx in enumerate(bucket):
+                    seeking = start_after is not None and (kind_str, tok) == start_after[:2]
+                    if seeking:
+                        assert start_after is not None
+                        bucket_keys = [ordered[i].key for i in bucket]
+                        start_pos = bisect_left(bucket_keys, start_after[2])
+                    else:
+                        bucket_keys = []
+                        start_pos = 0
+                    for pos_idx in range(start_pos, len(bucket)):
+                        left_idx = bucket[pos_idx]
                         left = ordered[left_idx]
-                        for right_idx in bucket[pos_idx + 1:]:
+                        if seeking and pos_idx == start_pos and left.key == start_after[2]:
+                            assert start_after is not None
+                            right_start = bisect_right(bucket_keys, start_after[3], lo=pos_idx + 1)
+                        else:
+                            right_start = pos_idx + 1
+                        for right_pos in range(right_start, len(bucket)):
+                            right_idx = bucket[right_pos]
                             right = ordered[right_idx]
                             cur_pos = (kind_str, tok, left.key, right.key)
-                            if start_after is not None and cur_pos <= start_after:
-                                continue
                             pair_key = (left.key, right.key)
                             if pair_key in seen_pairs:
                                 continue
@@ -854,11 +885,17 @@ class NamedEntityConsolidator:
                 continue
             if parsed is None:
                 continue
+            decisions_by_pid: dict[str, list[_ConsolidationDecision]] = {}
             for item in parsed.decisions:
-                ev = by_pid.get(item.pair_id)
-                if ev is not None and item.same_entity:
+                decisions_by_pid.setdefault(str(item.pair_id), []).append(item)
+            for pid, items in decisions_by_pid.items():
+                ev = by_pid.get(pid)
+                if ev is None:
+                    continue
+                if {bool(item.same_entity) for item in items} == {True}:
+                    reason = next((item.reason for item in items if item.reason), "")
                     confirmed.append(ConfirmedPair(
-                        evidence=ev, method="llm", reason=item.reason[:200],
+                        evidence=ev, method="llm", reason=reason[:200],
                     ))
         return confirmed
 
@@ -1451,7 +1488,12 @@ class NamedEntityConsolidator:
                 if not survivor_key:
                     raise ValueError(f"named entity {loser_key!r} has invalid pending unmerge record")
                 loaded = await self._nodes_by_id(org_id, [survivor_key])
-                await self._assert_pending_ownership(org_id, loser, loaded.get(survivor_key), pending)
+                try:
+                    await self._assert_pending_ownership(org_id, loser, loaded.get(survivor_key), pending)
+                except ValueError as exc:
+                    if not dry_run:
+                        raise UnmergeConflictError(str(exc)) from exc
+                    raise
 
             prov = pending.get("provenance") if isinstance(pending.get("provenance"), dict) else {}
             if not prov:
@@ -1555,294 +1597,300 @@ class NamedEntityConsolidator:
 
                 pending = await self._with_optional_txn([CollectionNames.NAMED_ENTITIES.value], _write_start_checkpoints)
 
-            fresh_pair = await self._nodes_by_id(org_id, [survivor_key, loser.key])
-            fresh_loser = fresh_pair.get(loser.key)
-            fresh_survivor = fresh_pair.get(survivor_key)
-            if fresh_loser is None:
-                raise ValueError(f"named entity {loser_key!r} not found in org {org_id!r}")
-            await self._assert_pending_ownership(org_id, fresh_loser, fresh_survivor, pending)
-            loser = fresh_loser
+            try:
+                fresh_pair = await self._nodes_by_id(org_id, [survivor_key, loser.key])
+                fresh_loser = fresh_pair.get(loser.key)
+                fresh_survivor = fresh_pair.get(survivor_key)
+                if fresh_loser is None:
+                    raise ValueError(f"named entity {loser_key!r} not found in org {org_id!r}")
+                await self._assert_pending_ownership(org_id, fresh_loser, fresh_survivor, pending)
+                loser = fresh_loser
 
-            restored_collisions = 0
-            needs_edge_restore = (
-                bool(collisions)
-                or self._ledger_needs_split(fresh_survivor, loser.key)
-                or bool(pending.get("collisionTargets"))
-            )
-            if needs_edge_restore and not pending.get("edgesRestored"):
-                atomic_restore = self._supports_txn()
+                restored_collisions = 0
+                needs_edge_restore = (
+                    bool(collisions)
+                    or self._ledger_needs_split(fresh_survivor, loser.key)
+                    or bool(pending.get("collisionTargets"))
+                )
+                if needs_edge_restore and not pending.get("edgesRestored"):
+                    atomic_restore = self._supports_txn()
 
-                async def _apply_collision_restore(txn: str | None) -> tuple[int, dict[str, Any]]:
-                    # Re-read and replan inside the transaction/callback so a stale outer snapshot
-                    # never overwrites survivor changes or concurrent merges.
-                    latest_pair = await self._nodes_by_id(org_id, [survivor_key, loser.key], transaction=txn)
-                    latest_loser = latest_pair.get(loser.key)
-                    latest_survivor = latest_pair.get(survivor_key)
-                    if latest_loser is None:
-                        raise ValueError(f"named entity {loser_key!r} not found in org {org_id!r}")
-                    live_pending = _parse_json_dict(latest_loser.unmerge_pending_json) or dict(pending)
-                    await self._assert_pending_ownership(org_id, latest_loser, latest_survivor, live_pending)
-                    saved_targets = (
-                        live_pending.get("collisionTargets")
-                        if isinstance(live_pending.get("collisionTargets"), dict)
-                        else None
-                    )
-                    plan = await self._plan_collision_restore(
-                        org_id,
-                        survivor_key,
-                        loser.key,
-                        latest_survivor,
-                        collisions,
-                        saved_targets=saved_targets,
-                        transaction=txn,
-                    )
-                    tx_kw = {"transaction": txn} if txn is not None else {}
-                    # On non-transactional stores, persist the exact restore targets before mutating
-                    # edges or the survivor ledger so retries compare against the exact restored state.
-                    if not atomic_restore and saved_targets is None and plan.targets:
-                        persisted = {**live_pending, "collisionTargets": plan.targets}
+                    async def _apply_collision_restore(txn: str | None) -> tuple[int, dict[str, Any]]:
+                        # Re-read and replan inside the transaction/callback so a stale outer snapshot
+                        # never overwrites survivor changes or concurrent merges.
+                        latest_pair = await self._nodes_by_id(org_id, [survivor_key, loser.key], transaction=txn)
+                        latest_loser = latest_pair.get(loser.key)
+                        latest_survivor = latest_pair.get(survivor_key)
+                        if latest_loser is None:
+                            raise ValueError(f"named entity {loser_key!r} not found in org {org_id!r}")
+                        live_pending = _parse_json_dict(latest_loser.unmerge_pending_json) or dict(pending)
+                        await self._assert_pending_ownership(org_id, latest_loser, latest_survivor, live_pending)
+                        saved_targets = (
+                            live_pending.get("collisionTargets")
+                            if isinstance(live_pending.get("collisionTargets"), dict)
+                            else None
+                        )
+                        plan = await self._plan_collision_restore(
+                            org_id,
+                            survivor_key,
+                            loser.key,
+                            latest_survivor,
+                            collisions,
+                            saved_targets=saved_targets,
+                            transaction=txn,
+                        )
+                        tx_kw = {"transaction": txn} if txn is not None else {}
+                        # On non-transactional stores, persist the exact restore targets before mutating
+                        # edges or the survivor ledger so retries compare against the exact restored state.
+                        if not atomic_restore and saved_targets is None and plan.targets:
+                            persisted = {**live_pending, "collisionTargets": plan.targets}
+                            await self.graph.update_node(
+                                loser.key,
+                                CollectionNames.NAMED_ENTITIES.value,
+                                {UNMERGE_PENDING_FIELD: _dump_json_dict(persisted), "updatedAtTimestamp": now},
+                                **tx_kw,
+                            )
+                        if plan.edges_to_restore:
+                            restore_rids = {
+                                str(e.get("from_id") or "")
+                                for e in plan.edges_to_restore
+                                if e.get("from_id")
+                            }
+                            expected_edges: list[dict[str, Any]] = []
+                            for rid in sorted(restore_rids):
+                                tgt = plan.targets.get(rid)
+                                if isinstance(tgt, dict) and isinstance(tgt.get("pre"), dict):
+                                    expected_edges.append({
+                                        "from_id": rid,
+                                        "from_collection": CollectionNames.RECORDS.value,
+                                        "to_id": survivor_key,
+                                        "to_collection": CollectionNames.NAMED_ENTITIES.value,
+                                        **tgt["pre"],
+                                    })
+                                expected_edges.append({
+                                    "from_id": rid,
+                                    "from_collection": CollectionNames.RECORDS.value,
+                                    "to_id": loser.key,
+                                    "to_collection": CollectionNames.NAMED_ENTITIES.value,
+                                    "expectedAbsent": True,
+                                })
+                            await self.graph.restore_named_entity_mentions(
+                                org_id,
+                                plan.edges_to_restore,
+                                **tx_kw,
+                                expected_edges=expected_edges or None,
+                            )
+                        if plan.ledger_changed:
+                            await self.graph.update_node(
+                                survivor_key,
+                                CollectionNames.NAMED_ENTITIES.value,
+                                {
+                                    MERGE_CONTRIBUTIONS_FIELD: _dump_json_dict(plan.winner_contributions),
+                                    "updatedAtTimestamp": now,
+                                },
+                                **tx_kw,
+                            )
+                        completed_pending = {k: v for k, v in live_pending.items() if k != "collisionTargets"}
+                        completed_pending["edgesRestored"] = True
                         await self.graph.update_node(
                             loser.key,
                             CollectionNames.NAMED_ENTITIES.value,
-                            {UNMERGE_PENDING_FIELD: _dump_json_dict(persisted), "updatedAtTimestamp": now},
+                            {UNMERGE_PENDING_FIELD: _dump_json_dict(completed_pending), "updatedAtTimestamp": now},
                             **tx_kw,
                         )
-                    if plan.edges_to_restore:
-                        restore_survivor_rids = {
-                            str(e.get("from_id") or "")
-                            for e in plan.edges_to_restore
-                            if e.get("to_id") == survivor_key
-                        }
-                        expected_edges = [
-                            {
-                                "from_id": rid,
-                                "from_collection": CollectionNames.RECORDS.value,
-                                "to_id": survivor_key,
-                                "to_collection": CollectionNames.NAMED_ENTITIES.value,
-                                **plan.targets[rid]["pre"],
-                            }
-                            for rid in sorted(restore_survivor_rids)
-                            if isinstance(plan.targets.get(rid), dict)
-                            and isinstance(plan.targets[rid].get("pre"), dict)
-                        ]
-                        await self.graph.restore_named_entity_mentions(
-                            org_id,
-                            plan.edges_to_restore,
-                            **tx_kw,
-                            expected_edges=expected_edges or None,
-                        )
-                    if plan.ledger_changed:
-                        await self.graph.update_node(
-                            survivor_key,
-                            CollectionNames.NAMED_ENTITIES.value,
-                            {
-                                MERGE_CONTRIBUTIONS_FIELD: _dump_json_dict(plan.winner_contributions),
-                                "updatedAtTimestamp": now,
-                            },
-                            **tx_kw,
-                        )
-                    completed_pending = {k: v for k, v in live_pending.items() if k != "collisionTargets"}
-                    completed_pending["edgesRestored"] = True
-                    await self.graph.update_node(
-                        loser.key,
-                        CollectionNames.NAMED_ENTITIES.value,
-                        {UNMERGE_PENDING_FIELD: _dump_json_dict(completed_pending), "updatedAtTimestamp": now},
-                        **tx_kw,
+                        return len(plan.edges_to_restore) // 2, completed_pending
+
+                    restored_collisions, pending = await self._with_optional_txn(
+                        [CollectionNames.NAMED_ENTITIES.value, CollectionNames.MENTIONS_ENTITY.value],
+                        _apply_collision_restore,
                     )
-                    return len(plan.edges_to_restore) // 2, completed_pending
 
-                restored_collisions, pending = await self._with_optional_txn(
-                    [CollectionNames.NAMED_ENTITIES.value, CollectionNames.MENTIONS_ENTITY.value],
-                    _apply_collision_restore,
-                )
-
-            repointed = await retry_named_entity_write(
-                self.graph,
-                lambda: self.graph.move_named_entity_mentions(
-                    org_id,
-                    survivor_key,
-                    loser.key,
-                    set_merged_from=None,
-                    only_merged_from=loser.key,
-                    dry_run=False,
-                ),
-            )
-            # Clean any non-collision empty ledger entry owned solely by this loser.
-            await self._drop_empty_transferred_ledger(org_id, survivor_key, loser.key, now)
-
-            moved = repointed + restored_collisions
-            self.logger.info(
-                "named_entities.consolidation.unmerge status=applied org=%s winner=%s loser=%s edges=%d",
-                org_id, survivor_key, loser.key, moved,
-            )
-
-            if loser.merged_into or loser.merged_at is not None:
-                await retry_named_entity_write(
+                repointed = await retry_named_entity_write(
                     self.graph,
-                    lambda: self.graph.update_node(
+                    lambda: self.graph.move_named_entity_mentions(
+                        org_id,
+                        survivor_key,
                         loser.key,
-                        CollectionNames.NAMED_ENTITIES.value,
-                        {MERGED_INTO_FIELD: None, MERGED_AT_FIELD: None, "updatedAtTimestamp": now},
+                        set_merged_from=None,
+                        only_merged_from=loser.key,
+                        dry_run=False,
                     ),
                 )
+                # Clean any non-collision empty ledger entry owned solely by this loser.
+                await self._drop_empty_transferred_ledger(org_id, survivor_key, loser.key, now)
 
-            if EntityKind(loser.kind) in ALIAS_KINDS:
-                fresh_nodes = await self._nodes_by_id(org_id, [survivor_key])
-                survivor = fresh_nodes.get(survivor_key)
-                if survivor is not None:
-                    if survivor.merge_pending_aliases_json:
-                        pending_alias_map = _parse_json_dict(survivor.merge_pending_aliases_json)
-                        if loser.key in pending_alias_map:
-                            pending_alias_map.pop(loser.key, None)
-                            await self.graph.update_node_fields_if_match(
-                                survivor.key,
-                                CollectionNames.NAMED_ENTITIES.value,
-                                {
-                                    MERGE_PENDING_ALIASES_FIELD: _dump_json_dict(pending_alias_map),
-                                    "updatedAtTimestamp": now,
-                                },
-                                {MERGE_PENDING_ALIASES_FIELD: survivor.merge_pending_aliases_json},
-                            )
-                    alias_sources = _parse_json_dict(survivor.merge_alias_sources_json)
-                    next_sources: dict[str, dict[str, Any]] = {}
-                    drop_displays: list[str] = []
-                    drop_norms: list[str] = []
-                    alias_sources_changed = False
-                    for norm, entry in alias_sources.items():
-                        if not isinstance(entry, dict):
-                            continue
-                        sources = [str(s) for s in entry.get("sources") or [] if s]
-                        alias_text = str(entry.get("alias") or "")
-                        if loser.key in sources:
-                            sources = [s for s in sources if s != loser.key]
-                            alias_sources_changed = True
-                        if sources:
-                            next_sources[norm] = {"alias": alias_text, "sources": sources}
-                        else:
-                            if alias_text:
-                                drop_displays.append(alias_text)
-                            drop_norms.append(norm)
+                moved = repointed + restored_collisions
+                self.logger.info(
+                    "named_entities.consolidation.unmerge status=applied org=%s winner=%s loser=%s edges=%d",
+                    org_id, survivor_key, loser.key, moved,
+                )
 
-                    prov_added_aliases = [str(a) for a in prov.get("addedAliases") or [] if a]
-                    prov_added_norms = [str(n) for n in prov.get("addedNorms") or [] if n]
-                    for alias_text, norm in zip(prov_added_aliases, prov_added_norms, strict=False):
-                        if norm not in next_sources and norm not in drop_norms:
-                            drop_displays.append(alias_text)
-                            drop_norms.append(norm)
-
-                    if drop_norms or drop_displays:
-                        await retry_named_entity_write(
-                            self.graph,
-                            lambda: self.graph.remove_named_entity_aliases(
-                                org_id, survivor.kind, survivor.key, drop_displays, drop_norms,
-                            ),
-                        )
-                    keep_displays: list[str] = []
-                    keep_norms: list[str] = []
-                    for norm, entry in next_sources.items():
-                        alias_text = str(entry.get("alias") or "")
-                        if alias_text and norm not in survivor.normalized_aliases and norm not in keep_norms:
-                            keep_displays.append(alias_text)
-                            keep_norms.append(norm)
-                    if keep_norms:
-                        await retry_named_entity_write(
-                            self.graph,
-                            lambda: self.graph.add_named_entity_aliases(
-                                org_id, survivor.kind, survivor.key, keep_displays, keep_norms,
-                            ),
-                        )
-                    if alias_sources_changed:
-                        await retry_named_entity_write(
-                            self.graph,
-                            lambda: self.graph.update_node(
-                                survivor.key,
-                                CollectionNames.NAMED_ENTITIES.value,
-                                {
-                                    MERGE_ALIAS_SOURCES_FIELD: _dump_json_dict(next_sources),
-                                    "updatedAtTimestamp": now,
-                                },
-                            ),
-                        )
-
-                loser_aliases = [str(a) for a in prov.get("loserAliases") or [] if a]
-                loser_norms = [str(n) for n in prov.get("loserNormalizedAliases") or [] if n]
-                if loser_aliases and loser_norms:
-                    await retry_named_entity_write(
-                        self.graph,
-                        lambda: self.graph.add_named_entity_aliases(
-                            org_id, loser.kind, loser.key, loser_aliases, loser_norms,
-                        ),
-                    )
-
-            org_links_reconciled = True
-            if loser.kind == EntityKind.ORGANIZATION.value:
-                try:
-                    fresh = await self.graph.get_nodes_by_field_in(
-                        CollectionNames.NAMED_ENTITIES.value,
-                        "id",
-                        [survivor_key, loser.key],
-                        return_fields=["id", "orgId", "kind", "name", "aliases", "normalizedAliases", MERGED_INTO_FIELD],
-                        raise_on_error=True,
-                    )
-                    await reconcile_org_links_for_entities(self.graph, org_id, fresh, dry_run=False)
-                except Exception as exc:
-                    org_links_reconciled = False
-                    self.logger.warning(
-                        "named_entities.consolidation.org_links_failed org=%s entity=%s error=%s",
-                        org_id, loser.key, type(exc).__name__,
-                    )
-
-            refreshed = await self._refresh_vector_entities(org_id, loser.kind, [survivor_key, loser.key])
-            if refreshed:
-                await self._remove_vector_sync_delete_id(org_id, survivor_key, loser.key, now=now)
-            if refreshed and org_links_reconciled:
-                # Always clear the loser's pending checkpoint before releasing the survivor's guard,
-                # so a mid-cleanup crash cannot let the survivor merge away while the loser stays pending.
-                async def _clear_unmerge_checkpoints(txn: str | None) -> None:
-                    tx_kw = {"transaction": txn} if txn is not None else {}
-                    await self.graph.update_node(
-                        loser.key,
-                        CollectionNames.NAMED_ENTITIES.value,
-                        {
-                            UNMERGE_PENDING_FIELD: None,
-                            MERGE_PROVENANCE_FIELD: None,
-                            "updatedAtTimestamp": now,
-                        },
-                        **tx_kw,
-                    )
-                    await self._remove_survivor_pending_entry(
-                        org_id, survivor_key, loser.key, now=now, transaction=txn,
-                    )
-
-                if self._supports_txn():
-                    await self._with_optional_txn([CollectionNames.NAMED_ENTITIES.value], _clear_unmerge_checkpoints)
-                else:
+                if loser.merged_into or loser.merged_at is not None:
                     await retry_named_entity_write(
                         self.graph,
                         lambda: self.graph.update_node(
                             loser.key,
                             CollectionNames.NAMED_ENTITIES.value,
-                            {
-                                UNMERGE_PENDING_FIELD: None,
-                                MERGE_PROVENANCE_FIELD: None,
-                                "updatedAtTimestamp": now,
-                            },
+                            {MERGED_INTO_FIELD: None, MERGED_AT_FIELD: None, "updatedAtTimestamp": now},
                         ),
                     )
-                    await retry_named_entity_write(
-                        self.graph,
-                        lambda: self._remove_survivor_pending_entry(
-                            org_id, survivor_key, loser.key, now=now,
-                        ),
+
+                if EntityKind(loser.kind) in ALIAS_KINDS:
+                    fresh_nodes = await self._nodes_by_id(org_id, [survivor_key])
+                    survivor = fresh_nodes.get(survivor_key)
+                    if survivor is not None:
+                        if survivor.merge_pending_aliases_json:
+                            pending_alias_map = _parse_json_dict(survivor.merge_pending_aliases_json)
+                            if loser.key in pending_alias_map:
+                                pending_alias_map.pop(loser.key, None)
+                                await self.graph.update_node_fields_if_match(
+                                    survivor.key,
+                                    CollectionNames.NAMED_ENTITIES.value,
+                                    {
+                                        MERGE_PENDING_ALIASES_FIELD: _dump_json_dict(pending_alias_map),
+                                        "updatedAtTimestamp": now,
+                                    },
+                                    {MERGE_PENDING_ALIASES_FIELD: survivor.merge_pending_aliases_json},
+                                )
+                        alias_sources = _parse_json_dict(survivor.merge_alias_sources_json)
+                        next_sources: dict[str, dict[str, Any]] = {}
+                        drop_displays: list[str] = []
+                        drop_norms: list[str] = []
+                        alias_sources_changed = False
+                        for norm, entry in alias_sources.items():
+                            if not isinstance(entry, dict):
+                                continue
+                            sources = [str(s) for s in entry.get("sources") or [] if s]
+                            alias_text = str(entry.get("alias") or "")
+                            if loser.key in sources:
+                                sources = [s for s in sources if s != loser.key]
+                                alias_sources_changed = True
+                            if sources:
+                                next_sources[norm] = {"alias": alias_text, "sources": sources}
+                            else:
+                                if alias_text:
+                                    drop_displays.append(alias_text)
+                                drop_norms.append(norm)
+
+                        prov_added_aliases = [str(a) for a in prov.get("addedAliases") or [] if a]
+                        prov_added_norms = [str(n) for n in prov.get("addedNorms") or [] if n]
+                        for alias_text, norm in zip(prov_added_aliases, prov_added_norms, strict=False):
+                            if norm not in next_sources and norm not in drop_norms:
+                                drop_displays.append(alias_text)
+                                drop_norms.append(norm)
+
+                        if drop_norms or drop_displays:
+                            await retry_named_entity_write(
+                                self.graph,
+                                lambda: self.graph.remove_named_entity_aliases(
+                                    org_id, survivor.kind, survivor.key, drop_displays, drop_norms,
+                                ),
+                            )
+                        keep_displays: list[str] = []
+                        keep_norms: list[str] = []
+                        for norm, entry in next_sources.items():
+                            alias_text = str(entry.get("alias") or "")
+                            if alias_text and norm not in survivor.normalized_aliases and norm not in keep_norms:
+                                keep_displays.append(alias_text)
+                                keep_norms.append(norm)
+                        if keep_norms:
+                            await retry_named_entity_write(
+                                self.graph,
+                                lambda: self.graph.add_named_entity_aliases(
+                                    org_id, survivor.kind, survivor.key, keep_displays, keep_norms,
+                                ),
+                            )
+                        if alias_sources_changed:
+                            await retry_named_entity_write(
+                                self.graph,
+                                lambda: self.graph.update_node(
+                                    survivor.key,
+                                    CollectionNames.NAMED_ENTITIES.value,
+                                    {
+                                        MERGE_ALIAS_SOURCES_FIELD: _dump_json_dict(next_sources),
+                                        "updatedAtTimestamp": now,
+                                    },
+                                ),
+                            )
+
+                    await self._restore_unmerged_loser_aliases(org_id, loser, prov, now=now)
+
+                org_links_reconciled = True
+                if loser.kind == EntityKind.ORGANIZATION.value:
+                    try:
+                        fresh = await self.graph.get_nodes_by_field_in(
+                            CollectionNames.NAMED_ENTITIES.value,
+                            "id",
+                            [survivor_key, loser.key],
+                            return_fields=["id", "orgId", "kind", "name", "aliases", "normalizedAliases", MERGED_INTO_FIELD],
+                            raise_on_error=True,
+                        )
+                        await reconcile_org_links_for_entities(self.graph, org_id, fresh, dry_run=False)
+                    except Exception as exc:
+                        org_links_reconciled = False
+                        self.logger.warning(
+                            "named_entities.consolidation.org_links_failed org=%s entity=%s error=%s",
+                            org_id, loser.key, type(exc).__name__,
+                        )
+
+                refreshed = await self._refresh_vector_entities(org_id, loser.kind, [survivor_key, loser.key])
+                if refreshed:
+                    await self._remove_vector_sync_delete_id(org_id, survivor_key, loser.key, now=now)
+                if refreshed and org_links_reconciled:
+                    loser_ledger_changed, rebuilt_loser_ledger = await self._rebuild_unmerged_loser_ledger(
+                        org_id, loser.key,
                     )
-            return NamedEntityMergeResult(
-                survivor_key,
-                loser.key,
-                moved,
-                dry_run=False,
-                index_refreshed=refreshed,
-                org_links_reconciled=org_links_reconciled,
-            )
+                    loser_clear_fields: dict[str, Any] = {
+                        UNMERGE_PENDING_FIELD: None,
+                        MERGE_PROVENANCE_FIELD: None,
+                        "updatedAtTimestamp": now,
+                    }
+                    if loser_ledger_changed:
+                        loser_clear_fields[MERGE_CONTRIBUTIONS_FIELD] = _dump_json_dict(rebuilt_loser_ledger)
+
+                    # Always clear the loser's pending checkpoint before releasing the survivor's guard,
+                    # so a mid-cleanup crash cannot let the survivor merge away while the loser stays pending.
+                    async def _clear_unmerge_checkpoints(txn: str | None) -> None:
+                        tx_kw = {"transaction": txn} if txn is not None else {}
+                        await self.graph.update_node(
+                            loser.key,
+                            CollectionNames.NAMED_ENTITIES.value,
+                            loser_clear_fields,
+                            **tx_kw,
+                        )
+                        await self._remove_survivor_pending_entry(
+                            org_id, survivor_key, loser.key, now=now, transaction=txn,
+                        )
+
+                    if self._supports_txn():
+                        await self._with_optional_txn([CollectionNames.NAMED_ENTITIES.value], _clear_unmerge_checkpoints)
+                    else:
+                        await retry_named_entity_write(
+                            self.graph,
+                            lambda: self.graph.update_node(
+                                loser.key,
+                                CollectionNames.NAMED_ENTITIES.value,
+                                loser_clear_fields,
+                            ),
+                        )
+                        await retry_named_entity_write(
+                            self.graph,
+                            lambda: self._remove_survivor_pending_entry(
+                                org_id, survivor_key, loser.key, now=now,
+                            ),
+                        )
+                return NamedEntityMergeResult(
+                    survivor_key,
+                    loser.key,
+                    moved,
+                    dry_run=False,
+                    index_refreshed=refreshed,
+                    org_links_reconciled=org_links_reconciled,
+                )
+            except ValueError as exc:
+                if isinstance(exc, UnmergeConflictError):
+                    raise
+                raise UnmergeConflictError(str(exc)) from exc
 
     async def sweep_stray(
         self,
@@ -2154,6 +2202,167 @@ class NamedEntityConsolidator:
             and _is_org_edge(e, org_id)
             and e.get("mergedFrom") == loser_key
         )
+
+    async def _restore_unmerged_loser_aliases(
+        self,
+        org_id: str,
+        loser: NamedEntityNode,
+        prov: dict[str, Any],
+        *,
+        now: int,
+    ) -> None:
+        fresh = (await self._nodes_by_id(org_id, [loser.key])).get(loser.key) or loser
+        loser_sources = _parse_json_dict(fresh.merge_alias_sources_json)
+        external_owners = sorted({
+            str(src)
+            for entry in loser_sources.values()
+            if isinstance(entry, dict)
+            for src in entry.get("sources") or ()
+            if isinstance(src, str) and src and src != fresh.key
+        })
+        owner_docs = await self._nodes_by_id(org_id, external_owners) if external_owners else {}
+        returning_owners = {
+            owner_id
+            for owner_id, owner in owner_docs.items()
+            if owner.merged_into == fresh.key
+        }
+
+        candidate_by_norm: dict[str, str] = {}
+        for disp, norm in zip(fresh.aliases, fresh.normalized_aliases, strict=False):
+            if norm and norm not in candidate_by_norm:
+                candidate_by_norm[str(norm)] = str(disp or "")
+        for norm in fresh.normalized_aliases:
+            if norm and norm not in candidate_by_norm:
+                candidate_by_norm[str(norm)] = ""
+        prov_aliases = [str(a) for a in prov.get("loserAliases") or [] if a]
+        prov_norms = [str(n) for n in prov.get("loserNormalizedAliases") or [] if n]
+        for disp, norm in zip(prov_aliases, prov_norms, strict=False):
+            if norm and not candidate_by_norm.get(norm):
+                candidate_by_norm[norm] = disp
+        for norm in prov_norms:
+            if norm and norm not in candidate_by_norm:
+                candidate_by_norm[norm] = ""
+
+        kept_pairs: list[tuple[str, str]] = []
+        next_loser_sources: dict[str, dict[str, Any]] = {}
+        for norm, disp in candidate_by_norm.items():
+            src_entry = loser_sources.get(norm)
+            if not isinstance(src_entry, dict):
+                kept_pairs.append((disp, norm))
+                continue
+            sources = [str(s) for s in src_entry.get("sources") or () if isinstance(s, str) and s]
+            returning = [s for s in sources if s == fresh.key or s in returning_owners]
+            if not returning:
+                continue
+            alias_text = str(disp or src_entry.get("alias") or "")
+            kept_pairs.append((alias_text, norm))
+            if any(s != fresh.key for s in returning):
+                next_loser_sources[norm] = {"alias": alias_text, "sources": sorted(returning)}
+
+        kept_norms = {n for _, n in kept_pairs}
+        stale_displays: list[str] = []
+        stale_norms: list[str] = []
+        for cur_disp, cur_norm in zip(fresh.aliases, fresh.normalized_aliases, strict=False):
+            if cur_norm not in kept_norms:
+                if cur_disp:
+                    stale_displays.append(cur_disp)
+                if cur_norm and cur_norm not in stale_norms:
+                    stale_norms.append(cur_norm)
+        for cur_norm in fresh.normalized_aliases:
+            if cur_norm not in kept_norms and cur_norm not in stale_norms:
+                stale_norms.append(cur_norm)
+        if stale_norms or stale_displays:
+            await retry_named_entity_write(
+                self.graph,
+                lambda: self.graph.remove_named_entity_aliases(
+                    org_id, fresh.kind, fresh.key, stale_displays, stale_norms,
+                ),
+            )
+
+        remaining_cur = set(fresh.normalized_aliases) - set(stale_norms)
+        missing_pairs = [(d, n) for d, n in kept_pairs if n not in remaining_cur]
+        paired_missing = [(d, n) for d, n in missing_pairs if d]
+        unpaired_missing_norms = [n for d, n in missing_pairs if not d]
+        add_displays = [d for d, _ in paired_missing]
+        add_norms = [*(n for _, n in paired_missing), *unpaired_missing_norms]
+        if add_norms:
+            await retry_named_entity_write(
+                self.graph,
+                lambda: self.graph.add_named_entity_aliases(
+                    org_id, fresh.kind, fresh.key, add_displays, add_norms,
+                ),
+            )
+        if next_loser_sources != loser_sources:
+            await retry_named_entity_write(
+                self.graph,
+                lambda: self.graph.update_node(
+                    fresh.key,
+                    CollectionNames.NAMED_ENTITIES.value,
+                    {
+                        MERGE_ALIAS_SOURCES_FIELD: _dump_json_dict(next_loser_sources),
+                        "updatedAtTimestamp": now,
+                    },
+                ),
+            )
+
+    async def _rebuild_unmerged_loser_ledger(
+        self,
+        org_id: str,
+        loser_key: str,
+    ) -> tuple[bool, dict[str, Any]]:
+        fresh = (await self._nodes_by_id(org_id, [loser_key])).get(loser_key)
+        if fresh is None or not fresh.merge_edge_contributions_json:
+            return False, {}
+        raw_contribs = _parse_json_dict(fresh.merge_edge_contributions_json)
+        if not raw_contribs:
+            return False, {}
+
+        loser_edges = await self.graph.get_edges_to_node(
+            f"{CollectionNames.NAMED_ENTITIES.value}/{loser_key}",
+            CollectionNames.MENTIONS_ENTITY.value,
+            raise_on_error=True,
+        )
+        actual_by_rid = {
+            rid: _edge_props(edge, org_id)
+            for edge in loser_edges
+            if (rid := _edge_record_key(edge)) and _is_org_edge(edge, org_id)
+        }
+        sub_keys = sorted({
+            str(c["loserKey"])
+            for entry in raw_contribs.values()
+            if isinstance(entry, dict)
+            for c in entry.get("contributions") or ()
+            if isinstance(c, dict) and c.get("loserKey")
+        })
+        sub_docs = await self._nodes_by_id(org_id, sub_keys) if sub_keys else {}
+        returning_subs = {k for k, node in sub_docs.items() if node.merged_into == loser_key}
+
+        next_contribs: dict[str, Any] = {}
+        for rid, entry in raw_contribs.items():
+            actual_edge = actual_by_rid.get(rid)
+            if actual_edge is None or not isinstance(entry, dict) or not isinstance(entry.get("base"), dict):
+                continue
+            kept_sub = [
+                {"loserKey": str(c["loserKey"]), "edge": _edge_props(c["edge"], org_id)}
+                for c in entry.get("contributions") or ()
+                if isinstance(c, dict)
+                and str(c.get("loserKey") or "") in returning_subs
+                and isinstance(c.get("edge"), dict)
+            ]
+            if not kept_sub:
+                continue
+            candidate_entry: dict[str, Any] = {
+                "base": _edge_props(entry["base"], org_id),
+                "contributions": kept_sub,
+            }
+            if entry.get("noBase"):
+                candidate_entry["noBase"] = True
+            _, incoming_bad = self._incoming_edge_contributions(
+                org_id, loser_key, actual_edge, candidate_entry,
+            )
+            if not incoming_bad:
+                next_contribs[rid] = candidate_entry
+        return next_contribs != raw_contribs, next_contribs
 
     async def _drop_empty_transferred_ledger(
         self,

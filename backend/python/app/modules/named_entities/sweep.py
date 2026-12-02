@@ -34,7 +34,7 @@ from app.telemetry.modules.named_entity_metrics import record_sweep
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from app.modules.named_entities.consolidation import NamedEntityConsolidator
     from app.modules.transformers.entity_vectorstore import EntityVectorStore
@@ -58,6 +58,7 @@ class SweepResult:
     values_removed: int = 0
     relinked: int = 0
     consolidated_merges: int = 0
+    consolidated_failed_merges: int = 0
     consolidated_edges: int = 0
     org_links_synced: int = 0
     merge_org_link_failures: int = 0
@@ -138,6 +139,10 @@ class NamedEntitySweeper:
             summary = await self._consolidator.consolidate_org(org_id, dry_run=False)
             result.consolidated_merges += summary.merges_applied
             result.consolidated_edges += summary.edges_moved
+            failed_merges = len(getattr(summary, "failed_merges", ()) or ())
+            if failed_merges:
+                result.consolidated_failed_merges += failed_merges
+                record_sweep("consolidated_failed_merges", failed_merges)
             if summary.index_failures:
                 result.vector_failed = True
                 record_sweep("vector_failed", summary.index_failures)
@@ -201,7 +206,11 @@ class NamedEntitySweeper:
                 org_id, len(ids), type(exc).__name__,
             )
 
-    async def sweep_all(self) -> SweepResult:
+    async def sweep_all(
+        self,
+        *,
+        should_continue: Callable[[], Awaitable[bool]] | None = None,
+    ) -> SweepResult:
         total = SweepResult()
         with system("named_entity_sweep"):
             orgs = await self._graph.get_all_orgs(active=True) or []
@@ -209,6 +218,9 @@ class NamedEntitySweeper:
             org_id = org.get("_key") or org.get("id")
             if not org_id:
                 continue
+            if should_continue is not None and not await should_continue():
+                self._logger.warning("named entity sweep stopped; leader lease lost")
+                break
             try:
                 with for_org(str(org_id), job="named_entity_sweep"):
                     part = await self.sweep_org(str(org_id))
@@ -222,15 +234,16 @@ class NamedEntitySweeper:
             total.values_removed += part.values_removed
             total.relinked += part.relinked
             total.consolidated_merges += part.consolidated_merges
+            total.consolidated_failed_merges += int(getattr(part, "consolidated_failed_merges", 0) or 0)
             total.consolidated_edges += part.consolidated_edges
             total.org_links_synced += part.org_links_synced
             total.merge_org_link_failures += part.merge_org_link_failures
             total.standalone_org_link_failures += part.standalone_org_link_failures
             total.vector_failed = total.vector_failed or part.vector_failed
         self._logger.info(
-            "named entity sweep marked=%d cleared=%d deleted=%d dangling=%d relinked=%d merges=%d edges_moved=%d org_links=%d vector_failed=%s",
+            "named entity sweep marked=%d cleared=%d deleted=%d dangling=%d relinked=%d merges=%d failed_merges=%d edges_moved=%d org_links=%d vector_failed=%s",
             total.marked, total.cleared, total.deleted, total.dangling_removed, total.relinked,
-            total.consolidated_merges, total.consolidated_edges, total.org_links_synced,
-            total.vector_failed,
+            total.consolidated_merges, total.consolidated_failed_merges, total.consolidated_edges,
+            total.org_links_synced, total.vector_failed,
         )
         return total

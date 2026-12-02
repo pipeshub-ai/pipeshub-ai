@@ -1454,9 +1454,14 @@ class TestEnsureSchema:
     @pytest.mark.asyncio
     async def test_another_collection_not_created_does_not_fail_the_ensure(self, connected_provider) -> None:
         from app.config.constants.arangodb import CollectionNames
+        from app.schema.arango.graph import EDGE_DEFINITIONS
 
         connected_provider.http_client.has_collection = AsyncMock(return_value=True)
         connected_provider.http_client.has_graph = AsyncMock(return_value=True)
+        connected_provider.http_client.get_graph = AsyncMock(return_value={"graph": {"edgeDefinitions": [
+            {"collection": ed["edge_collection"], "from": ed["from_vertex_collections"], "to": ed["to_vertex_collections"]}
+            for ed in EDGE_DEFINITIONS
+        ]}})
         connected_provider.http_client.update_collection_schema = AsyncMock(
             side_effect=lambda name, schema: name != CollectionNames.FILES.value
         )
@@ -5247,8 +5252,14 @@ class TestEnsureSchemaSuccess:
 
     @pytest.mark.asyncio
     async def test_schema_already_exists(self, connected_provider):
+        from app.schema.arango.graph import EDGE_DEFINITIONS
+
         connected_provider.http_client.has_collection.return_value = True
         connected_provider.http_client.has_graph.return_value = True
+        connected_provider.http_client.get_graph.return_value = {"graph": {"edgeDefinitions": [
+            {"collection": ed["edge_collection"], "from": ed["from_vertex_collections"], "to": ed["to_vertex_collections"]}
+            for ed in EDGE_DEFINITIONS
+        ]}}
         with patch.object(
             connected_provider, "_ensure_departments_seed",
             new_callable=AsyncMock
@@ -7194,8 +7205,15 @@ class TestEnsureSchemaExtended:
 
     @pytest.mark.asyncio
     async def test_success_all_collections_exist(self, connected_provider):
+        from app.schema.arango.graph import EDGE_DEFINITIONS
+
+        valid_graph = {"graph": {"edgeDefinitions": [
+            {"collection": ed["edge_collection"], "from": ed["from_vertex_collections"], "to": ed["to_vertex_collections"]}
+            for ed in EDGE_DEFINITIONS
+        ]}}
         connected_provider.http_client.has_collection = AsyncMock(return_value=True)
         connected_provider.http_client.has_graph = AsyncMock(return_value=True)
+        connected_provider.http_client.get_graph = AsyncMock(return_value=valid_graph)
         with patch.object(
             connected_provider, "_ensure_departments_seed",
             new_callable=AsyncMock
@@ -7205,9 +7223,16 @@ class TestEnsureSchemaExtended:
 
     @pytest.mark.asyncio
     async def test_creates_missing_collections(self, connected_provider):
+        from app.schema.arango.graph import EDGE_DEFINITIONS
+
+        valid_graph = {"graph": {"edgeDefinitions": [
+            {"collection": ed["edge_collection"], "from": ed["from_vertex_collections"], "to": ed["to_vertex_collections"]}
+            for ed in EDGE_DEFINITIONS
+        ]}}
         connected_provider.http_client.has_collection = AsyncMock(return_value=False)
         connected_provider.http_client.create_collection = AsyncMock(return_value=True)
         connected_provider.http_client.has_graph = AsyncMock(return_value=True)
+        connected_provider.http_client.get_graph = AsyncMock(return_value=valid_graph)
         with patch.object(
             connected_provider, "_ensure_departments_seed",
             new_callable=AsyncMock
@@ -16399,17 +16424,31 @@ class TestEnsureSchemaFullCoverage:
 
     @pytest.mark.asyncio
     async def test_success(self, connected_provider_fullcov):
+        from app.schema.arango.graph import EDGE_DEFINITIONS
+
+        valid_graph = {"graph": {"edgeDefinitions": [
+            {"collection": ed["edge_collection"], "from": ed["from_vertex_collections"], "to": ed["to_vertex_collections"]}
+            for ed in EDGE_DEFINITIONS
+        ]}}
         connected_provider_fullcov.http_client.has_collection = AsyncMock(return_value=True)
         connected_provider_fullcov.http_client.has_graph = AsyncMock(return_value=True)
+        connected_provider_fullcov.http_client.get_graph = AsyncMock(return_value=valid_graph)
         connected_provider_fullcov._ensure_departments_seed = AsyncMock()
         result = await connected_provider_fullcov.ensure_schema()
         assert result is True
 
     @pytest.mark.asyncio
     async def test_creates_missing_collections(self, connected_provider_fullcov):
+        from app.schema.arango.graph import EDGE_DEFINITIONS
+
+        valid_graph = {"graph": {"edgeDefinitions": [
+            {"collection": ed["edge_collection"], "from": ed["from_vertex_collections"], "to": ed["to_vertex_collections"]}
+            for ed in EDGE_DEFINITIONS
+        ]}}
         connected_provider_fullcov.http_client.has_collection = AsyncMock(return_value=False)
         connected_provider_fullcov.http_client.create_collection = AsyncMock(return_value=True)
         connected_provider_fullcov.http_client.has_graph = AsyncMock(return_value=True)
+        connected_provider_fullcov.http_client.get_graph = AsyncMock(return_value=valid_graph)
         connected_provider_fullcov._ensure_departments_seed = AsyncMock()
         result = await connected_provider_fullcov.ensure_schema()
         assert result is True
@@ -17040,10 +17079,10 @@ class TestEnsureEdgeDefinitionsUpToDate:
         connected_provider.logger = logging.getLogger("tests.arango_provider.edge_definitions")
 
         with caplog.at_level(logging.DEBUG, logger=connected_provider.logger.name):
-            await connected_provider._ensure_edge_definitions_up_to_date("knowledge_graph")
+            assert await connected_provider._ensure_edge_definitions_up_to_date("knowledge_graph") is False
 
-        fields = failure_line(caplog.records, "graph.provider.step_failed", "internal", logging.ERROR, "Connection error")
-        assert (fields["op"], fields["step"]) == ("_ensure_edge_definitions_up_to_date", "edge_definition_migration")
+        fields = failure_line(caplog.records, "graph.provider.failed", "internal", logging.ERROR, "Connection error")
+        assert fields["op"] == "_ensure_edge_definitions_up_to_date"
 
     @pytest.mark.asyncio
     async def test_multiple_edge_definitions_processed(self, connected_provider):

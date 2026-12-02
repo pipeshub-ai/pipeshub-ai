@@ -114,9 +114,20 @@ class EntityMixin(PgBase):
         """Remove ``normalized`` (and paired ``aliases``) from the node's alias lists under a row lock."""
         org = current_org_id()
         now = get_epoch_timestamp_in_ms()
-        raw_aliases = list(aliases or ())[:_ALIAS_CAP]
-        raw_norm = list(normalized or ())[:_ALIAS_CAP]
-        _VALIDATOR.validate_node_update(_NE, {"aliases": raw_aliases, "normalizedAliases": raw_norm, "updatedAtTimestamp": now})
+        raw_aliases = list(aliases or ())
+        raw_norm = list(normalized or ())
+        if raw_aliases or raw_norm:
+            for start in range(0, max(len(raw_aliases), len(raw_norm)), _ALIAS_CAP):
+                _VALIDATOR.validate_node_update(
+                    _NE,
+                    {
+                        "aliases": raw_aliases[start : start + _ALIAS_CAP],
+                        "normalizedAliases": raw_norm[start : start + _ALIAS_CAP],
+                        "updatedAtTimestamp": now,
+                    },
+                )
+        else:
+            _VALIDATOR.validate_node_update(_NE, {"aliases": [], "normalizedAliases": [], "updatedAtTimestamp": now})
         drop_norms = {str(n) for n in normalized or () if n}
         drop_displays = {str(a) for a in aliases or () if a}
         if not drop_norms and not drop_displays:
@@ -310,7 +321,7 @@ class EntityMixin(PgBase):
             while True:
                 # Match the reconciler's per-record lock order (advisory lock before row locks) so
                 # concurrent record reconciliation and mention moves serialize without deadlock.
-                await tx.fetch(
+                locked_rows = await tx.fetch(
                     """/* pipeshub:graph.move_named_entity_mentions_lock */
                     WITH cand AS (
                         SELECT e.from_id
@@ -327,11 +338,18 @@ class EntityMixin(PgBase):
                         SELECT DISTINCT c.from_id COLLATE "C" AS fi
                         FROM cand c
                         ORDER BY fi
+                    ),
+                    held AS (
+                        SELECT l.fi, pg_advisory_xact_lock(hashtextextended('mentions:' || $1 || ':' || l.fi, 0))
+                        FROM locked l
+                        ORDER BY l.fi
                     )
-                    SELECT count(pg_advisory_xact_lock(hashtextextended('mentions:' || $1 || ':' || l.fi, 0))) AS n
-                    FROM locked l""",
+                    SELECT fi FROM held ORDER BY fi""",
                     org, org_id, from_key, only_merged_from, _MOVE_MENTIONS_BATCH,
                 )
+                locked_rids = [str(r["fi"]) for r in locked_rows or () if r["fi"]]
+                if not locked_rids:
+                    break
                 moved = await tx.fetchval(
                     """/* pipeshub:graph.move_named_entity_mentions */
                     WITH batch AS (
@@ -342,6 +360,7 @@ class EntityMixin(PgBase):
                           AND e.from_coll = 'records' AND e.to_coll = 'namedEntities'
                           AND e.to_id = $3 AND e.doc->>'orgId' = $2
                           AND ($5::text IS NULL OR e.doc->>'mergedFrom' = $5::text)
+                          AND e.from_id = ANY($8::text[])
                         ORDER BY e.from_id COLLATE "C", e.ekey COLLATE "C"
                         LIMIT $6
                         FOR UPDATE OF e
@@ -519,11 +538,11 @@ class EntityMixin(PgBase):
                     )
                     SELECT (SELECT count(*) FROM fold_delete) + (SELECT count(*) FROM repoint_rows)
                          + 0 * coalesce((SELECT count(*) FROM fold_provenance), 0)""",
-                    org, org_id, from_key, to_key, only_merged_from, _MOVE_MENTIONS_BATCH, set_merged_from,
+                    org, org_id, from_key, to_key, only_merged_from, _MOVE_MENTIONS_BATCH, set_merged_from, locked_rids,
                 )
                 step = int(moved or 0)
                 total += step
-                if step == 0:
+                if step == 0 and len(locked_rids) < _MOVE_MENTIONS_BATCH:
                     break
 
             if only_merged_from is None:
@@ -584,11 +603,19 @@ class EntityMixin(PgBase):
         if any(isinstance(e, dict) and e.get(_ORG) is not None and e.get(_ORG) != org for e in edges or ()):
             raise OrgMismatch("an edge names an org other than the ambient org")
         prepared = _ne_graph_ops.prepare_restore_mention_edges(org_id, edges, validator=_VALIDATOR)
-        expected = (
-            _ne_graph_ops.prepare_restore_mention_edges(org_id, expected_edges, validator=_VALIDATOR, validate_schema=False)
+        raw_expected = (
+            _ne_graph_ops.prepare_restore_mention_edges(
+                org_id, expected_edges, validator=_VALIDATOR, validate_schema=False, allow_absent=True,
+            )
             if expected_edges
             else []
         )
+        expected_map = {(rid, eid): want for rid, eid, want in raw_expected}
+        if raw_expected:
+            for rid, eid, _ in prepared:
+                if (rid, eid) not in expected_map:
+                    expected_map[(rid, eid)] = None
+        expected = [(rid, eid, expected_map[(rid, eid)]) for (rid, eid) in sorted(expected_map)]
         if not prepared:
             return 0
 

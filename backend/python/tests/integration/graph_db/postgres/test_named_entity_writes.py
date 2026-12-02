@@ -1156,3 +1156,56 @@ async def test_concurrent_winner_edge_insert_during_merge_captured_by_fold_prove
     assert restored_lose["extractedNames"] == ["Acme Branch"]
     assert restored_lose["extractorVersion"] == "1"
     assert restored_lose.get("mergedFrom") is None
+
+
+async def test_restore_rejects_unexpected_loser_remove_aliases_beyond_20_and_batch_delete_mentions(
+    w: Org, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await w.record("r_ext")
+    await w.p.create_named_entities_if_absent([
+        w.ne("win_r", kind="organization", name="Acme Root", normKey="name:organization:acme root"),
+        w.ne("lose_r", kind="organization", name="Acme Wing", normKey="name:organization:acme wing"),
+    ])
+    edge_win = {
+        "from_collection": "records",
+        "from_id": "r_ext",
+        "to_collection": "namedEntities",
+        "to_id": "win_r",
+        "orgId": w.org,
+        "mentionCount": 1,
+        "extractors": ["llm"],
+        "extractedNames": ["Acme Root"],
+        "blockIndexes": [0],
+        "blockIds": ["b0"],
+        "createdAtTimestamp": 1,
+        "updatedAtTimestamp": 1,
+    }
+    edge_lose = {**edge_win, "to_id": "lose_r", "extractedNames": ["Acme Wing"]}
+    await w.p.batch_create_edges([edge_win, edge_lose], "mentionsEntity")
+
+    # 1. Restore fails closed when expectedAbsent loser edge already exists on live DB.
+    with pytest.raises(ValueError, match="cannot safely reconstruct"):
+        await w.p.restore_named_entity_mentions(
+            w.org,
+            [{**edge_win, "mentionCount": 42}],
+            expected_edges=[edge_win, {**edge_lose, "expectedAbsent": True}],
+        )
+    live_win = await w.p.get_edge("r_ext", "records", "win_r", "namedEntities", "mentionsEntity")
+    assert live_win is not None and live_win["mentionCount"] == 1
+
+    # 2. batch_delete_edges deletes under separate mention lock statement cleanly.
+    assert await w.p.batch_delete_edges([edge_lose], "mentionsEntity") == 1
+    assert await w.p.get_edge("r_ext", "records", "lose_r", "namedEntities", "mentionsEntity") is None
+
+    # 3. remove_named_entity_aliases validates >20 inputs and still removes valid matches past index 20.
+    await w.p.add_named_entity_aliases(w.org, "organization", "win_r", ["Target Keep", "Target Drop"], ["target keep", "target drop"])
+    many_displays = [f"Nope {i}" for i in range(21)] + ["Target Drop"]
+    many_norms = [f"nope {i}" for i in range(21)] + ["target drop"]
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
+    with pytest.raises(SchemaValidationError):
+        await w.p.remove_named_entity_aliases(w.org, "organization", "win_r", ["Valid"] * 21 + [123], ["valid"] * 22)  # type: ignore[list-item]
+    await w.p.remove_named_entity_aliases(w.org, "organization", "win_r", many_displays, many_norms)
+    node = await w.node("namedEntities", "win_r")
+    assert node is not None
+    assert "target drop" not in (node.get("normalizedAliases") or [])
+    assert "target keep" in (node.get("normalizedAliases") or [])

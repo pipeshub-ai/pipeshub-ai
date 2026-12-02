@@ -852,8 +852,14 @@ class TestTheAppsSchemaAtStart:
         client = AsyncMock()
         client.connect.return_value = True
         client.database_exists.return_value = True
+        from app.schema.arango.graph import EDGE_DEFINITIONS
+
         client.has_collection.return_value = True
         client.has_graph.return_value = True
+        client.get_graph.return_value = {"graph": {"edgeDefinitions": [
+            {"collection": ed["edge_collection"], "from": ed["from_vertex_collections"], "to": ed["to_vertex_collections"]}
+            for ed in EDGE_DEFINITIONS
+        ]}}
         client.list_running_transactions.return_value = []
         client.get_collection_schema.side_effect = lambda name: _schema(live.get(name, 0))
         client.update_collection_schema.side_effect = put

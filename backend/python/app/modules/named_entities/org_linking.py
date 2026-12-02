@@ -134,19 +134,61 @@ async def link_resolved_organizations(
         sync_fn = getattr(graph_provider, "sync_named_entity_org_links", None)
         if not callable(find_fn) or not callable(sync_fn):
             return 0
+        get_nodes = getattr(graph_provider, "get_nodes_by_field_in", None)
+        snapshot: dict[str, tuple[str, tuple[str, ...]]] = {}
+        if inspect.iscoroutinefunction(get_nodes):
+            live_rows = await get_nodes(
+                CollectionNames.NAMED_ENTITIES.value,
+                "id",
+                [eid for eid, _, _ in org_items],
+                return_fields=_NODE_FIELDS,
+                raise_on_error=True,
+            )
+            if isinstance(live_rows, list) and live_rows:
+                live_items, _, live_keys, snapshot = _prepare_org_link_batch(org_id, live_rows)
+                if not live_items:
+                    return 0
+                org_items = live_items
+                all_keys = live_keys
+        if not snapshot:
+            snapshot = {eid: (name, tuple(str(a) for a in aliases if a)) for eid, name, aliases in org_items}
         orgs = await _await_if_awaitable(find_fn(org_id, all_keys))
         if not isinstance(orgs, list) or not orgs:
             return 0
         links = _build_links_for_entities(org_items, orgs)
         if not links:
             return 0
+        expected_states = {
+            eid: {"name": name, "aliases": list(aliases)}
+            for eid, (name, aliases) in snapshot.items()
+        }
+        sync_links: list[dict[str, Any]] = [
+            {
+                **link,
+                "expectedName": snapshot[link["entityId"]][0],
+                "expectedAliases": list(snapshot[link["entityId"]][1]),
+            }
+            if link["entityId"] in snapshot
+            else dict(link)
+            for link in links
+        ]
+        sync_params = inspect.signature(sync_fn).parameters
+        accepts_expected = (
+            "expected_entity_states" in sync_params
+            or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sync_params.values())
+        )
+        sync_kwargs: dict[str, Any] = (
+            {"prune_entity_ids": None, "expected_entity_states": expected_states}
+            if accepts_expected
+            else {"prune_entity_ids": None}
+        )
         if hasattr(graph_provider, "is_named_entity_write_retryable"):
             written = await retry_named_entity_write(
                 graph_provider,
-                lambda: _await_if_awaitable(sync_fn(org_id, links, prune_entity_ids=None)),
+                lambda: _await_if_awaitable(sync_fn(org_id, sync_links, **sync_kwargs)),
             )
         else:
-            written = await _await_if_awaitable(sync_fn(org_id, links, prune_entity_ids=None))
+            written = await _await_if_awaitable(sync_fn(org_id, sync_links, **sync_kwargs))
         return int(written or 0)
     except Exception as exc:
         log.warning(

@@ -10265,9 +10265,9 @@ class IGraphDBProvider(ABC):
         from the restored snapshot are removed rather than retained from pre-unmerge state.
 
         When ``expected_edges`` is supplied, providers verify the live edge snapshot before replacing
-        and raise ``ValueError`` on drift. On PostgreSQL, validation checks only the supplied edge pairs:
-        a missing or changed supplied pair raises ``ValueError``, while unlisted pairs are not checked for
-        absence. Both ``None`` and ``[]`` disable expected-edge checks.
+        and raise ``ValueError`` on drift. Pairs marked with ``expectedAbsent=True`` (and any planned
+        pair in ``edges`` omitted from a non-empty ``expected_edges``) must be absent before writing.
+        Both ``None`` and ``[]`` disable expected-edge checks.
 
         Does not accept ``raise_on_error``: validation and store failures propagate cleanly.
 
@@ -10356,6 +10356,7 @@ class IGraphDBProvider(ABC):
     ) -> list[dict[str, Any]]:
         """External organisations linked by ``sameAs`` from live named entities in ``entity_ids`` (not access-checked).
 
+        Returns dicts with ``entityId``, ``organizationId``, ``name``, and ``normalizedName``.
         Does not accept ``raise_on_error``: store query failures propagate rather than returning ``[]``.
 
         Raises:
@@ -10373,6 +10374,7 @@ class IGraphDBProvider(ABC):
     ) -> list[dict[str, Any]]:
         """Live named entities linked by ``sameAs`` to external organisations in ``organization_ids`` (not access-checked).
 
+        Returns dicts with ``entityId``, ``organizationId``, ``kind``, ``name``, and ``normKey``.
         Does not accept ``raise_on_error``: store query failures propagate rather than returning ``[]``.
 
         Raises:

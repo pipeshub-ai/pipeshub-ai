@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, TextIO
 from app.modules.named_entities.consolidation import (
     DEFAULT_CONSOLIDATION_KINDS,
     NamedEntityConsolidator,
+    UnmergeConflictError,
     validate_consolidation_kinds,
 )
 from app.modules.named_entities.domain.kinds import EntityKind
@@ -220,6 +221,15 @@ async def execute(
             logger.warning("kg_named_entities: entity store unavailable; continuing without index updates")
             entity_store = None
         return await run(args, make_consolidator(entity_store), out)
+    except UnmergeConflictError as exc:
+        err.write(json.dumps({
+            "action": "unmerge",
+            "loser": getattr(args, "loser", ""),
+            "status": "partial",
+            "pending": True,
+            "error": str(exc),
+        }) + "\n")
+        return EXIT_FAILED
     except ValueError as exc:
         err.write(json.dumps({"error": str(exc)}) + "\n")
         return EXIT_INVALID

@@ -1586,7 +1586,13 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     required_schemas_applied = False
 
             # 3. Ensure persistent indexes for frequent query patterns
-            await self._ensure_indexes()
+            if await self._ensure_indexes() is False:
+                required_schemas_applied = False
+            from app.modules.named_entities.graph_ops import (
+                repair_diverged_named_entity_aliases,
+            )
+
+            await repair_diverged_named_entity_aliases(self.http_client)
 
             # 4. Seed departments collection with predefined department types
             await self._ensure_departments_seed()
@@ -1648,11 +1654,11 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         try:
             graph_info = await self.http_client.get_graph(graph_name)
             if not graph_info or not isinstance(graph_info, dict):
-                return True
+                return False
             graph_body = graph_info.get("graph")
             existing_defs = graph_body.get("edgeDefinitions") if isinstance(graph_body, dict) else None
             if not isinstance(existing_defs, list):
-                return True
+                return False
             existing_by_collection = {
                 ed["collection"]: ed for ed in existing_defs
             }
@@ -1690,17 +1696,16 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                             edge_col, merged_from, merged_to,
                         )
                     else:
-                        body = await resp.text()
                         self.logger.warning(
-                            "Failed to update edge definition '%s' (%d): %s",
-                            edge_col, resp.status, body,
+                            "Failed to update edge definition '%s' (status=%d)",
+                            edge_col, resp.status,
                         )
                         if edge_col in reported_edges:
                             required_applied = False
             return required_applied
         except Exception as e:
-            error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
-                                    op="_ensure_edge_definitions_up_to_date", step="edge_definition_migration")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="_ensure_edge_definitions_up_to_date")
             return False
 
     async def _add_edge_definition(self, graph_name: str, desired: dict) -> bool:
@@ -1723,12 +1728,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 self._edge_collections_by_graph.pop(graph_name, None)
                 return True
             self.logger.warning(
-                "Failed to add edge definition '%s' (%d): %s",
-                edge_col, resp.status, await resp.text(),
+                "Failed to add edge definition '%s' (status=%d)",
+                edge_col, resp.status,
             )
             return False
 
-    async def _ensure_indexes(self) -> None:
+    async def _ensure_indexes(self) -> bool:
         """Create persistent indexes for frequent query patterns.
 
         Indexes are built here: each call to ensure_persistent_index() creates (or ensures)
@@ -2239,7 +2244,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
         from app.modules.named_entities.graph_ops import ensure_named_entity_indexes
 
-        await ensure_named_entity_indexes(self.http_client)
+        return bool(await ensure_named_entity_indexes(self.http_client))
 
     async def _ensure_departments_seed(self) -> None:
         """Initialize departments collection with predefined department types if missing."""

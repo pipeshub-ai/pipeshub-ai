@@ -15,9 +15,14 @@ class _Lock:
         self.key, self.ttl_seconds = key, ttl_seconds
         self.leader = True
         self.released = False
+        self.refresh_calls = 0
         _Lock.instances.append(self)
 
     async def try_acquire(self) -> bool:
+        return self.leader
+
+    async def refresh(self) -> bool:
+        self.refresh_calls += 1
         return self.leader
 
     async def release(self) -> None:
@@ -63,7 +68,7 @@ async def test_only_the_lease_holder_sweeps(monkeypatch):
     assert lock.key == loop.LEADER_KEY
 
     sweeper, lock = await _one_pass(monkeypatch, leader=True)
-    sweeper.return_value.sweep_all.assert_awaited_once()
+    sweeper.return_value.sweep_all.assert_awaited_once_with(should_continue=lock.refresh)
     assert lock.released
 
 

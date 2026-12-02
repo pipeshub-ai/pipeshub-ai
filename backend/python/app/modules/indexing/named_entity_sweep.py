@@ -109,7 +109,7 @@ async def run_named_entity_sweep_loop(
                         logger_=logger,
                         consolidator=consolidator,
                         link_orgs=True,
-                    ).sweep_all()
+                    ).sweep_all(should_continue=lock.refresh)
                 else:
                     logger.debug("named_entity_sweep: another replica holds the lease")
             except asyncio.CancelledError:

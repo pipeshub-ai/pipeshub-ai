@@ -27,6 +27,7 @@ from app.modules.named_entities.consolidation import (
     UNMERGE_PENDING_FIELD,
     NamedEntityConsolidator,
     NamedEntityMergeFailure,
+    OrgConsolidationResult,
     _ConsolidationBatch,
     _ConsolidationDecision,
     validate_consolidation_kinds,
@@ -324,7 +325,16 @@ class FakeConsolidatedGraph:
         expected_edges: list[dict[str, Any]] | None = None,
     ) -> int:
         if expected_edges:
-            expected = prepare_restore_mention_edges(org_id, expected_edges, validate_schema=False)
+            raw_expected = prepare_restore_mention_edges(
+                org_id, expected_edges, validate_schema=False, allow_absent=True,
+            )
+            exp_map = {(rid, eid): want for rid, eid, want in raw_expected}
+            for e in edges:
+                rid = str(e.get("from_id") or e.get("recordId") or str(e.get("_from") or "").split("/", 1)[-1])
+                eid = str(e.get("to_id") or e.get("entityId") or str(e.get("_to") or "").split("/", 1)[-1])
+                if rid and eid and (rid, eid) not in exp_map:
+                    exp_map[(rid, eid)] = None
+            expected = [(rid, eid, exp_map[(rid, eid)]) for (rid, eid) in sorted(exp_map)]
             live_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
             for rid, eid, _ in expected:
                 edge = self.mentions.get((rid, eid))
@@ -2471,9 +2481,14 @@ class TestConsolidationReviewHardening:
         assert any(r.getMessage().startswith("named_entities.consolidation.cursor_write_failed") for r in caplog.records)
 
         # Resetting an already-absent key uses delete_config_confirmed so missing key succeeds cleanly.
+        cursor_key = consolidator._cursor_config_key(ORG, ["organization"])
         consolidator._candidate_cursors[scope] = ("k1", "Acme", "k2", "Acme Co")
         await consolidator._save_candidate_cursor(ORG, ["organization"], None)
         assert consolidator._candidate_cursors[scope] is None
+        cfg.delete_config.assert_awaited_once_with(cursor_key)
+        cfg.get_config.assert_awaited_once_with(
+            cursor_key, use_cache=False, keep_in_cache=False, raise_on_error=True,
+        )
 
     async def test_chain_merge_transfers_pending_vector_deletes_and_flush_guards_concurrent_refresh(self) -> None:
         graph = FakeConsolidatedGraph()
@@ -2649,7 +2664,7 @@ class TestConsolidationReviewHardening:
         pending_payload = json.loads(graph.entities[k_l][UNMERGE_PENDING_FIELD])
         assert pending_payload.get("collisionTargets")
         preview = await consolidator.unmerge(ORG, k_l, dry_run=True)
-        assert preview.dry_run is True and preview.edges_moved >= 1
+        assert preview.dry_run is True and preview.edges_moved == 2
         assert graph.mentions[("r1", k_s)].mention_count == before_r1
         assert graph.entities[k_l].get(UNMERGE_PENDING_FIELD) is not None
 
@@ -2773,3 +2788,159 @@ class TestConsolidationReviewHardening:
         assert graph.mentions[("r_race", k_lose)].mention_count == 2
         assert graph.mentions[("r_race", k_lose)].extractor_version == "1"
         assert graph.mentions[("r_race", k_lose)].extracted_names == ["Acme Branch"]
+
+    async def test_short_token_subset_lookup_and_direct_cursor_seeking(self) -> None:
+        graph = FakeConsolidatedGraph()
+        graph.add_record("r1")
+        k_ab = _key("AB CD")
+        k_res = _key("Research AB CD")
+        k_delta_1 = _key("X9 Alpha")
+        k_delta_2 = _key("X9 Alpha Labs")
+        await _write_record_entities(
+            graph,
+            "r1",
+            [_ne("AB CD"), _ne("Research AB CD"), _ne("X9 Alpha"), _ne("X9 Alpha Labs")],
+        )
+        consolidator = NamedEntityConsolidator(graph_provider=graph, llm=MagicMock())
+        all_pairs = await consolidator.find_candidate_pairs(ORG, persist_cursor=False)
+        all_pair_keys = {tuple(sorted((a.key, b.key))) for a, b in all_pairs}
+        assert tuple(sorted((k_ab, k_res))) in all_pair_keys
+        assert tuple(sorted((k_delta_1, k_delta_2))) in all_pair_keys
+
+        # Stepping 1 pair at a time via persisted cursor yields each candidate cleanly without skipping.
+        paged = NamedEntityConsolidator(graph_provider=graph, llm=MagicMock(), max_pairs=1)
+        seen_paged: list[tuple[str, str]] = []
+        for _ in range(len(all_pair_keys)):
+            batch = await paged.find_candidate_pairs(ORG, persist_cursor=True)
+            if not batch:
+                break
+            seen_paged.extend(tuple(sorted((a.key, b.key))) for a, b in batch)
+        assert set(seen_paged) == all_pair_keys
+
+    async def test_confirm_pairs_rejects_conflicting_llm_decisions(self) -> None:
+        graph = FakeConsolidatedGraph()
+        graph.add_record("r1")
+        k1 = _key("Acme Alpha")
+        k2 = _key("Acme Systems")
+        k3 = _key("Zenith Optics")
+        k4 = _key("Zenith Labs")
+        await _write_record_entities(
+            graph, "r1", [_ne("Acme Alpha"), _ne("Acme Systems"), _ne("Zenith Optics"), _ne("Zenith Labs")],
+        )
+        consolidator = NamedEntityConsolidator(graph_provider=graph, llm=MagicMock())
+        loaded = await consolidator._nodes_by_id(ORG, [k1, k2, k3, k4])
+        evidence = await consolidator.gather_evidence(ORG, [
+            (loaded[k1], loaded[k2]),
+            (loaded[k3], loaded[k4]),
+        ])
+        assert len(evidence) == 2
+
+        batch = _ConsolidationBatch(decisions=[
+            _ConsolidationDecision(pair_id="p0", same_entity=True, reason="same"),
+            _ConsolidationDecision(pair_id="p0", same_entity=False, reason="conflict"),
+            _ConsolidationDecision(pair_id="p1", same_entity=True, reason="unanimous"),
+            _ConsolidationDecision(pair_id="p1", same_entity=True, reason="confirmed"),
+        ])
+        with patch(
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
+            AsyncMock(return_value=batch),
+        ):
+            confirmed = await consolidator.confirm_pairs(ORG, evidence)
+        assert [(c.evidence.winner.key, c.evidence.loser.key) for c in confirmed] == [
+            (evidence[1].winner.key, evidence[1].loser.key),
+        ]
+
+    async def test_unmerge_intermediate_entity_excludes_redirected_child_aliases_and_rebuilds_ledger(self) -> None:
+        graph = FakeConsolidatedGraph()
+        graph.add_record("r1")
+        graph.add_record("r2")
+        k_c = _key("Acme Holdings")
+        k_a = _key("Acme Main")
+        k_b = _key("Beta Sub")
+        k_d = _key("Acme D")
+        n_c = norm_key_for(EntityKind.ORGANIZATION, "Acme Holdings", None)
+        n_a = norm_key_for(EntityKind.ORGANIZATION, "Acme Main", None)
+        n_b = norm_key_for(EntityKind.ORGANIZATION, "Beta Sub", None)
+        n_d = norm_key_for(EntityKind.ORGANIZATION, "Acme D", None)
+        n_native = norm_key_for(EntityKind.ORGANIZATION, "Acme Native", None)
+        graph.add_entity_doc({"id": k_c, "orgId": ORG, "kind": "organization", "name": "Acme Holdings", "normKey": n_c, "createdAtTimestamp": 1})
+        graph.add_entity_doc({
+            "id": k_a, "orgId": ORG, "kind": "organization", "name": "Acme Main",
+            "normKey": n_a, "aliases": ["Acme Native"], "normalizedAliases": [n_native], "createdAtTimestamp": 2,
+        })
+        graph.add_entity_doc({"id": k_b, "orgId": ORG, "kind": "organization", "name": "Beta Sub", "normKey": n_b, "createdAtTimestamp": 3})
+        graph.add_entity_doc({"id": k_d, "orgId": ORG, "kind": "organization", "name": "Acme D", "normKey": n_d, "createdAtTimestamp": 4})
+
+        graph.mentions[("r1", k_c)] = _MentionEdge("r1", k_c, ORG, ["Acme Holdings"], mention_count=1, block_indexes=[0], block_ids=["b0"], updated_at=10)
+        graph.mentions[("r1", k_a)] = _MentionEdge("r1", k_a, ORG, ["Acme Main"], mention_count=2, block_indexes=[1], block_ids=["b1"], updated_at=20)
+        graph.mentions[("r1", k_b)] = _MentionEdge("r1", k_b, ORG, ["Beta Sub"], mention_count=3, block_indexes=[2], block_ids=["b2"], updated_at=30)
+        graph.mentions[("r2", k_b)] = _MentionEdge("r2", k_b, ORG, ["Beta Sub"], mention_count=4, block_indexes=[0], block_ids=["b0"], updated_at=40)
+
+        consolidator = NamedEntityConsolidator(graph_provider=graph, llm=MagicMock())
+        # Step 1: B -> A
+        await consolidator.merge(ORG, k_a, k_b, dry_run=False)
+        assert n_b in graph.entities[k_a]["normalizedAliases"]
+        # Step 2: A -> C (flattens B -> C and forwards B's alias/contribution onto C)
+        await consolidator.merge(ORG, k_c, k_a, dry_run=False)
+        assert graph.entities[k_b]["mergedInto"] == k_c
+
+        # Step 3: Unmerge intermediate A while B stays merged into C.
+        await consolidator.unmerge(ORG, k_a, dry_run=False)
+        # B's alias stays on C and is removed from A, while A's native alias stays intact.
+        assert n_b in graph.entities[k_c]["normalizedAliases"]
+        assert n_b not in graph.entities[k_a].get("normalizedAliases", [])
+        assert n_native in graph.entities[k_a].get("normalizedAliases", [])
+        assert not json.loads(graph.entities[k_a].get(MERGE_ALIAS_SOURCES_FIELD) or "{}")
+        # B's contribution stays on C, while A's stale transferred ledger is cleaned so A matches its restored mentions.
+        c_ledger = json.loads(graph.entities[k_c].get(MERGE_CONTRIBUTIONS_FIELD) or "{}")
+        assert any(c.get("loserKey") == k_b for c in c_ledger["r1"]["contributions"])
+        assert not json.loads(graph.entities[k_a].get(MERGE_CONTRIBUTIONS_FIELD) or "{}")
+
+        # Merging A cleanly into D afterwards stays reconstructible cleanly.
+        graph.mentions[("r1", k_d)] = _MentionEdge("r1", k_d, ORG, ["Acme D"], mention_count=1, block_indexes=[4], block_ids=["b4"], updated_at=50)
+        await consolidator.merge(ORG, k_d, k_a, dry_run=False)
+        d_ledger = json.loads(graph.entities[k_d][MERGE_CONTRIBUTIONS_FIELD])
+        assert not d_ledger["r1"].get("unreconstructible")
+
+    async def test_write_time_org_linking_passes_expected_states_and_rejects_drift(self) -> None:
+        graph = FakeConsolidatedGraph()
+        graph.add_record("r1")
+        graph.add_external_org("crm-acme", "Acme Corp.", "acme")
+        resolved = await _write_record_entities(graph, "r1", [_ne("Acme")])
+        k_acme = resolved[0].graph_key
+
+        # Concurrent rename/alias mutation before sync runs triggers NamedEntityStateChangedError and writes 0 links.
+        orig_sync = graph.sync_named_entity_org_links
+        captured_kwargs: dict[str, Any] = {}
+
+        async def mutate_before_sync(org_id: str, links: list[dict[str, Any]], **kwargs: object) -> int:
+            captured_kwargs.update(kwargs)
+            captured_kwargs["links"] = links
+            graph.entities[k_acme]["aliases"] = ["Concurrent Drift"]
+            return await orig_sync(org_id, links, **kwargs)
+
+        graph.sync_named_entity_org_links = mutate_before_sync  # type: ignore[method-assign]
+        linked = await link_resolved_organizations(graph, ORG, resolved)
+        assert linked == 0
+        assert captured_kwargs["expected_entity_states"] == {k_acme: {"name": "Acme", "aliases": ["Acme"]}}
+        assert captured_kwargs["links"][0]["expectedName"] == "Acme"
+        assert (k_acme, "crm-acme") not in graph.same_as
+
+    async def test_sweep_all_stops_on_lease_loss_and_counts_failed_merges(self) -> None:
+        graph = FakeConsolidatedGraph()
+        graph.all_orgs = [{"_key": "org-1", "id": "org-1"}, {"_key": "org-2", "id": "org-2"}]
+        consolidator = MagicMock()
+        consolidator.consolidate_org = AsyncMock(side_effect=[
+            OrgConsolidationResult(
+                merges_applied=1,
+                edges_moved=2,
+                failed_merges=(NamedEntityMergeFailure("w1", "l1", "RuntimeError"),),
+            ),
+            OrgConsolidationResult(merges_applied=3, edges_moved=4),
+        ])
+        sweeper = NamedEntitySweeper(graph, None, consolidator=consolidator)
+        lease_answers = iter([True, False])
+        total = await sweeper.sweep_all(should_continue=AsyncMock(side_effect=lambda: next(lease_answers)))
+        assert total.consolidated_merges == 1
+        assert total.consolidated_failed_merges == 1
+        assert consolidator.consolidate_org.await_count == 1
