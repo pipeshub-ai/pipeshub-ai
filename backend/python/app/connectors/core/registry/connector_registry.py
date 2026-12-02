@@ -1461,7 +1461,7 @@ class ConnectorRegistry:
             document = await self._get_connector_instance_from_db(connector_id)
 
             if not document:
-                self.logger.error(
+                self.logger.info(
                     f"Connector instance {connector_id} not found in database"
                 )
                 return None
