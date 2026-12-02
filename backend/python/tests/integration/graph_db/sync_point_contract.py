@@ -36,3 +36,22 @@ async def assert_a_null_clears_a_sync_point_field(provider: IGraphDBProvider, ke
     assert "token" not in got and "cursor" not in got, f"the compare-and-set left a null: {got}"
     assert got["n"] == 3, got
     assert got.get("keep") == "k", f"a field the compare-and-set did not name was lost: {got}"
+
+
+async def assert_a_full_sync_prep_keeps_a_lasting_sync_point(provider: IGraphDBProvider, org: str, connector_id: str) -> None:
+    """A full sync's preparation (``delete_sync_points_by_connector_id``) deletes the connector's sync points, except one
+    stored with ``keepOnFullSync: true``; another connector's are untouched. Call inside the org's context; the keys
+    must not exist yet."""
+    base = {"orgId": org, "connectorId": connector_id}
+    await provider.upsert_sync_point(f"{connector_id}/reset", {**base, "cursor": "c1"}, SYNC_POINTS)
+    await provider.upsert_sync_point(f"{connector_id}/lasting", {**base, "keepOnFullSync": True, "n": 3}, SYNC_POINTS)
+    await provider.upsert_sync_point(f"{connector_id}-other/reset",
+                                     {"orgId": org, "connectorId": f"{connector_id}-other", "cursor": "c2"}, SYNC_POINTS)
+
+    deleted, ok = await provider.delete_sync_points_by_connector_id(connector_id)
+
+    assert ok and deleted == 1, (deleted, ok)
+    assert await provider.get_sync_point(f"{connector_id}/reset", SYNC_POINTS) is None
+    lasting = await provider.get_sync_point(f"{connector_id}/lasting", SYNC_POINTS)
+    assert lasting is not None and lasting["n"] == 3 and lasting["keepOnFullSync"] is True, lasting
+    assert (await provider.get_sync_point(f"{connector_id}-other/reset", SYNC_POINTS) or {}).get("cursor") == "c2"
