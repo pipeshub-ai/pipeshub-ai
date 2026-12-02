@@ -111,6 +111,8 @@ class SlackWorkspace:
     calls: list[SlackCall] = field(default_factory=list)
     downloads_seen: list[httpx.Request] = field(default_factory=list)
     hooks: list[tuple[str, Callable[[dict[str, str]], None]]] = field(default_factory=list)
+    # Set as Slack sets it when a plan limit hides part of a channel's history.
+    history_limited: bool = False
     _faults: list[_Fault] = field(default_factory=list)
 
     # ── building the workspace ────────────────────────────────────────────
@@ -159,6 +161,34 @@ class SlackWorkspace:
         parent["reply_count"] = len(thread)
         parent["latest_reply"] = max(m["ts"] for m in thread)
         return msg
+
+    def delete(self, cid: str, ts: str, *, thread_ts: Optional[str] = None) -> None:
+        """Delete a message as Slack does: history and replies omit it, and a parent that
+        still has replies is listed as a tombstone. A deleted reply lowers its parent's count."""
+        if thread_ts:
+            thread = self.replies[(cid, thread_ts)]
+            thread[:] = [m for m in thread if m["ts"] != ts]
+            parent = next(m for m in self.history[cid] if m["ts"] == thread_ts)
+            parent["reply_count"] = len(thread)
+            if thread:
+                parent["latest_reply"] = max(m["ts"] for m in thread)
+            else:
+                for key in ("reply_count", "latest_reply"):
+                    parent.pop(key, None)
+            if not thread and parent.get("subtype") == "tombstone":
+                self.history[cid].remove(parent)
+            return
+        msg = next(m for m in self.history[cid] if m["ts"] == ts)
+        if self.replies.get((cid, ts)):
+            msg.clear()
+            msg.update({
+                "type": "message", "subtype": "tombstone", "ts": ts, "thread_ts": ts, "user": "USLACKBOT",
+                "text": "This message was deleted.", "hidden": True,
+                "reply_count": len(self.replies[(cid, ts)]),
+                "latest_reply": max(m["ts"] for m in self.replies[(cid, ts)]),
+            })
+            return
+        self.history[cid].remove(msg)
 
     def add_file(
         self, fid: str, name: str, content: bytes = b"file-bytes", *,
@@ -364,7 +394,10 @@ class SlackWorkspace:
             key=lambda m: float(m["ts"]), reverse=True,
         )
         page, nxt = self._page("conversations.history", msgs, params)
-        return {"ok": True, "messages": page, "has_more": bool(nxt), "response_metadata": {"next_cursor": nxt}}
+        reply = {"ok": True, "messages": page, "has_more": bool(nxt), "response_metadata": {"next_cursor": nxt}}
+        if self.history_limited:
+            reply["is_limited"] = True
+        return reply
 
     def _api_conversations_replies(self, params: dict[str, str]) -> dict[str, Any]:
         cid, thread_ts = params.get("channel", ""), params.get("ts", "")
@@ -442,6 +475,11 @@ class FakeSlackStore:
         self.record_batches: list[list[Record]] = []
         self.content_updates: list[Record] = []
         self.reindexed: list[Record] = []
+        # External ids of the records the connector deleted.
+        self.deleted: list[str] = []
+        # Records the processor leaves unwritten (a schema rejection, a record in the trash):
+        # ``on_new_records`` neither stores them nor returns them among the saved ones.
+        self.leaves_unwritten: Callable[[Record], bool] = lambda record: False
         # Whether a full sync of the connector is in progress, as the processor tracks it.
         self.full_sync_in_progress = False
 
@@ -508,13 +546,18 @@ class FakeSlackStore:
     async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> Optional[RecordGroup]:
         return self.record_groups.get(external_id)
 
-    async def on_new_records(self, records_with_permissions: list[tuple[Record, list[Any]]]) -> None:
+    async def on_new_records(self, records_with_permissions: list[tuple[Record, list[Any]]]) -> list[Record]:
         self.record_batches.append([rec for rec, _ in records_with_permissions])
+        saved: list[Record] = []
         for record, _ in records_with_permissions:
+            if self.leaves_unwritten(record):
+                continue
             existing = self.records.get(record.external_record_id)
             if existing:
                 record.id = existing.id
             self.records[record.external_record_id] = record
+            saved.append(record)
+        return saved
 
     async def get_record_by_external_id(self, connector_id: str, external_record_id: str) -> Optional[Record]:
         """A base Record, as both graph stores rebuild it: no subclass fields."""
@@ -523,6 +566,21 @@ class FakeSlackStore:
 
     async def get_record_by_weburl(self, weburl: str) -> Optional[Record]:
         return None
+
+    async def get_slack_message_records_in_span(
+        self, connector_id: str, external_group_id: str, start_ms: int, end_ms: int,
+    ) -> list[Record]:
+        """Base records, as the graph stores answer it, oldest first."""
+        found = sorted(
+            (
+                r for r in self.records.values()
+                if r.record_type.value == "MESSAGE" and r.external_record_group_id == external_group_id
+                and is_live_record(r) and r.source_created_at is not None and r.source_updated_at is not None
+                and start_ms <= r.source_created_at and r.source_updated_at <= end_ms
+            ),
+            key=lambda r: (r.source_created_at, r.id),
+        )
+        return [Record.model_validate(r.model_dump(include=set(Record.model_fields))) for r in found]
 
     async def get_records_by_parent(
         self, connector_id: str, parent_external_record_id: str, record_type: Optional[str] = None,
@@ -567,6 +625,11 @@ class FakeSlackStore:
             key=lambda r: r.id,
         )[offset:]
         return found if limit is None else found[:limit]
+
+    async def on_record_deleted(self, record_id: str) -> bool:
+        self.deleted.extend(k for k, r in self.records.items() if r.id == record_id)
+        self.records = {k: r for k, r in self.records.items() if r.id != record_id}
+        return False
 
     async def on_record_content_update(self, record: Record) -> None:
         self.content_updates.append(record)

@@ -137,7 +137,7 @@ jobs:
       - name: Build the stack image
         timeout-minutes: 30
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.neo4j.yml build pipeshub-ai
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml build pipeshub-ai
 
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -172,7 +172,7 @@ jobs:
             for v in APP NEO4J QDRANT REDIS MONGO FAKE_AI AUX; do echo "BENCH_${v}_CPUSET=0-3"; done
             for v in NEO4J QDRANT REDIS MONGO; do echo "BENCH_${v}_CPUS=2"; done
           } | tr ' ' '\n' > bench.env
-          docker compose --env-file bench.env -p cc -f docker-compose.integration.neo4j.yml -f docker-compose.bench.yml up -d pipeshub-ai fake-ai
+          docker compose --env-file bench.env -p cc -f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.bench.yml up -d pipeshub-ai fake-ai
 
       - name: Wait for the stack
         if: env.SUITE != 'tiers'
@@ -214,7 +214,7 @@ jobs:
           python perf/bench_costclass.py --scenario smoke --profile cost-smoke --label ci-costclass-4cpu \
             --tier-cpus 4 --tier-mem-gb 12 --fake-ai-endpoint http://fake-ai:8080/v1 \
             --fake-ai-container cc-fake-ai-1 \
-            --app-container "$(docker compose -p cc -f ../deployment/docker-compose/docker-compose.integration.neo4j.yml -f ../deployment/docker-compose/docker-compose.bench.yml --env-file ../deployment/docker-compose/bench.env ps -q pipeshub-ai)" \
+            --app-container "$(docker compose -p cc -f ../deployment/docker-compose/integration/docker-compose.integration.neo4j.yml -f ../deployment/docker-compose/integration/docker-compose.bench.yml --env-file ../deployment/docker-compose/bench.env ps -q pipeshub-ai)" \
             --inject-duplicate --timeout 1500 --max-p95-s 600 --max-wall-s 1800 --fail-on-log-errors \
             --output reports/perf/costclass-smoke.json --summary reports/perf/summary.md
 
@@ -232,7 +232,7 @@ jobs:
           LEG: ${{ matrix.leg }}
         run: |
           source .venv/bin/activate
-          COMPOSE=(docker compose -p cc -f ../deployment/docker-compose/docker-compose.integration.neo4j.yml -f ../deployment/docker-compose/docker-compose.bench.yml --env-file ../deployment/docker-compose/bench.env)
+          COMPOSE=(docker compose -p cc -f ../deployment/docker-compose/integration/docker-compose.integration.neo4j.yml -f ../deployment/docker-compose/integration/docker-compose.bench.yml --env-file ../deployment/docker-compose/bench.env)
           APP=$("${COMPOSE[@]}" ps -q pipeshub-ai)
           extra=()
           label=ci-costclass-4cpu
@@ -282,7 +282,7 @@ jobs:
         working-directory: deployment/docker-compose
         run: |
           mkdir -p ../../integration-tests/reports/perf/docker-logs
-          docker compose --env-file bench.env -p cc -f docker-compose.integration.neo4j.yml -f docker-compose.bench.yml logs --no-color --timestamps pipeshub-ai fake-ai \
+          docker compose --env-file bench.env -p cc -f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.bench.yml logs --no-color --timestamps pipeshub-ai fake-ai \
             > ../../integration-tests/reports/perf/docker-logs/stack.log 2>&1 || true
 
       - name: Upload benchmark result
@@ -298,4 +298,4 @@ jobs:
       - name: Tear down services
         if: always() && env.SUITE != 'tiers'
         working-directory: deployment/docker-compose
-        run: docker compose --env-file bench.env -p cc -f docker-compose.integration.neo4j.yml -f docker-compose.bench.yml down -v
+        run: docker compose --env-file bench.env -p cc -f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.bench.yml down -v

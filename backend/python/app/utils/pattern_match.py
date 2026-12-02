@@ -35,6 +35,7 @@ from app.modules.retrieval.selection_scope import (
     allowed_filters,
     has_selection,
     resolve_request_scopes,
+    resolve_user_key,
     selection_app_ids,
 )
 from app.models.source_dates import (
@@ -657,6 +658,7 @@ async def generate_grep_command_via_llm(
     in the Opik trace alongside the rest of the agent loop.
     """
     from app.agent_loop_lib.transport.opik_tracing import build_langchain_opik_callbacks
+    from app.modules.agents.privacy.ledger import CallKind, model_call_scope
     from app.utils.streaming import _apply_structured_output, answer_error_class
 
     messages = [
@@ -678,10 +680,12 @@ async def generate_grep_command_via_llm(
         if attempt > 1 and remaining < _LLM_GREP_MIN_RETRY_SECS:
             break
         try:
-            response = await asyncio.wait_for(
-                structured_llm.ainvoke(messages, config=config),
-                timeout=min(_LLM_GREP_ATTEMPT_TIMEOUT, remaining),
-            )
+            # Given only the tool query and the asker's words.
+            with model_call_scope("grep_generation", CallKind.INSIDE_TOOL):
+                response = await asyncio.wait_for(
+                    structured_llm.ainvoke(messages, config=config),
+                    timeout=min(_LLM_GREP_ATTEMPT_TIMEOUT, remaining),
+                )
         except asyncio.TimeoutError:
             logger_instance.info(
                 "generate_grep_command_via_llm: attempt %d timed out after %.1fs",
@@ -2260,7 +2264,9 @@ async def merge_pattern_match_results(
     and filtered before the expensive blob fetch.
     """
     scope = requested_scope_ids(filters)
-    if scope is None and filters and filters.get(STRICT_SCOPE_FILTER_KEY):
+    # Strict with no app named means nothing, unless a selection below app level
+    # stands in for the apps: its scope (resolved below) then bounds every hit.
+    if scope is None and filters and filters.get(STRICT_SCOPE_FILTER_KEY) and not has_selection(filters):
         return []
 
     # Rank across connectors before the cap; each connector's list is already
@@ -2290,8 +2296,7 @@ async def merge_pattern_match_results(
     try:
         scopes: list[SelectionScope] = []
         if has_selection(filters) or allowed_filters(filters):
-            user = await graph_provider.get_user_by_user_id(user_id=user_id)
-            user_key = (user.get("_key") or user.get("id")) if user else None
+            user_key = await resolve_user_key(graph_provider, user_id, org_id)
             if not user_key:
                 return []
             selection, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)

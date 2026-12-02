@@ -4,7 +4,9 @@
 the digest of the binary inside each image; the image build verifies against the
 same file. An engine may have several versions side by side (C14.01): its first
 entry is the version new conversations start on, and a conversation keeps the
-version it started on while that version stays allow-listed. Every engine starts from the release default profile (``policy/release.json``);
+version it started on while that version stays allow-listed. An admin-supplied engine (Claude Code, D29) lists every
+tested version it accepts, newest first, each pinned by its own digest and image: new conversations start on the
+first one whose image the server has, since the admin's binary decides which one is built. Every engine starts from the release default profile (``policy/release.json``);
 org ceilings, the agent and the request only narrow it (E4a, ``harness_core.engines.profiles``).
 """
 
@@ -156,6 +158,13 @@ class DuplicateEngineVersion(ValueError):
     reason_code = "duplicate_engine_version"
 
 
+class SharedEngineImage(ValueError):
+    """Two versions of one engine name the same image: the broker would report both present once either is built, and
+    a run of one would start on the other's binary."""
+
+    reason_code = "shared_engine_image"
+
+
 class InvalidEngineSuccessor(ValueError):
     """An entry's ``resumes`` is not a list of other, distinct, no longer listed versions of its own kind."""
 
@@ -177,6 +186,19 @@ def _resumes(entry: Mapping[str, object]) -> tuple[str, ...]:
             raise InvalidEngineSuccessor(f"{where}: resumes names {old} twice")
         versions.append(old)
     return tuple(versions)
+
+
+def _check_kinds(releases: Iterable[EngineRelease]) -> None:
+    owner: dict[tuple[str, str], str] = {}
+    supplies: dict[str, Supply] = {}
+    for release in releases:
+        kind = release.version.kind
+        if supplies.setdefault(kind, release.supply) != release.supply:
+            raise ValueError(f"{release.version.ref}: every version of {kind} has one supply, not {release.supply}")
+        for image in {release.image, *release.variants.values()}:
+            other = owner.setdefault((kind, image), release.version.ref)
+            if other != release.version.ref:
+                raise SharedEngineImage(f"{release.version.ref} and {other} both name {image}")
 
 
 def _check_successors(releases: Iterable[EngineRelease]) -> None:
@@ -237,6 +259,7 @@ def _parse(raw: str) -> tuple[EngineRelease, ...]:
                 resumes=_resumes(entry),
             )
         )
+    _check_kinds(releases)
     _check_successors(releases)
     return tuple(releases)
 
@@ -281,7 +304,9 @@ def release_image_pins(releases: Iterable[EngineRelease] | None = None) -> dict[
 
 
 def default_versions(releases: Iterable[EngineRelease] | None = None) -> dict[EngineKind, EngineVersion]:
-    """Each engine's default version: its first allowlist entry, the one a new conversation starts on."""
+    """Each engine's default version: its first allowlist entry, the one a new conversation starts on. An
+    admin-supplied engine (``supply: admin``) starts on its first entry whose image this server has (Node's
+    ``installedFirst``); this is the version its image is asked for when none is."""
     defaults: dict[EngineKind, EngineVersion] = {}
     for release in release_allowlist() if releases is None else releases:
         defaults.setdefault(release.version.kind, release.version)
@@ -495,6 +520,7 @@ __all__ = [
     "CandidateImagePinned",
     "DuplicateEngineVersion",
     "InvalidEngineSuccessor",
+    "SharedEngineImage",
     "ENGINE_IMAGE_REGISTRY_ENV",
     "EngineImageRegistryInvalid",
     "EngineRelease",
