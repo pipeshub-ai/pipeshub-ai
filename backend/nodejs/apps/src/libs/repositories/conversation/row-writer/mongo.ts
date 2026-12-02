@@ -20,7 +20,7 @@ import {
   sealAnswerForStorage,
   withoutLabelFields,
 } from '../../../../modules/enterprise_search/services/conversation/privacy/label';
-import { NotFoundError } from '../../errors';
+import { ConflictError, NotFoundError } from '../../errors';
 import { newObjectId } from '../../ids';
 import { toPlain } from '../../plain';
 import { sessionOf } from '../../mongo';
@@ -35,8 +35,14 @@ const sessionFrom = (
 ): ClientSession | undefined =>
   tx == null ? undefined : 'store' in tx ? sessionOf(tx) : tx;
 
-/** How often an archiving write reads the row again after another write moved its version; then it writes anyway. */
+/**
+ * How often an archiving write reads the row again after another write moved its version. It never writes over a version
+ * it did not read (that would drop the newer version's label and shares); past this it reports a conflict.
+ */
 const LABEL_WRITE_ATTEMPTS = 3;
+
+const labelConflict = (): ConflictError =>
+  new ConflictError('The message changed while it was being saved. Try again.');
 
 type StoredLabelRow = IChatSessionMessage & {
   _id: mongoose.Types.ObjectId;
@@ -193,7 +199,7 @@ export async function replaceRow(
         _id: messageId,
         orgId,
         ...NOT_REMOVED,
-        ...(attempt < LABEL_WRITE_ATTEMPTS && sameLabelVersion(existing)),
+        ...sameLabelVersion(existing),
       },
       {
         ...next,
@@ -206,7 +212,7 @@ export async function replaceRow(
       { returnDocument: 'after', session, runValidators: true },
     );
     if (replaced) return messageOf(replaced);
-    if (attempt >= LABEL_WRITE_ATTEMPTS) return null;
+    if (attempt >= LABEL_WRITE_ATTEMPTS) throw labelConflict();
   }
 }
 
@@ -293,15 +299,13 @@ const retireRow = async (
     }
     const retired = await setMessageFields(
       scope.sessionId,
-      {
-        ...target,
-        ...(attempt < LABEL_WRITE_ATTEMPTS && sameLabelVersion(stored)),
-      },
+      { ...target, ...sameLabelVersion(stored) },
       { ...emptied, labelVer: newObjectId(), labelHistory },
       session,
       ['provenance'],
     );
-    if (retired || attempt >= LABEL_WRITE_ATTEMPTS) return retired;
+    if (retired) return true;
+    if (attempt >= LABEL_WRITE_ATTEMPTS) throw labelConflict();
   }
 };
 

@@ -115,6 +115,16 @@ const keepsAclVersions = (): boolean =>
  * who reaches a project's chats must move it. Called after the change, so no reader caches the old state under the
  * new version.
  */
+/**
+ * A change that must move access versions is refused before it is made where the store keeps none, as a chat's is:
+ * refused after the change, the change would stand with its cached decisions keyed on an unmoved version.
+ */
+function refuseUnkeptAclVersions(): void {
+  if (keepsAclVersions() && getProjectRepository().refusesAclVersions) {
+    throw new Error('Access versions are not kept on this document store');
+  }
+}
+
 async function bumpAclVersions(
   kind: 'project' | 'chat',
   orgId: string,
@@ -355,11 +365,11 @@ export class ProjectService {
     if (patch.chatSharing !== undefined)
       changes.chatSharing = patch.chatSharing;
 
+    const movesAccess =
+      patch.visibility !== undefined && patch.visibility !== project.visibility;
+    if (movesAccess) refuseUnkeptAclVersions();
     const saved = await this.write(projectId, changes);
-    if (
-      patch.visibility !== undefined &&
-      patch.visibility !== project.visibility
-    ) {
+    if (movesAccess) {
       await bumpAclVersions('project', orgId, [projectId]);
     }
     return extension ? extension.afterSave(saved) : saved;
@@ -482,6 +492,7 @@ export class ProjectService {
       return;
     }
     const project = found;
+    refuseUnkeptAclVersions();
 
     const chatIds = await unitOfWork.run(async (tx) => {
       const unlinked = await getConversationRepository().unlinkProject(
@@ -587,6 +598,7 @@ export class ProjectService {
       throw new ForbiddenError('Only the project owner can manage members');
     }
     this.assertNotArchived(project);
+    refuseUnkeptAclVersions();
 
     const saved = await getProjectRepository().upsertMembers(
       projectId,
@@ -642,6 +654,7 @@ export class ProjectService {
     if (!matched) {
       return { project, removed: false };
     }
+    refuseUnkeptAclVersions();
     await beforeSave?.(project);
     const saved = await getProjectRepository().removeMember(
       projectId,
@@ -689,6 +702,7 @@ export class ProjectService {
   ): Promise<void> {
     // Each removal commits on its own: one that committed before a later one failed still moves its project's version,
     // since a retry no longer finds that membership.
+    refuseUnkeptAclVersions();
     const removed: string[] = [];
     let memberOf: string[] | undefined;
     try {

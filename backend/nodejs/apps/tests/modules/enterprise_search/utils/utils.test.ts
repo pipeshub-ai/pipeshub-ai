@@ -201,6 +201,19 @@ describe('Enterprise Search Utils', () => {
       expect(replace.called).to.be.false
     })
 
+    it('updateMessageById never writes over a label version it did not read: a conflict once its attempts run out', async () => {
+      const id = new mongoose.Types.ObjectId().toString()
+      sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: id, sessionId, orgId, seq: 1, messageType: 'bot_response', labelVer: 'v1' } as any)
+      sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 1 } as any)
+      // Another write moved the version each time: no attempt matches.
+      const replace = sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves(null)
+      let failed: unknown
+      await updateMessageById(id, orgId, { messageType: 'bot_response', content: 'x' } as any).catch((e: unknown) => (failed = e))
+      expect((failed as { statusCode?: number } | undefined)?.statusCode).to.equal(409)
+      expect(replace.callCount).to.equal(3)
+      for (const call of replace.getCalls()) expect(call.args[0]).to.deep.include({ labelVer: 'v1' })
+    })
+
     it('retireMessagesById and appendMessageFeedback carry the orgId', async () => {
       const id = new mongoose.Types.ObjectId()
       sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 1 } as any)

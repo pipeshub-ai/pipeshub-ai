@@ -33,8 +33,11 @@ describe("turnWrite with a lease and the caller's unit", () => {
       },
     );
     expect(out).to.equal('saved');
-    expect(renewedIn).to.deep.equal([outer]);
-    expect(wroteIn).to.deep.equal([outer]);
+    // The caller's own unit, not a copy of it.
+    expect(renewedIn).to.have.length(1);
+    expect(renewedIn[0]).to.equal(outer);
+    expect(wroteIn).to.have.length(1);
+    expect(wroteIn[0]).to.equal(outer);
   });
 
   it('writes nothing once the lease is lost', async () => {

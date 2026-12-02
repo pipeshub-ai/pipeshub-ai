@@ -127,6 +127,26 @@ describe('ProjectService and the project access adapter under DOC_STORE=postgres
     expect(projects.bumpAclVersion.firstCall.args).to.deep.equal([ORG, memberOf]);
   });
 
+  it('a store that keeps no access versions refuses each change that must move one before making it', async () => {
+    (projects as unknown as { refusesAclVersions: true }).refusesAclVersions = true;
+    const p = live();
+    const member = id();
+    projects.getLive.resolves({ ...p, members: [{ principalType: 'user', principalId: member, role: 'viewer' }] } as never);
+    const refused = async (work: Promise<unknown>) => {
+      let failed: unknown;
+      await work.catch((e: unknown) => (failed = e));
+      expect((failed as Error | undefined)?.message).to.equal('Access versions are not kept on this document store');
+    };
+    await refused(ProjectService.update(ORG, OWNER, p._id, { visibility: 'org' }));
+    await refused(ProjectService.upsertMembers(ORG, OWNER, p._id, [{ principalId: id(), role: 'viewer' }]));
+    await refused(ProjectService.removeMember(ORG, OWNER, p._id, member));
+    await refused(ProjectService.removeUserFromAllProjects(ORG, id()));
+    await refused(ProjectService.softDelete(ORG, OWNER, p._id));
+    for (const write of [projects.update, projects.upsertMembers, projects.removeMember, projects.removeUserFromAll, projects.markDeleted, chats.unlinkProject]) {
+      expect(write.called).to.equal(false);
+    }
+  });
+
   it('the access adapter reads through the repository', async () => {
     const adapter = new ProjectServiceAccessAdapter();
     const p = live();

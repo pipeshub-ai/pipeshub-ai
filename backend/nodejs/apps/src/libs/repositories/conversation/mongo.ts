@@ -961,6 +961,8 @@ export class MongoConversationRepository implements ConversationRepository {
                 { userId: userObjectId },
                 {
                   sessionType: { $ne: 'agent' },
+                  // a member row counts only while the chat is shared, as it does for opening it
+                  isShared: true,
                   'sharedWith.userId': userObjectId,
                 },
               ],
@@ -1184,24 +1186,30 @@ export class MongoConversationRepository implements ConversationRepository {
           .lean()
       ).map((r) => String(r._id));
       if (batch.length === 0) return ids;
+      if (session === undefined) {
+        // No transaction holds the batch: one conditional write per chat, so each id returned is one this call unlinked
+        // (a chat moved meanwhile is neither written nor reported, whatever happens to it after).
+        for (const id of batch) {
+          const one = await ChatSession.updateOne(
+            { _id: oid(id), ...linked },
+            { $unset: { projectId: '', projectVisibility: '' } },
+          );
+          if (one.modifiedCount === 1) ids.push(id);
+        }
+        continue;
+      }
       const { modifiedCount } = await ChatSession.updateMany(
         { _id: { $in: oids(batch) }, ...linked },
         { $unset: { projectId: '', projectVisibility: '' } },
         { session },
       );
-      if (modifiedCount === batch.length) {
-        ids.push(...batch);
-        continue;
+      // The transaction holds what the batch read: every chat of it is still linked when written.
+      if (modifiedCount !== batch.length) {
+        throw new Error(
+          'A project unlink wrote fewer chats than its batch read',
+        );
       }
-      // A chat of the batch changed between the read and the write (only without a transaction): those still linked
-      // elsewhere, or gone, were not written. shortcut: a chat another writer unlinked from this same project in that
-      // window is reported too; harmless for the callers (an extra access-version bump).
-      const left = await ChatSession.find(
-        { _id: { $in: oids(batch) }, projectId: { $exists: false } },
-        { _id: 1 },
-        { session },
-      ).lean();
-      ids.push(...left.map((r) => String(r._id)));
+      ids.push(...batch);
     }
   }
 

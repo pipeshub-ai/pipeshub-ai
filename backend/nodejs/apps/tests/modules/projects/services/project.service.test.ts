@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
+import { MongoConversationRepository } from '../../../../src/libs/repositories/conversation/mongo';
 import { matchesFilter } from '../../enterprise_search/controller/chat-test-harness';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
@@ -902,23 +903,37 @@ describe('ProjectService', () => {
       const chatId = new mongoose.Types.ObjectId();
       const reads = stubUnlinkReads([[{ _id: chatId }]]);
       const bumps = stubAclBumps();
+      const unlink = sinon.stub(ChatSession, 'updateOne').resolves({ modifiedCount: 1 } as never);
 
       await ProjectService.softDelete(ORG_ID, OWNER_ID, project._id.toString());
 
-      // A batch read and one conditional write for it, until a read finds none left on the project.
+      // A batch read and, with no transaction, one conditional write per chat, until a read finds none left.
       expect(reads.callCount).to.equal(2);
-      const [unlink, chatBump] = bumps.chat.getCalls();
-      expect(unlink!.calledBefore(project.save.firstCall)).to.equal(true);
-      expect(unlink!.args.slice(0, 2)).to.deep.equal([
-        { _id: { $in: [chatId] }, projectId: new mongoose.Types.ObjectId(project._id) },
+      expect(unlink.calledBefore(project.save.firstCall)).to.equal(true);
+      expect(unlink.firstCall.args.slice(0, 2)).to.deep.equal([
+        { _id: chatId, projectId: new mongoose.Types.ObjectId(project._id) },
         { $unset: { projectId: '', projectVisibility: '' } },
       ]);
+      const [chatBump] = bumps.chat.getCalls();
       // The access versions move after the change: the chats the unlink took off the project, then the project.
       expect(chatBump?.args).to.deep.equal(BUMP(chatId));
       expect(project.save.calledBefore(bumps.project)).to.equal(true);
       expect(bumps.project.firstCall.args).to.deep.equal(BUMP(project._id));
       expect(project.isDeleted).to.equal(true);
       expect(project.deletedBy?.toString()).to.equal(OWNER_ID);
+    });
+  });
+
+  describe('unlinkProject without a transaction', () => {
+    it('returns exactly the chats it unlinked, not those another writer moved meanwhile', async () => {
+      const [unlinked, moved] = [new mongoose.Types.ObjectId(), new mongoose.Types.ObjectId()];
+      stubUnlinkReads([[{ _id: unlinked }, { _id: moved }]]);
+      // `moved` went to another project between the read and its write; afterwards nothing tells the two apart.
+      sinon.stub(ChatSession, 'updateOne').callsFake(((filter: { _id: unknown }) =>
+        Promise.resolve({ modifiedCount: String(filter._id) === String(unlinked) ? 1 : 0 })) as never);
+      sinon.stub(ChatSession, 'updateMany').resolves({ modifiedCount: 1 } as never);
+      const ids = await new MongoConversationRepository().unlinkProject(new mongoose.Types.ObjectId().toString());
+      expect(ids).to.deep.equal([String(unlinked)]);
     });
   });
 
@@ -1339,8 +1354,7 @@ describe('ProjectService', () => {
       expect(filter.members.$elemMatch.principalId.toString()).to.equal(MEMBER_ID);
       expect(update.$pull.members.principalId.toString()).to.equal(MEMBER_ID);
       // Only the projects the user was pulled from move their access version, after the pull.
-      const [bump] = bumps.project.getCalls();
-      expect(bump?.args).to.deep.equal(BUMP(memberOf));
+      expect(bumps.project.getCalls().map((c) => c.args)).to.deep.equal([BUMP(memberOf)]);
     });
 
     it('moves the version of a project already pulled when a later pull fails', async () => {

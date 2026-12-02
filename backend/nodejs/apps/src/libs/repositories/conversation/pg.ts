@@ -312,6 +312,8 @@ type PlanQuery = SessionListQuery & {
   agentKeysExcluded?: readonly string[];
   /** `archived` means what it says for a chat list too (`any`: no archive condition). */
   archivedAsGiven?: boolean;
+  /** Plain chats only, in a list of agent chats: no row. */
+  matchesNothing?: boolean;
 };
 
 export function planOf(q: PlanQuery, p: Params): Plan {
@@ -332,6 +334,7 @@ export function planOf(q: PlanQuery, p: Params): Plan {
   ];
   if (q.scope.kind === 'agent' && q.scope.agentKey)
     common.push(`s.agent_key = ${p.add(q.scope.agentKey)}`);
+  if (q.matchesNothing) common.push('FALSE');
   // a chat list defaults to unarchived unless its query says otherwise (`archivedAsGiven`)
   if (
     chat &&
@@ -582,6 +585,7 @@ function planQueryOf(
     userId,
     scope: chat ? { kind: 'chat' } : { kind: 'agent', agentKey: a.agentKey },
     anyKind: a.kind === 'any' && part.chatsOnly !== true,
+    matchesNothing: a.kind === 'agent' && part.chatsOnly === true,
     owned: a.owned,
     ...(chat
       ? { shared: a.shareRows || a.projectIds.length > 0 }
@@ -1377,6 +1381,11 @@ export class PgConversationRepository
           LIMIT $5`,
         [k.orgId, ids, owner, like, limits.sessions + 1],
       );
+      const sessionIds = words.rows
+        .slice(0, limits.sessions)
+        .map((r) => r.session_id);
+      // A chat its question already matched needs no answer: the answer cap is spent on the other chats only.
+      const matched = new Set(sessionIds);
       const answers = await k.query<{
         id: string;
         session_id: string;
@@ -1392,12 +1401,16 @@ export class PgConversationRepository
             AND (m.author_user_id IS NULL OR m.author_user_id = $3::text) AND (m.requested_by IS NULL OR m.requested_by = $3::text)
             AND m.message_type IN ('bot_response', 'error') AND m.content ILIKE $4
           ORDER BY m.id DESC LIMIT $5`,
-        [k.orgId, ids, owner, like, limits.answers],
+        [
+          k.orgId,
+          ids.filter((id) => !matched.has(id)),
+          owner,
+          like,
+          limits.answers,
+        ],
       );
       return {
-        sessionIds: words.rows
-          .slice(0, limits.sessions)
-          .map((r) => r.session_id),
+        sessionIds,
         truncated: words.rows.length > limits.sessions,
         answers: answers.rows.map((r) => ({
           _id: r.id,
@@ -1570,7 +1583,7 @@ export class PgConversationRepository
             -- An archived chat is listed only where the archive can open it: for its owner, and for the people an assistant
             -- chat is shared with, however the list reached it.
             AND (NOT s.is_archived OR s.user_id = $3::text
-              OR (s.session_type <> 'agent'
+              OR (s.session_type <> 'agent' AND s.is_shared
                   AND EXISTS (SELECT 1 FROM conversation.chat_session_members w WHERE w.org_id = $1 AND w.session_id = s.id AND w.user_id = $3::text)))
           ORDER BY s.id`,
         [

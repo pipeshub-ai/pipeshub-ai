@@ -129,6 +129,8 @@ export interface ProjectRepository {
    * access versions calls it.
    */
   bumpAclVersion(orgId: string, ids: string[]): Promise<void>;
+  /** Set where the store keeps no access versions: `bumpAclVersion` always refuses, so a change that needs it is refused first. */
+  readonly refusesAclVersions?: true;
   /**
    * Ids of live projects the person owns, belongs to (directly or through one of
    * `teamIds`), or can see because they are organisation-wide.

@@ -577,6 +577,7 @@ for (const bin of pgBins()) {
       it('stores and reads the tools an answer ran without on PostgreSQL alone, with no Mongoose call', async () => {
         const org = hexOrg();
         // Without a connection, any Mongoose query now throws instead of waiting.
+        const buffering: unknown = mongoose.get('bufferCommands');
         mongoose.set('bufferCommands', false);
         try {
           const sessionId = await conversation(org, hexOrg(), hexOrg(), leanWrite(org));
@@ -587,7 +588,7 @@ for (const bin of pgBins()) {
           expect(rows[1]!.dto.unavailableTools).to.deep.equal([UNAVAILABLE]);
           expect(rows[0]!.dto).to.not.have.property('unavailableTools');
         } finally {
-          mongoose.set('bufferCommands', true);
+          mongoose.set('bufferCommands', buffering as boolean);
         }
       });
 

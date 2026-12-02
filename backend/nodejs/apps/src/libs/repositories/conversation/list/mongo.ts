@@ -349,9 +349,13 @@ export async function findContentCandidates(
     // One more than the cap, to tell whether the search was cut short.
     { $limit: limits.sessions + 1 },
   ]);
+  const sessionIds = rows.slice(0, limits.sessions).map((r) => String(r._id));
+  // A chat its question already matched needs no answer: the answer cap is spent on the other chats only.
+  const matched = new Set(sessionIds);
   const answers = await ChatSessionMessage.find(
     asQueryFilter<IChatSessionMessageDocument>({
       ...matching,
+      sessionId: { $in: own.filter((id) => !matched.has(String(id))) },
       messageType: { $in: ANSWER_ROW_TYPES },
     }),
   )
@@ -361,7 +365,7 @@ export async function findContentCandidates(
     .lean()
     .exec();
   return {
-    sessionIds: rows.slice(0, limits.sessions).map((r) => String(r._id)),
+    sessionIds,
     truncated: rows.length > limits.sessions,
     answers: toPlain<ContentCandidates['answers']>(answers),
   };

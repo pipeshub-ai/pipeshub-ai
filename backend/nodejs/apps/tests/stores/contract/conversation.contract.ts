@@ -1355,6 +1355,10 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(titles((await list(org, reader, { scope: { access: access({ owned: false, shareRows: true }) }, archived: 'no' })).rows)).to.deep.equal(['shared']);
       expect(titles((await list(org, owner, { scope: { access: access({ kind: 'any' }) }, archived: 'no' })).rows)).to.deep.equal(['agent', 'in project', 'own', 'shared']);
       expect(titles((await list(org, owner, { scope: { access: access({ kind: 'any' }) }, archived: 'no', chatsOnly: true })).rows)).to.deep.equal(['in project', 'own', 'shared']);
+      // Plain chats only, in a list of agent chats: nothing, and nothing counted.
+      const noChats = await list(org, owner, { scope: { access: access({ kind: 'agent', agentKey: 'k' }) }, archived: 'no', chatsOnly: true }, { countCap: 10 });
+      expect(noChats.rows).to.deep.equal([]);
+      expect(noChats.total).to.equal(0);
       expect(titles((await list(org, owner, { scope: { access: access({ kind: 'agent', agentKey: 'k' }) }, archived: 'notTrue' })).rows)).to.deep.equal(['agent']);
       expect(titles((await list(org, reader, { scope: { access: access() }, archived: 'only' })).rows)).to.deep.equal(['archived']);
       expect((await list(org, reader, { scope: { access: access() }, archived: 'no' })).rows).to.deep.equal([]);
@@ -1374,7 +1378,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
     it('listConversations: each way keeps its own archive rule with `archived: any`, and a list of project chats only', async () => {
       const org = fx.newId(), owner = fx.newId(), reader = fx.newId(), project = fx.newId();
       const t = Date.now();
-      await open(org, owner, { title: 'project live', projectId: project, projectVisibility: 'project', lastActivityAt: t - 1 });
+      const live = await open(org, owner, { title: 'project live', projectId: project, projectVisibility: 'project', lastActivityAt: t - 1 });
       const archivedProject = await open(org, owner, { title: 'project archived', projectId: project, projectVisibility: 'project' });
       await repo.setArchived(CHAT, archivedProject._id, org, { by: owner });
       const sharedChat = await open(org, owner, { title: 'shared chat archived' });
@@ -1393,7 +1397,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const projectOnly = { access: access({ kind: 'any', owned: false, shareRows: false, projectIds: [project] }) };
       expect(titles((await list(org, reader, { scope: projectOnly, archived: 'any' })).rows)).to.deep.equal(['project live']);
       const words = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [{ scope: projectOnly, archived: 'any' }] }, 'hi', { sessions: 10, answers: 10 });
-      expect(words.sessionIds).to.have.length(1);
+      expect(words.sessionIds).to.deep.equal([live._id]);
       // The owner still lists their own archived chats.
       expect(titles((await list(org, owner, { scope: { access: access({ kind: 'any' }) }, archived: 'only' })).rows)).to.deep.equal([
         'project archived',
@@ -1429,6 +1433,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const capped = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [{ ...part, archived: 'any' }] }, 'budget', { sessions: 1, answers: 10 });
       expect(capped.sessionIds).to.have.length(1);
       expect((await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'absent', { sessions: 10, answers: 10 })).sessionIds).to.deep.equal([]);
+    });
+
+    it('findContentCandidates spends the answer cap only on chats their question did not match', async () => {
+      const org = fx.newId(), owner = fx.newId();
+      const answeredOnly = await open(org, owner, {}, userMsg('nothing here'));
+      const [older] = await repo.appendMessages(answeredOnly._id, org, [botMsg('the budget is 12', { requestedBy: owner })]);
+      const asked = await open(org, owner, {}, { ...userMsg('budget please'), authorUserId: owner });
+      await repo.appendMessages(asked._id, org, [botMsg('budget: 9', { requestedBy: owner })]);
+      const part: ConversationListPart = { scope: { access: access({ kind: 'any' }) }, archived: 'no' };
+      const found = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'budget', { sessions: 10, answers: 1 });
+      expect(found.sessionIds).to.deep.equal([asked._id]);
+      expect(found.answers.map((x) => x._id)).to.deep.equal([older!._id]);
     });
 
     it('listConversationUnion: one page over several parts, tagged by kind, with each part\'s count', async () => {
@@ -1537,6 +1553,9 @@ export function describeConversationContract(fx: ConversationFixture): void {
         (await repo.listVisibleSummaries(org, user, [chat._id, agentChat._id], [project], { access: viaProject })).map((r) => r.title);
       expect(await titles(reader), 'shared with them').to.deep.equal(['archived chat']);
       expect(await titles(member), 'another project member').to.deep.equal([]);
+      // A member row left on a chat that is no longer shared opens nothing, so it lists nothing either.
+      await repo.setSharing(CHAT, chat._id, { isShared: false, sharedWith: [{ userId: reader, accessLevel: 'read' }] });
+      expect(await titles(reader), 'no longer shared').to.deep.equal([]);
     });
 
     it('listMessages narrows to the message types asked for', async () => {

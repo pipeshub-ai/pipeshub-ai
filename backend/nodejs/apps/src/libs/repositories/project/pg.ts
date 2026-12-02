@@ -475,6 +475,8 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     return ids;
   }
 
+  readonly refusesAclVersions = true as const;
+
   // This store keeps no access versions (only an extended access policy keeps them, and it runs on MongoDB). Refused,
   // so a cached decision is never left keyed on a version that did not move.
   bumpAclVersion(): Promise<void> {
