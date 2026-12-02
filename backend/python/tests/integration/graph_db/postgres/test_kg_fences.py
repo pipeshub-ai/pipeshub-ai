@@ -810,9 +810,11 @@ async def test_a_batch_slower_than_the_staleness_touches_its_claim_while_it_runs
     assert job is not None
     task = asyncio.get_running_loop().create_task(restamp.run_batch(pg_db, org, job, "w1", batch=50, stale_ms=300))
     await asyncio.wait_for(enough.wait(), 60)                              # liveness only: any number of seconds is fine
+    held = list(touches)                                                  # the touches while the batch was held open: each kept the claim
     release.set()
     done, _ = await asyncio.wait_for(task, 60)
-    assert done and all(touches) and await marks(p, org) == 0
+    # A touch that lands after the batch's last one runs against its uncommitted row and may answer None; it says nothing about the claim while the batch ran.
+    assert done and len(held) >= 2 and all(held) and await marks(p, org) == 0
 
 
 async def test_a_row_whose_node_is_gone_keeps_its_mark_until_the_change_that_removes_it_has_been_projected(pg_db) -> None:
