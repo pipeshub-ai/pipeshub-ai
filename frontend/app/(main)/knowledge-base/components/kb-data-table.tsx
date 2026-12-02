@@ -466,6 +466,7 @@ export function KbDataTable({
           onDelete={_onDelete ? handleDeleteClick : undefined}
           onDownload={onDownload}
           hasCollectionContext={hasCollectionContext}
+          extraColumns={extraColumns}
         />
       ) : (
         <KbListView
