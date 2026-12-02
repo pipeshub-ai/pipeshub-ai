@@ -149,7 +149,7 @@ class TestRecordGroupLookup:
             record, gp, virtual_record_id="vrid-1"
         )
         assert result == "records/vrid-1"
-        gp.get_record_group_by_id.assert_awaited_once_with("grp-1")
+        gp.get_record_group_by_id.assert_awaited_once_with("grp-1", raise_on_error=True)
 
     @pytest.mark.asyncio
     async def test_group_found_falls_back_to_name_key(self) -> None:
@@ -305,7 +305,7 @@ class TestTransactionForwarding:
             "grp-1", transaction="tx-1", raise_on_error=True
         )
         gp.get_record_group_by_id.assert_awaited_once_with(
-            "grp-1", transaction="tx-1"
+            "grp-1", transaction="tx-1", raise_on_error=True
         )
 
     @pytest.mark.asyncio
@@ -324,7 +324,7 @@ class TestTransactionForwarding:
         gp.get_record_path_segments = AsyncMock(return_value=["Folder", "f.txt"])
         await build_hierarchical_storage_path(record, gp, transaction=None)
         gp.get_record_group_path.assert_awaited_once_with("grp-1", raise_on_error=True)
-        gp.get_record_group_by_id.assert_awaited_once_with("grp-1")
+        gp.get_record_group_by_id.assert_awaited_once_with("grp-1", raise_on_error=True)
         gp.get_record_path_segments.assert_awaited_once_with("rec-1", raise_on_error=True)
 
 
@@ -1273,6 +1273,27 @@ class TestGraphErrorsAreUnknownAncestry:
         with pytest.raises(RuntimeError, match="graph down"):
             await build_hierarchical_storage_path(
                 record, _FailingOnlyWhenAskedProvider(), virtual_record_id="vrid-1", transaction="tx-1",
+            )
+
+    @pytest.mark.asyncio
+    async def test_a_failed_group_name_lookup_inside_a_transaction_is_reraised(self) -> None:
+        record = _Record(record_group_id="grp-1", id=None, record_name="f.txt")
+
+        class _EmptyPath:
+            async def get_record_group_path(self, record_group_id, *, transaction=None, raise_on_error=False):
+                return []
+
+            async def get_record_group_by_id(self, record_group_id, *, transaction=None, raise_on_error=False):
+                if raise_on_error:
+                    raise RuntimeError("graph down")
+                return None
+
+            async def get_record_path_segments(self, record_id, *, transaction=None, raise_on_error=False):
+                return []
+
+        with pytest.raises(RuntimeError, match="graph down"):
+            await build_hierarchical_storage_path(
+                record, _EmptyPath(), virtual_record_id="vrid-1", transaction="tx-1",
             )
 
 

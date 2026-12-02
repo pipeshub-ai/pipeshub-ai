@@ -202,7 +202,7 @@ async def build_hierarchical_storage_path(
         else:
             try:
                 group = await graph_provider.get_record_group_by_id(
-                    record_group_id, **kwargs
+                    record_group_id, **path_kwargs
                 )
             except Exception as e:
                 return _lookup_failed(e, logger, "Could not fetch record group", transaction, virtual_record_id)
