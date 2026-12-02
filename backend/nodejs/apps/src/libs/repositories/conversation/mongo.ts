@@ -2490,6 +2490,7 @@ export class MongoConversationRepository implements ConversationRepository {
       state: ClosedShareRequestState;
       by?: readonly string[];
       notSince?: string | null;
+      quiet?: boolean;
     },
     tx?: Tx,
   ): Promise<string[]> {
