@@ -3096,15 +3096,17 @@ class EventProcessor:
             if reads_as_source_text(connector or doc.get("connectorName"), route, record_name) and file_content:
                 # A repository's file is source: its lines are kept as they are, whichever reader its type names.
                 # Like any repository text file, it is held to the code size limit and refused when binary.
-                if isinstance(file_content, (bytes, bytearray)) and (skip := repository_text_skip(bytes(file_content))) is not None:
-                    async for event in self.processor._skip_code_file(  # noqa: SLF001
-                        record_name, record_id, len(file_content), skip.skip_cause.value, skip.skip_reason,
+                lines_bytes = file_content.encode("utf-8") if isinstance(file_content, str) else bytes(file_content)
+                if (skip := repository_text_skip(lines_bytes)) is not None:
+                    async for event in self.processor._skip_code_file(
+                        record_name, record_id, len(lines_bytes), skip.skip_cause.value, skip.skip_reason,
                         org_id=org_id, virtual_record_id=virtual_record_id,
                     ):
                         if event.event == IndexingEvent.PARSING_COMPLETE:
-                            file_content = content_bytes = None
+                            file_content = content_bytes = lines_bytes = None
                         yield event
                     return
+                lines_bytes = None  # the copy made for the check is not held through the parse
                 async for event in self.processor.process_plain_text_document(
                     recordName=record_name,
                     recordId=record_id,
