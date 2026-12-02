@@ -126,3 +126,37 @@ def test_the_worker_projects_the_journal_through_the_helper() -> None:
     loops = [n for n in ast.walk(finished) if isinstance(n, (ast.For, ast.While))]
     assert loops == [], "run_claimed retries the projection itself instead of through the helper"
     assert "projectionError" in ast.unparse(finished)
+
+
+def test_a_read_that_hangs_is_cut_off_at_the_deadline_and_reported_as_the_journal_being_away() -> None:
+    async def hangs() -> str:
+        await asyncio.sleep(30)
+        return "never"
+
+    started = __import__("time").monotonic()
+    with pytest.raises(JournalUnavailable, match="did not answer"):
+        asyncio.run(retry.read_when_journal_returns(hangs, deadline_s=0.3, interval_s=0.05))
+    assert __import__("time").monotonic() - started < 2
+
+
+def test_a_hanging_read_after_an_away_one_raises_the_away_error() -> None:
+    calls: list[int] = []
+
+    async def read() -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise JournalUnavailable("journal unreachable: ReadError")
+        await asyncio.sleep(30)
+        return "never"
+
+    with pytest.raises(JournalUnavailable, match="ReadError"):
+        asyncio.run(retry.read_when_journal_returns(read, deadline_s=0.3, interval_s=0.05))
+
+
+def test_a_drain_that_cancels_the_projection_still_records_a_disposition() -> None:
+    tree = ast.parse((FAULT / "worker.py").read_text())
+    run_claimed = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "run_claimed")
+    handlers = [h for h in ast.walk(run_claimed) if isinstance(h, ast.ExceptHandler) and "CancelledError" in ast.unparse(h.type)]
+    assert len(handlers) == 1
+    body = ast.unparse(ast.Module(handlers[0].body, []))
+    assert "fsync_append" in body and "projectionError" in body and isinstance(handlers[0].body[-1], ast.Raise)

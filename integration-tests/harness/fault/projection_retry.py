@@ -46,12 +46,19 @@ async def read_when_journal_returns(
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> T:
     """``read()``'s result; an ``away`` failure is retried until ``deadline_s`` has passed, then the last one is
-    raised. Any other exception is raised at once."""
+    raised. Any other exception is raised at once. A read still running at the deadline is cut off and counts as the
+    journal being away."""
     started = clock()
+    last: Exception | None = None
     while True:
+        left = deadline_s - (clock() - started)
         try:
-            return await read()
-        except away:
-            if clock() - started + interval_s > deadline_s:
-                raise
+            # One attempt gets what is left of the deadline, so a slow read cannot outlast the checker's wait.
+            return await asyncio.wait_for(read(), timeout=max(left, 0.0))
+        except away as exc:
+            last = exc
+        except TimeoutError:
+            raise last or JournalUnavailable(f"journal did not answer within {deadline_s:g} s") from None
+        if clock() - started + interval_s > deadline_s:
+            raise last
         await sleep(interval_s)

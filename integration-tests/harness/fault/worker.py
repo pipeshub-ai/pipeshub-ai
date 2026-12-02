@@ -382,6 +382,11 @@ class RecordingDriver(RunDriver):
             record["projection"] = await read_when_journal_returns(lambda: project_journal(self.journal, claim))
         except Exception as exc:  # reported by the checker as a failed projection
             record["projectionError"] = f"{type(exc).__name__}: {exc}"
+        except asyncio.CancelledError:
+            # The worker's drain (30 s) cut the wait short: say so, so the checker names it instead of timing out.
+            record["projectionError"] = "CancelledError: the worker's drain interrupted the projection"
+            fsync_append("dispositions.jsonl", record)
+            raise
         fsync_append("dispositions.jsonl", record)
         return done
 
