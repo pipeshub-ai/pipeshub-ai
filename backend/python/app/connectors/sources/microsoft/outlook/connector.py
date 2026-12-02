@@ -120,6 +120,9 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     close_graph_client,
     graph_stream_error,
     iter_graph_stream,
+    mail_author,
+    mail_sender,
+    mail_sent_at,
     mail_thread_ref,
     notify_sync_outcome,
     open_graph_stream,
@@ -141,6 +144,7 @@ from app.models.entities import (
     RecordGroup,
     RecordGroupType,
     RecordType,
+    SourcePerson,
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.microsoft.microsoft import (
@@ -1454,9 +1458,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
 
-            # Extract sender
-            from_obj = post.from_
-            sender_email = self._extract_email_from_recipient(from_obj) if from_obj else ''
+            sender_email = mail_sender(post.from_)
 
             # Get thread topic as subject
             thread_topic = thread.topic
@@ -1611,6 +1613,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                         extension=extension,
                         is_dependent_node=True,
                         parent_node_id=parent_post_record_id,
+                        authored_by=mail_author(mail_sender(post.from_)),
                     )
 
                     if not self.indexing_filters.is_enabled(IndexingFilterKey.ATTACHMENTS, default=True):
@@ -2595,7 +2598,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 origin=OriginTypes.CONNECTOR,
                 connector_name=Connectors.OUTLOOK,
                 connector_id=self.connector_id,
-                source_created_at=datetime_to_epoch_ms(message.created_date_time),
+                source_created_at=mail_sent_at(message),
                 source_updated_at=datetime_to_epoch_ms(message.last_modified_date_time),
                 weburl=message.web_link or '',
                 mime_type=MimeTypes.HTML.value,
@@ -2605,7 +2608,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 inherit_permissions=True,
                 preview_renderable=False,
                 subject=message.subject or OutlookDefaults.SUBJECT,
-                from_email=self._extract_email_from_recipient(message.from_),
+                from_email=mail_sender(message.from_),
                 to_emails=[self._extract_email_from_recipient(r) for r in (message.to_recipients or [])],
                 cc_emails=[self._extract_email_from_recipient(r) for r in (message.cc_recipients or [])],
                 bcc_emails=[self._extract_email_from_recipient(r) for r in (message.bcc_recipients or [])],
@@ -2678,6 +2681,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         parent_node_id: str,
         existing_record: Record | None = None,
         parent_weburl: str | None = None,
+        author: SourcePerson | None = None,
     ) -> FileRecord | None:
         """Helper method to create a FileRecord from an attachment.
 
@@ -2746,6 +2750,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             extension=extension,
             is_dependent_node=True,
             parent_node_id=parent_node_id,
+            authored_by=author,
         )
 
         # Apply indexing filter for attachment records
@@ -2814,6 +2819,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     parent_node_id,
                     existing_record,
                     parent_weburl,
+                    author=mail_author(mail_sender(message.from_)),
                 )
 
                 # Skip if attachment was filtered out (e.g., no content_type)
@@ -3841,7 +3847,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 self.logger.warning(f"GROUP_MAIL attachment {attachment_id} has no parent post ID")
                 return None
 
-            parent_record = await self.data_entities_processor.get_record_by_external_id(
+            # Typed, for the post's sender (the attachment's author).
+            parent_record = await self.data_entities_processor.get_typed_record_by_external_id(
                 self.connector_id, post_id
             )
 
@@ -3917,6 +3924,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 extension=extension,
                 is_dependent_node=True,
                 parent_node_id=parent_record.id,
+                authored_by=mail_author(getattr(parent_record, "from_email", None)),
             )
 
             # Apply indexing filter
@@ -4052,6 +4060,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 parent_mail.id,
                 existing_record=record,
                 parent_weburl=parent_weburl,
+                author=mail_author(mail_sender(message.from_)),
             )
 
             # Return None if attachment was filtered out
