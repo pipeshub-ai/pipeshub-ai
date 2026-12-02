@@ -3922,6 +3922,20 @@ class TestGetUsers:
         tx_store.get_users.assert_awaited_once_with("org-1", active=True, raise_on_error=False)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("raise_on_error", [False, True])
+    async def test_get_all_users_reads_the_inactive_ones_too(self, raise_on_error: bool) -> None:
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        mock_users = [User(email="on@test.com"), User(email="off@test.com")]
+        tx_store.get_users.return_value = mock_users
+
+        result = await proc.get_all_users(raise_on_error=raise_on_error)
+
+        assert result == mock_users
+        tx_store.get_users.assert_awaited_once_with("org-1", active=False, raise_on_error=raise_on_error)
+
+    @pytest.mark.asyncio
     async def test_get_all_app_users(self):
         """Returns app users for a connector."""
         proc = _make_processor()
