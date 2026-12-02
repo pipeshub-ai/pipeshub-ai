@@ -1127,6 +1127,10 @@
     "askAnything": "Zeptejte se na cokoli...",
     "askOrSearchWorkspace": "Zeptejte se nebo vyhledejte cokoli v {{workspace}}...",
     "askAboutPaste": "Zeptejte se na vložený obsah...",
+    "hints": {
+      "sources": "Napište @ a prohledejte kolekci nebo aplikaci",
+      "commands": "Napište / a zobrazte příkazy"
+    },
     "quick": "Rychlý",
     "listening": "Poslouchám...",
     "voiceInputNotSupported": "Hlasový vstup není v tomto prohlížeči podporován",

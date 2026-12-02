@@ -1067,6 +1067,10 @@
     "askAnything": "隨時提問...",
     "askOrSearchWorkspace": "在 {{workspace}} 中提問或搜尋任何內容...",
     "askAboutPaste": "針對貼上的內容提問...",
+    "hints": {
+      "sources": "輸入 @ 搜尋集合或應用程式",
+      "commands": "輸入 / 查看指令"
+    },
     "sendMessage": "傳送訊息",
     "quick": "快速",
     "listening": "聆聽中...",
