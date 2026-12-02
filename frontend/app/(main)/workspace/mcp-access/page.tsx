@@ -9,6 +9,7 @@ import { SettingsPageContainer } from '@/app/(main)/workspace/components/setting
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { McpAccessApi, type McpAccessPolicy, type McpAccessTool } from './api';
@@ -165,12 +166,9 @@ export default function McpAccessPage() {
       setSaved(stored);
       setForm(stored);
       addToast({ variant: 'success', title: t('workspace.mcpAccess.toasts.saveSuccess') });
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.mcpAccess.toasts.saveError'),
-        description: t('workspace.mcpAccess.toasts.saveErrorDescription'),
-      });
+    } catch (err: unknown) {
+      // A quiet call: this toast is the only place the server's reason shows.
+      toastApiFailure(err, t('workspace.mcpAccess.toasts.saveError'));
     } finally {
       setIsSaving(false);
     }

@@ -472,6 +472,7 @@
       "enterPipeshub": "Vstoupit do PipesHub",
       "finishing": "Dokončování…",
       "finishFailed": "Nastavení se nepodařilo dokončit. Zkontrolujte připojení a zkuste to znovu.",
+      "finishFailedTitle": "Nastavení se nepodařilo dokončit",
       "saveLlmFirst": "Pro pokračování nejprve uložte krok Model AI"
     },
     "save": "Uložit",
@@ -560,6 +561,7 @@
     "emptyShared": "Zatím s vámi nikdo nic nesdílel",
     "emptySharedHint": "Artefakty, které s vámi sdílejí vaši kolegové, se zobrazí zde.",
     "notAvailable": "Tento artefakt již není k dispozici",
+    "openFailed": "Tento artefakt se nepodařilo otevřít",
     "deleteTitle": "Smazat artefakt?",
     "deleteConfirmMessage": "\"{{name}}\" a všechny jeho verze budou trvale smazány. Chaty, které jej zobrazují, jej označí jako již nedostupný.",
     "deleteSuccess": "\"{{name}}\" smazáno",
@@ -837,6 +839,7 @@
       "body": "Tuto část stránky se nepodařilo zobrazit. Zkuste to znovu nebo se vraťte do chatu.",
       "retry": "Zkusit znovu",
       "goToChat": "Přejít do chatu",
+      "reference": "Reference: {{digest}}",
       "notFoundTitle": "Stránka nenalezena",
       "notFoundBody": "Tato stránka neexistuje nebo byla přesunuta."
     },
@@ -1049,7 +1052,8 @@
     "selectionActionsNotice": "Indexovat jako první",
     "selectionActionsNoticeEnterprise": "Výběr, které vybrané položky se indexují jako první, je součástí edice Enterprise.",
     "uploadExtrasNotice": "Indexovat tyto soubory jako první",
-    "uploadExtrasNoticeEnterprise": "Výběr, které nahrané soubory se indexují jako první, je součástí edice Enterprise."
+    "uploadExtrasNoticeEnterprise": "Výběr, které nahrané soubory se indexují jako první, je součástí edice Enterprise.",
+    "replaceFileWrongType": "Vyberte soubor .{{extension}}, kterým tento soubor nahradíte."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -1071,6 +1075,37 @@
     "record": "záznam"
   },
   "chat": {
+    "promptLibrary": {
+      "title": "Knihovna promptů",
+      "newTitle": "Nový prompt",
+      "editTitle": "Upravit prompt",
+      "mine": "Moje prompty",
+      "org": "Prompty organizace",
+      "new": "Nový prompt",
+      "saveDraft": "Uložit aktuální text",
+      "search": "Hledat prompty",
+      "nameLabel": "Název",
+      "textLabel": "Prompt",
+      "save": "Uložit",
+      "cancel": "Zrušit",
+      "close": "Zavřít",
+      "edit": "Upravit",
+      "delete": "Smazat",
+      "publish": "Publikovat",
+      "unpublish": "Zrušit publikování",
+      "published": "Publikováno",
+      "insert": "Použít prompt: {{title}}",
+      "confirmDelete": "Trvale smazat tento prompt?",
+      "confirmPublish": "Tento text uvidí všichni ve vaší organizaci. Zkontrolujte, že neobsahuje tajné údaje.",
+      "confirmUnpublish": "Nastavit tento prompt znovu jako soukromý?",
+      "confirmUnpublishOthers": "Prompt se vrátí osobě, která ho vytvořila, a vy ho už neuvidíte.",
+      "emptyMine": "Zatím nemáte žádné uložené prompty.",
+      "emptyOrg": "Zatím nebyly publikovány žádné prompty.",
+      "noMatches": "Žádné odpovídající prompty.",
+      "loadFailed": "Prompty se nepodařilo načíst.",
+      "retry": "Zkusit znovu",
+      "loadMore": "Načíst další"
+    },
     "answerReady": {
       "title": "Odpověď je připravena",
       "open": "Otevřít chat",
@@ -1093,10 +1128,17 @@
     "askAnything": "Zeptejte se na cokoli...",
     "askOrSearchWorkspace": "Zeptejte se nebo vyhledejte cokoli v {{workspace}}...",
     "askAboutPaste": "Zeptejte se na vložený obsah...",
+    "hints": {
+      "sources": "Napište @ a prohledejte kolekci nebo aplikaci",
+      "commands": "Napište / a zobrazte příkazy"
+    },
     "quick": "Rychlý",
     "listening": "Poslouchám...",
     "voiceInputNotSupported": "Hlasový vstup není v tomto prohlížeči podporován",
     "voiceError": "Nepodařilo se získat přístup k mikrofonu",
+    "voiceTranscriptionFailed": "Vaši řeč se nepodařilo převést na text. Zkuste to znovu.",
+    "voiceTooLong": "Nahrávka je příliš dlouhá na přepis. Nahrajte kratší zprávu.",
+    "voiceFailed": "Hlasový vstup se kvůli chybě zastavil. Zkuste to znovu.",
     "noModelsAvailable": "Zatím nejsou nakonfigurovány žádné modely AI",
     "modelUnavailableGroup": "Nedostupné: vaše organizace povoluje tento model jen některým skupinám",
     "failedToLoadModels": "Nepodařilo se načíst modely AI",
@@ -1566,7 +1608,8 @@
         "instructionsPlaceholder": "Pokyny, které má asistent v tomto projektu vždy dodržovat (nepovinné)",
         "create": "Vytvořit projekt",
         "creating": "Vytváření…",
-        "nameRequired": "Název je povinný"
+        "nameRequired": "Název je povinný",
+        "createFailed": "Projekt se nepodařilo vytvořit. Zkuste to znovu."
       },
       "workspace": {
         "failedToLoad": "Nepodařilo se načíst tento projekt",
@@ -1584,6 +1627,7 @@
         "uploading": "Nahrávání…",
         "noFiles": "Zatím žádné soubory",
         "removeFile": "Odebrat soubor",
+        "removeFileFailed": "Soubor se nepodařilo odebrat",
         "connectorsTitle": "Konektory",
         "connectorsSubtitle": "Chaty v tomto projektu prohledávají pouze tyto konektory.",
         "noConnectorsAvailable": "Zatím nejsou k dispozici žádné konektory k přidání.",
@@ -1782,7 +1826,8 @@
       "pasteMeta_few": "{{count}} řádky · {{chars}} znaků",
       "pasteMeta_many": "{{count}} řádku · {{chars}} znaků",
       "pasteMeta_other": "{{count}} řádků · {{chars}} znaků",
-      "pasteChipLabel": "{{label}}, {{meta}}. Otevřít ke čtení."
+      "pasteChipLabel": "{{label}}, {{meta}}. Otevřít ke čtení.",
+      "notUsedInSearch": "Vyhledávání přílohy nepoužívá, proto vaše soubory nebyly zahrnuty."
     },
     "voiceSttNotConfigured": "Pro povolení hlasového vstupu nakonfigurujte v nastavení Modely AI model pro převod řeči na text (STT).",
     "voiceSttLoading": "Zjišťování možností rozpoznávání řeči…",
@@ -2363,7 +2408,8 @@
       "show": "Zobrazit nástroje vybrané z {{name}}",
       "remove": "Odebrat nástroje vybrané z {{name}}",
       "unknown": "Nástroje"
-    }
+    },
+    "copyFailed": "Kopírování se nezdařilo. Vyberte text a zkopírujte ho ručně."
   },
   "workspaceMenu": {
     "appearance": "Vzhled",
@@ -2593,7 +2639,11 @@
         "cancelPartialError_one": "Nepodařilo se zrušit {{count}} pozvánku",
         "cancelPartialError_few": "Nepodařilo se zrušit {{count}} pozvánky",
         "cancelPartialError_many": "Nepodařilo se zrušit {{count}} pozvánky",
-        "cancelPartialError_other": "Nepodařilo se zrušit {{count}} pozvánek"
+        "cancelPartialError_other": "Nepodařilo se zrušit {{count}} pozvánek",
+        "andMore_one": "a {{count}} další",
+        "andMore_few": "a {{count}} další",
+        "andMore_many": "a {{count}} dalšího",
+        "andMore_other": "a {{count}} dalších"
       },
       "inviteDisabledSmtp": "SMTP není nakonfigurováno. Před pozváním uživatelů nastavte e-mail.",
       "bulkLabel": "Uživatelé"
@@ -2915,6 +2965,8 @@
         "addUsersLabel": "Přidat členy",
         "addUsersPlaceholder": "Vyhledejte nebo vyberte uživatele, které chcete do tohoto týmu přidat",
         "remove": "Odebrat",
+        "removeAria": "Odebrat {{name}}",
+        "undoRemoveAria": "Vrátit odebrání {{name}}",
         "undo": "Vrátit zpět",
         "saveSuccess": "Tým aktualizován!",
         "saveSuccessDescription": "Změny týmu '{{name}}' byly úspěšně uloženy",
@@ -3652,7 +3704,9 @@
         "openPersonalActionsCta": "Otevřít Moje akce"
       },
       "errors": {
-        "instanceNameRequired": "Zadejte název instance."
+        "instanceNameRequired": "Zadejte název instance.",
+        "schemaLoadFailed": "Nepodařilo se načíst pole nastavení pro {{name}}. Zavřete okno a zkuste to znovu.",
+        "savedSettingsLoadFailed": "Uložené nastavení této akce se nepodařilo načíst. Zavřete okno a zkuste to znovu."
       },
       "validation": {
         "fieldRequired": "Pole {{field}} je povinné",
@@ -3713,7 +3767,10 @@
       "assistantChat": "Chat s asistentem",
       "agents": "Agenti",
       "showMore": "Zobrazit více",
-      "moreAgents": "Další agenti"
+      "moreAgents": "Další agenti",
+      "loadListError": "Archivované chaty se nepodařilo načíst.",
+      "loadConversationError": "Tento chat se nepodařilo načíst.",
+      "searchError": "Archivované chaty se nepodařilo prohledat."
     },
     "general": {
       "subtitle": "Obecné informace o vaší společnosti",
@@ -3924,8 +3981,7 @@
       "loadError": "Nastavení přístupu MCP se nepodařilo načíst. Zkuste stránku načíst znovu.",
       "toasts": {
         "saveSuccess": "Nastavení přístupu MCP uloženo",
-        "saveError": "Nastavení přístupu MCP se nepodařilo uložit",
-        "saveErrorDescription": "Zkontrolujte připojení a zkuste to znovu."
+        "saveError": "Nastavení přístupu MCP se nepodařilo uložit"
       },
       "status": {
         "on": "Zapnuto · nabízeno {{offered}} z {{total}} nástrojů",
@@ -3984,7 +4040,6 @@
         "saveSuccess": "Limit velikosti nahrávaných souborů byl uložen",
         "saveSuccessDescription": "Limit můžete kdykoli později změnit",
         "saveError": "Nepodařilo se aktualizovat nastavení Labs",
-        "saveErrorDescription": "Došlo k chybě",
         "discardSuccess": "Úpravy byly zahozeny",
         "discardSuccessDescription": "Vaše změny byly vráceny zpět"
       },
@@ -4032,7 +4087,8 @@
       "conflict": {
         "message": "Během vašich úprav změnil Labs někdo jiný. Stránka teď ukazuje, co uložil, a vaše neuložené změny jsou zachovány navrch. Zkontrolujte je a uložte znovu.",
         "badge": "Změněno někým jiným"
-      }
+      },
+      "loadError": "Nastavení Labs se nepodařilo načíst. Zkuste to znovu."
     },
     "authentication": {
       "loading": "Načítání nastavení ověřování…",
@@ -4757,7 +4813,7 @@
       },
       "teamVisibilityDialog": {
         "title": "Tato data uvidí všichni ve vaší organizaci",
-        "noPermissions": "V Community Edition konektor {{name}} neuplatňuje oprávnění. Vše, co týmový konektor synchronizuje, může prohledávat kdokoli ve vaší organizaci.",
+        "noPermissions": "Konektor {{name}} neuplatňuje oprávnění. Vše, co týmový konektor synchronizuje, může prohledávat kdokoli ve vaší organizaci.",
         "usePersonal": "Pokud tato data potřebujete jen pro sebe, nastavte místo toho osobní konektor. Týmový konektor používejte jen pro data, která smí číst celá organizace.",
         "teamOnly": "{{name}} je k dispozici pouze jako týmový konektor. Připojte ho jen k datům, která smí číst celá organizace, a dejte mu přihlašovací údaje, které nemohou číst nic jiného.",
         "cancel": "Zrušit",
@@ -5410,8 +5466,7 @@
         "deletedDescription": "{{name}} byl odstraněn.",
         "deleteError": "Nepodařilo se smazat bota",
         "updateError": "Nepodařilo se aktualizovat bota",
-        "createError": "Nepodařilo se vytvořit bota",
-        "credentialsError": "Zkontrolujte prosím své přihlašovací údaje a zkuste to znovu."
+        "createError": "Nepodařilo se vytvořit bota"
       },
       "configPanel": {
         "title": "Konfigurace bota",
@@ -5520,6 +5575,7 @@
         "toggleError": "Nepodařilo se aktualizovat dostupnost dovednosti",
         "deleted": "Dovednost \"{{name}}\" byla smazána",
         "deleteError": "Nepodařilo se smazat dovednost",
+        "deleteInUse": "Je přiřazen k: {{names}}. Smažte ho znovu, aby se od nich odebral, nebo ho místo toho označte jako zastaralý.",
         "imported": "Dovednost \"{{name}}\" byla importována",
         "importError": "Nepodařilo se importovat dovednost",
         "resourceAdded": "Zdrojový soubor byl přidán",
@@ -5788,8 +5844,7 @@
         "saved": "Prompt byl uložen",
         "savedDescription": "Systémový prompt byl aktualizován",
         "discarded": "Změny byly zahozeny",
-        "discardedDescription": "Vaše úpravy byly vráceny zpět",
-        "saveErrorDescription": "Nepodařilo se uložit prompt"
+        "discardedDescription": "Vaše úpravy byly vráceny zpět"
       },
       "heading": "Vlastní systémový prompt",
       "systemPrompt": "Systémový prompt",
@@ -5837,7 +5892,11 @@
         "saved": "Nastavení vyhledávání na webu bylo uloženo",
         "savedDescription": "Vaše změny byly úspěšně použity.",
         "oneProviderOnly": "Aktivní může být vždy jen jeden poskytovatel vyhledávání na webu",
-        "settingError": "Nepodařilo se aktualizovat nastavení"
+        "settingError": "Nepodařilo se aktualizovat nastavení",
+        "setDefaultError": "Výchozího poskytovatele se nepodařilo nastavit",
+        "deleteError": "Poskytovatele se nepodařilo smazat",
+        "saveProviderError": "Poskytovatele se nepodařilo uložit.",
+        "configureFirst": "Nejprve nastavte {{provider}}"
       },
       "disabledReasons": {
         "notConfigured": "Před povolením tohoto poskytovatele jej nejprve nakonfigurujte.",
@@ -5868,7 +5927,8 @@
       "notSetUp": {
         "title": "Vyhledávání na webu zatím není nastaveno.",
         "description": "Vyberte níže poskytovatele a zapněte ho. Do té doby nikdo ve vaší organizaci nemůže v chatu vyhledávat na webu."
-      }
+      },
+      "loadError": "Nastavení vyhledávání na webu se nepodařilo načíst."
     },
     "profile": {
       "subtitle": "Zde spravujete všechny údaje svého osobního profilu",
@@ -5928,7 +5988,9 @@
         "validate": "Ověřit",
         "validSuccess": "Adresa {{email}} je platná. Pokračujte k zaslání ověřovacího odkazu.",
         "sending": "Odesílání…",
-        "sendVerification": "Odeslat ověřovací odkaz"
+        "sendVerification": "Odeslat ověřovací odkaz",
+        "mailFailed": "Ověřovací odkaz se nepodařilo odeslat na {{email}}. Zkuste to znovu za několik minut.",
+        "sendError": "Ověřovací odkaz se nepodařilo odeslat. Zkuste to prosím znovu."
       },
       "changePassword": {
         "title": "Změnit heslo",
@@ -6716,6 +6778,7 @@
     "agentCreated": "Agent byl vytvořen",
     "dismiss": "Zavřít",
     "saveFailed": "Uložení se nezdařilo",
+    "resourcesLoadFailed": "Modely, dovednosti a nástroje editoru se nepodařilo načíst.",
     "deleteAgentFailed": "Agenta se nepodařilo smazat",
     "svcAcctEnableFailed": "Režim servisního agenta se nepodařilo zapnout.",
     "svcAcctNameRequired": "Před zapnutím režimu servisního agenta zadejte název agenta.",
@@ -7599,6 +7662,30 @@
       "questionNoneIn": "Hledal jsem v {{places}} a o „{{subject}}“ jsem nic nenašel. Jak mám pokračovat?"
     }
   },
+  "apiError": {
+    "cancelled": "Požadavek byl zrušen.",
+    "timedOut": "Vypršel časový limit požadavku. Zkuste to prosím znovu.",
+    "network": "Chyba sítě. Zkontrolujte prosím připojení.",
+    "sessionExpired": "Relace vypršela. Přihlaste se prosím znovu.",
+    "forbidden": "K této akci nemáte oprávnění.",
+    "notFound": "Požadovaný prostředek nebyl nalezen.",
+    "invalidRequest": "Neplatný požadavek. Zkontrolujte prosím zadané údaje.",
+    "uploadTooLarge": "Nahrávaný obsah je příliš velký. Zkuste menší soubor nebo méně souborů.",
+    "conflict": "Došlo ke konfliktu. Zkuste to prosím znovu.",
+    "busy": "PipesHub je teď vytížený. Zkuste to prosím znovu za několik sekund.",
+    "busyIn_one": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekundu.",
+    "busyIn_few": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekundy.",
+    "busyIn_many": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekundy.",
+    "busyIn_other": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekund.",
+    "serverError": "Chyba serveru. Zkuste to prosím znovu později.",
+    "unexpected": "Došlo k neočekávané chybě.",
+    "paymentRequired": "Vyžaduje to změnu tarifu nebo fakturace. Obraťte se na správce pracovního prostoru.",
+    "gone": "Toto už není k dispozici.",
+    "preconditionFailed": "Od otevření se to změnilo. Obnovte stránku a zkuste to znovu.",
+    "unsupportedMediaType": "Tento typ souboru nebo obsahu není podporován.",
+    "notImplemented": "Server to zatím nepodporuje.",
+    "uploadFailed": "Nahrání se nepodařilo. Zkuste to prosím znovu, a pokud se to nedaří, obraťte se na správce."
+  },
   "errorToast": {
     "reconnecting": "Znovu se připojuje…",
     "reconnectingDescription": "Právě nemůžeme zkontrolovat vaše přihlášení. Zůstáváte přihlášeni. Několik minut to budeme zkoušet znovu, potom až se vrátíte nebo znovu připojíte.",
@@ -7621,7 +7708,8 @@
     "serverErrorDescription": "Server to nedokázal dokončit. Zkuste to za chvíli znovu. Pokud se to opakuje, kontaktujte správce pracovního prostoru.",
     "timedOutDescription": "Server odpovídal příliš dlouho. Zkuste to znovu.",
     "somethingWentWrongDescription": "Nepovedlo se to. Zkuste to znovu. Pokud se to opakuje, kontaktujte správce pracovního prostoru.",
-    "serverBusyDescription": "Chvíli počkejte a zkuste to znovu."
+    "serverBusyDescription": "Chvíli počkejte a zkuste to znovu.",
+    "withReference": "{{message}} Reference: {{requestId}}"
   },
   "loading": {
     "default": "Načítání…",
@@ -7914,7 +8002,9 @@
     "peopleCanSee_few": "Tento chat vidí {{count}} osoby",
     "peopleCanSee_many": "Tento chat vidí {{count}} osoby",
     "peopleCanSee_other": "Tento chat vidí {{count}} osob",
-    "loadingPeople": "Načítání lidí…"
+    "loadingPeople": "Načítání lidí…",
+    "membersLoadFailed": "Nepodařilo se načíst, kdo má přístup.",
+    "membersRetry": "Zkusit znovu"
   },
   "demoData": {
     "badge": {
@@ -8291,6 +8381,7 @@
       "tryAgain": "Zkusit znovu",
       "offering": "Instalace: {{offering}}",
       "rulesVersion": "pravidla {{version}}",
+      "reference": "Reference: {{id}}",
       "conflict": "Někdo to uložil poté, co jste to otevřeli. Načtěte stránku znovu, abyste viděli jeho změnu."
     },
     "my": {
@@ -8434,7 +8525,14 @@
           "models": "Žádný z AI modelů vaší organizace nelze použít pro: {{engines}}.",
           "labs": "Agent harness je v Labs vypnutý."
         },
-        "unknown": "Teď to nešlo zkontrolovat. Nejde o selhání; zkuste to znovu tlačítkem Zkontrolovat znovu.",
+        "unknown": "Teď to nešlo zkontrolovat. Zkuste to znovu tlačítkem Zkontrolovat znovu.",
+        "reason": {
+          "code_execution_off": "Spouštění kódu je na tomto serveru vypnuté, takže enginy pro kód nemají sandbox. Zapněte ho podle postupu níže, nebo požádejte správce serveru.",
+          "no_sandbox_broker": "Tento server spouští kód bez sandbox brokeru, a enginy pro kód ho potřebují.",
+          "needs_engine_sandbox": "Nejdřív je potřeba sandbox enginů.",
+          "broker_unreachable": "Nepodařilo se spojit se sandbox brokerem. Zkuste to znovu tlačítkem Zkontrolovat znovu. Pokud enginy pro kód na tomto serveru nikdy nastavené nebyly, zapne je jeho správce příkazem ./install.sh --enable-engines.",
+          "broker_unreachable_short": "Nepodařilo se spojit se sandbox brokerem. Zkuste to znovu tlačítkem Zkontrolovat znovu."
+        },
         "copyCommand": "Kopírovat příkaz",
         "copied": "Příkaz zkopírován",
         "copyFailed": "Příkaz nešlo zkopírovat. Označte ho a zkopírujte sami.",

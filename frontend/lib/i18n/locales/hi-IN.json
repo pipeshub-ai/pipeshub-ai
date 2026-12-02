@@ -347,6 +347,7 @@
       "enterPipeshub": "Pipeshub में प्रवेश करें",
       "finishing": "समाप्त हो रहा है…",
       "finishFailed": "सेटअप पूरा नहीं हो सका। अपना कनेक्शन जाँचें और फिर से कोशिश करें।",
+      "finishFailedTitle": "सेटअप पूरा नहीं हो सका",
       "saveLlmFirst": "जारी रखने के लिए पहले AI मॉडल चरण सहेजें"
     },
     "save": "सहेजें",
@@ -433,6 +434,7 @@
     "emptyShared": "अभी तक आपके साथ कुछ साझा नहीं किया गया",
     "emptySharedHint": "आपके साथी जो आर्टिफैक्ट आपके साथ साझा करेंगे, वे यहाँ दिखाई देंगे।",
     "notAvailable": "यह आर्टिफैक्ट अब उपलब्ध नहीं है",
+    "openFailed": "यह आर्टिफ़ैक्ट खोला नहीं जा सका",
     "deleteTitle": "आर्टिफैक्ट हटाएँ?",
     "deleteConfirmMessage": "\"{{name}}\" और इसके सभी संस्करण स्थायी रूप से हटा दिए जाएँगे। जिन चैट में यह दिखता है, वे इसे अब उपलब्ध नहीं के रूप में दिखाएँगी।",
     "deleteSuccess": "\"{{name}}\" हटा दिया गया",
@@ -706,6 +708,7 @@
       "body": "पेज का यह हिस्सा दिखाया नहीं जा सका। फिर से कोशिश करें, या चैट पर वापस जाएँ।",
       "retry": "फिर से कोशिश करें",
       "goToChat": "चैट पर जाएँ",
+      "reference": "संदर्भ: {{digest}}",
       "notFoundTitle": "पेज नहीं मिला",
       "notFoundBody": "यह पेज मौजूद नहीं है या हटा दिया गया है।"
     },
@@ -903,7 +906,8 @@
     "selectionActionsNotice": "पहले इंडेक्स करें",
     "selectionActionsNoticeEnterprise": "चुनी गई आइटम में से किन्हें पहले इंडेक्स करना है, यह चुनना Enterprise Edition का हिस्सा है।",
     "uploadExtrasNotice": "इन फ़ाइलों को पहले इंडेक्स करें",
-    "uploadExtrasNoticeEnterprise": "कौन-से अपलोड पहले इंडेक्स हों, यह चुनना Enterprise Edition का हिस्सा है।"
+    "uploadExtrasNoticeEnterprise": "कौन-से अपलोड पहले इंडेक्स हों, यह चुनना Enterprise Edition का हिस्सा है।",
+    "replaceFileWrongType": "इस फ़ाइल को बदलने के लिए कोई .{{extension}} फ़ाइल चुनें।"
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -925,6 +929,37 @@
     "record": "रिकॉर्ड"
   },
   "chat": {
+    "promptLibrary": {
+      "title": "प्रॉम्प्ट लाइब्रेरी",
+      "newTitle": "नया प्रॉम्प्ट",
+      "editTitle": "प्रॉम्प्ट संपादित करें",
+      "mine": "मेरे प्रॉम्प्ट",
+      "org": "संगठन के प्रॉम्प्ट",
+      "new": "नया प्रॉम्प्ट",
+      "saveDraft": "मौजूदा टेक्स्ट सहेजें",
+      "search": "प्रॉम्प्ट खोजें",
+      "nameLabel": "शीर्षक",
+      "textLabel": "प्रॉम्प्ट",
+      "save": "सहेजें",
+      "cancel": "रद्द करें",
+      "close": "बंद करें",
+      "edit": "संपादित करें",
+      "delete": "हटाएँ",
+      "publish": "प्रकाशित करें",
+      "unpublish": "प्रकाशन हटाएँ",
+      "published": "प्रकाशित",
+      "insert": "प्रॉम्प्ट इस्तेमाल करें: {{title}}",
+      "confirmDelete": "इस प्रॉम्प्ट को हमेशा के लिए हटाएँ?",
+      "confirmPublish": "आपके संगठन के सभी लोग यह टेक्स्ट देखेंगे। जाँच लें कि इसमें कोई गोपनीय जानकारी न हो।",
+      "confirmUnpublish": "इस प्रॉम्प्ट को फिर से निजी करें?",
+      "confirmUnpublishOthers": "यह प्रॉम्प्ट इसे बनाने वाले के पास लौट जाएगा और आपको नहीं दिखेगा।",
+      "emptyMine": "आपने अभी तक कोई प्रॉम्प्ट नहीं सहेजा है।",
+      "emptyOrg": "अभी तक कोई प्रॉम्प्ट प्रकाशित नहीं हुआ है।",
+      "noMatches": "कोई मिलता-जुलता प्रॉम्प्ट नहीं।",
+      "loadFailed": "प्रॉम्प्ट लोड नहीं हो सके।",
+      "retry": "फिर कोशिश करें",
+      "loadMore": "और लोड करें"
+    },
     "answerReady": {
       "title": "उत्तर तैयार है",
       "open": "चैट खोलें",
@@ -947,11 +982,18 @@
     "askAnything": "कुछ भी पूछें...",
     "askOrSearchWorkspace": "{{workspace}} में कुछ भी पूछें या खोजें...",
     "askAboutPaste": "चिपकाई गई सामग्री के बारे में पूछें...",
+    "hints": {
+      "sources": "किसी संग्रह या ऐप में खोजने के लिए @ लिखें",
+      "commands": "कमांड देखने के लिए / लिखें"
+    },
     "sendMessage": "संदेश भेजें",
     "quick": "त्वरित",
     "listening": "सुन रहे हैं...",
     "voiceInputNotSupported": "इस ब्राउज़र में वॉइस इनपुट समर्थित नहीं है",
     "voiceError": "माइक्रोफ़ोन तक पहुँच नहीं हो सकी",
+    "voiceTranscriptionFailed": "आपकी आवाज़ को टेक्स्ट में नहीं बदला जा सका। कृपया फिर से प्रयास करें।",
+    "voiceTooLong": "रिकॉर्डिंग ट्रांसक्राइब करने के लिए बहुत लंबी है। छोटा संदेश रिकॉर्ड करें।",
+    "voiceFailed": "किसी त्रुटि के कारण वॉइस इनपुट रुक गया। कृपया फिर से प्रयास करें।",
     "noModelsAvailable": "अभी तक कोई AI मॉडल कॉन्फ़िगर नहीं किया गया है",
     "modelUnavailableGroup": "उपलब्ध नहीं: आपका संगठन यह मॉडल केवल कुछ समूहों को इस्तेमाल करने देता है",
     "failedToLoadModels": "AI मॉडल लोड करने में विफल",
@@ -1382,7 +1424,8 @@
         "instructionsPlaceholder": "निर्देश जो सहायक को इस प्रोजेक्ट में हमेशा पालन करने चाहिए (वैकल्पिक)",
         "create": "प्रोजेक्ट बनाएँ",
         "creating": "बनाया जा रहा है…",
-        "nameRequired": "नाम आवश्यक है"
+        "nameRequired": "नाम आवश्यक है",
+        "createFailed": "प्रोजेक्ट नहीं बन सका। फिर से कोशिश करें।"
       },
       "workspace": {
         "failedToLoad": "यह प्रोजेक्ट लोड करने में विफल",
@@ -1400,6 +1443,7 @@
         "uploading": "अपलोड हो रहा है…",
         "noFiles": "अभी तक कोई फ़ाइल नहीं",
         "removeFile": "फ़ाइल हटाएँ",
+        "removeFileFailed": "फ़ाइल हटाई नहीं जा सकी",
         "connectorsTitle": "कनेक्टर",
         "connectorsSubtitle": "इस प्रोजेक्ट की चैट केवल इन कनेक्टरों में खोजती है।",
         "noConnectorsAvailable": "जोड़ने के लिए अभी तक कोई कनेक्टर नहीं है।",
@@ -1624,7 +1668,8 @@
       "loadingPreview": "लोड हो रहा है…",
       "pasteMeta_one": "{{count}} पंक्ति · {{chars}} अक्षर",
       "pasteMeta_other": "{{count}} पंक्तियाँ · {{chars}} अक्षर",
-      "pasteChipLabel": "{{label}}, {{meta}}। पढ़ने के लिए खोलें।"
+      "pasteChipLabel": "{{label}}, {{meta}}। पढ़ने के लिए खोलें।",
+      "notUsedInSearch": "खोज में अटैचमेंट का उपयोग नहीं होता, इसलिए आपकी फ़ाइलें शामिल नहीं की गईं।"
     },
     "voiceSttNotConfigured": "वॉइस इनपुट सक्षम करने के लिए एआई मॉडल सेटिंग्स में स्पीच-टू-टेक्स्ट (STT) मॉडल कॉन्फ़िगर करें।",
     "voiceSttLoading": "वाक् क्षमताओं की जाँच की जा रही है…",
@@ -2169,7 +2214,8 @@
       "show": "{{name}} से चुने गए टूल दिखाएँ",
       "remove": "{{name}} से चुने गए टूल हटाएँ",
       "unknown": "टूल"
-    }
+    },
+    "copyFailed": "कॉपी नहीं हो सका। टेक्स्ट चुनें और उसे खुद कॉपी करें।"
   },
   "workspaceMenu": {
     "appearance": "अपियरेंस",
@@ -2375,7 +2421,9 @@
         "cancelSuccess_one": "{{count}} आमंत्रण रद्द किया गया",
         "cancelSuccess_other": "{{count}} आमंत्रण रद्द किए गए",
         "cancelPartialError_one": "{{count}} आमंत्रण रद्द नहीं किया जा सका",
-        "cancelPartialError_other": "{{count}} आमंत्रण रद्द नहीं किए जा सके"
+        "cancelPartialError_other": "{{count}} आमंत्रण रद्द नहीं किए जा सके",
+        "andMore_one": "और {{count}} अन्य",
+        "andMore_other": "और {{count}} अन्य"
       },
       "inviteDisabledSmtp": "SMTP कॉन्फ़िगर नहीं है। उपयोगकर्ताओं को आमंत्रित करने से पहले ईमेल सेटिंग्स सेट करें।",
       "bulkLabel": "उपयोगकर्ता"
@@ -2706,6 +2754,8 @@
         "deleting": "हटाया जा रहा है...",
         "edit": "टीम संपादित करें",
         "remove": "हटाएं",
+        "removeAria": "{{name}} को हटाएँ",
+        "undoRemoveAria": "{{name}} को हटाना पूर्ववत करें",
         "save": "संपादन सहेजें",
         "saveError": "टीम अपडेट करने में विफल",
         "saveSuccess": "टीम अपडेट की गई!",
@@ -3324,7 +3374,9 @@
         "openPersonalActionsCta": "मेरी क्रियाएँ खोलें"
       },
       "errors": {
-        "instanceNameRequired": "इंस्टेंस नाम दर्ज करें।"
+        "instanceNameRequired": "इंस्टेंस नाम दर्ज करें।",
+        "schemaLoadFailed": "{{name}} के सेटअप फ़ील्ड लोड नहीं हो सके। बंद करें और फिर से कोशिश करें।",
+        "savedSettingsLoadFailed": "इस एक्शन की सहेजी गई सेटिंग्स लोड नहीं हो सकीं। बंद करें और फिर से कोशिश करें।"
       },
       "validation": {
         "fieldRequired": "{{field}} आवश्यक है",
@@ -3385,7 +3437,10 @@
       "assistantChat": "असिस्टेंट चैट",
       "agents": "एजेंट",
       "showMore": "और दिखाएँ",
-      "moreAgents": "और एजेंट"
+      "moreAgents": "और एजेंट",
+      "loadListError": "संग्रहीत चैट लोड नहीं हो सकीं।",
+      "loadConversationError": "यह चैट लोड नहीं हो सकी।",
+      "searchError": "संग्रहीत चैट में खोज नहीं हो सकी।"
     },
     "general": {
       "subtitle": "Your company general information",
@@ -3596,8 +3651,7 @@
       "loadError": "MCP पहुँच सेटिंग लोड नहीं हो सकीं। फिर से कोशिश करने के लिए पेज रीलोड करें।",
       "toasts": {
         "saveSuccess": "MCP पहुँच सेटिंग सहेजी गईं",
-        "saveError": "MCP पहुँच सेटिंग सहेजी नहीं जा सकीं",
-        "saveErrorDescription": "अपना कनेक्शन जाँचें और फिर से कोशिश करें।"
+        "saveError": "MCP पहुँच सेटिंग सहेजी नहीं जा सकीं"
       },
       "status": {
         "on": "चालू · {{total}} में से {{offered}} टूल उपलब्ध",
@@ -3656,7 +3710,6 @@
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
         "saveError": "Failed updating labs settings",
-        "saveErrorDescription": "Some issue has occurred",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
       },
@@ -3704,7 +3757,8 @@
       "conflict": {
         "message": "आपके संपादन के दौरान किसी और ने Labs बदल दिया। पेज अब उनका सहेजा हुआ दिखा रहा है, और आपके बिना सहेजे बदलाव ऊपर रखे गए हैं। समीक्षा करें और फिर से सहेजें।",
         "badge": "किसी और ने बदला"
-      }
+      },
+      "loadError": "Labs सेटिंग्स लोड नहीं हो सकीं। फिर से कोशिश करें।"
     },
     "authentication": {
       "loading": "Loading authentication settings…",
@@ -4425,7 +4479,7 @@
       },
       "teamVisibilityDialog": {
         "title": "आपके संगठन में सभी लोग यह डेटा देखेंगे",
-        "noPermissions": "Community Edition में {{name}} कनेक्टर अनुमतियाँ लागू नहीं करता। टीम कनेक्टर जो कुछ भी सिंक करता है, उसे आपके संगठन में हर कोई खोज सकता है।",
+        "noPermissions": "{{name}} कनेक्टर अनुमतियाँ लागू नहीं करता। टीम कनेक्टर जो कुछ भी सिंक करता है, उसे आपके संगठन में हर कोई खोज सकता है।",
         "usePersonal": "अगर आपको यह डेटा सिर्फ़ अपने लिए चाहिए, तो इसके बजाय इसे व्यक्तिगत कनेक्टर के रूप में सेट करें। टीम कनेक्टर का उपयोग केवल उसी डेटा के लिए करें जिसे पूरा संगठन पढ़ सकता है।",
         "teamOnly": "{{name}} केवल टीम कनेक्टर के रूप में उपलब्ध है। इसे केवल उसी डेटा से कनेक्ट करें जिसे पूरा संगठन पढ़ सकता है, और इसे ऐसे क्रेडेंशियल दें जो और कुछ न पढ़ सकें।",
         "cancel": "रद्द करें",
@@ -5052,8 +5106,7 @@
         "deletedDescription": "{{name}} has been removed.",
         "deleteError": "Failed to delete bot",
         "updateError": "Failed to update bot",
-        "createError": "Failed to create bot",
-        "credentialsError": "Please check your credentials and try again."
+        "createError": "Failed to create bot"
       },
       "configPanel": {
         "title": "Bot configuration",
@@ -5216,8 +5269,7 @@
         "saved": "Prompt saved",
         "savedDescription": "The system prompt has been updated",
         "discarded": "Discarded changes",
-        "discardedDescription": "Your edits have been reverted",
-        "saveErrorDescription": "Failed to save prompt"
+        "discardedDescription": "Your edits have been reverted"
       },
       "heading": "Custom system prompt",
       "systemPrompt": "System prompt",
@@ -5265,7 +5317,11 @@
         "saved": "Web search settings saved",
         "savedDescription": "Your changes have been applied successfully.",
         "oneProviderOnly": "Only one web search provider can be active at a time",
-        "settingError": "Failed to update setting"
+        "settingError": "Failed to update setting",
+        "setDefaultError": "डिफ़ॉल्ट प्रदाता सेट नहीं हो सका",
+        "deleteError": "प्रदाता हटाया नहीं जा सका",
+        "saveProviderError": "प्रदाता सहेजा नहीं जा सका।",
+        "configureFirst": "पहले {{provider}} कॉन्फ़िगर करें"
       },
       "disabledReasons": {
         "notConfigured": "Configure this provider first before enabling it.",
@@ -5296,7 +5352,8 @@
       "notSetUp": {
         "title": "वेब खोज अभी सेट अप नहीं है।",
         "description": "इसे चालू करने के लिए नीचे से कोई प्रदाता चुनें। तब तक आपके संगठन में कोई भी चैट में वेब पर खोज नहीं कर सकता।"
-      }
+      },
+      "loadError": "वेब खोज की सेटिंग लोड नहीं हो सकीं।"
     },
     "profile": {
       "subtitle": "Manage all your personal profile details here",
@@ -5349,7 +5406,9 @@
         "validate": "Validate",
         "validSuccess": "{{email}} is valid. Please proceed to receive the verification link.",
         "sending": "Sending…",
-        "sendVerification": "Send verification link"
+        "sendVerification": "Send verification link",
+        "mailFailed": "{{email}} पर सत्यापन लिंक नहीं भेजा जा सका। कुछ मिनट बाद फिर से कोशिश करें।",
+        "sendError": "सत्यापन लिंक नहीं भेजा जा सका। कृपया फिर से कोशिश करें।"
       },
       "changePassword": {
         "title": "Change password",
@@ -5854,6 +5913,7 @@
         "toggleError": "Skill की उपलब्धता अपडेट नहीं हो सकी",
         "deleted": "Skill \"{{name}}\" हटाई गई",
         "deleteError": "Skill हटाई नहीं जा सकी",
+        "deleteInUse": "यह इन्हें सौंपी गई है: {{names}}. उनसे हटाने के लिए इसे फिर से डिलीट करें, या इसके बजाय इसे deprecate करें।",
         "imported": "Skill \"{{name}}\" आयात की गई",
         "importError": "Skill आयात नहीं की जा सकी",
         "resourceAdded": "संसाधन जोड़ा गया",
@@ -6626,6 +6686,7 @@
     "nodeAppGroupSubtitle": "{{count}} ऐप",
     "dismiss": "खारिज करें",
     "saveFailed": "सहेजना विफल",
+    "resourcesLoadFailed": "बिल्डर के मॉडल, स्किल और टूल लोड नहीं हो सके।",
     "deleteAgentFailed": "एजेंट हटाने में विफल",
     "svcAcctEnableFailed": "सर्विस एजेंट मोड सक्षम करने में विफल।",
     "svcAcctNameRequired": "सर्विस एजेंट मोड सक्षम करने से पहले कृपया एजेंट का नाम दर्ज करें।",
@@ -7591,6 +7652,28 @@
     "appLimited_one": "{{appName}} केवल {{count}} आइटम देख सकता है जिसे इसके निर्माता ने चुना है, और केवल तभी जब आप उसे देख सकें।",
     "appLimited_other": "{{appName}} केवल {{count}} आइटम देख सकता है जिन्हें इसके निर्माता ने चुना है, और केवल वे जिन्हें आप देख सकते हैं।"
   },
+  "apiError": {
+    "cancelled": "अनुरोध रद्द कर दिया गया।",
+    "timedOut": "अनुरोध का समय समाप्त हो गया। कृपया पुनः प्रयास करें।",
+    "network": "नेटवर्क त्रुटि। कृपया अपना कनेक्शन जाँचें।",
+    "sessionExpired": "सत्र समाप्त हो गया। कृपया फिर से साइन इन करें।",
+    "forbidden": "आपको यह कार्रवाई करने की अनुमति नहीं है।",
+    "notFound": "अनुरोधित संसाधन नहीं मिला।",
+    "invalidRequest": "अमान्य अनुरोध। कृपया अपना इनपुट जाँचें।",
+    "uploadTooLarge": "अपलोड बहुत बड़ा है। छोटी फ़ाइल या कम फ़ाइलें आज़माएँ।",
+    "conflict": "एक टकराव हुआ। कृपया पुनः प्रयास करें।",
+    "busy": "PipesHub अभी व्यस्त है। कृपया कुछ सेकंड में फिर से प्रयास करें।",
+    "busyIn_one": "PipesHub अभी व्यस्त है। कृपया {{count}} सेकंड में फिर से प्रयास करें।",
+    "busyIn_other": "PipesHub अभी व्यस्त है। कृपया {{count}} सेकंड में फिर से प्रयास करें।",
+    "serverError": "सर्वर त्रुटि। कृपया बाद में पुनः प्रयास करें।",
+    "unexpected": "एक अप्रत्याशित त्रुटि हुई।",
+    "paymentRequired": "इसके लिए आपके प्लान या बिलिंग में बदलाव ज़रूरी है। अपने वर्कस्पेस एडमिन से संपर्क करें।",
+    "gone": "यह अब उपलब्ध नहीं है।",
+    "preconditionFailed": "आपके खोलने के बाद इसमें बदलाव हुआ है। रीफ़्रेश करें और फिर से प्रयास करें।",
+    "unsupportedMediaType": "इस प्रकार की फ़ाइल या सामग्री समर्थित नहीं है।",
+    "notImplemented": "सर्वर अभी इसका समर्थन नहीं करता।",
+    "uploadFailed": "अपलोड पूरा नहीं हुआ। कृपया फिर से प्रयास करें, और अगर यह विफल होता रहे, तो अपने व्यवस्थापक से संपर्क करें।"
+  },
   "errorToast": {
     "reconnecting": "फिर से कनेक्ट हो रहा है…",
     "reconnectingDescription": "हम अभी आपका सत्र जाँच नहीं पा रहे हैं। आप साइन इन रहेंगे। हम कुछ मिनट तक फिर से कोशिश करेंगे, फिर तब जब आप वापस आएँगे या दोबारा कनेक्ट होंगे।",
@@ -7613,7 +7696,8 @@
     "serverErrorDescription": "सर्वर इसे पूरा नहीं कर सका। थोड़ी देर में फिर से प्रयास करें। अगर ऐसा होता रहे, तो अपने वर्कस्पेस एडमिन से संपर्क करें।",
     "timedOutDescription": "सर्वर ने जवाब देने में बहुत समय लिया। फिर से प्रयास करें।",
     "somethingWentWrongDescription": "यह काम नहीं किया। फिर से प्रयास करें। अगर ऐसा होता रहे, तो अपने वर्कस्पेस एडमिन से संपर्क करें।",
-    "serverBusyDescription": "थोड़ा रुकें, फिर से प्रयास करें।"
+    "serverBusyDescription": "थोड़ा रुकें, फिर से प्रयास करें।",
+    "withReference": "{{message}} संदर्भ: {{requestId}}"
   },
   "loading": {
     "default": "लोड हो रहा है…",
@@ -7710,7 +7794,9 @@
     "roleOf": "{{role}}, {{name}}",
     "peopleCanSee_one": "{{count}} व्यक्ति इस चैट को देख सकता है",
     "peopleCanSee_other": "{{count}} लोग इस चैट को देख सकते हैं",
-    "loadingPeople": "लोग लोड हो रहे हैं…"
+    "loadingPeople": "लोग लोड हो रहे हैं…",
+    "membersLoadFailed": "किसके पास एक्सेस है, यह लोड नहीं हो सका।",
+    "membersRetry": "फिर से प्रयास करें"
   },
   "demoData": {
     "badge": {
@@ -8079,6 +8165,7 @@
       "tryAgain": "फिर कोशिश करें",
       "offering": "इंस्टॉलेशन: {{offering}}",
       "rulesVersion": "नियम {{version}}",
+      "reference": "संदर्भ: {{id}}",
       "conflict": "आपके खोलने के बाद किसी ने इसे सहेजा। उनका बदलाव देखने के लिए फिर से लोड करें।"
     },
     "my": {
@@ -8222,7 +8309,14 @@
           "models": "आपके संगठन का कोई भी AI मॉडल इनके साथ इस्तेमाल नहीं हो सकता: {{engines}}।",
           "labs": "Labs में Agent harness बंद है।"
         },
-        "unknown": "अभी जाँच नहीं हो सकी। यह कोई विफलता नहीं है; फिर से कोशिश करने के लिए फिर से जाँचें।",
+        "unknown": "अभी जाँच नहीं हो सकी। फिर से कोशिश करने के लिए फिर से जाँचें।",
+        "reason": {
+          "code_execution_off": "इस सर्वर पर कोड चलाना बंद है, इसलिए कोडिंग इंजनों के पास सैंडबॉक्स नहीं है। इसे चालू करने के लिए नीचे दिया समाधान अपनाएँ, या अपना सर्वर चलाने वाले से कहें।",
+          "no_sandbox_broker": "यह सर्वर सैंडबॉक्स ब्रोकर के बिना कोड चलाता है, और कोडिंग इंजनों को इसकी ज़रूरत है।",
+          "needs_engine_sandbox": "पहले इंजन सैंडबॉक्स चाहिए।",
+          "broker_unreachable": "सैंडबॉक्स ब्रोकर से संपर्क नहीं हो सका। फिर से कोशिश करने के लिए फिर से जाँचें। अगर इस सर्वर पर कोडिंग इंजन कभी सेट नहीं किए गए, तो सर्वर चलाने वाला उन्हें ./install.sh --enable-engines से चालू करता है।",
+          "broker_unreachable_short": "सैंडबॉक्स ब्रोकर से संपर्क नहीं हो सका। फिर से कोशिश करने के लिए फिर से जाँचें।"
+        },
         "copyCommand": "कमांड कॉपी करें",
         "copied": "कमांड कॉपी हो गया",
         "copyFailed": "कमांड कॉपी नहीं हो सका। उसे चुनकर खुद कॉपी करें।",

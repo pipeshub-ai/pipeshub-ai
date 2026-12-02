@@ -302,7 +302,7 @@ class SyncStateMixin(PgBase):
         return [_arango(_doc(r["doc"]), "records") for r in rows]
 
     async def owed_copies_due(self, org_id: str, stage: str, due_at_or_before_ms: int, after: tuple[int, str] | None, limit: int) -> list[dict]:
-        """Through the vetted ``graph.records_owed_due`` (graph_0028): under row-level security a plain statement cannot seek the due bound (a cast
+        """Through the vetted ``graph.records_owed_due`` (graph_0029): under row-level security a plain statement cannot seek the due bound (a cast
         of ``->>``, not leakproof) and reads every owed row of the org; the function reads the stage's partial index from the bound."""
         org = current_org_id()
         self._owed(stage)

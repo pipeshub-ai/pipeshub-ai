@@ -57,11 +57,12 @@ DURATIONS = Path(__file__).resolve().parent / "unit_shard_durations.json"
 MAX_OVER_MEAN = 1.35
 
 SHARDS: dict[str, tuple[str, ...]] = {
-    # The connector test files directly under sources/ and microsoft, whose full-sync behaviour suites grew it past
-    # the bound.
+    # The connector test files directly under sources/, microsoft, whose full-sync behaviour suites grew it past
+    # the bound, and box, whose behaviour suites held connectors-b over it.
     "connectors-a": (
         "tests/unit/connectors/sources/test_*.py",
         "tests/unit/connectors/sources/microsoft",
+        "tests/unit/connectors/sources/box",
     ),
     # web, localKB and the smaller connector directories, services/messaging (the record consumer's replay and sweep
     # suites, which held services and then connectors-a over the bound), and the graph modules' suites.

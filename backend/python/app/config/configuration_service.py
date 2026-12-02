@@ -406,11 +406,16 @@ class ConfigurationService:
 
     async def set_config(
         self, key: str, value: str | int | float | bool | dict | list, *, ttl_seconds: int | None = None,
-        keep_in_cache: bool = True,
+        keep_in_cache: bool = True, raise_on_error: bool = False,
     ) -> bool:
         """Set configuration value with optional encryption. ``ttl_seconds`` makes the store
         expire the key, overwritten or new (Redis ``EX``, an etcd lease). ``keep_in_cache``:
-        see `get_config`."""
+        see `get_config`.
+
+        A failed write is False, logged once here, unless ``raise_on_error``: then the
+        store's error is raised unlogged, for a caller that answers the failure itself
+        (a route, so an outage answers 503). A store that answers False without
+        raising is False either way."""
         try:
             self.logger.debug("set_config called for key: %s (store type: %s)", key, type(self.store).__name__)
 
@@ -419,6 +424,8 @@ class ConfigurationService:
                 expiry = {"ttl": ttl_seconds} if ttl_seconds else {}
                 success = await self.store.create_key(key, value, overwrite=True, **expiry)
             except Exception as store_error:
+                if raise_on_error:
+                    raise
                 self._log_store_failure("config.set.failed", store_error, key)
                 return False
 
@@ -438,6 +445,8 @@ class ConfigurationService:
             return success
 
         except Exception as e:
+            if raise_on_error:
+                raise
             self.logger.error("❌ Failed to set config %s: %s", key, str(e))
             return False
 

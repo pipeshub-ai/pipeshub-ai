@@ -356,6 +356,7 @@
       "enterPipeshub": "Entrar a Pipeshub",
       "finishing": "Finalizando…",
       "finishFailed": "No se pudo completar la configuración. Comprueba tu conexión e inténtalo de nuevo.",
+      "finishFailedTitle": "No se pudo terminar la configuración",
       "saveLlmFirst": "Guarda el paso de modelo de IA primero para continuar"
     },
     "save": "Guardar",
@@ -443,6 +444,7 @@
     "emptyShared": "Aún no se ha compartido nada contigo",
     "emptySharedHint": "Los artefactos que tus compañeros compartan contigo aparecerán aquí.",
     "notAvailable": "Este artefacto ya no está disponible",
+    "openFailed": "No se pudo abrir este artefacto",
     "deleteTitle": "¿Eliminar artefacto?",
     "deleteConfirmMessage": "«{{name}}» y todas sus versiones se eliminarán de forma permanente. Los chats que lo muestran lo marcarán como no disponible.",
     "deleteSuccess": "«{{name}}» eliminado",
@@ -718,6 +720,7 @@
       "body": "No se pudo mostrar esta parte de la página. Inténtalo de nuevo o vuelve al chat.",
       "retry": "Reintentar",
       "goToChat": "Ir al chat",
+      "reference": "Referencia: {{digest}}",
       "notFoundTitle": "Página no encontrada",
       "notFoundBody": "Esta página no existe o se ha movido."
     },
@@ -920,7 +923,8 @@
     "selectionActionsNotice": "Indexar primero",
     "selectionActionsNoticeEnterprise": "Elegir qué elementos seleccionados se indexan primero forma parte de la Enterprise Edition.",
     "uploadExtrasNotice": "Indexar estos archivos primero",
-    "uploadExtrasNoticeEnterprise": "Elegir qué cargas se indexan primero forma parte de la Enterprise Edition."
+    "uploadExtrasNoticeEnterprise": "Elegir qué cargas se indexan primero forma parte de la Enterprise Edition.",
+    "replaceFileWrongType": "Elige un archivo .{{extension}} para reemplazar este."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -942,6 +946,37 @@
     "record": "registro"
   },
   "chat": {
+    "promptLibrary": {
+      "title": "Biblioteca de prompts",
+      "newTitle": "Nuevo prompt",
+      "editTitle": "Editar prompt",
+      "mine": "Mis prompts",
+      "org": "Prompts de la organización",
+      "new": "Nuevo prompt",
+      "saveDraft": "Guardar el texto actual",
+      "search": "Buscar prompts",
+      "nameLabel": "Título",
+      "textLabel": "Prompt",
+      "save": "Guardar",
+      "cancel": "Cancelar",
+      "close": "Cerrar",
+      "edit": "Editar",
+      "delete": "Eliminar",
+      "publish": "Publicar",
+      "unpublish": "Dejar de publicar",
+      "published": "Publicado",
+      "insert": "Usar prompt: {{title}}",
+      "confirmDelete": "¿Eliminar este prompt de forma permanente?",
+      "confirmPublish": "Todas las personas de tu organización verán este texto. Comprueba que no contenga secretos.",
+      "confirmUnpublish": "¿Volver a hacer privado este prompt?",
+      "confirmUnpublishOthers": "El prompt volverá a quien lo creó y ya no podrás verlo.",
+      "emptyMine": "Aún no has guardado ningún prompt.",
+      "emptyOrg": "Aún no se ha publicado ningún prompt.",
+      "noMatches": "No hay prompts que coincidan.",
+      "loadFailed": "No se pudieron cargar los prompts.",
+      "retry": "Reintentar",
+      "loadMore": "Cargar más"
+    },
     "answerReady": {
       "title": "Respuesta lista",
       "open": "Abrir chat",
@@ -964,11 +999,18 @@
     "askAnything": "Pregunta lo que quieras...",
     "askOrSearchWorkspace": "Pregunta o busca lo que quieras en {{workspace}}...",
     "askAboutPaste": "Pregunta sobre el contenido pegado...",
+    "hints": {
+      "sources": "Escribe @ para buscar en una colección o app",
+      "commands": "Escribe / para ver los comandos"
+    },
     "sendMessage": "Enviar mensaje",
     "quick": "Rápido",
     "listening": "Escuchando...",
     "voiceInputNotSupported": "La entrada de voz no es compatible con este navegador",
     "voiceError": "No se pudo acceder al micrófono",
+    "voiceTranscriptionFailed": "No se pudo convertir tu voz en texto. Inténtalo de nuevo.",
+    "voiceTooLong": "La grabación es demasiado larga para transcribirla. Graba un mensaje más corto.",
+    "voiceFailed": "La entrada de voz se detuvo por un error. Inténtalo de nuevo.",
     "noModelsAvailable": "Aún no hay modelos de IA configurados",
     "modelUnavailableGroup": "No disponible: tu organización solo permite este modelo a algunos grupos",
     "failedToLoadModels": "No se pudieron cargar los modelos de IA",
@@ -1400,7 +1442,8 @@
         "instructionsPlaceholder": "Instrucciones que el asistente debe seguir siempre en este proyecto (opcional)",
         "create": "Crear proyecto",
         "creating": "Creando…",
-        "nameRequired": "El nombre es obligatorio"
+        "nameRequired": "El nombre es obligatorio",
+        "createFailed": "No se pudo crear el proyecto. Inténtalo de nuevo."
       },
       "workspace": {
         "failedToLoad": "Error al cargar este proyecto",
@@ -1418,6 +1461,7 @@
         "uploading": "Subiendo…",
         "noFiles": "Aún no hay archivos",
         "removeFile": "Eliminar archivo",
+        "removeFileFailed": "No se pudo quitar el archivo",
         "connectorsTitle": "Conectores",
         "connectorsSubtitle": "Los chats de este proyecto buscan solo en estos conectores.",
         "noConnectorsAvailable": "Aún no hay conectores para añadir.",
@@ -1649,7 +1693,8 @@
       "pasteMeta_one": "{{count}} línea · {{chars}} caracteres",
       "pasteMeta_other": "{{count}} líneas · {{chars}} caracteres",
       "pasteMeta_many": "{{count}} líneas · {{chars}} caracteres",
-      "pasteChipLabel": "{{label}}, {{meta}}. Abrir para leer."
+      "pasteChipLabel": "{{label}}, {{meta}}. Abrir para leer.",
+      "notUsedInSearch": "La búsqueda no usa archivos adjuntos, así que tus archivos no se incluyeron."
     },
     "voiceSttNotConfigured": "Configure un modelo de voz a texto (STT) en los ajustes de Modelos de IA para habilitar la entrada por voz.",
     "voiceSttLoading": "Comprobando las funciones de voz…",
@@ -2210,7 +2255,8 @@
       "show": "Ver las herramientas elegidas de {{name}}",
       "remove": "Quitar las herramientas elegidas de {{name}}",
       "unknown": "Herramientas"
-    }
+    },
+    "copyFailed": "No se pudo copiar. Selecciona el texto y cópialo manualmente."
   },
   "workspaceMenu": {
     "appearance": "Apariencia",
@@ -2428,7 +2474,10 @@
         "resendSuccess_many": "Invitación reenviada a {{count}} usuarios",
         "resendPartialError_many": "No se han podido reenviar las invitaciones a {{count}} usuarios",
         "cancelSuccess_many": "{{count}} invitaciones canceladas",
-        "cancelPartialError_many": "No se han podido cancelar {{count}} invitaciones"
+        "cancelPartialError_many": "No se han podido cancelar {{count}} invitaciones",
+        "andMore_one": "y {{count}} más",
+        "andMore_many": "y {{count}} más",
+        "andMore_other": "y {{count}} más"
       },
       "inviteDisabledSmtp": "SMTP no está configurado. Configure el correo electrónico antes de invitar usuarios.",
       "bulkLabel": "Usuarios"
@@ -2759,6 +2808,8 @@
         "deleting": "Eliminando...",
         "edit": "Editar equipo",
         "remove": "Eliminar",
+        "removeAria": "Quitar a {{name}}",
+        "undoRemoveAria": "Deshacer la eliminación de {{name}}",
         "save": "Guardar cambios",
         "saveError": "Error al actualizar el equipo",
         "saveSuccess": "¡Equipo actualizado!",
@@ -3379,7 +3430,9 @@
         "openPersonalActionsCta": "Abrir Mis acciones"
       },
       "errors": {
-        "instanceNameRequired": "Introduzca un nombre de instancia."
+        "instanceNameRequired": "Introduzca un nombre de instancia.",
+        "schemaLoadFailed": "No se pudieron cargar los campos de configuración de {{name}}. Cierra e inténtalo de nuevo.",
+        "savedSettingsLoadFailed": "No se pudo cargar la configuración guardada de esta acción. Cierra e inténtalo de nuevo."
       },
       "validation": {
         "fieldRequired": "{{field}} es obligatorio",
@@ -3440,7 +3493,10 @@
       "assistantChat": "Chat con el asistente",
       "agents": "Agentes",
       "showMore": "Mostrar más",
-      "moreAgents": "Más agentes"
+      "moreAgents": "Más agentes",
+      "loadListError": "No se pudieron cargar los chats archivados.",
+      "loadConversationError": "No se pudo cargar este chat.",
+      "searchError": "No se pudieron buscar los chats archivados."
     },
     "general": {
       "subtitle": "Your company general information",
@@ -3651,8 +3707,7 @@
       "loadError": "No se pudo cargar la configuración de acceso MCP. Recarga la página para volver a intentarlo.",
       "toasts": {
         "saveSuccess": "Configuración de acceso MCP guardada",
-        "saveError": "No se pudo guardar la configuración de acceso MCP",
-        "saveErrorDescription": "Comprueba tu conexión e inténtalo de nuevo."
+        "saveError": "No se pudo guardar la configuración de acceso MCP"
       },
       "status": {
         "on": "Activado · {{offered}} de {{total}} herramientas ofrecidas",
@@ -3711,7 +3766,6 @@
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
         "saveError": "Failed updating labs settings",
-        "saveErrorDescription": "Some issue has occurred",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
       },
@@ -3759,7 +3813,8 @@
       "conflict": {
         "message": "Otra persona cambió Labs mientras editabas. La página muestra ahora lo que guardó, con tus cambios sin guardar conservados encima. Revísalos y vuelve a guardar.",
         "badge": "Cambiado por otra persona"
-      }
+      },
+      "loadError": "No se pudo cargar la configuración de Labs. Inténtalo de nuevo."
     },
     "authentication": {
       "loading": "Loading authentication settings…",
@@ -4482,7 +4537,7 @@
       },
       "teamVisibilityDialog": {
         "title": "Todos en tu organización verán estos datos",
-        "noPermissions": "En la Community Edition, el conector {{name}} no aplica permisos. Todo lo que sincroniza un conector de equipo lo puede buscar cualquier persona de tu organización.",
+        "noPermissions": "El conector {{name}} no aplica permisos. Todo lo que sincroniza un conector de equipo lo puede buscar cualquier persona de tu organización.",
         "usePersonal": "Si solo necesitas estos datos para ti, configúralo como conector personal. Usa un conector de equipo solo para datos que toda la organización pueda leer.",
         "teamOnly": "{{name}} solo está disponible como conector de equipo. Conéctalo solo a datos que toda la organización pueda leer y dale credenciales que no puedan leer nada más.",
         "cancel": "Cancelar",
@@ -5122,8 +5177,7 @@
         "deletedDescription": "{{name}} has been removed.",
         "deleteError": "Failed to delete bot",
         "updateError": "Failed to update bot",
-        "createError": "Failed to create bot",
-        "credentialsError": "Please check your credentials and try again."
+        "createError": "Failed to create bot"
       },
       "configPanel": {
         "title": "Bot configuration",
@@ -5286,8 +5340,7 @@
         "saved": "Prompt saved",
         "savedDescription": "The system prompt has been updated",
         "discarded": "Discarded changes",
-        "discardedDescription": "Your edits have been reverted",
-        "saveErrorDescription": "Failed to save prompt"
+        "discardedDescription": "Your edits have been reverted"
       },
       "heading": "Custom system prompt",
       "systemPrompt": "System prompt",
@@ -5335,7 +5388,11 @@
         "saved": "Web search settings saved",
         "savedDescription": "Your changes have been applied successfully.",
         "oneProviderOnly": "Only one web search provider can be active at a time",
-        "settingError": "Failed to update setting"
+        "settingError": "Failed to update setting",
+        "setDefaultError": "No se pudo establecer el proveedor predeterminado",
+        "deleteError": "No se pudo eliminar el proveedor",
+        "saveProviderError": "No se pudo guardar el proveedor.",
+        "configureFirst": "Configura primero {{provider}}"
       },
       "disabledReasons": {
         "notConfigured": "Configure this provider first before enabling it.",
@@ -5366,7 +5423,8 @@
       "notSetUp": {
         "title": "La búsqueda web aún no está configurada.",
         "description": "Elige un proveedor abajo para activarla. Hasta entonces, nadie de tu organización puede buscar en la web desde el chat."
-      }
+      },
+      "loadError": "No se ha podido cargar la configuración de la búsqueda web."
     },
     "profile": {
       "subtitle": "Manage all your personal profile details here",
@@ -5419,7 +5477,9 @@
         "validate": "Validate",
         "validSuccess": "{{email}} is valid. Please proceed to receive the verification link.",
         "sending": "Sending…",
-        "sendVerification": "Send verification link"
+        "sendVerification": "Send verification link",
+        "mailFailed": "No se pudo enviar el enlace de verificación a {{email}}. Inténtalo de nuevo en unos minutos.",
+        "sendError": "No se pudo enviar el enlace de verificación. Inténtalo de nuevo."
       },
       "changePassword": {
         "title": "Change password",
@@ -5926,6 +5986,7 @@
         "toggleError": "No se ha podido actualizar la disponibilidad de la skill",
         "deleted": "Skill \"{{name}}\" eliminada",
         "deleteError": "No se ha podido eliminar la skill",
+        "deleteInUse": "Está asignada a: {{names}}. Elimínela de nuevo para desasignarla de ellos, o márquela como obsoleta.",
         "imported": "Skill \"{{name}}\" importada",
         "importError": "No se ha podido importar la skill",
         "resourceAdded": "Recurso añadido",
@@ -6707,6 +6768,7 @@
     "nodeAppGroupSubtitle": "{{count}} aplicaciones",
     "dismiss": "Descartar",
     "saveFailed": "Error al guardar",
+    "resourcesLoadFailed": "No se pudieron cargar los modelos, habilidades y herramientas del editor.",
     "deleteAgentFailed": "No se pudo eliminar el agente",
     "svcAcctEnableFailed": "No se pudo activar el modo de agente de servicio.",
     "svcAcctNameRequired": "Introduzca un nombre de agente antes de activar el modo de agente de servicio.",
@@ -7691,6 +7753,29 @@
     "appLimited_many": "{{appName}} solo puede ver {{count}} elementos elegidos por su creador, y solo los que tú puedes ver.",
     "appLimited_other": "{{appName}} solo puede ver {{count}} elementos elegidos por su creador, y solo los que tú puedes ver."
   },
+  "apiError": {
+    "cancelled": "Se canceló la solicitud.",
+    "timedOut": "La solicitud ha caducado. Inténtalo de nuevo.",
+    "network": "Se produjo un error de red. Comprueba tu conexión.",
+    "sessionExpired": "Tu sesión ha caducado. Vuelve a iniciar sesión.",
+    "forbidden": "No tienes permiso para realizar esta acción.",
+    "notFound": "No se encontró el recurso solicitado.",
+    "invalidRequest": "Solicitud no válida. Revisa los datos introducidos.",
+    "uploadTooLarge": "La subida es demasiado grande. Prueba con un archivo más pequeño o con menos archivos.",
+    "conflict": "Se produjo un conflicto. Inténtalo de nuevo.",
+    "busy": "PipesHub está ocupado en este momento. Inténtalo de nuevo en unos segundos.",
+    "busyIn_one": "PipesHub está ocupado en este momento. Inténtalo de nuevo en {{count}} segundo.",
+    "busyIn_many": "PipesHub está ocupado en este momento. Inténtalo de nuevo en {{count}} de segundos.",
+    "busyIn_other": "PipesHub está ocupado en este momento. Inténtalo de nuevo en {{count}} segundos.",
+    "serverError": "Se produjo un error en el servidor. Inténtalo de nuevo más tarde.",
+    "unexpected": "Se produjo un error inesperado.",
+    "paymentRequired": "Esto requiere un cambio en tu plan o en la facturación. Pide ayuda al administrador de tu espacio de trabajo.",
+    "gone": "Esto ya no está disponible.",
+    "preconditionFailed": "Esto ha cambiado desde que lo abriste. Actualiza e inténtalo de nuevo.",
+    "unsupportedMediaType": "Este tipo de archivo o contenido no es compatible.",
+    "notImplemented": "El servidor aún no admite esta acción.",
+    "uploadFailed": "La subida no se completó. Inténtalo de nuevo y, si sigue fallando, contacta con tu administrador."
+  },
   "errorToast": {
     "reconnecting": "Reconectando…",
     "reconnectingDescription": "Ahora mismo no podemos comprobar tu sesión. Sigues con la sesión iniciada. Lo reintentaremos durante unos minutos y después cuando vuelvas o te reconectes.",
@@ -7713,7 +7798,8 @@
     "serverErrorDescription": "El servidor no pudo completar esto. Inténtalo de nuevo en unos momentos. Si sigue ocurriendo, contacta con el administrador de tu espacio de trabajo.",
     "timedOutDescription": "El servidor tardó demasiado en responder. Inténtalo de nuevo.",
     "somethingWentWrongDescription": "No ha funcionado. Inténtalo de nuevo. Si sigue ocurriendo, contacta con el administrador de tu espacio de trabajo.",
-    "serverBusyDescription": "Espera un momento y vuelve a intentarlo."
+    "serverBusyDescription": "Espera un momento y vuelve a intentarlo.",
+    "withReference": "{{message}} Referencia: {{requestId}}"
   },
   "loading": {
     "default": "Cargando…",
@@ -7812,7 +7898,9 @@
     "peopleCanSee_one": "{{count}} persona puede ver este chat",
     "peopleCanSee_many": "{{count}} de personas pueden ver este chat",
     "peopleCanSee_other": "{{count}} personas pueden ver este chat",
-    "loadingPeople": "Cargando personas…"
+    "loadingPeople": "Cargando personas…",
+    "membersLoadFailed": "No se pudo cargar quién tiene acceso.",
+    "membersRetry": "Reintentar"
   },
   "demoData": {
     "badge": {
@@ -8185,6 +8273,7 @@
       "tryAgain": "Reintentar",
       "offering": "Instalación: {{offering}}",
       "rulesVersion": "reglas {{version}}",
+      "reference": "Referencia: {{id}}",
       "conflict": "Alguien lo guardó después de que lo abrieras. Recarga para ver su cambio."
     },
     "my": {
@@ -8328,7 +8417,14 @@
           "models": "Ninguno de los modelos de IA de tu organización puede usarse con: {{engines}}.",
           "labs": "Agent harness está desactivado en Labs."
         },
-        "unknown": "No se ha podido comprobar ahora. No es un fallo; vuelve a comprobar para intentarlo de nuevo.",
+        "unknown": "No se ha podido comprobar ahora. Vuelve a comprobar para intentarlo de nuevo.",
+        "reason": {
+          "code_execution_off": "La ejecución de código está desactivada en este servidor, así que los motores de código no tienen sandbox. Sigue la solución de abajo para activarla o pídeselo a quien gestiona tu servidor.",
+          "no_sandbox_broker": "Este servidor ejecuta código sin el broker de sandbox, y los motores de código lo necesitan.",
+          "needs_engine_sandbox": "Primero necesita el sandbox de motores.",
+          "broker_unreachable": "No se ha podido contactar con el broker de sandbox. Vuelve a comprobar para intentarlo de nuevo. Si los motores de código nunca se configuraron en este servidor, quien lo gestiona los activa con ./install.sh --enable-engines.",
+          "broker_unreachable_short": "No se ha podido contactar con el broker de sandbox. Vuelve a comprobar para intentarlo de nuevo."
+        },
         "copyCommand": "Copiar comando",
         "copied": "Comando copiado",
         "copyFailed": "No se ha podido copiar el comando. Selecciónalo y cópialo tú.",
