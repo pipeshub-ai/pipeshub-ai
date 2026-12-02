@@ -27,7 +27,12 @@ from app.web.ports import (
 from app.web.search.exa import ExaSearch
 from app.web.search.firecrawl import FirecrawlSearch
 from app.web.search.tavily import TavilySearch
-from app.web.services import APPROVED_SHARE, MERGED_RESULTS, WebFetchService, WebSearchService
+from app.web.services import (
+    APPROVED_SHARE,
+    MERGED_RESULTS,
+    WebFetchService,
+    WebSearchService,
+)
 from app.web.site_rules import SearchScope, SiteRule, url_parts
 from app.web.tools.fetch_url import create_fetch_url_tool
 from app.web.tools.views import search_view
