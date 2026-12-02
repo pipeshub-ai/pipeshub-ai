@@ -118,3 +118,6 @@ export {
   noOrgLifecycleHook as orgLifecycleHook,
   defaultScopedTokenGuard as scopedTokenGuard,
 } from './libs/org-lifecycle';
+
+// --- Data explorer: who may use it, after sign-in and its scope (this build: any admin of the request's org) ---
+export { userAdminCheck as dataExplorerAccess } from './modules/user_management/middlewares/userAdminCheck';
