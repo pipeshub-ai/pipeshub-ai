@@ -3,6 +3,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { act, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
+import { serverRefusal } from '@/lib/api/__tests__/public-errors';
 
 const api = vi.hoisted(() => ({
   getMyUserAccessConnectors: vi.fn(),
@@ -508,16 +509,25 @@ describe('connect-account landing page', () => {
 
   it('explains an expired or used link', async () => {
     at('?token=c-1.old');
-    api.getUserAccessLinkInfo.mockRejectedValue({ response: { status: 404 } });
+    api.getUserAccessLinkInfo.mockRejectedValue(serverRefusal(404, { error: { code: 'HTTP_NOT_FOUND', message: 'Link not found' } }));
     renderInTheme(<ConnectAccountClient />);
     expect(await screen.findByText(/This link has expired or was already used/)).toBeTruthy();
   });
 
   it('asks to wait after too many attempts', async () => {
     at('?token=c-1.abc');
-    api.getUserAccessLinkInfo.mockRejectedValue({ response: { status: 429 } });
+    api.getUserAccessLinkInfo.mockRejectedValue(serverRefusal(429));
     renderInTheme(<ConnectAccountClient />);
     expect(await screen.findByText('Too many attempts, try again in a minute.')).toBeTruthy();
+  });
+
+  it("shows the server's reason when the link check fails for another reason", async () => {
+    at('?token=c-1.abc');
+    api.getUserAccessLinkInfo.mockRejectedValue(
+      serverRefusal(503, { error: { code: 'HTTP_SERVICE_UNAVAILABLE', message: 'Notion is not reachable right now.' } }),
+    );
+    renderInTheme(<ConnectAccountClient />);
+    expect(await screen.findByText('Notion is not reachable right now.')).toBeTruthy();
   });
 
   it('asks before turning reminders off with &optOut=1 (mail scanners open links)', async () => {

@@ -53,7 +53,8 @@ function ResetEmailContent() {
         router.replace(buildLoginWithVerifyParams('success'));
       })
       .catch((err: unknown) => {
-        const msg = getUserAccountApiErrorMessage(err);
+        // Empty when the server gave no readable reason: the login page then says it in the reader's language.
+        const msg = getUserAccountApiErrorMessage(err, '');
         router.replace(buildLoginWithVerifyParams('error', msg));
       });
   }, [isHydrated, urlReady, token, router]);
