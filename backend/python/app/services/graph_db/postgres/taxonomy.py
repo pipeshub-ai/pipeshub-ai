@@ -38,8 +38,6 @@ if TYPE_CHECKING:
     from app.core.db import Tx
 
 _C = CollectionNames
-_EDGE_KEY = ("WHERE e.org_id = $1 AND e.coll = 'belongsToDepartment' AND e.from_coll = 'records' AND e.from_id = $2 AND e.to_coll = 'departments' "
-             "AND e.to_id || '' = $3 AND e.ekey = '' AND e.doc ? 'relinkUnsettled'")
 _DEPT_EDGE, _DEPTS = _C.BELONGS_TO_DEPARTMENT.value, _C.DEPARTMENTS.value
 # The edge collections a record reaches its taxonomy over, each with the node collections it reaches (Neo4j's _TAXONOMY_EDGE_GROUPS, in its order).
 _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -428,12 +426,17 @@ class TaxonomyMixin(PgBase):
                         async def drop(tx: Any, gone: list[tuple] = gone) -> int:  # noqa: ANN401
                             n = 0
                             for g in gone:
-                                n += len(await tx.fetch(f"/* pipeshub:graph.relink_classified_departments_drop */ DELETE FROM graph.edges e {_EDGE_KEY} RETURNING 1", *g))
+                                n += len(await tx.fetch("""/* pipeshub:graph.relink_classified_departments_drop */ DELETE FROM graph.edges e
+                                    WHERE e.org_id = $1 AND e.coll = 'belongsToDepartment' AND e.from_coll = 'records' AND e.from_id = $2
+                                      AND e.to_coll = 'departments' AND e.to_id || '' = $3 AND e.ekey = '' AND e.doc ? 'relinkUnsettled' RETURNING 1""", *g))
                             return n
                         dropped += int(await self._q(drop, None, write=True))
                     if freed:
                         await self._q(lambda tx, freed=freed: tx.executemany(
-                            f"/* pipeshub:graph.relink_classified_departments_release */ UPDATE graph.edges e SET doc = e.doc - 'relinkUnsettled' {_EDGE_KEY}", freed), None, write=True)
+                            """/* pipeshub:graph.relink_classified_departments_release */ UPDATE graph.edges e SET doc = e.doc - 'relinkUnsettled'
+                                WHERE e.org_id = $1 AND e.coll = 'belongsToDepartment' AND e.from_coll = 'records' AND e.from_id = $2
+                                  AND e.to_coll = 'departments' AND e.to_id || '' = $3 AND e.ekey = '' AND e.doc ? 'relinkUnsettled'""",
+                            freed), None, write=True)
                 except Exception as e:
                     # The page has committed and its edges stay marked: the run goes on, counts the page as pending (so the relink is not
                     # flagged done), and the next run settles them.
