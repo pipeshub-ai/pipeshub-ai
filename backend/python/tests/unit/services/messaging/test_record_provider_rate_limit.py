@@ -506,3 +506,46 @@ async def test_a_wait_on_the_virtual_records_lease_is_not_a_failure_even_on_the_
     assert all(w.get("indexingStatus") != "FAILED" for w in harness.writes())
     queued = [w for w in harness.writes() if w.get("indexingStatus") == "QUEUED"]
     assert queued and queued[-1]["processingStartedAt"] is None
+
+
+def _budget_refusal_in_a_store_failure() -> Exception:
+    import httpx
+    import openai
+
+    from app.exceptions.indexing_exceptions import VectorStoreError
+
+    body = {"type": "budget_exceeded", "message": "model_config * on gemini budget exceeded: 100.0048 >= 100.0000 dollars"}
+    response = httpx.Response(402, json=body, request=httpx.Request("POST", "http://gateway/v1/embeddings"))
+    refusal = openai.APIStatusError(f"Error code: 402 - {body}", response=response, body=body)
+    outer = VectorStoreError("Failed to store documents in vector store", details={"error": str(refusal)})
+    outer.__cause__ = refusal
+    return outer
+
+
+@pytest.mark.parametrize("final", [False, True])
+async def test_a_budget_refusal_hands_the_record_back_with_no_attempt_spent(final: bool) -> None:
+    """The record handler dead-lettered it after three deliveries, minutes into a budget outage."""
+    harness = Harness(_record(indexingStatus="QUEUED"))
+    harness.fail_with = _budget_refusal_in_a_store_failure()
+    with pytest.raises(ProviderRateLimitRequeue) as raised:
+        await harness.run(_payload(parseNow=False, is_final_failure=final))
+    assert isinstance(raised.value, RequeueWithoutAttempt) and raised.value.delay_s >= 30.0
+    assert raised.value.counts_toward_backstop is False
+    assert all(write.get("indexingStatus") != "FAILED" for write in harness.writes())
+
+
+async def test_a_record_refused_for_budget_for_longer_than_the_limit_fails_naming_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    _freeze_clock(monkeypatch)
+    long_ago = _NOW_MS - 10 * 24 * 3600 * 1000
+    harness = Harness(_record(indexingStatus="QUEUED", rateLimitedSinceMs=long_ago))
+    harness.fail_with = _budget_refusal_in_a_store_failure()
+    with pytest.raises(ProviderRateLimitedTooLongError) as raised:
+        await harness.run(_payload(parseNow=False, is_final_failure=False))
+    assert "model budget" in str(raised.value) and "rate limiting" not in str(raised.value)
+
+
+def test_a_wait_is_read_from_a_provider_refusal_and_not_from_a_quoting_error() -> None:
+    from app.modules.indexing.rate_limit_deferral import provider_rate_limit_wait
+
+    assert provider_rate_limit_wait(_budget_refusal_in_a_store_failure()) == 0.0
+    assert provider_rate_limit_wait(ValueError("row {'type': 'budget_exceeded', 'message': 'csv'}")) is None
