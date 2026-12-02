@@ -78,6 +78,7 @@ def make_mock_connector() -> MagicMock:
     runtime.ds_call = AsyncMock()
     runtime.search_call = AsyncMock()
     runtime.refresh_token_if_needed = AsyncMock()
+    runtime.log_rate_budget = AsyncMock()
     runtime.force_refresh_oauth_token = AsyncMock(return_value=RefreshOutcome.REFRESHED)
 
     # The real one caches; the mock goes straight through ds_call so a test

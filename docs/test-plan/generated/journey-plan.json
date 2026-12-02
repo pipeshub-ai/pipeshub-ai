@@ -73,6 +73,7 @@
    "J-agent.deep-seeded-deny",
    "J-agent.deep-seeded-flow",
    "J-agent.deep-seeded-hub",
+   "J-agent.deep-seeded-memory_forget",
    "J-agent.deep-seeded-question",
    "J-agent.deep-seeded-sandbox",
    "J-agent.deep-seeded-steer",
@@ -378,6 +379,7 @@
    "J-agent.deep-seeded-flow",
    "J-agent.deep-seeded-hub",
    "J-agent.deep-seeded-memory",
+   "J-agent.deep-seeded-memory_forget",
    "J-agent.deep-seeded-question",
    "J-agent.deep-seeded-sandbox",
    "J-agent.deep-seeded-steer",
@@ -2084,6 +2086,15 @@
    "turn": "memory",
    "features": [
     "memory"
+   ]
+  },
+  {
+   "id": "J-agent.deep-seeded-memory_forget",
+   "path": "agent.deep",
+   "shape": "seeded",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
    ]
   },
   {
