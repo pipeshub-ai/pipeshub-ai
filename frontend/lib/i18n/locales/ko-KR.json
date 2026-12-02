@@ -239,6 +239,7 @@
       "auth": "{{tool}}이(가) 연결의 자격 증명을 거부했습니다. 관리자에게 연결을 확인해 달라고 요청하세요.",
       "notFound": "{{tool}}에서 에이전트가 요청한 항목을 찾지 못했습니다.",
       "invalidCall": "에이전트가 {{tool}}을(를) 잘못 호출했습니다. 다시 시도할 수 있습니다.",
+      "recovered": "에이전트가 {{tool}}을(를) 잘못 호출한 뒤 다시 호출해 성공했습니다.",
       "failed": "{{tool}}이(가) 실패했습니다.",
       "nothingSent": "아무것도 전송되지 않았습니다."
     },
@@ -988,7 +989,8 @@
     "selectionActionsNotice": "먼저 인덱싱",
     "selectionActionsNoticeEnterprise": "선택한 항목 중 먼저 인덱싱할 항목을 고르는 기능은 Enterprise Edition에 포함됩니다.",
     "uploadExtrasNotice": "이 파일을 먼저 인덱싱",
-    "uploadExtrasNoticeEnterprise": "업로드 중 먼저 인덱싱할 항목을 고르는 기능은 Enterprise Edition에 포함됩니다."
+    "uploadExtrasNoticeEnterprise": "업로드 중 먼저 인덱싱할 항목을 고르는 기능은 Enterprise Edition에 포함됩니다.",
+    "replaceFileWrongType": "이 파일을 교체하려면 .{{extension}} 파일을 선택하세요."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -1010,6 +1012,37 @@
     "record": "레코드"
   },
   "chat": {
+    "promptLibrary": {
+      "title": "프롬프트 라이브러리",
+      "newTitle": "새 프롬프트",
+      "editTitle": "프롬프트 편집",
+      "mine": "내 프롬프트",
+      "org": "조직 프롬프트",
+      "new": "새 프롬프트",
+      "saveDraft": "현재 텍스트 저장",
+      "search": "프롬프트 검색",
+      "nameLabel": "제목",
+      "textLabel": "프롬프트",
+      "save": "저장",
+      "cancel": "취소",
+      "close": "닫기",
+      "edit": "편집",
+      "delete": "삭제",
+      "publish": "게시",
+      "unpublish": "게시 취소",
+      "published": "게시됨",
+      "insert": "프롬프트 사용: {{title}}",
+      "confirmDelete": "이 프롬프트를 영구적으로 삭제할까요?",
+      "confirmPublish": "조직의 모든 구성원이 이 텍스트를 보게 됩니다. 비밀 정보가 없는지 확인하세요.",
+      "confirmUnpublish": "이 프롬프트를 다시 비공개로 전환할까요?",
+      "confirmUnpublishOthers": "이 프롬프트는 작성자에게 돌아가며 더 이상 보이지 않습니다.",
+      "emptyMine": "아직 저장한 프롬프트가 없습니다.",
+      "emptyOrg": "아직 게시된 프롬프트가 없습니다.",
+      "noMatches": "일치하는 프롬프트가 없습니다.",
+      "loadFailed": "프롬프트를 불러오지 못했습니다.",
+      "retry": "다시 시도",
+      "loadMore": "더 보기"
+    },
     "answerReady": {
       "title": "답변이 준비되었습니다",
       "open": "채팅 열기",
@@ -1708,7 +1741,8 @@
       "closePreview": "닫기",
       "loadingPreview": "불러오는 중…",
       "pasteMeta_other": "{{count}}줄 · {{chars}}자",
-      "pasteChipLabel": "{{label}}, {{meta}}. 열어서 읽기."
+      "pasteChipLabel": "{{label}}, {{meta}}. 열어서 읽기.",
+      "notUsedInSearch": "검색은 첨부 파일을 사용하지 않으므로 파일이 포함되지 않았습니다."
     },
     "voiceSttNotConfigured": "음성 입력을 사용하려면 AI 모델 설정에서 음성 인식(STT) 모델을 구성하세요.",
     "voiceSttLoading": "음성 기능을 확인하는 중…",
@@ -2242,7 +2276,8 @@
       "show": "{{name}}에서 선택한 도구 보기",
       "remove": "{{name}}에서 선택한 도구 제거",
       "unknown": "도구"
-    }
+    },
+    "copyFailed": "복사하지 못했습니다. 텍스트를 선택해 직접 복사하세요."
   },
   "workspaceMenu": {
     "appearance": "화면 모드",
@@ -3485,7 +3520,9 @@
         "openPersonalActionsCta": "내 작업 열기"
       },
       "errors": {
-        "instanceNameRequired": "인스턴스 이름을 입력하세요."
+        "instanceNameRequired": "인스턴스 이름을 입력하세요.",
+        "schemaLoadFailed": "{{name}}의 설정 필드를 불러올 수 없습니다. 닫은 후 다시 시도하세요.",
+        "savedSettingsLoadFailed": "이 작업의 저장된 설정을 불러올 수 없습니다. 닫은 후 다시 시도하세요."
       },
       "validation": {
         "fieldRequired": "{{field}}은(는) 필수입니다",
@@ -3865,7 +3902,8 @@
       "conflict": {
         "message": "편집하는 동안 다른 사람이 Labs를 변경했습니다. 이제 페이지에 저장된 내용이 표시되며, 저장하지 않은 변경 사항은 그대로 유지됩니다. 검토한 후 다시 저장하세요.",
         "badge": "다른 사람이 변경함"
-      }
+      },
+      "loadError": "Labs 설정을 불러올 수 없습니다. 다시 시도하세요."
     },
     "authentication": {
       "loading": "인증 설정을 불러오는 중…",
@@ -5659,7 +5697,8 @@
       "notSetUp": {
         "title": "웹 검색이 아직 설정되지 않았습니다.",
         "description": "아래에서 제공업체를 선택해 켜세요. 그때까지는 조직의 누구도 채팅에서 웹을 검색할 수 없습니다."
-      }
+      },
+      "loadError": "웹 검색 설정을 불러오지 못했습니다."
     },
     "profile": {
       "subtitle": "개인 프로필 정보를 여기에서 관리합니다",
@@ -7542,6 +7581,22 @@
     },
     "appLimited_other": "{{appName}}은(는) 작성자가 선택한 {{count}}개 항목 중 회원님이 볼 수 있는 항목만 볼 수 있습니다."
   },
+  "apiError": {
+    "cancelled": "요청이 취소되었습니다.",
+    "timedOut": "요청 시간이 초과되었습니다. 다시 시도해 주세요.",
+    "network": "네트워크 오류입니다. 연결을 확인해 주세요.",
+    "sessionExpired": "세션이 만료되었습니다. 다시 로그인해 주세요.",
+    "forbidden": "이 작업을 수행할 권한이 없습니다.",
+    "notFound": "요청한 리소스를 찾을 수 없습니다.",
+    "invalidRequest": "잘못된 요청입니다. 입력 내용을 확인해 주세요.",
+    "uploadTooLarge": "업로드가 너무 큽니다. 더 작은 파일이나 더 적은 수의 파일로 시도해 주세요.",
+    "conflict": "충돌이 발생했습니다. 다시 시도해 주세요.",
+    "busy": "PipesHub가 지금 사용량이 많습니다. 몇 초 후에 다시 시도해 주세요.",
+    "busyIn_other": "PipesHub가 지금 사용량이 많습니다. {{count}}초 후에 다시 시도해 주세요.",
+    "serverError": "서버 오류입니다. 나중에 다시 시도해 주세요.",
+    "unexpected": "예기치 않은 오류가 발생했습니다.",
+    "uploadFailed": "업로드가 완료되지 않았습니다. 다시 시도하고, 계속 실패하면 관리자에게 문의하세요."
+  },
   "errorToast": {
     "reconnecting": "다시 연결하는 중…",
     "reconnectingDescription": "지금은 세션을 확인할 수 없습니다. 로그인 상태는 유지됩니다. 몇 분 동안 다시 시도하고, 그 후에는 돌아오거나 다시 연결될 때 다시 시도합니다.",
@@ -7564,7 +7619,8 @@
     "serverErrorDescription": "서버에서 이 작업을 완료하지 못했습니다. 잠시 후 다시 시도하세요. 계속 발생하면 워크스페이스 관리자에게 문의하세요.",
     "timedOutDescription": "서버 응답 시간이 너무 오래 걸렸습니다. 다시 시도하세요.",
     "somethingWentWrongDescription": "작업이 완료되지 않았습니다. 다시 시도하세요. 계속 발생하면 워크스페이스 관리자에게 문의하세요.",
-    "serverBusyDescription": "잠시 기다린 후 다시 시도하세요."
+    "serverBusyDescription": "잠시 기다린 후 다시 시도하세요.",
+    "withReference": "{{message}} 참조: {{requestId}}"
   },
   "loading": {
     "default": "불러오는 중…",
@@ -7659,7 +7715,8 @@
     "removeSelection": "{{name}} 제거",
     "roleOf": "{{role}}, {{name}}",
     "peopleCanSee_other": "{{count}}명이 이 채팅을 볼 수 있음",
-    "loadingPeople": "사람을 불러오는 중…"
+    "loadingPeople": "사람을 불러오는 중…",
+    "membersLoadError": "액세스 권한이 있는 사용자를 불러오지 못했습니다. 닫은 후 다시 시도하세요."
   },
   "demoData": {
     "badge": {
@@ -8024,6 +8081,7 @@
       "tryAgain": "다시 시도",
       "offering": "설치 유형: {{offering}}",
       "rulesVersion": "규칙 {{version}}",
+      "reference": "참조 번호: {{id}}",
       "conflict": "연 뒤에 다른 사람이 저장했습니다. 변경 내용을 보려면 새로고침하세요."
     },
     "my": {
@@ -8167,7 +8225,14 @@
           "models": "조직의 어떤 AI 모델도 다음에서 사용할 수 없습니다: {{engines}}.",
           "labs": "Labs에서 Agent harness가 꺼져 있습니다."
         },
-        "unknown": "지금은 확인할 수 없습니다. 실패가 아니며, 다시 확인을 눌러 재시도하세요.",
+        "unknown": "지금은 확인할 수 없습니다. 다시 확인을 눌러 재시도하세요.",
+        "reason": {
+          "code_execution_off": "이 서버에서 코드 실행이 꺼져 있어 코딩 엔진에 샌드박스가 없습니다. 아래 해결 방법에 따라 켜거나 서버 운영자에게 요청하세요.",
+          "no_sandbox_broker": "이 서버는 샌드박스 브로커 없이 코드를 실행하며, 코딩 엔진에는 브로커가 필요합니다.",
+          "needs_engine_sandbox": "먼저 엔진 샌드박스가 필요합니다.",
+          "broker_unreachable": "샌드박스 브로커에 연결할 수 없습니다. 다시 확인을 눌러 재시도하세요. 이 서버에 코딩 엔진을 설정한 적이 없다면 서버 운영자가 ./install.sh --enable-engines로 켭니다.",
+          "broker_unreachable_short": "샌드박스 브로커에 연결할 수 없습니다. 다시 확인을 눌러 재시도하세요."
+        },
         "copyCommand": "명령 복사",
         "copied": "명령을 복사했습니다",
         "copyFailed": "명령을 복사할 수 없습니다. 직접 선택해 복사하세요.",
@@ -8685,6 +8750,7 @@
       "running": "실행 중",
       "completed": "완료",
       "failed": "실패",
+      "retried": "다시 시도함",
       "awaiting": "승인 대기 중",
       "denied": "거부됨",
       "blocked": "차단됨",
