@@ -2739,6 +2739,8 @@
         "addUsersLabel": "Mitglieder hinzufügen",
         "addUsersPlaceholder": "Benutzer suchen oder auswählen, um sie diesem Team hinzuzufügen",
         "remove": "Entfernen",
+        "removeAria": "{{name}} entfernen",
+        "undoRemoveAria": "Entfernen von {{name}} rückgängig machen",
         "undo": "Rückgängig",
         "saveSuccess": "Team aktualisiert!",
         "saveSuccessDescription": "Änderungen an '{{name}}' erfolgreich gespeichert",
@@ -4480,7 +4482,7 @@
       },
       "teamVisibilityDialog": {
         "title": "Alle in Ihrer Organisation sehen diese Daten",
-        "noPermissions": "In der Community Edition wendet der {{name}}-Connector keine Berechtigungen an. Alles, was ein Team-Connector synchronisiert, kann von allen in Ihrer Organisation durchsucht werden.",
+        "noPermissions": "Der {{name}}-Connector wendet keine Berechtigungen an. Alles, was ein Team-Connector synchronisiert, kann von allen in Ihrer Organisation durchsucht werden.",
         "usePersonal": "Wenn Sie diese Daten nur für sich selbst benötigen, richten Sie stattdessen einen persönlichen Connector ein. Verwenden Sie einen Team-Connector nur für Daten, die die gesamte Organisation lesen darf.",
         "teamOnly": "{{name}} ist nur als Team-Connector verfügbar. Verbinden Sie ihn nur mit Daten, die die gesamte Organisation lesen darf, und geben Sie ihm Zugangsdaten, die nichts anderes lesen können.",
         "cancel": "Abbrechen",
