@@ -528,3 +528,59 @@ def test_a_lease_racing_the_removal_of_its_repository_never_brings_the_database_
         store.Repo("org-1", "u1", key).destroy()
         thread.join()
         assert not repo.dir.exists(), sorted(p.name for p in repo.dir.rglob("*"))
+
+
+async def test_a_resend_request_stays_when_its_file_could_not_be_read_this_run(world, monkeypatch):
+    push(world, **{"a.py": "x = 1\n"})
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
+    c, graph = connector()
+    await c.run_sync()
+    world._object(sha("x = 1\n")).unlink()
+    assert world.repair_objects() == 1  # the object is made again, and the record must be sent again
+    assert "a.py" in world.resend_paths()
+    real = c._inspect
+
+    def failing(entry):
+        if entry.rel == "a.py":
+            raise scan.PathRefused("cannot open: unreadable this time")
+        return real(entry)
+
+    monkeypatch.setattr(c, "_inspect", failing)
+    await c.run_sync()
+    assert "a.py" in world.resend_paths()  # the sync that could not read it did not forget the request
+    monkeypatch.setattr(c, "_inspect", real)
+    await c.run_sync()
+    assert world.resend_paths() == set()  # sent again once it could be read
+
+
+async def test_a_stream_opens_its_object_and_finishes_its_check_off_the_event_loop(world, monkeypatch):
+    import threading
+
+    push(world, **{"a.py": "x = 1\n"})
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
+    c, graph = connector()
+    await c.run_sync()
+    loop_thread = threading.get_ident()
+    seen = {}
+    real_open, real_info = c._open_for_reading, c._stream_info
+
+    def open_(rel):
+        seen["open"] = threading.get_ident()
+        return real_open(rel)
+
+    def info(fd):
+        verifier, headers = real_info(fd)
+        real_finish = verifier.finish
+
+        def finish():
+            seen["finish"] = threading.get_ident()
+            return real_finish()
+
+        verifier.finish = finish
+        return verifier, headers
+
+    monkeypatch.setattr(c, "_open_for_reading", open_)
+    monkeypatch.setattr(c, "_stream_info", info)
+    response = await c.stream_record(graph.records["a.py"])
+    assert b"".join([chunk async for chunk in response.body_iterator]) == b"x = 1\n"
+    assert seen["open"] != loop_thread and seen["finish"] != loop_thread

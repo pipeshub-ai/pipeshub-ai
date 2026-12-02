@@ -50,14 +50,6 @@ def world(tmp_path, monkeypatch):
     patcher.stop()
 
 
-def free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
 class Served:
     def __init__(self, c, graph, base_http_middleware=True) -> None:
         app = FastAPI()
@@ -75,18 +67,27 @@ class Served:
             with streaming_for_indexing():
                 return await crouter._invoke_connector_stream(c, rec, None)
 
-        self.port = free_port()
+        self.sock = socket.socket()  # bound here and handed to the server: the port cannot be taken by another process in between
+        self.sock.bind(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
         self.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="info", access_log=False))
 
     async def __aenter__(self) -> Served:
-        self.task = asyncio.create_task(self.server.serve())
-        while not self.server.started:  # noqa: ASYNC110 - uvicorn offers the flag, no event
+        self.task = asyncio.create_task(self.server.serve(sockets=[self.sock]))
+        while not self.server.started:
+            if self.task.done():  # the server stopped before it started: its error, not a wait for a flag that will never be set
+                self.sock.close()
+                await self.task
+                raise RuntimeError("the test server stopped before it started")
             await asyncio.sleep(0.02)
         return self
 
     async def __aexit__(self, *exc) -> None:
         self.server.should_exit = True
-        await self.task
+        try:
+            await self.task
+        finally:
+            self.sock.close()
 
     @property
     def url(self):

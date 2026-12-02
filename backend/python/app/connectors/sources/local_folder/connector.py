@@ -658,7 +658,7 @@ class FolderConnector(BaseConnector):
         # The id is NFC; the disk name may be NFD (macOS-created files on Linux).
         for cand in (rel, unicodedata.normalize("NFD", rel)):
             try:
-                fd = self._open_for_reading(cand)
+                fd = await asyncio.to_thread(self._open_for_reading, cand)  # it may read repository state: not on the shared loop
                 break
             except scan.PathRefused as exc:
                 last = exc
@@ -680,7 +680,7 @@ class FolderConnector(BaseConnector):
                 while chunk:
                     following = await asyncio.to_thread(read_next, f)
                     if verifier is not None and not following:
-                        verifier.finish()  # at the end of the file, before its last chunk goes out: a mismatch fails the read
+                        await asyncio.to_thread(verifier.finish)  # at the end of the file, before its last chunk goes out (off the loop: a mismatch hands the object to repair): a mismatch fails the read
                     yield chunk
                     chunk = following
 

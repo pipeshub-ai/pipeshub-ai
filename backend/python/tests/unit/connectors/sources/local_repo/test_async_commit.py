@@ -9,6 +9,8 @@ import threading
 import pytest
 
 from app.connectors.sources.local_repo import manifest_db, store
+from app.connectors.sources.local_repo.store import StoreError
+from tests.support.settle import SETTLE_S
 
 KEY = "repo-key-0001"
 
@@ -149,3 +151,30 @@ def test_the_janitor_starts_a_build_a_restart_cut_off_instead_of_leaving_the_com
     repo.janitor()  # no client reads the status: the janitor of a restarted process is the only one to notice
     assert repo.wait_commit(1, 60)
     assert (repo.current_tree() / "a.py").read_text() == "a = 1\n"
+
+
+def test_a_build_that_fails_before_it_has_the_build_lock_ends_the_wait_with_its_error(repo, monkeypatch):
+    put(repo, **{"a.py": "a = 1\n"})
+
+    def broken(self, db):
+        raise StoreError("repository_busy")
+
+    monkeypatch.setattr(store.Repo, "_wait_build_lock", broken)
+    status = repo.request_commit()
+    with pytest.raises(StoreError) as exc:
+        repo.wait_commit(status["epoch"], SETTLE_S)  # not left waiting for a thread that has gone
+    assert exc.value.reason == "repository_busy"
+
+
+def test_a_failed_build_does_not_stop_the_janitor(repo, monkeypatch):
+    put(repo, **{"a.py": "a = 1\n"})
+    real = store.Repo._build_generation
+    monkeypatch.setattr(store.Repo, "_build_generation", lambda self, db, progress=None: (_ for _ in ()).throw(OSError("disk went away")))
+    status = repo.request_commit()
+    with pytest.raises(OSError):
+        repo.wait_commit(status["epoch"])
+    assert repo.commit_status()["state"] == "failed"
+    (repo.generations / ".build-000099").mkdir()
+    assert repo.janitor()["builds"] == 1 and not (repo.generations / ".build-000099").exists()  # a failed build does not hold the janitor off
+    monkeypatch.setattr(store.Repo, "_build_generation", real)
+    assert repo.wait_commit(repo.request_commit()["epoch"], 60)

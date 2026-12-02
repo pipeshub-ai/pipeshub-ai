@@ -144,6 +144,7 @@ class LocalRepoConnector(FolderConnector):
         repo, g = self._repo(), lease["g"]
 
         self._resend = {scan.safe_name(p): p for p in repo.resend_paths()}
+        self._resend_done = set()  # the requests whose file was read and decided this run
         rows = repo.snapshot_entries(g)
         return [e for e in snapshot_walk.entries(rows, lambda folder: self._read_ignore_file(repo, g, folder), self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES)
                 if _ext_allowed(e.rel, sync_filters)]
@@ -317,9 +318,10 @@ class LocalRepoConnector(FolderConnector):
 
     async def _sync_finished(self, live: dict[str, int], walked: set[str] | None = None) -> None:
         sent = getattr(self, "_resend", None)
-        if sent:  # sent again this run: forgotten
-            await asyncio.to_thread(self._repo().clear_resend, set(sent.values()))
-            self._resend = {}
+        done = {rel for rel in (sent or {}) if rel in getattr(self, "_resend_done", set())}
+        if done:  # sent again this run: forgotten. A request whose file could not be read or classified stays for the next sync.
+            await asyncio.to_thread(self._repo().clear_resend, {sent[rel] for rel in done})
+        self._resend = {rel: p for rel, p in (sent or {}).items() if rel not in done}
         # What `status` shows: the files left out altogether, by reason.
         repo = store.Repo(self.data_entities_processor.org_id, self.created_by, self._repo_key)
         excluded = {rel: why for rel, why in {**repo.meta().get("excludedFiles", {}), **self._excluded}.items() if walked is None or rel in walked}
@@ -345,6 +347,8 @@ class LocalRepoConnector(FolderConnector):
 
     def _file_record(self, entry: scan.Entry, sha: str, manual_only: bool):  # noqa: ANN202, FBT001
         rec = super()._file_record(entry, sha, manual_only)
+        if self._force_reindex(entry.rel):
+            self._resend_done.add(entry.rel)  # read and decided (a file that could not be read or classified never gets here, and keeps its request)
         if rec is not None and self._force_reindex(entry.rel):
             # The record's revision is the file's sha, and a record whose revision did not change keeps its indexing status, so a record that is sent
             # again because its stored bytes were made again carries a revision that differs, and is queued for indexing like any changed file.

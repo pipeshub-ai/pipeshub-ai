@@ -1098,11 +1098,24 @@ class Repo:
         if not db.exists():
             return False
         with db.read() as conn:
-            return int(ManifestDB.get_meta(conn, "commit_epoch", "0") or 0) > int(ManifestDB.get_meta(conn, "committed_epoch", "0") or 0)
+            # A build that failed is not waiting for anything: it stays as it is until a client commits again, and the janitor must not stop for it.
+            return (int(ManifestDB.get_meta(conn, "commit_epoch", "0") or 0) > int(ManifestDB.get_meta(conn, "committed_epoch", "0") or 0)
+                    and ManifestDB.get_meta(conn, "commit_state", "idle") != "failed")
 
     def _run_builds(self, run: _Build) -> None:
-        db = self._db()
-        lock_fd = self._wait_build_lock(db)
+        try:
+            db = self._db()
+            if db is None:
+                raise FileNotFoundError(str(self.dir))  # removed between the request and the thread
+            lock_fd = self._wait_build_lock(db)
+        except BaseException as exc:  # before the build: whoever waits is told, and is not left waiting for a thread that has gone
+            run.error = exc
+            log_failure(logger, "local_repo.commit_failed", exc, repo_key=self.key)
+            with run.guard:
+                run.finished = True
+                run.on_published = []
+            run.done.set()
+            return
         if lock_fd is None:  # nothing left to build: whoever held the lock published it
             run.done.set()
             return
