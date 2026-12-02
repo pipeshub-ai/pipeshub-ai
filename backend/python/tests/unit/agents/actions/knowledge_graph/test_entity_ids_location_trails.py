@@ -270,3 +270,20 @@ class TestTheEndLineCarriesTheCode:
 
         assert (fields["outcome"], fields["error_code"]) == ("failure", "invalid_call")
         assert "grp-sentinel-id" not in caplog.text
+
+
+@tool(path="/tools/probe/odd", short_description="odd", description="Fails with a code nobody defined.")
+async def _odd_code() -> ToolOutput:
+    return ToolOutput(success=False, error="no", error_code="free text from a tool")  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_a_code_that_is_not_a_tool_error_code_is_not_logged(caplog: pytest.LogCaptureFixture) -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_odd_code)
+    with caplog.at_level(logging.DEBUG):
+        await ToolExecutor(registry).call_tool(ToolCall(id="t1", name=_odd_code.name, arguments={}))
+    (record,) = [r for r in caplog.records if r.getMessage() == "tool_call.end"]
+
+    assert log_record_fields(record).get("error_code") is None
+    assert "free text from a tool" not in caplog.text
