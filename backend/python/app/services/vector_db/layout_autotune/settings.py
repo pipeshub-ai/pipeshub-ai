@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from app.services.vector_db.qdrant.memory_sizing import parse_memory_size
 from app.services.vector_db.storage_layout import (
     BINARY_ENCODING_ENV,
     BINARY_QUERY_ENCODING_ENV,
@@ -17,7 +18,6 @@ from app.services.vector_db.storage_layout import (
     TIER_ENVS,
     TURBO_BITS_ENV,
 )
-from app.services.vector_db.qdrant.memory_sizing import parse_memory_size
 from app.utils.env_flags import parse_env_flag
 from app.utils.logging_fields import log_event
 
