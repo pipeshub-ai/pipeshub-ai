@@ -17,6 +17,7 @@ import {
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { isProcessedError } from '@/lib/api/api-error';
+import { i18n } from '@/lib/i18n';
 import { WorkspaceRightPanel } from '../../../components/workspace-right-panel';
 import { PatApi } from '../api';
 import type { PatListItem } from '../types';
@@ -151,9 +152,12 @@ export function EditPatAccessPanel({ token, onOpenChange, onSaved, onReload }: E
       });
     } catch (error) {
       if (isRefusal(error)) {
-        // A quiet call: the server's reason is said only here.
+        // A quiet call: the server's reason is said only here. A 400 with no reason in its body
+        // carries the API client's own generic line, which says less than this panel's.
+        const noServerReason =
+          isProcessedError(error) && error.message === i18n.t('apiError.invalidRequest');
         toastApiFailure(
-          error,
+          noServerReason ? { ...error, message: '' } : error,
           t('workspace.personalAccessTokens.access.errorTitle'),
           t('workspace.personalAccessTokens.access.errorDescription')
         );
