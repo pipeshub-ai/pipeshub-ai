@@ -236,9 +236,11 @@ export default function ServicesPage() {
       setLocalWarnings(readHealthWarnings(infraData?.warnings));
       setLocalLastChecked(Date.now());
 
-      if (showToast && infraResp.status === 'rejected') {
-        // Both calls are quiet: say why the check itself failed, not that services are unhealthy.
-        toastApiFailure(infraResp.reason, t('workspace.services.fetchFailed'));
+      // Either health route answers 200 even when services are down, so a rejection means the
+      // check itself failed. Both calls are quiet: say why, not that services are unhealthy.
+      const failedCheck = [infraResp, servicesResp].find((r) => r.status === 'rejected');
+      if (showToast && failedCheck?.status === 'rejected') {
+        toastApiFailure(failedCheck.reason, t('workspace.services.fetchFailed'));
       } else if (showToast) {
         const allHealthy = infraData?.status === 'healthy' && servicesData?.status === 'healthy';
         addToast({

@@ -85,4 +85,29 @@ describe('Services › Check now', () => {
       ]),
     );
   });
+
+  it('says why when only the services check was refused', async () => {
+    let refuse = false;
+    fakeApi({
+      'GET /api/v1/health': healthy,
+      'GET /api/v1/health/services': () =>
+        refuse
+          ? { status: 403, data: { error: { code: 'HTTP_FORBIDDEN', message: 'Only an instance admin can read service health', requestId: 'req-h2' } } }
+          : healthy,
+    });
+    renderInTheme(<ServicesPage />);
+    const button = await screen.findByRole('button', { name: new RegExp(text.checkNow) });
+    refuse = true;
+    fireEvent.click(button);
+
+    await waitFor(() =>
+      expect(shown()).toEqual([
+        {
+          variant: 'error',
+          title: text.fetchFailed,
+          description: 'Only an instance admin can read service health. Reference: req-h2',
+        },
+      ]),
+    );
+  });
 });
