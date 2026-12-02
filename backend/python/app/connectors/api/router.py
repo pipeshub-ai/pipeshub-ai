@@ -1636,6 +1636,9 @@ async def _validate_sync_filter_selections(
         new_rules=new_folder_rules and folder_field is not None,
     )
     problems += path_problems
+    connector_cls = ConnectorFactory.get_connector_class(connector_type.replace(" ", ""))
+    if connector_cls is not None:
+        problems += connector_cls.sync_filter_problems(sync_values)
     if problems:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problems[0])
 

@@ -33,6 +33,8 @@ from app.connectors.core.base.data_processor.storage_cleanup import (
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.factory.connector_factory import ConnectorFactory
+from app.connectors.core.registry.filters import read_saved_filters
+from app.connectors.core.registry.folder_id_scope import remove_contents_first
 from app.connectors.core.sync.sync_coordinator import (
     Admission,
     SyncCoordinator,
@@ -126,6 +128,63 @@ def _is_folder(record: object) -> bool:
     return (isinstance(record, FileRecord) and record.is_file is False) or (
         getattr(record, "mime_type", None) in FOLDER_MIME_TYPES
     )
+
+
+def _checks_filters_on_reindex(connector: object) -> bool:
+    """Whether the connector's class says which stored records its sync filters leave out."""
+    check = getattr(type(connector), "records_outside_sync_filters", None)
+    return check is not None and check is not BaseConnector.records_outside_sync_filters
+
+
+async def _records_in_scope(
+    graph_provider: IGraphDBProvider,
+    connector: object,
+    connector_id: str,
+    records: list[Record],
+    logger: logging.Logger,
+) -> list[Record]:
+    """The records the connector's saved sync filters keep. Called before any status is reset; the records they leave
+    out are removed instead of reindexed, and the ones the connector cannot place are left as they are.
+
+    The filters are read for each batch, from the saved config and strictly: an instance in a process that has not
+    synced holds none, filters may be saved while a reindex runs, and a failed read stops the reindex rather than reading
+    as no filters. A connector that does not check its filters gets every record back, and nothing is read.
+    """
+    if not records or not _checks_filters_on_reindex(connector):
+        return records
+    # Begun before the classification, and each delete commits only while it holds: a sync started since may have
+    # moved a record back into scope.
+    async with unless_synced_since(graph_provider, connector_id) as stamp:
+        sync_filters, _ = await read_saved_filters(connector.config_service, connector_id, logger)
+        check = await connector.records_outside_sync_filters(records, sync_filters)
+        if check is None or not (check.outside or check.unsure):
+            return records
+        outside = [r for r in records if r.id in check.outside]
+        held_for_sync = 0
+        if outside and stamp.expected is None:
+            # A sync already running would refuse every delete: they are left for it.
+            held_for_sync = len(outside)
+            outside = []
+        if outside and (await read_saved_filters(connector.config_service, connector_id, logger))[0] != sync_filters:
+            # Saved again since they were classified: the save's own sync removes what the new filters leave out.
+            held_for_sync = len(outside)
+            outside = []
+        # The sync's removal deletes the same way: never a record with anything still stored under it, files first.
+        done = await remove_contents_first(
+            connector.data_entities_processor, connector_id, sorted(outside, key=_is_folder), logger,
+        )
+    failed = done.failed
+    if stamp.tripped:
+        # Every delete after the trip was refused, not failed: the sync that ran places those records.
+        held_for_sync += done.failed
+        failed = 0
+    kept = [r for r in records if r.id not in check.outside and r.id not in check.unsure]
+    log_event(
+        logger, "reindex.filters_applied", connector_id=connector_id, removed=done.removed,
+        kept_back=held_for_sync + done.kept_back, failed=failed,
+        unsure=sum(1 for r in records if r.id in check.unsure and r.id not in check.outside),
+    )
+    return kept
 
 
 def _reindexing_here(connector_id: str) -> bool:
@@ -1482,6 +1541,7 @@ class EventService:
             and r.indexing_status == expected and not (parked and r.reason)
             and not r.is_placeholder and not r.is_deleted
         ]
+        records = await _records_in_scope(self.graph_provider, connector, connector_id, records, self.logger)
         if records:
             await connector.requeue_records(records)
         self.logger.info(f"Re-queued {len(records)} of {len(record_ids)} record(s) for {connector_id}")
@@ -1612,6 +1672,8 @@ class EventService:
                     user_key, org_id, node_ids=[r.id for r in records],
                 )).node_ids
                 records = [r for r in records if r.id in allowed]
+            # Ahead of both the stage re-run and the status reset, so no mode queues what the filters leave out.
+            records = await _records_in_scope(self.graph_provider, connector, connector_id, records, self.logger)
 
             if not records:
                 if not last_id or fetched_count < batch_size:
@@ -1781,6 +1843,7 @@ class EventService:
                         user_key, org_id, node_ids=[r.id for r in records],
                     )).node_ids
                     records = [r for r in records if r.id in allowed]
+                records = await _records_in_scope(self.graph_provider, connector, connector_id, records, self.logger)
                 if records:
                     self.logger.info(
                         f"Re-running {stages} for {len(records)} records ({stage} {status}, after {after_key})"
