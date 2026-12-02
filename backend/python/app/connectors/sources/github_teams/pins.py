@@ -42,10 +42,10 @@ class Target:
 
 
 class PinResolver:
-    def __init__(self, connector: Any) -> None:
+    def __init__(self, connector: Any) -> None:  # noqa: ANN401 - the connector is duck-typed (runtime, data_source, logger)
         self.c = connector
 
-    async def _call(self, method: Any, *args: Any) -> Any:
+    async def _call(self, method: Any, *args: Any) -> Any:  # noqa: ANN401
         return await self.c.runtime.ds_call(method, *args)
 
     async def tag_commit(self, owner: str, name: str, tag: str) -> str | None:
@@ -57,7 +57,7 @@ class PinResolver:
             raise PinError(f"could not read tag {tag!r} of {owner}/{name}: {res.error}")
         return await self._peel(owner, name, res.data.object)
 
-    async def _peel(self, owner: str, name: str, obj: Any) -> str:
+    async def _peel(self, owner: str, name: str, obj: Any) -> str:  # noqa: ANN401
         seen: set[str] = set()
         while True:
             kind, sha = getattr(obj, "type", None), getattr(obj, "sha", None)
@@ -110,7 +110,7 @@ class PinResolver:
         raise PinError(f"{typed!r} is not a branch or tag of {owner}/{name}")
 
     async def resolve(
-        self, repo: Any, entry: PinEntry, *, verified: dict[str, Any] | None = None,
+        self, repo: Any, entry: PinEntry, *, verified: dict[str, Any] | None = None,  # noqa: ANN401
     ) -> Target:
         """The pinned target of ``repo``. ``verified`` is the last containment proof ``{sha, ref, tip}`` for this repository.
 
@@ -136,7 +136,7 @@ class PinResolver:
         hint = " Use the full 40-character commit id, not an abbreviation." if looks_abbreviated(revision) else ""
         raise PinError(f"{repo.full_name} has no tag {revision!r}.{hint}")
 
-    async def _contained_commit(self, repo: Any, entry: PinEntry, sha: str, label: str, verified: dict[str, Any] | None) -> Target:
+    async def _contained_commit(self, repo: Any, entry: PinEntry, sha: str, label: str, verified: dict[str, Any] | None) -> Target:  # noqa: ANN401
         owner, name = repo.owner.login, repo.name
         typed = entry.ref or (f"refs/heads/{repo.default_branch}" if repo.default_branch else None)
         if not typed:

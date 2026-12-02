@@ -605,7 +605,7 @@ class TestRefOutsideARun:
         record = SimpleNamespace(
             id="r1", external_record_group_id="1001-code-repository", file_path="src/a.py", file_hash=None, size_in_bytes=None, commit_sha=B,
         )
-        with pytest.raises(Exception):
+        with pytest.raises(Exception):  # noqa: B017 - the final 404 is the point; the requests made are what is asserted
             await sync.fetch_code_file_content(record)
         # Both reads ask for the record's commit B, never the pin's commit A and never the branch; the second goes to the new name.
         assert calls == [("widgets", "src/a.py", B), ("renamed", "src/a.py", B)]

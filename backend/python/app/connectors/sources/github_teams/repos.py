@@ -298,7 +298,7 @@ class ReposSync:
         except Exception:
             return None
 
-    async def _pinned_target(self, repo: GhObject, entry: Any) -> Target | None:
+    async def _pinned_target(self, repo: GhObject, entry: Any) -> Target | None:  # noqa: ANN401
         """Resolve a repository's pin; None (nothing read or written, records kept) when it cannot be applied."""
         verified = await self._read_point(repo.id, "pin-check")
         # Dropped before resolving, so a tag that no longer resolves is not served from an earlier run's answer by a read outside the run.
@@ -679,7 +679,7 @@ class ReposSync:
         # A failed prune holds the checkpoint back, so the next sync walks and prunes again.
         return persisted_ok and await self._prune_deleted_paths(repo, {path for path, *_ in entries})
 
-    async def _tree_nodes(self, repo: GhObject, head_sha: str, walk: "_Walk"):
+    async def _tree_nodes(self, repo: GhObject, head_sha: str, walk: "_Walk"):  # noqa: ANN202
         """Walk a truncated tree one node at a time and yield each node's entries (``(path, type, sha, size)``), nothing written.
 
         Each queued node is fetched *recursively*, so one call normally covers a whole subtree; only a node that itself comes back truncated is split
@@ -1334,7 +1334,7 @@ class ReposSync:
         path: str,
         sha: str | None,
         code_files_enabled: bool,
-        test_files_enabled: bool,
+        test_files_enabled: bool,  # noqa: FBT001 - callers pass it positionally, like code_files_enabled
         size: int | None = None,
         commit_sha: str | None = None,
     ) -> CodeFileRecord:
