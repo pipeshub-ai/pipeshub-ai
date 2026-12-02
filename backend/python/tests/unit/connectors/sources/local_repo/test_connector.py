@@ -536,3 +536,20 @@ async def test_edited_source_on_paths_the_code_rule_leaves_out_keeps_its_record(
     await env.c.run_sync()
     assert set(files) <= set(env.graph.records) and not env.graph.deleted
     assert all(env.graph.records[rel].record_type == RecordType.FILE for rel in files)
+
+
+async def test_settled_left_out_source_is_not_filed_again_on_an_unchanged_sync(env):
+    files = {f"third_party/blink/n{i}.idl": f"interface N{i} {{}};\n" for i in range(5)}
+    push(env.repo, **files, **{"src/app.py": "def run():\n    return 1\n"})
+    await env.c.run_sync()
+    asked: list[str] = []
+    real = env.c._file_record
+
+    def spy(entry, sha, manual_only):
+        asked.append(entry.rel)
+        return real(entry, sha, manual_only)
+
+    with patch.object(env.c, "_file_record", spy):
+        await env.c.run_sync()
+    assert [rel for rel in asked if rel in files] == [], "a settled left-out file was looked at again"
+    assert set(files) <= set(env.graph.records) and not env.graph.deleted

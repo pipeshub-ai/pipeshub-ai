@@ -68,7 +68,10 @@ from app.modules.parsers.code_parser.file_role import (
     is_sensitive_path,
     should_index_code_file,
 )
-from app.modules.parsers.code_parser.lang_config import config_for_extension, detect_language
+from app.modules.parsers.code_parser.lang_config import (
+    config_for_extension,
+    detect_language,
+)
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -612,6 +615,9 @@ class FolderConnector(BaseConnector):
             name = rel.rsplit("/", 1)[-1]
             ext = name.rsplit(".", 1)[-1].lower() if "." in name else None
             want = RecordType.CODE_FILE.value if detect_language(name) else RecordType.FILE.value
+            if want == RecordType.CODE_FILE.value and kept[0] == RecordType.FILE.value and not config_for_extension(ext) \
+                    and not self._may_index_code(scan.Entry(rel, 0, 0), name)[0]:
+                want = RecordType.FILE.value  # source with no grammar that the code rule leaves out: settled as a plain file
             new_mime = _mime(name, ext)
             if file_types.keeps_stored_mime(kept[1], new_mime, name) and kept[0] == want:
                 continue  # a .log/.cfg stored as text/plain keeps being read as text

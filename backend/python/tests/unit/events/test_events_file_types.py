@@ -193,3 +193,31 @@ async def test_the_parsing_service_gets_the_prepared_file(
     assert (seen["extension"], seen["mime_type"]) == (service_ext, service_mime)
     if ext in ("docm", "dotx", "potx"):
         assert samples.VBA_MARKER not in seen["file_content"]  # type: ignore[operator]
+
+
+@pytest.mark.parametrize(
+    ("ext", "name", "service_ext"),
+    [("idl", "node.idl", "code_lines"), ("py", "app.py", "py")],
+    ids=["no-grammar-source-goes-as-code_lines", "grammar-source-keeps-its-extension"],
+)
+async def test_the_parsing_service_gets_repository_source_under_the_extension_that_picks_its_reader(
+    ext: str, name: str, service_ext: str
+) -> None:
+    ep, _, _, gp = _make_event_processor()
+    gp.get_document.return_value = {"_key": "rec-1", "recordType": "CODE_FILE", "orgId": "org-1"}
+    ep.parsing_client = MagicMock(circuit_open=False)
+    seen: dict[str, object] = {}
+
+    async def orchestrate(**kw: object) -> AsyncIterator[object]:
+        seen.update(kw)
+        return
+        yield
+
+    with patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"}), \
+         patch.object(EventProcessor, "_use_service_pipeline", return_value=True), \
+         patch.object(ep, "_orchestrate_via_services", side_effect=orchestrate), \
+         patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+                      return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
+        await _drain(ep.on_event(_make_event_payload(
+            extension=ext, mime_type="text/plain", buffer=b"x = 1\n", record_name=name)))
+    assert seen["extension"] == service_ext
