@@ -23,6 +23,7 @@ import {
   SettingsRow,
 } from '../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 import { labsChanges, useLabsStore } from './store';
 import { LabsApi, bytesToMb, isLabsChanged, type AvailableFlag } from './api';
 import { isBetaFlag } from './beta';
@@ -439,10 +440,12 @@ export default function LabsPage() {
           // Falls through to the generic failure below.
         }
       }
+      if (isUntoldFailure(error)) return;
+      // A quiet call: the server's reason and reference show here, with Try again.
       addToast({
         variant: 'error',
         title: t('workspace.labs.toasts.saveError'),
-        description: t('workspace.labs.toasts.saveErrorDescription'),
+        description: describeFailure(error, t('errorToast.somethingWentWrongDescription')),
         action: {
           label: t('message.tryAgain'),
           onClick: () => handleSaveRef.current(),
