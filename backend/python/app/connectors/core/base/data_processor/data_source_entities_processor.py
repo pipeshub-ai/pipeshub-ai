@@ -8201,10 +8201,9 @@ class DataSourceEntitiesProcessor:
         """Take the records shared into a record group (a user's "Shared with Me") out of it, except ``keep_external_ids``:
         for a connector that has just read every item the group's user is shared at the source. A record whose own
         group this is stays. Its membership, inheritance and hierarchy edges to the group go, and a moved record's
-        membership is published again. Reads raise, so a failed read removes nothing. Returns how many left. Unlicensed
-        (``skips_permission_writes``), none does: share edges stay as stored."""
-        if await self.skips_permission_writes(connector_id):
-            return 0
+        membership is published again. Reads raise, so a failed read removes nothing. Returns how many left. Runs while
+        unlicensed too: it only narrows what the group reaches, and the full sync that lifts the limit does not prune
+        these edges, so a share taken away meanwhile would otherwise outlive the limit."""
         keep = set(keep_external_ids)
         refreshes: list[tuple[str, str]] = []
         # explicit: on Neo4j each statement commits alone otherwise, and a membership
