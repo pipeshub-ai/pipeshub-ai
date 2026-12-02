@@ -39,6 +39,7 @@ PINNED = {
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
     1: "dc77da539f5b1945ade1c17b978919b1eea54a4ad46b0a210670978ef85114d6",  # + repoKey
+    2: "1630bea3625dd9d960fd17327f18aad33071f49c1068c857afacf5ecebe79fda",  # + hideWeburl
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {

@@ -1070,6 +1070,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"❌ S3 created date filter migration failed: {e}", exc_info=True)
 
+    # Before syncs resume: bucket groups written before their console link was hidden get the flag once.
+    try:
+        from app.migrations.bucket_group_link_migration import run_bucket_group_link_migration
+
+        await run_bucket_group_link_migration(app_container.config_service(), graph_provider, logger)
+    except Exception as e:
+        logger.error(f"❌ Bucket group link migration failed: {e}", exc_info=True)
+
     # Before syncs resume: earlier Nextcloud syncs linked whoever had the Nextcloud profile email to the app.
     try:
         from app.migrations.nextcloud_user_app_edges_migration import (

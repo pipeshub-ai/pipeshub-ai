@@ -109,3 +109,15 @@ def test_the_model_context_leaves_a_hidden_link_out(
 def test_the_record_document_converter_keeps_a_hidden_link_hidden() -> None:
     _, record_doc = _stored(E.FileRecord, E.RecordType.FILE, {"is_file": True}, hidden=True)
     assert convert_record_dict_to_record(record_doc).hide_weburl is True
+
+
+@pytest.mark.parametrize(("stored", "loaded"), [(True, True), (False, False), (None, False), ("yes", True)])
+def test_a_record_group_keeps_its_link_visibility_setting(stored: object, loaded: bool) -> None:
+    group = E.RecordGroup(
+        name="bucket", external_group_id="bucket", group_type=E.RecordGroupType.BUCKET, connector_name=Connectors.S3,
+        connector_id="conn-1", web_url=_HIDDEN_LINK, hide_weburl=True,
+    )
+    doc = group.to_arango_base_record_group()
+    assert doc["hideWeburl"] is True
+    doc["hideWeburl"] = stored
+    assert E.RecordGroup.from_arango_base_record_group(doc).hide_weburl is loaded
