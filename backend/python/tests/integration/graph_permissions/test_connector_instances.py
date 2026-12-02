@@ -237,7 +237,7 @@ async def test_the_connectors_page_lists_a_limited_connector_for_whom_its_limit_
             apply_access_limit=limited)
         page, total = await provider.get_filtered_connector_instances(
             collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value, org_id=org,
-            user_id=uid[user], limit=100, apply_access_limit=limited)
+            user_id=uid[user], limit=100, is_admin=not limited, apply_access_limit=limited)
         assert total == len(page)
         return ({local[a.get("_key") or a.get("id")] for a in mine}, {local[a.get("_key") or a.get("id")] for a in page})
 

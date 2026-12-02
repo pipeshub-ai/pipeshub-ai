@@ -159,7 +159,7 @@ async def test_the_connectors_page_lists_a_limited_connector_for_whom_its_limit_
 
     async def listed(user: str, *, limited: bool) -> tuple[set[str], set[str]]:
         mine = await w.p.get_user_connector_instances("apps", f"uid-{user}", w.org, "team", "personal", apply_access_limit=limited)
-        page, total = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, f"uid-{user}", limit=100, apply_access_limit=limited)
+        page, total = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, f"uid-{user}", limit=100, is_admin=not limited, apply_access_limit=limited)
         assert total == len(page)
         return {a["_key"] for a in mine}, {a["_key"] for a in page}
 
