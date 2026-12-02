@@ -4,11 +4,12 @@ usage: p_race.py <label> <who> <rounds>"""
 import concurrent.futures as cf, json, os, sys, threading, time
 from harness import *
 
-ROT = os.environ.get('ROT_HEADER', 'x-refresh-rotation')
+ROT = os.environ.get('ROT_HEADER', 'x-pipeshub-refresh-rotation')
 label, who, rounds = sys.argv[1], sys.argv[2], int(sys.argv[3])
 st = json.load(open(f'{STATE_DIR}/state-{STACK}.json'))
 email = st['people'][who]['email']
 survivors = []
+survivor_tokens = []   # (round, access, refresh) kept in memory only, to probe again after Python's cache time
 minted_total = 0
 for rnd in range(rounds):
     c, s = login(email); A, R = s['accessToken'], s['refreshToken']
@@ -37,13 +38,20 @@ for rnd in range(rounds):
         r2 = req(NODE, 'POST', '/api/v1/userAccount/refresh/token', {}, rt, hdr={ROT: '1'})[0] if rt else None
         if n == 200 or p == 200 or r2 == 200:
             alive.append({'node': n, 'python': p, 'rotated refresh': r2, 'sst-logout_ms': claims(at).get('sst', 0) - tl * 1000})
+            survivor_tokens.append((rnd, at, rt))
     log(f'round {rnd}: logout {lo}; refreshes {[r[0] for r in res]}; minted {len(minted)}; alive after logout {len(alive)} {alive[:3]}')
     survivors += [(rnd, a) for a in alive]
     time.sleep(1.2)
 log(f'TOTAL rounds {rounds}, minted {minted_total}, survived logout {len(survivors)}')
-if survivors:
+later = []
+if survivor_tokens:
     time.sleep(31)
-    rnd, a = survivors[0]
-    log(f'(first survivor still alive 31 s later is checked by hand in the report)')
-log('RESULT ' + json.dumps({'rounds': rounds, 'minted': minted_total, 'survived': len(survivors)}))
+    for rnd, at, rt in survivor_tokens:
+        n = req(NODE, 'GET', f'/api/v1/users/{claims(at)["userId"]}', tok=at)[0]
+        p = py(at)
+        r2 = req(NODE, 'POST', '/api/v1/userAccount/refresh/token', {}, rt, hdr={ROT: '1'})[0] if rt else None
+        later.append({'round': rnd, 'node': n, 'python': p, 'refresh': r2})
+    log(f'survivors 31 s later (after Python\'s cache time): {later}')
+log('RESULT ' + json.dumps({'rounds': rounds, 'minted': minted_total, 'survived': len(survivors),
+                            'alive 31 s later': sum(1 for x in later if 200 in (x['node'], x['python'], x['refresh']))}))
 save(f'{OUT_DIR}/{label}.txt')

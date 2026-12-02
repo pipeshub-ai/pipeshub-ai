@@ -64,7 +64,7 @@ async def main():
             elif m.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.ERROR):
                 closed2 = time.time() - t1; break
         log(f'new socket with the signed-out token: {state2}; force_logout after {told2} s; closed after {closed2} s')
-        ok = (closed is not None and closed <= 12 and state == 'connected'
+        ok = (told is not None and told <= 12 and closed is not None and closed <= 12 and state == 'connected'
               and (state2 != 'connected' or (told2 is not None and closed2 is not None)))
         log(f'RESULT socket: {"PASS" if ok else "FAIL"}')
         save(f'{OUT_DIR}/{label}.txt')

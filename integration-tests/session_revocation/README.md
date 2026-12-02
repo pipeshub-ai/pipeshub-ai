@@ -39,3 +39,12 @@ Tokens are never printed (only their length). The state files hold ids and addre
 password change, removal by an administrator, refresh-token rotation (asked for with the `x-pipeshub-refresh-rotation` header; the replay grace is
 60 s, so the run waits for it) and personal access tokens. Each run changes people's passwords and removes one, so it needs a fresh stack; removing a
 person needs MongoDB as a replica set (`MONGO_RS=1`). `CASES="1 2"` runs a subset.
+
+It uses people `c` to `j`, with `g` a member (the removal case), so on that fresh stack bootstrap them with these arguments
+instead of the defaults above (`b` is the only admin):
+
+```
+MONGO_RS=1 stack/up.sh a <image> 61 48601 two
+python3 bootstrap.py b:admin c d e f g h i j
+python3 p_cases.py cases
+```

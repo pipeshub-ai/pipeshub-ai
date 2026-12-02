@@ -5,6 +5,7 @@ import os, json, sys, time, urllib.request, urllib.error, statistics, base64, th
 LABEL, BASE = sys.argv[1], sys.argv[2]
 BASE2 = sys.argv[3] if len(sys.argv) > 3 else None
 OUT = os.environ.get('OUT_DIR', '.session-revocation/out') + f'/{LABEL}.txt'
+os.makedirs(os.path.dirname(OUT), exist_ok=True)
 PW = 'Passw0rd!x9'; EMAIL = 'admin@logout-live.test'
 lines = []
 def log(s):

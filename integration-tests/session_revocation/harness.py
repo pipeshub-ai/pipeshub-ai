@@ -68,11 +68,22 @@ def claims(t):
     return json.loads(base64.urlsafe_b64decode(t.split('.')[1] + '=='))
 
 
-def inside(port, path, tok, container=None, method='GET'):
-    """Status of <method> http://127.0.0.1:<port><path> from inside the app container (Python services not published)."""
+class ProbeError(Exception):
+    """A request could not be made or gave no HTTP status, so no status can be reported."""
+
+
+def inside(port, path, tok, container=None, method='GET', strict=True):
+    """Status of <method> http://127.0.0.1:<port><path> from inside the app container (Python services not published).
+    Raises ProbeError when docker or curl fails or no HTTP status comes back; strict=False returns 0 instead."""
     extra = ['-X', 'POST', '-H', 'content-type: application/json', '-d', '{}'] if method == 'POST' else []
     r = subprocess.run(['docker', 'exec', container or APP, 'curl', '-s', '-m', '20', '-o', '/dev/null', '-w', '%{http_code}', *extra, '-H', f'authorization: Bearer {tok}', f'http://127.0.0.1:{port}{path}'], capture_output=True, text=True)
-    return int(r.stdout or 0)
+    out = r.stdout.strip()
+    if r.returncode == 0 and re.fullmatch(r'[1-5]\d\d', out):
+        return int(out)
+    if not strict:
+        return 0
+    err = (r.stderr or '').replace(tok, '<tok>') if tok else (r.stderr or '')
+    raise ProbeError(f'{method} :{port}{path} in {container or APP}: exit {r.returncode}, status {out[:10]!r}, {err.strip()[:200]!r}')
 
 
 def py(tok, base=None, path='/api/v1/health'):
@@ -128,7 +139,7 @@ def redis(*args):
     return r.stdout.strip()
 
 
-def pyall(tok, container=None):
+def pyall(tok, container=None, strict=True):
     """query 8000, connectors 8088, indexing 8091, each reached directly inside the container."""
-    return (inside(8000, '/api/v1/health', tok, container), inside(8088, '/api/v1/connectors/registry', tok, container),
-            inside(8091, '/admin/implicit-relations/run', tok, container, 'POST'))
+    return (inside(8000, '/api/v1/health', tok, container, strict=strict), inside(8088, '/api/v1/connectors/registry', tok, container, strict=strict),
+            inside(8091, '/admin/implicit-relations/run', tok, container, 'POST', strict=strict))

@@ -19,13 +19,23 @@ state['org'] = claims(A)['orgId']
 state['adminId'] = claims(A)['userId']
 c, j, _, _ = req(NODE, 'POST', '/api/v1/configurationManager/smtpConfig', {'host': SINK_IP, 'port': 1025, 'fromEmail': f'noreply@{DOM}', 'username': '', 'password': ''}, A)
 log(f'smtp -> {c} {short(j)}')
+failed = []
 for name, role in [tuple(n.split(':')) if ':' in n else (n, 'member') for n in sys.argv[1:]] or [('b', 'admin'), ('c', 'member'), ('d', 'member'), ('e', 'member'), ('f', 'member'), ('g', 'admin')]:
     email = f'{name}@{DOM}'
     c, j, _, _ = req(NODE, 'POST', '/api/v1/users/bulk/invite', {'emails': [email], 'role': role}, A)
     tok = wait_mail(email, r'#token=([\w\-.]+)')
     c2 = req(NODE, 'POST', '/api/v1/userAccount/password/reset/token', {'password': PW}, tok)[0] if tok else None
-    cl, s = login(email)
-    state['people'][name] = {'email': email, 'role': role, 'id': claims(s['accessToken'])['userId'] if cl == 200 else None}
+    cl, s = login(email) if c2 == 200 else (None, None)
+    uid = claims(s['accessToken']).get('userId') if cl == 200 and isinstance(s, dict) and s.get('accessToken') else None
     log(f'invite {name} ({role}) -> {c}; mail token {bool(tok)}; set password {c2}; sign in {cl}')
+    step = ('the invitation mail did not arrive' if not tok else 'setting the password failed' if c2 != 200
+            else 'signing in failed' if not uid else None)
+    if step:
+        log(f'FAIL  {name}: {step}; not added to the state file')
+        failed.append(name)
+        continue
+    state['people'][name] = {'email': email, 'role': role, 'id': uid}
 json.dump(state, open(f'{STATE_DIR}/state-{STACK}.json', 'w'), indent=1)
+log(f'RESULT bootstrap: {"FAIL (" + ", ".join(failed) + ")" if failed else "PASS"}')
 save(f'{OUT_DIR}/{STACK}-bootstrap-{len(sys.argv)}.txt')
+sys.exit(1 if failed else 0)

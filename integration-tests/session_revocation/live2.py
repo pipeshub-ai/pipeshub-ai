@@ -86,4 +86,6 @@ results.append(event('account lock (12 wrong passwords)', lock, 'b'))
 # 4 deletion of C by A
 results.append(event('account deleted by the admin', lambda: req(NODE, 'DELETE', f'/api/v1/users/{cid}', None, A)[0], 'c'))
 p('RESULT ' + json.dumps(results))
-open(fos.environ.get('OUT_DIR', '.session-revocation/out') + '/{LABEL}-events.txt', 'w').write('\n'.join(out) + '\n')
+OUT_DIR = os.environ.get('OUT_DIR', '.session-revocation/out')
+os.makedirs(OUT_DIR, exist_ok=True)
+open(f'{OUT_DIR}/{LABEL}-events.txt', 'w').write('\n'.join(out) + '\n')

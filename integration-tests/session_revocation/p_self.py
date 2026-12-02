@@ -14,10 +14,11 @@ for i in range(rounds):
     c, s = login(P['email'], pw)
     assert c == 200, ('login', c)
     old = s['accessToken']
+    base = pyall(old)   # what each Python service answers this person's working token: the fresh token must get the same
     new_pw = f'Lqa!Self{i}x{int(time.time()) % 100000}'
     c, j, _, _ = req(NODE, 'POST', '/api/v1/userAccount/password/reset', {'currentPassword': pw, 'newPassword': new_pw}, old)
     fresh = j.get('accessToken') if isinstance(j, dict) else None
-    row = {'round': i, 'change': c, 'answered_token': bool(fresh)}
+    row = {'round': i, 'change': c, 'answered_token': bool(fresh), 'python baseline': base}
     for tag, delay in (('0s', 0), ('1s', 1.0), ('3s', 2.0)):
         time.sleep(delay)
         row['new ' + tag] = (req(NODE, 'GET', ME, tok=fresh)[0], pyall(fresh)) if fresh else None
@@ -30,9 +31,10 @@ for i in range(rounds):
     row['logout'] = cl; row['login_after_logout'] = c3
     row['old_pw_refused'] = login(P['email'], 'Lqa!Wrong0ld')[0] != 200
     log(json.dumps(row))
-    ok = (c == 200 and fresh and all(row['new ' + t][0] == 200 and all(x != 401 for x in row['new ' + t][1]) for t in ('0s', '1s', '3s'))
-          and all(row['old ' + t][0] == 401 and all(x in (401, 404) for x in row['old ' + t][1]) for t in ('0s', '1s', '3s'))
-          and c2 == 200 and c3 == 200)
+    base_ok = base[0] == 200 and base[1] == 200 and base[2] != 401 and base[2] < 500
+    ok = (base_ok and c == 200 and fresh and all(row['new ' + t][0] == 200 and row['new ' + t][1] == base for t in ('0s', '1s', '3s'))
+          and all(row['old ' + t][0] == 401 and all(x == 401 for x in row['old ' + t][1]) for t in ('0s', '1s', '3s'))
+          and c2 == 200 and cl == 200 and c3 == 200)
     bad += 0 if ok else 1
 log(f'RESULT own password change: {rounds - bad}/{rounds} rounds as required')
 save(f'{OUT_DIR}/{label}.txt')

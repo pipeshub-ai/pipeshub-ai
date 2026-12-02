@@ -85,7 +85,8 @@ if mode == 'prepare':
     c, j, _, _ = req(NODE, 'DELETE', '/api/v1/org', None, T)
     log(f'delete the organisation -> {c} {short(j, 100)}')
     open(TOKEN_FILE, 'w').write('\n'.join([T, PAT or '', APP]) + '\n')
-    log('RESULT prepared')
+    missing = [k for k, v in (('session token', T), ('personal access token', PAT), ('OAuth app token', APP)) if not v]
+    log(f'RESULT prepare: FAIL (not made: {", ".join(missing)})' if missing else 'RESULT prepared')
 else:
     fake_host = sys.argv[3] if len(sys.argv) > 3 else ''
     T, PAT, APP = (open(TOKEN_FILE).read().split('\n') + ['', '', ''])[:3]
@@ -93,7 +94,8 @@ else:
     ok = True
     for kind, tok in (('session token', T), ('personal access token', PAT), ('OAuth app token', APP)):
         if not tok:
-            log(f'{kind}: none was made')
+            log(f'{kind}: none was made (prepare did not complete)')
+            ok = False
             continue
         out = sweep(tok)
         log(f'old {kind} after the organisation was deleted: {out}')

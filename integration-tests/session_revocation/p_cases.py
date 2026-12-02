@@ -69,7 +69,10 @@ if '1' in WANT:
     A, R = session('c'); A2, R2 = session('c')
     PAT1, _, _ = make_pat(A)
     ME1 = f'/api/v1/users/{uid_of(A)}'
+    Ao, _ = session('d')
+    MEo = f'/api/v1/users/{uid_of(Ao)}'
     check('1 before: access / refresh / PAT work', (node(A, ME1), refresh(R)[0], node(PAT1, ME1)), (200, 200, 200))
+    check('1 before: another person\'s session works', node(Ao, MEo), 200)
     c, *_ = req(NODE, 'POST', '/api/v1/userAccount/logout/manual', {}, A)
     check('1 logout answered', c, 200)
     check('1 old access token', node(A, ME1), 401)
@@ -77,8 +80,7 @@ if '1' in WANT:
     check('1 same person, other device: access', node(A2, ME1), 401)
     check('1 same person, other device: refresh', refresh(R2)[0], 401)
     check('1 PAT survives', node(PAT1, ME1), 200)
-    Ao, _ = session('d')
-    check('1 another person untouched', node(Ao, f'/api/v1/users/{uid_of(Ao)}'), 200)
+    check('1 another person untouched (session made before the logout)', node(Ao, MEo), 200)
     A3, R3 = session('c')
     check('1 signing in again works', (node(A3, ME1), refresh(R3)[0]), (200, 200))
 
