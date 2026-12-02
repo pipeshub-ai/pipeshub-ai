@@ -440,9 +440,10 @@ export const listProjectMembers =
   };
 
 /**
- * True when `teamId` names a team that exists in this org's graph (Python `entity/team/{id}`). Any 4xx is "no such team",
- * as before. An outage is not "Team not found": a 5xx is mapped like every other upstream 5xx (`upstream_5xx`), an answer
- * that is not JSON (a proxy's error page) is a 502, and no answer reaches the error middleware as a 503 / 504.
+ * True when `teamId` names a team that exists in this org's graph (Python `entity/team/{id}`), false only on a 404.
+ * Any other answer is not "Team not found": it is mapped like every upstream answer (`handleBackendError`), so a 403
+ * (a token without `team:read`), a 401 or a 429 (with its Retry-After) keeps its status, a 5xx is a 502
+ * (`upstream_5xx`), a non-JSON 2xx answer (a proxy's page) is a 502, and no answer is a 503 / 504.
  */
 async function teamExists(
   appConfig: AppConfig,
@@ -466,10 +467,9 @@ async function teamExists(
     }
     throw error;
   }
-  if (response.statusCode >= 500) {
-    throw handleBackendError(response, 'check the team');
-  }
-  return response.statusCode === HTTP_STATUS.OK;
+  if (response.statusCode === HTTP_STATUS.OK) return true;
+  if (response.statusCode === HTTP_STATUS.NOT_FOUND) return false;
+  throw handleBackendError(response, 'check the team');
 }
 
 /**
