@@ -9,6 +9,7 @@ from inspect import isawaitable, isclass
 from typing import Any, cast
 from uuid import uuid4
 
+import anyio
 from fastapi import HTTPException
 
 from app.config.constants.arangodb import (
@@ -588,13 +589,15 @@ class ConnectorRegistry:
         )
 
         async def release() -> None:
-            try:
-                await lock.release()
-            except Exception as exc:
-                self.logger.warning("Personal connector cap lock not released (it expires): %s", exc)
-            finally:
-                with contextlib.suppress(Exception):
-                    await redis.aclose()
+            # Shielded: a cancelled request (anyio, as the HTTP middleware runs it) cancels again at every await.
+            with anyio.CancelScope(shield=True):
+                try:
+                    await lock.release()
+                except Exception as exc:
+                    self.logger.warning("Personal connector cap lock not released (it expires): %s", exc)
+                finally:
+                    with contextlib.suppress(Exception):
+                        await redis.aclose()
 
         try:
             for _ in range(_CAP_LOCK_TRIES):
@@ -1101,13 +1104,17 @@ class ConnectorRegistry:
         except Exception as e:
             self.logger.error(f"Could not apply the licence gate at startup for org={org_id}: {e}")
             return
+        failed = 0
         for doc in limited:
             key = doc.get('_key') or doc.get('id')
             try:
                 await processor.limit_unlicensed(key, doc)
             except Exception as e:
+                failed += 1
                 self.logger.error(f"Could not limit unlicensed connector {key}: {e}")
-        self.logger.info(f"Unlicensed: {len(limited)} company-wide connector(s) limited (accessLimit)")
+        self.logger.info(
+            f"Unlicensed: {len(limited) - failed} company-wide connector(s) limited (accessLimit), {failed} failed"
+        )
 
     def _build_connector_info(
         self,
