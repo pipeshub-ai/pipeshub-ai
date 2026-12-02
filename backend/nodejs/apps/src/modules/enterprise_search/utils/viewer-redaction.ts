@@ -307,7 +307,11 @@ export const readableRecordIds = async (
   timeoutMs = 15000,
 ): Promise<Readable> => {
   // Checks of one read run side by side (a page's own and the rows before it): an id one of them is asking already
-  // is not asked again; the other waits for its answer.
+  // is not asked again; the other waits for its answer, but no longer than its own deadline.
+  const deadline = Math.min(
+    Date.now() + timeoutMs,
+    known.deadline ?? Number.POSITIVE_INFINITY,
+  );
   const pending = known.pending ?? new Map<string, Promise<Readable>>();
   known.pending = pending;
   const keys = [
@@ -338,13 +342,36 @@ export const readableRecordIds = async (
   try {
     const out = await asking;
     if (waits.length === 0) return out;
-    await Promise.all(waits);
+    if (!(await settledBy(Promise.all(waits), deadline))) {
+      // What the other check still asks is unknown to this call, which nothing treats as readable.
+      return { ...known, failed: true };
+    }
     return {
       ...known,
       failed: out.failed === true || keys.some((k) => known.unsettled?.has(k)),
     };
   } finally {
     for (const k of mine) if (pending.get(k) === asking) pending.delete(k);
+  }
+};
+
+/** Whether `work` settled by `deadline`; it keeps running either way. */
+const settledBy = async (
+  work: Promise<unknown>,
+  deadline: number,
+): Promise<boolean> => {
+  if (!Number.isFinite(deadline)) return work.then(() => true);
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<false>((resolve) => {
+    timer = setTimeout(
+      () => resolve(false),
+      Math.max(0, deadline - Date.now()),
+    );
+  });
+  try {
+    return await Promise.race([work.then(() => true as const), late]);
+  } finally {
+    clearTimeout(timer);
   }
 };
 

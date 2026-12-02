@@ -585,6 +585,41 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       expect(((findById.firstCall.args as unknown[])[2] as { session: unknown }).session).to.equal(mongoSession)
     })
 
+    describe('a failed removal of the stale cards beside the replaced answer', () => {
+      const regenerate = async (tx: Tx | null) => {
+        const conversation = makeConversation()
+        const messageId = new mongoose.Types.ObjectId()
+        sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: messageId, seq: 1 } as never)
+        sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ toObject: () => ({ _id: messageId }) } as never)
+        stubCitationSave()
+        useDocumentAsSession(asDoc(conversation))
+        const { getConversationRepository } = await import('../../../../src/libs/repositories/conversation')
+        const failure = new Error('could not serialize access')
+        sinon.stub(getConversationRepository(), 'retireMessages').rejects(failure)
+        const out = await (utilsModule.handleRegenerationSuccess as any)(
+          completeAnswer(),
+          asDoc(conversation),
+          messageId.toString(),
+          new mongoose.Types.ObjectId().toString(),
+          tx,
+          undefined,
+          undefined,
+          [new mongoose.Types.ObjectId()],
+        ).then(() => 'saved', (error: unknown) => error)
+        return { out, failure }
+      }
+
+      it('in a PostgreSQL transaction, fails the write with its own error, so the unit can retry', async () => {
+        const { out, failure } = await regenerate({ store: 'postgres' } as Tx)
+        expect(out).to.equal(failure)
+      })
+
+      it('with no transaction, is only logged: the answer is saved', async () => {
+        const { out } = await regenerate(null)
+        expect(out).to.equal('saved')
+      })
+    })
+
     it('fails without saving the conversation when the message to replace is gone', async () => {
       const conversation = makeConversation()
       sinon.stub(ChatSessionMessage, 'findOne').resolves(null)

@@ -29,11 +29,24 @@ const appConfig: any = {
   scopedJwtSecret: 'test-scoped-secret',
 }
 
+/** A query that answers `value`; a list in the order, and within the window, the query asked for. */
 const chain = (value: unknown): any => {
   const q: any = {}
-  for (const m of ['select', 'sort', 'skip', 'limit', 'populate', 'lean', 'session']) q[m] = sinon.stub().returns(q)
-  q.exec = sinon.stub().resolves(value)
-  q.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(value).then(ok, bad)
+  const asked: { sort?: Record<string, number>; skip?: number; limit?: number } = {}
+  for (const m of ['select', 'populate', 'lean', 'session']) q[m] = sinon.stub().returns(q)
+  q.sort = (by: Record<string, number>) => ((asked.sort = by), q)
+  q.skip = (k: number) => ((asked.skip = k), q)
+  q.limit = (k: number) => ((asked.limit = k), q)
+  const answer = (): unknown => {
+    if (!Array.isArray(value)) return value
+    const dir = asked.sort?.seq ?? 1
+    const sorted = [...value].sort((a, b) => dir * (a.seq - b.seq))
+    const from = asked.skip ?? 0
+    // MongoDB reads a limit of 0 as no limit.
+    return sorted.slice(from, asked.limit ? from + asked.limit : undefined)
+  }
+  q.exec = () => Promise.resolve(answer())
+  q.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(answer()).then(ok, bad)
   return q
 }
 
@@ -125,7 +138,8 @@ describe("a reader's read while the access service cannot answer", () => {
       )
     })
     // A page of the newest turn: the rows before it are read and checked beside the page's own.
-    stubChat(rows())
+    const stored = rows()
+    stubChat(stored)
     const started = Date.now()
     const r: any = { status: sinon.stub(), json: sinon.stub() }
     r.status.returns(r)
@@ -135,7 +149,10 @@ describe("a reader's read while the access service cannot answer", () => {
       sinon.stub(),
     )
     const took = Date.now() - started
-    const answers = r.json.firstCall.args[0].conversation.messages.filter((m: any) => m.messageType === 'bot_response')
+    const page = r.json.firstCall.args[0].conversation.messages
+    // The page holds only the newest turn.
+    expect(page.map((m: any) => String(m._id))).to.deep.equal(stored.slice(2).map((m) => String(m._id)))
+    const answers = page.filter((m: any) => m.messageType === 'bot_response')
     expect(answers.length).to.be.greaterThan(0)
     for (const a of answers) expect(a.answerHidden).to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
     // The view's permission sync (3 s budget), then one 2.5 s deadline for the page's check and the rows before it

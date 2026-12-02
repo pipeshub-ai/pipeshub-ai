@@ -5980,11 +5980,17 @@ export async function readerView<M extends object>(
       rows: viewedRows.map((view, i) => {
         const row = asRows[i] ?? {};
         if (isAbsentFor(row)) return absentRow(row) as M;
-        // Someone else's answer to a card reads only as answered, as under the label rule.
+        // Someone else's answer to a card reads only as answered, as under the label rule. A row read with no id has no
+        // verdict, so its own words tell whether it answers a card.
         const id = idOf(row._id);
+        const withheld =
+          id === undefined
+            ? rowAuthorOf(row, turnOwnerOf(row, ownerId)) !== viewer.userId &&
+              answersACard(row)
+            : verdicts.get(id)?.cardWithheld === true;
         return withoutSourcesRead(
           othersWithoutRunIds(
-            id !== undefined && verdicts.get(id)?.cardWithheld === true
+            withheld
               ? withheldCardAnswer({ ...view, content: row.content })
               : view,
             rows[i] as M,
@@ -6117,7 +6123,9 @@ const othersWithoutRunIds = <M extends object>(
   viewerId: string,
   ownerId: string | undefined,
 ): M =>
-  rowAuthorOf(row, ownerId) === viewerId
+  // A row that names nobody is its sender's turn, as the per-record view reads it.
+  rowAuthorOf(row as ReaderRow, turnOwnerOf(row as ReaderRow, ownerId)) ===
+  viewerId
     ? view
     : (withoutRunIds(view as unknown as Plain) as unknown as M);
 

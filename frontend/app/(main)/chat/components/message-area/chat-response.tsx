@@ -694,9 +694,9 @@ export const ChatResponse = React.memo(function ChatResponse({
 
   // A run stopped on this row's question waits on the person, not the model: no status line says it is still at work.
   // The saved row has none either, so the card under the trail stays where it is when that row takes over.
-  // Nor, for someone the chat is shared with, a run that waits on its owner's card: they see only that it waits on its
-  // owner (UXINT-5), never that it is at work.
-  const waitsOnOwner = isStreaming && isOwner === false && (interactionWaiting?.count ?? 0) > 0;
+  // Nor, for anyone but its asker, a run that waits on its asker's card: they see only that it waits (UXINT-5), never
+  // that it is at work. That includes the chat's owner watching a run someone the chat is shared with asked.
+  const waitsOnOwner = isStreaming && !runIsViewers && (interactionWaiting?.count ?? 0) > 0;
   const streamingStatusToShow = questionPending || waitsOnOwner
     ? null
     : currentStatusMessage ?? (isStreaming && (!displayContent || textHeld) ? streamingFallbackStatus : null);
@@ -1123,8 +1123,9 @@ export const ChatResponse = React.memo(function ChatResponse({
       leadingInteractions.push(node);
     } else looseInteractions.push(node);
   }
-  // UXINT-5: someone the conversation is shared with sees that the run waits on its owner, never what for.
-  if (isStreaming && isOwner === false && waitingCount === 0 && (interactionWaiting?.count ?? 0) > 0) {
+  // UXINT-5: someone the conversation is shared with sees that the run waits on its owner, never what for. Not the
+  // asker of the run: the cards it waits on are their own.
+  if (isStreaming && !runIsViewers && isOwner === false && waitingCount === 0 && (interactionWaiting?.count ?? 0) > 0) {
     looseInteractions.push(
       <Box key="waiting-owner" data-testid="interaction-waiting-owner">
         <InteractionReceipt tone="muted" status="waiting" text={t('interaction.waitingForOwner', { count: interactionWaiting?.count ?? 0 })} />

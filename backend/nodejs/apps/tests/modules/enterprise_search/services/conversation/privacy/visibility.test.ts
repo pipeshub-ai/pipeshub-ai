@@ -2882,6 +2882,33 @@ describe('the reader check: who may see an answer', () => {
       expect(w.asked).to.deep.equal([])
     })
 
+    it("an answer to a card read with no id reaches others only as answered; its sender gets it whole", async () => {
+      type Row = ReaderRow & Record<string, unknown>
+      const PICKS = 'User selections:\n1. "Which code word?" → CANARY-PICK-1'
+      const { _id: _a, ...dana } = question(PICKS)
+      // A collaborator's turn as the harness stores it: by `senderId` alone.
+      const { _id: _b, authorUserId: _c, ...carol } = { ...question(PICKS), senderId: CAROL }
+      const rows: Row[] = [dana, carol]
+      const w = world([])
+      const perRecordView = async <M extends object>(list: M[]): Promise<M[]> => list
+      const read = async (who: string) =>
+        (await readerView(reader(who), session, rows, { deps: off(w), member: true, perRecordView })).rows as Row[]
+      const withheld = 'User selections:\nAnswered a question from the assistant.'
+      expect((await read(BOB)).map((r) => r.content)).to.deep.equal([withheld, withheld])
+      expect((await read(DANA)).map((r) => r.content)).to.deep.equal([PICKS, withheld])
+      expect((await read(CAROL)).map((r) => r.content)).to.deep.equal([withheld, PICKS])
+    })
+
+    it("an answer that names its asker only by sender keeps its run ids for that sender alone", async () => {
+      const a = answer('R says.', { requestedBy: undefined, senderId: CAROL, runId: 'run-carol' }, null)
+      const w = world([a])
+      const perRecordView = async <M extends object>(list: M[]): Promise<M[]> => list
+      const read = async (who: string) =>
+        (await readerView(reader(who), session, [a], { deps: off(w), member: true, perRecordView })).rows[0]
+      expect(await read(CAROL)).to.include({ runId: 'run-carol' })
+      expect(await read(DANA)).to.not.have.property('runId')
+    })
+
     it("the sender's history goes as their own filter left it, sealed", async () => {
       const a = answer('R says.', {}, { direct: { records: [R] } })
       const w = world([a])

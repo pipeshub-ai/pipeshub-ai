@@ -306,6 +306,12 @@ def _cited_blocks(context: "AgentContext", refs: dict[str, str]) -> list[dict[st
                 {"block_web_url": url, "content": content, "metadata": metadata, "virtual_record_id": vrid},
                 default=str,
             ))
+    # A turn put back by this request and stopped again: the blocks it kept are only in `CITED_BLOCKS`, as this
+    # request read none of them. A block this request read itself comes first.
+    for block in context.tool_state.get(CITED_BLOCKS) or []:
+        url = block.get("block_web_url") if isinstance(block, dict) else None
+        if url in wanted and url not in found and isinstance(block.get("content"), str):
+            found[url] = block
     return list(found.values())
 
 

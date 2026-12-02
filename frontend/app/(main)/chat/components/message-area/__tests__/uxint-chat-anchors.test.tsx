@@ -183,6 +183,46 @@ describe('UXINT-5: waiting states', () => {
     expect(document.body.textContent).not.toContain('Thinking');
   });
 
+  it("UXW-3d: the chat's owner watching a run someone else asked, waiting on that person's card, sees no 'Thinking…'", async () => {
+    const { useAuthStore } = await import('@/config');
+    const before = useAuthStore.getState().user;
+    useAuthStore.setState({ user: { id: 'owner-1', email: 'owner@example.com' } as never });
+    try {
+      slot({
+        isStreaming: true,
+        isOwner: true,
+        interactionWaiting: { count: 1, paused: false },
+        rawMessages: [{ _id: 'q1', messageType: 'user_query', content: 'editor asks', senderId: 'editor-1' }],
+      });
+      const pair = { key: 'live', question: 'q', answer: '', citationMaps: {}, isStreaming: true } as never;
+      renderAnswer({ isStreaming: true, streamingParts: [], pair, currentStatusMessage: { id: 's', status: 'processing', message: 'Thinking…', timestamp: '' } });
+      expect(document.body.textContent).not.toContain('Thinking');
+      // The line says the owner decides: not for the owner.
+      expect(screen.queryByTestId('interaction-waiting-owner')).toBeNull();
+    } finally {
+      useAuthStore.setState({ user: before });
+    }
+  });
+
+  it('UXW-3e: someone the chat is shared with, watching their own run wait on their card, is not told it waits on the owner', async () => {
+    const { useAuthStore } = await import('@/config');
+    const before = useAuthStore.getState().user;
+    useAuthStore.setState({ user: { id: 'editor-1', email: 'editor@example.com' } as never });
+    try {
+      slot({
+        isStreaming: true,
+        isOwner: false,
+        interactionWaiting: { count: 1, paused: false },
+        rawMessages: [{ _id: 'q1', messageType: 'user_query', content: 'editor asks', senderId: 'editor-1' }],
+      });
+      const pair = { key: 'live', question: 'q', answer: '', citationMaps: {}, isStreaming: true } as never;
+      renderAnswer({ isStreaming: true, streamingParts: [], pair });
+      expect(screen.queryByTestId('interaction-waiting-owner')).toBeNull();
+    } finally {
+      useAuthStore.setState({ user: before });
+    }
+  });
+
   it('UXW-3c: once the run no longer waits, or for its owner, the status line is as before', () => {
     slot({ isStreaming: true, isOwner: false, interactionWaiting: { count: 0, paused: false } });
     renderAnswer({ isStreaming: true, streamingParts: [] });

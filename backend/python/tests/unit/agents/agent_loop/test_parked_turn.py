@@ -411,6 +411,29 @@ async def test_after_the_card_the_fact_from_the_record_cites_the_record_from_the
     assert citations[0]["content"] == "Project Heron's owner is Mira Holt."
 
 
+async def test_a_turn_put_back_that_stops_again_keeps_the_blocks_its_earlier_refs_cite() -> None:
+    """The answering request reads none of the record, and its run stops on a second card. The turn is kept again
+    with the block the record's ref cites, which this request holds only as what the turn put back kept."""
+    store = _Store()
+    await _stopped_on_the_card(store)
+    second = _context(store)
+    second.tool_state["citation_ref_mapper"] = CitationRefMapper()
+    second.tool_state["final_results"] = []
+    history = await _the_card_as_the_history_has_it()
+    assert await parked_turn.restore(second, history, call_id="f1") == []
+    parked_turn.carried_on(second, len(await history.messages()))
+    again = ToolCall(id="f2", name="dynamic__fetch_url", arguments={"url": _WIKI})
+    await history.add(AssistantMessage(content="", tool_calls=[again]))
+    await history.add(ToolMessage(content=_WAITING, tool_call_id="f2"))
+
+    await parked_turn.keep(second, SimpleNamespace(visible_tools=set(), context=history), call_id="f2", ttl_seconds=60)  # type: ignore[arg-type]
+
+    kept = store.values[_KEY]
+    assert sorted(kept["callIds"]) == ["f2"]
+    assert [b["block_web_url"] for b in kept["cited"]] == [_RECORD]
+    assert kept["cited"][0]["content"] == "Project Heron's owner is Mira Holt."
+
+
 async def test_a_turn_too_large_with_its_cited_blocks_is_kept_without_them() -> None:
     store = _Store()
     first = _context(store)

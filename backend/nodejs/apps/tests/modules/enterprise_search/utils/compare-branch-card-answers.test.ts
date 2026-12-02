@@ -27,6 +27,8 @@ const rows = [
   row(6, { messageType: 'user_query', content: 'User selections:\n1. → CANARY-DANA', authorUserId: DANA }),
   row(7, { messageType: 'user_query', content: 'Tool approval: deny' }),
   row(8, { messageType: 'user_query', content: 'And now?', authorUserId: DANA }),
+  // Bob's answer to a card in a turn the harness stored, which names him by `senderId` alone.
+  row(9, { messageType: 'user_query', content: 'User selections:\n1. → CANARY-SENDER', senderId: BOB }),
 ]
 
 function fakeRepo() {
@@ -46,9 +48,10 @@ describe('a Compare branch of a chat others wrote in while it was shared', () =>
   it("copies Bob's answers to cards only as answered, and Dana's own words whole", async () => {
     const { appended, repo } = fakeRepo()
     const source = { _id: SOURCE, orgId: ORG, userId: DANA, initiator: DANA, title: 't', modelInfo: {} }
-    await createCompareBranch(source as never, { _id: 'q', seq: 9 }, DANA, ORG, null, repo as never)
+    await createCompareBranch(source as never, { _id: 'q', seq: 10 }, DANA, ORG, null, repo as never)
     const contents = appended.map((r) => r.content)
     expect(JSON.stringify(appended)).to.not.include('CANARY-BOB')
+    expect(JSON.stringify(appended)).to.not.include('CANARY-SENDER')
     expect(contents).to.deep.equal([
       'Which figure leads?',
       '',
@@ -60,6 +63,7 @@ describe('a Compare branch of a chat others wrote in while it was shared', () =>
       // A row with no author stored is the chat owner's: Dana's.
       'Tool approval: deny',
       'And now?',
+      `User selections:\n${WITHHELD}`,
     ])
   })
 })

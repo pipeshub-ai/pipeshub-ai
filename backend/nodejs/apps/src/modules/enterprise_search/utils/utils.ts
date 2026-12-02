@@ -3934,6 +3934,8 @@ export const handleRegenerationSuccess = async (
         );
         removedIds = staleAskToolCallIds.map(String);
       } catch (cleanupErr: unknown) {
+        // On PostgreSQL the failed statement has already ended the transaction: its unit needs the error to retry.
+        if (dbSession?.store === 'postgres') throw cleanupErr;
         logger.warn(
           'Failed to drop stale ask_user_question rows after regenerate',
           {

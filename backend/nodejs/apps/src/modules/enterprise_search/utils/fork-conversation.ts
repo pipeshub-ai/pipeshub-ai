@@ -845,7 +845,9 @@ const compareCopyOf =
   (ownerId: string | undefined, userId: string) =>
   (row: MessageRow): NewMessage => {
     const dto = row.dto as unknown as ReaderRow;
-    const theirs = rowAuthorOf(dto, ownerId) !== userId;
+    // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
+    const theirs =
+      rowAuthorOf(dto, idOfValue(dto.senderId) ?? ownerId) !== userId;
     return copyOf(
       theirs && answersACard(dto)
         ? { ...row, dto: withheldCardAnswer(row.dto) }
