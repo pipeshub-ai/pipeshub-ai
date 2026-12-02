@@ -36984,6 +36984,8 @@ paths:
             - New password does not meet strength requirements (min 8 chars, uppercase, lowercase, number, special character, at most 72 bytes)
             - Old and new password are the same (hash comparison against stored password)
             - Account is blocked due to too many incorrect login attempts
+            - Current password is incorrect ("Current password is incorrect.")
+            - Invalid CAPTCHA verification, when Turnstile is configured ("Invalid CAPTCHA verification. Please try again.")
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -36996,8 +36998,6 @@ paths:
             - No bearer token, or one that is not valid: not a JWT, signed with another key,
               expired, revoked, or from a session that has ended (signed out, password or role
               changed, account disabled or removed)
-            - Current password is incorrect
-            - Invalid CAPTCHA verification (when Turnstile is configured)
           content:
             application/json:
               schema:
@@ -39399,8 +39399,8 @@ paths:
         **Controller behavior:**
 
         - Throws `400` if `id` param is missing.
-        - Throws `401` if `req.user` is missing.
-        - Throws `401` (`UnauthorizedError`) if the target user is not found in the DB.
+        - Throws `404` if `req.user` is missing.
+        - Throws `404` ("User not found") if the target user is not in the caller's organization.
         - Throws `400` if the user has already logged in (`hasLoggedIn: true`).
         - Throws `500` if auth methods fetch or email sending fails.
 
@@ -39450,7 +39450,6 @@ paths:
             Unauthorized. Possible reasons:
 
             - Missing or invalid bearer token
-            - Target user not found in DB (controller throws `UnauthorizedError`)
           content:
             application/json:
               schema:
@@ -39461,6 +39460,7 @@ paths:
 
             - SMTP configuration missing fields (`smtpConfigCheck`)
             - Requester missing from the token context (controller)
+            - The target user is not in the caller's organization ("User not found")
             - Organization not found (`accountTypeCheck`)
           content:
             application/json:
@@ -83870,13 +83870,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The bot named an organisation this server does not serve for it
+          description: The bot named an organisation this server does not serve for it; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
-          description: The scoped token was missing, invalid, or did not include slack-bot:verify; or this edition serves more than one organization
+          description: The scoped token was missing, invalid, or did not include slack-bot:verify
           content:
             application/json:
               schema:
@@ -83958,7 +83958,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: A service account, or an account that cannot be linked, is signed in; or the link was sent by another organisation's bot (`HTTP_SLACK_LINK_OTHER_ORG`)
+          description: A service account, or an account that cannot be linked, is signed in; or the link was sent by another organisation's bot (`HTTP_SLACK_LINK_OTHER_ORG`); or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
@@ -84023,7 +84023,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: A service account, or an account that cannot be linked, is signed in; or the link was sent by another organisation's bot (`HTTP_SLACK_LINK_OTHER_ORG`)
+          description: A service account, or an account that cannot be linked, is signed in; or the link was sent by another organisation's bot (`HTTP_SLACK_LINK_OTHER_ORG`); or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
@@ -84083,7 +84083,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Forbidden - Admin access required
+          description: Forbidden - Admin access required; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
@@ -84133,7 +84133,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Forbidden - Admin access required
+          description: Forbidden - Admin access required; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
