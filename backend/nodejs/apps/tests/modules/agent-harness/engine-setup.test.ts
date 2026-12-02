@@ -717,6 +717,28 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
       ).to.equal(true);
     });
 
+    it('ES-31: with no engine sandbox the picker greys every engine ENGINE_SANDBOX_MISSING and a save is refused with it, as admission refuses', async () => {
+      const { availability, calls } = counting();
+      // No worker has reported yet: without the gap check nothing would grey the engines.
+      const engines = service({ sandboxMode: '', availability, workers: [] });
+      const listed = await engines.engines('org-1');
+      expect(listed.length).to.be.greaterThan(0);
+      expect(
+        listed.every(
+          (e) => !e.available && e.reason?.code === 'ENGINE_SANDBOX_MISSING',
+        ),
+        JSON.stringify(listed),
+      ).to.equal(true);
+      let refused: unknown;
+      await engines
+        .assertUsable('org-1', NATIVE[0]!)
+        .catch((error: unknown) => (refused = error));
+      expect((refused as { code?: string } | undefined)?.code).to.equal(
+        'ENGINE_SANDBOX_MISSING',
+      );
+      expect(calls(), 'still no broker question').to.equal(0);
+    });
+
     it("ES-24: the CLI prints the installer's own sentence for each", () => {
       const lines = (sandboxGap: 'code_execution_off' | 'no_sandbox_broker') =>
         setupLines(
@@ -890,6 +912,46 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
         expect(failed[0]?.message, code).to.equal('engine.broker_unreadable');
         expect(failed[0]?.meta?.errorCode, code).to.equal(code);
       }
+    });
+
+    it('ES-32: a question forget() superseded that settles late does not flip the outage log', async () => {
+      const { logger, lines } = recording();
+      let settleStale: (value: Response) => void = () => undefined;
+      let markStarted: () => void = () => undefined;
+      const started = new Promise<void>((resolve) => (markStarted = resolve));
+      const fetchImpl = sinon.stub();
+      fetchImpl.onFirstCall().callsFake(() => {
+        markStarted();
+        return new Promise<Response>((resolve) => (settleStale = resolve));
+      });
+      fetchImpl.rejects(
+        Object.assign(new TypeError('fetch failed'), {
+          cause: { code: 'ECONNREFUSED' },
+        }),
+      );
+      const client = viaHttp(fetchImpl, logger);
+      const stale = client.unavailable();
+      await started;
+      client.forget();
+      await client.unavailable().catch(() => undefined);
+      settleStale(
+        new Response(
+          JSON.stringify({ ok: true, modes: ['gvisor'], detail: {} }),
+          {
+            status: 200,
+          },
+        ),
+      );
+      await stale;
+      expect(
+        lines.map((l) => l.message),
+        'the stale answer is not a recovery',
+      ).to.deep.equal(['engine.broker_unreachable']);
+      await client.unavailable().catch(() => undefined);
+      expect(
+        lines.map((l) => l.message),
+        'the outage stays logged once',
+      ).to.deep.equal(['engine.broker_unreachable']);
     });
 
     it('ES-28: a run-time reader (the picker, admission) logs the outage too, once; with no broker address nothing is logged', async () => {

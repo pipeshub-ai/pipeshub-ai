@@ -104,13 +104,16 @@ export class HttpEngineAvailability implements EngineAvailability {
     }
     if (this.asking === null) {
       const asking = this.ask().then(
+        // A question forget() superseded neither caches nor moves the outage log: only the current one speaks.
         (value) => {
-          if (this.asking === asking) this.cached = { at: now, value };
-          if (value.configured) this.answered();
+          if (this.asking === asking) {
+            this.cached = { at: now, value };
+            if (value.configured) this.answered();
+          }
           return value;
         },
         (error: unknown) => {
-          this.failed(error);
+          if (this.asking === asking) this.failed(error);
           throw error;
         },
       );

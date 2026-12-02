@@ -2062,7 +2062,7 @@ components:
               reasonCode:
                 type: string
                 enum: [code_execution_off, no_sandbox_broker, needs_engine_sandbox, broker_unreachable]
-                description: "Why, where the state alone does not say. code_execution_off (engine_sandbox): SANDBOX_MODE is blank. no_sandbox_broker (engine_sandbox): SANDBOX_MODE runs code without the sandbox broker. needs_engine_sandbox (engine_runs, isolation, images): waits on engine_sandbox and carries no fix of its own. broker_unreachable (engine_sandbox, isolation, images; unknown): the sandbox broker could not be reached"
+                description: "Why, where the state alone does not say. code_execution_off (engine_sandbox): SANDBOX_MODE is blank or not a recognised mode, so code execution is off. no_sandbox_broker (engine_sandbox): SANDBOX_MODE runs code without the sandbox broker. needs_engine_sandbox (engine_runs, isolation, images): waits on engine_sandbox and carries no fix of its own. broker_unreachable (engine_sandbox, isolation, images; unknown): the sandbox broker could not be reached"
               engines:
                 type: array
                 maxItems: 32

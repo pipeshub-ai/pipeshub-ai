@@ -8287,7 +8287,7 @@
         },
         "unknown": "Couldn't be checked right now. Re-check to try again.",
         "reason": {
-          "code_execution_off": "Code execution is off on this server, so coding engines have no sandbox. Turn it on with the command below, or ask whoever runs your server.",
+          "code_execution_off": "Code execution is off on this server, so coding engines have no sandbox. Follow the fix below to turn it on, or ask whoever runs your server.",
           "no_sandbox_broker": "This server runs code without the sandbox broker, and coding engines need it.",
           "needs_engine_sandbox": "Needs the engine sandbox first.",
           "broker_unreachable": "Couldn't reach the sandbox broker. Re-check to try again. If coding engines were never set up on this server, whoever runs it turns them on with ./install.sh --enable-engines.",

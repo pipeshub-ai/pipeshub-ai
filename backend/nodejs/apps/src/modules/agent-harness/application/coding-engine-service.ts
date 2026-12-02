@@ -1000,8 +1000,9 @@ export class CodingEngineService {
     }
   }
 
-  /** Whether the broker says engines have no sandbox here (Helm today). A broker that cannot be asked: no. */
+  /** Whether engines have no sandbox here: SANDBOX_MODE leaves none, or the broker says so (Helm today). A broker that cannot be asked: no. */
   private async sandboxMissing(): Promise<boolean> {
+    if (this.sandboxGap !== null) return true;
     return (this.broker?.sandboxMissing?.() ?? Promise.resolve(false)).catch(
       () => false,
     );

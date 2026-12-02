@@ -103,7 +103,7 @@ class SetupCheck(BaseModel):
         Literal['code_execution_off', 'no_sandbox_broker', 'needs_engine_sandbox', 'broker_unreachable'] | None,
         Field(
             alias='reasonCode',
-            description='Why, where the state alone does not say. code_execution_off (engine_sandbox, action_needed): SANDBOX_MODE is blank, so code execution is off. no_sandbox_broker (engine_sandbox, action_needed): SANDBOX_MODE runs code without the sandbox broker (e2b, local). needs_engine_sandbox (engine_runs, isolation, images; action_needed, no fix): waits on engine_sandbox. broker_unreachable (engine_sandbox, isolation, images; unknown): the sandbox broker could not be reached (no such host, refused, timed out). Absent otherwise, and from a Node older than it.',
+            description='Why, where the state alone does not say. code_execution_off (engine_sandbox, action_needed): SANDBOX_MODE is blank or not a recognised mode, so code execution is off. no_sandbox_broker (engine_sandbox, action_needed): SANDBOX_MODE runs code without the sandbox broker (e2b, local). needs_engine_sandbox (engine_runs, isolation, images; action_needed, no fix): waits on engine_sandbox. broker_unreachable (engine_sandbox, isolation, images; unknown): the sandbox broker could not be reached (no such host, refused, timed out). Absent otherwise, and from a Node older than it.',
         ),
     ] = None
     engines: Annotated[

@@ -255,6 +255,9 @@ describe('ES-UI: the setup checklist (admins)', () => {
     const sandbox = row('engine_sandbox');
     expect(sandbox.getAttribute('data-state')).toBe('action_needed');
     expect(sandbox.textContent).toContain('Code execution is off on this server, so coding engines have no sandbox.');
+    // The same line sits above an admin's command and anyone else's guide link.
+    expect(sandbox.textContent).toContain('Follow the fix below to turn it on');
+    expect(sandbox.textContent).not.toContain('command below');
     expect(sandbox.textContent).toContain('./install.sh --reconfigure');
     for (const id of ['engine_runs', 'isolation', 'images']) {
       expect(row(id).textContent).toContain('Needs the engine sandbox first.');
