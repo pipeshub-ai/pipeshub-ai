@@ -1,4 +1,3 @@
-import json
 import re
 import uuid
 from collections.abc import Collection, Iterable, Mapping
@@ -15,6 +14,7 @@ from app.api.middlewares.auth import (
     service_token_org,
 )
 from app.api.middlewares.caller_role import fetch_caller_role
+from app.api.request_body import json_object
 from app.api.routes.control_plane_directory import directory_events
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.http_status_code import HttpStatusCode
@@ -335,8 +335,7 @@ async def create_team(request: Request) -> JSONResponse:
     graph_provider = services["graph_provider"]
     logger = services["logger"]
 
-    body = await request.body()
-    body_dict = json.loads(body.decode('utf-8'))
+    body_dict = json_object(await request.body())
     logger.info(f"Creating team: {body_dict}")
 
     user_info = {
@@ -554,8 +553,7 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
         action="update",
     )
 
-    body = await request.body()
-    body_dict = json.loads(body.decode('utf-8'))
+    body_dict = json_object(await request.body())
 
     # Filter out None values to avoid overwriting with null
     updates = {
