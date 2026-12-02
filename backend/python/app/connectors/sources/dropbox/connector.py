@@ -700,7 +700,8 @@ class DropboxConnector(BaseConnector):
     async def _members_to_ask(self, record: Record, member_id: str | None) -> list[str]:
         """The reporting member, the members who can open the record, and the member whose sync wrote it."""
         members = [member_id] if member_id else []
-        for member in await self._members_with_access(record, _MAX_MEMBERS_TO_ASK):
+        # Not the limited connector's creator: a not_found from someone who may not see the folder confirms no delete.
+        for member in await self._members_with_access(record, _MAX_MEMBERS_TO_ASK, reader_fallback=False):
             if member not in members:
                 members.append(member)
         writer = record.external_record_group_id
@@ -708,12 +709,13 @@ class DropboxConnector(BaseConnector):
             members.append(writer)
         return members
 
-    async def _members_with_access(self, record: Record, limit: int) -> list[str]:
+    async def _members_with_access(self, record: Record, limit: int, *, reader_fallback: bool = True) -> list[str]:
         """Team member ids the graph says can open a record, to act as when reading it.
 
         Users granted on the record or a folder above it come first. Only when there
         is none, the members of the groups granted there are listed from Dropbox: a
-        record shared through a group alone names no user.
+        record shared through a group alone names no user. With ``reader_fallback``, a connector limited to its
+        creator that names nobody reads as ``_members_for_limited``.
         """
         members: list[str] = []
         for user in await self.data_entities_processor.get_users_with_permission_to_node(
@@ -741,7 +743,7 @@ class DropboxConnector(BaseConnector):
                 members.append(member_id)
                 if len(members) >= limit:
                     return members
-        if not members and await self._limited():
+        if not members and reader_fallback and await self._limited():
             members = await self._members_for_limited(record)
         return members
 
