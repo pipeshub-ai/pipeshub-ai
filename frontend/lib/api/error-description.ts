@@ -1,3 +1,4 @@
+import { isAxiosError } from 'axios';
 import { i18n } from '@/lib/i18n';
 import { ErrorType, getUserFacingErrorMessage, isProcessedError } from './api-error';
 
@@ -13,11 +14,14 @@ export function asSentence(text: string): string {
 
 /**
  * The line under a failure's title: the server's reason when it was written for
- * a reader (else `fallback`), then the reference an admin can find it by.
+ * a reader (else `fallback`, as for any error the app raised itself), then the reference an admin can find it by.
  * Empty when there is neither a readable reason nor a fallback.
  */
 export function describeFailure(error: unknown, fallback = ''): string {
-  const reason = getUserFacingErrorMessage(error, fallback);
+  // Only a server's answer carries words written for the reader; a local
+  // `Error`'s message is the app's own wording, so the caller's fallback shows.
+  const fromServer = isProcessedError(error) || isAxiosError(error);
+  const reason = fromServer ? getUserFacingErrorMessage(error, fallback) : fallback;
   if (!reason) return '';
   const base = asSentence(reason);
   const requestId = isProcessedError(error) ? error.requestId : undefined;
@@ -38,10 +42,10 @@ export function errorToastIdOf(error: unknown): string | undefined {
   return typeof error === 'object' && error !== null ? toastedErrors.get(error) : undefined;
 }
 
-// The API client's latest error toast and when it was raised. Kept here, not in
-// the toast store, so `error-toast.ts` needs nothing new from the store (tests
-// mock the store with only the calls they use).
-let lastApiErrorToast: { id: string; at: number } | null = null;
+// The API client's error toasts raised in the current task, and when the last
+// one was. Kept here, not in the toast store, so `error-toast.ts` needs nothing
+// new from the store (tests mock the store with only the calls they use).
+let apiErrorToastsThisTask: { ids: Set<string>; at: number } | null = null;
 
 /**
  * `showErrorToast` raised (or re-raised) this toast for a failed call.
@@ -53,20 +57,33 @@ let lastApiErrorToast: { id: string; at: number } | null = null;
  * with no request) does not take this failure's reason.
  */
 export function markApiErrorToast(id: string): void {
-  const mark = { id, at: Date.now() };
-  lastApiErrorToast = mark;
-  setTimeout(() => {
-    if (lastApiErrorToast === mark) lastApiErrorToast = null;
-  }, 0);
+  let marks = apiErrorToastsThisTask;
+  if (!marks) {
+    const current = { ids: new Set<string>(), at: 0 };
+    marks = current;
+    apiErrorToastsThisTask = current;
+    setTimeout(() => {
+      if (apiErrorToastsThisTask === current) apiErrorToastsThisTask = null;
+    }, 0);
+  }
+  marks.ids.add(id);
+  marks.at = Date.now();
 }
 
-/** The API client's error toast if it is still being handled and was raised within the last `ms`. */
+/**
+ * The API client's error toast if it is still being handled and was raised
+ * within the last `ms`. None when two different failures were toasted in this
+ * task: a bare toast could belong to either, and must not put one failure's
+ * title over the other's reason.
+ */
 export function recentApiErrorToast(ms: number): string | null {
-  return lastApiErrorToast && Date.now() - lastApiErrorToast.at <= ms ? lastApiErrorToast.id : null;
+  const marks = apiErrorToastsThisTask;
+  if (!marks || marks.ids.size !== 1 || Date.now() - marks.at > ms) return null;
+  return marks.ids.values().next().value ?? null;
 }
 
 export function forgetApiErrorToast(): void {
-  lastApiErrorToast = null;
+  apiErrorToastsThisTask = null;
 }
 
 /** A failure nobody should be told about: the app cancelled the request, or sign-in takes over. */
