@@ -1980,6 +1980,20 @@ describe('ChatInput — rotating hints', () => {
     expect(document.querySelector('.chat-placeholder-shimmer')?.className).toContain('chat-placeholder-rise');
   });
 
+  it('describes no hint while a message is edited, where neither @ nor / opens a menu', async () => {
+    const store = useChatStore.getState();
+    const slotId = store.createSlot('conv-1');
+    store.updateSlot(slotId, { isInitialized: true });
+    store.setActiveSlot(slotId);
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    expect(screen.getByRole('textbox').getAttribute('aria-describedby')).toBeTruthy();
+    act(() => {
+      useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' });
+    });
+    expect(screen.getByRole('textbox').getAttribute('aria-describedby')).toBeNull();
+  });
+
   it('has no / hint while the org has no commands', async () => {
     useFeatureFlagsStore.setState({ agentHarness: null });
     renderInput({ useWorkspacePlaceholder: true });
