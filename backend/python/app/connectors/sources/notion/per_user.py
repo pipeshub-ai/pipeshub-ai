@@ -29,6 +29,11 @@ from app.connectors.core.base.user_access import (
 from app.models.entities import RecordType
 from app.sources.client.notion.notion import NotionClient, NotionRESTClientViaToken
 from app.sources.external.notion.notion import NotionDataSource
+from app.utils.cluster_refresh_lock import (
+    HeldLock,
+    RefreshLockTimeoutError,
+    cluster_refresh_lock,
+)
 from app.utils.oauth_config import get_oauth_config
 
 if TYPE_CHECKING:
@@ -200,9 +205,14 @@ _REFRESH_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
 
 def refresh_lock(connector_id: str, user_id: str) -> asyncio.Lock:
     """Held while a connection's token is refreshed; removing the connection takes it too, so a refresh
-    that read the connection cannot write it back after it was deleted.
-    shortcut: per process; a sync in another process can still race a removal, use a store lock then."""
+    that read the connection cannot write it back after it was deleted. Per process: a refresh also takes
+    the lock every process shares (``connection_refresh_lock_key``), and re-reads the connection before it stores."""
     return _REFRESH_LOCKS.setdefault((connector_id, user_id), asyncio.Lock())
+
+
+def connection_refresh_lock_key(connector_id: str, user_id: str) -> str:
+    """The lock every process takes on refreshing one user's connection. Not under the connections' own prefix."""
+    return f"/services/connectors/{connector_id}/user-refresh-locks/{user_id}"
 
 
 async def refresh_connection(
@@ -220,54 +230,79 @@ async def refresh_connection(
     Notion refused it, or the user disconnected); the user must connect again. None: the refresh
     could not be tried or failed for another reason; try again later.
     """
-    async with refresh_lock(connector_id, connection.user_id):
-        stored = await get_connection(config_service, connector_id, connection.user_id)
-        if stored is None or stored.connected_at != connection.connected_at:
-            return False  # disconnected, or connected again: this connection is over
-        if stored.token != connection.token:
-            _adopt(connection, stored)  # another task already refreshed it
-            return True
-        if not stored.refresh_token:
-            return False
-        try:
-            oauth_config = await user_oauth_config(
-                connector_id, config_service=config_service, org_id=org_id, logger=logger
+    try:
+        async with refresh_lock(connector_id, connection.user_id), cluster_refresh_lock(
+            config_service, connection_refresh_lock_key(connector_id, connection.user_id)
+        ) as lock:
+            return await _refresh_connection_locked(
+                connection, lock, connector_id=connector_id, config_service=config_service, org_id=org_id, logger=logger,
             )
-            # The provider stores the new pair under ``credentials`` of the connection before returning
-            # (UserConnection.from_dict reads it); when it cannot read the connection, save_connection below stores it.
-            provider = OAuthProvider(oauth_config, config_service, connection_path(connector_id, connection.user_id))
-            try:
-                token = await provider.refresh_access_token(stored.refresh_token)
-            finally:
-                await provider.close()
-        except RefreshTokenInvalidError:
-            # Refused: unless another process refreshed it meanwhile, the sign-in is over.
-            latest = await get_connection(config_service, connector_id, connection.user_id)
-            if latest is not None and latest.connected_at == connection.connected_at and latest.token != stored.token:
-                _adopt(connection, latest)
-                return True
-            return False
-        except NotionAccessError:
-            return False
-        except Exception as e:
-            logger.warning("Could not refresh the Notion sign-in of user %s: %s", connection.user_id, e)
-            return None
+    except RefreshLockTimeoutError:
+        return None  # another process is refreshing it; the caller tries again later
 
-        latest = await get_connection(config_service, connector_id, connection.user_id)
-        if latest is None:
-            # Disconnected while refreshing: the refresh must not leave a credential behind.
-            await delete_connection(config_service, connector_id, connection.user_id)
-            return False
-        if latest.connected_at != connection.connected_at:
-            # Connected again while refreshing: the new connection keeps its own token.
-            await _drop_rotated(config_service, connector_id, connection.user_id)
-            return False
-        latest.token = token.access_token
-        latest.refresh_token = token.refresh_token or stored.refresh_token
-        if not await save_connection(config_service, connector_id, latest):
-            return False  # removed while refreshing, from another process
-        _adopt(connection, latest)
+
+async def _refresh_connection_locked(
+    connection: UserConnection,
+    lock: HeldLock,
+    *,
+    connector_id: str,
+    config_service: ConfigurationService,
+    org_id: str,
+    logger: Logger,
+) -> bool | None:
+    stored = await get_connection(config_service, connector_id, connection.user_id)
+    if stored is None or stored.connected_at != connection.connected_at:
+        return False  # disconnected, or connected again: this connection is over
+    if stored.token != connection.token:
+        _adopt(connection, stored)  # another task already refreshed it
         return True
+    if not stored.refresh_token:
+        return False
+    try:
+        oauth_config = await user_oauth_config(
+            connector_id, config_service=config_service, org_id=org_id, logger=logger
+        )
+        # Stored below, and only over the refresh token spent here.
+        provider = OAuthProvider(oauth_config, config_service, connection_path(connector_id, connection.user_id))
+        try:
+            token = await provider.refresh_access_token(stored.refresh_token, persist=False)
+        finally:
+            await provider.close()
+    except RefreshTokenInvalidError:
+        # Refused: unless another process refreshed it meanwhile, the sign-in is over.
+        latest = await get_connection(config_service, connector_id, connection.user_id)
+        if latest is not None and latest.connected_at == connection.connected_at and latest.token != stored.token:
+            _adopt(connection, latest)
+            return True
+        return False
+    except NotionAccessError:
+        return False
+    except Exception as e:
+        logger.warning("Could not refresh the Notion sign-in of user %s: %s", connection.user_id, e)
+        return None
+
+    if not await lock.held():
+        # Another process may be refreshing this connection now: storing over it could keep a spent refresh token.
+        logger.warning("Notion sign-in of user %s renewed after its refresh lock expired; not stored", connection.user_id)
+        return None
+    latest = await get_connection(config_service, connector_id, connection.user_id)
+    if latest is None:
+        # Disconnected while refreshing: the refresh must not leave a credential behind.
+        await delete_connection(config_service, connector_id, connection.user_id)
+        return False
+    if latest.connected_at != connection.connected_at:
+        # Connected again while refreshing: the new connection keeps its own token.
+        await _drop_rotated(config_service, connector_id, connection.user_id)
+        return False
+    if latest.refresh_token != stored.refresh_token:
+        _adopt(connection, latest)  # stored by another refresh meanwhile: keep it, not this one
+        return True
+    latest.token = token.access_token
+    latest.refresh_token = token.refresh_token or stored.refresh_token
+    if not await save_connection(config_service, connector_id, latest):
+        return False  # removed while refreshing, from another process
+    _adopt(connection, latest)
+    return True
 
 
 async def _drop_rotated(config_service: ConfigurationService, connector_id: str, user_id: str) -> None:

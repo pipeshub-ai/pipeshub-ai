@@ -24,9 +24,8 @@ from app.models.permission import EntityType, Permission, PermissionType
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
-    from typing import Any
 
-    from gitlab.v4.objects import GroupMember, Project
+    from gitlab.v4.objects import GroupMember, Project, ProjectIssue
 
 
 def member_has_access(member: object) -> bool:
@@ -94,8 +93,7 @@ class GitLabProjectsPermissionsMixin:
                     group_permissions.append(permission)
 
         if group_permissions is not None:
-            # Always ensure the creator has access to the group node
-            creator_permission = c.creator_user_permission()
+            creator_permission = c.creator_token_view_permission()
             if creator_permission is not None and not any(
                 getattr(p, "email", None) == creator_permission.email for p in group_permissions
             ):
@@ -141,12 +139,11 @@ class GitLabProjectsPermissionsMixin:
                 "Members of project %s (%s) unreadable or empty; keeping its stored access.",
                 project_id, project_name,
             )
-            await c.data_entities_processor.on_new_record_groups(
-                [(group, None) for group in self._build_project_record_groups(project)]
-            )
+            kept = self._build_project_record_groups(project)
+            await c.data_entities_processor.on_new_record_groups([(group, None) for group in kept])
             return
         if listing_failed or listing_empty:
-            creator_perm = c.creator_user_permission()
+            creator_perm = c.creator_token_view_permission()
             if creator_perm is None:
                 if listing_failed:
                     self.logger.error(
@@ -188,12 +185,15 @@ class GitLabProjectsPermissionsMixin:
             if new_level > old_level:
                 dict_member[member.id] = member
 
-        # Inject creator so Admin/Auditor personas (no membership row) get access.
+        # Inject creator so Admin/Auditor personas (no membership row) get access, but only
+        # when the creator gets the token's view: a creator listed under their own account
+        # gets what their own membership gives.
         # The project folder is granted to every member at Guest or above. Restricting
         # it to direct members drops people who arrive through the group, a filter
         # that omitted an ancestor, or a project/group share. Work items inherit the
         # project, so a duplicate grant is harmless and a missing one hides the folder.
-        c.users._inject_creator_member_into(dict_member)
+        if c._creator_token_view:
+            c.users._inject_creator_member_into(dict_member)
         c._project_reader_ids[int(project_id)] = project_reader_ids(dict_member.values())
 
         permission_project_level: list[Permission] = []
@@ -358,7 +358,7 @@ class GitLabIssuesPermissionsMixin:
     """The permission-reading half of ``IssuesSync``: who keeps a confidential issue. Without a licence key
     nobody new does; the processor keeps the stored grants."""
 
-    async def _confidential_exception_permissions(self, issue: Any) -> list[Permission]:
+    async def _confidential_exception_permissions(self, issue: ProjectIssue) -> list[Permission]:
         """Principals who see a confidential issue regardless of their project role.
 
         Resolved through the same path as member permissions, so an author without a

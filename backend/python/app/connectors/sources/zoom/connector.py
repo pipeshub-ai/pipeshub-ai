@@ -32,6 +32,7 @@ from app.connectors.core.base.connector.failure_notices import (
     renew_access_token,
     reports_failed_sync,
 )
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -257,6 +258,8 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         self.indexing_filters: Optional[FilterCollection] = None
         self.run_state = SyncRunState()
         self._user_list_refused = False
+        # This sync's user listing. Zoom lists active users only, so it never proves anyone absent.
+        self._user_listing: SourceUserListing | None = None
         # Set False when this sync left part of Zoom unread; see full_sync_coverage.
         self._read_everything = True
 
@@ -288,6 +291,8 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
     async def _register_authenticated_identity(self) -> None:
         """Record which source account this connector is authenticated as, so a creator whose
         PipesHub email differs still resolves that account's permissions for this connector."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self._user_listing)
         try:
             datasource = await self._get_fresh_datasource()
             response = await datasource.user("me")
@@ -306,6 +311,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         await self.register_authenticated_source_user(
             email.strip().lower() if isinstance(email, str) else None,
             source_user_id.strip() if isinstance(source_user_id, str) else None,
+            listing=self._user_listing,
         )
 
     @reports_failed_sync("Zoom")
@@ -317,7 +323,8 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
             if not self.data_source:
                 await self.init()
 
-            await self._register_authenticated_identity()
+            self._user_listing = None
+            await self.drop_authenticator_link_if_listed()
 
             await self._load_filters()
 
@@ -336,6 +343,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
             if app_users:
                 await self.data_entities_processor.on_new_app_users(app_users)
                 self.logger.info("👥 Zoom: synced %d app users", len(app_users))
+            await self._register_authenticated_identity()
 
             refused = 0
             for zoom_user in users:
@@ -659,6 +667,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         datasource = await self._get_fresh_datasource()
         all_users: list[ZoomUser] = []
         next_page_token: Optional[str] = None
+        listing = self._user_listing = SourceUserListing(includes_inactive=False)
         while True:
             resp = await self._signed_in(functools.partial(
                 datasource.users,
@@ -668,15 +677,20 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
             ))
             if not resp.success or not resp.data:
                 self.logger.warning("Zoom: users() failed — %s", resp.message)
+                listing.cut(f"users() failed: {resp.message}")
                 self._user_list_refused = _is_refusal(_zoom_status(resp))
                 self._read_everything = False
                 break
-            all_users.extend(
+            page = [
                 ZoomUser.model_validate(u)
                 for u in (resp.data.get("users") or [])  # type: ignore[union-attr]
-            )
+            ]
+            for user in page:
+                listing.add_row(user.email or None, user.id or None)
+            all_users.extend(page)
             next_page_token = resp.data.get("next_page_token")  # type: ignore[union-attr]
             if not next_page_token:
+                listing.finish()
                 break
         return all_users
 
