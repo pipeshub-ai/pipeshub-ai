@@ -1165,7 +1165,8 @@ their own HTTP clients.
 - **Destination.** `upstreamFetch` (and so every service command) sends only to a registered PipesHub service
   (`checkUpstreamUrl`): an `http:`/`https:` URL without credentials, on a registered origin and under its base path by whole
   segments. A command checks in `buildUrl`, before its retry loop. A refused URL is never sent and writes no
-  `upstream.call.end`; the request's `http.request.error` reports it once (500, `internal`), without the URL. A redirect is
+  `upstream.call.end`; the request's `http.request.error` reports it once (500, `internal`), without the URL; the reason
+  (`Blocked request: …`) is the error's `cause.reason`, and the client gets a fixed sentence. A redirect is
   followed only to a URL that passes the same check. The registry is `registerAppUpstreams` in `loadAppConfig`; a reload adds
   its bases and keeps the earlier ones, so a container built before it still reaches its service. Calls on an axios instance
   are not checked; a third-party call uses axios or an SDK.
