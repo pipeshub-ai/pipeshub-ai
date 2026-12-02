@@ -28,6 +28,8 @@ vi.mock('@/lib/api', () => ({
 }));
 
 vi.mock('react-i18next', () => ({
+  // The toast store reads API errors, which load the app's i18n setup.
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, string>) => {
       let cur: unknown = en;

@@ -168,7 +168,8 @@ describe('MermaidDiagram copy source', () => {
     const { getAllByLabelText } = render(
       React.createElement(Theme, null, React.createElement(MermaidDiagram, { chart: 'graph TD; A-->B' })),
     );
-    const btn = await waitFor(() => getAllByLabelText('chat.copyDiagramSource')[0], { timeout: 3000 });
+    // The toast store loads the app's i18n setup, so the label may be the English text rather than the key.
+    const btn = await waitFor(() => getAllByLabelText(/^(chat\.copyDiagramSource|Copy source)$/)[0], { timeout: 3000 });
     btn.click();
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('graph TD; A-->B'));
     await waitFor(() =>
