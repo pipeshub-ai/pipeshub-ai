@@ -1,0 +1,75 @@
+name: sql-tables-real-db
+
+# The SQL table parser against real PostgreSQL and MariaDB servers: whatever a server reads from a query text, the
+# parser must have read the same way or refused. Any skip fails the job.
+
+on:
+  pull_request:
+    branches:
+      - 'main'
+    paths:
+      - 'backend/python/app/utils/sql_tables.py'
+      - 'backend/python/tests/integration/sql_tables/**'
+      - '.github/workflows/sql-tables-real-db.yml'
+  push:
+    branches:
+      - 'main'
+    paths:
+      - 'backend/python/app/utils/sql_tables.py'
+      - 'backend/python/tests/integration/sql_tables/**'
+      - '.github/workflows/sql-tables-real-db.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  sql-tables-real-db:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16.4
+        ports:
+          - 18432:5432
+        env:
+          POSTGRES_PASSWORD: pw
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+      mariadb:
+        image: mariadb:11.4
+        ports:
+          - 18306:3306
+        env:
+          MARIADB_ROOT_PASSWORD: pw
+        options: >-
+          --health-cmd "healthcheck.sh --connect" --health-interval 5s --health-timeout 5s --health-retries 30
+    env:
+      SQLDB_PG_DSN: postgresql://postgres:pw@127.0.0.1:18432/postgres
+      SQLDB_MARIADB_HOST: 127.0.0.1
+      SQLDB_MARIADB_PORT: '18306'
+      SQLDB_MARIADB_PASSWORD: pw
+      REPORT: ${{ github.workspace }}/sql-tables-real-db.xml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: pip install pytest pytest-timeout sqlglot==27.29.0 asyncpg pymysql
+      - name: Run the real-database tests
+        run: |
+          cd backend/python
+          PYTHONPATH=. pytest tests/integration/sql_tables -m integration -v -rs --timeout=300 --junitxml="$REPORT"
+      - name: Fail if anything skipped
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = list(ET.parse(os.environ["REPORT"]).getroot().iter("testcase"))
+          skipped = sum(1 for c in cases for s in c.findall("skipped"))
+          if len(cases) < 2 or skipped:
+              print(f"::error::{len(cases)} collected, {skipped} skipped")
+              sys.exit(1)
+          PY
