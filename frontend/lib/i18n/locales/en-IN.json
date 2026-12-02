@@ -7929,27 +7929,26 @@
       "unexpected": "Something went wrong.",
       "ambiguous": "More than one repository has that name. Choose the repository in the search box.",
       "full": "This view is full. Open a node to start a new one.",
-      "revoked": "The item you were looking at is no longer available."
+      "revoked": "The item you were looking at is no longer available.",
+      "partial": "Some link groups couldn't load. Try again."
     },
     "title": "Code graph",
     "ui": {
       "back": "Back",
       "forward": "Forward",
       "fit": "Fit to view",
-      "showTable": "Show as table",
+      "showTable": "Show as list",
       "showGraph": "Show as graph",
       "direction": {
         "any": "Both",
-        "inbound": "Callers",
-        "outbound": "Callees"
+        "inbound": "Used by",
+        "outbound": "Uses"
       },
       "includeTests": "Include tests",
-      "showMore": "Show more",
-      "expand": "Expand",
-      "open": "Open",
+      "expand": "Show its links",
+      "open": "Center here",
       "nothingSelected": "Select a node to see its details.",
       "details": "Details",
-      "links": "Links: {{n}}",
       "table": {
         "caption": "Nodes in this view",
         "name": "Name",
@@ -7957,13 +7956,12 @@
         "file": "File",
         "actions": "Actions",
         "moreRows": "Show more rows",
-        "callersShown": "Callers shown",
-        "calleesShown": "Callees shown",
-        "focus": "Centre"
+        "focus": "Centre",
+        "relationship": "Relationship"
       },
       "emptyPrompt": "Search for a function, method or class above to see what calls it and what it calls.",
       "disclosure": "Shows only what you can access.",
-      "legendInferred": "Dashed lines are links inferred by name.",
+      "legendInferred": "Dashed: inferred link",
       "disabled": "The code graph isn't enabled.",
       "search": {
         "repo": "Repository",
@@ -7984,11 +7982,10 @@
       "loading": "Loading…",
       "legend": {
         "functions": "Functions and methods",
-        "classes": "Classes and interfaces",
-        "focus": "Centre of this view"
+        "classes": "Classes and interfaces"
       },
-      "openHint": "Open: make this the centre of a new view.",
-      "expandHint": "Expand: show its neighbours here, keeping what is on screen.",
+      "openHint": "Center here: make this the middle of a new view.",
+      "expandHint": "Show its links here, keeping what is on screen.",
       "announce": {
         "opened": "Showing {{n}} items.",
         "added": "{{n}} items added."
@@ -7997,7 +7994,15 @@
       "selectionGone": "The item you selected is no longer available.",
       "viewGraph": "View graph",
       "viewGraphOf": "View graph of {{repo}}",
-      "fillerNode": "{{kind}} in {{file}}"
+      "fillerNode": "{{kind}} in {{file}}",
+      "topLevelNode": "{{file}} · top level",
+      "line": "line {{n}}",
+      "relationships": "Relationships",
+      "relationshipsHint": "Click one to show only those links.",
+      "familiesLabel": "Links shown",
+      "moreRow": "Show more",
+      "countAtLeast": "{{n}}+",
+      "groupHead": "{{title}} · {{count}}"
     },
     "capped": "The picture shows only part of this view. The table lists everything.",
     "crowded": "This view is getting crowded. Narrow it with filters.",
@@ -8005,7 +8010,88 @@
       "testsOff": "Test files are hidden. If the item is in test code, turn on Include tests."
     },
     "nothingNew": "Nothing more to show for this node.",
-    "tableOnly": "Showing the table only, to keep things responsive."
+    "tableOnly": "Showing the table only, to keep things responsive.",
+    "edge": {
+      "title": "Link",
+      "found": "Found",
+      "where": "Where",
+      "inferredNote": "Inferred links are matched by type or name, not by a resolved reference. They are usually right; check the code to be sure."
+    },
+    "confidence": {
+      "EXTRACTED": "Read from the code",
+      "INFERRED": "Inferred from types or names",
+      "none": "From the file's structure"
+    },
+    "family": {
+      "calls": "Calls",
+      "types": "Inheritance",
+      "imports": "Imports",
+      "members": "Members"
+    },
+    "group": {
+      "in": {
+        "calls": "Called by",
+        "types": "Subtypes and overrides",
+        "imports": "Imported by",
+        "members": "Belongs to"
+      },
+      "out": {
+        "calls": "Calls",
+        "types": "Extends, implements, overrides",
+        "imports": "Imports",
+        "members": "Members"
+      }
+    },
+    "link": {
+      "CALLS": {
+        "out": "calls",
+        "in": "called by"
+      },
+      "INDIRECT_CALL": {
+        "out": "calls indirectly",
+        "in": "called indirectly by"
+      },
+      "INHERITS": {
+        "out": "extends",
+        "in": "extended by"
+      },
+      "IMPLEMENTS": {
+        "out": "implements",
+        "in": "implemented by"
+      },
+      "OVERRIDES": {
+        "out": "overrides",
+        "in": "overridden by"
+      },
+      "IMPORTS": {
+        "out": "imports",
+        "in": "imported by"
+      },
+      "IMPORTS_FROM": {
+        "out": "imports from",
+        "in": "imported by"
+      },
+      "EXPORTS": {
+        "out": "exports",
+        "in": "exported by"
+      },
+      "RE_EXPORTS": {
+        "out": "re-exports",
+        "in": "re-exported by"
+      },
+      "METHOD": {
+        "out": "has method",
+        "in": "method of"
+      },
+      "DEFINES": {
+        "out": "defines",
+        "in": "defined in"
+      },
+      "CONTAINS": {
+        "out": "contains",
+        "in": "inside"
+      }
+    }
   },
   "accessNotice": {
     "permissions_updating": "Some sources are updating permissions, so a few results may be missing for a few minutes.",
