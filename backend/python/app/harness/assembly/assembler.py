@@ -154,7 +154,7 @@ from app.harness.schedules import (
     schedule_reader,
 )
 from app.harness.schedules import schedule_tools as schedule_toolset
-from app.harness.tool_provenance import platform_rule
+from app.harness.tool_provenance import added_rules, platform_rule
 from app.harness.web_addresses import run_addresses
 from app.harness.worker.claimer import RUN_JOB_SOURCE
 from app.harness.write_identity.ports import write_identity_port
@@ -1494,7 +1494,7 @@ def _shape(
     stamp = ProvenanceStamp.for_tools(
         [*effects, *deferred_ids], catalog.provenance(), journal=claim.journal_accepts(PROVENANCE_RECORDS),
         sources_of=call_provenance,
-        late_rule=lambda name: MCP_RULE if lazy is not None and lazy.owns(name) else None,
+        late_rule=lambda name: late_rule(registry, name, deferred_ids, lazy),
         log=log, review=review,
     )
     port = RegistryToolPort(
@@ -1952,6 +1952,18 @@ def late_effect(
     return dataclasses.replace(effect, tool_id=f"{PLATFORM}@dynamic/{name}")
 
 
+def late_rule(
+    registry: ToolRegistry, name: str, deferred: Mapping[str, str] | None = None, lazy: LazyMcpServers | None = None,
+) -> ProvenanceRule | None:
+    """The provenance rule of a tool ``late_effect`` admits, by the same kind ``added_rules`` gives a granted one: an
+    MCP server's tool built at first use ``MCP_RULE``, any other by what it returns; ``None`` for any other tool.
+    Derived from the effect so a tool the port runs mid-run can never be recorded as undeclared."""
+    if lazy is not None and lazy.owns(name):
+        return MCP_RULE
+    effect = late_effect(registry, name, deferred, lazy)
+    return None if effect is None else added_rules({name: effect}, {})[name]
+
+
 def first_use_preparer(
     sources: Iterable[ToolSource], registry: ToolRegistry
 ) -> Callable[[Sequence[str]], Awaitable[Mapping[str, str] | None]] | None:
@@ -2048,4 +2060,4 @@ def _transport_provider() -> str:
     return provider()
 
 
-__all__ = ["Catalog", "PipesHubRuntimeAssembler", "RunContainer", "build_catalog", "late_effect", "run_org_context"]
+__all__ = ["Catalog", "PipesHubRuntimeAssembler", "RunContainer", "build_catalog", "late_effect", "late_rule", "run_org_context"]
