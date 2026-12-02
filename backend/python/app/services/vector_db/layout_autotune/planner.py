@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 
 from app.services.vector_db.const.const import WRITE_PATH_PAYLOAD_INDEX_FIELDS
 from app.services.vector_db.layout_autotune.model import (
-    BALANCED_QUANTIZATION,
     Decision,
     LayoutSnapshot,
     Rung,
@@ -32,6 +31,7 @@ from app.services.vector_db.qdrant.memory_sizing import (
     HEADROOM,
     SOURCE_CONFIGURED,
     SOURCE_REPORTED,
+    STATUS_INSUFFICIENT,
 )
 
 if TYPE_CHECKING:
@@ -57,6 +57,8 @@ _HOT = (MemoryTier.PINNED, MemoryTier.CACHED)
 LOSSY_HINT = ("1-bit codes (VECTOR_TURBO_BITS=1) would halve the 2-bit copy for about 2 points of recall@10; "
               "never applied automatically")
 OVER_BUDGET_HINT = "raise QDRANT_MEMORY_LIMIT, or shard the collection across nodes"
+QUANTIZE_HINT = ("an int8 or unquantized collection does not fit: set VECTOR_QUANTIZATION=turbo and VECTOR_TURBO_BITS=2 "
+                 "with VECTOR_STORAGE_RECONCILE_ENABLED=true to requantize it; never done automatically")
 
 
 @dataclass(frozen=True)
@@ -65,19 +67,26 @@ class _Candidate:
     lossy: bool = False
 
 
+# Copies whose placement the autotuner moves. An int8 or unquantized collection was created that way on purpose or by an
+# older release; rewriting it to another quantization changes recall, so it is left as it is (see QUANTIZE_HINT).
+_PLACEABLE = (QuantizationType.TURBO, QuantizationType.BINARY)
+
+
 def target_quantization(
     current: DenseQuantization | None, settings: AutotuneSettings, *, lossy: bool = False
 ) -> DenseQuantization | None:
-    """The quantization a collection keeps or moves to (its memory set by the tier), or None to leave it alone."""
+    """The quantization a collection keeps (its memory set by the tier), or None to leave the collection alone.
+
+    Only placement changes. The one requantization is the opted-in lossy step to 1-bit TurboQuant.
+    """
     if current is None or current.kind == QuantizationType.PRODUCT:
         # Product quantization's size depends on a ratio this model does not compare.
         return None
-    if settings.quantization_owned:
-        return None if lossy or current.kind == QuantizationType.NONE else current
-    goal = TURBO_1BIT if lossy else BALANCED_QUANTIZATION
-    if current.kind == QuantizationType.NONE or current.bits_per_dimension > goal.bits_per_dimension:
-        return goal
-    return current
+    if lossy:
+        if settings.quantization_owned or current.bits_per_dimension <= TURBO_1BIT.bits_per_dimension:
+            return None
+        return TURBO_1BIT
+    return current if current.kind in _PLACEABLE else None
 
 
 def current_tier(snapshot: LayoutSnapshot) -> Tier | None:
@@ -219,7 +228,14 @@ def plan_next_step(
 
     candidate, projection, over = choose_tier(report, snapshots, settings, report.available_bytes)
     tier = candidate.tier
-    hint = OVER_BUDGET_HINT if over else (LOSSY_HINT if tier != Tier.PINNED and not candidate.lossy else None)
+    unplaceable = any(s.quantization is not None and s.quantization.kind in (QuantizationType.SCALAR, QuantizationType.NONE)
+                      for s in snapshots)
+    if unplaceable and (over or report.status == STATUS_INSUFFICIENT):
+        hint = QUANTIZE_HINT
+    elif over:
+        hint = OVER_BUDGET_HINT
+    else:
+        hint = LOSSY_HINT if tier != Tier.PINNED and not candidate.lossy else None
 
     def decision(reason: str, **kwargs: object) -> Decision:
         return Decision(reason, tier=tier, projected_bytes_per_million_points=projection.per_million, hint=hint,
@@ -251,10 +267,6 @@ def plan_next_step(
             return decision("rebuild_running", collection=snapshot.collection, skipped=tuple(skipped))
         if seconds_since_last_rebuild is not None and seconds_since_last_rebuild < settings.min_interval_s:
             return decision("waiting_interval", collection=snapshot.collection, skipped=tuple(skipped))
-        current = snapshot.quantization
-        if tier == Tier.COLD and current is not None and current.kind != QuantizationType.NONE:
-            # A cold copy costs no memory, so it keeps its depth: no requantizing to save what is not spent.
-            target = current
         spec = RungSpec(Rung.DENSE_LAYOUT, min_server=TIERS_SINCE, rebuilds=True, lossy=candidate.lossy,
                         target_quantization=replace(target, memory=codes), hnsw_memory=graph)
         return decision("apply", rung=spec, collection=snapshot.collection, skipped=tuple(skipped))

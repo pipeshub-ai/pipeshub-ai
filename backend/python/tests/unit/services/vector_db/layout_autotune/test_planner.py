@@ -6,7 +6,6 @@ import pytest
 
 from app.services.vector_db.const.const import WRITE_PATH_PAYLOAD_INDEX_FIELDS
 from app.services.vector_db.layout_autotune.model import (
-    BALANCED_QUANTIZATION,
     Decision,
     LayoutSnapshot,
     Rung,
@@ -15,6 +14,7 @@ from app.services.vector_db.layout_autotune.model import (
 from app.services.vector_db.layout_autotune.planner import (
     LOSSY_HINT,
     OVER_BUDGET_HINT,
+    QUANTIZE_HINT,
     choose_tier,
     current_tier,
     plan_next_step,
@@ -170,15 +170,31 @@ class TestNoRewriteExceedsTheBudget:
 
 
 class TestQuantization:
-    def test_int8_moves_to_pinned_2bit(self) -> None:
-        decision = plan([snapshot(quantization=INT8)], rep=report())
-        assert decision.rung.target_quantization == BALANCED_QUANTIZATION
-        assert decision.rung.hnsw_memory == MemoryTier.CACHED
+    @pytest.mark.parametrize("memory", [MemoryTier.PINNED, None])
+    def test_a_fitting_int8_collection_is_left_alone(self, memory) -> None:
+        """Existing int8 collections were rewritten to TurboQuant at the first start, with no memory pressure."""
+        int8 = DenseQuantization(QuantizationType.SCALAR, memory=memory)
+        rep = report("ok", collections={"records": 200_000}, budget=32 * GIB)
+        decision = plan([snapshot(quantization=int8, hnsw=MemoryTier.CACHED)], rep=rep)
+        assert not decision.acts and decision.reason == "fits"
+        assert "dense_layout:records:left_alone" in decision.skipped
 
-    def test_a_chosen_quantization_is_kept(self) -> None:
+    def test_a_chosen_int8_is_left_alone_too(self) -> None:
         decision = plan([snapshot(quantization=INT8)], rep=report(), settings=AutotuneSettings(quantization_owned=True))
-        assert decision.rung.target_quantization.kind == QuantizationType.SCALAR
-        assert decision.rung.target_quantization.memory == MemoryTier.PINNED
+        assert not decision.acts
+
+    def test_an_unquantized_collection_that_does_not_fit_gets_a_hint_not_a_rewrite(self) -> None:
+        none = DenseQuantization(QuantizationType.NONE)
+        rep = report("insufficient", collections={"records": 5_000_000}, bytes_per_code=6144, budget=4 * GIB)
+        decision = plan([snapshot(quantization=none, hnsw=MemoryTier.CACHED)], rep=rep)
+        assert decision.rung is None or decision.rung.rung != Rung.DENSE_LAYOUT
+        assert decision.hint == QUANTIZE_HINT
+
+    def test_the_opted_in_lossy_step_may_still_requantize_int8(self) -> None:
+        rep = report("insufficient", collections={"records": 2_000_000}, budget=4 * GIB)
+        decision = plan([snapshot(quantization=INT8, hnsw=MemoryTier.CACHED)], rep=rep,
+                        settings=AutotuneSettings(allow_lossy=True))
+        assert decision.rung.lossy and decision.rung.target_quantization.turbo_bits == TurboBits.BITS1
 
     def test_1bit_needs_permission_and_comes_before_caching(self) -> None:
         snaps, rep = site(2_500_000)
@@ -229,17 +245,6 @@ class TestGuards:
         snaps = [snapshot("records", cold=cold, **AT_TIER_1), snapshot("entities", **AT_TIER_1)]
         decision = plan(snaps, rep=rep)
         assert decision.rung.rung == Rung.COLD_WRITE_INDEXES and decision.collection == "entities"
-
-
-def test_an_unquantized_collection_goes_cold_as_a_2bit_copy() -> None:
-    """With nothing to place, the copy to keep cold has to be made: the balanced 2-bit one."""
-    none = DenseQuantization(QuantizationType.NONE)
-    snaps, rep = site(10_000_000, quantization=none, hnsw=MemoryTier.COLD,
-                      cold=WRITE_PATH_PAYLOAD_INDEX_FIELDS)
-    decision = plan(snaps, rep=rep)
-    assert decision.tier == Tier.COLD and decision.rung.rung == Rung.DENSE_LAYOUT
-    assert decision.rung.target_quantization.kind == QuantizationType.TURBO
-    assert decision.rung.target_quantization.memory == MemoryTier.COLD
 
 
 def _bench_collection(points: int) -> dict:

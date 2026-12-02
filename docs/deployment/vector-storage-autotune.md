@@ -78,7 +78,7 @@ question set is the fairer test before ruling W out.
 | Graph | Cached | Pinned would add heap use; the graph is read on every search and stays hot |
 | Write-path payload indexes (`blockId`, `contentRev`, `embedKey`, `embedEpoch`, `embedPrecision`) | Cold, which is in place | Pinned: about 1.5 GB of staging's 3.6 GB of payload indexes, for fields no search filters on |
 | Filter payload indexes (`orgId`, `virtualRecordId`, `connectorIds`, `recordGroupIds`, `rootRecordGroupIds`) | Pinned | Cold would add disk reads to filtered searches. Scoped and permission-filtered retrieval filters on `virtualRecordId` (`retrieval_service.py`, `selection_scope.py`) |
-| Existing deployments | Unchanged on upgrade; the autotuner moves them toward the budget's tier, one rebuild per interval (below) | A forced migration at upgrade rebuilds every collection at once, and pinning a large collection blindly can be killed for lack of memory |
+| Existing deployments | Their quantization is never changed. A TurboQuant or binary collection's copy and graph are placed for the budget's tier (below), which can rewrite it once after the upgrade if they were cold. An int8 or unquantized collection is left as it is; when it does not fit, the decision log says how to requantize it | A forced migration at upgrade rebuilds every collection at once and changes its recall, and pinning a large collection blindly can be killed for lack of memory |
 | New collections | The balanced layout on Qdrant 1.19+ when no layout setting is set; int8 on an older or unreadable server. A chosen quantization without a tier is pinned with the graph cached | A quantization alone leaving the copy and graph cold: Qdrant places an untiered copy with the on-disk originals, so every query read both from disk (measured on a 3.7M-point install: 1 MB of 2,014 MB of codes in memory) |
 | Point policy | A | C loses ranking precision (above) |
 
@@ -116,12 +116,18 @@ The steps toward the tier, one per pass:
 | Step | Action | Cost |
 |---|---|---|
 | `cold_write_indexes` | Move write-path payload indexes to cold | In place, seconds |
-| `dense_layout` | Place the quantized copy and the graph as the tier says; requantize a heavier copy (int8) to TurboQuant 2-bit unless the operator chose the quantization | One rebuild of every segment, Qdrant ≥ 1.19 |
+| `dense_layout` | Place a TurboQuant or binary copy and the graph as the tier says, at the copy's own depth | One rebuild of every segment, Qdrant ≥ 1.19 |
 | — | Nothing fits even tier 4: log `exhausted` with "raise QDRANT_MEMORY_LIMIT, or shard the collection across nodes" | — |
+
+An int8 or unquantized collection keeps its layout. Its memory still counts against the budget, and when the store
+does not fit, the decision log names the fix (`VECTOR_QUANTIZATION=turbo`, `VECTOR_TURBO_BITS=2` and
+`VECTOR_STORAGE_RECONCILE_ENABLED=true`) and the Services page shows the shortfall. PipesHub never changes a
+collection's quantization by itself.
 
 TurboQuant 1-bit halves the 2-bit copy for about 1–2 points of recall. It is never taken by itself: the decision log
 names it as an option whenever a tier below 1 is chosen. With `VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY=true` (and no
-operator-chosen quantization) tier 1 at 1 bit is tried before tier 2.
+operator-chosen quantization) tier 1 at 1 bit is tried before tier 2; that opt-in is the only step that requantizes,
+an int8 or unquantized collection included.
 
 ### Guards
 
@@ -159,7 +165,8 @@ placement, a `hint` (the 1-bit option, or what to do past the budget) and the re
 ### What existing deployments see after upgrading
 
 - **At the budget's tier:** nothing changes.
-- **Cold copy or graph** (a quantization set without tiers before this change): the first report logs
+- **int8 or unquantized:** unchanged. If it does not fit, the log and the Services page say so.
+- **Cold copy or graph** (a TurboQuant or binary quantization set without tiers before this change): the first report logs
   `vector_db.layout_cold_hot_path` and reports `layout_cold`. If tier 1 fits the budget (with 10% to spare), the
   autotuner starts one rebuild that pins the copy and caches the graph; it finishes in a few hours on a large
   collection, during which searches are served from the segments not yet rebuilt. If it does not fit, it moves to

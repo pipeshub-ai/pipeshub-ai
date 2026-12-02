@@ -144,7 +144,7 @@ async def test_a_report_without_a_budget_is_not_even_read() -> None:
 
 
 async def test_plan_mode_decides_but_changes_nothing() -> None:
-    store = FakeTunable()
+    store = FakeTunable(records=cold())
     decision = await tuner(AutotuneSettings(mode=Mode.PLAN))(fits(), store)
     assert decision.acts and store.calls == []
 
