@@ -1420,7 +1420,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 pause = 900
             await asyncio.sleep(pause)
 
-    app.state.local_repo_janitor = asyncio.create_task(_local_repo_janitor())
+    app.state.local_repo_janitor = spawn_detached(_local_repo_janitor(), name="local-repo-janitor")
 
     try:
         yield

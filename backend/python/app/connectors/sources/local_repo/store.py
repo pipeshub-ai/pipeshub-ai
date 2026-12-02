@@ -477,12 +477,24 @@ class Repo:
                                 out[key] = json.loads(value)
             except sqlite3.OperationalError as exc:
                 if "no such table" in str(exc):
+                    if not self.exists():
+                        raise FileNotFoundError(str(self.dir)) from exc  # a repository being removed
                     raise StoreError("state_unreadable") from exc  # the table of the repository's own state is gone: refused like every other read of it
                 raise
         return out
 
     # ------------------------------------------------------------ the manifest database
     def _db(self, *, create: bool = False) -> ManifestDB | None:
+        """The repository's manifest database, or ``FileNotFoundError`` for a repository that went while it was opened (what looks damaged while a removal
+        is under way is a removed repository, not a damaged one); see ``_db_open``."""
+        try:
+            return self._db_open(create=create)
+        except StoreError as exc:
+            if exc.reason == "state_unreadable" and not self.exists():
+                raise FileNotFoundError(str(self.dir)) from exc
+            raise
+
+    def _db_open(self, *, create: bool = False) -> ManifestDB | None:
         """The repository's manifest database, after any ``files.json`` of an older release has been taken in (see ``_take_in_legacy``).
 
         None when the repository has neither (a read of a repository that was never written); ``create`` makes it."""
@@ -504,6 +516,8 @@ class Repo:
             elif not db.exists():
                 if not create:
                     return None
+                if not self.exists():
+                    raise FileNotFoundError(str(self.dir))  # a write on a repository that was removed (or never registered) does not make a folder of its own
                 self.dir.mkdir(parents=True, exist_ok=True)
                 db.create = True
                 try:

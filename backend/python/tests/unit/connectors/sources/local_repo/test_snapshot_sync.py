@@ -673,3 +673,31 @@ async def test_a_stream_cancelled_while_its_object_is_being_opened_does_not_leak
             break
         await asyncio.sleep(0.02)
     assert len(os.listdir("/proc/self/fd")) <= before and not getattr(c, "_opened", {})
+
+
+def test_a_write_on_a_removed_repository_refuses_and_leaves_no_folder_behind(world):
+    push(world, **{"a.py": "abc\n"})
+    stale = world
+    world.destroy()
+    for write in (lambda: stale.store([{"path": "b.py", "sha256": sha("b\n"), "content": "b\n"}]), stale.request_commit,
+                  lambda: stale.diff([], False, ["a.py"]), lambda: stale.set_cursor("c1", 1)):
+        with pytest.raises(FileNotFoundError):
+            write()
+        assert not stale.dir.exists(), sorted(p.name for p in stale.dir.rglob("*"))
+
+
+def test_what_looks_damaged_while_a_removal_is_under_way_is_a_removed_repository(world):
+    import sqlite3
+
+    push(world, **{"a.py": "abc\n"})
+    (world.dir / "repo.json").unlink()  # destroy() removes files one by one: repo.json can be gone while the database is half there
+    con = sqlite3.connect(world.dir / "manifest.db")
+    con.execute("DROP TABLE meta")
+    con.commit()
+    con.close()
+    from app.connectors.sources.local_repo import manifest_db
+
+    manifest_db._PREPARED.clear()
+    for read in (world.file_count, world.commit_status, world.meta):
+        with pytest.raises(FileNotFoundError):
+            read()

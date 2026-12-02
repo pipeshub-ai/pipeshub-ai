@@ -746,13 +746,9 @@ def test_the_status_of_a_repository_another_request_is_changing_is_a_503_the_cli
 
 
 def test_the_list_item_of_a_damaged_repository_is_a_local_repo_status_of_the_spec(world):
-    from pathlib import Path
-
     import jsonschema
-    import yaml
 
-    spec_path = next(p for p in Path(__file__).resolve().parents if (p / "nodejs").is_dir()) / "nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml"
-    spec = yaml.safe_load(spec_path.read_text("utf-8"))
+    spec = _load_spec()
     _pushed(world, KEY)
     _damage(world, KEY, "meta")
     item = world.c.get("/api/v1/local-repos").json()["repos"][0]
@@ -774,13 +770,24 @@ def test_the_list_item_of_a_damaged_repository_is_a_local_repo_status_of_the_spe
 
 
 # ---- review cycle 12: the 409 bodies match the spec, a newer release is its own refusal, nothing is created before a refusal ---------------------
+_SPEC_CACHE: dict = {}
+
+
+def _load_spec() -> dict:
+    """The OpenAPI file, parsed once per test run (it is about 100k lines): with the C loader where there is one, as the openapi-validator workflow does."""
+    if not _SPEC_CACHE:
+        from pathlib import Path
+
+        import yaml
+
+        spec_path = next(p for p in Path(__file__).resolve().parents if (p / "nodejs").is_dir()) / "nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml"
+        loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+        _SPEC_CACHE["spec"] = yaml.load(spec_path.read_text("utf-8"), Loader=loader)
+    return _SPEC_CACHE["spec"]
+
+
 def _spec_schema(name: str):
-    from pathlib import Path
-
-    import yaml
-
-    spec_path = next(p for p in Path(__file__).resolve().parents if (p / "nodejs").is_dir()) / "nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml"
-    spec = yaml.safe_load(spec_path.read_text("utf-8"))
+    spec = _load_spec()
 
     def resolve(node):
         if isinstance(node, dict):
@@ -919,10 +926,5 @@ def test_delete_removes_a_leftover_folder_that_has_no_repo_json(world):
 def test_the_spec_declares_the_503_of_a_newer_release_on_register(world):
     spec = _spec_schema("LocalRepoRefusal")  # the schema the 503 refers to
     assert "state_newer_release" in spec["properties"]["detail"]["properties"]["reasonCode"]["enum"]
-    from pathlib import Path
-
-    import yaml
-
-    spec_path = next(p for p in Path(__file__).resolve().parents if (p / "nodejs").is_dir()) / "nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml"
-    put = yaml.safe_load(spec_path.read_text("utf-8"))["paths"]["/local-repos/{repoKey}"]["put"]["responses"]
+    put = _load_spec()["paths"]["/local-repos/{repoKey}"]["put"]["responses"]
     assert "503" in put and "Retry-After" in put["503"]["headers"]

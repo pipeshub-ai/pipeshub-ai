@@ -25,6 +25,7 @@ from app.connectors.core.registry.connector_builder import (
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_folder.connector import FolderConnector, HeadUnreadable, _cfg, _ext_allowed
 from app.connectors.sources.local_repo import code_rule, snapshot_walk, store
+from app.core.org_context import spawn_detached
 from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME, REPO_KEY
 from app.models.entities import FileRecord
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -103,7 +104,7 @@ class LocalRepoConnector(FolderConnector):
         except FileNotFoundError as exc:
             raise scan.PathRefused(REPOSITORY_REMOVED) from exc
         self._lease = {"id": lease_id, "g": g, "seconds": seconds, "lost": False, "ok_at": time.time()}
-        self._lease["task"] = asyncio.create_task(self._keep_lease())
+        self._lease["task"] = spawn_detached(self._keep_lease(), name="local-repo-lease")
 
     async def _keep_lease(self) -> None:
         lease = self._lease

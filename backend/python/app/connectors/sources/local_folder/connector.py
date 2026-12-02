@@ -53,6 +53,7 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.local_folder import scan
+from app.core.org_context import spawn_in_request
 from app.models.entities import (
     AppUser,
     CodeFileRecord,
@@ -650,7 +651,7 @@ class FolderConnector(BaseConnector):
     async def _open_off_loop(self, rel: str) -> int:
         """``_open_for_reading`` in a worker thread. A request cancelled while the thread works still gets the descriptor it opens, and it is closed
         there: nothing is left to close it."""
-        opening = asyncio.ensure_future(asyncio.to_thread(self._open_for_reading, rel))
+        opening = spawn_in_request(asyncio.to_thread(self._open_for_reading, rel), name="local-folder-open")
         try:
             return await asyncio.shield(opening)
         except asyncio.CancelledError:

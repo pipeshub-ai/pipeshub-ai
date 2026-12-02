@@ -199,6 +199,7 @@ def test_a_database_missing_something_that_holds_no_state_is_brought_up_to_date_
     import sqlite3
 
     repo = new_repo(base)
+    repo.save_meta(name="shop")
     put(repo, **{"a.py": "x = 1\n", "c.py": "z = 3\n"})
     repo.commit()
     path = repo.dir / "manifest.db"
@@ -225,6 +226,7 @@ def test_a_database_missing_its_rows_is_refused_not_rebuilt_empty(base, lost):
     import sqlite3
 
     repo = new_repo(base)
+    repo.save_meta(name="shop")
     put(repo, **{"a.py": "x = 1\n"})
     repo.commit()
     put(repo, **{"a.py": "x = 2\n"})
@@ -255,6 +257,7 @@ def test_a_read_only_database_file_that_lacks_an_index_is_still_read(base):
     import sqlite3
 
     repo = new_repo(base)
+    repo.save_meta(name="shop")
     put(repo, **{"a.py": "x = 1\n"})
     path = repo.dir / "manifest.db"
     conn = sqlite3.connect(path)
