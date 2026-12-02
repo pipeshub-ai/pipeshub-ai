@@ -225,3 +225,14 @@ class TestGuards:
         snaps = [snapshot("records", cold=cold, **AT_TIER_1), snapshot("entities", **AT_TIER_1)]
         decision = plan(snaps, rep=rep)
         assert decision.rung.rung == Rung.COLD_WRITE_INDEXES and decision.collection == "entities"
+
+
+def test_an_unquantized_collection_goes_cold_as_a_2bit_copy() -> None:
+    """With nothing to place, the copy to keep cold has to be made: the balanced 2-bit one."""
+    none = DenseQuantization(QuantizationType.NONE)
+    snaps, rep = site(10_000_000, quantization=none, hnsw=MemoryTier.COLD,
+                      cold=WRITE_PATH_PAYLOAD_INDEX_FIELDS)
+    decision = plan(snaps, rep=rep)
+    assert decision.tier == Tier.COLD and decision.rung.rung == Rung.DENSE_LAYOUT
+    assert decision.rung.target_quantization.kind == QuantizationType.TURBO
+    assert decision.rung.target_quantization.memory == MemoryTier.COLD

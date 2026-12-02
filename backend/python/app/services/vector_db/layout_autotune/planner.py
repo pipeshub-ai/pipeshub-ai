@@ -251,9 +251,10 @@ def plan_next_step(
             return decision("rebuild_running", collection=snapshot.collection, skipped=tuple(skipped))
         if seconds_since_last_rebuild is not None and seconds_since_last_rebuild < settings.min_interval_s:
             return decision("waiting_interval", collection=snapshot.collection, skipped=tuple(skipped))
-        if tier == Tier.COLD:
+        current = snapshot.quantization
+        if tier == Tier.COLD and current is not None and current.kind != QuantizationType.NONE:
             # A cold copy costs no memory, so it keeps its depth: no requantizing to save what is not spent.
-            target = snapshot.quantization or target
+            target = current
         spec = RungSpec(Rung.DENSE_LAYOUT, min_server=TIERS_SINCE, rebuilds=True, lossy=candidate.lossy,
                         target_quantization=replace(target, memory=codes), hnsw_memory=graph)
         return decision("apply", rung=spec, collection=snapshot.collection, skipped=tuple(skipped))
