@@ -1146,9 +1146,8 @@ export const useKnowledgeBaseStore = create<KnowledgeBaseStore>()(
             state.deletingNodeIds.delete(nodeId);
           });
 
-          toast.error('Delete failed', {
-            description: (error as Error).message || 'Failed to delete. Please try again.',
-          });
+          const { toastApiFailure } = await import('@/lib/api/error-toast');
+          toastApiFailure(error, 'Delete failed', 'Failed to delete. Please try again.');
 
           throw error;
         }

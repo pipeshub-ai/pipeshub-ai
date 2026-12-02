@@ -1467,7 +1467,8 @@
         "instructionsPlaceholder": "이 프로젝트에서 어시스턴트가 항상 따라야 할 지침 (선택 사항)",
         "create": "프로젝트 만들기",
         "creating": "만드는 중…",
-        "nameRequired": "이름은 필수입니다"
+        "nameRequired": "이름은 필수입니다",
+        "createFailed": "프로젝트를 만들 수 없습니다. 다시 시도하세요."
       },
       "workspace": {
         "failedToLoad": "이 프로젝트를 불러오지 못했습니다",

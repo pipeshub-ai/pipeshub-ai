@@ -1467,7 +1467,8 @@
         "instructionsPlaceholder": "助手在此项目中应始终遵循的指令（可选）",
         "create": "创建项目",
         "creating": "创建中…",
-        "nameRequired": "名称为必填项"
+        "nameRequired": "名称为必填项",
+        "createFailed": "无法创建项目。请重试。"
       },
       "workspace": {
         "failedToLoad": "加载此项目失败",

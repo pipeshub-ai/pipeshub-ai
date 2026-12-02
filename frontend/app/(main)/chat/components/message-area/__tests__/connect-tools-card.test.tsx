@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, screen } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import type { UnavailableTool } from '../../../unavailable-tools';
+import { nodeError, serverRefusal } from '@/lib/api/__tests__/server-refusal';
 
 const toolsetsApi = vi.hoisted(() => ({
   findMyToolsetByInstanceId: vi.fn(),
@@ -123,6 +124,20 @@ describe('ConnectToolsCard', () => {
     });
 
     expect(screen.getByRole('alert').textContent).toMatch(/Workspace → Actions/);
+  });
+
+  it("says why a toolset could not be looked up, in the server's words, not that it cannot be found", async () => {
+    toolsetsApi.findMyToolsetByInstanceId.mockRejectedValue(
+      serverRefusal(403, nodeError('HTTP_FORBIDDEN', 'Your admin has turned off personal toolsets')),
+    );
+    renderInTheme(<ConnectToolsCard items={[GMAIL]} serviceAccount={false} question={QUESTION} blocked />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    });
+
+    expect(screen.getByRole('alert').textContent).toContain('Your admin has turned off personal toolsets');
+    expect(screen.getByRole('alert').textContent).not.toMatch(/Workspace → Actions/);
   });
 
   it('a stopped run offers no retry while something only an admin can fix is missing', async () => {

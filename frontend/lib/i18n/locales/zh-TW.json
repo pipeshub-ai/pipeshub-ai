@@ -1467,7 +1467,8 @@
         "instructionsPlaceholder": "助理在此專案中應始終遵循的指令（選填）",
         "create": "建立專案",
         "creating": "建立中…",
-        "nameRequired": "名稱為必填"
+        "nameRequired": "名稱為必填",
+        "createFailed": "無法建立專案。請再試一次。"
       },
       "workspace": {
         "failedToLoad": "載入此專案失敗",

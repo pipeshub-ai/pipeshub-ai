@@ -18,6 +18,7 @@ import { buildStreamChatRequestForSlot } from '../../runtime';
 import { connectableHere, type UnavailableTool } from '../../unavailable-tools';
 import { answerSlotIdNow, useScopedSlotId } from './answer-slot-scope';
 import { ToolLogo } from './tool-logo';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 
 async function findMyMcpEntry(instanceId: string): Promise<McpMyServerEntry | null> {
   const { instances } = await McpServersApi.getMyMcpServers(false);
@@ -121,7 +122,8 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
         if (entry) setTokenEntry(entry);
         else setError(keyOf(item), t('chat.mcpConnect.unavailable'));
       })
-      .catch(() => setError(keyOf(item), t('chat.mcpConnect.unavailable')))
+      // The server's reason when it gave one (a refusal, an outage), not "unavailable" for every failure.
+      .catch((error: unknown) => setError(keyOf(item), getUserFacingErrorMessage(error, t('chat.mcpConnect.unavailable'))))
       .finally(() => setBusyKey(null));
   };
 
@@ -130,8 +132,9 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
     let toolset: BuilderSidebarToolset | undefined;
     try {
       toolset = await ToolsetsApi.findMyToolsetByInstanceId(item.instanceId);
-    } catch {
-      toolset = undefined;
+    } catch (error) {
+      toolsetFailed(getUserFacingErrorMessage(error, ''));
+      return;
     }
     if (!toolset) {
       toolsetFailed();
