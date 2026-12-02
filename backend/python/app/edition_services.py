@@ -15,11 +15,20 @@ if TYPE_CHECKING:
         get_oauth_config_registry,
     )
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider  # noqa: F401
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider  # noqa: F401
 
 # Which indexing lane a connector is given on Redis Streams, whether an
 # administrator may move it, and which pool of lanes an org belongs in. An
 # edition can replace any of them: pin a connector to a lane of its own, weight
 # lanes, allow admin moves, or keep a group of orgs on lanes of their own.
+# Which callers an agent route admits (see app.modules.agents.caller_policy).
+from app.modules.agents.caller_policy import default_agent_caller_policy
+
+# Chat and agent-loop hooks (see app.modules.agents.chat_extension).
+from app.modules.agents.chat_extension import default_chat_extension
+
+# SQL table and query-result hooks (see app.modules.agents.sql_extension).
+from app.modules.agents.sql_extension import default_sql_extension
 from app.services.messaging.lanes.assignment_policy import (
     admin_lane_move_allowed as admin_lane_move_allowed,
 )
@@ -30,6 +39,15 @@ from app.services.messaging.lanes.assignment_policy import (
     lane_pool_for_org as lane_pool_for_org,
 )
 
+chat_extension = default_chat_extension
+sql_extension = default_sql_extension
+agent_caller_policy = default_agent_caller_policy
+
+
+def sa_forces_org_sharing() -> bool:
+    """Service-account agents are always shared with the whole org."""
+    return True
+
 # The edition's services, each imported when first read: a process that asks this module only for its harness hooks
 # (the sandbox broker's image check) loaded the Neo4j driver, pandas and the connectors' token services with them,
 # about 110 MiB of the idle broker (R25OPS-FU-1).
@@ -39,6 +57,7 @@ _LAZY_SERVICES = {
     "MCPTokenRefreshService": "app.connectors.core.base.token_service.mcp_token_refresh_service",
     "get_oauth_config_registry": "app.connectors.core.registry.oauth_config_registry",
     "Neo4jProvider": "app.services.graph_db.neo4j.neo4j_provider",
+    "PostgresGraphProvider": "app.services.graph_db.postgres.provider",
 }
 
 
@@ -63,6 +82,17 @@ def __getattr__(name: str) -> Any:
 
         return RecordEventHandler
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def kv_cipher(platform: "Callable[[], object]") -> object:
+    """The cipher of the encrypted key-value store's values, given a function that returns the platform cipher.
+
+    OSS: every value under the platform cipher (``InstallKeyCipher``). An edition may return an object with the same
+    ``encrypt(key, text)`` and ``decrypt(key, stored)`` that chooses a key per key; it must read what the default wrote.
+    """
+    from app.config.providers.kv_cipher import InstallKeyCipher
+
+    return InstallKeyCipher(platform)
 
 
 def admission_backlog() -> "AdmissionBacklog":
@@ -116,6 +146,28 @@ async def pre_sync_hook(app_container, logger) -> None:
     pass
 
 
+def skill_store(graph_provider: "IGraphDBProvider", org_id: str, user_id: str, **options: object) -> "GraphSkillStore":
+    """The agent skill store a request or the builtin seeder opens. OSS: the graph store, whose builtins
+    are the skills the seeder wrote and whose other skills are their creator's."""
+    from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+
+    return GraphSkillStore(graph_provider, org_id, user_id, **options)
+
+
+def skill_visible_to(doc: "Mapping[str, Any]", viewer: str | None, account_id: str | None = None) -> bool:
+    """Who may see a skill, the rule of the store `skill_store` opens."""
+    from app.agents.agent_loop.skills.graph_store import skill_visible_to as rule
+
+    return rule(doc, viewer, account_id)
+
+
+async def skills_shown_with_an_agent(
+    skills: list[dict[str, Any]], org_id: str, user_key: str, graph_provider: "IGraphDBProvider",
+) -> list[dict[str, Any]]:
+    """The skill entries an agent shows the caller. OSS: every entry as stored."""
+    return skills
+
+
 def get_data_entities_processor_cls():
     """Return the DataSourceEntitiesProcessor class for this edition."""
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -125,7 +177,7 @@ def get_data_entities_processor_cls():
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from fastapi import FastAPI
     from langchain_core.embeddings import Embeddings
@@ -133,7 +185,10 @@ if TYPE_CHECKING:
 
     from app.agent_loop_lib.hooks.registry import HookRegistry
     from app.agents.agent_loop.context import AgentContext
+    from app.agents.agent_loop.skills.graph_store import GraphSkillStore
     from app.agents.registry.toolset_registry import ToolsetRegistry
+    from app.config.configuration_service import ConfigurationService
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from app.services.messaging.consumer_concurrency import AdmissionBacklog
     from app.services.messaging.scheduling.interface import IndexingFairness
     from app.services.model_identity.forwarders.registry import ForwarderRegistry
@@ -179,9 +234,26 @@ def decorate_chat_model(model: "BaseChatModel", provider: str, model_name: str, 
     return model
 
 
+def ambient_cloud_credentials_allowed(model_config: "Mapping[str, Any]") -> bool:
+    """Whether a model with no saved credentials may use this server's own. OSS: yes."""
+    return True
+
+
+async def bind_request_org_root(config_service: Any) -> None:  # noqa: ANN401
+    """Record the caller's place for a model probe. OSS: nothing to record."""
+
+
 def decorate_embeddings(embeddings: "Embeddings", provider: str, model_name: str, config: dict) -> "Embeddings":
     """Wrap an embeddings client with edition extras. OSS: none."""
     return embeddings
+
+
+async def startup_embedding_configs(config_service: "ConfigurationService") -> list[dict]:
+    """The embedding models the deployment indexes with, read while a service starts and no org is bound."""
+    from app.config.constants.service import config_node_constants
+
+    ai_models = await config_service.get_config(config_node_constants.AI_MODELS.value, use_cache=False)
+    return (ai_models or {}).get("embedding") or []
 
 
 def get_group_membership_resolver(container: Any) -> "GroupMembershipResolver":  # noqa: ANN401 - an untyped dependency-injection object

@@ -376,10 +376,10 @@ class TestReindexSingleRecordGaps:
         assert exc_info.value.status_code == 500
 
     @pytest.mark.asyncio
-    async def test_json_decode_error_uses_default_depth(self):
-        """When request.json() fails with JSONDecodeError, depth defaults to 0."""
+    async def test_an_empty_body_uses_default_depth(self):
+        """An empty body is no body: depth defaults to 0 (a malformed one is 400, test_router_body_errors.py)."""
         req = _mock_request()
-        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "doc", 0))
+        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "", 0))
         gp = AsyncMock()
         gp.reindex_single_record = AsyncMock(return_value={
             "success": True,
@@ -418,9 +418,9 @@ class TestReindexSingleRecordGaps:
 
 class TestReindexRecordGroupGaps:
     @pytest.mark.asyncio
-    async def test_json_decode_error_uses_default_depth(self):
+    async def test_an_empty_body_uses_default_depth(self):
         req = _mock_request()
-        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "doc", 0))
+        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "", 0))
         gp = AsyncMock()
         gp.get_document = AsyncMock(return_value=None)
         gp.reindex_record_group_records = AsyncMock(return_value={
@@ -829,14 +829,14 @@ class TestGetConnectorInstanceConfigGaps:
 
     @pytest.mark.asyncio
     async def test_config_not_found_returns_empty(self):
-        """When config is not in etcd (raises exception), return default empty config."""
+        """When config is not in etcd (the read answers None), return default empty config."""
         registry = AsyncMock()
         registry.get_connector_instance = AsyncMock(return_value={
             "type": "GOOGLE_DRIVE", "name": "My Drive", "scope": "personal",
             "createdBy": "user-1", "authType": "OAUTH",
         })
         config_service = MagicMock()
-        config_service.get_config = AsyncMock(side_effect=RuntimeError("not found"))
+        config_service.get_config = AsyncMock(return_value=None)
 
         container = MagicMock()
         container.logger = MagicMock(return_value=logging.getLogger("test"))
@@ -1849,7 +1849,9 @@ class TestCreateConnectorInstanceConfigAuthMissing:
             is_admin=True,
         )
 
-        with patch(f"{_ROUTER}.check_beta_connector_access", new_callable=AsyncMock):
+        # The named app is checked before the connector exists; this test is about storing its config.
+        with patch(f"{_ROUTER}.check_beta_connector_access", new_callable=AsyncMock), \
+                patch(f"{_ROUTER}._validate_oauth_app_before_creation", new_callable=AsyncMock):
             with patch(f"{_ROUTER}._prepare_connector_config", new_callable=AsyncMock, return_value={"auth": {}, "sync": {}, "filters": {}}):
                 result = await create_connector_instance(req, graph_provider=gp)
         assert result["success"] is True
@@ -2980,7 +2982,7 @@ class TestHandleOAuthConfigCreation:
             oauth_config_id=None, auth_type="API_TOKEN",
             base_url="", logger=logging.getLogger("test"),
         )
-        assert result is None
+        assert result.app_id is None
 
     @pytest.mark.asyncio
     async def test_no_credentials_with_oauth_app_id_returns_id(self):
@@ -2996,7 +2998,7 @@ class TestHandleOAuthConfigCreation:
                 oauth_config_id="oid-1", auth_type="OAUTH",
                 base_url="", logger=logging.getLogger("test"),
             )
-        assert result == "oid-1"
+        assert result.app_id == "oid-1"
 
     @pytest.mark.asyncio
     async def test_no_credentials_no_oauth_id_returns_none(self):
@@ -3012,7 +3014,7 @@ class TestHandleOAuthConfigCreation:
                 oauth_config_id=None, auth_type="OAUTH",
                 base_url="", logger=logging.getLogger("test"),
             )
-        assert result is None
+        assert result.app_id is None
 
 
 # ============================================================================
@@ -3206,7 +3208,7 @@ class TestCleanSchemaForResponseAdditional:
 
 class TestStreamRecordAccessDenied:
     @pytest.mark.asyncio
-    async def test_no_access_raises_403(self):
+    async def test_no_access_raises_404(self) -> None:
         gp = AsyncMock()
         gp.get_document = AsyncMock(return_value={"_key": "org-1"})
         record = _mock_record(org_id="org-1")
@@ -3218,7 +3220,7 @@ class TestStreamRecordAccessDenied:
 
         with pytest.raises(HTTPException) as exc_info:
             await stream_record(req, "rec-1", graph_provider=gp, config_service=config_service)
-        assert exc_info.value.status_code == HttpStatusCode.FORBIDDEN.value
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
 
     @pytest.mark.asyncio
     async def test_record_not_found_raises_404(self):
@@ -3601,10 +3603,10 @@ class TestReindexSingleRecordGapsCoverage:
         assert exc_info.value.status_code == 500
 
     @pytest.mark.asyncio
-    async def test_json_decode_error_uses_default_depth(self):
-        """When request.json() fails with JSONDecodeError, depth defaults to 0."""
+    async def test_an_empty_body_uses_default_depth(self):
+        """An empty body is no body: depth defaults to 0 (a malformed one is 400, test_router_body_errors.py)."""
         req = _mock_request()
-        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "doc", 0))
+        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "", 0))
         gp = AsyncMock()
         gp.reindex_single_record = AsyncMock(return_value={
             "success": True,
@@ -3643,9 +3645,9 @@ class TestReindexSingleRecordGapsCoverage:
 
 class TestReindexRecordGroupGapsCoverage:
     @pytest.mark.asyncio
-    async def test_json_decode_error_uses_default_depth(self):
+    async def test_an_empty_body_uses_default_depth(self):
         req = _mock_request()
-        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "doc", 0))
+        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "", 0))
         gp = AsyncMock()
         gp.get_document = AsyncMock(return_value=None)
         gp.reindex_record_group_records = AsyncMock(return_value={
@@ -4054,14 +4056,14 @@ class TestGetConnectorInstanceConfigGapsCoverage:
 
     @pytest.mark.asyncio
     async def test_config_not_found_returns_empty(self):
-        """When config is not in etcd (raises exception), return default empty config."""
+        """When config is not in etcd (the read answers None), return default empty config."""
         registry = AsyncMock()
         registry.get_connector_instance = AsyncMock(return_value={
             "type": "GOOGLE_DRIVE", "name": "My Drive", "scope": "personal",
             "createdBy": "user-1", "authType": "OAUTH",
         })
         config_service = MagicMock()
-        config_service.get_config = AsyncMock(side_effect=RuntimeError("not found"))
+        config_service.get_config = AsyncMock(return_value=None)
 
         container = MagicMock()
         container.logger = MagicMock(return_value=logging.getLogger("test"))
@@ -5074,7 +5076,9 @@ class TestCreateConnectorInstanceConfigAuthMissingCoverage:
             is_admin=True,
         )
 
-        with patch(f"{_ROUTER}.check_beta_connector_access", new_callable=AsyncMock):
+        # The named app is checked before the connector exists; this test is about storing its config.
+        with patch(f"{_ROUTER}.check_beta_connector_access", new_callable=AsyncMock), \
+                patch(f"{_ROUTER}._validate_oauth_app_before_creation", new_callable=AsyncMock):
             with patch(f"{_ROUTER}._prepare_connector_config", new_callable=AsyncMock, return_value={"auth": {}, "sync": {}, "filters": {}}):
                 result = await create_connector_instance(req, graph_provider=gp)
         assert result["success"] is True
@@ -6205,7 +6209,7 @@ class TestHandleOAuthConfigCreationCoverage:
             oauth_config_id=None, auth_type="API_TOKEN",
             base_url="", logger=logging.getLogger("test"),
         )
-        assert result is None
+        assert result.app_id is None
 
     @pytest.mark.asyncio
     async def test_no_credentials_with_oauth_app_id_returns_id(self):
@@ -6221,7 +6225,7 @@ class TestHandleOAuthConfigCreationCoverage:
                 oauth_config_id="oid-1", auth_type="OAUTH",
                 base_url="", logger=logging.getLogger("test"),
             )
-        assert result == "oid-1"
+        assert result.app_id == "oid-1"
 
     @pytest.mark.asyncio
     async def test_no_credentials_no_oauth_id_returns_none(self):
@@ -6237,7 +6241,7 @@ class TestHandleOAuthConfigCreationCoverage:
                 oauth_config_id=None, auth_type="OAUTH",
                 base_url="", logger=logging.getLogger("test"),
             )
-        assert result is None
+        assert result.app_id is None
 
 
 # ============================================================================
@@ -6431,7 +6435,7 @@ class TestCleanSchemaForResponseAdditionalCoverage:
 
 class TestStreamRecordAccessDeniedCoverage:
     @pytest.mark.asyncio
-    async def test_no_access_raises_403(self):
+    async def test_no_access_raises_404(self) -> None:
         gp = AsyncMock()
         gp.get_document = AsyncMock(return_value={"_key": "org-1"})
         record = _mock_record(org_id="org-1")
@@ -6443,7 +6447,7 @@ class TestStreamRecordAccessDeniedCoverage:
 
         with pytest.raises(HTTPException) as exc_info:
             await stream_record(req, "rec-1", graph_provider=gp, config_service=config_service)
-        assert exc_info.value.status_code == HttpStatusCode.FORBIDDEN.value
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
 
     @pytest.mark.asyncio
     async def test_record_not_found_raises_404(self):

@@ -7,7 +7,7 @@ import os
 import time
 from collections import OrderedDict
 from collections.abc import Coroutine
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 from dependency_injector import providers
 
@@ -48,6 +48,10 @@ from app.connectors.core.sync.sync_runner import (
     run_sync_task,
 )
 from app.connectors.core.sync.task_manager import reindex_task_manager
+from app.connectors.services.connector_intents import (
+    exists_in_any_org,
+    held_by_another_org,
+)
 from app.connectors.services.entity_cleanup_intents import record_pending_entity_cleanup
 from app.connectors.services.late_write_sweep import record_pending_late_write_sweep
 from app.connectors.services.reindex_force import forced_by_user, user_forced_intent_id
@@ -218,6 +222,16 @@ _LOCK_RELEASE_RETRY_DELAY = 0.1
 MAX_REQUEUE_IDS = 500
 
 
+class ConnectorCacheMarks(Protocol):
+    """What a connector's on-disk cache lets the delete path undo: the marks a delete leaves for other processes
+    (a tombstone on a shared volume) that must not outlive a delete that was reverted. Implementations never raise
+    for a missing or unreachable cache."""
+
+    async def write_delete_marks(self, org_id: str, connector_id: str) -> None: ...
+
+    async def clear_delete_marks(self, org_id: str, connector_id: str) -> None: ...
+
+
 class EventService:
     """Event service for handling connector-specific events"""
 
@@ -226,10 +240,36 @@ class EventService:
         logger: logging.Logger,
         app_container: ConnectorAppContainer,
         graph_provider: IGraphDBProvider,
+        cache_marks: ConnectorCacheMarks | None = None,
     ) -> None:
         self.logger = logger
         self.graph_provider = graph_provider
         self.app_container = app_container
+        self.cache_marks = cache_marks
+
+    async def _write_cache_marks(self, org_id: str, connector_id: str) -> None:
+        """Once a delete is accepted: a mark on the cache's volume that tells a fetch running on another replica to
+        stop. Best effort, never fails the delete: the app status says the same, only slower."""
+        if self.cache_marks is None:
+            return
+        try:
+            await self.cache_marks.write_delete_marks(org_id, connector_id)
+        except Exception as exc:
+            self.logger.warning(
+                f"Could not write the cache's delete marks for connector {connector_id}: {type(exc).__name__}"
+            )
+
+    async def _clear_cache_marks(self, org_id: str, connector_id: str) -> None:
+        """After a reverted delete: the connector lives, so a mark that says it is going away is removed. A cache that
+        cannot be reached never fails the revert; the sweeper removes a stale mark."""
+        if self.cache_marks is None:
+            return
+        try:
+            await self.cache_marks.clear_delete_marks(org_id, connector_id)
+        except Exception as exc:
+            self.logger.warning(
+                f"Could not clear the cache's delete marks for connector {connector_id}: {type(exc).__name__}"
+            )
 
     async def _update_app_status(
         self,
@@ -1828,12 +1868,25 @@ class EventService:
             # request back; that event would then arrive for a connector whose
             # rows are gone, fail to build, and be redelivered forever. The stop
             # endpoint clears it first for exactly this reason.
+            # Before anything is stopped, recorded or deleted: not every store scopes this read by org.
+            # Read again once when it fails; a second failure fails the delete, whose connector could be anyone's.
+            try:
+                current = await self.graph_provider.get_document(
+                    connector_id, CollectionNames.APPS.value, raise_on_error=True
+                )
+            except Exception as read_err:
+                self.logger.warning("Connector %s not read before its delete: %s", connector_id, type(read_err).__name__)
+                current = await self.graph_provider.get_document(
+                    connector_id, CollectionNames.APPS.value, raise_on_error=True
+                )
+            elsewhere = current is None and await exists_in_any_org(self.graph_provider, connector_id)
+            if elsewhere or (current and held_by_another_org(current, org_id)):
+                self.logger.error("Connector delete refused: the connector is another org's | org=%s connector=%s", org_id, connector_id)
+                return False
+            await self._write_cache_marks(org_id, connector_id)
             try:
                 # Only when set: a failed delete reverts and keeps this doc, and
                 # main's strict Arango app schema rejects the field on rollback.
-                current = await self.graph_provider.get_document(
-                    connector_id, CollectionNames.APPS.value
-                )
                 owner_id = (current or {}).get("createdBy")
                 if (current or {}).get(ConnectorStateKeys.PENDING_RESYNC):
                     await self.graph_provider.update_node(
@@ -1981,10 +2034,11 @@ class EventService:
                 # An upsert would recreate a connector that is already gone
                 # (MERGE on Neo4j), and the reconciler would then treat its owed
                 # storage release as a reverted delete.
-                if await self.graph_provider.get_document(
+                app = await self.graph_provider.get_document(
                     connector_id, CollectionNames.APPS.value, raise_on_error=True
-                ) is None:
-                    self.logger.warning(f"Connector {connector_id} is not in the graph; nothing to revert")
+                )
+                if app is None or held_by_another_org(app, org_id):
+                    self.logger.warning(f"Connector {connector_id} is not in this org's graph; nothing to revert")
                     return False
                 await self.graph_provider.batch_upsert_nodes(
                     [{
@@ -1996,6 +2050,7 @@ class EventService:
                     CollectionNames.APPS.value
                 )
                 self.logger.info(f"Reverted status for connector {connector_id}")
+                await self._clear_cache_marks(org_id, connector_id)
             except Exception as revert_err:
                 self.logger.error(
                     f"Failed to revert status for connector {connector_id}: {revert_err}. "

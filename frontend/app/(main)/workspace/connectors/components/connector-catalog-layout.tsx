@@ -10,7 +10,7 @@ import type { Connector } from '../types';
 import { ConnectorCard } from './connector-card';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
-import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
+import { PAGE_PADDING_TOP, usePagePaddingTop } from '@/app/(main)/workspace/components/settings-page-container';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 
 // ========================================
@@ -63,6 +63,8 @@ interface ConnectorCatalogLayoutProps {
   extraTabCounts?: Record<string, number>;
   /** Custom content for a tab, replacing the default connector card grid. */
   tabContent?: React.ReactNode;
+  /** Optional content under the connector grid (e.g. an Enterprise Edition notice). */
+  footer?: React.ReactNode;
 }
 
 // ========================================
@@ -88,10 +90,12 @@ export function ConnectorCatalogLayout({
   setupPermissionDenied = false,
   onCardClick,
   isLoading = false,
+  footer,
   extraTabCounts,
   tabContent,
 }: ConnectorCatalogLayoutProps) {
   const isMobile = useIsMobile();
+  const pagePaddingTop = usePagePaddingTop(PAGE_PADDING_TOP);
   const { t } = useTranslation();
   const resolvedSearchPlaceholder = searchPlaceholder ?? t('form.searchPlaceholder');
   // Count active (isActive=true) and inactive (isActive=false) instances per connector type
@@ -199,7 +203,7 @@ export function ConnectorCatalogLayout({
       style={{
         width: '100%',
         height: '100%',
-        paddingTop: isMobile ? MOBILE_PAGE_PADDING_TOP : PAGE_PADDING_TOP,
+        paddingTop: pagePaddingTop,
         paddingBottom: 64,
         paddingInline: pagePaddingX(100),
         overflowY: 'auto',
@@ -295,6 +299,7 @@ export function ConnectorCatalogLayout({
           ))}
         </Grid>
       )}
+      {footer}
     </Flex>
   );
 }

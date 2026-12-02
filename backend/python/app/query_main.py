@@ -29,6 +29,7 @@ from app.edition_config import (
     authMiddleware,
     chatbot_router,
     ensure_org_context,
+    query_extension_router,
     search_router,
 )
 from app.services.model_identity.principal import service_principal
@@ -99,6 +100,10 @@ async def initialize_container(container: QueryAppContainer) -> bool:
     logger.info("🚀 Initializing application resources")
 
     try:
+        from app.modules.agents.chat_extension import get_chat_extension
+
+        get_chat_extension().install(container)
+
         # Ensure connector service is healthy before starting query service
         logger.info("Checking Connector service health before startup")
         await Health.health_check_connector_service(container)
@@ -223,12 +228,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     await check_main_redis_eviction_policy(app_container.config_service(), logger, "query")
 
-    from app.agents.actions.storage_search.storage_search import (
-        sweep_orphan_views_at_startup,
-    )
-
-    await sweep_orphan_views_at_startup(app_container.config_service())
-
     try:
         await telemetry.bind(app_container.config_service(), logger).start()
     except Exception as e:
@@ -241,6 +240,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # Fallback: if not set during initialization, resolve it now
         graph_provider = await app_container.graph_provider()
     app.state.graph_provider = graph_provider
+
+    from app.agents.actions.storage_search.storage_search import (
+        sweep_orphan_views_at_startup,
+    )
+
+    # Reads every org's storage settings, so not while requests wait.
+    app.state.orphan_view_sweep_task = spawn_detached(
+        sweep_orphan_views_at_startup(app_container.config_service(), graph_provider), name="orphan-view-sweep"
+    )
 
     # Chat attachments parse PDFs in parse workers sized from this governor, so
     # one slow or huge file costs only its own upload: a worker can be killed on
@@ -279,6 +287,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.services.permissions.wiring import register_viewer_scope_version
 
     await register_viewer_scope_version(app_container.config_service(), logger)
+    from app.services.permissions.wiring import register_permission_epochs
+
+    await register_permission_epochs(app_container.config_service(), logger)
     from app.services.permissions.wiring import register_scope_generation
 
     await register_scope_generation(app_container.config_service(), logger)
@@ -334,15 +345,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # instead of being checked on every agent request.
         try:
             from app.agents.agent_loop.skills_wiring import skills_enabled
-            from app.services.featureflag.platform_settings import is_skills_enabled
 
-            if skills_enabled() and await is_skills_enabled(container.config_service()):
+            if skills_enabled():
                 from app.agents.agent_loop.skills.manager_factory import (
                     reconcile_builtin_skills_for_orgs,
                 )
 
                 app.state.skills_seed_task = asyncio.create_task(
-                    reconcile_builtin_skills_for_orgs(graph_provider)
+                    reconcile_builtin_skills_for_orgs(graph_provider, container.config_service())
                 )
         except Exception as e:
             logger.warning(f"Builtin skill seeding not scheduled at startup (requests will retry): {e}")
@@ -468,10 +478,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Admin alerts when code runs keep waiting for a sandbox; one worker of
     # the container evaluates, the others wait to take over.
-    from app.services.sandbox_alerts.loop import run_sandbox_alert_loop
+    from app.services.sandbox_alerts.loop import graph_org_ids, run_sandbox_alert_loop
 
     app.state.sandbox_alert_task = spawn_detached(
-        run_sandbox_alert_loop(app_container.config_service(), logger),
+        run_sandbox_alert_loop(app_container.config_service(), logger, org_ids=graph_org_ids(graph_provider)),
     )
 
     # Initialize toolset registry for agent tool execution.
@@ -546,7 +556,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     for _warmup_attr in (
         "embedding_warmup_task", "knn_warmup_task", "sandbox_warmup_task",
         "lexical_reconcile_task", "entity_store_warmup_task", "skills_seed_task",
-        "sandbox_alert_task",
+        "sandbox_alert_task", "orphan_view_sweep_task",
     ):
         warmup_task: asyncio.Task | None = getattr(app.state, _warmup_attr, None)
         if warmup_task is not None and not warmup_task.done():
@@ -671,7 +681,7 @@ class AuthenticateRequests:
             await authMiddleware(request)
         except HTTPException as exc:
             mark_request_failure(request, exc)
-            await JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})(scope, receive, send)
+            await JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)(scope, receive, send)
             return
         await self.app(scope, receive, send)
 
@@ -720,6 +730,9 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 
 # Include routes from routes.py
+# Edition routes first: some sit beside `/agent/{agent_id}` and must match before it.
+if query_extension_router is not None:
+    app.include_router(query_extension_router, prefix="/api/v1")
 app.include_router(search_router, prefix="/api/v1")
 app.include_router(knowledge_search_router, prefix="/api/v1")
 app.include_router(entity_tools_router, prefix="/api/v1")

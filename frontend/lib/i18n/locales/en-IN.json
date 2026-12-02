@@ -20,8 +20,24 @@
     "createPageDescription": "This is the dedicated create-agent page. Connect your form or redirect to your agent builder here.",
     "pageTitle": "Agents",
     "comingSoon": "Coming soon",
-    "missingAgentKey": "Missing agent key. Open an agent from the chat sidebar or use a valid link.",
-    "loading": "Loading…"
+    "missingAgentKey": "Missing agent key. Open an agent from the Agents page or use a valid link.",
+    "loading": "Loading…",
+    "index": {
+      "columnAgent": "Agent",
+      "columnOwner": "Owner",
+      "rowActions": "Actions for {{name}}",
+      "loading": "Loading agents…",
+      "loadFailedTitle": "Couldn't load agents",
+      "loadFailedDescription": "Check your connection and try again.",
+      "emptyTitle": "No agents yet",
+      "emptyDescription": "Agents you create or can use show up here.",
+      "emptyDescriptionCanCreate": "Agents you create or can use show up here. To create one, select New agent.",
+      "searchPlaceholder": "Search agents…",
+      "searchLabel": "Search agents",
+      "closeSearch": "Close search",
+      "noSearchMatchesTitle": "No agents match your search",
+      "noSearchMatchesDescription": "Try a different search."
+    }
   },
   "projects": {
     "pageTitle": "Projects",
@@ -44,7 +60,8 @@
     "noSearchResults": "No projects match “{{query}}”",
     "noSearchResultsHint": "Try a different name, or clear the search.",
     "clearSearch": "Clear search",
-    "cardActionsLabel": "Actions for {{name}}"
+    "cardActionsLabel": "Actions for {{name}}",
+    "loadingList": "Loading projects…"
   },
   "timeGroup": {
     "today": "Today",
@@ -74,7 +91,6 @@
       "historyTooLarge": "This conversation is too long to continue. Start a new chat to keep going.",
       "engineUnavailable": "This agent's coding engine can't run on this deployment right now. Ask your admin.",
       "engineProfileUntrusted": "This agent's coding engine isn't signed for this deployment, so it can't run here. Ask your admin.",
-      "engineSandboxMissing": "Coding engines need the sandbox add-on, which isn't installed on this deployment. Ask your admin.",
       "configUnavailable": "Your organisation's settings couldn't be loaded just now, so nothing was started. Send your message again in a moment.",
       "placement": "This agent can't run on this server for your organisation. Ask your admin.",
       "accountMissing": "This agent's model account isn't set up here. Ask your admin to set up a model for this engine under AI Models, then send again.",
@@ -115,7 +131,6 @@
       "sandboxUnavailable": "No sandbox was free to run this task, so nothing was done. Try again in a few minutes; if it keeps happening, ask your admin.",
       "storeUnavailable": "File storage could not be reached for several minutes, so this task stopped. Try again in a few minutes; if it keeps happening, ask your admin.",
       "eventFlood": "The coding engine sent far more updates than a task can, so it was stopped. Send your message again; if it keeps happening, ask your admin.",
-      "gvisorUnavailable": "Coding engines need the gVisor sandbox runtime on this server. Ask your admin to install it — install guide: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md",
       "engineToolsUnreachable": "The coding engine couldn't reach PipesHub's tools, so this task stopped before it finished. Send your message again; if it keeps happening, ask your admin.",
       "egressVolumeExceeded": "This task moved more data than one task may on this server, so it stopped. Send a smaller request, or ask your admin about the limit.",
       "secretBlocked": "PipesHub blocked a request from this task because it looked like it contained a secret (an API key or access token), so the task stopped. Remove the secret from your message or files and send it again.",
@@ -129,7 +144,8 @@
       "operatorStoppedEgress": "Your admin turned off internet access for coding sandboxes, so this task stopped. Send your message again; the assistant will answer without the coding engine.",
       "imageUntrusted": "This agent's sandbox image isn't signed by a key this server trusts, so nothing was started. Ask your admin.",
       "outOfMemory": "This task ran out of memory and was stopped. Send a smaller task, or ask your admin about the coding engine's memory.",
-      "outOfMemoryLimit": "This task ran out of memory (limit {{limit}}) and was stopped. Send a smaller task, or ask your admin about the coding engine's memory."
+      "outOfMemoryLimit": "This task ran out of memory (limit {{limit}}) and was stopped. Send a smaller task, or ask your admin about the coding engine's memory.",
+      "engineNotSetUp": "Coding engines aren't set up yet. Your admin can finish setup in AI settings."
     },
     "toolFailure": {
       "unavailable": "{{tool}} could not be reached.",
@@ -138,6 +154,7 @@
       "auth": "{{tool}} could not use your connection. Connect it again, or ask your admin to check it.",
       "notFound": "{{tool}} could not find what the agent asked for.",
       "invalidCall": "The agent called {{tool}} incorrectly; it can try again.",
+      "recovered": "The agent called {{tool}} incorrectly, then again with success.",
       "failed": "{{tool}} failed.",
       "nothingSent": "Nothing was sent."
     },
@@ -166,6 +183,8 @@
     "remoteImageBlocked": "External image not loaded",
     "remoteImageFrom": "from {{host}}",
     "remoteImageLoad": "Load image",
+    "usingTool": "Using a tool…",
+    "delegatingTo": "Delegating to {{name}}…",
     "linkDataHint": "Sends extra data to {{host}}",
     "linkDataTitle": "This link sends extra data",
     "linkDataBody": "Opening it passes the information in the address to {{host}}. Open it only if you trust where it came from.",
@@ -212,6 +231,7 @@
       "sizeLimitDescription": "Limit is {{maxMb}} MB per file. Contact your administrator to request a higher upload limit.",
       "sizeLimitDescriptionAdmin": "Limit is {{maxMb}} MB per file. You can increase it in Workspace Labs.",
       "unsupportedDescription": "Unsupported file type.",
+      "emptyDescription": "This file is empty. Add some content and upload it again.",
       "duplicateDescription": "A file with this name already exists here.",
       "trackerHint": "Details are in the upload panel below.",
       "openLabs": "Open Labs"
@@ -221,6 +241,8 @@
       "tooLarge_other": "{{count}} over {{maxMb}} MB",
       "unsupported_one": "{{count}} unsupported type",
       "unsupported_other": "{{count}} unsupported types",
+      "empty_one": "{{count}} empty file",
+      "empty_other": "{{count}} empty files",
       "duplicate_one": "{{count}} duplicate name",
       "duplicate_other": "{{count}} duplicate names",
       "other_one": "{{count}} other error",
@@ -359,6 +381,12 @@
     "searchChats": "Search chats",
     "inbox": "Inbox",
     "notifications": "Notifications",
+    "searchChatsPlaceholder": "Search chats…",
+    "searchChatsFailed": "Couldn't search your chats. Try again.",
+    "loadChatsFailed": "Couldn't load your chats. Try again.",
+    "loadingChats": "Loading chats…",
+    "inboxUnread": "Inbox, {{count}} unread",
+    "inboxTooltip": "Inbox: what happened, and what needs you",
     "home": "Home",
     "needsYou": "Needs you",
     "jobs": "Jobs",
@@ -445,7 +473,11 @@
     },
     "loadFailed": "Failed to load notifications",
     "updateFailed": "Could not update notification",
-    "removeFailed": "Could not remove notification"
+    "removeFailed": "Could not remove notification",
+    "loadingList": "Loading notifications…",
+    "emptyBody": "Shares, mentions and changes to your chats show up here.",
+    "showMore": "Show more",
+    "showLess": "Show less"
   },
   "action": {
     "find": "Find",
@@ -665,8 +697,9 @@
     "moreOptions": "More options",
     "docs": "Docs",
     "enterprise": {
-      "label": "Available in EE",
-      "tooltip": "Part of the PipesHub Enterprise Edition"
+      "label": "Available in Enterprise",
+      "tooltip": "Included in PipesHub Enterprise Edition",
+      "short": "EE"
     },
     "errorBoundary": {
       "title": "Something went wrong",
@@ -741,6 +774,10 @@
     "close": "Close sidebar",
     "collapse": "Collapse sidebar",
     "navigation": "Navigation",
+    "hide": "Hide sidebar",
+    "show": "Show sidebar",
+    "hideWithShortcut": "Hide sidebar ({{shortcut}})",
+    "showWithShortcut": "Show sidebar ({{shortcut}})",
     "dot": {
       "needsYou": "Needs you",
       "working": "Working",
@@ -898,7 +935,7 @@
       "preview": "Preview",
       "open": "Open {{source}}",
       "openIn": "Open in {{source}}",
-      "openInCollections": "Open in collections",
+      "openInCollections": "Open in Collections",
       "syncedJustNow": "Synced just now",
       "syncedAgo": "Synced {{age}} ago",
       "relevance": "Relevance: {{percent}}%"
@@ -908,6 +945,8 @@
     "heyUser": "Hey, {{name}} 👋",
     "heyUserDefaultName": "there",
     "askAnything": "Ask anything...",
+    "askOrSearchWorkspace": "Ask or search anything on {{workspace}}...",
+    "askAboutPaste": "Ask about the pasted content...",
     "sendMessage": "Send message",
     "quick": "Quick",
     "listening": "Listening...",
@@ -921,6 +960,8 @@
     "connectorsCollectionsTitle": "Connectors and collections",
     "connectorsTooltip": "Connectors and collections",
     "connectorsDefaultScopeHint": "All connectors and collections are searched by default. Select specific ones below if you want to narrow the scope.",
+    "actionsDefaultScopeHint": "All connected actions can be used by default. Select specific ones below if you want to narrow the scope.",
+    "mcpDefaultScopeHint": "All connected MCP servers can be used by default. Select specific ones below if you want to narrow the scope.",
     "agentResourcesTooltip": "Connectors, collections & actions",
     "agentResources": {
       "sheetTitle": "Connectors, collections & actions",
@@ -928,6 +969,7 @@
       "searchCollections": "Search collections",
       "searchActions": "Search actions",
       "actionsTab": "Actions",
+      "filterTabsLabel": "What to show",
       "noConnectors": "No connectors configured for this agent.",
       "noCollections": "No collections configured for this agent.",
       "noCollectionMatches": "No collections match your search.",
@@ -959,6 +1001,12 @@
       "resetDefaults": "Reset to project defaults"
     },
     "aiModelsTooltip": "AI models",
+    "modelChip": {
+      "ariaLabel": "Model: {{name}}, {{effort}} reasoning effort. Open configured models.",
+      "ariaLabelNoEffort": "Model: {{name}}. Open configured models.",
+      "tooltip": "{{name}} · by {{provider}} · {{effort}} effort",
+      "tooltipNoEffort": "{{name}} · by {{provider}}"
+    },
     "attachmentTooltip": "Attach files",
     "micTooltip": "Voice input",
     "uploadYourFile": "Upload your file",
@@ -970,11 +1018,11 @@
     "recents": "Recents",
     "sharedChats": "Shared chats",
     "sharedBy": "Shared by {{name}}",
-    "agentChat": "Agent chat",
     "noSharedChats": "No shared chats",
     "yourChats": "Your chats",
     "noChatsFound": "No chats found",
     "noChatsYet": "No chats yet",
+    "yourChatsEmpty": "Your chats will appear here",
     "searchCollections": "Search connectors and collections",
     "loadingCollections": "Loading collections…",
     "failedToLoadCollections": "Failed to load collections",
@@ -1005,8 +1053,8 @@
     "feedbackCategoryUnclearExplanation": "Unclear explanation",
     "feedbackCategoryPoorCitations": "Poor citations",
     "feedbackCategoryOther": "Other...",
-    "like": "Helpful",
-    "dislike": "Not helpful",
+    "like": "Like",
+    "dislike": "Dislike",
     "copy": "Copy",
     "fork": "Fork chat",
     "forkFromHere": "Fork from here",
@@ -1022,7 +1070,7 @@
       "askAgain": "Ask again"
     },
     "readAloud": "Read aloud",
-    "stopReading": "Stop reading",
+    "stopReading": "Stop speaking",
     "ttsNotSupported": "Text-to-speech is not supported in this browser",
     "ttsFailed": "Text-to-speech failed. Please try again.",
     "copiedAsMarkdown": "Copied as markdown",
@@ -1032,6 +1080,7 @@
     "artifactUnavailable": "File not available to you",
     "showMoreCitations_one": "Show {{count}} more citation",
     "showMoreCitations_other": "Show {{count}} more citations",
+    "editNotSaved": "Your edit wasn't saved. Try again.",
     "markdownWithCitations": "Markdown with citations",
     "onlyTextWithoutCitations": "Only text without citations",
     "differentModesOfQuery": "Different modes of query",
@@ -1040,14 +1089,11 @@
     "generatingTitle": "Generating chat…",
     "newChat": "New chat",
     "startChat": "Start a chat",
-    "searchAgents": "Search agents…",
-    "noAgentsFound": "No agents found",
-    "failedToLoadAgents": "Could not load agents",
-    "backToChatHome": "All chats",
+    "backToAgents": "All agents",
     "agentSidebarLabel": "Agent",
     "agentNameLoading": "Loading…",
     "sharedAgentChat": "Shared agent chat",
-    "myAgents": "My agents",
+    "sharedAgentChatNotice": "People you share this chat with can read it, but they cannot open the agent unless you share the agent with them too.",
     "moreAgents": "More agents",
     "agentHeaderMenuAria": "Agent options",
     "agentMenuNewChat": "New chat",
@@ -1129,6 +1175,8 @@
       "allSignedIn": "Signed in. Try the request again.",
       "retryMessage": "I signed in to {{servers}} again. Please try that again."
     },
+    "loadFailedTitle": "Couldn't load this chat",
+    "loadFailedDescription": "Check your connection and try again.",
     "toasts": {
       "stopStreamTitle": "Stopping…",
       "stopStreamDescription": "The response will stop shortly. Any partial answer will be kept.",
@@ -1166,7 +1214,7 @@
         "auto": {
           "label": "Auto",
           "short": "Auto",
-          "hint": "The system picks the best approach per step—balanced speed and thoroughness."
+          "hint": "The system picks the best approach per step, balancing speed and thoroughness."
         },
         "quick": {
           "label": "Quick",
@@ -1181,7 +1229,7 @@
         "deep": {
           "label": "Deep",
           "short": "Deep",
-          "hint": "Explores more thoroughly with longer reasoning—use when accuracy matters most."
+          "hint": "Explores more thoroughly with longer reasoning. Use it when accuracy matters most."
         }
       }
     },
@@ -1304,7 +1352,6 @@
         "What lessons have been learned so far"
       ]
     ],
-    "agentListRowMenuAria": "Agent options",
     "archive": "Archive",
     "archiveChatConfirm": "Are you sure?",
     "archiveChatDescription": "The chat titled",
@@ -1320,7 +1367,9 @@
     "deleteChat": "Delete",
     "pin": "Pin",
     "unpin": "Unpin",
-    "pinned": "Pinned",
+    "pinnedRowSuffix": ", pinned",
+    "sidebarRunning": "Working in the background",
+    "sidebarRunningOpen": "Working",
     "pinFailed": "Could not pin the chat",
     "unpinFailed": "Could not unpin the chat",
     "export": {
@@ -1546,6 +1595,7 @@
     "demoHide": "Hide demo data",
     "scrollAttachmentsLeft": "Scroll attachments left",
     "scrollAttachmentsRight": "Scroll attachments right",
+    "attachmentsGroup": "Attachments",
     "toolValidation": {
       "tooManyTools": "Too many tools selected. Maximum 1024 tools are allowed per request due to performance limits.",
       "multipleInstances": "Multiple instances of the same action type ({{types}}) cannot be used together. Open the Actions panel and select only one instance per type."
@@ -1557,7 +1607,7 @@
       "unsupportedType": "Unsupported file type: {{names}}. Supported types: {{types}}.",
       "fileTooLarge": "File too large: {{names}}. Maximum size is {{maxMb}} MB per file.",
       "tooManyFiles": "Maximum {{max}} attachments per message.",
-      "pasteTruncated": "\n\n[Content truncated — pasted text exceeded the maximum attachment size.]",
+      "pasteTruncated": "\n\n[Content truncated: pasted text exceeded the maximum attachment size.]",
       "uploading": "Uploading…",
       "retry": "Retry upload",
       "pastedText": "Pasted text",
@@ -1567,11 +1617,14 @@
       "removedTitle": "{{name}} was removed when another conversation that carried it was deleted.",
       "showInTextField": "Show in text field",
       "previewLoadFailed": "Failed to load content",
-      "copyText": "Copy",
+      "copyText": "Copy to clipboard",
+      "copied": "Copied",
+      "copyFailed": "Couldn't copy the text",
       "closePreview": "Close",
       "loadingPreview": "Loading…",
-      "pasteMeta_one": "{{chars}} chars · {{count}} line",
-      "pasteMeta_other": "{{chars}} chars · {{count}} lines"
+      "pasteMeta_one": "{{count}} line · {{chars}} chars",
+      "pasteMeta_other": "{{count}} lines · {{chars}} chars",
+      "pasteChipLabel": "{{label}}, {{meta}}. Open to read."
     },
     "voiceSttNotConfigured": "Configure a Speech-to-Text (STT) model in AI models settings to enable voice input.",
     "voiceSttLoading": "Checking speech capabilities…",
@@ -1589,8 +1642,12 @@
     "stopListening": "Stop listening",
     "voiceInput": "Voice input",
     "regenerateResponse": "Regenerate response",
-    "quoteSelection": "Quote",
-    "quoteSelectionHint": "Ask about this",
+    "selectionActions": {
+      "label": "Selected text",
+      "reply": "Reply",
+      "ask": "Ask {{productName}}",
+      "copied": "Copied"
+    },
     "quotedExcerpt": "Quoted",
     "quotedExcerptTruncated": "Quoted (trimmed)",
     "dismissQuote": "Remove quote",
@@ -1599,6 +1656,20 @@
     "models": "Models",
     "manage": "Manage",
     "configuredModels": "Configured models",
+    "seeMoreModels": "See more models",
+    "loadingModels": "Loading models…",
+    "loadingSources": "Loading sources…",
+    "modelProviderBy": "by {{provider}}",
+    "modelTags": {
+      "default": "Default",
+      "reasoning": "Reasoning",
+      "multimodal": "Multimodal"
+    },
+    "noConnectorsYet": "No connectors yet. Apps you connect in Connectors appear here.",
+    "expandPanel": "Expand panel",
+    "collapsePanel": "Collapse panel",
+    "cancelEditQuery": "Cancel editing",
+    "cancelRegenerate": "Cancel regeneration",
     "reasoningEffort": {
       "label": "Reasoning effort",
       "overrideHint": "Click again to use the default.",
@@ -1608,7 +1679,11 @@
       "low": "Low",
       "medium": "Medium",
       "high": "High",
-      "max": "Max"
+      "max": "Max",
+      "effortLabel": "Effort",
+      "faster": "Faster",
+      "smarter": "Smarter",
+      "noLadder": "This model answers in one pass, with no effort setting."
     },
     "universalAgent": {
       "toolsLoadError": "Failed to load available actions.",
@@ -1682,16 +1757,83 @@
       "notice": {
         "expired": "{{tool}} on {{server}} didn't run: the request expired. Ask again if it's still needed.",
         "passed": "{{tool}} on {{server}} wasn't approved, so it didn't run.",
-        "waiting": "{{tool}} on {{server}} is waiting for the conversation owner's approval."
+        "askedElse": "You asked something else, so {{tool}} on {{server}} didn't run.",
+        "waiting": "{{tool}} on {{server}} is waiting for the conversation owner's approval.",
+        "waitingFor": "{{tool}} on {{server}} is waiting for {{name}}'s approval.",
+        "approvedBy": "{{name}} approved it, so it ran.",
+        "approvedNotRun": "{{name}} approved it, but it didn't run.",
+        "declinedBy": "{{name}} declined it.",
+        "requestExpired": "This request expired."
+      },
+      "noticeAlone": {
+        "expired": "{{tool}} didn't run: the request expired. Ask again if it's still needed.",
+        "passed": "{{tool}} wasn't approved, so it didn't run.",
+        "askedElse": "You asked something else, so {{tool}} didn't run.",
+        "waiting": "{{tool}} is waiting for the conversation owner's approval.",
+        "waitingFor": "{{tool}} is waiting for {{name}}'s approval."
+      },
+      "builtIn": {
+        "openWebPage": "Open a web page",
+        "runCode": "Run code",
+        "installPackages": "Install code packages"
       },
       "receipt": {
         "allowed": "You allowed {{tool}}",
         "declined": "You declined {{tool}}",
         "expired": "{{tool}} didn't run: the request expired",
-        "allowedNotRun": "You allowed {{tool}}, but it didn't run"
+        "allowedNotRun": "You allowed {{tool}}, but it didn't run",
+        "accessLost": "This didn't run because you no longer have access to something it used."
+      },
+      "restricted": {
+        "notice": "This may include content from sources not everyone can open. Anyone who can read {{destination}} will see it.",
+        "goesTo": "Goes to",
+        "noticeAnywhere": "This may include content from sources not everyone can open, and it may be sent outside {{productName}}."
+      },
+      "schedule": {
+        "notice": {
+          "create": {
+            "expired": "The schedule wasn't set up: the request expired. Ask again if you still want it.",
+            "passed": "The schedule wasn't approved, so it wasn't set up.",
+            "waiting": "This schedule is waiting for the conversation owner's approval."
+          },
+          "update": {
+            "expired": "The schedule wasn't changed: the request expired. Ask again if you still want it.",
+            "passed": "The change wasn't approved, so the schedule wasn't changed.",
+            "waiting": "This change to a schedule is waiting for the conversation owner's approval."
+          },
+          "delete": {
+            "expired": "The schedule wasn't deleted: the request expired. Ask again if you still want it.",
+            "passed": "Deleting the schedule wasn't approved, so it was kept.",
+            "waiting": "Deleting this schedule is waiting for the conversation owner's approval."
+          }
+        },
+        "receipt": {
+          "create": {
+            "allowed": "You allowed the schedule",
+            "declined": "You declined the schedule",
+            "expired": "The schedule wasn't set up: the request expired",
+            "allowedNotRun": "You allowed the schedule, but it wasn't set up"
+          },
+          "update": {
+            "allowed": "You allowed the change to the schedule",
+            "declined": "You declined the change to the schedule",
+            "expired": "The schedule wasn't changed: the request expired",
+            "allowedNotRun": "You allowed the change, but the schedule wasn't changed"
+          },
+          "delete": {
+            "allowed": "You allowed deleting the schedule",
+            "declined": "You declined deleting the schedule",
+            "expired": "The schedule wasn't deleted: the request expired",
+            "allowedNotRun": "You allowed deleting the schedule, but it wasn't deleted"
+          }
+        }
       }
     },
     "selectedAlone": "{{name}} (this item only)",
+    "withheldSource": {
+      "label": "Private source",
+      "tooltip": "You can't open this source."
+    },
     "noConnectorsFound": "No connectors found",
     "treeSearching": "Searching…",
     "treeSearchFailed": "Couldn't search. Try again.",
@@ -1719,7 +1861,10 @@
       "preview": "Preview artifact",
       "loadingPreview": "Loading preview",
       "download": "Download artifact",
-      "downloading": "Downloading artifact"
+      "downloading": "Downloading artifact",
+      "previewButton": "Preview",
+      "previewFile": "Preview {{name}}",
+      "downloadFile": "Download {{name}}"
     },
     "deleteChatArtifactsNote": "Files the assistant created in this chat will be deleted too.",
     "noResultsFor": "No results found for “{{query}}”",
@@ -1735,6 +1880,143 @@
       "internalSearch": "Internal search",
       "webSearch": "Web search",
       "internalAndWebSearch": "Internal + web search"
+    },
+    "stoppedBeforeAnswer": "Stopped before an answer began",
+    "connectTools": {
+      "blockedTitle": "Connect these tools to use this agent",
+      "serviceAccountTitle": "This agent's tools aren't connected",
+      "noticeTitle": "This answer couldn't use some tools",
+      "chip": "Some tools aren't connected",
+      "chipAction": "Connect",
+      "kindAction": "Action",
+      "showMore": "Show {{count}} more",
+      "askAdmin": "Ask an admin to connect it",
+      "serviceAccount": "This agent uses its own connections. Ask an admin to connect {{tools}} in Agent Builder.",
+      "toolsetUnavailable": "Couldn't start the sign-in here. Connect it in Workspace → Actions.",
+      "connectedAskAgain": "Connected. Ask again to use it.",
+      "couldNotUse": "{{agent}} couldn't use {{tools}}",
+      "defaultAgent": "The agent"
+    },
+    "atMenu": {
+      "label": "Mention suggestions",
+      "sources": "Sources",
+      "browseSources": "Browse all sources",
+      "allSources": "All sources",
+      "showMore": "Show more",
+      "nMore": "{{count}} more",
+      "noMatches": "No matches",
+      "keysHint": "↑ ↓ to move · Enter to pick · → to open a source · Esc to close",
+      "keysHintTick": "↑ ↓ to move · Enter to pick · Alt+Enter to tick · → to open a source · Esc to close",
+      "tooManySources": "A message can name up to {{max}} sources. Remove some and send again."
+    },
+    "answerFailedTitle": "This answer failed",
+    "answerFailedRetry": "Try again",
+    "answerFailedAskAgain": "Ask again",
+    "cannotOpenSource": "You can't open this document. It may have been removed, or you may not have access to it.",
+    "queue": {
+      "title": "Queued · {{count}}",
+      "hint": "Each one is sent when the answer before it is done.",
+      "clearAll": "Clear all",
+      "listLabel": "Queued messages",
+      "edit": "Edit",
+      "editBusy": "Send or clear the message you're typing to edit this one",
+      "remove": "Remove from queue",
+      "retry": "Retry",
+      "heldAfterRefusal": "Not sent: the message before it couldn't be answered.",
+      "files_one": "{{count}} file",
+      "files_other": "{{count}} files",
+      "full": "You can queue up to {{count}} messages. Wait for one to be sent, or remove one.",
+      "collapse": "Hide queued messages",
+      "expand": "Show queued messages"
+    },
+    "rowActions": "Actions for {{title}}",
+    "archivedDescription": "{{title}} is in Workspace settings, under Archived chats.",
+    "undo": "Undo",
+    "renameFailedTitle": "Couldn't rename the chat",
+    "renameFailedDescription": "It keeps its old name. Try again.",
+    "renameFieldLabel": "New name",
+    "expandSection": "Expand section",
+    "collapseSection": "Collapse section",
+    "addToSection": "Add to {{section}}",
+    "agentNotFound": {
+      "title": "This agent doesn't exist or you no longer have access",
+      "description": "Check the link, or ask the person who shared it with you.",
+      "back": "Back to chats"
+    },
+    "latestMessages": "Latest messages",
+    "questionRail": "Questions in this chat",
+    "sendFeedback": "Send feedback",
+    "question": {
+      "copied": "Copied",
+      "edit": "Edit",
+      "pastedCode": "Pasted code",
+      "showMore": "Show more",
+      "showLess": "Show less"
+    },
+    "confidenceLevel": "Confidence level",
+    "runError": {
+      "stoppedTitle": "You stopped this response",
+      "stoppedBody": "The steps that finished are still in the trail above.",
+      "stoppedBodyPartial": "What was written before you stopped is kept above.",
+      "stoppedByOtherTitle": "The person who asked stopped this response",
+      "stoppedByOtherBodyPartial": "What was written before it stopped is kept above."
+    },
+    "answerPanel": {
+      "label": "About this answer",
+      "opener": "Context",
+      "openerHint": "Context: sources, citations and outputs",
+      "close": "Close context",
+      "resize": "Resize panel",
+      "sources": "Sources",
+      "citations": "Citations",
+      "context": "Context",
+      "outputs": "Outputs",
+      "pending": "Filled in once the answer lands.",
+      "noOutputsTitle": "Nothing made yet",
+      "noOutputsBody": "Ask for a doc, a sheet or a summary and the files it makes are kept here.",
+      "anythingYouCanOpen": "Could use anything you can open",
+      "sourcesLabel": "Sources: {{names}}",
+      "sourcesEmptyTitle": "Nothing read yet",
+      "sourcesEmptyBody": "Ask something that needs your connected apps and the documents behind the answer collect here.",
+      "citationsEmptyTitle": "Nothing cited yet",
+      "citationsEmptyBody": "Every claim in an answer is linked to the passage it came from. Those links land here.",
+      "contextCollections": "Collections",
+      "contextConnectors": "Connectors",
+      "contextFiles": "Files",
+      "contextFolderInCollection": "Folder in a collection",
+      "contextEmptyTitle": "Nothing attached yet",
+      "contextEmptyBody": "Collections, connected apps and files you point this chat at are listed here.",
+      "anythingTheyCanOpen": "Could use anything {{name}} can open",
+      "anythingOwnerCanOpen": "Could use anything the chat's owner can open"
+    },
+    "trail": {
+      "reasoning": "Thinking",
+      "subAgent": "Sub-agent",
+      "usedSkills_one": "Used {{count}} skill",
+      "usedSkills_other": "Used {{count}} skills",
+      "exploredSearches_one": "Explored {{count}} search",
+      "exploredSearches_other": "Explored {{count}} searches",
+      "ranTools_one": "Ran {{count}} tool",
+      "ranTools_other": "Ran {{count}} tools",
+      "thoughtFor": "Thought for {{duration}}",
+      "thoughtThrough_one": "Thought through {{count}} step",
+      "thoughtThrough_other": "Thought through {{count}} steps",
+      "steps_one": "{{count}} step",
+      "steps_other": "{{count}} steps",
+      "stoppedAfter": "Stopped after {{duration}}",
+      "stopped": "Stopped",
+      "done": "Done",
+      "showAllSteps": "Show all steps",
+      "showFewer": "Show fewer",
+      "durationSeconds": "{{value}}s",
+      "durationMinutes": "{{minutes}}m {{seconds}}s"
+    },
+    "citationPill": {
+      "number": "Citation {{number}}: {{name}}"
+    },
+    "citationPopover": {
+      "page": "Page {{page}}",
+      "paragraph": "Paragraph {{paragraph}}"
     },
     "searchDegraded": "Results may be incomplete.",
     "compare": {
@@ -1871,11 +2153,28 @@
       "unnamedFile_one": "one of the attached files",
       "unnamedFile_other": "{{count}} of the attached files"
     },
-    "archiveChatTitle": "Archive this chat?"
+    "archiveChatTitle": "Archive this chat?",
+    "scheduleOrigin": {
+      "startedBy": "Started by the schedule",
+      "startedByUnnamed": "Started by a schedule",
+      "manage": "Manage schedules"
+    },
+    "quickFilters": {
+      "tab": "Quick filters",
+      "title": "Quick filters",
+      "description": "Save a set of sources, actions and MCP tools under a name, use it in any chat, and share it with people and teams."
+    },
+    "selectedTools": {
+      "chip": "{{name}} · {{count}}",
+      "show": "Show the tools picked from {{name}}",
+      "remove": "Remove the tools picked from {{name}}",
+      "unknown": "Tools"
+    }
   },
   "workspaceMenu": {
     "appearance": "Appearance",
     "language": "Language",
+    "personalSettings": "Personal settings",
     "workspaceSettings": "Workspace settings",
     "logOut": "Log out",
     "system": "System",
@@ -1884,7 +2183,9 @@
     "documentation": "Documentation",
     "darkMode": "Dark mode",
     "lightMode": "Light mode",
-    "organisations": "Organisations"
+    "organisations": "Organisations",
+    "triggerLabel": "{{name}} workspace and account menu",
+    "triggerLabelNoName": "Workspace and account menu"
   },
   "workspace": {
     "users": {
@@ -1969,7 +2270,12 @@
         "edit": "Edit",
         "resendInviteSuccess": "Invite resent",
         "resendInviteSuccessDescription": "Invite has been resent to {{email}}",
-        "resendInviteError": "Failed to resend invite"
+        "resendInviteError": "Failed to resend invite",
+        "changeRoleUndo": "Undo",
+        "changeRoleRestored": "Role restored",
+        "changeRoleRestoredDescription": "{{name}} is {{role}} again",
+        "changeRoleUndoError": "Could not restore the role",
+        "changeRoleUndoErrorDescription": "{{name}} is still {{role}}. Change the role again to put it back."
       },
       "profile": {
         "title": "Profile",
@@ -2047,7 +2353,10 @@
         "importTooLongSkipped_one": "{{count}} entry longer than 254 characters was left out.",
         "importTooLongSkipped_other": "{{count}} entries longer than 254 characters were left out.",
         "invalidBlocksSend_one": "{{count}} invalid address is marked in red. Fix or remove it to send invites.",
-        "invalidBlocksSend_other": "{{count}} invalid addresses are marked in red. Fix or remove them to send invites."
+        "invalidBlocksSend_other": "{{count}} invalid addresses are marked in red. Fix or remove them to send invites.",
+        "warnMember": "{{email}} is already a member, so no invite will be sent to this address.",
+        "warnInvited": "{{email}} has already been invited. Sending again will resend their invite.",
+        "warnMany": "Some addresses are already members or already invited. Members are skipped and pending invites are sent again."
       },
       "bulk": {
         "resendInvite": "Resend invite",
@@ -2074,8 +2383,8 @@
     "groups": {
       "title": "Groups",
       "subtitle": "Create and manage groups to control access and permissions",
-      "enterpriseTitle": "Group permissions are available in the Enterprise Edition",
-      "enterpriseMessage": "Upgrade to the Enterprise Edition to use group permissions.",
+      "enterpriseTitle": "Group permissions are available in Enterprise Edition",
+      "enterpriseMessage": "Group-based access control: grant access to a whole group at once.",
       "createGroup": "Create group",
       "searchPlaceholder": "Search...",
       "emptyTitle": "You've not created any groups yet",
@@ -2159,18 +2468,168 @@
       }
     },
     "enterprise": {
-      "contact": "Talk to Sales",
+      "contact": "Talk with us",
       "scim": {
-        "heading": "SCIM provisioning is available in the Enterprise Edition",
-        "message": "Let Okta or Microsoft Entra ID add, update and switch off people in your workspace automatically."
+        "heading": "SCIM provisioning is available in Enterprise Edition",
+        "message": "Automate user provisioning and deprovisioning from Okta or Microsoft Entra ID.",
+        "benefits": {
+          "providers": "Works with Okta and Microsoft Entra ID over SCIM 2.0",
+          "offboarding": "Deprovisioned users lose access automatically",
+          "noManualWork": "No more manual user invites and removals"
+        }
       },
       "auditLogs": {
-        "heading": "Audit logs are available in the Enterprise Edition",
-        "message": "See who did what in your workspace, and when."
+        "heading": "Audit logs are available in Enterprise Edition",
+        "message": "See who did what in your workspace, and when.",
+        "benefits": {
+          "everyEvent": "Every action with its actor, time, IP address, target and outcome",
+          "filters": "Filter by user, action or outcome",
+          "alerts": "Set alerts and export logs for compliance reviews"
+        }
       },
       "usage": {
-        "heading": "Usage, credits and billing are available in the Enterprise Edition",
-        "message": "See what AI costs by person, agent, connector and model, manage credits, your plan and invoices, and set spending alerts in Credit settings."
+        "heading": "Usage & billing is available in Enterprise Edition",
+        "message": "See and control AI spend. Track it by user, agent, connector and model, set how much each user can spend, and manage credits and invoices.",
+        "benefits": {
+          "breakdown": "AI spend by user, agent, connector and model",
+          "billing": "Credits and invoices in one place",
+          "alerts": "Alerts when AI spend goes over your limit"
+        }
+      },
+      "benefitsTitle": "What's included",
+      "relatedTitle": "Also in Enterprise",
+      "tenants": {
+        "heading": "Multi-tenancy is available in Enterprise Edition",
+        "message": "Give each team, region or customer its own organization, all on one deployment.",
+        "benefits": {
+          "separate": "Each tenant has its own users, groups, connectors, collections and agents",
+          "inherit": "Choose which settings tenants inherit, like AI models, email and sign-in",
+          "manage": "Create and manage every tenant in one place"
+        }
+      },
+      "groups": {
+        "benefits": {
+          "grantOnce": "Grant access to an entire group at once",
+          "teams": "Add whole teams or individual users to a group",
+          "builtIn": "Start with the built-in Admin and Everyone groups"
+        }
+      },
+      "seeWhatsInEnterprise": "See what's in Enterprise",
+      "sidebarCard": {
+        "title": "Enterprise Edition",
+        "body": "Multi-tenancy, SSO, SCIM provisioning, audit logs and more.",
+        "action": "See what's included",
+        "dismiss": "Hide the Enterprise Edition card"
+      },
+      "overview": {
+        "currentEdition": "Current edition: Community Edition",
+        "title": "Enterprise Edition",
+        "subtitle": "Everything in Community Edition, plus multi-tenancy, SSO, SCIM provisioning, audit logs and cost controls.",
+        "seePreview": "Preview",
+        "seePreviewLabel": "Preview {{name}}",
+        "plans": {
+          "community": {
+            "name": "Community Edition",
+            "yourPlan": "Current edition",
+            "summary": "Free and open source, self-hosted",
+            "lead": "Included in Community",
+            "items": {
+              "search": "Search and chat across your connected apps",
+              "agents": "AI agents, actions and MCP servers",
+              "people": "Users and teams",
+              "signIn": "Password, email one-time code, Google and Microsoft sign-in"
+            },
+            "current": "Your current edition"
+          },
+          "enterprise": {
+            "name": "Enterprise Edition",
+            "summary": "For larger organizations. Pricing on request.",
+            "lead": "Everything in Community, plus:",
+            "seeAll": "See all features"
+          }
+        },
+        "compare": {
+          "title": "Compare editions",
+          "feature": "Feature",
+          "community": "Community",
+          "enterprise": "Enterprise",
+          "pricing": "Pricing on request",
+          "included": "Included",
+          "notIncluded": "Not included",
+          "communityHas": {
+            "scim": "Manual user management",
+            "collaborativeChat": "Share a chat to read",
+            "groups": "Teams",
+            "sso": "Password, email one-time code, Google and Microsoft"
+          }
+        },
+        "faq": {
+          "title": "Questions",
+          "free": {
+            "question": "Does Community Edition stay free?",
+            "answer": "Yes. It stays open source and free."
+          },
+          "preview": {
+            "question": "Can I preview a feature first?",
+            "answer": "Yes. Features marked “{{label}}” open the page where they would live, with a preview of the screen."
+          },
+          "get": {
+            "question": "How do I get Enterprise Edition?",
+            "answer": "{{contact}}. We’ll go through your organization’s needs and how to set it up."
+          }
+        },
+        "groups": {
+          "scale": "Scale",
+          "governance": "Access and governance",
+          "security": "Security and compliance",
+          "cost": "Cost and indexing"
+        },
+        "items": {
+          "tenants": {
+            "name": "Multi-tenancy",
+            "description": "Separate organizations for each team, region or customer, on one deployment."
+          },
+          "scim": {
+            "name": "SCIM provisioning",
+            "description": "Automate user provisioning and deprovisioning from Okta or Microsoft Entra ID."
+          },
+          "collaborativeChat": {
+            "name": "Collaborative chat",
+            "description": "Chat together in one conversation, and share it with teams and groups."
+          },
+          "groups": {
+            "name": "Group permissions",
+            "description": "Group-based access control: grant access to a whole group at once."
+          },
+          "toolApprovals": {
+            "name": "Tool approval policies",
+            "description": "Set organization-wide rules for each agent tool: run, ask for approval or block."
+          },
+          "actOnBehalf": {
+            "name": "Acting on behalf of a person",
+            "description": "Let a service account act as a named user (delegated access). Every attempt is logged."
+          },
+          "peoplesOwnApps": {
+            "name": "Governance over user apps",
+            "description": "Review and remove the OAuth apps, actions and MCP servers users connect."
+          },
+          "sso": {
+            "name": "Single sign-on (SSO)",
+            "description": "Sign in through Okta, OneLogin or any SAML 2.0 or OpenID Connect (OIDC) provider."
+          },
+          "auditLogs": {
+            "name": "Audit logs",
+            "description": "Track every action by actor, time, IP address and outcome. Filter, alert and export."
+          },
+          "usage": {
+            "name": "Usage & billing",
+            "description": "Visibility and control over AI spend: track it by user, agent, connector and model, and set how much each user can spend."
+          },
+          "indexingPriority": {
+            "name": "Indexing priority",
+            "description": "Choose which records, collections and uploads are indexed first."
+          }
+        }
       }
     },
     "teams": {
@@ -2450,6 +2909,8 @@
       "configSaveErrorFallback": "Failed to save model configuration",
       "configSaveOutboundError": "PipesHub cannot reach this model provider from inside the container. Cloud providers need outbound internet — see deployment/docker-compose/ADVANCED_DEPLOYMENT.md#container-outbound-connectivity.",
       "configSaveTimeoutError": "Request timed out while validating the model. Cloud providers need outbound internet from the PipesHub container — see deployment/docker-compose/ADVANCED_DEPLOYMENT.md#container-outbound-connectivity.",
+      "configSaveCredentialReentry": "Enter the credentials again to use this new endpoint.",
+      "configForwardingCredentialsCleared": "Forwarding credentials were removed because the endpoint changed. Add them again in Identity forwarding.",
       "configNoConfigRequired": "No configuration required for this provider.",
       "configDefaultModelNotice": "\"{{modelName}}\" will be used by the system by default.",
       "configSectionModelConfiguration": "Model configuration",
@@ -2565,6 +3026,7 @@
       "rotateCredentialsPlaceholder": "New API key",
       "rotateCredentialsSave": "Update key",
       "rotateCredentialsFailed": "Could not update the key",
+      "connectionEndpointsDiffer": "These models in the connection use a different endpoint from {{reference}}: {{models}}. Put every model in the connection on one endpoint, then try again.",
       "identity": {
         "menuItem": "Identity forwarding",
         "title": "Identity forwarding",
@@ -2675,7 +3137,10 @@
       "sections": {
         "overview": "Overview",
         "workspace": "Workspace",
-        "usageAndCredits": "Usage & credits",
+        "ai": "AI",
+        "integrations": "Integrations",
+        "system": "System",
+        "usageAndCredits": "Usage & billing",
         "security": "Security",
         "personal": "Personal",
         "people": "People",
@@ -2709,17 +3174,19 @@
         "groups": "Groups",
         "scim": "SCIM",
         "auditLogs": "Audit logs",
-        "usage": "Usage & credits",
+        "usage": "Usage & billing",
         "teams": "Teams",
         "webSearch": "Web search",
         "tenants": "Tenants",
         "superOrgs": "Organisations",
         "oauthApps": "Connector OAuth apps",
         "serviceAccounts": "Service accounts",
+        "enterprise": "Enterprise Edition",
         "aiAccounts": "AI accounts",
         "schedules": "Schedules",
         "memories": "Memories",
-        "aiSettings": "AI settings"
+        "aiSettings": "AI settings",
+        "agentActivity": "Agent activity"
       }
     },
     "actions": {
@@ -2982,6 +3449,11 @@
         "message": "If you discard, your edits won't be saved",
         "confirm": "Discard",
         "cancel": "Continue editing"
+      },
+      "edition": {
+        "title": "Edition",
+        "name": "Community Edition",
+        "description": "Open source and self-hosted. Enterprise Edition adds multi-tenancy, SSO, SCIM provisioning, audit logs and more."
       }
     },
     "mcpAccess": {
@@ -3164,6 +3636,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "Consistent answers with semantic caching",
+        "description": "Reuse the results of an earlier, similar search for consistent answers and faster repeat searches. Every reuse is checked against what the person is allowed to see."
+      },
       "title": "Platform configuration",
       "subtitle": "Changes to platform settings affect all users and take effect immediately.",
       "manageSubtitle": "Manage platform settings",
@@ -3327,9 +3803,13 @@
         "createSuccess": "Connector instance '{{name}}' created successfully",
         "authSaveError": "Failed to save auth configuration",
         "configSaveError": "Failed to save configuration",
-        "oauthAppUnavailableTitle": "No OAuth apps are available for this connector",
-        "oauthAppUnavailableDescription": "Ask your workspace administrator to create an OAuth app for {{name}} first, then try again.",
-        "thisConnectorFallback": "this connector"
+        "syncTurningOn": "Turning on sync for {{name}}",
+        "syncTurningOnDescription": "Checking the connection to {{source}}. This can take a few seconds.",
+        "syncTurningOff": "Turning off sync for {{name}}",
+        "syncTurnedOn": "Sync is on for {{name}}",
+        "syncTurnedOff": "Sync is off for {{name}}",
+        "syncToggleFailed": "Couldn't change sync for {{name}}",
+        "syncToggleFailedDescription": "Try again. If it keeps failing, check the connector's settings."
       },
       "tabs": {
         "authenticate": "Authenticate",
@@ -3465,6 +3945,8 @@
         "oauthAppNameLabel": "OAuth app name",
         "oauthAppNamePlaceholder": "e.g., {{name}} OAuth",
         "oauthAppNameHelper": "This name is stored with the OAuth registration and appears when users pick a saved app for other instances.",
+        "oauthAppNameHelperPersonal": "Only you can see and use this OAuth app. You can choose it again for your other connectors of this type.",
+        "oauthAppYours": "{{name}} · Yours",
         "oauthAppNameRequired": "Enter a name for the new OAuth app.",
         "oauthAppChangeReauthWarning": "Changing the OAuth app or its credentials will require you to authenticate your connector again."
       },
@@ -3584,7 +4066,8 @@
             "time_limit": "Reached its time limit; the next sync carries on",
             "stalled": "The site stopped answering; the next sync carries on",
             "rate_limited": "The site kept asking for fewer requests; the next sync carries on",
-            "start_not_recorded": "The sync could not save its start, so it did not run; the next sync tries again"
+            "start_not_recorded": "The sync could not save its start, so it did not run; the next sync tries again",
+            "graph_busy": "The database was too busy to save every item; the next sync tries again"
           },
           "pagesSaved": "{{count}} pages saved",
           "failed": "{{count}} pages failed",
@@ -3627,7 +4110,9 @@
         "removing": "This connector is being removed.",
         "configureFirst": "Finish configuration before you can enable sync.",
         "authenticateFirst": "Authenticate this connector before you can enable sync.",
-        "selected": "{{field}} selected"
+        "selected": "{{field}} selected",
+        "turningOn": "Turning on…",
+        "turningOff": "Turning off…"
       },
       "instanceStatus": {
         "setup": {
@@ -3951,8 +4436,12 @@
         "personPlaceholder": "Choose a person",
         "peopleLoading": "Loading people...",
         "peopleFailed": "We could not load the list of people.",
-        "recordLabel": "Record ID",
-        "recordHint": "Open the record and copy its ID.",
+        "recordLabel": "Record",
+        "recordHint": "Search by name, or paste a record ID. The search shows only records you can open.",
+        "recordSearching": "Searching...",
+        "recordSearchFailed": "The search did not work. You can still paste a record ID.",
+        "recordNoMatches": "No records you can open match. You can still paste a record ID.",
+        "recordMatches": "Matching records",
         "check": "Check",
         "checking": "Checking...",
         "close": "Close",
@@ -4060,6 +4549,10 @@
           "other": "Something about this connector's permissions needs a person to look at it.",
           "unreadable": "The list of folders waiting to update can't be read. Ask whoever runs PipesHub to rebuild this connector's permission index. Search checks each result meanwhile."
         }
+      },
+      "enterprise": {
+        "userOAuthAppsTitle": "People's own OAuth apps",
+        "userOAuthAppsDescription": "Review and remove the OAuth apps people in your organisation add for their own connectors."
       },
       "userAccess": {
         "connect": "Connect",
@@ -5033,7 +5526,7 @@
     },
     "tenants": {
       "title": "Tenants",
-      "subtitle": "Create and manage tenant organisations within the workspace",
+      "subtitle": "Create and manage tenant organizations on this deployment",
       "createTenant": "Create Tenant",
       "searchPlaceholder": "Search tenants...",
       "emptyTitle": "No tenants created yet",
@@ -5305,7 +5798,12 @@
     "common": {
       "loadingUsers": "Loading users...",
       "noUsersAvailable": "No users available",
-      "selected": "{{count}} selected"
+      "selected": "{{count}} selected",
+      "validation": {
+        "nameRequired": "Enter a name.",
+        "nameTooLong": "Name must be at most {{max}} characters.",
+        "descriptionTooLong": "Description must be at most {{max}} characters."
+      }
     },
     "rightPanel": {
       "primaryDisabledHint": "Scroll up and complete the required fields (marked with *) to continue.",
@@ -5414,6 +5912,7 @@
         "deleteTitle": "Delete \"{{name}}\"?",
         "deleteBody": "Are you sure you want to delete this skill? This action cannot be undone.",
         "cannotDeleteTitle": "Cannot delete this skill",
+        "notVisibleCount": "{{count}} you can't see",
         "requiredBy": "This skill is required by other skill(s): {{names}}. Deprecate it instead so dependents still resolve.",
         "usedByAgents": "This skill is assigned to: {{names}}. Deleting will unassign it from them."
       },
@@ -5812,6 +6311,29 @@
         "write": "asks the user first",
         "destructive": "blocked unless the agent's action rules allow it"
       }
+    },
+    "agentActivity": {
+      "title": "Agent activity",
+      "subtitle": "Calls made in this workspace with personal access tokens, OAuth app tokens and service tokens, newest first. Successful reads are grouped by minute. Calls from the signed-in dashboard are not recorded, and entries are kept for 30 days.",
+      "filterKind": "Token type",
+      "filterStatus": "Status",
+      "allKinds": "All token types",
+      "allStatuses": "All statuses",
+      "kindPat": "Personal access token",
+      "kindOauth": "OAuth app",
+      "kindDelegated": "Service token",
+      "columnUser": "User",
+      "columnToken": "Token",
+      "columnRequest": "Request",
+      "columnStatus": "Status",
+      "columnTime": "Time",
+      "scopeDenied": "Missing scope",
+      "rolledUp": "{{calls}} calls",
+      "loadMore": "Load more",
+      "retry": "Retry",
+      "loadError": "Agent activity could not be loaded.",
+      "emptyTitle": "No calls yet",
+      "emptyDescription": "Calls made with access tokens appear here."
     }
   },
   "filePreview": {
@@ -5843,7 +6365,7 @@
     "createdBy": "Created by",
     "agentNamePlaceholder": "e.g. Support bot",
     "serviceAgentBadge": "Service agent",
-    "serviceAgentBadgeTooltip": "This service agent has its own toolset credentials. It searches knowledge with its creator's access, so everyone who uses it sees results from what the creator can read.",
+    "serviceAgentBadgeTooltip": "This service agent uses its own toolset credentials. It searches knowledge with the access of the service account it's bound to, or its creator's access if it isn't bound, so everyone who uses it sees the same results.",
     "convertToServiceAgentTooltip": "Permanent: agent-level toolsets, shared with your whole organisation, and knowledge searched with the creator's access. Cannot be undone.",
     "convertToServiceAgentTooltipNewAgent": "Creates this agent as a service agent: agent-level toolsets, shared with your whole organisation, and knowledge searched with your access.",
     "convertToServiceAgentTooltipNoOrg": "Permanent: agent-level toolsets and knowledge searched with the creator's access. Use the Share button to control who can access it. Cannot be undone.",
@@ -5996,6 +6518,8 @@
     "notAuthenticatedReason": "not authenticated",
     "manageAgentCredentialsTooltip": "Manage agent credentials for this toolset",
     "setAgentCredentialsTooltip": "Set agent credentials for this toolset",
+    "setAgentMcpCredentialsTooltip": "Set agent credentials for this MCP server",
+    "manageAgentMcpCredentialsTooltip": "Manage agent credentials for this MCP server",
     "notConfiguredTooltip": "Not configured (registry listing only)",
     "configureToolsetTooltip": "Configure toolset",
     "authenticateToolsetTooltip": "Authenticate this toolset",
@@ -6012,10 +6536,10 @@
     "svcAcctAgentLabel": "Agent",
     "svcAcctUnnamed": "(unnamed)",
     "svcAcctKnowledgeTitle": "Knowledge sources",
-    "svcAcctKnowledgeNote1": "Only knowledge sources you connect in the builder are used—not your entire workspace. Search and responses use your permissions as the person who saved this agent.",
+    "svcAcctKnowledgeNote1": "Only knowledge sources you connect in the builder are used, not your entire workspace. Search and responses use your permissions as the person who saved this agent.",
     "svcAcctKnowledgeNote2": "Users in your organisation may see answers drawn from content you can access in those sources, even when they would not normally have access to that content themselves.",
     "svcAcctToolsetsTitle": "Toolsets use the agent’s credentials",
-    "svcAcctToolsetsNote1": "This agent keeps its own credentials for each toolset on the flow. When someone chats with the agent, tool calls run on behalf of the agent using those stored credentials—not each visitor’s personal toolset sign-in. Use the key icon in the left palette to connect or refresh credentials for each toolset after you finish here.",
+    "svcAcctToolsetsNote1": "This agent keeps its own credentials for each toolset on the flow. When someone chats with the agent, tool calls run on behalf of the agent using those stored credentials, not each visitor’s personal toolset sign-in. Use the key icon in the left palette to connect or refresh credentials for each toolset after you finish here.",
     "svcAcctToolsetsNote2Convert": "Before you convert, remove any toolset nodes on the canvas that still use per-user sign-in. Add them back afterward and store credentials for this agent using the key icon.",
     "svcAcctOrgTitle": "Organisation-wide access",
     "svcAcctOrgDesc": "Anyone in your organisation can find, open, and run this agent. There is no separate private copy.",
@@ -6237,6 +6761,7 @@
       "connectTooltip": "Connect it under Actions",
       "serviceAccountBlocked": "Service-account agents can only use API actions with a shared credential or no sign-in."
     },
+    "nameTooLong": "Name must be at most {{max}} characters.",
     "gates": {
       "title": "Safety and checks",
       "planApproval": "Require plan approval",
@@ -6699,17 +7224,16 @@
     }
   },
   "askUserQuestion": {
-    "questionsHeadingSingular": "Question :",
-    "questionsHeadingPlural": "Questions :",
+    "questionsHeadingSingular": "Question",
+    "questionsHeadingPlural": "Questions",
     "answered": "Answered",
     "showLess": "Show less",
     "showMore": "Show more",
     "noPreference": "[No preference]",
+    "skipped": "Skipped",
     "somethingElse": "Something else",
-    "questionAskedSingular": "Question asked:",
-    "questionAskedPlural": "Questions asked:",
-    "quickQuestionSingular": "Quick question :",
-    "quickQuestionPlural": "Quick questions :",
+    "quickQuestionSingular": "Quick question",
+    "quickQuestionPlural": "Quick questions",
     "stepOf": "Step {{step}} of {{total}}",
     "selectedCount": "{{count}} selected",
     "describeYourAnswer": "Describe your answer…",
@@ -6723,6 +7247,9 @@
     "skipAll": "Skip all",
     "expired": "This question has expired. Reply in the chat to continue.",
     "repliedInChat": "You replied in the chat.",
+    "unknownPerson": "Former member",
+    "waitingFor": "Waiting for {{name}} to answer",
+    "waitingForYou": "Waiting for your answer",
     "grounding": {
       "header": "Not found",
       "intent": "Before starting the work, I looked for “{{subject}}” in what you can reach.",
@@ -6864,6 +7391,41 @@
       "hidden": "Some characters here would be invisible or would change the order of the text, so they are shown as codes like ⟨U+202E⟩. Check that this is what you expect to send.",
       "host": "{{ascii}} mixes alphabets and looks like {{unicode}}. It is shown in its real form because it may not be the site it seems to be.",
       "markerTitle": "A character that would otherwise be invisible or reorder the text"
+    },
+    "schedule": {
+      "name": "Name",
+      "when": "When",
+      "ask": "Each run is asked",
+      "notify": "Tell you on",
+      "where": "Each run starts its own conversation. Pause or delete it any time in Workspace > Schedules.",
+      "manage": "Manage it any time in Workspace > Schedules.",
+      "change": {
+        "ask": "What it asks",
+        "notifyNone": "Nowhere",
+        "title": {
+          "change": "Change {{name}}",
+          "move": "Move {{name}}",
+          "pause": "Pause {{name}}",
+          "resume": "Resume {{name}}",
+          "skip_next": "Skip the next run of {{name}}",
+          "run_now": "Run {{name}} now",
+          "delete": "Delete {{name}}"
+        },
+        "note": {
+          "edit": "Changes apply from its next run; a run already going isn't changed.",
+          "pause": "It won't run until you resume it.",
+          "resume": "It runs again from its next time; the times it missed while paused are skipped.",
+          "skip_next": "Only its next run is skipped; after that it runs as usual.",
+          "run_now": "It runs once now; its schedule stays the same.",
+          "delete": "It stops running and its history is deleted. Conversations its runs started are kept."
+        }
+      }
+    },
+    "forgetMemory": {
+      "about": "A memory about you",
+      "here": "A memory of this conversation",
+      "unknown": "One of your memories",
+      "note": "It won't be used again, or saved again from a mention, unless you keep it."
     }
   },
   "codeTaskCard": {
@@ -7119,6 +7681,9 @@
     "appLimited_other": "{{appName}} can see only {{count}} items its creator picked, and only the ones you can see."
   },
   "errorToast": {
+    "reconnecting": "Reconnecting…",
+    "reconnectingDescription": "We can’t check your session right now. You stay signed in. We’ll retry for a few minutes, then again when you come back or reconnect.",
+    "sessionUnavailable": "We can’t check your session right now. Reconnecting…",
     "accessDenied": "Access denied",
     "invalidRequest": "Invalid request",
     "notFound": "Not found",
@@ -7127,8 +7692,21 @@
     "serverError": "Server error",
     "timedOut": "Request timed out",
     "somethingWentWrong": "Something went wrong",
-    "tryAgainShortly": "Please try again shortly",
-    "connectedServiceProblem": "Problem with a connected service"
+    "serverBusy": "The server is busy",
+    "connectedServiceProblem": "Problem with a connected service",
+    "accessDeniedDescription": "You don't have permission to do this. Ask your workspace admin for access.",
+    "invalidRequestDescription": "Some of the details aren't valid. Check them and try again.",
+    "notFoundDescription": "It may have been moved or deleted. Refresh the page and try again.",
+    "actionRequiredDescription": "Something changed since you started. Check the details and try again.",
+    "connectionErrorDescription": "Check your internet connection and try again.",
+    "serverErrorDescription": "The server couldn't finish this. Try again in a moment. If it keeps happening, contact your workspace admin.",
+    "timedOutDescription": "The server took too long to respond. Try again.",
+    "somethingWentWrongDescription": "That didn't work. Try again. If it keeps happening, contact your workspace admin.",
+    "serverBusyDescription": "Wait a moment, then try again."
+  },
+  "loading": {
+    "default": "Loading…",
+    "items": "Loading items…"
   },
   "validation": {
     "password": {
@@ -7198,7 +7776,30 @@
     "alreadyRemoved": "Already removed",
     "alreadyRemovedDescription": "{{name}} had already lost access",
     "removeConfirmTitle": "Remove access?",
-    "removeConfirmDescription": "{{name}} will lose access straight away. You can share with them again later."
+    "removeConfirmDescription": "Are you sure you want to remove {{name}}'s access to {{target}}? You can share with them again later.",
+    "removeConfirmTeamDescription": "Are you sure you want to remove {{name}}'s access to {{target}}? Its members keep access only if you shared with them directly. You can share with the team again later.",
+    "removeTargetNamed": "“{{entityName}}”",
+    "removeTarget": {
+      "collection": "this collection",
+      "conversation": "this chat",
+      "search": "this search",
+      "connector": "this connector",
+      "agent": "this agent",
+      "project": "this project",
+      "artifact": "this artifact",
+      "default": "this item"
+    },
+    "removeConfirmCurrentAccess": "Current access: {{role}}",
+    "checking": "Checking access…",
+    "checkOk": "Can be shared",
+    "checkBlocked": "Can't be shared",
+    "checkWarning": "Can be shared; check before sharing",
+    "checkFailed": "Couldn't check access. Try again.",
+    "removeSelection": "Remove {{name}}",
+    "roleOf": "{{role}}, {{name}}",
+    "peopleCanSee_one": "{{count}} person can see this chat",
+    "peopleCanSee_other": "{{count}} people can see this chat",
+    "loadingPeople": "Loading people…"
   },
   "graph": {
     "status": {
@@ -7532,9 +8133,10 @@
       "route_unavailable": "This way of reaching the model is not available.",
       "route_not_configured": "This model is not set up.",
       "unknown": "Not available.",
-      "engine_unavailable": "This coding engine is not installed on this deployment.",
+      "engine_unavailable": "This coding engine is not installed on this server.",
       "engine_profile_untrusted": "This engine's profile isn't signed for this deployment.",
       "engine_sandbox_missing": "Coding engines need the sandbox add-on, not installed on this deployment.",
+      "engine_runs_off": "Coding engines are turned off on this server.",
       "engine_profile_widening": "Your organization does not allow this."
     },
     "agent": {
@@ -7570,14 +8172,18 @@
       "unavailable": "The coding engines can't be loaded right now.",
       "reasons": {
         "route_not_configured": "Needs an AI model set up for the organization",
-        "engine_unavailable": "Not installed on this deployment",
+        "engine_unavailable": "Not installed on this server",
         "engine_profile_untrusted": "Profile not signed for this deployment",
         "engine_sandbox_missing": "Coding engines need the sandbox add-on, not installed on this deployment",
+        "engine_runs_off": "Coding engines are turned off on this server",
         "offering_not_permitted": "Not available in this kind of installation with your organization's models",
         "engine_profile_widening": "No longer allowed by your organization",
         "engine_isolation_unavailable": "Needs the gVisor sandbox runtime on this server",
         "engine_group_required": "Only some groups in your organization can use it"
       },
+      "notInstalledHow": "{{engine}} isn't installed on this server, so it can't be chosen yet. It isn't a setting: whoever runs your PipesHub server installs it with {{command}}, and it can then be chosen here.",
+      "notInstalledClaudeCode": "{{engine}} isn't installed on this server, so it can't be chosen yet. It needs Claude Code {{version}}, built from your own claude binary — see {{command}}.",
+      "runsOffAdmin": "Coding engines are turned off on this server. On Docker Compose, run ./install.sh --enable-engines. Otherwise, set HARNESS_ENGINE_RUNS=true in .env and restart the app.",
       "isolation": {
         "required": "Coding engines need the gVisor sandbox runtime on this server —",
         "guide": "install guide",
@@ -7585,7 +8191,66 @@
         "noSyscallFilter": "Coding engines run on gVisor without its own syscall filter — one layer of defence short.",
         "syscallFilterGuide": "how to turn it on"
       },
-      "orgDescription": "The engine Agent-mode chats hand code and file work to when a person has not chosen one."
+      "orgDescription": "The engine Agent-mode chats hand code and file work to when a person has not chosen one.",
+      "setup": {
+        "title": "Engine setup",
+        "count": "{{ok}} of {{total}} ready",
+        "ready": "Coding engines are ready: {{engines}}",
+        "showChecks": "Show checks",
+        "hideChecks": "Hide checks",
+        "recheck": "Re-check",
+        "rechecking": "Checking…",
+        "recheckFailed": "The checks couldn't be run again right now. Try again in a moment.",
+        "state": {
+          "ok": "Passes",
+          "action_needed": "Needs action",
+          "unknown": "Couldn't be checked"
+        },
+        "names": {
+          "engine_sandbox": "Engine sandbox",
+          "engine_runs": "Engine runs",
+          "isolation": "Sandbox isolation",
+          "images": "Engine images",
+          "models": "Model access",
+          "labs": "Labs: Agent harness"
+        },
+        "missing": {
+          "engine_sandbox": "This server has no engine sandbox.",
+          "engine_runs": "No worker on this server runs coding engines.",
+          "isolation": "The sandbox runtime these engines need isn't installed: {{engines}}.",
+          "images": "Not installed, or not signed for this server: {{engines}}.",
+          "models": "None of your organization's AI models can be used by: {{engines}}.",
+          "labs": "Agent harness is off in Labs."
+        },
+        "unknown": "Couldn't be checked right now. This isn't a failure; Re-check to try again.",
+        "copyCommand": "Copy command",
+        "copied": "Command copied",
+        "copyFailed": "The command couldn't be copied. Select it and copy it yourself.",
+        "addModel": "Add model",
+        "turnOn": "Turn on",
+        "openPage": "Open",
+        "readGuide": "Read the guide",
+        "adminNotReady": "Coding engines aren't set up yet.",
+        "finishSetup": "Finish setup in AI settings",
+        "notSetUpReason": "Not set up yet"
+      },
+      "cards": {
+        "title": "Engines",
+        "ready": "Ready",
+        "needsSetup": "Needs setup",
+        "offForOrg": "Off for your org",
+        "version": "Version {{version}}",
+        "needs": "Needs: {{checks}}",
+        "claudeCodeByo": "Claude Code runs from your own claude binary: its image is built on your server from the binary you bring.",
+        "adminGuide": "Admin guide",
+        "unavailableGroup": "Not available on this server",
+        "unavailableHelp": "These engines have no profile signed for this server, so they can't run here."
+      },
+      "banner": {
+        "notReady": "Coding engines aren't ready yet.",
+        "openChecklist": "Open the setup checklist",
+        "dismiss": "Dismiss"
+      }
     },
     "org": {
       "title": "Organization AI settings",
@@ -7724,7 +8389,8 @@
       "limit": "Too many memories at once. Try again later.",
       "notReviewable": "This memory was already reviewed.",
       "policyInvalid": "Check the memory settings.",
-      "replaceUnknown": "That memory can't be replaced here."
+      "replaceUnknown": "That memory can't be replaced here.",
+      "forgetNotApproved": "This memory wasn't forgotten: your approval of that request couldn't be confirmed. You can delete it here."
     },
     "notSaving": "The agent is not saving new memories while durable agent chat is switched off. You can still review, edit and delete what is stored here."
   },
@@ -7805,7 +8471,8 @@
     "status": {
       "active": "Active",
       "paused": "Paused",
-      "disabled": "Turned off"
+      "disabled": "Turned off",
+      "ranOnce": "Ran once"
     },
     "trigger": {
       "cron": "Cron",
@@ -7817,7 +8484,9 @@
       "resume": "Resume",
       "runNow": "Run now",
       "history": "History",
-      "delete": "Delete"
+      "delete": "Delete",
+      "edit": "Edit",
+      "editNamed": "Edit {{name}}"
     },
     "delete": {
       "title": "Delete {{name}}?",
@@ -7828,7 +8497,8 @@
         "cron": "Scheduled",
         "manual": "Run now",
         "event": "Triggered",
-        "cronCaughtUp": "Scheduled (caught up)"
+        "cronCaughtUp": "Scheduled (caught up)",
+        "once": "One-time"
       },
       "openConversation": "Open the conversation",
       "admitted": "Started",
@@ -7838,7 +8508,9 @@
       "skippedQueueFull": "Skipped: a run was already waiting",
       "waitingForLastRun": "Waiting for the last run to finish",
       "pending": "Starting…",
-      "none": "No runs yet."
+      "none": "No runs yet.",
+      "classic": "Ran on classic chat",
+      "classicCapIgnored": "Ran on classic chat; the cost cap doesn't apply"
     },
     "create": {
       "title": "New schedule",
@@ -7881,7 +8553,17 @@
       "notifyUnknown": "Not available right now.",
       "notifyCheckFailed": "Couldn't check which channels you can use, so only PipesHub is offered.",
       "webhookCantSign": "The caller can't sign. Use a token in a header instead",
-      "webhookCantSignHint": "Anyone who sees the token can call it. Signing is safer."
+      "webhookCantSignHint": "Anyone who sees the token can call it. Signing is safer.",
+      "kindOnce": "Once, at a date and time",
+      "onceAt": "Date and time",
+      "onceAtHint": "In your time zone ({{timeZone}}). At least a minute from now, at most a year ahead.",
+      "onceNotExisting": "That time doesn't exist on that day in your time zone: the clocks skip it. Pick another time.",
+      "onceTooSoon": "Pick a time at least a minute from now.",
+      "onceTooFar": "Pick a time at most a year ahead.",
+      "discardTitle": "Discard this schedule?",
+      "discardMessage": "What you entered here isn't saved and will be lost.",
+      "discardConfirm": "Discard",
+      "keepEditing": "Keep editing"
     },
     "webhook": {
       "title": "Your webhook",
@@ -7906,8 +8588,13 @@
       "scheduleDisabled": "This schedule was turned off because its owner can no longer run it.",
       "limit": "You have reached the number of schedules allowed. Delete one first.",
       "budgetCeiling": "The budget per run is too high.",
-      "unavailable": "Scheduled runs need durable agent chat, which is off for your organization.",
-      "triggerTokenInvalid": "The webhook's trigger token does not match. Copy the current token from the schedule and try again."
+      "unavailable": "Scheduled runs can't be set up for your organization right now. Try again later.",
+      "triggerTokenInvalid": "The webhook's trigger token does not match. Copy the current token from the schedule and try again.",
+      "ranOnce": "This schedule already ran once. It won't run again; you can delete it.",
+      "notApproved": "This schedule wasn't approved, so it wasn't made.",
+      "approvalUsed": "That approval already made a schedule that was deleted. Ask again to set up a new one.",
+      "changed": "This schedule was changed somewhere else while you were editing. It now shows what was saved; make your change again.",
+      "storeUnavailable": "Scheduled runs need a database setup this server doesn't have. Ask your administrator to run MongoDB as a replica set."
     },
     "reason": {
       "scheduledRunsDisabled": "scheduled runs were turned off for the organization",
@@ -7916,6 +8603,7 @@
       "actorNotPerson": "its owner is not a person",
       "orgInactive": "the organization is inactive",
       "agentForbidden": "its owner can no longer use this agent",
+      "agentVersionNotLatest": "it runs an earlier version of its agent, and chat without the agent harness runs only the latest: edit it to follow the latest version",
       "agentDeleted": "its agent was deleted",
       "narrowing": "the agent's settings no longer allow this run",
       "rolloutLegacy": "the durable agent harness is off for the organization",
@@ -7943,6 +8631,31 @@
       "latest": "Always use the live version",
       "latestHint": "Each run uses whatever was published last.",
       "save": "Save"
+    },
+    "ranOnce": "Ran once. It won't run again.",
+    "when": {
+      "cron": "{{cron}} (cron)",
+      "everyMinute": "Every minute",
+      "everyMinutes": "Every {{count}} minutes",
+      "hourly": "Every hour at :{{minute}}",
+      "daily": "Every day at {{time}}",
+      "weekdays": "Every weekday at {{time}}",
+      "weekly": "Every {{day}} at {{time}}",
+      "monthly": "Every month on day {{day}} at {{time}}",
+      "onceToday": "Once, today at {{time}}",
+      "onceTomorrow": "Once, tomorrow at {{time}}",
+      "onceOn": "Once, {{date}}",
+      "withZone": "{{when}} ({{timeZone}})"
+    },
+    "budgetNotApplied": "Its cost cap of {{amount}} USD doesn't apply: your organization's runs use the classic chat, which has no cost cap.",
+    "lastChangedFrom": "Last changed from a chat",
+    "skippedNext": "Next run skipped",
+    "skippedNextAt": "The run at {{date}} will be skipped",
+    "edit": {
+      "title": "Edit schedule",
+      "submit": "Save",
+      "fixedHint": "The agent, its budget, its deadline and what happens to overlapping or missed runs stay as they were set. To change them, make a new schedule.",
+      "discardTitle": "Discard your changes?"
     }
   },
   "unknownEffectCard": {
@@ -7967,6 +8680,7 @@
   },
   "memoryChip": {
     "saved": "Saved to your memories",
+    "waiting": "Waiting for your review",
     "review": "Review"
   },
   "activityPanel": {
@@ -8027,6 +8741,7 @@
       "running": "Running",
       "completed": "Done",
       "failed": "Failed",
+      "retried": "Retried",
       "awaiting": "Waiting for approval",
       "denied": "Denied",
       "blocked": "Blocked",
@@ -8727,7 +9442,13 @@
       "generic_one": "{{action}}",
       "generic_other": "{{action}} ({{count}} calls)",
       "install_packages_one": "Install packages",
-      "install_packages_other": "Install packages {{count}} times"
+      "install_packages_other": "Install packages {{count}} times",
+      "scheduleCreate_one": "Set up a schedule",
+      "scheduleCreate_other": "Set up {{count}} schedules",
+      "scheduleUpdate_one": "Change a schedule",
+      "scheduleUpdate_other": "Change {{count}} schedules",
+      "scheduleDelete_one": "Delete a schedule",
+      "scheduleDelete_other": "Delete {{count}} schedules"
     },
     "engineWants": "{{engine}} wants to:",
     "childWants": "The code task wants to:",
@@ -8795,7 +9516,11 @@
     "waitingForOwner_one": "Waiting for the conversation's owner to decide on a step",
     "waitingForOwner_other": "Waiting for the conversation's owner to decide on {{count}} steps",
     "denyAllLabel": "Deny all: {{title}}",
-    "titleSiteUpload": "Allow uploads to {{destination}} for this run?"
+    "titleSiteUpload": "Allow uploads to {{destination}} for this run?",
+    "titleSchedule": "Set up a schedule",
+    "titleScheduleUpdate": "Change a schedule",
+    "titleScheduleDelete": "Delete a schedule",
+    "titleForgetMemory": "Forget a memory"
   },
   "engineSignIn": {
     "title": "Coding engine sign-in",
@@ -8988,6 +9713,10 @@
     "updatePlan": {
       "present": "Updating the plan",
       "past": "Updated the plan"
+    },
+    "forgetMemory": {
+      "present": "Forgetting a memory",
+      "past": "Forgot a memory"
     }
   },
   "orgDeletion": {

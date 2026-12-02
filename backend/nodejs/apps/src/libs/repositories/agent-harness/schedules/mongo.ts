@@ -7,11 +7,19 @@ import {
   type FiringOutcome,
   type RunTriggerContext,
   type ScheduleFiring,
+  scheduleApprovalUsed,
+  SCHEDULE_TOMBSTONE_STATUS,
   type ScheduleStatus,
   WATCH_GRACE_MS,
+  settledRun,
+  leavesTombstone,
+  scheduleChanged,
+  type ScheduleChangedFrom,
+  type ScheduleRunnerKind,
 } from '../../../../modules/agent-harness/domain/schedules';
 import type {
   ScheduleEraser,
+  ScheduleChange,
   ScheduleLimits,
   ScheduleStore,
 } from '../../../../modules/agent-harness/ports/schedules';
@@ -32,6 +40,16 @@ import {
   ScheduleDocument,
   ScheduleFiringDocument,
 } from './schema/schedules.schema';
+import type { ScheduleTombstoneDocument } from './document';
+
+/** A schedule at `revision`; one made before revisions holds none and is at revision 0. */
+const atRevision = (revision: number): Record<string, unknown> =>
+  revision === 0
+    ? { $or: [{ revision: { $exists: false } }, { revision: 0 }] }
+    : { revision };
+
+/** Every read of schedules leaves out the tombstones deleted chat-made schedules leave (ADR-SCH-01 D3). */
+const LIVE = { status: { $ne: SCHEDULE_TOMBSTONE_STATUS } } as const;
 
 const isDuplicateKey = (error: unknown): boolean =>
   typeof error === 'object' &&
@@ -58,6 +76,8 @@ export async function toSchedule(
   } = structuredClone(document);
   return {
     ...rest,
+    // Reads never answer a tombstone (`deleted`), so what is read is a schedule's own status.
+    status: rest.status as ScheduleStatus,
     input:
       input === null
         ? null
@@ -149,15 +169,48 @@ export class MongoScheduleStore implements ScheduleStore, ScheduleEraser {
     limits: ScheduleLimits,
   ): Promise<AgentSchedule> {
     const sealed = await scheduleDocument(this.inputs, schedule);
+    await this.inserted(schedule, () => this.insert(sealed, schedule, limits));
+    return structuredClone(schedule);
+  }
+
+  /** A duplicate id that is a tombstone: the approval that would make it again is spent. */
+  private async inserted(
+    schedule: AgentSchedule,
+    insert: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await insert();
+    } catch (error) {
+      if (
+        isDuplicateKey(error) &&
+        (await AgentScheduleModel.exists({
+          _id: schedule.id,
+          orgId: schedule.orgId,
+          status: SCHEDULE_TOMBSTONE_STATUS,
+        }).read('primary')) !== null
+      ) {
+        throw scheduleApprovalUsed();
+      }
+      throw error;
+    }
+  }
+
+  private async insert(
+    sealed: ScheduleDocument,
+    schedule: AgentSchedule,
+    limits: ScheduleLimits,
+  ): Promise<void> {
     await inMongoTransaction(async (session) => {
       // One after the other: the first operation of a transaction starts it, and two sent at once (driver 7)
       // both try to, which the server refuses.
       const org = await AgentScheduleModel.countDocuments({
         orgId: schedule.orgId,
+        ...LIVE,
       }).session(session);
       const actor = await AgentScheduleModel.countDocuments({
         orgId: schedule.orgId,
         actorId: schedule.actorId,
+        ...LIVE,
       }).session(session);
       if (org >= limits.perOrg || actor >= limits.perActor) {
         throw new HarnessScheduleRefusedError(
@@ -186,13 +239,13 @@ export class MongoScheduleStore implements ScheduleStore, ScheduleEraser {
         session,
       });
     });
-    return structuredClone(schedule);
   }
 
   async get(orgId: string | null, id: string): Promise<AgentSchedule | null> {
     const found = await AgentScheduleModel.findOne({
       _id: id,
       ...(orgId !== null ? { orgId } : {}),
+      ...LIVE,
     })
       .read('primary')
       .lean<ScheduleDocument>();
@@ -207,6 +260,7 @@ export class MongoScheduleStore implements ScheduleStore, ScheduleEraser {
     const found = await AgentScheduleModel.find({
       orgId,
       ...(filter.actorId !== undefined ? { actorId: filter.actorId } : {}),
+      ...LIVE,
     })
       .sort({ createdAt: -1 })
       .limit(limit)
@@ -222,22 +276,54 @@ export class MongoScheduleStore implements ScheduleStore, ScheduleEraser {
       to: ScheduleStatus;
       reason: string | null;
       nextFireAt: number | null;
+      lastChangedFrom?: ScheduleChangedFrom;
+      expectedRevision?: number;
     },
     now: number,
   ): Promise<AgentSchedule | null> {
     const updated = await AgentScheduleModel.findOneAndUpdate(
-      { _id: id, orgId, status: { $in: [...change.from] } },
+      {
+        _id: id,
+        orgId,
+        status: { $in: [...change.from] },
+        ...(change.expectedRevision !== undefined
+          ? atRevision(change.expectedRevision)
+          : {}),
+      },
       {
         $set: {
           status: change.to,
           statusReason: change.reason,
           nextFireAt: change.nextFireAt,
+          ...(change.lastChangedFrom !== undefined
+            ? { lastChangedFrom: change.lastChangedFrom }
+            : {}),
           updatedAt: now,
         },
+        $inc: { revision: 1 },
       },
       { returnDocument: 'after', ...MAJORITY_WRITE },
     ).lean<ScheduleDocument>();
-    return updated === null ? null : toSchedule(this.inputs, updated);
+    if (updated !== null) return toSchedule(this.inputs, updated);
+    if (change.expectedRevision !== undefined) {
+      await this.assertAtRevision(orgId, id, change.expectedRevision);
+    }
+    return null;
+  }
+
+  /** Refuses `SCHEDULE_CHANGED` when the live schedule is at another revision; nothing when it is gone. */
+  private async assertAtRevision(
+    orgId: string,
+    id: string,
+    expectedRevision: number,
+  ): Promise<void> {
+    const live = await AgentScheduleModel.findOne(
+      { _id: id, orgId, ...LIVE },
+      { revision: 1 },
+    ).lean<Pick<ScheduleDocument, '_id' | 'revision'>>();
+    if (live !== null && (live.revision ?? 0) !== expectedRevision) {
+      throw scheduleChanged();
+    }
   }
 
   async setAgentVersion(
@@ -253,19 +339,101 @@ export class MongoScheduleStore implements ScheduleStore, ScheduleEraser {
         agentKey: idOperator({ $exists: true }),
         status: { $ne: 'disabled' },
       },
-      { $set: { agentVersion, updatedAt: now } },
+      { $set: { agentVersion, updatedAt: now }, $inc: { revision: 1 } },
       { returnDocument: 'after', ...MAJORITY_WRITE },
     ).lean<ScheduleDocument>();
     return updated === null ? null : toSchedule(this.inputs, updated);
   }
 
-  async delete(orgId: string, id: string): Promise<boolean> {
-    return inMongoTransaction(async (session) => {
-      const removed = await AgentScheduleModel.deleteOne(
-        { _id: id, orgId },
-        { session },
+  async update(
+    orgId: string,
+    id: string,
+    expectedRevision: number,
+    change: ScheduleChange,
+    now: number,
+  ): Promise<AgentSchedule | 'changed' | null> {
+    const { input, skipNextAt, ...fields } = change;
+    if (
+      typeof skipNextAt === 'number' &&
+      change.nextFireAt !== undefined &&
+      change.nextFireAt !== skipNextAt
+    ) {
+      return (await this.get(orgId, id)) === null ? null : 'changed';
+    }
+    const set: Record<string, unknown> = { ...fields, updatedAt: now };
+    if (input !== undefined) {
+      set['input'] = await this.inputs.sealInput(
+        orgId,
+        { scheduleId: id },
+        input,
       );
-      if (removed.deletedCount === 0) return false;
+    }
+    if (skipNextAt !== undefined && skipNextAt !== null) {
+      set['skipNextAt'] = skipNextAt;
+    }
+    const updated = await AgentScheduleModel.findOneAndUpdate(
+      {
+        _id: id,
+        orgId,
+        ...LIVE,
+        ...atRevision(expectedRevision),
+        // A skip marks the slot the cursor is on: a firing that moved it since the read makes this a stale skip.
+        ...(typeof skipNextAt === 'number' && change.nextFireAt === undefined
+          ? { status: 'active', nextFireAt: skipNextAt }
+          : {}),
+      },
+      {
+        $set: set,
+        ...(skipNextAt === null ? { $unset: { skipNextAt: '' } } : {}),
+        $inc: { revision: 1 },
+      },
+      { returnDocument: 'after', ...MAJORITY_WRITE },
+    ).lean<ScheduleDocument>();
+    if (updated !== null) return toSchedule(this.inputs, updated);
+    return (await this.get(orgId, id)) === null ? null : 'changed';
+  }
+
+  /** A chat-made schedule leaves its tombstone in the same write (ADR-SCH-01 D3); any other goes. */
+  async delete(
+    orgId: string,
+    id: string,
+    expectedRevision?: number,
+  ): Promise<boolean> {
+    return inMongoTransaction(async (session) => {
+      const found = await AgentScheduleModel.findOne(
+        { _id: id, orgId, ...LIVE },
+        { actorId: 1, origin: 1, revision: 1 },
+      )
+        .session(session)
+        .lean<
+          Pick<ScheduleDocument, '_id' | 'actorId' | 'origin' | 'revision'>
+        >();
+      if (found === null) return false;
+      // Read in the transaction: an edit committed after this read fails its write, and the retry reads it.
+      if (
+        expectedRevision !== undefined &&
+        (found.revision ?? 0) !== expectedRevision
+      ) {
+        throw scheduleChanged();
+      }
+      if (found.origin !== undefined && leavesTombstone(found)) {
+        const now = await this.time.read();
+        const tombstone: ScheduleTombstoneDocument = {
+          _id: id,
+          orgId,
+          actorId: found.actorId,
+          status: SCHEDULE_TOMBSTONE_STATUS,
+          origin: found.origin,
+          input: null,
+          deletedAt: now,
+        };
+        // A replace runs no validators: the tombstone keeps none of a schedule's required content.
+        await AgentScheduleModel.replaceOne({ _id: id, orgId }, tombstone, {
+          session,
+        });
+      } else {
+        await AgentScheduleModel.deleteOne({ _id: id, orgId }, { session });
+      }
       await AgentScheduleFiringModel.deleteMany(
         { orgId, scheduleId: id },
         { session },
@@ -290,6 +458,8 @@ export class MongoScheduleStore implements ScheduleStore, ScheduleEraser {
     firing: ScheduleFiring,
     expectedNextFireAt: number,
     nextFireAt: number | null,
+    disable?: string,
+    expectedRevision?: number,
   ): Promise<ScheduleFiring | null> {
     try {
       return await inMongoTransaction(async (session) => {
@@ -299,8 +469,25 @@ export class MongoScheduleStore implements ScheduleStore, ScheduleEraser {
             orgId: firing.orgId,
             status: 'active',
             nextFireAt: expectedNextFireAt,
+            ...(expectedRevision !== undefined
+              ? atRevision(expectedRevision)
+              : {}),
+            // A slot its owner asked to skip after the firer read it is never claimed to run (ADR-SCH-03 D4).
+            ...(firing.status === 'pending'
+              ? { skipNextAt: { $ne: firing.slotAt } }
+              : {}),
           },
-          { $set: { nextFireAt, updatedAt: firing.createdAt } },
+          {
+            $set: {
+              nextFireAt,
+              ...(disable !== undefined
+                ? { status: 'disabled', statusReason: disable }
+                : {}),
+              updatedAt: firing.createdAt,
+            },
+            // Disabling it is a change an edit must see: one read before the claim is refused SCHEDULE_CHANGED.
+            ...(disable !== undefined ? { $inc: { revision: 1 } } : {}),
+          },
           { session },
         );
         if (moved.modifiedCount !== 1) return null;
@@ -380,6 +567,7 @@ export class MongoScheduleStore implements ScheduleStore, ScheduleEraser {
           reason: admitted ? null : outcome.reason,
           watchUntil: admitted ? outcome.watchUntil : null,
           settledAt: now,
+          ...settledRun(outcome),
         },
       },
       MAJORITY_WRITE,
@@ -594,6 +782,31 @@ export class MongoScheduleStore implements ScheduleStore, ScheduleEraser {
     return existing.context;
   }
 
+  async fixRunner(
+    orgId: string,
+    firingId: string,
+    runner: ScheduleRunnerKind,
+    from?: ScheduleRunnerKind,
+  ): Promise<ScheduleRunnerKind | null> {
+    const unset = { runner: { $exists: false } };
+    await AgentScheduleFiringModel.updateOne(
+      {
+        _id: firingId,
+        orgId,
+        ...(from !== undefined ? { $or: [unset, { runner: from }] } : unset),
+      },
+      { $set: { runner } },
+      MAJORITY_WRITE,
+    );
+    const found = await AgentScheduleFiringModel.findOne({
+      _id: firingId,
+      orgId,
+    })
+      .read('primary')
+      .lean<ScheduleFiringDocument>();
+    return found === null ? null : (found.runner ?? null);
+  }
+
   async countDelivery(
     orgId: string,
     scheduleId: string,
@@ -690,6 +903,8 @@ export class MongoScheduleStore implements ScheduleStore, ScheduleEraser {
           nextFireAt: null,
           updatedAt: now,
         },
+        // A change an edit must see: one read before it is refused SCHEDULE_CHANGED, never written back over it.
+        $inc: { revision: 1 },
       },
     );
     return result.modifiedCount;
@@ -710,6 +925,8 @@ export class MongoScheduleStore implements ScheduleStore, ScheduleEraser {
         webhookSigningKey: null,
         updatedAt: now,
       },
+      // A change an edit must see: an edit read before it cannot write the erased content back.
+      $inc: { revision: 1 },
     });
     return result.modifiedCount;
   }

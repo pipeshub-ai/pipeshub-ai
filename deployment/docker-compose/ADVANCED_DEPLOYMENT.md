@@ -13,6 +13,7 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 - [Environment overrides for CI / scripted installs](#environment-overrides-for-ci--scripted-installs)
 - [Upgrading an existing Compose install](#upgrading-an-existing-compose-install)
 - [MongoDB replica set](#mongodb-replica-set)
+- [Qdrant storage upgrades](#qdrant-storage-upgrades)
 - [A second instance on the same host](#a-second-instance-on-the-same-host)
 - [Manual deployment with Compose profiles](#manual-deployment-with-compose-profiles)
 - [Durable agent harness topology](#durable-agent-harness-topology)
@@ -316,6 +317,67 @@ about the replica-set config and runs without transactions).
   lost, but every member of a multi-node set must share the same key.
 - Back up `.env` (it holds `MONGO_PASSWORD`).
 
+## Qdrant storage upgrades
+
+Qdrant converts its storage one minor release at a time (the latest patch of each) and cannot downgrade it. An
+older release still opens newer storage without an error and runs on it, so the volume records the release that
+last started on it in `/qdrant/storage/.pipeshub-qdrant-version`, and every Compose file's `qdrant` command runs a
+storage guard (`deployment/helm/pipeshub-ai/files/qdrant-storage-guard.sh`) before Qdrant. A start can die while
+Qdrant migrates, so a second record, `/qdrant/storage/.pipeshub-qdrant-opened`, names the release that last
+*finished* opening the volume: a watcher the guard starts beside Qdrant writes it once Qdrant answers `/readyz`. The
+guard:
+
+- starts Qdrant and rewrites the record when the image is the recorded release, a newer patch of it, or one minor
+  newer than a release that finished opening the volume;
+- refuses (exit 78, reason in `docker compose -p <project> logs qdrant`) an image older than the record (an older
+  patch included), more than one minor newer, or one minor newer than a release that started and never finished
+  opening it (start that release again until it is ready first);
+- refuses a volume that has collections but no record unless the image is Qdrant 1.16 or older: such a volume
+  comes from before the record, when PipesHub shipped 1.15. If a later release opened it, set
+  `PIPESHUB_QDRANT_STORAGE_VERSION` in `.env` to that release; it is read only while the volume has no record;
+- records the image on a volume without collections.
+
+The watcher checks `/readyz` every 5 seconds, so the finished record can trail readiness by that much. Before you
+stop a Qdrant you started to step a volume by hand, wait until it is written:
+`docker compose -p <project> exec qdrant cat /qdrant/storage/.pipeshub-qdrant-opened` names the running release.
+Stopping earlier loses nothing, but the next minor is refused until that release has started again and become
+ready. `./install.sh` writes the record itself after each step it runs.
+
+`./install.sh` (and `--upgrade`) walks an older volume to the pinned release before starting anything:
+
+1. Takes the volume's release from its record; without one, from `PIPESHUB_QDRANT_STORAGE_VERSION` (what you say
+   opened it, the same setting the guard reads), then `QDRANT_STORAGE_VERSION` in `.env` (what the installer last
+   recorded), then the image of the project's existing `qdrant` container (only if its command is Qdrant itself, an
+   install from before the guard, and it was ever started; a guarded container with no record on the volume never
+   opened it), and otherwise 1.15.5. A recorded release that never finished opening the volume is opened again
+   first, and an image older than the recorded release (an older patch included) stops the install.
+2. If the pinned release is more than one minor newer, stops the app and Qdrant, offers a copy of the volume in
+   `backups/`, and opens the volume with each release in between (1.16.3, 1.17.1, 1.18.3, 1.19.2) and then the
+   pinned one, in a throwaway container with no network, each until every collection has loaded. The volume
+   records each release before it opens it, so a rerun after a failed or interrupted step resumes from that
+   release and never opens the volume with an older one.
+3. Counts the points of every collection under the release it started from and under the pinned release, and
+   stops before starting PipesHub if they differ. A release in between that counts differently is reported and the
+   walk goes on: 1.18.3 has reported fewer points than 1.17.1 and 1.19.2 on the same storage. The starting counts
+   are kept on the volume (`/qdrant/storage/.pipeshub-qdrant-upgrade-baseline`) until the pinned release counts the
+   same, so a rerun after an interruption or a stop compares against them again before it starts PipesHub.
+
+Starting a Compose file directly (`docker compose up -d`) gets the guard but not the walk: on an older volume it
+refuses, and `./install.sh --upgrade` does the walk. A Compose file from before the guard has no check at all, so do
+not start one on a volume a newer release opened.
+
+`./install.sh` walks only the volume of the project it manages (`pipeshub-ai`, or `PIPESHUB_PROJECT`). A hot-reload
+stack (`hot-reload/docker-compose.dev.*.yml`) is its own Compose project, so when its guard refuses an older volume,
+`./install.sh --upgrade` does not reach that volume, and pointing `PIPESHUB_PROJECT` at the hot-reload project would
+start the base stack on its data. The volume holds development data, so the supported path is to remove it and
+index again. Removing it deletes every collection in it for good, so copy anything you need first:
+
+1. Find the hot-reload project's name before you stop anything: `docker compose ls -a` lists every project,
+   stopped ones included, with the compose files each was started from.
+2. Stop it by that name: `docker compose -p <project> -f hot-reload/docker-compose.dev.<store>.yml down`.
+3. Remove its Qdrant volume: `docker volume rm <project>_qdrant_storage`. This cannot be undone.
+4. Start the hot-reload stack again and index the sources again.
+
 ---
 
 ## A second instance on the same host
@@ -616,6 +678,23 @@ so any tool that can populate the container environment will work.
 
 ---
 
+### Internal routes and public access
+
+`INTERNAL_ROUTES_PUBLIC_ACCESS` controls requests that reach `/internal/` API routes from outside. `log` (the default) records them and lets them through. `deny` answers 404.
+
+A request counts as internal only when its source address is loopback (`127.0.0.0/8`, `::1`) or inside `INTERNAL_ROUTES_TRUSTED_CIDRS`, and it carries no `Forwarded`, `X-Forwarded-For` or `X-Real-IP` header. Everything else is public. `log` records the request and lets it through; `deny` answers 404. A private address that is not loopback, such as the Docker gateway that a published port shows for an outside client, is public unless you list it.
+
+`INTERNAL_ROUTES_TRUSTED_CIDRS` is a comma-separated list such as `10.20.0.0/16,fd00::/8`. It is empty by default. Malformed entries are ignored with a warning and never widen access.
+
+- The all-in-one image and the Compose files in this repo run the services in one container and call each other over loopback, so they need nothing.
+- If your services call the API across a network, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to the ranges they come from before you set `deny`. Check the `log` output first: a service address that is logged would be refused.
+
+A reverse proxy or tunnel that runs on the same host or in the same container reaches the API over loopback. It must set `X-Forwarded-For` (or `Forwarded` or `X-Real-IP`), as nginx, Traefik, Caddy and most load balancers do when configured for it. A proxy that strips these headers makes every public request look internal.
+
+The value is read without regard to case or surrounding spaces. An unknown value is logged at startup and treated as `log`.
+
+These routes also require their scoped token.
+
 ## OAuth dynamic registration and device grant
 
 PipesHub's authorization server advertises RFC 7591 dynamic client registration
@@ -871,7 +950,7 @@ Not counted: waits for one organisation's own share of sandboxes (a bigger machi
 
 The cooldown is kept in the configuration store, so restarts do not resend. `SANDBOX_ALERT_SCOPE` names the machine whose sandboxes are counted; leave it unset in Compose. Stacks whose services run directly on one host as one user need their own `SANDBOX_STATE_ID` (above), or they share one evaluator.
 
-Delivery limits: the in-app notification is sent every time an alert fires; the email is sent at most once a day per level (the cooldown above). The Node service that delivers alerts also caps them per hour, as a guard against floods: at most 30 alerts of one type and 4 alert emails of one level per host, and 120 alerts of a type and 12 emails of a level across all hosts. Later alerts are dropped, and later emails are skipped while the in-app notification is still sent. Only delivered alerts count; an alert that fails to store, or has no recipients, does not. These limits are kept in memory per Node process, so a restart clears them and each replica applies its own. Alert events are not signed. When envelope signing is enforced (`ENVELOPE_CTX_REQUIRED=true`, or `ENVELOPE_SIGN=true` with `ORG_CONTEXT_MODE=enforce`), alerts are dropped and Node and the query service each log one error at startup; this lasts until alerts can be signed without an organisation.
+Delivery limits: the in-app notification is sent every time an alert fires; the email is sent at most once a day per level (the cooldown above). The Node service that delivers alerts also caps them per hour, as a guard against floods: at most 30 alerts of one type and 4 alert emails of one level per host, and 120 alerts of a type and 12 emails of a level across all hosts. Later alerts are dropped, and later emails are skipped while the in-app notification is still sent. Only delivered alerts count; an alert that fails to store, or has no recipients, does not. These limits are kept in memory per Node process, so a restart clears them and each replica applies its own. With `ENVELOPE_SIGN=true` the query service sends each active organisation its own copy of an alert, signed under that organisation, and Node delivers it to that organisation's admins only, once. With signing off the one copy is unsigned and Node delivers it to the admins of every organisation; if `ENVELOPE_CTX_REQUIRED=true` is set without `ENVELOPE_SIGN=true`, unsigned alerts are dropped and Node and the query service each log one error at startup.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

@@ -81,6 +81,8 @@ _PARKED_WHILE_OFF = {
 # Events that change who a person is or which apps they reach, and with it what they may read. Each moves the
 # viewer-scope version (tests/unit/services/permissions/test_permission_writers_bump.py keeps this list complete).
 PRINCIPAL_EVENTS = frozenset({"userAdded", "userUpdated", "userDeleted", "appEnabled", "appDisabled", "orgDeleted"})
+# The events of those that name one person: that person's own epoch moves too.
+_USER_EVENTS = frozenset({"userAdded", "userUpdated", "userDeleted"})
 
 
 # Each one that misses means another toggle committed meanwhile; this many in a row is someone
@@ -159,7 +161,11 @@ class EntityEventService(BaseEventService):
         finally:
             if event_type in PRINCIPAL_EVENTS:
                 # Success or not: a handler that failed half way may have changed edges. Nothing here widens access.
-                await notify_principals_changed(payload.get("orgId") if isinstance(payload, dict) else None)
+                fields = payload if isinstance(payload, dict) else {}
+                person = fields.get("userId") if event_type in _USER_EVENTS else None
+                await notify_principals_changed(
+                    fields.get("orgId"), user_ids=[person] if isinstance(person, str) and person else [],
+                )
 
     async def _dispatch(self, event_type: str, payload: dict) -> bool:
         try:
@@ -779,6 +785,7 @@ class EntityEventService(BaseEventService):
                 await self._remove_mcp_data("user", payload["orgId"], payload["userId"])
                 await self._remove_personal_toolsets("user", payload["orgId"], payload["userId"])
                 await self._remove_api_toolset_data(payload["orgId"], payload["userId"])
+                await self._remove_personal_oauth_apps(org_id, user_id)
             return True
 
         except SchemaValidationError:
@@ -816,6 +823,21 @@ class EntityEventService(BaseEventService):
             self.logger.info(f"Removed {removed} personal toolset instance(s) for deleted {owner_kind} {user_id or org_id}")
         except Exception as e:
             error_class.log_failure(self.logger, "entity_event.step_failed", e, step="remove_personal_toolsets", target_user_id=user_id)
+
+    async def _remove_personal_oauth_apps(self, org_id: str, user_id: str) -> None:
+        """A deleted user's own connector OAuth apps: no one else may use them, so their client
+        secrets go. Unlike the steps above, a failure is raised: the event is redelivered and the
+        client secrets do not stay behind. Every step before this one is safe to run again."""
+        # The edition's own: EE keeps each org's OAuth apps under that org.
+        from app.edition_config import resolve_config_service
+        from app.utils.oauth_config import remove_personal_oauth_apps
+
+        try:
+            await remove_personal_oauth_apps(resolve_config_service(self.app_container, org_id), org_id, user_id)
+        except Exception as e:
+            error_class.log_failure(self.logger, "entity_event.step_failed", e, step="remove_personal_oauth_apps", target_user_id=user_id)
+            raise
+        self.logger.info("Removed the deleted user's personal OAuth apps")
 
     async def _remove_api_toolset_data(self, org_id: str, user_id: str | None = None) -> None:
         """A deleted org's API toolsets, or a deleted user's credentials for them. The graph

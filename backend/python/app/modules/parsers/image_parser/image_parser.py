@@ -150,6 +150,18 @@ class ImageParser:
             log.warning(f"⚠️ HTTP error ({status}) when fetching URL: {redact_url(url)}")
 
     @staticmethod
+    def _svg_data_url_as_base64(url: str) -> str:
+        """*url* with its payload base64-encoded: ``data:image/svg+xml;utf8,<svg ...>`` (percent-encoded or raw
+        text, as pages write inline SVG) is not base64 and would be decoded as if it were."""
+        from urllib.parse import unquote_to_bytes
+
+        header, _, payload = url.partition(",")
+        if header.lower().endswith(";base64"):
+            return url
+        encoded = base64.b64encode(unquote_to_bytes(payload)).decode("ascii")
+        return f"data:image/svg+xml;base64,{encoded}"
+
+    @staticmethod
     async def _fetch_single_url(
         fetcher: PublicUrlFetcher | None,
         url: str,
@@ -165,7 +177,9 @@ class ImageParser:
                 # Skip SVG images - check the MIME type in the data URL
                 if url.startswith('data:image/svg+xml'):
                     log.debug("Data URL is SVG; converting SVG base64 to PNG base64")
-                    return "data:image/png;base64," + await ImageParser.svg_base64_to_png_base64_async(url)
+                    # Percent-decoding and re-encoding a large payload is CPU work: off the event loop.
+                    svg_data_url = await asyncio.to_thread(ImageParser._svg_data_url_as_base64, url)
+                    return "data:image/png;base64," + await ImageParser.svg_base64_to_png_base64_async(svg_data_url)
 
                 log.debug("URL is already base64 encoded")
                 return url
