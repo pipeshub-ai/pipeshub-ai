@@ -1745,19 +1745,19 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 if not await self.http_client.ensure_persistent_index(collection, list(fields)):
                     # Not fatal for the schema (it would hold every service's start for one feature's index); the next start retries it.
                     self.logger.error("The index %s on collection '%s' was not created", list(fields), collection)
-        # Owed-enrichment due times of duplicate copies: keyset pages by (dueAt, key), owed rows only
-        # (a sparse index leaves out a settled copy, which has no due time).
-        for _marker, due_field in OWED_FIELDS.values():
-            await self.http_client.ensure_persistent_index(
-                CollectionNames.RECORDS.value, ["orgId", due_field], sparse=True,
-                name=owed_due_index_name(due_field),
-            )
-        # Indexed records whose classification has not run: keyset pages by (org, indexing status, extraction state, key); the deferred
-        # index is sparse, so only the rows that carry the flag are in it.
-        for kind, (name, fields) in EXTRACTION_WAITING_INDEXES.items():
-            await self.http_client.ensure_persistent_index(
-                CollectionNames.RECORDS.value, fields, sparse=(kind == "deferred"), name=name,
-            )
+        # Owed-enrichment due times of duplicate copies: keyset pages by (dueAt, key), owed rows only (a sparse index leaves out a settled
+        # copy, which has no due time); and indexed records whose classification has not run: keyset pages by (org, indexing status,
+        # extraction state, key), the deferred one sparse. Built in the background: a foreground build holds the collection's exclusive
+        # lock, so every record write would wait for it on the first start after an upgrade. Their reads hint the index, so one that was
+        # not built is an error (the next start builds it again).
+        record_indexes = [(["orgId", due], True, owed_due_index_name(due)) for _marker, due in OWED_FIELDS.values()] + [
+            (fields, kind == "deferred", name) for kind, (name, fields) in EXTRACTION_WAITING_INDEXES.items()
+        ]
+        for fields, sparse, name in record_indexes:
+            if not await self.http_client.ensure_persistent_index(
+                CollectionNames.RECORDS.value, fields, sparse=sparse, name=name, in_background=True,
+            ):
+                self.logger.error("The index %s on collection '%s' was not created", name, CollectionNames.RECORDS.value)
         # ==================== TAXONOMY INDEXES ====================
         # Entity resolution looks canonical category/subcategory/topic/language
         # nodes up by (orgId, normalizedName) once per record — see
