@@ -5,7 +5,9 @@ import path from 'path'
 
 // The Python services learn that a session ended from the hooks on the activity, user and organisation models and from
 // the PostgreSQL repositories. A write that goes round the model (bulkWrite, the raw collection) would end a session
-// here without telling them, so no source file may make one.
+// here without telling them, so no source file may make one. The check reads source text: it finds such a call on the
+// models by their names (Users, Org, UserActivities), whatever the call writes; a write through another name for the
+// model (an alias, mongoose.model(...), an injected model) is not seen here and is for review to catch.
 
 const SRC = path.resolve(__dirname, '../../../src')
 
@@ -25,9 +27,9 @@ describe('writes that end a session all go through the models the Python service
     for (const file of sources(SRC)) {
       const lines = fs.readFileSync(file, 'utf8').split('\n')
       lines.forEach((line, i) => {
-        // Only a write that touches the removal flag ends a membership or an organisation.
-        const touchesRemoval = lines.slice(i, i + 5).some((l) => l.includes('isDeleted'))
-        if (around.test(line) && touchesRemoval && !line.trim().startsWith('//') && !line.trim().startsWith('*')) {
+        // Any such write, not only one whose update names the removal flag on a nearby line: a multi-line operations
+        // array can set it far from the call.
+        if (around.test(line) && !line.trim().startsWith('//') && !line.trim().startsWith('*')) {
           offending.push(`${path.relative(SRC, file)}:${i + 1}: ${line.trim()}`)
         }
       })

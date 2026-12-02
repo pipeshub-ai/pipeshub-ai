@@ -9,7 +9,7 @@ import path from 'node:path'
 // opens a transaction itself is listed here with why it is safe; a new one fails this test until it is.
 
 const SRC = path.join(__dirname, '../../../src')
-const OPENS = /\.startTransaction\(|\bstartSession\(\)|\.withTransaction\(/
+const OPENS = /\.startTransaction\(|\bstartSession\(|\.withTransaction\(/
 
 const ALLOWED: Record<string, string> = {
   'libs/repositories/mongo.ts': 'the unit of work: runs the queue after the commit',

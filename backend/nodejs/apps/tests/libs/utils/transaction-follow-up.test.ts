@@ -10,6 +10,7 @@ import {
   runAfterCommit,
 } from '../../../src/libs/utils/transaction-follow-up'
 import { MongoUnitOfWork } from '../../../src/libs/repositories/mongo'
+import { Logger } from '../../../src/libs/services/logger.service'
 
 // What a write records outside the database (the session end the Python services read) must describe only what was kept:
 // inside a transaction it waits for the commit, and a rolled-back transaction, or an attempt that is run again, leaves nothing.
@@ -47,13 +48,22 @@ describe('follow-up work after a transaction commits', () => {
     expect(ran).to.deep.equal(['second attempt'])
   })
 
-  it('a failing follow-up is logged and does not stop the next', async () => {
+  it('a failing follow-up is logged by its type only and does not stop the next', async () => {
     const s = inTx()
     const ran: string[] = []
-    await afterCommit(s, async () => { throw new Error('store down') })
-    await afterCommit(s, async () => void ran.push('next'))
-    await runAfterCommit(s)
-    expect(ran).to.deep.equal(['next'])
+    const warn = sinon.stub(Logger.prototype, 'warn')
+    try {
+      await afterCommit(s, async () => { throw new TypeError('store down at key secret-value') })
+      await afterCommit(s, async () => void ran.push('next'))
+      await runAfterCommit(s)
+      expect(ran).to.deep.equal(['next'])
+      expect(warn.calledOnce).to.equal(true)
+      expect(warn.firstCall.args[0]).to.equal('after_commit.failed')
+      expect(warn.firstCall.args[1]).to.deep.equal({ error_type: 'TypeError' })
+      expect(JSON.stringify(warn.firstCall.args)).to.not.contain('secret-value')
+    } finally {
+      warn.restore()
+    }
   })
 
   describe('a transaction the caller opens itself', () => {
@@ -130,7 +140,8 @@ describe('follow-up work after a transaction commits', () => {
       let attempt = 0
       await new MongoUnitOfWork(true).run(async () => {
         attempt += 1
-        await afterCommit(session, async () => void ran.push(`marker of attempt ${attempt}`))
+        const registeredBy = attempt
+        await afterCommit(session, async () => void ran.push(`marker of attempt ${registeredBy}`))
       })
       expect(ran).to.deep.equal(['marker of attempt 2'])
     })

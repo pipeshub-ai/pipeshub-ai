@@ -41,9 +41,10 @@ export async function runAfterCommit(session: Session): Promise<void> {
     try {
       await fn();
     } catch (error) {
-      Logger.getInstance({ service: 'AfterCommit' }).error(
-        'Work that follows a commit failed',
-        { error: error instanceof Error ? error.message : String(error) },
+      // The type only: a store or driver error's text can carry key names or values.
+      Logger.getInstance({ service: 'AfterCommit' }).warn(
+        'after_commit.failed',
+        { error_type: error instanceof Error ? error.name : typeof error },
       );
     }
   }

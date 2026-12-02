@@ -9,6 +9,7 @@ import jwt, { SignOptions } from 'jsonwebtoken';
 import { Request } from 'express';
 import { isMcpRelay, relayKey } from '../middlewares/mcp-relay';
 import { TOKEN_CLASS, TOKEN_CLASS_CLAIM } from './token-class';
+import { sessionNow } from '../utils/session-clock';
 
 interface TokenPayload extends Record<string, any> {}
 
@@ -172,8 +173,9 @@ export class AuthTokenService {
     payload: TokenPayload,
     expiresIn: SignOptions['expiresIn'] = '7d',
   ): string {
-    // A session-style token starts its session now unless the caller says it continues an earlier one (`sst`).
-    return jwt.sign({ sst: Date.now(), ...payload }, this.jwtSecret, {
+    // A session-style token starts its session now, on the shared session clock that session endings are recorded on,
+    // unless the caller says it continues an earlier one (`sst`).
+    return jwt.sign({ sst: sessionNow(), ...payload }, this.jwtSecret, {
       expiresIn,
     } as SignOptions);
   }

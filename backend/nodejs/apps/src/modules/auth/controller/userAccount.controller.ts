@@ -99,6 +99,7 @@ import {
   wantsCookieDelivery,
 } from '../session-cookie';
 import { SessionReuseDetected, SessionRotation } from '../session-rotation';
+import { ensureSessionClock, sessionNow } from '../../../libs/utils/session-clock';
 import {
   chainSessionReplayAudit,
   type SessionReplayAudit,
@@ -1311,6 +1312,14 @@ export class UserAccountController {
         session?.sst as number | undefined,
       );
       const accessToken = await generateAuthToken(user, this.config.jwtSecret);
+      // The new token's session starts after the account reads in generateAuthToken. A session ending recorded
+      // between the check above and that start is earlier than the new token's start, so check once more. The new
+      // password stays saved either way; a refused caller signs in again.
+      await this.refuseIfSessionEndedBesidesOwnPasswordChange(
+        session?.userId as string | undefined,
+        session?.orgId as string | undefined,
+        session?.sst as number | undefined,
+      );
 
       res.status(200).send({
         data: 'password reset',
@@ -1701,7 +1710,7 @@ export class UserAccountController {
   }
 
   /**
-   * Called after a password change, before the answer's new session token is minted. The change ended the caller's session
+   * Called after a password change, before and again after the answer's new session token is minted. The change ended the caller's session
    * (it is a session-ending event), and the new token starts a new one, which is right only when nothing else ended the
    * old one meanwhile: a sign-out, lock, role change or removal that landed during the change, or another password change.
    * Otherwise the new token would outlive it, so the caller is refused (the password stays changed; they sign in with it).
@@ -2128,9 +2137,13 @@ export class UserAccountController {
         res.status(refusal.status).json(refusal.body);
         return;
       }
+      // One session start for both credentials of this sign-in: a session ending between the two ends both.
+      await ensureSessionClock();
+      const sessionStart = sessionNow();
       const accessToken = await generateAuthToken(
         user,
         this.config.jwtSecret,
+        sessionStart,
       ).catch((error: unknown) => {
         // Tagged here: the same refusals mean something else on refresh or password change.
         if (error instanceof Error) {
@@ -2165,6 +2178,7 @@ export class UserAccountController {
       const { refreshToken } = await this.sessions.start(
         String(user._id),
         String(user.orgId),
+        sessionStart,
       );
       setContextIdentity({ orgId: who.org, userId: who.actor });
       audit('auth.sign_in', { ...who, outcome: 'success' });

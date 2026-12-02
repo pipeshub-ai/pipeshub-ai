@@ -1,3 +1,5 @@
+import { ServiceUnavailableError } from '../errors/http.errors';
+import { SERVICE_UNAVAILABLE_MESSAGE } from '../errors/backend-error';
 import { Logger } from '../services/logger.service';
 
 /**
@@ -54,10 +56,16 @@ export function syncSessionClock(): Promise<void> {
   return inflight;
 }
 
-/** Waits for a fresh offset when there is none or it is old: call it where a session starts or ends. */
+/**
+ * Waits for a fresh offset when there is none or it is old: call it where a session starts or ends. Until the shared
+ * clock has been read once there is no offset to trust, so it answers 503 rather than stamp a time from the local clock.
+ */
 export async function ensureSessionClock(): Promise<void> {
   if (syncedAt === 0 || Date.now() - syncedAt > REFRESH_MS) {
     await syncSessionClock();
+  }
+  if (syncedAt === 0) {
+    throw new ServiceUnavailableError(SERVICE_UNAVAILABLE_MESSAGE);
   }
 }
 

@@ -13,16 +13,18 @@ type Update = Record<string, unknown> | unknown[] | null;
 interface HookQuery {
   op: string;
   model: {
-    find(filter: unknown): {
-      select(fields: string): {
-        limit(n: number): { lean<T>(): Promise<T> };
-        lean<T>(): Promise<T>;
-      };
+    find(
+      filter: unknown,
+      projection: string,
+      options: { session?: unknown; sort?: unknown },
+    ): {
+      limit(n: number): { lean<T>(): Promise<T> };
+      lean<T>(): Promise<T>;
     };
   };
   getUpdate(): unknown;
   getFilter(): unknown;
-  getOptions(): { session?: unknown };
+  getOptions(): { session?: unknown; sort?: unknown };
 }
 interface HookDocument {
   $locals: Locals;
@@ -64,7 +66,7 @@ function hooks(schema: object): {
   ) => void;
   post: (
     op: string | string[],
-    fn: (this: HookQuery, doc: HookDocument) => unknown,
+    fn: (this: HookQuery, doc: HookDocument | null) => unknown,
   ) => void;
 } {
   const s = schema as unknown as HookedSchema;
@@ -92,7 +94,7 @@ export function attachMembershipEndHooks(schema: object): void {
       this.isModified('isDeleted') && this.isDeleted === true;
   });
   post('save', async function (doc) {
-    if (doc.$locals.removed !== true) return;
+    if (doc === null || doc.$locals.removed !== true) return;
     doc.$locals.removed = false;
     await afterCommit(doc.$session(), () =>
       markMembershipsEnded([{ orgId: doc.orgId, userId: doc._id }]),
@@ -101,7 +103,13 @@ export function attachMembershipEndHooks(schema: object): void {
 
   pre(UPDATE_OPS, async function () {
     if (!setsRemoved(this.getUpdate() as Update)) return;
-    const matching = this.model.find(this.getFilter()).select('_id orgId');
+    // In the write's own session (so rows the same transaction wrote are seen) and in its order (so a sorted
+    // single-row update picks the same row).
+    const { session, sort } = this.getOptions();
+    const matching = this.model.find(this.getFilter(), '_id orgId', {
+      session,
+      sort,
+    });
     const rows = await (
       this.op === 'updateMany' ? matching : matching.limit(1)
     ).lean<Array<{ _id: unknown; orgId: unknown }>>();
@@ -110,10 +118,17 @@ export function attachMembershipEndHooks(schema: object): void {
       rows.map((r) => ({ orgId: r.orgId, userId: r._id })),
     );
   });
-  post(UPDATE_OPS, async function () {
-    const rows = aboutToEnd.get(this);
+  post(UPDATE_OPS, async function (doc) {
+    let rows = aboutToEnd.get(this);
     if (rows === undefined) return;
     aboutToEnd.delete(this);
+    // findOneAndUpdate hands back the row it wrote: that one, rather than the earlier lookup; none when nothing matched.
+    if (this.op === 'findOneAndUpdate') {
+      rows =
+        doc === null || doc === undefined || doc._id === undefined
+          ? []
+          : [{ orgId: doc.orgId ?? rows[0]?.orgId, userId: doc._id }];
+    }
     await afterCommit(this.getOptions().session, () =>
       markMembershipsEnded(rows),
     );
@@ -130,7 +145,7 @@ export function attachOrgRemovalHooks(schema: object): void {
       this.isModified('isDeleted') && this.isDeleted === true;
   });
   post('save', async function (doc) {
-    if (doc.$locals.removed !== true) return;
+    if (doc === null || doc.$locals.removed !== true) return;
     doc.$locals.removed = false;
     await afterCommit(doc.$session(), () =>
       markOrgSessionsEnded(String(doc._id)),
@@ -139,9 +154,9 @@ export function attachOrgRemovalHooks(schema: object): void {
 
   pre(UPDATE_OPS, async function () {
     if (!setsRemoved(this.getUpdate() as Update)) return;
+    const { session, sort } = this.getOptions();
     const rows = await this.model
-      .find(this.getFilter())
-      .select('_id')
+      .find(this.getFilter(), '_id', { session, sort })
       .lean<Array<{ _id: unknown }>>();
     aboutToEnd.set(
       this,

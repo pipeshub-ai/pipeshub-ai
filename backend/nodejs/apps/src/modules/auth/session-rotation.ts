@@ -78,15 +78,25 @@ export class SessionRotation {
     private readonly clock: () => Date = () => new Date(),
   ) {}
 
-  /** A sign-in: a new family and its first refresh token. */
-  async start(userId: string, orgId: string): Promise<RotatedSession> {
+  /**
+   * A sign-in: a new family and its first refresh token. `sessionStart` is the session start the sign-in's access token
+   * carries, so a session that ends in between ends both.
+   */
+  async start(
+    userId: string,
+    orgId: string,
+    sessionStart?: number,
+  ): Promise<RotatedSession> {
     const familyId = newId();
     const tokenId = newId();
     // The lifetime is the one REFRESH_TOKEN_EXPIRY sets; read it back from a token signed with it.
-    const probe = refreshTokenJwtGenerator(userId, orgId, this.secret(), {
-      sid: familyId,
-      jti: tokenId,
-    });
+    const probe = refreshTokenJwtGenerator(
+      userId,
+      orgId,
+      this.secret(),
+      { sid: familyId, jti: tokenId },
+      sessionStart,
+    );
     const exp = (
       JSON.parse(
         Buffer.from(probe.split('.')[1] ?? '', 'base64url').toString('utf8'),

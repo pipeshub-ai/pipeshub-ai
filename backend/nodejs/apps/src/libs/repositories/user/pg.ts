@@ -873,7 +873,7 @@ export class PgUserRepository implements UserRepository, Importable {
       );
       const row = rows[0] ? dto(rows[0]) : null;
       if (row && fields.isDeleted === true) {
-        k.afterCommit(() => markMembershipsEnded([{ orgId, userId: id }]));
+        k.afterCommit(() => markMembershipsEnded([{ orgId, userId: row._id }]));
       }
       return row;
     });
@@ -907,7 +907,7 @@ export class PgUserRepository implements UserRepository, Importable {
       const row = rows[0] ? dto(rows[0]) : null;
       // The person's sessions end with the membership, in the Python services too (once this commits).
       if (row)
-        k.afterCommit(() => markMembershipsEnded([{ orgId, userId: id }]));
+        k.afterCommit(() => markMembershipsEnded([{ orgId, userId: row._id }]));
       return row;
     });
     return removed;

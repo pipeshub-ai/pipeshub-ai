@@ -140,6 +140,18 @@ describe('user-session.utils', () => {
       expect(refusals).to.deep.equal(['User not found, please login again', 'This account is disabled', null])
     })
 
+    it('refuses a live session that an activity ended, and only that person\'s', async () => {
+      const other = '64b000000000000000000003'
+      stores({ users: { [USER_A]: { _id: USER_A }, [other]: { _id: other } }, latest: ended('LOGOUT', 5) })
+      expect(
+        await findSessionRefusals([
+          { userId: other, orgId: ORG, sst: START },
+          { userId: USER_A, orgId: ORG, sst: START },
+          { userId: USER_A, orgId: ORG, sst: START + 10 },
+        ]),
+      ).to.deep.equal([null, 'Session expired, please login again', null])
+    })
+
     it('refuses the sessions of a removed organisation, and sessions with no start', async () => {
       stores({ orgActive: false })
       expect(await findSessionRefusals([{ userId: USER_A, orgId: ORG, sst: START }])).to.deep.equal([

@@ -1246,8 +1246,9 @@ export class Application {
 
   async start(): Promise<void> {
     try {
-      // Sessions are timed by the document store's clock: read its offset before the first request can start one.
-      await ensureSessionClock();
+      // Sessions are timed by the document store's clock: read its offset before the first request can start one. If it
+      // cannot be read yet, the server still starts; starting or ending a session answers 503 until a read succeeds.
+      await ensureSessionClock().catch(() => undefined);
       await new Promise<void>((resolve, reject) => {
         // listen reports a bind failure (port in use, address not available) as an 'error' event, not a throw.
         const onError = (error: Error): void => {

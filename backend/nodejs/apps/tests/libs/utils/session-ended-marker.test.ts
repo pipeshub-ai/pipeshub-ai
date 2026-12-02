@@ -174,10 +174,9 @@ describe('the session end the Python services read', () => {
   describe('the user model, whichever call ended the membership', () => {
     const rows = [{ _id: USER, orgId: ORG }, { _id: new mongoose.Types.ObjectId(), orgId: ORG }]
 
-    const stubFind = () => {
-      const lean = sinon.stub().resolves(rows)
-      sinon.stub(Users, 'find').returns({ select: () => ({ limit: () => ({ lean }), lean }) } as never)
-      return lean
+    const stubFind = (found: unknown[] = rows) => {
+      const lean = sinon.stub().resolves(found)
+      return sinon.stub(Users, 'find').returns({ limit: () => ({ lean }), lean } as never)
     }
 
     it('records a user saved as removed', async () => {
@@ -214,9 +213,35 @@ describe('the session end the Python services read', () => {
 
     it('records a user that findOneAndUpdate removes', async () => {
       stubFind()
-      sinon.stub(Users.collection, 'findOneAndUpdate').resolves({ value: rows[0] } as never)
+      sinon.stub(Users.collection, 'findOneAndUpdate').resolves(rows[0] as never)
       await Users.findOneAndUpdate({ _id: USER, orgId: ORG }, { $set: { isDeleted: true, hasLoggedIn: false } }).catch(() => undefined)
       expect(writes.map(([, v]) => v.type)).to.include(MEMBERSHIP_ENDED)
+    })
+
+    it('looks up who an update removes in the update\'s own session and order', async () => {
+      const find = stubFind()
+      sinon.stub(Users.collection, 'updateOne').resolves({ acknowledged: true, matchedCount: 1, modifiedCount: 1 } as never)
+      const session = { id: 'the-write-session' }
+      await Users.updateOne({ orgId: ORG }, { $set: { isDeleted: true } }, { session, sort: { createdAt: -1 } } as never)
+        .catch(() => undefined)
+      expect(find.calledOnce).to.equal(true)
+      const options = find.firstCall.args[2] as { session?: unknown; sort?: unknown }
+      expect(options.session).to.equal(session)
+      expect(options.sort).to.deep.equal({ createdAt: -1 })
+    })
+
+    it('records the row findOneAndUpdate wrote, not another the earlier lookup found', async () => {
+      stubFind([rows[1]])
+      sinon.stub(Users.collection, 'findOneAndUpdate').resolves(rows[0] as never)
+      await Users.findOneAndUpdate({ orgId: ORG }, { $set: { isDeleted: true } }, { sort: { createdAt: 1 } })
+      expect(writes.map(([k]) => k)).to.deep.equal([`${SESSION_ENDED_PREFIX}${ORG}/${USER}`])
+    })
+
+    it('records nothing when findOneAndUpdate matched no one', async () => {
+      stubFind()
+      sinon.stub(Users.collection, 'findOneAndUpdate').resolves(null as never)
+      await Users.findOneAndUpdate({ _id: USER, orgId: ORG }, { $set: { isDeleted: true } })
+      expect(writes).to.have.length(0)
     })
 
     it('records nothing for an update that does not remove anyone', async () => {
@@ -231,7 +256,7 @@ describe('the session end the Python services read', () => {
   describe('the organisation model, whichever call removed it', () => {
     it('records an organisation updated as removed, under its own key', async () => {
       const lean = sinon.stub().resolves([{ _id: ORG }])
-      sinon.stub(Org, 'find').returns({ select: () => ({ lean }) } as never)
+      sinon.stub(Org, 'find').returns({ lean } as never)
       sinon.stub(Org.collection, 'updateOne').resolves({ acknowledged: true, matchedCount: 1, modifiedCount: 1 } as never)
       await Org.updateOne({ _id: ORG }, { $set: { isDeleted: true } })
       expect(writes.map(([k, v]) => [k, v.type])).to.deep.equal([[`${SESSION_ENDED_PREFIX}${ORG}/_org`, ORG_REMOVED]])

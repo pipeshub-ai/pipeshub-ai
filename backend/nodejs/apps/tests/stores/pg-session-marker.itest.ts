@@ -162,6 +162,19 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       expect(writes.map((w) => w.key)).to.deep.equal([sessionEndedKey(org, uid)]);
     });
 
+    it('an id given in upper case is recorded under the id as stored, the one the Python services look up', async () => {
+      const org = await world.newOrg();
+      const admin = await world.adminOf(org);
+      const uid = newId();
+      await activities.record({ userId: uid.toUpperCase(), orgId: org, ipAddress: 'ip', activityType: 'LOGOUT' });
+      expect(writes.map((w) => w.key)).to.deep.equal([sessionEndedKey(org, uid)]);
+      writes.length = 0;
+      const person = await inOrg(org, () => users.create(org, { email: email(), fullName: 'Person' }), admin);
+      await inOrg(org, () => users.markDeleted(org, person._id.toUpperCase(), { signedOut: true }), admin);
+      expect(writes.map((w) => w.key)).to.include(sessionEndedKey(org, person._id));
+      expect(writes.map((w) => w.key)).to.not.include(sessionEndedKey(org, person._id.toUpperCase()));
+    });
+
     it('removing a user inside an outer unit that rolls back leaves no record', async () => {
       const org = await world.newOrg();
       const admin = await world.adminOf(org);

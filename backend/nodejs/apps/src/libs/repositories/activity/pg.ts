@@ -217,7 +217,12 @@ export class PgActivityRepository implements ActivityRepository, Importable {
       // After the commit of whichever unit this joined: a rolled-back write leaves no record for the Python services.
       k.afterCommit(() =>
         markSessionEndingActivities(
-          named.map((e) => ({ ...e, createdAt: now })),
+          // the marker keys use the ids as stored (lower case), the ones the Python services look up
+          named.map((e, i) => ({
+            ...e,
+            userId: userIds[i] ?? e.userId,
+            createdAt: now,
+          })),
         ),
       );
     });
