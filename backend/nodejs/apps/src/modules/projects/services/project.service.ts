@@ -687,11 +687,16 @@ export class ProjectService {
     orgId: string,
     userId: string,
   ): Promise<void> {
-    const memberOf = await getProjectRepository().removeUserFromAll(
-      orgId,
-      userId,
-    );
-    await bumpAclVersions('project', orgId, memberOf);
+    // Each removal commits on its own: one that committed before a later one failed still moves its project's version,
+    // since a retry no longer finds that membership.
+    const removed: string[] = [];
+    try {
+      await getProjectRepository().removeUserFromAll(orgId, userId, (id) =>
+        removed.push(id),
+      );
+    } finally {
+      await bumpAclVersions('project', orgId, removed);
+    }
   }
 
   /**

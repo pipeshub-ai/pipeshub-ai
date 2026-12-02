@@ -53,7 +53,7 @@ export const turnWrite = <T>(
   run: TurnRun | undefined,
   tx: Tx | null | undefined,
   fn: (tx: Tx | null) => Promise<T>,
-): Promise<T> => (run?.lease ? fencedWrite(run.lease, fn) : fn(tx ?? null));
+): Promise<T> => (run?.lease ? fencedWrite(run.lease, fn, tx) : fn(tx ?? null));
 
 /** One short unit of work: a transaction on PostgreSQL and on a Mongo replica set, plain writes on a standalone server. */
 export const inShortTransaction = <T>(

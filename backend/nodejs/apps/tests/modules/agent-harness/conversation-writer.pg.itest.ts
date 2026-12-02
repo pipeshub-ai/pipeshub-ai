@@ -53,6 +53,7 @@ import type { Tx } from '../../../src/libs/repositories/uow';
 import {
   PgStack,
   hexOrg,
+  inOrg,
   pgBins,
   pgSuite,
   scopedStore,
@@ -543,6 +544,34 @@ for (const bin of pgBins()) {
           complete: true,
           sources: [{ kind: 'attachment', recordId: 'r-9' }],
         });
+      });
+
+      it('a terminal save with neither a unit nor a lease keeps no answer or citation when its session write fails', async () => {
+        const org = hexOrg(), owner = hexOrg();
+        const sessionId = await newSession(org, owner);
+        const chat = (await conversations.findHarnessSession(sessionId, org))!.session;
+        await transactAs((tx) => repo().softDelete(sessionId, { orgId: org, userId: owner }, tx), org);
+        const before = await transactAs(() => repo().countMessages(sessionId, org), org);
+        const cited = {
+          answer: 'Ship it.',
+          citations: [{ content: 'plan', chunkIndex: 0, citationType: 'vectordb|document', metadata: { recordId: 'r1' } }],
+        } as unknown as IAIResponse;
+        let failed: unknown;
+        // The install runs on this store, so a unit the save opens is a PostgreSQL one.
+        const docStore = process.env.DOC_STORE;
+        process.env.DOC_STORE = 'postgres';
+        try {
+          await inOrg(org, () => saveCompleteConversation(chat, cited, org, null)).catch((e: unknown) => (failed = e));
+        } finally {
+          if (docStore === undefined) delete process.env.DOC_STORE;
+          else process.env.DOC_STORE = docStore;
+        }
+        expect((failed as Error | undefined)?.message).to.equal('Failed to update conversation');
+        expect(await transactAs(() => repo().countMessages(sessionId, org), org)).to.equal(before);
+        const citations = await stack.admin((c) =>
+          c.query<{ n: number }>('SELECT count(*)::int AS n FROM conversation.citations WHERE org_id = $1', [org]),
+        );
+        expect(citations.rows[0]!.n).to.equal(0);
       });
 
       it('stores and reads the tools an answer ran without on PostgreSQL alone, with no Mongoose call', async () => {

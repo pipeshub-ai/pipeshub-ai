@@ -1212,6 +1212,16 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(edited!.changeRev).to.be.greaterThan(replaced!.changeRev as number);
     });
 
+    it('replaceMessage never writes over a retired row', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      const [a] = await repo.appendMessages(s._id, org, [botMsg('a')]);
+      expect(await repo.retireMessages(s._id, org, [a!._id], user)).to.equal(1);
+      expect(await repo.replaceMessage(a!._id, org, botMsg('regenerated'))).to.equal(null);
+      expect(await repo.findMessage(s._id, org, a!._id)).to.equal(null);
+      expect((await repo.listMessages(s._id, { orgId: org })).map((r) => r.dto.content)).to.deep.equal(['hi']);
+    });
+
     it('retireMessages keeps an emptied marker that no read shows, counts or edits', async () => {
       const org = fx.newId(), user = fx.newId(), by = fx.newId();
       const s = await open(org, user);
@@ -1350,6 +1360,45 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(page.total).to.equal(2);
       expect((await list(org, owner, { scope: { access: access({ owned: false }) }, archived: 'no' }, { countCap: 10 })).total).to.equal(0);
       expect((await list(fx.newId(), owner, { scope: { access: access() }, archived: 'no' })).rows).to.deep.equal([]);
+    });
+
+    it('listConversations: each way keeps its own archive rule with `archived: any`, and a list of project chats only', async () => {
+      const org = fx.newId(), owner = fx.newId(), reader = fx.newId(), project = fx.newId();
+      const t = Date.now();
+      await open(org, owner, { title: 'project live', projectId: project, projectVisibility: 'project', lastActivityAt: t - 1 });
+      const archivedProject = await open(org, owner, { title: 'project archived', projectId: project, projectVisibility: 'project' });
+      await repo.setArchived(CHAT, archivedProject._id, org, { by: owner });
+      const sharedChat = await open(org, owner, { title: 'shared chat archived' });
+      await repo.setSharing(CHAT, sharedChat._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }] });
+      await repo.setArchived(CHAT, sharedChat._id, org, { by: owner });
+      const sharedAgent = await open(org, owner, { title: 'shared agent archived', sessionType: 'agent', agentKey: 'k' });
+      await repo.setSharing(agent('k'), sharedAgent._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }] });
+      await repo.setArchived(agent('k'), sharedAgent._id, org, { by: owner });
+      // Archiving takes a chat from its project's members, and an agent chat from the people it was shared with.
+      const reach = { access: access({ kind: 'any', owned: false, shareRows: true, projectIds: [project] }) };
+      const all = await list(org, reader, { scope: reach, archived: 'any' }, { countCap: 10 });
+      expect(titles(all.rows)).to.deep.equal(['project live', 'shared chat archived']);
+      expect(all.total).to.equal(2);
+      const projectOnly = { access: access({ kind: 'any', owned: false, shareRows: false, projectIds: [project] }) };
+      expect(titles((await list(org, reader, { scope: projectOnly, archived: 'any' })).rows)).to.deep.equal(['project live']);
+      const words = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [{ scope: projectOnly, archived: 'any' }] }, 'hi', { sessions: 10, answers: 10 });
+      expect(words.sessionIds).to.have.length(1);
+      // The owner still lists their own archived chats.
+      expect(titles((await list(org, owner, { scope: { access: access({ kind: 'any' }) }, archived: 'only' })).rows)).to.deep.equal([
+        'project archived',
+        'shared agent archived',
+        'shared chat archived',
+      ]);
+    });
+
+    it('listConversations: a list read by the project way only (neither own chats nor share rows), its page and its count', async () => {
+      const org = fx.newId(), owner = fx.newId(), reader = fx.newId(), project = fx.newId();
+      await open(org, owner, { title: 'in project', projectId: project, projectVisibility: 'project' });
+      await open(org, owner, { title: 'own' });
+      const projectOnly = { access: access({ kind: 'any', owned: false, shareRows: false, projectIds: [project] }) };
+      const page = await list(org, reader, { scope: projectOnly, archived: 'no' }, { countCap: 10 });
+      expect(titles(page.rows)).to.deep.equal(['in project']);
+      expect(page.total).to.equal(1);
     });
 
     it('findContentCandidates: the caller\'s own words in their own chats of the list, and their answers for the reader check', async () => {

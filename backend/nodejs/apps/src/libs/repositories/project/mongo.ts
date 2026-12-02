@@ -258,7 +258,11 @@ export class MongoProjectRepository implements ProjectRepository {
     return rows.map(dto);
   }
 
-  async removeUserFromAll(orgId: string, userId: string): Promise<string[]> {
+  async removeUserFromAll(
+    orgId: string,
+    userId: string,
+    onRemoved?: (projectId: string) => void,
+  ): Promise<string[]> {
     const member = {
       principalType: 'user',
       principalId: new Types.ObjectId(userId),
@@ -274,6 +278,7 @@ export class MongoProjectRepository implements ProjectRepository {
       ).lean();
       if (!row) return ids;
       ids.push(String(row._id));
+      onRemoved?.(String(row._id));
     }
   }
 

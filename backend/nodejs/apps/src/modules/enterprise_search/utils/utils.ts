@@ -94,6 +94,7 @@ import {
   LeaseLostError,
 } from '../services/conversation/turn/run-lease';
 import {
+  inShortTransaction,
   stampTurnRow,
   TurnRun,
   turnWrite,
@@ -2740,7 +2741,13 @@ export const saveCompletedTurn = async (
 
     // Insert the answer before the session write — see "Ordering" in the Phase 1 plan: a crash
     // between the two leaves a persisted message under a stale (Inprogress) status, which is recoverable.
-    const insertedMessage = await turnWrite(run, session, async (dbSession) => {
+    // With neither a lease nor the caller's unit, one short unit still holds the citations, the answer and the session
+    // write, so a failed session write leaves no answer behind.
+    const write = <T>(fn: (tx: Tx | null) => Promise<T>): Promise<T> =>
+      run?.lease || session
+        ? turnWrite(run, session, fn)
+        : inShortTransaction(fn);
+    const insertedMessage = await write(async (dbSession) => {
       await insertCitations(citations, dbSession);
       const [inserted] = await appendMessages(
         conversation._id,

@@ -180,7 +180,11 @@ export async function replaceRow(
     ? newContent
     : sealAnswerForStorage(newContent);
   for (let attempt = 1; ; attempt += 1) {
-    const existing = await readWithLabel({ _id: messageId, orgId }, session);
+    // A retired row is never written over: the replacement would drop its `removedAt` and show it again.
+    const existing = await readWithLabel(
+      { _id: messageId, orgId, ...NOT_REMOVED },
+      session,
+    );
     if (!existing) return null;
     const changeRev = await reserveChangeRevs(existing.sessionId, 1, session);
     const labelHistory = replacedLabelHistory(existing);
@@ -188,6 +192,7 @@ export async function replaceRow(
       {
         _id: messageId,
         orgId,
+        ...NOT_REMOVED,
         ...(attempt < LABEL_WRITE_ATTEMPTS && sameLabelVersion(existing)),
       },
       {

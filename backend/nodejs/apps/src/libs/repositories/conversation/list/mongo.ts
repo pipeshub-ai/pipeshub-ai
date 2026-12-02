@@ -60,16 +60,20 @@ export function accessFilter(
   if (access.owned) {
     branches.push({ userId: oid(userId) });
   }
+  // Each branch keeps its own archive rule (as `accessPaths` reads it), whatever archive state the list asks for.
   if (access.shareRows) {
     branches.push({
       isShared: true,
       sharedWith: { $elemMatch: { userId: oid(userId) } },
+      // the owner archiving an agent chat takes it away from the people it was shared with
+      $nor: [{ isArchived: true, agentKey: { $exists: true } }],
     });
   }
   if (access.projectIds.length > 0) {
     branches.push({
       projectVisibility: 'project',
       projectId: { $in: access.projectIds.map(oid) },
+      isArchived: { $ne: true },
     });
   }
   if (branches.length === 0) {

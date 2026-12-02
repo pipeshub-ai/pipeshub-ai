@@ -1343,6 +1343,23 @@ describe('ProjectService', () => {
       expect(bump?.args).to.deep.equal(BUMP(memberOf));
     });
 
+    it('moves the version of a project already pulled when a later pull fails', async () => {
+      const pulled = new mongoose.Types.ObjectId();
+      let calls = 0;
+      sinon.stub(Project, 'findOneAndUpdate').callsFake((() => ({
+        lean: () => (calls++ === 0 ? Promise.resolve({ _id: pulled }) : Promise.reject(new Error('db down'))),
+      })) as never);
+      const bumps = stubAclBumps();
+      try {
+        await ProjectService.removeUserFromAllProjects(ORG_ID, MEMBER_ID);
+        expect.fail('Expected rejection');
+      } catch (error: any) {
+        expect(error.message).to.equal('db down');
+      }
+      // A retry no longer finds that membership, so only this call can move the version.
+      expect(bumps.project.getCalls().map((c) => c.args)).to.deep.equal([BUMP(pulled)]);
+    });
+
     it('propagates DB failures so the caller can abort and retry', async () => {
       sinon.stub(Project, 'findOneAndUpdate').returns({ lean: () => Promise.reject(new Error('db down')) } as never);
       try {

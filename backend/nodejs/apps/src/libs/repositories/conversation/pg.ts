@@ -280,10 +280,18 @@ function orderBy(sort: Record<string, 1 | -1>, alias: string): string {
 const likeOf = (escapedRegex: string): string =>
   `%${likeEscape(unescapeRegex(escapedRegex))}%`;
 
+/**
+ * Each way's own archive rule, whatever archive state the list asks for (as `accessPaths` reads it): the owner archiving
+ * an agent chat takes it away from the people it was shared with, and archiving any chat takes it from the project.
+ */
+const MEMBER_ARCH = "AND NOT (s.is_archived AND s.session_type = 'agent')";
+const PROJECT_ARCH = 'AND NOT s.is_archived';
+
 /** The ways a viewer can see sessions in a typed query, and the conditions every row meets (`s.org_id = $1` first). */
 interface Plan {
   common: string;
-  user: string;
+  /** the caller's placeholder, allocated only when the owned or member way reads it (an unread one has no type) */
+  user?: string;
   owned: boolean;
   member?: { writeOnly: boolean };
   /** the placeholder holding the accessible project ids */
@@ -306,7 +314,11 @@ type PlanQuery = SessionListQuery & {
 
 export function planOf(q: PlanQuery, p: Params): Plan {
   p.add(q.orgId); // $1
-  const user = p.add(q.userId);
+  const chat = q.scope.kind === 'chat';
+  const ownedWay = chat ? q.owned : q.owned !== false;
+  const memberWay =
+    Boolean(chat ? q.shared : q.sharedAccess) && q.memberRows !== false;
+  const user = ownedWay || memberWay ? p.add(q.userId) : undefined;
   const common = [
     's.org_id = $1',
     'NOT s.is_deleted',
@@ -320,7 +332,6 @@ export function planOf(q: PlanQuery, p: Params): Plan {
   ];
   if (q.scope.kind === 'agent' && q.scope.agentKey)
     common.push(`s.agent_key = ${p.add(q.scope.agentKey)}`);
-  const chat = q.scope.kind === 'chat';
   // a chat list defaults to unarchived unless its query says otherwise (`archivedAsGiven`)
   if (
     chat &&
@@ -365,20 +376,20 @@ export function planOf(q: PlanQuery, p: Params): Plan {
   };
   const access: string[] = [];
   const memberSql = (writeOnly: boolean): string =>
-    `(s.is_shared${chat ? '' : ' AND NOT s.is_archived'} AND EXISTS (SELECT 1 FROM conversation.chat_session_members w WHERE w.org_id = $1 AND w.session_id = s.id AND w.user_id = ${user}::text${writeOnly ? " AND w.access_level = 'write'" : ''}))`;
+    `(s.is_shared ${MEMBER_ARCH} AND EXISTS (SELECT 1 FROM conversation.chat_session_members w WHERE w.org_id = $1 AND w.session_id = s.id AND w.user_id = ${user ?? ''}::text${writeOnly ? " AND w.access_level = 'write'" : ''}))`;
   const writeOnly = !chat && q.sharedAccess === 'write';
-  if (chat ? q.owned : q.owned !== false) {
+  if (ownedWay) {
     plan.owned = true;
-    access.push(`s.user_id = ${user}::text`);
+    access.push(`s.user_id = ${user ?? ''}::text`);
   }
-  if ((chat ? q.shared : q.sharedAccess) && q.memberRows !== false) {
+  if (memberWay) {
     plan.member = { writeOnly };
     access.push(memberSql(writeOnly));
   }
   if (projects.length && (chat ? q.shared : true)) {
     plan.project = p.add(projects);
     access.push(
-      `(s.project_id = ANY(${plan.project}::text[]) AND s.project_visibility = 'project'${chat ? '' : ' AND NOT s.is_archived'})`,
+      `(s.project_id = ANY(${plan.project}::text[]) AND s.project_visibility = 'project' ${PROJECT_ARCH})`,
     );
   }
   plan.access = access.length ? `(${access.join(' OR ')})` : 'FALSE';
@@ -394,15 +405,15 @@ const WAY = {
   },
   member: {
     page: `(SELECT @{COLS} FROM conversation.chat_session_members w JOIN conversation.chat_sessions s ON s.org_id = $1 AND s.id = w.session_id
-       WHERE w.org_id = $1 AND w.user_id = @{USER}::text @{LEVEL} AND s.is_shared @{ARCH} AND @{COMMON} ORDER BY @{ORDER_S} LIMIT @{TAKE})`,
+       WHERE w.org_id = $1 AND w.user_id = @{USER}::text @{LEVEL} AND s.is_shared @{MARCH} AND @{COMMON} ORDER BY @{ORDER_S} LIMIT @{TAKE})`,
     count: `/* pipeshub:conversation.count_sessions */ SELECT s.id FROM conversation.chat_session_members w JOIN conversation.chat_sessions s ON s.org_id = $1 AND s.id = w.session_id
-       WHERE w.org_id = $1 AND w.user_id = @{USER}::text @{LEVEL} AND s.is_shared @{ARCH} AND @{COMMON}`,
+       WHERE w.org_id = $1 AND w.user_id = @{USER}::text @{LEVEL} AND s.is_shared @{MARCH} AND @{COMMON}`,
   },
   project: {
     page: `(SELECT x.* FROM unnest(@{PROJECTS}::text[]) AS pr(pid), LATERAL (SELECT @{COLS} FROM conversation.chat_sessions s
-       WHERE @{COMMON} AND s.project_id = pr.pid AND s.project_visibility = 'project' @{ARCH} ORDER BY @{ORDER_S} LIMIT @{TAKE}) x)`,
+       WHERE @{COMMON} AND s.project_id = pr.pid AND s.project_visibility = 'project' @{PARCH} ORDER BY @{ORDER_S} LIMIT @{TAKE}) x)`,
     count: `/* pipeshub:conversation.count_sessions */ SELECT s.id FROM unnest(@{PROJECTS}::text[]) AS pr(pid) JOIN conversation.chat_sessions s ON s.org_id = $1
-       AND s.project_id = pr.pid AND s.project_visibility = 'project' @{ARCH} WHERE @{COMMON}`,
+       AND s.project_id = pr.pid AND s.project_visibility = 'project' @{PARCH} WHERE @{COMMON}`,
   },
 };
 const LIST = `/* pipeshub:conversation.list_sessions */ SELECT * FROM (SELECT DISTINCT ON (c.id) c.* FROM (@{BRANCHES}) c ORDER BY c.id) d
@@ -424,10 +435,10 @@ export function pageStatement(
   const m = {
     COLS: withMembers ? MACROS.S : SESSION_COLS,
     COMMON: plan.common,
-    USER: plan.user,
+    USER: plan.user ?? '',
     LEVEL: plan.member?.writeOnly ? "AND w.access_level = 'write'" : '',
-    // the owner archiving an agent chat takes it away from the people it was shared with
-    ARCH: q.scope.kind === 'agent' ? 'AND NOT s.is_archived' : '',
+    MARCH: MEMBER_ARCH,
+    PARCH: PROJECT_ARCH,
     TAKE: p.add(q.skip + q.limit),
     ORDER_S: orderBy(q.sort, 's.'),
     PROJECTS: plan.project ?? '',
@@ -455,9 +466,10 @@ export function countStatement(q: PlanQuery): {
   const plan = planOf(q, p);
   const m = {
     COMMON: plan.common,
-    USER: plan.user,
+    USER: plan.user ?? '',
     LEVEL: plan.member?.writeOnly ? "AND w.access_level = 'write'" : '',
-    ARCH: q.scope.kind === 'agent' ? 'AND NOT s.is_archived' : '',
+    MARCH: MEMBER_ARCH,
+    PARCH: PROJECT_ARCH,
     PROJECTS: plan.project ?? '',
   };
   const ways = [
@@ -1342,7 +1354,7 @@ export class PgConversationRepository
             {
               COMMON: plan.common,
               ACCESS: plan.access,
-              USER: plan.user,
+              USER: plan.user ?? p.add(q.userId),
               N: p.add(limits.sessions),
             },
           ),
@@ -2363,9 +2375,10 @@ export class PgConversationRepository
       }>(
         `/* pipeshub:conversation.message_position */ SELECT m.id, m.session_id, m.message_type, m.label_ver, m.provenance, m.label_history,
             m.harness->>'runId' AS run_id, m.consent, m.consent_to
-          FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.id = $2::text FOR UPDATE`,
+          FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.id = $2::text AND m.removed_at IS NULL FOR UPDATE`,
         [k.orgId, oid],
       );
+      // A row retired before the chat lock was taken stays retired: it is never written over.
       const current = found.rows[0];
       if (!current) return null;
       const archive = replacedLabelHistory({

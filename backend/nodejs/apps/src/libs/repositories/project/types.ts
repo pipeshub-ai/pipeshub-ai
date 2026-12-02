@@ -115,8 +115,15 @@ export interface ProjectRepository {
     orgId: string,
     userId: string,
   ): Promise<ProjectDto[]>;
-  /** Removes the person from every project's members in the organisation; returns the ids of the projects that listed them. */
-  removeUserFromAll(orgId: string, userId: string): Promise<string[]>;
+  /**
+   * Removes the person from every project's members in the organisation; returns the ids of the projects that listed them.
+   * `onRemoved` hears each project once its removal committed, also when a later one then fails.
+   */
+  removeUserFromAll(
+    orgId: string,
+    userId: string,
+    onRemoved?: (projectId: string) => void,
+  ): Promise<string[]>;
   /**
    * Moves the access version of the projects, which cached access decisions are keyed on. Only an access policy that keeps
    * access versions calls it.
