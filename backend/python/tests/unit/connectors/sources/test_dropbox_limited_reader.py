@@ -89,3 +89,26 @@ async def test_members_the_graph_names_come_before_the_fallback() -> None:
         return_value=MagicMock(is_active=True, source_user_id="dbmid:bob"))
     assert await connector._members_with_access(MagicMock(id="r1", external_record_group_id="ns:team"), 25) == ["dbmid:bob"]
     connector.data_store_provider.graph_provider.get_document.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_delete_check_does_not_ask_the_creator() -> None:
+    # A not_found from a creator who cannot open the team folder would delete a file others still hold.
+    connector = _connector(limited=True)
+    connector.data_source.team_members_get_info = AsyncMock()
+    with patch("app.utils.user_lookup.get_caller_user", new=_lookup(connector)) as lookup:
+        assert await connector._team_item_still_exists(MagicMock(id="r1", external_record_group_id="ns:team"), None) is None
+    lookup.assert_not_called()
+    connector.data_source.files_get_metadata.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_creator_who_joins_later_is_found_on_the_next_read() -> None:
+    connector = _connector(limited=True)
+    connector.data_source.team_members_get_info = AsyncMock(side_effect=[
+        MagicMock(success=True, data=[]), MagicMock(success=True, data=[_member("dbmid:ann")]),
+    ])
+    record = MagicMock(id="r1", external_record_group_id="ns:team")
+    with patch("app.utils.user_lookup.get_caller_user", new=_lookup(connector)):
+        assert await connector._members_with_access(record, 25) == []
+        assert await connector._members_with_access(record, 25) == ["dbmid:ann"]
