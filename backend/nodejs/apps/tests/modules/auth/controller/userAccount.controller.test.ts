@@ -43,13 +43,16 @@ import { Org } from '../../../../src/modules/user_management/schema/org.schema';
 import { AgentPrincipalErasureModel } from '../../../../src/libs/repositories/agent-harness/principal-erasure/schema/principal-erasure.schema';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import {
+  BadGatewayError,
   BadRequestError,
+  ConflictError,
   NotFoundError,
   UnauthorizedError,
   InternalServerError,
   ForbiddenError,
   ServiceUnavailableError,
 } from '../../../../src/libs/errors/http.errors';
+import { serverFailureMessage } from '../../../../src/libs/errors/reader-friendly';
 import { useCommunitySignInLists } from '../../../helpers/sign-in-lists';
 import { stubGoogleIdTokenCheck } from '../../../helpers/google-id-token';
 
@@ -1265,6 +1268,15 @@ describe('UserAccountController', () => {
   });
 
   describe('getAccessTokenFromRefreshToken', () => {
+    // No logout on record: the refresh path now reads this for real, and a failed read refuses.
+    beforeEach(() => {
+      const query: any = {
+        sort: () => query,
+        lean: () => query,
+        exec: async () => null,
+      };
+      sinon.stub(UserActivities, 'findOne').returns(query);
+    });
     it('should call next(UnauthorizedError) when the lookup finds no user', async () => {
       const req: any = {
         tokenPayload: { orgId: 'o1', userId: 'u1' },
@@ -1835,7 +1847,7 @@ describe('UserAccountController', () => {
   });
 
   describe('resetPassword (additional)', () => {
-    it('should call next(UnauthorizedError) when current password is incorrect', async () => {
+    it('should call next(BadRequestError) when current password is incorrect', async () => {
       const hashedPassword = await bcrypt.hash('CorrectPass1!', 10);
       const req: any = {
         body: { currentPassword: 'WrongPass1!', newPassword: 'NewPass1!' },
@@ -1850,12 +1862,21 @@ describe('UserAccountController', () => {
       await controller.resetPassword(req, res, next);
 
       expect(next.calledOnce).to.be.true;
-      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError);
+      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError);
       expect(next.firstCall.args[0].message).to.equal('Current password is incorrect.');
     });
   });
 
   describe('getAccessTokenFromRefreshToken (additional)', () => {
+    // No logout on record: the refresh path now reads this for real, and a failed read refuses.
+    beforeEach(() => {
+      const query: any = {
+        sort: () => query,
+        lean: () => query,
+        exec: async () => null,
+      };
+      sinon.stub(UserActivities, 'findOne').returns(query);
+    });
     it('should call next(UnauthorizedError) when user data is null', async () => {
       const req: any = {
         tokenPayload: { orgId: 'o1', userId: 'u1' },
@@ -2507,6 +2528,15 @@ describe('UserAccountController', () => {
   });
 
   describe('getAccessTokenFromRefreshToken - success', () => {
+    // No logout on record: the refresh path now reads this for real, and a failed read refuses.
+    beforeEach(() => {
+      const query: any = {
+        sort: () => query,
+        lean: () => query,
+        exec: async () => null,
+      };
+      sinon.stub(UserActivities, 'findOne').returns(query);
+    });
     it('should return access token for valid refresh token', async () => {
       const req: any = {
         tokenPayload: { orgId: 'o1', userId: 'u1' },
@@ -3561,6 +3591,15 @@ describe('UserAccountController', () => {
   // getAccessTokenFromRefreshToken - full success with credential update
   // -----------------------------------------------------------------------
   describe('getAccessTokenFromRefreshToken - success with credential update', () => {
+    // No logout on record: the refresh path now reads this for real, and a failed read refuses.
+    beforeEach(() => {
+      const query: any = {
+        sort: () => query,
+        lean: () => query,
+        exec: async () => null,
+      };
+      sinon.stub(UserActivities, 'findOne').returns(query);
+    });
     it('should update credentials and return new access token', async () => {
       const { refreshToken } = await (controller as any).sessions.start('u1', 'o1');
       const req: any = {
@@ -3675,6 +3714,13 @@ describe('UserAccountController', () => {
       saved = process.env.PIPESHUB_HARDENED;
       delete process.env.PIPESHUB_HARDENED;
       sinon.stub(UserActivities, 'create').resolves({} as any);
+      // No logout on record: the refresh path reads this for real, and a failed read refuses.
+      const query: any = {
+        sort: () => query,
+        lean: () => query,
+        exec: async () => null,
+      };
+      sinon.stub(UserActivities, 'findOne').returns(query);
       mockIamService.getUserById.resolves({ statusCode: 200, data: { _id: 'u1', orgId: 'o1', email: 'test@test.com' } });
       sinon.stub(UserCredentials, 'findOneAndUpdate').resolves({ isBlocked: false } as any);
       const generateAuthTokenMod = require('../../../../src/modules/auth/utils/generateAuthToken');
@@ -4099,6 +4145,33 @@ describe('UserAccountController', () => {
         expect(error).to.be.instanceOf(Error)
       })
     }
+
+    // The call carries a token Node signed, so a 401/403 is about Node, not the person's link.
+    for (const statusCode of [401, 403]) {
+      it(`answers 502 in our words when the connectors service refuses Node's own token (${statusCode})`, async () => {
+        sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+          statusCode,
+          data: { detail: 'Could not validate credentials' },
+        } as any)
+
+        const error = await sync().then(() => undefined, (e: Error) => e)
+
+        expect(error).to.be.instanceOf(BadGatewayError)
+        expect(error!.message).to.equal(serverFailureMessage('finish changing your email address'))
+      })
+    }
+
+    it("keeps the graph's 409 about the address as a ConflictError with its words", async () => {
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 409,
+        data: { detail: 'Email already belongs to another login user in the graph' },
+      } as any)
+
+      const error = await sync().then(() => undefined, (e: Error) => e)
+
+      expect(error).to.be.instanceOf(ConflictError)
+      expect(error!.message).to.equal('Email already belongs to another login user in the graph')
+    })
 
     it('fails the request when the connectors service gives no answer', async () => {
       sinon.stub(connectorUtils, 'executeConnectorCommand').resolves(undefined as any)

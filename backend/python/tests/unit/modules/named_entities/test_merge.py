@@ -1,5 +1,8 @@
 import random
 
+import pytest
+
+from app.modules.named_entities import merge as merge_module
 from app.modules.named_entities.domain.kinds import EntityKind
 from app.modules.named_entities.graph_writer import edge_payload
 from app.modules.named_entities.mentions import RawMention
@@ -11,7 +14,6 @@ from app.modules.named_entities.merge import (
     resolve_overlaps,
 )
 from app.modules.named_entities.normalizers.dates import NormalizationContext
-from tests.support.cpu_budget import thread_cpu
 from tests.unit.modules.named_entities.test_identity_golden import CTX, GOLDEN
 
 _EXTRACTORS = ["pattern", "value", "agent", "single_call"]
@@ -49,13 +51,29 @@ def test_the_same_span_in_another_block_is_kept() -> None:
     assert resolve_overlaps([first, second]) == [first, second]
 
 
-def test_many_mentions_resolve_quickly() -> None:
-    mentions = [_mention(index % 50, (index // 50) * 3, (index // 50) * 3 + 2, "value") for index in range(50_000)]
-    with thread_cpu() as cpu:
-        kept = resolve_overlaps(mentions)
-    assert len(kept) == 50_000
-    # tens of ms alone; a pairwise check over kept spans is about 25 s here
-    assert cpu.seconds < 1
+def _overlap_checks_for(count: int, monkeypatch: pytest.MonkeyPatch) -> int:
+    """How many span comparisons resolving ``count`` disjoint mentions in 50 blocks makes (what the work is, not how long this runner took)."""
+    checks = 0
+    real = merge_module._overlaps
+
+    def counted(left: tuple[int, int], right: tuple[int, int]) -> bool:
+        nonlocal checks
+        checks += 1
+        return real(left, right)
+    monkeypatch.setattr(merge_module, "_overlaps", counted)
+    mentions = [_mention(index % 50, (index // 50) * 3, (index // 50) * 3 + 2, "value") for index in range(count)]
+    assert len(resolve_overlaps(mentions)) == count
+    return checks
+
+
+def test_resolving_mentions_compares_each_with_its_neighbours_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new span is compared with the two kept spans next to its position, so ten times the mentions make about ten times the comparisons.
+    A pairwise check over the kept spans makes about a hundred times as many (a quadratic ratio), which this bound fails."""
+    small, large = _overlap_checks_for(5_000, monkeypatch), _overlap_checks_for(50_000, monkeypatch)
+    assert small <= 2 * 5_000
+    assert large <= 2 * 50_000
+    assert large / small <= 12, (small, large)
+
 
 
 

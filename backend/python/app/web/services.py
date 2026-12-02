@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from app.web.budget import WebBudget
-from app.web.chain import ChainOutcome, Cooldowns, InFlight, run_chain
+from app.web.chain import ChainFailed, ChainOutcome, Cooldowns, InFlight, run_chain
 from app.web.deadline import Deadline
 from app.web.errors import AccessDenied, InvalidUrl, WebError
 from app.web.fetch.images import fetch_image_data_uri
@@ -77,17 +77,23 @@ class WebSearchService(_Guarded):
     async def search(self, query: str, caller: CallerContext) -> SearchOutcome:
         """Results from the first provider that answers, deduplicated by page, without any the
         caller may not open. Raises a ``WebError``."""
-        await self._require(AccessRequest("search", query, caller))
+        request = AccessRequest("search", query, caller)
+        await self._require(request)
         if self._budget is not None:
             self._budget.take_search()
-        outcome = await run_chain(
-            self._providers,
-            lambda provider, deadline: provider.search(query, deadline),
-            Deadline.after(SEARCH_DEADLINE_S, self._clock),
-            attempt_s=SEARCH_ATTEMPT_S,
-            cooldowns=self._cooldowns,
-            in_flight=self._in_flight,
-        )
+        try:
+            outcome = await run_chain(
+                self._providers,
+                lambda provider, deadline: provider.search(query, deadline),
+                Deadline.after(SEARCH_DEADLINE_S, self._clock),
+                attempt_s=SEARCH_ATTEMPT_S,
+                cooldowns=self._cooldowns,
+                in_flight=self._in_flight,
+            )
+        except ChainFailed as e:
+            await self._gate.after_search(request, e.attempts)
+            raise
+        await self._gate.after_search(request, outcome.attempts)
         return SearchOutcome(query, await self._visible(outcome.value, caller), outcome.served_by, outcome.attempts)
 
     async def _visible(self, results: Sequence[WebResult], caller: CallerContext) -> tuple[WebResult, ...]:
