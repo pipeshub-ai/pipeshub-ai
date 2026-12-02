@@ -243,6 +243,12 @@ class ReposSync:
         target = self._targets.get(repo.id)
         return target.sha if target is not None and target.pinned else self.branch_for(repo)
 
+    def forget_targets(self) -> None:
+        """Drop what the previous run synced, when the filters are reloaded for a new one: until a repository runs again, ``ref_of`` must read the
+        pin now saved (and prove it), not answer with the commit an earlier run left behind."""
+        self._targets.clear()
+        self._tag_commits.clear()
+
     async def ref_of(self, repo: GhObject) -> str | None:
         """The ref for a repository outside its run (backfill, a stream after a restart), never read from the checkpoint:
         saving filters deletes every checkpoint until each repository's next full sync. In a run: the run's target.
@@ -310,7 +316,9 @@ class ReposSync:
                     self.logger.error("Could not overwrite the pin proof of %s", repo.full_name, exc_info=True)
             return None
         if target.ref_tip is not None and (
-            (verified or {}).get("tip") != target.ref_tip or (verified or {}).get("sha") != target.sha
+            (verified or {}).get("tip") != target.ref_tip
+            or (verified or {}).get("sha") != target.sha
+            or (verified or {}).get("ref") != target.ref  # two refs at one tip: the proof must name the ref the pin names now
         ):
             await self.c.record_sync_point.update_sync_point(
                 self._sync_point_key(repo.id, "pin-check"), {"sha": target.sha, "ref": target.ref, "tip": target.ref_tip},

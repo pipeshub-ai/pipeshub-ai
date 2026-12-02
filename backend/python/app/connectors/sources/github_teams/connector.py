@@ -423,6 +423,7 @@ class GitHubTeamsConnector(BaseConnector):
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "githubteams", self.connector_id, self.logger
             )
+            self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each repository runs
             self._require_scope_filter()
             self.logger.info("Starting sync of GitHub org members")
             await self.users.sync_users()

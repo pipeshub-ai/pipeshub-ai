@@ -55,8 +55,8 @@ def _connector(git: FakeGitRepo, filters: FilterCollection | None, checkpoint: d
     store: dict[str, dict] = {}
 
     async def read(key: str) -> dict | None:
-        if "-code-repository" in key and checkpoint is not None:
-            return checkpoint
+        if "-code-repository" in key and checkpoint is not None and key not in store:
+            store[key] = dict(checkpoint)  # seeded once: reads and writes then share one store, as the real sync point does
         return store.get(key)
 
     async def update(key: str, data: dict) -> None:
@@ -182,15 +182,15 @@ class TestApplyingMarker:
         s2._full_sync = AsyncMock(return_value=False)
         assert await s2.run(make_repo()) is False
         assert (_checkpoint(c2)["applying"], _checkpoint(c2)["applying_label"]) == (B, "pin:v2")
-        assert "last_commit_sha" not in _checkpoint(c2) or _checkpoint(c2)["last_commit_sha"] != B  # the checkpoint did not advance
-        # The pin goes back to A: same commit and label as the checkpoint says, but the index is a mix of A and B.
-        c3 = _connector(git, _filters(pins=["acme/widgets@v1"]), checkpoint={
-            "last_commit_sha": A, "default_branch": "pin:v1", "applying": B, "applying_label": "pin:v2"})
-        s3 = _sync(c3)
+        assert _checkpoint(c2)["last_commit_sha"] == A  # the marker write merged into the checkpoint: the commit it says is still A, not advanced
+        assert _checkpoint(c2)["default_branch"] == "pin:v1"
+        # The pin goes back to A: same commit and label as the checkpoint says, but the index is a mix of A and B. The same store is used.
+        c2.sync_filters = _filters(pins=["acme/widgets@v1"])
+        s3 = _sync(c2)
         assert await s3.run(make_repo()) is True
         s3._full_sync.assert_awaited_once()  # not "unchanged; skipping"
         s3._incremental_sync.assert_not_awaited()
-        assert _checkpoint(c3)["applying"] is None
+        assert _checkpoint(c2)["applying"] is None
 
     async def test_a_null_marker_reads_as_clean(self) -> None:
         git = _git()
@@ -307,7 +307,7 @@ class TestATruncatedWalkJudgesTheSameTreeAsAFullListing:
             if sha == A:
                 return ok_response(root)
             d = sha[2:]
-            return ok_response(SimpleNamespace(truncated=False, tree=[SimpleNamespace(path=f"{d}/{p}", type="blob", sha="s", size=1) for p in folders[d]]))
+            return ok_response(SimpleNamespace(truncated=False, tree=[SimpleNamespace(path=p, type="blob", sha="s", size=1) for p in folders[d]]))
 
         c.runtime.ds_call = AsyncMock(side_effect=dispatch)
         c.record_sync_point.update_sync_point = AsyncMock()
@@ -329,6 +329,9 @@ class TestATruncatedWalkJudgesTheSameTreeAsAFullListing:
         sync = self._walk(c, {"src": ["app.py"], "docs": ["guide.md"]})
         assert await sync._full_sync_untruncated(make_repo(), A) is True
         sync._prune_deleted_paths.assert_awaited_once()
+        persisted = {path for call in sync._persist_tree_entries.await_args_list for path, *_ in call.args[1]}
+        assert "src/app.py" in persisted  # the subtree's own names are prefixed once: never src/src/app.py
+        assert not any(p.startswith("src/src") for p in persisted)
 
     async def test_a_misspelt_include_is_still_refused_next_to_a_hidden_folder(self) -> None:
         c = make_mock_connector()
@@ -434,6 +437,29 @@ class TestRefOutsideARun:
         with pytest.raises(PinError):
             await sync.ref_of(make_repo())
 
+    async def test_a_target_left_by_the_previous_run_does_not_answer_once_the_pin_is_moved(self) -> None:
+        git = _git()
+        git.commit(B)
+        git.refs["tags/v2"] = ("commit", B)
+        c = _connector(git, _filters(pins=["acme/widgets@v1"]))
+        sync = _sync(c)
+        assert await sync.run(make_repo()) is True
+        assert await sync.ref_of(make_repo()) == A  # inside the run's memory: the pinned commit
+        c.sync_filters = _filters(pins=["acme/widgets@v2"])  # the filters are saved and reloaded for the next run
+        sync.forget_targets()
+        assert await sync.ref_of(make_repo()) == B  # the saved pin, before the repository has run again
+
+    async def test_moving_a_pin_to_another_ref_at_the_same_tip_rewrites_the_proof_so_it_is_read_after_a_restart(self) -> None:
+        git = _git()
+        git.refs["heads/release/a"] = ("commit", C)
+        git.refs["heads/release/b"] = ("commit", C)  # the same tip as release/a
+        c = _connector(git, _filters(pins=[f"acme/widgets@{A}~refs/heads/release/a"]))
+        assert await _sync(c).run(make_repo()) is True
+        c.sync_filters = _filters(pins=[f"acme/widgets@{A}~refs/heads/release/b"])
+        assert await _sync(c).run(make_repo()) is True
+        assert c._store[next(k for k in c._store if "pin-check" in k)]["ref"] == "refs/heads/release/b"
+        assert await ReposSync(c).ref_of(make_repo()) == A  # a restarted process: no run memory, only the stored proof
+
     async def test_a_commit_proved_once_and_then_force_pushed_off_its_branch_is_no_longer_read(self) -> None:
         git = _git()
         c = _connector(git, _filters(pins=[f"acme/widgets@{A}"]))
@@ -509,16 +535,17 @@ class TestRefOutsideARun:
 
     async def test_a_stream_uses_the_records_own_commit_and_the_404_retry_does_too(self) -> None:
         git = _git()
-        c = _connector(git, _filters(pins=["acme/widgets@v1"]))
+        c = _connector(git, _filters(pins=["acme/widgets@v1"]))  # the pin resolves to A; the record below was synced at B
         sync = ReposSync(c)
         sync._fetch_blob_by_sha = AsyncMock(return_value=None)
-        repo = make_repo(repo_id=1001)
-        c.runtime.get_repo_by_id = AsyncMock(return_value=ok_response(repo))
+        repo, renamed = make_repo(repo_id=1001), make_repo(repo_id=1001, name="renamed")
+        answers = iter([ok_response(repo), ok_response(renamed)])  # the second lookup finds the repository under its new name
+        c.runtime.get_repo_by_id = AsyncMock(side_effect=lambda _id: next(answers))
         c.runtime.forget_repo_lookup = AsyncMock()
-        calls: list[str | None] = []
+        calls: list[tuple[str, str, str | None]] = []
 
         async def contents(owner: str, name: str, path: str, ref: str | None = None) -> MagicMock:
-            calls.append(ref)
+            calls.append((name, path, ref))
             res = MagicMock()
             res.success, res.data, res.status_code, res.error = False, None, 404, "Not Found"
             return res
@@ -526,11 +553,13 @@ class TestRefOutsideARun:
         c.data_source.get_file_contents = contents
         c.runtime.ds_call = lambda method, *a, **k: method(*a, **k)
         record = SimpleNamespace(
-            id="r1", external_record_group_id="1001-code-repository", file_path="src/a.py", file_hash=None, size_in_bytes=None, commit_sha=A,
+            id="r1", external_record_group_id="1001-code-repository", file_path="src/a.py", file_hash=None, size_in_bytes=None, commit_sha=B,
         )
-        with pytest.raises(Exception):  # noqa: B017 - the 404 is the point; the refs asked are what is asserted
+        with pytest.raises(Exception):  # noqa: B017 - the final 404 is the point; the requests made are what is asserted
             await sync.fetch_code_file_content(record)
-        assert calls and set(calls) == {A}
+        # Both reads ask for the record's commit B, never the pin's commit A and never the branch; the second goes to the new name.
+        assert calls == [("widgets", "src/a.py", B), ("renamed", "src/a.py", B)]
+        c.runtime.forget_repo_lookup.assert_awaited_once_with(1001)
 
 
 class TestAnUnreadableStoredEntry:
