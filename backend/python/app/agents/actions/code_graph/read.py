@@ -242,9 +242,10 @@ async def outline_impl(
     if isinstance(loaded, dict):
         return loaded
     _record_id, _record_doc, record, file_path = loaded
-    if not _named_spans(record) and (text := text_lines_of(record)) is None and not _outer_spans(record):
+    no_spans = not _outer_spans(record)
+    if no_spans and (text := text_lines_of(record)) is None:
         return {"file_path": file_path, "connector_id": connector_id, "symbols": [], "note": NO_TEXT_NOTE}
-    if not _named_spans(record) and (text := text_lines_of(record)) is not None:
+    if no_spans and text is not None:
         spans, truncated = outline_spans(text)
         out_text: dict[str, Any] = {
             "file_path": file_path, "connector_id": connector_id, "source": TEXT_MODE, "symbols": [],

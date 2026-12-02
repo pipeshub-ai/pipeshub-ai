@@ -182,3 +182,64 @@ class TestSearch:
 
 def _access(graph: QueryGraphProvider) -> RecordAccess:
     return RecordAccess(graph, ORG, USER)
+
+
+class TestGitHostFiles:
+    """GitHub and GitLab name a file by an id or a web path, not its path; their files have a `codeFiles` node from sync."""
+
+    async def test_a_gitlab_file_with_a_web_path_id_is_read_from_its_text(self) -> None:
+        graph = QueryGraphProvider()
+        graph.records["rec-g"] = {
+            "_key": "rec-g", "orgId": ORG, "connectorId": CONN, "virtualRecordId": "v-t", "recordGroupId": "repo-1",
+            "externalRecordId": "group/project/-/blob/main/build/config/BUILD.gn", "recordType": "CODE_FILE",
+            "connectorName": "GITLAB", "indexingStatus": "COMPLETED",
+        }
+        graph.code_files["rec-g"] = PATH  # written at sync with the file's path
+        out = await _read(graph=graph, lines="1-2")
+        assert out["source"] == "indexed_text" and _code(out) == "line 1\nline 2"
+        outline = await outline_impl(graph_provider=graph, connector_id=CONN, blob_store=_store(), org_id=ORG, user_id=USER, file_path=PATH)
+        assert outline["source"] == "indexed_text"
+        found = await search_code_impl(graph_provider=graph, blob_store=_store(), connector_id=CONN, org_id=ORG, user_id=USER,
+                                       pattern=":needle", mode="text", path=PATH)
+        assert [m["line"] for m in found["matches"]] == [401]
+
+
+class TestOutlineOfCode:
+    async def test_a_code_record_with_spans_but_no_named_symbol_stays_on_the_code_outline(self) -> None:
+        """Top-level filler (imports, comments) has a span and no symbol: it is code, never 'a rendering to re-index'."""
+        blob = FakeBlobStore({"v-b": {"block_containers": {"blocks": [{
+            "index": 0, "code_metadata": {"kind": "imports", "start_line": 1, "end_line": 2},
+            "data": {"text": "import os\nimport sys"}}], "block_groups": []}}})
+        out = await outline_impl(graph_provider=QueryGraphProvider(), connector_id=CONN, blob_store=blob,
+                                 org_id=ORG, user_id=USER, file_path="src/b.py")
+        assert "source" not in out and out["symbols"] == [] and "re-index" not in str(out.get("note", "")).lower()
+
+
+class TestSearchProvenance:
+    @pytest.fixture(autouse=True)
+    def _fresh_line_cache(self) -> None:
+        from app.agents.actions.code_graph import search
+
+        search._LINE_CACHE.clear()
+
+    async def _search(self, blob: FakeBlobStore) -> dict:
+        return await search_code_impl(graph_provider=_graph(), blob_store=blob, connector_id=CONN, org_id=ORG, user_id=USER,
+                                      pattern=":needle", mode="text", path=PATH)
+
+    async def test_matches_from_indexed_text_say_so(self) -> None:
+        out = await self._search(_store())
+        assert out["matches"][0]["source"] == "indexed_text"
+        assert "no code index" in out["note"]
+
+    async def test_matches_from_text_without_line_numbers_are_flagged_approximate(self) -> None:
+        out = await self._search(_store(exact=False))
+        assert out["matches"][0]["source"] == "indexed_text_approximate"
+        assert "rendering" in out["note"] and "re-index" in out["note"]
+
+    async def test_matches_in_code_carry_no_source(self) -> None:
+        blob = FakeBlobStore({"v-b": {"block_containers": {"blocks": [{
+            "code_metadata": {"qualified_name": "function:t", "kind": "function", "start_line": 1, "end_line": 2},
+            "data": {"text": "def t():\n    return ':needle'"}}], "block_groups": []}}})
+        out = await search_code_impl(graph_provider=QueryGraphProvider(), blob_store=blob, connector_id=CONN, org_id=ORG,
+                                     user_id=USER, pattern=":needle", mode="text", path="src/b.py")
+        assert out["matches"] and "source" not in out["matches"][0]

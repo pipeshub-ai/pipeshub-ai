@@ -63,7 +63,7 @@ from app.modules.indexing.parse_now_marker import (
 from app.modules.parsers import parse_pool
 from app.modules.parsers.code_parser import engine as code_parser_engine
 from app.modules.parsers.code_parser.lang_config import detect_language
-from app.modules.parsers.code_parser.routing import CodeFileRoute, plan_code_file
+from app.modules.parsers.code_parser.routing import CodeFileRoute, plan_code_file, repository_text_skip
 from app.modules.parsers.csv.csv_parser import CSVParser
 from app.modules.parsers.email.msg_to_html import msg_to_html
 from app.modules.parsers.epub.epub_reader import read_epub
@@ -2371,6 +2371,16 @@ class Processor:
                     recordName, recordId, code_binary, virtual_record_id,
                     extension=plan.parser,
                     event_type=event_type, prev_virtual_record_id=prev_virtual_record_id,
+                ):
+                    yield event
+                return
+
+            if as_lines and repository_file and plan.route is CodeFileRoute.STRUCTURED \
+                    and (skip := repository_text_skip(code_binary)) is not None:
+                # A data file read as lines is held to the limits any repository text file has: the structured reader had its own.
+                async for event in self._skip_code_file(
+                    recordName, recordId, len(code_binary), skip.skip_cause.value, skip.skip_reason,
+                    org_id=record.org_id, virtual_record_id=virtual_record_id,
                 ):
                     yield event
                 return

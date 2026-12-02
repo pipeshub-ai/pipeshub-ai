@@ -1492,7 +1492,7 @@ class EventProcessor:
             first = _first_non_space_byte(spool.path)
             if is_repository_connector(connector_name):
                 # A repository file is hashed as its bytes (see ``_hash_for_dedup``), streamed from the file.
-                return None if first == b"" else spool.hash_file(hashlib.md5)
+                return None if spool.size == 0 else spool.hash_file(hashlib.md5)
             # A JSON object after any amount of leading space, or a file of nothing but space, is what the normaliser
             # rewrites (or empties): hashing the raw file would give the spool path a different value from the bytes.
             starts_object = first in (b"{", b"")

@@ -20,6 +20,7 @@ from app.events.processor import Processor
 from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
 from app.modules.parsers.code_parser import engine
 from app.modules.parsers.code_parser.code_file_parser import CodeFileParser
+from app.modules.parsers.code_parser.routing import repository_text_skip
 from app.modules.parsers.csv.csv_parser import CSVParser
 from app.modules.parsers.excel.prompt_template import CSVHeaderDetection
 from app.services.messaging.config import IndexingEvent
@@ -589,3 +590,57 @@ async def test_a_skipped_code_file_is_noted_as_skipped_after_its_status_write(
     assert at_write == [(ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value, None)]  # not yet noted when the status is written
     assert (noted.get("outcome"), noted.get("reason")) == ("skipped", "code_file_skipped")
     assert harness.status_writes()
+
+
+# -- a repository's data files read as lines keep the size and binary limits ------------------------------------
+
+
+@pytest.mark.parametrize("name", ["big.json", "big.yaml", "big.yml"])
+async def test_an_oversized_repository_data_file_is_skipped_not_indexed_as_lines(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 1024)
+
+    events = await harness.run(name, b'{"a": 1}\n' * 400)
+
+    assert events == DONE
+    (write,) = harness.status_writes()
+    assert write["indexingStatus"] == ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
+    assert "CODE_FILE_MAX_SIZE_MB" in write["reason"]
+    assert _Pipeline.applied == []
+    harness.json.parse.assert_not_awaited()
+
+
+@pytest.mark.parametrize("name", ["bin.json", "bin.yaml"])
+async def test_a_binary_repository_data_file_is_skipped_not_decoded(harness: Harness, name: str) -> None:
+    events = await harness.run(name, b"\x00\x01\x02" * 100)
+
+    assert events == DONE
+    (write,) = harness.status_writes()
+    assert write["indexingStatus"] == ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
+    assert "binary data" in write["reason"]
+    assert _Pipeline.applied == []
+
+
+async def test_a_repository_data_file_inside_the_limit_is_still_indexed_as_lines(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 1024)
+
+    assert await harness.run("small.json", b'{\n  "a": 1\n}\n') == DONE
+    assert [b.data for b in _Pipeline.applied[0].record.block_containers.blocks] == ['{\n  "a": 1\n}']
+
+
+async def test_an_uploaded_large_json_keeps_the_json_parser_and_no_repository_limit(
+    uploaded: Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 1024)
+
+    await uploaded.run("big.json", b'{"a": 1}\n' * 400)
+
+    uploaded.json.parse.assert_awaited_once()
+
+
+def test_the_skip_helper_is_what_the_text_fallback_applies() -> None:
+    assert repository_text_skip(b"plain\n") is None
+    assert repository_text_skip(b"\x00" * 10).skip_cause.value == "binary"

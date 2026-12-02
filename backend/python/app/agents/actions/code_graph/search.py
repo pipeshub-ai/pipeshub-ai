@@ -12,7 +12,7 @@ import asyncio
 import logging
 import re
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import Connectors
@@ -50,8 +50,6 @@ from .semantic import _repo_groups
 from .text_lines import text_lines_of
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from app.utils.exact_text_index import LexicalSearcher
@@ -290,8 +288,8 @@ async def _by_text(
     await grep.note_shown(graph_provider, org_id, limit, commits)
     out = grep.result(mode, connector_id, limit, capped=scan_capped)
     if grep.files_capped or scan_capped:
-        out["note"] = (f"Only the first {_TEXT_SEARCH_FILES} files under {path!r} were read, so "
-                       "a match may be missing; narrow `path` to search the rest.")
+        out["note"] = " ".join(filter(None, (f"Only the first {_TEXT_SEARCH_FILES} files under {path!r} were read, so "
+                                             "a match may be missing; narrow `path` to search the rest.", out.get("note"))))
     if path != asked:
         out["path"] = path
     return out
@@ -340,7 +338,7 @@ async def _by_index(
     out["candidates"] = len(records)
     out["complete"] = not reasons
     if reasons:
-        out["note"] = " ".join([*reasons, "A match may be missing.", _READ_IN_FULL])
+        out["note"] = " ".join(filter(None, [*reasons, "A match may be missing.", _READ_IN_FULL, out.get("note")]))
     return out
 
 
@@ -424,7 +422,11 @@ async def _records_holding(
 
 
 def _text_path(record: dict[str, Any]) -> str | None:
-    """The repo-relative path of a file record of a repository connector, which names each file by it."""
+    """The repo-relative path of a file record of the Local Repository connector, the one that names each file by its path.
+
+    GitHub and GitLab name a file by an id or a web path, but each of their files has a ``codeFiles`` node (written at
+    sync with its path), so the code-file lookup finds them and this one is not needed.
+    """
     path = record.get("externalRecordId")
     if (record.get("connectorName") == _REPO_CONNECTOR and record.get("recordType") in ("FILE", "CODE_FILE")
             and isinstance(path, str) and path):
@@ -439,6 +441,25 @@ def _in_connector(rows: list[dict[str, Any]] | None, org_id: str, connector_id: 
     }
 
 
+class _Lines(list):
+    """A file's ``(line number, text)`` pairs; ``source`` says when they come from indexed text, and how exact their numbers are."""
+
+    source: str | None = None
+
+
+_TEXT_EXACT = "indexed_text"
+_TEXT_APPROXIMATE = "indexed_text_approximate"
+_TEXT_SOURCE_NOTES = {
+    _TEXT_EXACT: "Some matches are in files with no code index, read from their indexed text (`source`): the lines are the file's own.",
+    _TEXT_APPROXIMATE: ("Some matches are in files read from text indexed by an earlier reader that rewrites a file: those lines "
+                        "(`source: indexed_text_approximate`) are a rendering, their numbers may not be the file's, and a re-index fixes it."),
+}
+
+
+def _worst(sources: set[str]) -> str:
+    return _TEXT_APPROXIMATE if _TEXT_APPROXIMATE in sources else _TEXT_EXACT
+
+
 @dataclass
 class _Grep:
     matches: list[dict[str, Any]]
@@ -447,6 +468,7 @@ class _Grep:
     files_capped: bool
     hidden: int
     unreadable: int
+    text_sources: set[str] = field(default_factory=set)
 
     async def note_shown(
         self, graph_provider: IGraphDBProvider, org_id: str, limit: int, commits: dict[str, str | None],
@@ -472,6 +494,8 @@ class _Grep:
             out["hidden_tests"] = self.hidden
         if self.unreadable:
             out["files_unreadable"] = self.unreadable
+        if self.text_sources:
+            out["note"] = " ".join(filter(None, (out.get("note"), _TEXT_SOURCE_NOTES[_worst(self.text_sources)])))
         return out
 
 
@@ -494,7 +518,7 @@ async def _grep(
     semaphore = asyncio.Semaphore(_BLOB_CONCURRENCY)
     reader = record_artifact_reader(blob_store)
 
-    async def load(key: str) -> tuple[str, list[tuple[int, str]] | None]:
+    async def load(key: str) -> tuple[str, _Lines | None]:
         record = records[key]
         cache_key = (record.get("virtualRecordId"), record.get("updatedAtTimestamp"))
         if (lines := _LINE_CACHE.get(cache_key)) is not None:
@@ -508,13 +532,14 @@ async def _grep(
                 return key, None
         if blob is None:
             return key, None
-        lines = list(_source_lines(blob))
+        lines = _loaded_lines(blob)
         if record.get("indexingStatus") == "COMPLETED":
             _remember(cache_key, lines)
         return key, lines
 
     loaded = await asyncio.gather(*(load(k) for k in ordered))
     found: list[tuple[str, dict[str, Any]]] = []  # (record id, match)
+    sources: set[str | None] = set()
     unreadable = 0
     for key, lines in sorted(loaded, key=lambda kv: paths[kv[0]]):
         if lines is None:
@@ -522,9 +547,13 @@ async def _grep(
             continue
         for line_no, text in lines:
             if matcher.search(text[:_MAX_LINE]):
-                found.append((key, {"file_path": paths[key], "line": line_no, "text": text.strip()[:200]}))
+                match = {"file_path": paths[key], "line": line_no, "text": text.strip()[:200]}
+                if getattr(lines, "source", None):
+                    match["source"] = lines.source
+                found.append((key, match))
+                sources.add(getattr(lines, "source", None))
     return _Grep([match for _, match in found], [key for key, _ in found], len(loaded) - unreadable,
-                 files_capped, hidden, unreadable)
+                 files_capped, hidden, unreadable, sources - {None})
 
 
 async def _scoped_files(
@@ -630,12 +659,14 @@ def _remember(key: tuple[str, Any], lines: list[tuple[int, str]]) -> None:
         _line_cache_size -= sum(len(t) + 50 for _, t in old)
 
 
-def _source_lines(record: dict[str, Any]) -> Iterator[tuple[int, str]]:
-    """``(line number, text)`` over a stored file, rebuilt from its outermost spans."""
+def _loaded_lines(record: dict[str, Any]) -> _Lines:
+    """The lines of a stored file: its code spans', or, for a file indexed as text (no spans), its text blocks'."""
+    lines = _Lines()
     spans = _outer_spans(record)
     for span in spans:
         for offset, text in enumerate(span["code"].split("\n")):
-            yield span["start_line"] + offset, text
-    # A file indexed as text has no spans: its text lines are its source.
+            lines.append((span["start_line"] + offset, text))
     if not spans and (found := text_lines_of(record)) is not None:
-        yield from found.numbered()
+        lines.extend(found.numbered())
+        lines.source = _TEXT_EXACT if found.exact else _TEXT_APPROXIMATE
+    return lines

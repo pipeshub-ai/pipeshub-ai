@@ -28,7 +28,7 @@ from app.utils.user_errors import (
     unsupported_file_type,
 )
 
-__all__ = ["CodeFilePlan", "CodeFileRoute", "SkipCause", "plan_code_file"]
+__all__ = ["CodeFilePlan", "CodeFileRoute", "SkipCause", "plan_code_file", "repository_text_skip"]
 
 
 class CodeFileRoute(str, Enum):
@@ -160,8 +160,18 @@ def plan_code_file(
         return CodeFilePlan(CodeFileRoute.TEXT)
     if ext in _DATA_WITHOUT_A_PARSER:
         return _skip(SkipCause.NO_PARSER, unsupported_file_type(ext))
+    return repository_text_skip(content) or CodeFilePlan(CodeFileRoute.TEXT)
+
+
+def repository_text_skip(content: bytes) -> CodeFilePlan | None:
+    """The skip for a repository file read as text that is over the code size limit or binary, else None.
+
+    The text fallback applies it, and so does a data file (JSON, YAML) a repository indexes as its own lines.
+    """
+    size = len(content)
+    limit = engine.MAX_FILE_SIZE_BYTES
     if size > limit:
-        return _skip(SkipCause.TOO_LARGE, too_large)
+        return _skip(SkipCause.TOO_LARGE, text_file_too_large(size, limit, repository_file=True))
     if _looks_binary(content):
         return _skip(SkipCause.BINARY, BINARY_FILE_SKIPPED)
-    return CodeFilePlan(CodeFileRoute.TEXT)
+    return None

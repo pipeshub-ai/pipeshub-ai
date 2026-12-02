@@ -122,3 +122,11 @@ async def test_a_repository_file_is_hashed_as_its_bytes_whether_spooled_or_not(s
     empty = handle_of(spool, b"")
     assert await ep._spooled_md5(empty, "FILE", "text/plain", "GITHUB") is None
     empty.release()
+
+
+async def test_a_whitespace_only_repository_file_hashes_alike_spooled_or_not(spool) -> None:  # noqa: F811
+    ep, *_ = _make_event_processor()
+    for data in (b" \n\t" * 50_000, b"\n"):
+        handle = handle_of(spool, data)
+        assert await ep._spooled_md5(handle, "FILE", "text/plain", "GITLAB") == ep._hash_for_dedup(data, "FILE", "text/plain", "GITLAB")
+        handle.release()
