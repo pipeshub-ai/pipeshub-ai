@@ -930,7 +930,7 @@ class TestOAuthBodyLevelConfigId:
         async def get_config(path: str, default: object = None, **_: object) -> object:
             return copy.deepcopy(stored.get(path, default))
 
-        async def set_config(path: str, value: object) -> bool:
+        async def set_config(path: str, value: object, **_: object) -> bool:
             stored[path] = copy.deepcopy(value)
             return True
 

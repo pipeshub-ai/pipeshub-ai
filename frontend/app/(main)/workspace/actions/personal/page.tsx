@@ -11,6 +11,7 @@ import { WorkspaceRightPanel } from '@/app/(main)/workspace/components/workspace
 import { useToastStore } from '@/lib/store/toast-store';
 import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
 import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
+import { toastApiFailure } from '@/lib/api';
 import {
   useFeatureFlagsStore,
   selectActionsEnabled,
@@ -205,7 +206,7 @@ function PersonalActionsPageContent() {
       const kind = claimStoredSettingsError(error);
       setStoredSettingsError(kind);
       if (kind) setMyToolsets([]);
-      else addToast({ variant: 'error', title: t('workspace.actions.loadError') });
+      else toastApiFailure(error, t('workspace.actions.loadError'));
     } finally {
       setIsLoading(false);
     }

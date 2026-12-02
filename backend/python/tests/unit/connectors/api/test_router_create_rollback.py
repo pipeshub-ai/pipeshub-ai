@@ -33,6 +33,7 @@ from app.connectors.core.registry.connector_registry import (
 # Registers Drive's OAuth fields (clientId, secret clientSecret) under its type name.
 from app.connectors.sources.google.drive.individual import connector as _drive  # noqa: F401
 from app.utils.error_class import classify_error, retry_later
+from app.utils.user_messages import action_failed
 from tests.unit.api.test_catchall_outage_503 import _answer
 
 LOGGER = "app.test.create_rollback"
@@ -52,6 +53,7 @@ KEPT_APP = ("The connector's settings could not be saved, so it was not created.
 KEPT_APP_LATE = "The connector could not be created. Its OAuth app was saved: pick that app when you try again."
 MAYBE_KEPT_APP = ("The connector could not be created. "
                   "Its OAuth app may have been saved: check the app list before you try again.")
+SET_UP_FAILED = action_failed("set up this connector")
 FINISH_IT = "The connector was created, but its settings were not saved. Open it to finish setting it up, or delete it."
 StoreRule = Callable[[str, int], bool]
 
@@ -691,7 +693,7 @@ async def test_a_duplicate_name_refused_before_the_instance_write_deletes_nothin
 
 async def test_an_instance_whose_org_edge_was_not_written_is_removed(config: ConfigurationService, graph: Graph) -> None:
     graph.edge_writes_fail = True
-    _refused(await _create(config, graph, _body(LINK_ONLY)), 500, "Failed to create connector instance")
+    _refused(await _create(config, graph, _body(LINK_ONLY)), 500, SET_UP_FAILED)
     assert graph.connectors() == [] and graph.deleted == graph.created
     graph.edge_writes_fail = False
     await _retry_succeeds(config, graph, _body(LINK_ONLY))

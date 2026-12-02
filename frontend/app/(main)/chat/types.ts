@@ -790,6 +790,8 @@ export interface PendingApproval extends SSEApprovalRequestedEvent {
   status: 'pending' | 'sending' | 'approved' | 'denied' | 'answered' | 'closed' | 'expired';
   /** The server's refusal of the user's decision (machine code), kept until they try again. */
   errorCode?: string | null;
+  /** The server's readable reason for that refusal, said when the card has no words of its own for the code. */
+  errorMessage?: string | null;
   /** Approved for the rest of the conversation (UX1). */
   scope?: 'conversation';
   /** The reason the person gave with their denial here (AP-05), for the receipt. */

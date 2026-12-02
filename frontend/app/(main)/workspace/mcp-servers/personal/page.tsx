@@ -4,7 +4,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
-import { isProcessedError } from '@/lib/api';
+import { toastApiFailure } from '@/lib/api';
 import { Box } from '@radix-ui/themes';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { FootNote } from '@/app/components/ui/foot-note';
@@ -66,13 +66,13 @@ function PersonalMcpServersPageContent() {
       s.setTemplates(catalogRes.templates);
       setStoredSettingsError(null);
       setStoreUnavailable(false);
-    } catch (error) {
+    } catch (error: unknown) {
       if (requestId !== loadRequestIdRef.current) return;
       const kind = claimStoredSettingsError(error);
       setStoredSettingsError(kind);
       const outage = !kind && isStoreUnavailableError(error);
       setStoreUnavailable(outage);
-      if (!kind && !outage) toast.error(t('workspace.mcpServers.toasts.loadError'));
+      if (!kind && !outage) toastApiFailure(error, t('workspace.mcpServers.toasts.loadError'));
     } finally {
       if (requestId === loadRequestIdRef.current) s.setLoading(false);
     }
@@ -141,8 +141,7 @@ function PersonalMcpServersPageContent() {
         toast.success(t('workspace.mcpServers.toasts.disconnected'));
         await loadData();
       } catch (error) {
-        const detail = isProcessedError(error) ? error.message : undefined;
-        toast.error(t('workspace.mcpServers.toasts.disconnectError'), detail ? { description: detail } : undefined);
+        toastApiFailure(error, t('workspace.mcpServers.toasts.disconnectError'));
       } finally {
         setBusyInstanceId(null);
       }
@@ -162,8 +161,7 @@ function PersonalMcpServersPageContent() {
       if (serverId === target._id) router.push(LIST_PATH);
       void loadData();
     } catch (error) {
-      const detail = isProcessedError(error) ? error.message : undefined;
-      toast.error(t('workspace.mcpServers.toasts.deleteError'), detail ? { description: detail } : undefined);
+      toastApiFailure(error, t('workspace.mcpServers.toasts.deleteError'));
     } finally {
       setIsDeleting(false);
     }

@@ -21,7 +21,10 @@ vi.mock('@/lib/api', async (importOriginal) => ({
     delete: async () => ({ data: await http.deleteProvider() }),
   },
 }));
-vi.mock('@/lib/store/toast-store', () => ({ toast: toasts }));
+vi.mock('@/lib/store/toast-store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/store/toast-store')>()),
+  toast: toasts,
+}));
 vi.mock('../components/model-config-dialog', () => ({ ModelConfigDialog: () => null }));
 vi.mock('../components/rotate-credentials-dialog', () => ({ RotateCredentialsDialog: () => null }));
 vi.mock('../components/identity-forwarding-dialog', () => ({ IdentityForwardingDialog: () => null }));
@@ -61,14 +64,14 @@ describe('AI models page: stored settings that cannot be read', () => {
     http.getAllModels.mockRejectedValue(apiFailure(503, 'CONFIG_UNREADABLE'));
     const { result } = mount();
     await waitFor(() => expect(result.current.settingsError).toBe('unreadable'));
-    expect(toasts.error).not.toHaveBeenCalledWith('models.error');
+    expect(toasts.error.mock.calls.map((call) => call[0])).not.toContain('models.error');
   });
 
   it('a load error that is not about stored settings keeps the ordinary toast and no banner', async () => {
     http.getRegistry.mockResolvedValue({ providers: [] });
     http.getAllModels.mockRejectedValue(apiFailure(500, 'INTERNAL_ERROR'));
     const { result } = mount();
-    await waitFor(() => expect(toasts.error).toHaveBeenCalledWith('models.error'));
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledWith('models.error', expect.anything()));
     expect(result.current.settingsError).toBeNull();
   });
 

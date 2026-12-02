@@ -194,11 +194,13 @@ export const ConnectorsApi = {
     return parseDeleteConnectorInstanceBody(data ?? null, connectorId);
   },
 
-  /** Update connector instance name */
+  /** Update connector instance name. The inline rename words a refusal beside the field, so it raises no toast. */
   async updateConnectorInstanceName(connectorId: string, instanceName: string) {
-    const { data } = await apiClient.put(`${BASE_URL}/${connectorId}/name`, {
-      instanceName,
-    });
+    const { data } = await apiClient.put(
+      `${BASE_URL}/${connectorId}/name`,
+      { instanceName },
+      { suppressErrorToast: true }
+    );
     revalidateSwrNamespace(SWR_NS.teamConnectorLists);
     return data;
   },

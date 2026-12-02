@@ -162,7 +162,7 @@ async def read_platform_feature_flag(
             error_class.mark_error(e.__cause__ if isinstance(e, ConfigStoreUnavailable) and e.__cause__ else e, hide_text=True)
             if isinstance(e, ConfigStoreUnavailable):
                 raise
-            raise ConfigStoreUnavailable(PLATFORM_SETTINGS_KEY, read=True) from e
+            raise ConfigStoreUnavailable.caused_by(PLATFORM_SETTINGS_KEY, e, read=True) from e
         if fail_closed and safe == "refuse":
             logger.warning(
                 "Failed to read %s for feature flag %s; the gated operation is refused: %s",

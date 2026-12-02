@@ -1422,62 +1422,50 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
         search: str | None = None,
         cursor: str | None = None,
     ) -> FilterOptionsResponse:
-        try:
-            page  = max(1, page)
-            limit = max(1, min(limit, 100))
-            if filter_key != "tables":
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=limit,
-                    has_more=False,
-                    message=f"Unknown filter key: {filter_key}",
-                )
-
-            # Warm cache on first call or when no search term is provided
-            if not self._table_filter_cache or not search or not search.strip():
-                await self._populate_filter_cache()
-
-            items = list(self._table_filter_cache)
-
-            if search and search.strip():
-                sl = search.strip().lower()
-                items = [i for i in items if sl in i.label.lower()]
-
-            if cursor:
-                try:
-                    offset = max(0, int(cursor))
-                except ValueError:
-                    offset = 0
-            else:
-                offset = (page - 1) * limit
-
-            page_items  = items[offset : offset + limit]
-            options     = list(page_items)
-            next_offset = offset + len(page_items)
-            has_more    = next_offset < len(items)
-            next_cursor = str(next_offset) if has_more else None
-
-            return FilterOptionsResponse(
-                success=True,
-                options=options,
-                page=page,
-                limit=limit,
-                has_more=has_more,
-                cursor=next_cursor,
-            )
-
-        except Exception as e:
-            self.logger.error(f"Error getting filter options for {filter_key}: {e}", exc_info=True)
+        page  = max(1, page)
+        limit = max(1, min(limit, 100))
+        if filter_key != "tables":
             return FilterOptionsResponse(
                 success=False,
                 options=[],
                 page=page,
                 limit=limit,
                 has_more=False,
-                message=str(e),
+                message=f"Unknown filter key: {filter_key}",
             )
+
+        # Warm cache on first call or when no search term is provided
+        if not self._table_filter_cache or not search or not search.strip():
+            await self._populate_filter_cache()
+
+        items = list(self._table_filter_cache)
+
+        if search and search.strip():
+            sl = search.strip().lower()
+            items = [i for i in items if sl in i.label.lower()]
+
+        if cursor:
+            try:
+                offset = max(0, int(cursor))
+            except ValueError:
+                offset = 0
+        else:
+            offset = (page - 1) * limit
+
+        page_items  = items[offset : offset + limit]
+        options     = list(page_items)
+        next_offset = offset + len(page_items)
+        has_more    = next_offset < len(items)
+        next_cursor = str(next_offset) if has_more else None
+
+        return FilterOptionsResponse(
+            success=True,
+            options=options,
+            page=page,
+            limit=limit,
+            has_more=has_more,
+            cursor=next_cursor,
+        )
 
     @classmethod
     async def create_connector(

@@ -7,7 +7,7 @@ import { Box, Button, Flex } from '@radix-ui/themes';
 import { FootNote } from '@/app/components/ui/foot-note';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { toast } from '@/lib/store/toast-store';
-import { isProcessedError } from '@/lib/api';
+import { toastApiFailure } from '@/lib/api';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
 import { claimStoredSettingsError, isStoreUnavailableError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
@@ -106,13 +106,13 @@ function TeamMcpServersPageContent() {
       s.setInstances(orgInstancesWithStatus(allInstancesRes.instances, myServersRes.instances));
       setStoredSettingsError(null);
       setStoreUnavailable(false);
-    } catch (error) {
+    } catch (error: unknown) {
       if (requestId !== loadRequestIdRef.current) return;
       const kind = claimStoredSettingsError(error);
       setStoredSettingsError(kind);
       const outage = !kind && isStoreUnavailableError(error);
       setStoreUnavailable(outage);
-      if (!kind && !outage) toast.error(t('workspace.mcpServers.toasts.loadError'));
+      if (!kind && !outage) toastApiFailure(error, t('workspace.mcpServers.toasts.loadError'));
     } finally {
       if (requestId === loadRequestIdRef.current) s.setLoading(false);
     }
@@ -146,8 +146,7 @@ function TeamMcpServersPageContent() {
       if (serverId === target._id) router.push(LIST_PATH);
       void loadData();
     } catch (error) {
-      const detail = isProcessedError(error) ? error.message : undefined;
-      toast.error(t('workspace.mcpServers.toasts.deleteError'), detail ? { description: detail } : undefined);
+      toastApiFailure(error, t('workspace.mcpServers.toasts.deleteError'));
     } finally {
       setIsDeleting(false);
     }
@@ -166,8 +165,7 @@ function TeamMcpServersPageContent() {
     } catch (error) {
       const kind = claimStoredSettingsError(error);
       if (kind) setStoredSettingsError(kind);
-      const detail = isProcessedError(error) ? error.message : undefined;
-      toast.error(t('workspace.mcpServers.toasts.deleteError'), detail ? { description: detail } : undefined);
+      toastApiFailure(error, t('workspace.mcpServers.toasts.deleteError'));
     } finally {
       setIsDeletingUnreadable(false);
     }
@@ -216,8 +214,7 @@ function TeamMcpServersPageContent() {
         toast.success(t('workspace.mcpServers.toasts.disconnected'));
         await loadData();
       } catch (error) {
-        const detail = isProcessedError(error) ? error.message : undefined;
-        toast.error(t('workspace.mcpServers.toasts.disconnectError'), detail ? { description: detail } : undefined);
+        toastApiFailure(error, t('workspace.mcpServers.toasts.disconnectError'));
       } finally {
         setBusyInstanceId(null);
       }

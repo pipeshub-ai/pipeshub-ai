@@ -343,6 +343,11 @@ the auth middleware bound.
   org edge is put back when the graph answers. Where it did not (ArangoDB removes a connector's edges before its node), the
   instance is missing from the connector list but still holds its name: `DELETE /api/v1/connectors/<connector_id>` with the
   logged id starts its removal. The request's failure is on its own line.
+  The same event, without `step`, is a connector or OAuth app route's catch-all (`op=create`, `auth_config`, `filters_sync`,
+  `config`, `rename`, `toggle`, `oauth_app_create`, `oauth_app_update`, `oauth_app_delete`, with `connector_id` or
+  `connector_type`/`config_id`): `unavailable` (or `timeout` for a store that timed out) at WARNING for a store outage, and
+  the request answers 503, except an `op=config` save that signs the connector out or tried to write an OAuth app, which answers
+  500 (a retry would skip the sign-out); `internal` at ERROR for a bug; never the store's error text.
 
 ## Connector sync runs
 
@@ -1292,6 +1297,11 @@ error middleware's `http.request.error` is the one failure line, at its class's 
 `bad_request`, a key-value store outage ERROR `internal` with one stack), and the access line records the request. A failure
 Node wraps keeps what caused it as the error's `cause`: the AI model registry unreachable (503), a container reload that
 failed, unreadable Slack bot settings (a `JSON.parse` failure reads `response was not valid JSON`, never the stored text).
+
+- **A save that lost every compare-and-set attempt.** The Slack bot, custom system prompt, web search settings and AI models
+  saves answer 409 (`CompareAndSetExhaustedError`), but the `http.request.error` line is ERROR `conflict`, not WARNING: real
+  contention rarely wins every attempt, a stuck store does. The error's metadata has `setting` (`slack_bot`, `system_prompt`,
+  `web_search`, `ai_models`) and `attempts`, never a value.
 
 - **AI model health check.** A model the AI service's health check refuses, when it is added or updated, is answered with the
   reason for the admin's dialog and one WARNING `ai_model.health_check.failed` with `status` (the check's), `model_type` and

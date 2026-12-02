@@ -26,6 +26,7 @@ import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import { configPaths } from '../paths/paths';
 import {
   BadRequestError,
+  CompareAndSetExhaustedError,
   ConflictError,
   ForbiddenError,
   InternalServerError,
@@ -823,6 +824,37 @@ export const setSmtpConfigEnabled =
   };
 
 const SLACK_BOT_CAS_MAX_RETRIES = 5;
+
+// A save that lost every compare-and-set attempt to another save is a 409: the
+// caller's change was not applied, and saving again will apply it. It is thrown
+// as CompareAndSetExhaustedError, which the error middleware logs at error.
+export const SLACK_BOT_SETTINGS_CHANGED =
+  'Someone else changed the Slack bot settings at the same time, so your change was not saved. Reload the page and save again.';
+export const SYSTEM_PROMPTS_CHANGED =
+  'Someone else changed the custom system prompts at the same time, so your change was not saved. Reload the page and save again.';
+export const WEB_SEARCH_SETTINGS_CHANGED =
+  'Someone else changed the web search settings at the same time, so your change was not saved. Reload the page and save again.';
+
+/** Every compare-and-set attempt lost to another save: a 409 naming the setting, logged at error by the middleware. */
+const savedUnlessConflict = async (
+  save: Promise<void>,
+  message: string,
+  setting: string,
+): Promise<void> => {
+  try {
+    await save;
+  } catch (error) {
+    if (error instanceof ConfigConflict) {
+      throw new CompareAndSetExhaustedError(
+        message,
+        setting,
+        SLACK_BOT_CAS_MAX_RETRIES,
+      );
+    }
+    throw error;
+  }
+};
+
 /** Absent is no bots. A stored value that cannot be read raises SecretUnavailable (503): the next save must not replace it. */
 const parseSlackBotStore = (
   encrypted: string | null | undefined,
@@ -878,18 +910,22 @@ const updateSlackBotStoreWithCAS = async <T>(
 ): Promise<T> => {
   let result!: T;
   // The update is applied to the store as saved now and written only if nobody changed it meanwhile.
-  await updateConfig<SlackBotStore>(
-    keyValueStoreService,
-    configCipher(),
-    configPaths.slackBot,
-    (current) => {
-      const store: SlackBotStore = {
-        configs: Array.isArray(current?.configs) ? current.configs : [],
-      };
-      result = updater(store);
-      return store;
-    },
-    { maxAttempts: SLACK_BOT_CAS_MAX_RETRIES },
+  await savedUnlessConflict(
+    updateConfig<SlackBotStore>(
+      keyValueStoreService,
+      configCipher(),
+      configPaths.slackBot,
+      (current) => {
+        const store: SlackBotStore = {
+          configs: Array.isArray(current?.configs) ? current.configs : [],
+        };
+        result = updater(store);
+        return store;
+      },
+      { maxAttempts: SLACK_BOT_CAS_MAX_RETRIES },
+    ),
+    SLACK_BOT_SETTINGS_CHANGED,
+    'slack_bot',
   );
   return result;
 };
@@ -1050,7 +1086,7 @@ export const updateSlackBotConfig =
 
           const previousConfig = store.configs[configIndex];
           if (!previousConfig) {
-            throw new Error('Config not found');
+            throw new NotFoundError('Slack Bot configuration not found');
           }
           const credentials = mergeSlackBotConfigPlaceholders(
             { botToken, signingSecret },
@@ -4872,11 +4908,16 @@ export const setCustomSystemPrompt =
         customSystemPromptWebSearch,
         customSystemPromptAgent,
       };
-      await replaceConfig(
-        keyValueStoreService,
-        configCipher(),
-        configPaths.systemPrompts,
-        promptsConfig,
+      await savedUnlessConflict(
+        replaceConfig(
+          keyValueStoreService,
+          configCipher(),
+          configPaths.systemPrompts,
+          promptsConfig,
+          { maxAttempts: SLACK_BOT_CAS_MAX_RETRIES },
+        ),
+        SYSTEM_PROMPTS_CHANGED,
+        'system_prompt',
       );
 
       res.status(200).json({
@@ -5060,28 +5101,33 @@ export const updateWebSearchSettings =
       let normalizedSettings: ReturnType<
         typeof normalizeWebSearchSettings
       > | null = null;
-      await updateConfig<WebSearchConfig>(
-        keyValueStoreService,
-        configCipher(),
-        configPaths.webSearch,
-        (current) => {
-          const webSearchConfig: WebSearchConfig = current ?? { providers: [] };
-          if (!Array.isArray(webSearchConfig.providers)) {
-            webSearchConfig.providers = [];
-          }
-          const existingSettings = normalizeWebSearchSettings(
-            webSearchConfig.settings,
-          );
-          normalizedSettings = normalizeWebSearchSettings({
-            includeImages,
-            maxImages:
-              typeof maxImages === 'number'
-                ? maxImages
-                : existingSettings.maxImages,
-          });
-          webSearchConfig.settings = normalizedSettings;
-          return webSearchConfig;
-        },
+      await savedUnlessConflict(
+        updateConfig<WebSearchConfig>(
+          keyValueStoreService,
+          configCipher(),
+          configPaths.webSearch,
+          (current) => {
+            const webSearchConfig: WebSearchConfig = current ?? { providers: [] };
+            if (!Array.isArray(webSearchConfig.providers)) {
+              webSearchConfig.providers = [];
+            }
+            const existingSettings = normalizeWebSearchSettings(
+              webSearchConfig.settings,
+            );
+            normalizedSettings = normalizeWebSearchSettings({
+              includeImages,
+              maxImages:
+                typeof maxImages === 'number'
+                  ? maxImages
+                  : existingSettings.maxImages,
+            });
+            webSearchConfig.settings = normalizedSettings;
+            return webSearchConfig;
+          },
+          { maxAttempts: SLACK_BOT_CAS_MAX_RETRIES },
+        ),
+        WEB_SEARCH_SETTINGS_CHANGED,
+        'web_search',
       );
 
       res.status(200).json({

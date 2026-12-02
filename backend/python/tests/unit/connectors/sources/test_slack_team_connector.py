@@ -1438,7 +1438,7 @@ class TestSlackConnectorFilterOptionsAndLifecycle:
         assert resp.has_more is True
 
     @pytest.mark.asyncio
-    async def test_get_filter_options_exception_returns_failure(self):
+    async def test_get_filter_options_exception_reaches_the_route(self):
         from app.connectors.sources.slack.team.connector import SlackConnector
 
         c = _make_connector()
@@ -1447,10 +1447,9 @@ class TestSlackConnectorFilterOptionsAndLifecycle:
         async def _boom():
             raise RuntimeError("slack down")
 
-        with patch.object(c, "_populate_channel_filter_cache", side_effect=_boom):
-            resp = await c.get_filter_options("channel_ids", page=1, limit=10, search="")
-        assert resp.success is False
-        assert "slack down" in (resp.message or "")
+        with patch.object(c, "_populate_channel_filter_cache", side_effect=_boom), \
+                pytest.raises(RuntimeError, match="slack down"):
+            await c.get_filter_options("channel_ids", page=1, limit=10, search="")
 
     @pytest.mark.asyncio
     async def test_test_connection_success(self):

@@ -275,7 +275,7 @@ async def _save_app(config: ConfigurationService, app_id: str | None) -> str | N
 
 
 @pytest.mark.usefixtures("_app_patches")
-async def test_updating_an_app_whose_list_read_fails_saves_nothing(
+async def test_updating_an_app_whose_list_read_fails_raises_and_saves_nothing(
     kv: FlakyKV, config: ConfigurationService, apps_path: str,
 ) -> None:
     await kv.create_key(apps_path, APPS)

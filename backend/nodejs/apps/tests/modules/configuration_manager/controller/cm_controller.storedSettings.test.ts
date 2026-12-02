@@ -7,6 +7,7 @@ import {
   deleteSlackBotConfig,
   getSlackBotConfigs,
   updateSlackBotConfig,
+  SLACK_BOT_SETTINGS_CHANGED,
   addWebSearchProvider,
   deleteAIModelProvider,
   deleteWebSearchProvider,
@@ -19,6 +20,7 @@ import { loadConfigurationManagerConfig } from '../../../../src/modules/configur
 import { configPaths } from '../../../../src/modules/configuration_manager/paths/paths';
 import { EncryptionService } from '../../../../src/libs/encryptor/encryptor';
 import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets';
+import { ConflictError } from '../../../../src/libs/errors/http.errors';
 import { Logger } from '../../../../src/libs/services/logger.service';
 import { ConfigConflict, SecretUnavailable } from '../../../../src/libs/errors/encryption.errors';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
@@ -268,9 +270,10 @@ describe('Configuration manager stored settings', () => {
       await clock.runAllAsync();
       const { error } = await pending;
 
-      // 409 CONFIG_CONFLICT after the bounded retries; nothing was written.
-      expect(error).to.be.instanceOf(ConfigConflict);
+      // 409 after the bounded retries, naming what to do; nothing was written.
+      expect(error).to.be.instanceOf(ConflictError);
       expect(error).to.have.property('statusCode', 409);
+      expect(error.message).to.equal(SLACK_BOT_SETTINGS_CHANGED);
       expect(kv.writes).to.deep.equal([]);
     });
 

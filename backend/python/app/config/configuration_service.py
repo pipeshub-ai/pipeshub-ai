@@ -1,5 +1,6 @@
 # src/config/configuration_service.py
 import asyncio
+import contextlib
 import copy
 import inspect
 import logging
@@ -107,6 +108,14 @@ class ConfigStoreUnavailable(ConnectionError, HTTPException):
             ),
             headers={"Retry-After": "5"},  # the web app asks again by itself, as for any store outage
         )
+
+    @classmethod
+    def caused_by(cls, key: str, cause: BaseException, *, read: bool = False) -> "ConfigStoreUnavailable":
+        """The 503 for ``cause``, whose text stays out of the logs: a driver's message may quote what was sent
+        (``error_class.mark_error(..., hide_text=True)``, set directly here because that module imports this one)."""
+        with contextlib.suppress(AttributeError, TypeError):
+            cause.log_hide_text = True  # type: ignore[attr-defined]
+        return cls(key, read=read)
 
 
 # What a read that raises answers when the settings cannot be had: never "not set".
@@ -297,7 +306,7 @@ class ConfigurationService:
             self.logger.error("❌ Failed to get config %s: %s", key, type(e).__name__)
             if raise_on_error:
                 if isinstance(e, ConnectionError) and not isinstance(e, ConfigStoreUnavailable):
-                    raise ConfigStoreUnavailable(key, read=True) from e
+                    raise ConfigStoreUnavailable.caused_by(key, e, read=True) from e
                 raise
             # Try environment variable fallback on error
             env_fallback = self._get_env_fallback(key)
@@ -564,11 +573,16 @@ class ConfigurationService:
 
     async def set_config(
         self, key: str, value: str | int | float | bool | dict | list, *, ttl_seconds: int | None = None,
-        keep_in_cache: bool = True,
+        keep_in_cache: bool = True, raise_on_error: bool = False,
     ) -> bool:
         """Set configuration value with optional encryption. ``ttl_seconds`` makes the store
         expire the key, overwritten or new (Redis ``EX``, an etcd lease). ``keep_in_cache``:
-        see `get_config`."""
+        see `get_config`.
+
+        A failed write is False, logged once here, unless ``raise_on_error``: then the
+        store's error is raised unlogged, for a caller that answers the failure itself
+        (a route, so an outage answers 503). A store that answers False without
+        raising is False either way."""
         check_key_name(key)
         if ttl_seconds is not None and ttl_seconds <= 0:
             # 0 used to read as "no TTL", which made a lease write create-only on a secret-bearing key.
@@ -592,6 +606,8 @@ class ConfigurationService:
             except (PlainWriteRefused, KeyFenced):
                 raise
             except Exception as store_error:
+                if raise_on_error:
+                    raise
                 self._log_store_failure("config.set.failed", store_error, key)
                 return False
 
@@ -613,6 +629,8 @@ class ConfigurationService:
         except (PlainWriteRefused, KeyFenced):
             raise
         except Exception as e:
+            if raise_on_error:
+                raise
             self.logger.error("❌ Failed to set config %s: %s", key, str(e))
             return False
 
@@ -661,7 +679,7 @@ class ConfigurationService:
         except ConfigStoreUnavailable:
             raise
         except ConnectionError as e:
-            raise ConfigStoreUnavailable(key) from e
+            raise ConfigStoreUnavailable.caused_by(key, e) from e
         return ConfigSnapshot(copy.deepcopy(default if value is None else value), raw)
 
     async def _read_once(self, key: str, default: Any) -> tuple[ConfigSnapshot, SecretUnavailable | None]:  # noqa: ANN401
@@ -671,7 +689,7 @@ class ConfigurationService:
         try:
             raw = await _bounded_read(self.store.get_raw(key))
         except ConnectionError as e:
-            raise ConfigStoreUnavailable(key) from e
+            raise ConfigStoreUnavailable.caused_by(key, e) from e
         if not isinstance(raw, (bytes, bytearray)) or not raw:
             return ConfigSnapshot(copy.deepcopy(default), raw), None
         try:
@@ -682,7 +700,7 @@ class ConfigurationService:
             try:
                 value, raw = await _bounded_read(self.store.get_for_update(key))
             except ConnectionError as e:
-                raise ConfigStoreUnavailable(key) from e
+                raise ConfigStoreUnavailable.caused_by(key, e) from e
         except SecretUnavailable as unreadable:
             self._warn_unreadable(key, unreadable)
             return ConfigSnapshot(None, bytes(raw)), unreadable
@@ -701,7 +719,7 @@ class ConfigurationService:
         except ConfigStoreUnavailable:
             raise
         except ConnectionError as e:
-            raise ConfigStoreUnavailable(key) from e
+            raise ConfigStoreUnavailable.caused_by(key, e) from e
         if not saved:
             raise ConfigConflict(key)
         with self._cache_lock:
@@ -955,7 +973,7 @@ class ConfigurationService:
         try:
             return await _bounded_read(self.store.list_keys_in_directory(directory), _KV_LIST_TIMEOUT_FACTOR)
         except ConnectionError as e:
-            raise ConfigStoreUnavailable(directory, read=True) from e
+            raise ConfigStoreUnavailable.caused_by(directory, e, read=True) from e
 
 
 async def update_config_changed(

@@ -22,6 +22,7 @@ import { ChatItemMenu } from './chat-item-menu';
 import { DeleteChatDialog, MoveToProjectDialog } from './dialogs';
 import { Spinner } from '@/app/components/ui/spinner';
 import { toast, useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { exportConversation } from '@/chat/utils/export-conversation';
 import { sidebarDot, type SidebarDot } from '@/lib/harness-jobs/jobs-list';
 import { slotWaitingCount, waitsInScope } from '@/chat/interactions';
@@ -301,12 +302,12 @@ export function ChatSectionElement({
       }
       held.saved();
       reloadProjectRail();
-    } catch {
+    } catch (error) {
       held.dropped();
       // The row goes back to its old title; say so, rather than reverting without a word.
       renameConversation(conversation.id, previousTitle);
       setRenameValue(shownTitle);
-      toast.error(t('chat.renameFailedTitle'), { description: t('chat.renameFailedDescription') });
+      toastApiFailure(error, t('chat.renameFailedTitle'), t('chat.renameFailedDescription'));
     } finally {
       setIsSavingRename(false);
     }
@@ -328,9 +329,9 @@ export function ChatSectionElement({
     const undo = setConversationPinned(conversation.id, pinned);
     try {
       await ChatApi.setConversationPinned(conversation.id, pinned);
-    } catch {
+    } catch (error) {
       undo();
-      toast.error(pinned ? t('chat.pinFailed') : t('chat.unpinFailed'));
+      toastApiFailure(error, pinned ? t('chat.pinFailed') : t('chat.unpinFailed'));
     } finally {
       isPinRequestInFlight.current = false;
     }

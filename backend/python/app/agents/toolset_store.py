@@ -110,7 +110,7 @@ async def load_user_instances(config_service: ConfigurationService, org_id: str,
         raise
     except Exception as e:
         logger.error(f"Failed to list personal toolset instances under {prefix}: {e}", exc_info=True)
-        raise ConfigStoreUnavailable(prefix, read=True) from e
+        raise ConfigStoreUnavailable.caused_by(prefix, e, read=True) from e
     records = await gather_with_concurrency(
         _READ_CONCURRENCY, *[_read(config_service, key, raise_on_error=True) for key in keys],
     )

@@ -31054,7 +31054,9 @@ paths:
         The memory figure is `QDRANT_MEMORY_LIMIT`, which compose and Helm set
         from the same value as Qdrant's container limit; without it, the host RAM
         Qdrant reports can only prove a shortfall. Advisory: it never changes a
-        service's health status. Org admins only. Sizing guidance:
+        service's health status. The figures cover the whole instance, so the
+        route is guarded by `platformAdminCheck`: by default any admin of the
+        organization, and a build can narrow it in `config.ts`. Sizing guidance:
         https://github.com/pipeshub-ai/pipeshub-ai/blob/main/docs/deployment/vector-db-sizing.md
       operationId: getVectorDbMemoryReport
       security:
@@ -31113,7 +31115,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The caller is not an admin of this organization (`userAdminCheck`).
+            The caller is not allowed past `platformAdminCheck`. By default that is any caller who is not an admin of this organization; a build can narrow it in `config.ts`.
 
             Also returned when the bearer token is an OAuth access token without the `config:read` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:read"), checked right after authentication; session tokens are never scope-checked.
           content:
@@ -33399,8 +33401,15 @@ paths:
         '400':
           description: |
             Either the query fails validation (standard error envelope, `VALIDATION_ERROR`), or the
-            client is unknown or not active (`invalid_client`) or the `redirect_uri` is not registered
-            for it (`invalid_request`). The last two use the OAuth body and are not redirected.
+            client is unknown or registered by another workspace (`invalid_client`, "Invalid
+            client_id"), or a client of the caller's workspace is not active (`invalid_client`,
+            "OAuth app is suspended" or "OAuth app is revoked"), or the `redirect_uri` is not
+            registered for it (`invalid_request`). These use the OAuth body and are not redirected.
+            By default a client of another workspace gets the same answer as an unknown one,
+            whatever its status and whatever `redirect_uri` is sent, so the answer does not tell
+            the caller that it exists (see `403` for the one exception). Dynamically registered
+            clients and the first-party device client belong to no workspace: every workspace may
+            use them, so they are never answered as another workspace's client.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -33411,10 +33420,13 @@ paths:
                   - $ref: '#/components/schemas/OAuthErrorResponse'
         '403':
           description: |
-            The app belongs to a different workspace than the signed-in user.
-            Answered as JSON instead of a redirect, so the consent page can show
-            it; `error` is `access_denied`. A request without a valid session
-            never gets here: it is redirected to sign in (see `302`).
+            The app belongs to a different workspace that the signed-in person
+            can switch to, and the build is set up to say so (`error` is
+            `access_denied`, with extra fields the build adds). By default a
+            client of another workspace is answered as an unknown client
+            (`400`). Answered as JSON instead of a redirect, so the consent page
+            can show it. A request without a valid session never gets here: it
+            is redirected to sign in (see `302`).
           content:
             application/json:
               schema:
@@ -33632,8 +33644,9 @@ paths:
         '401':
           description: |
             No bearer token, an invalid or expired session, or the signed-in account has been
-            deleted (`HTTP_UNAUTHORIZED`); or the `client_id` is unknown or its app is not active
-            (`OAUTH_INVALID_CLIENT`).
+            deleted (`HTTP_UNAUTHORIZED`); or the `client_id` is unknown, its app is not active, or
+            the app belongs to another workspace (`OAUTH_INVALID_CLIENT`; another workspace's app
+            gets the same answer as an unknown `client_id`).
           content:
             application/json:
               schema:
@@ -33641,8 +33654,7 @@ paths:
         '403':
           description: |
             Bearer token is an OAuth access token or personal access token
-            rather than a user session, the caller is a service account, or the
-            app belongs to a different workspace than the signed-in user.
+            rather than a user session, or the caller is a service account.
           content:
             application/json:
               schema:
@@ -58380,7 +58392,8 @@ paths:
         Owner-only. Each user `principalId` must be a live user of this org
         and each team id (`principalType: team`) a team in this org's graph
         (`GET /entity/team/{teamId}` on the connector service); otherwise
-        `400`. Users are read from PipesHub's own store. Upserts by
+        `400`. Users are read from PipesHub's own store; teams are read with
+        the caller's own token. Upserts by
         `principalType` and `principalId`; the owner is silently skipped if
         included.
 
@@ -58388,12 +58401,12 @@ paths:
         unknown principal answers `400` even when the project does not exist
         or the caller is not its owner. An archived project answers `409`.
 
-        **OAuth scopes:** `project:write`, plus `kb:write` to grant the members on the project's knowledge base when it has one. Users are checked in PipesHub's own store, so `user:read` is not needed.
+        **OAuth scopes:** `project:write`, plus `kb:write` to grant the members on the project's knowledge base when it has one, and `team:read` when a member is a team (the team check reads it with the caller's token). Users are checked in PipesHub's own store, so `user:read` is not needed.
       operationId: upsertProjectMembers
       x-pipeshub-sdk: false
       security:
         - bearerAuth: []
-        - oauth2: [project:write, kb:write]
+        - oauth2: [project:write, kb:write, team:read]
       parameters:
         - name: projectId
           in: path
@@ -58429,8 +58442,10 @@ paths:
             `principalType` other than `user`/`team`, or the same member listed twice
             ("Each member may appear only once per request"). Also `HTTP_BAD_REQUEST` with
             `User not found: <id>` when a user principal is not a live user of this org,
-            or `Team not found: <id>` when a team principal is not a team in its graph;
-            this check runs before the project is looked up.
+            or `Team not found: <id>` when the graph has no such team (the connector
+            service answers 404); this check runs before the project is looked up. Any
+            other answer of the team check keeps its own status: see `403`, and a `429`
+            (with `Retry-After`) or a `502`/`503` when the connector service is busy or down.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -58446,7 +58461,7 @@ paths:
         '403':
           description: |
             Caller is a member (viewer or editor) but not the owner (`HTTP_FORBIDDEN`). Also
-            returned when the token is an OAuth access token without the `project:write` scope. Also when the project has a knowledge base and the OAuth token lacks `kb:write`.
+            returned when the token is an OAuth access token without the `project:write` scope. Also when the project has a knowledge base and the OAuth token lacks `kb:write`. Also when a member is a team and the OAuth token lacks `team:read` (`Insufficient scope. Required: team:read`): the team check reads the team with the caller's token, before the project is looked up.
           content:
             application/json:
               schema:
@@ -64227,10 +64242,10 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          description: Service unavailable - Connector service is unreachable. Also sent, with `Retry-After` (5 seconds), when the database could not answer just now; nothing was changed.
+          description: Service unavailable - Connector service is unreachable. Also sent, with `Retry-After` (5 seconds), when the database or the config store could not answer a read the request depends on (editing a connector reads its saved settings); nothing was changed.
           headers:
             Retry-After:
-              description: Seconds to wait before retrying (5), when the database could not answer.
+              description: Seconds to wait before retrying (5), when the database or the config store could not answer.
               schema:
                 type: string
           content:

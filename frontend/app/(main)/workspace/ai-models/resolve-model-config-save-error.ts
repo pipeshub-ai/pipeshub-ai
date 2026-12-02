@@ -1,7 +1,7 @@
 'use client';
 
 import type { TFunction } from 'i18next';
-import { ErrorType, isProcessedError } from '@/lib/api/api-error';
+import { ErrorType, getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
 import { storedSettingsErrorMessageKey } from '@/lib/api/stored-settings-error';
 
 export function extractErrorCode(value: unknown, depth = 0): string | undefined {
@@ -35,9 +35,9 @@ export function resolveModelConfigSaveError(err: unknown, t: TFunction): string 
     if (code === 'health_check_timeout' || err.type === ErrorType.TIMEOUT_ERROR) {
       return t('workspace.aiModels.configSaveTimeoutError');
     }
-    if (err.message.trim()) {
-      return err.message.trim();
-    }
+
+    // The server's words only when written for a reader: never technical text or a credential a provider echoed.
+    return getUserFacingErrorMessage(err, t('workspace.aiModels.configSaveErrorFallback'));
   }
 
   return t('workspace.aiModels.configSaveErrorFallback');
@@ -54,5 +54,5 @@ export function resolveConnectionSecretError(err: unknown, t: TFunction, fallbac
       reference: String(reference?.name ?? ''),
     });
   }
-  return err.message.trim() || t(fallbackKey);
+  return getUserFacingErrorMessage(err, t(fallbackKey));
 }

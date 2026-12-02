@@ -1438,14 +1438,14 @@ class TestCreateOrUpdateOAuthConfigGaps:
         assert result == "new-id"
 
     @pytest.mark.asyncio
-    async def test_exception_returns_none(self):
+    async def test_a_failed_store_read_raises(self):
         from app.connectors.api.router import _create_or_update_oauth_config
 
         config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(side_effect=RuntimeError("boom"))
 
-        with patch(f"{_ROUTER}._get_oauth_field_names_from_registry", return_value=["clientId"]):
-            result = await _create_or_update_oauth_config(
+        with pytest.raises(RuntimeError), patch(f"{_ROUTER}._get_oauth_field_names_from_registry", return_value=["clientId"]):
+            await _create_or_update_oauth_config(
                 connector_type="GOOGLE_DRIVE",
                 auth_config={"clientId": "abc"},
                 instance_name="Config",
@@ -1456,7 +1456,6 @@ class TestCreateOrUpdateOAuthConfigGaps:
                 base_url="",
                 logger=logging.getLogger("test"),
             )
-        assert result is None
 
 
 # ============================================================================
@@ -4665,14 +4664,14 @@ class TestCreateOrUpdateOAuthConfigGapsCoverage:
         assert result == "new-id"
 
     @pytest.mark.asyncio
-    async def test_exception_returns_none(self):
+    async def test_a_failed_store_read_raises(self):
         from app.connectors.api.router import _create_or_update_oauth_config
 
         config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(side_effect=RuntimeError("boom"))
 
-        with patch(f"{_ROUTER}._get_oauth_field_names_from_registry", return_value=["clientId"]):
-            result = await _create_or_update_oauth_config(
+        with pytest.raises(RuntimeError), patch(f"{_ROUTER}._get_oauth_field_names_from_registry", return_value=["clientId"]):
+            await _create_or_update_oauth_config(
                 connector_type="GOOGLE_DRIVE",
                 auth_config={"clientId": "abc"},
                 instance_name="Config",
@@ -4683,7 +4682,6 @@ class TestCreateOrUpdateOAuthConfigGapsCoverage:
                 base_url="",
                 logger=logging.getLogger("test"),
             )
-        assert result is None
 
 
 # ============================================================================

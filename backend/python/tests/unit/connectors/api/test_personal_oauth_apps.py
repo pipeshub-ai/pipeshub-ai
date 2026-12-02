@@ -60,7 +60,7 @@ class InMemoryConfigService:
         del use_cache
         return copy.deepcopy(self.values.get(path, default))
 
-    async def set_config(self, path: str, value: object) -> bool:
+    async def set_config(self, path: str, value: object, **_: object) -> bool:
         self.values[path] = copy.deepcopy(value)
         return True
 
@@ -567,7 +567,7 @@ class TestPublicOnly:
 class _ConnectorConfigWriteFails(InMemoryConfigService):
     """The OAuth app list saves; the connector's own config does not."""
 
-    async def set_config(self, path: str, value: object) -> bool:
+    async def set_config(self, path: str, value: object, **_: object) -> bool:
         if path == CONFIG_PATH:
             return False
         return await super().set_config(path, value)
@@ -871,7 +871,7 @@ class _OrgAppChangesWhileTheConnectorFails(_ConnectorConfigWriteFails):
     """An admin rotates the org app's secret while this save runs; then the connector's config is
     refused."""
 
-    async def set_config(self, path: str, value: object) -> bool:
+    async def set_config(self, path: str, value: object, **_: object) -> bool:
         if path == CONFIG_PATH:
             self.values[APPS_PATH] = [_rotated_org_app()]
         return await super().set_config(path, value)
@@ -990,7 +990,7 @@ class _OwnAppChangesWhileTheConnectorFails(_ConnectorConfigWriteFails):
     """Alice saves another connector that uses her app (a new secret) while this save runs; then
     this connector's config is refused."""
 
-    async def set_config(self, path: str, value: object) -> bool:
+    async def set_config(self, path: str, value: object, **_: object) -> bool:
         if path == CONFIG_PATH:
             self.values[APPS_PATH] = [_alice_app_from_her_other_connector()]
         return await super().set_config(path, value)
@@ -1003,7 +1003,7 @@ def _alice_app_from_her_other_connector() -> dict[str, Any]:
 class _AppWriteAnswersFailureButLands(InMemoryConfigService):
     """The OAuth app list is written, but the store answers that it was not."""
 
-    async def set_config(self, path: str, value: object) -> bool:
+    async def set_config(self, path: str, value: object, **_: object) -> bool:
         await super().set_config(path, value)
         return path != APPS_PATH
 
@@ -1055,7 +1055,7 @@ class TestAnAppWriteThatAnswersFailureIsNamed:
         with pytest.raises(HTTPException) as exc:
             await _save_full(store, ALICE, {"clientId": "alice-client", "clientSecret": ALICE_SECRET})
 
-        assert exc.value.status_code == 503
+        assert exc.value.status_code == 500  # it tried an app write: a retry is not safe, so never a 503
         assert "check the app list" in exc.value.detail
 
     async def test_not_an_update_of_the_named_app(self) -> None:

@@ -5,6 +5,8 @@ import { Box, Button, Dialog, Flex, Select, Text, Tooltip } from '@radix-ui/them
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ServiceAccountsApi } from '../../../workspace/service-accounts/api';
+import { isProcessedError } from '@/lib/api/api-error';
+import { describeFailure } from '@/lib/api/error-description';
 
 /** The Select cannot hold an empty string, so "no binding" needs a token. */
 const CREATOR = '__creator__';
@@ -80,9 +82,11 @@ export function ServiceAgentIdentityControl({
               isDisabled: a.isDisabled,
             }))
         );
-      } catch {
+      } catch (err) {
         if (cancelled) return;
-        setLoadError(t('agentBuilder.identityLoadError'));
+        const failed = t('agentBuilder.identityLoadError');
+        const reason = isProcessedError(err) ? describeFailure(err) : '';
+        setLoadError(reason ? `${failed} ${reason}` : failed);
       }
     })();
     return () => {

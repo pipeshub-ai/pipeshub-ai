@@ -51,7 +51,7 @@ class InMemoryConfigService:
         del use_cache, raise_on_error
         return copy.deepcopy(self.values.get(path, default))
 
-    async def set_config(self, path: str, value: object) -> bool:
+    async def set_config(self, path: str, value: object, **_: object) -> bool:
         if path in self.failing_paths:
             return False
         self.values[path] = copy.deepcopy(value)
@@ -332,8 +332,8 @@ class TestOtherSavesAreUnchanged:
         assert store.values[CONFIG_PATH] == {"auth": {"connectorScope": "personal"}}
 
     async def test_a_failed_app_list_write_fails_the_save_and_stores_nothing(self) -> None:
-        # The settings store reports a failed write by returning False, not by raising; update_config answers it as the
-        # store being unavailable (503).
+        # The settings store reports a failed write by returning False, not by raising. The save tried an app write,
+        # so a retry is not safe: 500, never 503.
         store = InMemoryConfigService(
             {CONFIG_PATH: {"auth": {"connectorScope": "personal"}}}, failing_paths=(OAUTH_APPS_PATH,)
         )
@@ -341,7 +341,7 @@ class TestOtherSavesAreUnchanged:
         with pytest.raises(HTTPException) as caught:
             await _save(store, {"auth": {"clientId": CLIENT_ID, "clientSecret": CLIENT_SECRET}})
 
-        assert caught.value.status_code == 503
+        assert caught.value.status_code == 500
         assert store.apps() == []
         assert store.values[CONFIG_PATH] == {"auth": {"connectorScope": "personal"}}
 
@@ -354,7 +354,7 @@ class TestOtherSavesAreUnchanged:
         with pytest.raises(HTTPException) as caught:
             await _save(store, {"auth": {"clientId": CLIENT_ID, "clientSecret": CLIENT_SECRET}})
 
-        assert caught.value.status_code == 503  # the store did not confirm the connector's write
+        assert caught.value.status_code == 500  # it wrote an app: a retry is not safe
         assert "pick that app when you try again" in caught.value.detail
         assert len(store.apps()) == 1
         assert store.values[CONFIG_PATH] == {"auth": {"connectorScope": "personal"}}

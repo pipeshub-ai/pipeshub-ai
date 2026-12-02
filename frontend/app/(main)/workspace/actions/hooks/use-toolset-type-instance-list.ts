@@ -8,7 +8,7 @@ import {
   type ToolsetsFilterCounts,
   type ToolsetsListPagination,
 } from '@/app/(main)/toolsets/api';
-import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import type { ActionInstanceAuthTab } from '../components/action-type-details-layout';
 
@@ -36,7 +36,6 @@ export function useToolsetTypeInstanceList({
   scope,
 }: UseToolsetTypeInstanceListOptions) {
   const { t } = useTranslation();
-  const addToast = useToastStore((s) => s.addToast);
 
   const [instanceSearch, setInstanceSearch] = useState('');
   const [debouncedInstanceSearch, setDebouncedInstanceSearch] = useState('');
@@ -135,7 +134,7 @@ export function useToolsetTypeInstanceList({
               ? prev
               : { toolsetType: toolsetTypeParam, instances: [], pagination: null, filterCounts: null }
           );
-          addToast({ variant: 'error', title: t('workspace.actions.loadError') });
+          toastApiFailure(error, t('workspace.actions.loadError'));
         }
       } finally {
         if (!cancelled) {
@@ -148,7 +147,6 @@ export function useToolsetTypeInstanceList({
       cancelled = true;
     };
   }, [
-    addToast,
     debouncedInstanceSearch,
     enabled,
     instanceFilterTab,

@@ -5,7 +5,7 @@ import useSWR from 'swr';
 import { Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
-import { isProcessedError } from '@/lib/api/api-error';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { SWR_POLICY } from '@/lib/api/swr-cache';
 import { DestructiveTypedConfirmationDialog } from '@/app/(main)/workspace/components';
@@ -91,7 +91,7 @@ export function useAiModelsManager({
 
   useEffect(() => {
     if (!registry.error) return;
-    toast.error(t(providerErrorKey));
+    toastApiFailure(registry.error, t(providerErrorKey));
     onProvidersLoaded?.(EMPTY_PROVIDERS);
   }, [registry.error]);
 
@@ -99,7 +99,7 @@ export function useAiModelsManager({
     if (!models.error) return;
     const kind = claimStoredSettingsError(models.error);
     if (kind) setSettingsError(kind);
-    else toast.error(t(modelsErrorKey));
+    else toastApiFailure(models.error, t(modelsErrorKey));
   }, [models.error]);
 
   // A read that succeeds again clears the banner, also when it returns the same models as before the failure (SWR then
@@ -144,7 +144,7 @@ export function useAiModelsManager({
     } catch (error: unknown) {
       const kind = claimStoredSettingsError(error);
       if (kind) setSettingsError(kind);
-      else toast.error(t(setDefaultErrorKey));
+      else toastApiFailure(error, t(setDefaultErrorKey));
     }
   }, [setDefaultErrorKey, setDefaultSuccessKey, t]);
 
@@ -169,10 +169,8 @@ export function useAiModelsManager({
         setDeleteTarget(null);
         return;
       }
-      const detail = isProcessedError(error) && error.message.trim() ? error.message.trim() : undefined;
-      toast.error(t('workspace.aiModels.toastDeleteError'), {
-        ...(detail ? { description: detail } : {}),
-      });
+      // A quiet call: the reason and reference show here; technical text never does.
+      toastApiFailure(error, t('workspace.aiModels.toastDeleteError'));
     } finally {
       setIsDeleting(false);
     }
