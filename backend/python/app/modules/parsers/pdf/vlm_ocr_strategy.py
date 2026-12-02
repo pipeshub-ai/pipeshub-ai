@@ -217,6 +217,9 @@ class VLMOCRStrategy(OCRStrategy):
     PAGE_RENDER_BATCH_SIZE = int(os.getenv('PAGE_RENDER_BATCH_SIZE', '20'))
     MAX_OUTPUT_TOKENS = env_positive_int("VLM_OCR_MAX_OUTPUT_TOKENS", 4096)
     RETRY_MAX_OUTPUT_TOKENS = env_positive_int(RETRY_OUTPUT_TOKENS_ENV, DEFAULT_RETRY_OUTPUT_TOKENS)
+    # The indexing role's effort. A reasoning model left at the factory default spends most of a page's output cap on
+    # reasoning, and the page's text is cut off. The factory sends it only to a model flagged as reasoning.
+    REASONING_EFFORT = "low"
     # pdfplumber pages of one document share its file: their text layers are read one at a time.
     _TEXT_LAYER_LOCK = threading.Lock()
     _MULTIPLICATION_ASTERISK = re.compile(
@@ -302,7 +305,10 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         else:
             model_name = None
         # The gateway is the one retry layer of a page's paid call: the SDK client repeats nothing.
-        return await build_chat_model(self.config, provider, config, model_name, sdk_retries=INDEXING_SDK_RETRIES)
+        return await build_chat_model(
+            self.config, provider, config, model_name,
+            reasoning_effort=self.REASONING_EFFORT, sdk_retries=INDEXING_SDK_RETRIES,
+        )
 
     async def _get_multimodal_llm(self) -> BaseChatModel:
         """
@@ -326,7 +332,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             # 1. Check indexing role assignment first — use it if multimodal
             try:
                 _, role_config = await get_llm_for_role(
-                    self.config, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                    self.config, "indexing", reasoning_effort=self.REASONING_EFFORT, sdk_retries=INDEXING_SDK_RETRIES,
                 )
                 if is_multimodal_llm(role_config):
                     self.logger.info(
