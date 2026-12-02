@@ -64,7 +64,10 @@ export default function AuthenticationPage() {
   const [configStatus, setConfigStatus] = useState<ConfigStatus>({
     google: false,
     microsoft: false,
+    samlSso: false,
   });
+  /** Methods the server holds back now (SAML without a licence key that covers SSO): not shown. */
+  const [unavailableMethods, setUnavailableMethods] = useState<string[]>([]);
   const [signInRemoval, setSignInRemoval] = useState<SignInRemovalStatus | null>(null);
   const [smtpConfigured, setSmtpConfigured] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -106,7 +109,12 @@ export default function AuthenticationPage() {
         }));
         setMethods(loaded);
         setSavedMethods(loaded);
+        setUnavailableMethods(authResp.value.unavailableMethods ?? []);
       }
+      const samlOffered =
+        authResp.status === 'fulfilled' &&
+        !(authResp.value.unavailableMethods ?? []).includes('samlSso');
+      const samlCfg = samlOffered ? await AuthConfigApi.getSamlConfig() : null;
 
       // SMTP
       if (smtpOk.status === 'fulfilled') {
@@ -120,7 +128,9 @@ export default function AuthenticationPage() {
         microsoftCfg.status === 'fulfilled' &&
         !!(microsoftCfg.value?.clientId) &&
         !!(microsoftCfg.value?.tenantId);
-      setConfigStatus({ google, microsoft });
+      const samlSso =
+        !!samlCfg?.entryPoint && !!samlCfg.certificate && !!samlCfg.emailKey;
+      setConfigStatus({ google, microsoft, samlSso });
 
       // The notice is optional: without it the page still works.
       if (removalResp.status === 'fulfilled') {
@@ -213,7 +223,9 @@ export default function AuthenticationPage() {
       (m) => (m.type === 'password' || m.type === 'otp') && m.enabled,
     );
     const hasAnyAlternative = methods.some(
-      (m) => (m.type === 'google' || m.type === 'microsoft') && m.enabled,
+      (m) =>
+        (m.type === 'google' || m.type === 'microsoft' || m.type === 'samlSso') &&
+        m.enabled,
     );
 
     if (!hasPasswordOrOtp && hasAnyAlternative) {
@@ -244,7 +256,7 @@ export default function AuthenticationPage() {
   const enabledAlternativeLabels = AUTH_METHOD_META
     .filter(
       (meta) =>
-        (meta.type === 'google' || meta.type === 'microsoft') &&
+        (meta.type === 'google' || meta.type === 'microsoft' || meta.type === 'samlSso') &&
         methods.find((m) => m.type === meta.type)?.enabled,
     )
     .map((meta) => meta.label);
@@ -350,7 +362,7 @@ export default function AuthenticationPage() {
 
           {/* Method rows */}
           <Flex direction="column" gap="2" style={{ padding: '12px 14px' }}>
-              {AUTH_METHOD_META.map((meta) => {
+              {AUTH_METHOD_META.filter((meta) => !unavailableMethods.includes(meta.type)).map((meta) => {
                 const state = methods.find((m) => m.type === meta.type) ?? {
                   type: meta.type,
                   enabled: false,

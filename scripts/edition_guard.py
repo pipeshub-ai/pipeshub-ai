@@ -65,11 +65,26 @@ OPEN_EE_ROOTS = (
     "backend/python/tests/unit/ee/permission_sync/",
     "backend/nodejs/apps/src/ee/modules/license/",
     "backend/nodejs/apps/tests/ee/modules/license/",
+    # SAML single sign-on: file roots, since the directories around them hold other features.
+    "backend/nodejs/apps/src/ee/modules/auth/controller/saml.controller.ts",
+    "backend/nodejs/apps/src/ee/modules/auth/routes/saml.routes.ts",
+    "backend/nodejs/apps/src/ee/modules/auth/services/samlDesktopHandoff.service.ts",
+    "backend/nodejs/apps/src/ee/modules/auth/utils/passport.adapter.ts",
+    "backend/nodejs/apps/ee/tests/modules/auth/controller/saml.controller.relayState.test.ts",
+    "backend/nodejs/apps/ee/tests/modules/auth/controller/saml.controller.strategy.test.ts",
+    "backend/nodejs/apps/ee/tests/modules/auth/routes/saml.routes.test.ts",
+    "backend/nodejs/apps/ee/tests/modules/auth/routes/saml.routes.callback.test.ts",
+    "backend/nodejs/apps/ee/tests/modules/auth/routes/saml.gate.test.ts",
+    "frontend/ee/app/(public)/auth/sign-in/samlSso/",
+    "frontend/ee/lib/auth/",
+    "frontend/ee/app/(main)/workspace/authentication/components/forms/xml-upload-field.tsx",
     # The PipesHub Enterprise License, one copy at the top of each ee/ directory above.
     "backend/python/app/ee/LICENSE",
     "backend/python/tests/unit/ee/LICENSE",
     "backend/nodejs/apps/src/ee/LICENSE",
     "backend/nodejs/apps/tests/ee/LICENSE",
+    "backend/nodejs/apps/ee/LICENSE",
+    "frontend/ee/LICENSE",
 )
 # Every ee module or path a line names, each judged on its own: a line passes only when all of them are open.
 _PYTHON_EE_TARGET = re.compile(r"\bapp\.ee(?:\.\w+)*")

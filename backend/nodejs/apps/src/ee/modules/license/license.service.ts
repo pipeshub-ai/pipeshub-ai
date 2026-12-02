@@ -129,6 +129,21 @@ export async function seatsInForce(
   return evaluate(valid, now).effective?.payload.seats ?? null;
 }
 
+/**
+ * Whether the license in force here (active, expiring or in grace) turns on
+ * `feature`. False with none: no license, one past its grace, or only one dated
+ * ahead. Unlike permission sync, no upgrade grace applies.
+ */
+export async function featureLicensed(
+  store: LicenseStore,
+  feature: string,
+  now: Date = new Date(),
+): Promise<boolean> {
+  const { valid } = await loadLicenses(store, now);
+  const license = evaluate(valid, now).effective;
+  return license !== null && licenseGrants(license.payload, feature);
+}
+
 /** When the upgrade grace ends, or null for an install known not to need one. */
 export function upgradeGraceEnd(upgrade: UpgradeRecord): Date | null {
   if (upgrade.affected === false) return null;

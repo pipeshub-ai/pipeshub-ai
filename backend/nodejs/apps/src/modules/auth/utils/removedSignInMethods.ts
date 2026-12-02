@@ -25,9 +25,12 @@ export interface CleanedAuthSteps {
 /**
  * Rewrites a stored sign-in policy without the removed methods. A policy that
  * named one also gets password sign-in, so nobody is left without a way in.
+ * `unavailable` (the edition's sign-in gate) is read the same way, for reading
+ * only: callers never store the result, so the saved policy is kept.
  */
 export function withoutRemovedSignInMethods(
   stored: readonly SavedAuthStep[] | undefined | null,
+  unavailable: readonly string[] = [],
 ): CleanedAuthSteps {
   const removed: string[] = [];
   const seen = new Set<string>();
@@ -40,7 +43,10 @@ export function withoutRemovedSignInMethods(
     const allowedMethods: { type: string }[] = [];
     for (const { type: storedType } of step.allowedMethods ?? []) {
       const type = RENAMED_SIGN_IN_METHODS[storedType] ?? storedType;
-      if (REMOVED_SIGN_IN_METHODS.includes(type)) {
+      if (
+        REMOVED_SIGN_IN_METHODS.includes(type) ||
+        unavailable.includes(type)
+      ) {
         if (!removed.includes(type)) removed.push(type);
         continue;
       }
@@ -69,4 +75,39 @@ export function withoutRemovedSignInMethods(
       })),
     );
   return { steps, removed, changed: comparable(stored) !== comparable(steps) };
+}
+
+/**
+ * The policy an admin saves while the edition holds methods back: the held
+ * methods the stored policy names go back into the one step at the same
+ * place, so a save made without seeing them keeps them. Null when they cannot
+ * be kept as they were: the stored policy or the new one has more than one
+ * step. Folding a held method into another step would turn a second factor
+ * into an alternative, so the save is refused and the stored policy kept.
+ */
+export function withHeldMethodsKept(
+  next: readonly StoredAuthStep[],
+  stored: readonly SavedAuthStep[] | undefined | null,
+  unavailable: readonly string[],
+): StoredAuthStep[] | null {
+  const steps = next.map((step) => ({
+    order: step.order,
+    allowedMethods: step.allowedMethods.map(({ type }) => ({ type })),
+  }));
+  const storedSteps = stored ?? [];
+  const held = storedSteps.flatMap((step) =>
+    (step.allowedMethods ?? [])
+      .map(({ type }, place) => ({ type, place }))
+      .filter(({ type }) => unavailable.includes(type)),
+  );
+  if (held.length === 0) return steps;
+  const [only] = steps;
+  if (storedSteps.length !== 1 || steps.length !== 1 || !only) return null;
+  for (const { type, place } of held) {
+    if (only.allowedMethods.some((m) => m.type === type)) continue;
+    only.allowedMethods.splice(Math.min(place, only.allowedMethods.length), 0, {
+      type,
+    });
+  }
+  return steps;
 }
