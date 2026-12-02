@@ -100,6 +100,10 @@ export { createOAuthAppsRouter } from './modules/oauth_apps/routes/oauth_apps.ro
 // --- Platform alerts ---
 export { resolvePlatformAdminRecipients } from './modules/notification/utils/platform-admin-recipients';
 export type { PlatformRecipientOrg } from './modules/notification/utils/platform-admin-recipients';
+
+// --- Instance-wide admin routes: who may read figures that cover the whole instance (this build: any admin of the org) ---
+export { userAdminCheck as platformAdminCheck } from './modules/user_management/middlewares/userAdminCheck';
+
 // --- Conversation edition (guards, turn extensions and extra routes) ---
 export { defaultConversationEdition as conversationEdition } from './modules/enterprise_search/services/conversation/conversation-edition';
 
