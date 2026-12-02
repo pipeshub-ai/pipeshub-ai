@@ -11,7 +11,7 @@ from typing import Any
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames, Connectors
-from app.core.org_jobs import for_each_org
+from app.core.org_jobs import for_each_org, of_org
 from app.models.entities import RecordGroupType
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.error_class import log_failure
@@ -47,9 +47,9 @@ async def run_bucket_group_link_migration(
                 failures += 1
                 log_failure(logger, "bucket_group_link_migration.failed", e, step="list", connector=connector_name, include_error_text=False)
                 continue
-            for group in groups:
-                if group.get("orgId") != bound_org_id or group.get("hideWeburl") is True:
-                    continue  # Arango and Neo4j list every org's groups; its own org's pass sets it
+            for group in of_org(groups, bound_org_id):
+                if group.get("hideWeburl") is True:
+                    continue
                 key = group.get("_key") or group.get("id")
                 try:
                     if not await graph_provider.update_node(key, CollectionNames.RECORD_GROUPS.value, {"hideWeburl": True}):
