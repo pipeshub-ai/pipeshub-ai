@@ -112,7 +112,8 @@ describe('chat share adapter', () => {
     await adapter.getSharedMembers();
 
     expect(h.fetchConversation).toHaveBeenCalledTimes(1);
-    expect(h.fetchConversation).toHaveBeenCalledWith('conv-1', 1, 1);
+    // Quiet: the share sidebar shows a failed member load in the panel, as the one message.
+    expect(h.fetchConversation).toHaveBeenCalledWith('conv-1', 1, 1, { quiet: true });
     expect(sharedWithOf(slotId)).toEqual([BEN]);
   });
 
@@ -122,7 +123,7 @@ describe('chat share adapter', () => {
 
     await createChatShareAdapter('conv-1', { agentId: 'agent-7' }).getSharedMembers();
 
-    expect(h.fetchAgentConversation).toHaveBeenCalledWith('agent-7', 'conv-1', { page: 1, limit: 1 });
+    expect(h.fetchAgentConversation).toHaveBeenCalledWith('agent-7', 'conv-1', { page: 1, limit: 1, quiet: true });
     expect(h.fetchConversation).not.toHaveBeenCalled();
   });
 

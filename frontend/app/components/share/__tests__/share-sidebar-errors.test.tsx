@@ -1,7 +1,7 @@
 /** A failure in the share panel says so, in the server's words when they were written for a reader. */
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import { ErrorType, type ProcessedError } from '@/lib/api/api-error';
@@ -74,6 +74,24 @@ describe('share panel: who has access did not load', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('Rita Reader')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
+    expect(getSharedMembers).toHaveBeenCalledTimes(2);
+  });
+
+  it('loads the list once more however quickly Try again is clicked', async () => {
+    const getSharedMembers = vi
+      .fn()
+      .mockRejectedValueOnce(processed(503, 'Sharing is busy right now.'))
+      .mockResolvedValue(MEMBERS);
+    renderInTheme(<ShareSidebar open onOpenChange={() => undefined} adapter={adapter({ getSharedMembers })} />);
+
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    // Both clicks land before React renders again, as a double click on a slow machine does.
+    act(() => {
+      retry.click();
+      retry.click();
+    });
+    fireEvent.click(retry);
+    expect(await screen.findByText('Rita Reader')).toBeTruthy();
     expect(getSharedMembers).toHaveBeenCalledTimes(2);
   });
 

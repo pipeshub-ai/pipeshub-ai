@@ -143,10 +143,15 @@ export const ProjectApi = {
     return data.kbId;
   },
 
-  async listMembers(projectId: string): Promise<ProjectMember[]> {
-    const { data } = await apiClient.get<{ members: ProjectMember[] }>(
-      `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/members`,
-    );
+  async listMembers(
+    projectId: string,
+    /** `quiet`: the caller shows the failure itself, so the API client adds no toast. */
+    { quiet = false }: { quiet?: boolean } = {},
+  ): Promise<ProjectMember[]> {
+    const url = `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/members`;
+    const { data } = quiet
+      ? await apiClient.get<{ members: ProjectMember[] }>(url, { suppressErrorToast: true })
+      : await apiClient.get<{ members: ProjectMember[] }>(url);
     return data.members ?? [];
   },
 

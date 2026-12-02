@@ -46,6 +46,8 @@ describe('createProjectShareAdapter', () => {
 
     const rows = await createProjectShareAdapter(project).getSharedMembers();
 
+    // Quiet: the share sidebar shows a failed member load in the panel, as the one message.
+    expect(projectApi.listMembers).toHaveBeenCalledWith('p1', { quiet: true });
     expect(shareApi.getUsersByIds).toHaveBeenCalledWith(['owner']);
     expect(rows.map((r) => [r.type, r.id, r.name, r.role])).toEqual([
       ['user', 'owner', 'Olive Owner', 'OWNER'],

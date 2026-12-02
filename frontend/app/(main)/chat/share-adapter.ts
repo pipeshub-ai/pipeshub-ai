@@ -112,9 +112,10 @@ export function createChatShareAdapter(
     const known = knownSharedWith(conversationId);
     if (known) return known;
     // Not known after a share answer that left `sharedWith` out; the smallest page still carries it.
+    // Quiet: the share sidebar says the member list failed to load, with the reason, in the panel.
     const { conversation } = agentId
-      ? await AgentsApi.fetchAgentConversation(agentId, conversationId, { page: 1, limit: 1 })
-      : await ChatApi.fetchConversation(conversationId, 1, 1);
+      ? await AgentsApi.fetchAgentConversation(agentId, conversationId, { page: 1, limit: 1, quiet: true })
+      : await ChatApi.fetchConversation(conversationId, 1, 1, { quiet: true });
     rememberSharedWith(conversationId, conversation.sharedWith);
     return conversation.sharedWith ?? [];
   }
@@ -255,7 +256,8 @@ export function createProjectShareAdapter(project: ProjectDetail): ShareAdapter 
     roleOptions: { roles: ['WRITER', 'READER'], labels: projectShareRoleLabels() },
 
     async getSharedMembers(): Promise<SharedMember[]> {
-      const members = await ProjectApi.listMembers(projectId);
+      // Quiet: the share sidebar says the member list failed to load, with the reason, in the panel.
+      const members = await ProjectApi.listMembers(projectId, { quiet: true });
       const userMembers = members.filter((m) => m.principalType === 'user');
       const teamMembers = members.filter((m) => m.principalType === 'team');
       // The members API names user rows itself; only look up the ones it couldn't.
