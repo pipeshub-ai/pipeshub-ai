@@ -7605,6 +7605,11 @@
     "busyIn_other": "PipesHub가 지금 사용량이 많습니다. {{count}}초 후에 다시 시도해 주세요.",
     "serverError": "서버 오류입니다. 나중에 다시 시도해 주세요.",
     "unexpected": "예기치 않은 오류가 발생했습니다.",
+    "paymentRequired": "요금제나 결제 설정을 변경해야 합니다. 워크스페이스 관리자에게 문의하세요.",
+    "gone": "더 이상 사용할 수 없습니다.",
+    "preconditionFailed": "연 이후에 변경되었습니다. 새로고침한 후 다시 시도하세요.",
+    "unsupportedMediaType": "지원되지 않는 파일 또는 콘텐츠 형식입니다.",
+    "notImplemented": "서버에서 아직 지원하지 않습니다.",
     "uploadFailed": "업로드가 완료되지 않았습니다. 다시 시도하고, 계속 실패하면 관리자에게 문의하세요."
   },
   "errorToast": {

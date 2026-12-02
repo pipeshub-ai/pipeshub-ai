@@ -7760,6 +7760,11 @@
     "busyIn_other": "PipesHub está ocupado en este momento. Inténtalo de nuevo en {{count}} segundos.",
     "serverError": "Se produjo un error en el servidor. Inténtalo de nuevo más tarde.",
     "unexpected": "Se produjo un error inesperado.",
+    "paymentRequired": "Esto requiere un cambio en tu plan o en la facturación. Pide ayuda al administrador de tu espacio de trabajo.",
+    "gone": "Esto ya no está disponible.",
+    "preconditionFailed": "Esto ha cambiado desde que lo abriste. Actualiza e inténtalo de nuevo.",
+    "unsupportedMediaType": "Este tipo de archivo o contenido no es compatible.",
+    "notImplemented": "El servidor aún no admite esta acción.",
     "uploadFailed": "La subida no se completó. Inténtalo de nuevo y, si sigue fallando, contacta con tu administrador."
   },
   "errorToast": {
