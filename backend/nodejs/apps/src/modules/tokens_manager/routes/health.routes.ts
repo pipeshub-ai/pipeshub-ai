@@ -23,7 +23,7 @@ import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
-import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
+import { platformAdminCheck } from '../../../config';
 import { buildProxyHeaders } from '../controllers/connector.controllers';
 import { configuredLocalStorageReplicaProblem } from '../../storage/utils/replicas';
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
@@ -721,13 +721,14 @@ export function createHealthRouter(
 
   // Whether the vector database has the memory to keep search fast. Kept off
   // GET / because that route is the Helm probe target (5s timeout) and this one
-  // reads every collection's configuration. Admin-only: it reports index sizes.
+  // reads every collection's configuration. Its sizes and vector count cover the
+  // whole instance, so only an instance admin may read it (platformAdminCheck).
   // Advisory: it never changes any service's status.
   router.get(
     '/vector-db/memory',
     authMiddleware.authenticate.bind(authMiddleware),
     requireScopes(OAuthScopeNames.CONFIG_READ),
-    userAdminCheck,
+    platformAdminCheck,
     async (req: AuthenticatedUserRequest, res) => {
       try {
         const resp = await axios.get(
