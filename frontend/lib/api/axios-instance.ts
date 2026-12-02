@@ -73,6 +73,36 @@ const refusedWithSession = (error: AxiosError): ProcessedError => ({
   message: extractApiErrorMessage(error.response?.data) ?? 'You do not have permission to perform this action.',
 });
 
+const isArrayBuffer = (value: unknown): value is ArrayBuffer =>
+  Object.prototype.toString.call(value) === '[object ArrayBuffer]';
+
+/**
+ * An error body asked for as `blob`, `arraybuffer` or `text` (downloads,
+ * previews) still carries the server's JSON reason: parsed here so the
+ * message reads the same as on any other call. A body that is not JSON (an
+ * HTML error page, a file) is left as it came.
+ */
+export async function decodeErrorBody(data: unknown): Promise<unknown> {
+  let text: string;
+  try {
+    if (data instanceof Blob) text = await data.text();
+    else if (isArrayBuffer(data) || ArrayBuffer.isView(data)) text = new TextDecoder().decode(data);
+    else if (typeof data === 'string') text = data;
+    else return data;
+  } catch (readError) {
+    console.warn('Failed to read error response body:', readError);
+    return data;
+  }
+  if (!/^\s*[{[]/.test(text)) return data;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed : data;
+  } catch (parseError) {
+    console.warn('Failed to parse error response as JSON:', parseError);
+    return data;
+  }
+}
+
 function rejectShown(
   processedError: ProcessedError,
   config: { suppressErrorToast?: boolean | ((error: ProcessedError) => boolean) } | undefined,
@@ -183,17 +213,12 @@ apiClient.interceptors.response.use(
     if (!isAxiosError(error)) {
       return Promise.reject(error);
     }
-    if (error.response?.data instanceof Blob) {
-      try {
-        const text = await error.response.data.text();
-        error.response.data = JSON.parse(text);
-      } catch (parseError) {
-        console.warn('Failed to parse Blob error response as JSON:', parseError);
-      }
+    if (error.response) {
+      error.response.data = await decodeErrorBody(error.response.data);
     }
 
     // Neither a toast nor a refresh for the last session: a stale 401 must not sign the next person out.
-    // Checked after the Blob decode, which can span a sign-out and the next sign-in.
+    // Checked after the body decode, which can span a sign-out and the next sign-in.
     if (sessionEnded(error.config)) return dropped();
 
     const originalRequest = error.config as InternalAxiosRequestConfig & {

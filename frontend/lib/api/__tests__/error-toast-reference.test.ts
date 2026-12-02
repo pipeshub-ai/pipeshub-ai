@@ -154,3 +154,24 @@ describe('the toast lifetime and fallback sentence', () => {
     expect(options.description).toBe('Wait a moment, then try again.');
   });
 });
+
+describe('the title for a status that had no case of its own', () => {
+  it.each([
+    [402, ErrorType.CONFLICT, 'errorToast.actionRequired'],
+    [410, ErrorType.NOT_FOUND, 'errorToast.notFound'],
+    [412, ErrorType.CONFLICT, 'errorToast.actionRequired'],
+    [415, ErrorType.VALIDATION_ERROR, 'errorToast.invalidRequest'],
+    [501, ErrorType.SERVER_ERROR, 'errorToast.serverError'],
+  ])('%i is titled by its kind', async (status, type, titleKey) => {
+    const { processError } = await import('../api-error');
+    const { AxiosError } = await import('axios');
+    const error = new AxiosError('Request failed');
+    error.response = { status, data: {}, headers: {}, statusText: '', config: {} } as never;
+    const processed = processError(error);
+    expect(processed.type).toBe(type);
+    showErrorToast(processed);
+    const { i18n } = await import('@/lib/i18n');
+    const [title] = errorToast.mock.calls[0] as [string];
+    expect(title).toBe(i18n.t(titleKey));
+  });
+});

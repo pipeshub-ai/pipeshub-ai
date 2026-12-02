@@ -29,7 +29,18 @@ describe('getUserFacingErrorMessage', () => {
     ['an object that never stringified', 'Backend error: [object Object]'],
     ['an internal service name', 'Error publishing to Kafka topic records'],
     ['a socket code', 'read ECONNRESET'],
-    ['a record id', 'Record 65f1c2ab9e4d7a3b1c0d8e2f could not be read'],
+    ['a class-name prefix', 'ValueError: invalid literal for int()'],
+    ['a dotted class-name prefix', 'pydantic.ValidationError: 1 validation error'],
+    ['a bare Error: prefix', 'Error: connect timeout'],
+    ['an exception repr', "HTTPException(status_code=500, detail='boom')"],
+    ['a Python stack frame', 'File "/app/main.py", line 12, in handler'],
+    ['a JavaScript stack frame', 'Cannot read x\n    at handler (/app/dist/index.js:10:5)'],
+    ['SQL', 'SELECT * FROM users WHERE id = 1'],
+    ['a database complaint', 'duplicate key value violates unique constraint "users_email_key"'],
+    ['a JSON blob', '{"message":"A skill named X already exists"}'],
+    ['a JSON list', '[{"loc":["body","name"],"msg":"Field required"}]'],
+    ['an internal service failure', 'Failed to get response from AI service'],
+    ['an id with nothing else', '65f1c2ab9e4d7a3b1c0d8e2f'],
   ])('replaces %s with the caller\'s fallback', (_label, message) => {
     expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(FALLBACK);
   });
@@ -127,5 +138,40 @@ describe('an upload over its limit (413)', () => {
 
   it('keeps the generic sentence for a 400 with no words', () => {
     expect(processError(httpError(400, '')).message).toBe('Invalid request. Please check your input.');
+  });
+});
+
+describe('a readable sentence the old filter dropped', () => {
+  it.each([
+    'Error setting smtp config',
+    'Error exchanging authorization code',
+    'Errors were found in the form. Fix them and try again.',
+    'Select a file from the list.',
+  ])('keeps %j', (message) => {
+    expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(message);
+  });
+});
+
+describe('an id inside an otherwise readable sentence', () => {
+  it.each([
+    ['Record 65f1c2ab9e4d7a3b1c0d8e2f could not be read', 'Record could not be read'],
+    ['Agent 3f2a9c1e-8b7d-4e6f-9a0b-1c2d3e4f5a6b not found', 'Agent not found'],
+    ["Agent with id '3f2a9c1e-8b7d-4e6f-9a0b-1c2d3e4f5a6b' not found.", 'Agent not found.'],
+    ['Conversation not found: 65f1c2ab9e4d7a3b1c0d8e2f', 'Conversation not found'],
+    ['You do not have access to 65f1c2ab9e4d7a3b1c0d8e2f.', 'You do not have access.'],
+    ['Collection (id: 65f1c2ab9e4d7a3b1c0d8e2f) was removed.', 'Collection was removed.'],
+  ])('drops the id from %j', (message, shown) => {
+    expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(shown);
+  });
+
+  it('reads the masked sentence from a 404 body', () => {
+    const processed = processError(
+      httpError(404, { detail: 'Knowledge base 3f2a9c1e-8b7d-4e6f-9a0b-1c2d3e4f5a6b not found' }),
+    );
+    expect(getUserFacingErrorMessage(processed, FALLBACK)).toBe('Knowledge base not found');
+  });
+
+  it('leaves a sentence without ids as it is', () => {
+    expect(getUserFacingErrorMessage(new Error('Name is required.'), FALLBACK)).toBe('Name is required.');
   });
 });

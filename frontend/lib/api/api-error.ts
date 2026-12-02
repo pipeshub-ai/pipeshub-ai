@@ -31,6 +31,8 @@ export interface ProcessedError {
 interface NestedApiError {
   code?: string;
   message?: string;
+  /** Node error middleware: another service's reason in words, beside our own message. */
+  reason?: string;
   details?: Record<string, unknown>;
   fieldErrors?: Array<{ field?: unknown; message?: unknown }>;
 }
@@ -41,7 +43,7 @@ interface ApiErrorResponse {
   errors?: Record<string, string[]>;
   details?: Record<string, unknown>;
   /** FastAPI / similar */
-  detail?: string | Array<string | { msg?: string }> | { message?: unknown; reasonCode?: unknown };
+  detail?: string | Array<string | { msg?: string; loc?: unknown }> | { message?: unknown; reason?: unknown; error?: unknown; reasonCode?: unknown };
   /** Retrieval/search and other services: machine-readable outcome (e.g. `accessible_records_not_found`). */
   status?: string;
   /** Why a search found nothing: codes the client words (see AccessNotice). */
@@ -93,28 +95,46 @@ export function refusalMessage(error: unknown): string | undefined {
   return typeof message === 'string' && message && adminRefusals().isRefusedCall({ statusCode, code }) ? message : undefined;
 }
 
+function textOf(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 /**
- * Best-effort user-facing message from a parsed JSON API error body (e.g. fetch responses).
+ * One FastAPI validation entry (`{loc, msg}`) as a sentence that names its
+ * field: "Field required" alone does not say which field.
+ */
+function validationEntryText(entry: unknown): string {
+  if (typeof entry === 'string') return entry.trim();
+  if (!entry || typeof entry !== 'object') return '';
+  const msg = textOf((entry as { msg?: unknown }).msg);
+  if (!msg) return '';
+  const loc = (entry as { loc?: unknown }).loc;
+  const field = Array.isArray(loc) ? loc[loc.length - 1] : undefined;
+  return typeof field === 'string' && field && field !== 'body' ? `${field}: ${msg}` : msg;
+}
+
+/**
+ * Best-effort user-facing message from a parsed JSON API error body, whatever
+ * its status: `{message}`, `{reason}`, `{error: "..."}`, the Node envelope
+ * `{error: {message, reason}}`, `{errors: {field: [..]}}`, and FastAPI's
+ * `{detail: "..."}`, `{detail: {message}}` and `{detail: [{loc, msg}]}`.
+ * Null when the body carries no words.
  */
 export function extractApiErrorMessage(data: unknown): string | null {
   if (data == null || typeof data !== 'object') return null;
   const d = data as ApiErrorResponse;
 
-  const nestedErrorMessage =
-    typeof d.error === 'string'
-      ? d.error
-      : d.error && typeof d.error === 'object' && 'message' in d.error
-        ? String((d.error as { message?: string }).message ?? '')
-        : '';
+  const message = textOf(d.message);
+  if (message) return message;
+  const reason = textOf(d.reason);
+  if (reason) return reason;
 
-  if (typeof d.message === 'string' && d.message.trim()) {
-    return d.message.trim();
-  }
-  if (typeof d.reason === 'string' && d.reason.trim()) {
-    return d.reason.trim();
-  }
-  if (nestedErrorMessage.trim()) {
-    return nestedErrorMessage.trim();
+  if (typeof d.error === 'string') {
+    if (d.error.trim()) return d.error.trim();
+  } else if (d.error && typeof d.error === 'object') {
+    // Our own sentence first; the reason another service gave only when there is none.
+    const nested = textOf(d.error.message) || textOf(d.error.reason);
+    if (nested) return nested;
   }
 
   if (d.errors && typeof d.errors === 'object') {
@@ -130,15 +150,14 @@ export function extractApiErrorMessage(data: unknown): string | null {
   }
   // A Python refusal with a reason code: `{detail: {reasonCode, message}}` (e.g. `mcp_tool_unapproved`).
   if (d.detail && typeof d.detail === 'object' && !Array.isArray(d.detail)) {
-    const message = (d.detail as { message?: unknown }).message;
-    if (typeof message === 'string' && message.trim()) return message.trim();
+    const detail = d.detail as { message?: unknown; reason?: unknown; error?: unknown };
+    const text = textOf(detail.message) || textOf(detail.reason) || textOf(detail.error);
+    if (text) return text;
   }
-  if (Array.isArray(d.detail) && d.detail.length > 0) {
-    const first = d.detail[0];
-    if (typeof first === 'string' && first.trim()) return first.trim();
-    if (first && typeof first === 'object' && typeof (first as { msg?: string }).msg === 'string') {
-      const msg = (first as { msg: string }).msg.trim();
-      if (msg) return msg;
+  if (Array.isArray(d.detail)) {
+    for (const entry of d.detail) {
+      const text = validationEntryText(entry);
+      if (text) return text;
     }
   }
 
@@ -220,18 +239,9 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
       : undefined;
   const requestId =
     typeof data?.requestId === 'string' ? data.requestId : nestedRequestId;
-  // Handle nested error objects: { error: { code: '...', message: '...' } }
-  const errorField =
-    typeof data?.error === 'string'
-      ? data.error
-      : (data?.error as Record<string, string> | undefined)?.message;
-  // Also check `detail` for FastAPI-style error responses.
-  const detailField = typeof data?.detail === 'string' ? data.detail : undefined;
-  // Check `reason` for Python backend error responses (e.g., KB permission errors).
-  const reasonField = typeof (data as { reason?: string })?.reason === 'string' ? (data as { reason: string }).reason : undefined;
   // Only the server's own words, never axios's ("Request failed with status
   // code 500"): each case below supplies a sentence a person can act on.
-  const message = data?.message || reasonField || errorField || detailField || '';
+  const message = extractApiErrorMessage(data) ?? '';
 
   // Map HTTP status codes to error types
   const processed = ((): ProcessedError => {
@@ -280,8 +290,7 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
         return {
           type: ErrorType.VALIDATION_ERROR,
           message:
-            extractApiErrorMessage(data) ||
-            (typeof message === 'string' ? message.trim() : '') ||
+            message ||
             (status === 413
               ? 'The upload is too large. Try a smaller file or fewer files.'
               : 'Invalid request. Please check your input.'),
@@ -304,15 +313,61 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
       case 429:
       case 503:
       case 504: {
-        const serverMessage = data?.message || reasonField || errorField || detailField;
         return {
           type: ErrorType.SERVER_ERROR,
-          message: serverMessage || busyMessage(retryAfterSeconds(error)),
+          message: message || busyMessage(retryAfterSeconds(error)),
           statusCode: status,
           details: data?.accessNotices ? { ...bodyDetails, accessNotices: data.accessNotices } : bodyDetails,
           originalError: error,
         };
       }
+
+      // Statuses with no case of their own, each read as the nearest kind the
+      // toast has a title for.
+      case 402: // Payment Required: a plan or billing limit someone has to lift.
+        return {
+          type: ErrorType.CONFLICT,
+          message: message || 'This needs a change to your plan or billing. Ask your workspace admin.',
+          statusCode: status,
+          details: bodyDetails,
+          originalError: error,
+        };
+
+      case 410: // Gone: the thing existed and was removed for good.
+        return {
+          type: ErrorType.NOT_FOUND,
+          message: message || 'This is no longer available.',
+          statusCode: status,
+          details: bodyDetails,
+          originalError: error,
+        };
+
+      case 412: // Precondition Failed: it changed since the caller last read it.
+        return {
+          type: ErrorType.CONFLICT,
+          message: message || 'This changed since you opened it. Refresh and try again.',
+          statusCode: status,
+          details: bodyDetails,
+          originalError: error,
+        };
+
+      case 415: // Unsupported Media Type: the file or content type is refused.
+        return {
+          type: ErrorType.VALIDATION_ERROR,
+          message: message || 'This type of file or content is not supported.',
+          statusCode: status,
+          details: bodyDetails,
+          originalError: error,
+        };
+
+      case 501: // Not Implemented: the server cannot do this at all.
+        return {
+          type: ErrorType.SERVER_ERROR,
+          message: message || 'The server does not support this yet.',
+          statusCode: status,
+          details: bodyDetails,
+          originalError: error,
+        };
 
       case 500:
       case 502:
@@ -346,8 +401,10 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
 
 /**
  * Text that describes our machinery rather than the reader's problem: Python
- * reprs, tracebacks, ids, axios's own wording, internal service names. A
- * message matching any of these is dropped in favour of the caller's fallback.
+ * reprs, tracebacks, stack frames, SQL, JSON, axios's own wording, internal
+ * service names. A message matching any of these is dropped in favour of the
+ * caller's fallback. Ids are not here: `withoutIds` takes them out of an
+ * otherwise readable sentence first.
  */
 const TECHNICAL_MESSAGE_PATTERNS: RegExp[] = [
   // The HTTP client's own wording. Only this exact shape: "The status code
@@ -355,17 +412,59 @@ const TECHNICAL_MESSAGE_PATTERNS: RegExp[] = [
   /request failed with status code/i,
   /traceback/i,
   /\[object object\]/i,
-  /^[A-Za-z_]*(Error|Exception)\b/,
+  // A class name in front of its message ("TypeError: ...", "Error: ...",
+  // "pydantic.ValidationError: ...", "HTTPException(...)"). A sentence that
+  // starts with the word ("Error setting smtp config") is written for a reader.
+  /^(?:[A-Za-z_]\w*\.)*[A-Za-z_]*(?:Error|Exception)\s*[:(]/,
   /\b(KeyError|TypeError|ValueError|AttributeError|NoneType|undefined is not)\b/,
-  /\b[0-9a-f]{24}\b/i, // Mongo ObjectId
-  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i, // UUID
+  // Stack frames: Python's `File "x.py", line 3` and JavaScript's `at fn (x.js:1:2)`.
+  /File "[^"]*", line \d+/,
+  /^\s*at\s.*:\d+:\d+\)?\s*$/m,
+  // SQL and the database driver's own complaints.
+  /\b(?:SELECT\b[\s\S]*\bFROM|INSERT INTO|UPDATE\b[\s\S]*\bSET|DELETE FROM)\b/,
+  /\b(?:violates (?:unique|foreign key|not-null|check) constraint|duplicate key value|syntax error at or near|psycopg|sqlalchemy)\b/i,
+  // A JSON object or list of objects stringified into the message.
+  /[{[]\s*"/,
   /\b(kafka|redis|mongodb|qdrant|arangodb|neo4j|etcd)\b/i,
+  // Every message our Node API writes with one of these names is a 5xx about
+  // its own plumbing ("Failed to get response from AI service"), where the
+  // generic server sentence says more; its readable 4xx refusals never name them.
   /\b(connector service|indexing service|query service|ai service|backend service)\b/i,
   /ECONNREFUSED|ECONNRESET|ENOTFOUND|socket hang up/i,
 ];
 
 function looksTechnical(message: string): boolean {
   return TECHNICAL_MESSAGE_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+// A UUID or a Mongo ObjectId, with the quotes or brackets around it and an
+// "id"/"with id" label in front of it.
+const ID_IN_TEXT =
+  /\s*[([]?(?:\b(?:with\s+)?id\b\s*[:=#]?\s*)?[`'"]?\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24})\b[`'")\]]?/gi;
+
+// What an id taken off the end can leave dangling: "No access to" -> "No access".
+const DANGLING_END = /\s+(?:to|for|of|in|on|from|with|by|at|the|a|an)\s*$/i;
+
+/**
+ * The sentence without the ids in it: "Agent 3f2a…-… not found" reads
+ * "Agent not found". An id means nothing to the reader, but the words around
+ * it often do, so only the id goes.
+ */
+export function withoutIds(message: string): string {
+  const masked = message.replace(ID_IN_TEXT, '');
+  if (masked === message) return message;
+  const text = masked
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([.,;:!?])/g, '$1')
+    .trim();
+  const stop = /[.!?]$/.exec(text)?.[0] ?? '';
+  let body = stop ? text.slice(0, -1) : text;
+  // A colon or comma left at the end, and a preposition the id was the object of.
+  for (let i = 0; i < 2; i += 1) {
+    body = body.replace(/[\s:,;]+$/, '').replace(DANGLING_END, '');
+  }
+  body = body.trim();
+  return body ? `${body}${stop}` : '';
 }
 
 /**
@@ -386,7 +485,7 @@ function messageOf(error: unknown): string {
 export function getUserFacingErrorMessage(error: unknown, fallback: string): string {
   // A caught value can be anything, including `{ message: null }`; this is the
   // worst place to throw, so nothing here assumes a string.
-  const text = messageOf(error).trim();
+  const text = withoutIds(messageOf(error).trim());
   if (!text || looksTechnical(text)) return fallback;
   return text;
 }
