@@ -17,6 +17,7 @@ from app.services.vector_db.storage_layout import (
     TIER_ENVS,
     TURBO_BITS_ENV,
 )
+from app.services.vector_db.qdrant.memory_sizing import parse_memory_size
 from app.utils.env_flags import parse_env_flag
 from app.utils.logging_fields import log_event
 
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
 MODE_ENV = "VECTOR_STORAGE_AUTOTUNE"
 ALLOW_LOSSY_ENV = "VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY"
 MIN_INTERVAL_ENV = "VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S"
+MEMORY_LIMIT_ENV = "QDRANT_MEMORY_LIMIT"
 
 # Long enough for a rebuild of a few-million-point collection on a network disk to finish and be measured.
 DEFAULT_MIN_INTERVAL_S = 6 * 3600
@@ -53,6 +55,9 @@ class AutotuneSettings:
     min_interval_s: float = DEFAULT_MIN_INTERVAL_S
     operator_owned: bool = False
     quantization_owned: bool = False
+    # QDRANT_MEMORY_LIMIT is set. Without it there is no budget: Qdrant 1.20 reports the host's RAM when it runs
+    # without a container limit, and PipesHub cannot tell that from a container limit.
+    memory_limit_set: bool = True
 
     @classmethod
     def from_env(cls, logger: logging.Logger, env: Mapping[str, str] | None = None) -> AutotuneSettings:
@@ -63,6 +68,7 @@ class AutotuneSettings:
             min_interval_s=_interval(env.get(MIN_INTERVAL_ENV), logger),
             operator_owned=_operator_owned(env),
             quantization_owned=any((env.get(name) or "").strip() for name in _QUANTIZATION_ENVS),
+            memory_limit_set=parse_memory_size(env.get(MEMORY_LIMIT_ENV)) is not None,
         )
 
 

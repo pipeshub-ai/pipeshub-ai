@@ -297,3 +297,10 @@ class TestALighterTierDoesNotWait:
         settings = AutotuneSettings(min_interval_s=6 * HOURS)
         decision = plan([snapshot(**SITE)], settings=settings, since=1 * HOURS)
         assert decision.reason == "waiting_interval" and not decision.acts
+
+
+def test_without_qdrant_memory_limit_the_reported_figure_is_not_a_budget() -> None:
+    """Qdrant 1.20 without a container limit reports the host's RAM as its own figure."""
+    rep = report(source="reported", budget=64 * GIB, bytes_per_code=384)
+    decision = plan([snapshot(**SITE)], rep=rep, settings=AutotuneSettings(memory_limit_set=False))
+    assert decision.reason == "no_budget" and not decision.acts

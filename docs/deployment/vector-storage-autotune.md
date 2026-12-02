@@ -94,8 +94,9 @@ each memory report (`memory_guardrail.py`, hourly in the indexing service, in on
 
 ### Tiers and the budget
 
-The budget is `QDRANT_MEMORY_LIMIT` (or the container limit Qdrant 1.20 reports). The host's RAM is not a budget:
-with only it, the autotuner reports `no_budget` and changes nothing. Each pass picks the first tier that fits:
+The budget is `QDRANT_MEMORY_LIMIT`, lowered to the figure Qdrant reports when that is smaller. Without
+`QDRANT_MEMORY_LIMIT` the autotuner reports `no_budget` and changes nothing: Qdrant 1.20 reports its container limit
+when it has one and the host's RAM when it does not, and PipesHub cannot tell the two apart. Each pass picks the first tier that fits:
 
 | Tier | Quantized copy | Graph | Write-path indexes | Must fit the budget |
 |---|---|---|---|---|
@@ -131,7 +132,7 @@ an int8 or unquantized collection included.
 ### Guards
 
 - **Budget:** every report is read; a tier change runs only when the budget says the current layout is not the
-  heaviest that fits. A report without a stated or container limit never triggers anything.
+  heaviest that fits. Without `QDRANT_MEMORY_LIMIT` nothing is triggered.
 - **One step in flight:** a rebuild step that adds memory runs only when no layout rebuild is running or queued
   (Qdrant's `config mismatch` optimizer in `/collections/{name}/optimizations?with=queued`; other optimizer jobs
   such as vacuum do not hold it), and at least `VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S` (default 6 h) after the

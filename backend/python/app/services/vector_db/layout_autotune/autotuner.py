@@ -94,7 +94,8 @@ class LayoutAutotuner:
         snapshots: list[LayoutSnapshot] = []
         running: dict[str, bool | None] = {}
         # Every report is read, not only a short one: a cold working set that would fit is moved into memory too.
-        observe = settings.mode != Mode.OFF and not settings.operator_owned and bool(report.available_bytes)
+        observe = (settings.mode != Mode.OFF and not settings.operator_owned and settings.memory_limit_set
+                   and bool(report.available_bytes))
         names = [fp.name for fp in sorted(report.collections, key=lambda fp: fp.index_bytes, reverse=True)]
         for name in names if observe else ():
             snapshot = await provider.layout_snapshot(name)

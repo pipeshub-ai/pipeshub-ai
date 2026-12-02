@@ -231,8 +231,9 @@ def plan_next_step(
         return Decision("off")
     if settings.operator_owned:
         return Decision("operator_owned")
-    if report.available_source not in _BUDGET_SOURCES or not report.available_bytes:
-        # The host's RAM is not a budget: Qdrant may be capped well below it.
+    if not settings.memory_limit_set or report.available_source not in _BUDGET_SOURCES or not report.available_bytes:
+        # The host's RAM is not a budget: Qdrant may be capped well below it, and from 1.20 it reports the host's RAM
+        # as its own figure when it runs without a container limit.
         return Decision("no_budget")
 
     candidate, projection, over = choose_tier(report, snapshots, settings, report.available_bytes)

@@ -75,3 +75,9 @@ def test_a_quantization_setting_keeps_the_quantization_but_not_the_placement(nam
 @pytest.mark.parametrize("value", ["default", " Default "])
 def test_the_default_preset_leaves_the_layout_to_the_autotuner(value) -> None:
     assert not settings(**{PRESET_ENV: value}).operator_owned
+
+
+@pytest.mark.parametrize("raw, expected", [("6G", True), ("2400m", True), ("", False), ("plenty", False)])
+def test_the_budget_needs_qdrant_memory_limit(raw, expected) -> None:
+    assert settings(QDRANT_MEMORY_LIMIT=raw).memory_limit_set is expected
+    assert settings().memory_limit_set is False
