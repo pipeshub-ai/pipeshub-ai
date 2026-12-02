@@ -427,14 +427,26 @@ const TECHNICAL_MESSAGE_PATTERNS: RegExp[] = [
   // SQL and the database driver's own complaints.
   /\b(?:SELECT\b[\s\S]*\bFROM|INSERT INTO|UPDATE\b[\s\S]*\bSET|DELETE FROM)\b/,
   /\b(?:violates (?:unique|foreign key|not-null|check) constraint|duplicate key value|syntax error at or near|psycopg|sqlalchemy)\b/i,
-  // A JSON object or list of objects stringified into the message.
-  /[{[]\s*"/,
+  // A JSON object or a list of objects stringified into the message. A list of
+  // plain strings (`Allowed types: ["pdf", "docx"]`) is written for a reader.
+  /\{\s*"|\[\s*\{/,
   /\b(kafka|redis|mongodb|qdrant|arangodb|neo4j|etcd)\b/i,
   // Every message our Node API writes with one of these names is a 5xx about
   // its own plumbing ("Failed to get response from AI service"), where the
   // generic server sentence says more; its readable 4xx refusals never name them.
   /\b(connector service|indexing service|query service|ai service|backend service)\b/i,
   /ECONNREFUSED|ECONNRESET|ENOTFOUND|socket hang up/i,
+  // Node's system error codes, with or without "connect " in front.
+  /\b(?:ENOENT|ETIMEDOUT|EACCES|EPERM|EPIPE|EEXIST|EISDIR|ENOTDIR|EMFILE|EADDRINUSE|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN)\b/,
+  // JavaScript runtime failures.
+  /Cannot read propert(?:y|ies)\b.*\bof (?:undefined|null)\b/i,
+  /\bis not a function\b/,
+  /Unexpected (?:token\b.*\bin JSON|end of JSON input)/i,
+  // A path on the server: "/app/dist/x.js", "/usr/local/bin/x", "C:\\Program Files\\x".
+  /(?:^|[\s'"(=:])\/(?:app|usr|var|home|opt|tmp|etc|srv|root|proc|mnt|data|node_modules|dist|src)\/\S/,
+  /\b[A-Za-z]:\\[^\s\\]/,
+  // A host and port: "10.0.0.5:8091", "localhost:8000".
+  /\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}\b|\blocalhost:\d{2,5}\b/i,
 ];
 
 function looksTechnical(message: string): boolean {

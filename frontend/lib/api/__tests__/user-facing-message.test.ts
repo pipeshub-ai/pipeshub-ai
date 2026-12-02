@@ -216,3 +216,52 @@ describe('technical text the old filter caught and the class-name pattern must s
     expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(FALLBACK);
   });
 });
+
+describe('runtime and host details', () => {
+  it.each([
+    ['a file errno', "ENOENT: no such file or directory, open '/srv/data/x.json'"],
+    ['a connect errno', 'connect ECONNREFUSED 127.0.0.1:8091'],
+    ['a timeout errno', 'connect ETIMEDOUT'],
+    ['a permission errno', 'EACCES: permission denied'],
+    ['a bare errno', 'Upload failed: EPIPE'],
+    ['a property read on undefined', "Cannot read properties of undefined (reading 'id')"],
+    ['a property read on null', "Cannot read property 'map' of null"],
+    ['a call on a non-function', 'this.client.send is not a function'],
+    ['a JSON parse failure', 'Unexpected token < in JSON at position 0'],
+    ['a truncated JSON body', 'Unexpected end of JSON input'],
+    ['a server path', 'Could not load template from /app/dist/templates/mail.hbs'],
+    ['a system path', 'Missing binary at /usr/local/bin/libreoffice'],
+    ['a Windows path', 'Cannot open C:\\Program Files\\PipesHub\\config.json'],
+    ['an IP and port', 'Could not reach 10.0.0.5:8091'],
+    ['localhost and a port', 'Request to localhost:8000 failed'],
+  ])('replaces %s with the caller\'s fallback', (_label, message) => {
+    expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(FALLBACK);
+  });
+
+  it.each([
+    'Timeout must be between 1 and 60 seconds.',
+    'Enter the mail server address and its port.',
+    'Use the format host:port, for example mail.example.com:587.',
+    'Version 1.2 is no longer supported. Update the app.',
+    'Share it with your team and/or the whole workspace.',
+    'Read-only access: ask an admin for edit rights.',
+    'The file must be a PDF (.pdf) or Word document (.docx).',
+  ])('keeps %j', (message) => {
+    expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(message);
+  });
+});
+
+describe('a list in a readable sentence', () => {
+  it.each(['Allowed types: ["pdf", "docx"]', 'Choose one of ["viewer", "editor", "owner"].'])('keeps %j', (message) => {
+    expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(message);
+  });
+
+  it.each([
+    ['an object', 'Bad payload {"name": 1}'],
+    ['an object with a space', '{ "message": "x" }'],
+    ['an array of objects', '[{"loc":["body"],"msg":"x"}]'],
+    ['an array of objects with spaces', 'Errors: [ { "field": "name" } ]'],
+  ])('still replaces %s with the caller\'s fallback', (_label, message) => {
+    expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(FALLBACK);
+  });
+});
