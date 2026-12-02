@@ -10,7 +10,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.connectors.sources.localKB.handlers.knowledge_hub_service import KnowledgeHubService
+from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+    KnowledgeHubService,
+)
 from app.modules.retrieval.selection_scope import readable_named_nodes
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
