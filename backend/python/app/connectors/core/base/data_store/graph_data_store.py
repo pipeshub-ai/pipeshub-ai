@@ -610,6 +610,19 @@ class GraphTransactionStore(TransactionStore):
             connector_id, CollectionNames.APPS.value, {}, expected, transaction=self.txn,
         )
 
+    async def set_app_access_limit(self, connector_id: str, access_limit: str | None, permission_model: str) -> None:
+        """Write the connector's ``accessLimit`` (None: no limit) and its ``permissionModel`` in one write, and raise when the app
+        document was not written. Both decide who reads the connector's records, so its structure generation moves in this
+        transaction."""
+        self.structural_connectors.add(connector_id)
+        ensure_written(
+            await self.graph_provider.update_node(
+                connector_id, CollectionNames.APPS.value,
+                {"accessLimit": access_limit, "permissionModel": permission_model}, transaction=self.txn,
+            ),
+            f"the access limit of connector {connector_id}",
+        )
+
     async def batch_update_nodes(self, nodes: list[dict], collection: str) -> bool | None:
         return await self.graph_provider.batch_update_nodes(nodes, collection, transaction=self.txn)
 
@@ -704,6 +717,17 @@ class GraphTransactionStore(TransactionStore):
         """Find the Slack burst MessageRecord whose startTs <= ts <= endTs."""
         return await self.graph_provider.find_slack_burst_record_by_ts(
             connector_id, channel_id, ts, transaction=self.txn
+        )
+
+    async def get_slack_message_records_in_span(
+        self,
+        connector_id: str,
+        external_group_id: str,
+        start_ms: int,
+        end_ms: int,
+    ) -> list[Record]:
+        return await self.graph_provider.get_slack_message_records_in_span(
+            connector_id, external_group_id, start_ms, end_ms, transaction=self.txn
         )
 
     async def get_file_record_by_id(self, id: str) -> Optional[FileRecord]:
@@ -2424,6 +2448,9 @@ _HARMLESS_WRITERS = frozenset({
     "name_default_knowledge_base",
     # an empty write that only locks the app document
     "lock_app_if_unchanged",
+    # writes the app document, and adds its connector to `structural_connectors` itself (it is not a provider method, so
+    # `_CONNECTOR_WRITERS` cannot list it)
+    "set_app_access_limit",
 })
 CLASSIFIED_WRITERS = frozenset(_STRUCTURAL_WRITERS) | frozenset(_CONNECTOR_WRITERS) | _HARMLESS_WRITERS
 

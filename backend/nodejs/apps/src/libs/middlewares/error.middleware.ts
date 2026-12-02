@@ -125,6 +125,8 @@ const omitAccessNotices = (
   return rest;
 };
 
+const MAX_RELAYED_REASON_CHARS = 300;
+
 export class ErrorMiddleware {
   private static logger = Logger.getInstance({ service: 'ErrorMiddleware' });
 
@@ -307,6 +309,14 @@ export class ErrorMiddleware {
       ? undefined
       : publicFieldErrors(error);
 
+    // The reason another service gave in words (a model check's "budget exceeded: ..."): text written to be read, already
+    // masked where it was made, capped here. Never for a failure whose details describe our internals.
+    const reason: unknown = error.metadata?.reason;
+    const relayedReason =
+      !isInternalPlumbing && typeof reason === 'string' && reason.trim() !== ''
+        ? reason.slice(0, MAX_RELAYED_REASON_CHARS)
+        : undefined;
+
     const errorResponse = {
       error: {
         code: isInternalPlumbing ? 'INTERNAL_ERROR' : error.code,
@@ -314,6 +324,7 @@ export class ErrorMiddleware {
           ? INFRASTRUCTURE_FAILURE_MESSAGE
           : error.message,
         ...(relayedCode && { reasonCode: relayedCode }),
+        ...(relayedReason && { reason: relayedReason }),
         ...(requestId && { requestId }),
         // Which input each problem belongs to, so a form can mark the field
         // instead of showing the sentence as a toast.
