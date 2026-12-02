@@ -56,6 +56,8 @@ const EFFECTIVE_FLAGS_URL =
 let fetchPromise: Promise<void> | null = null;
 /** When the server last answered with the flags (0 = never). */
 let lastAnsweredAt = 0;
+/** When refreshIfStale last asked (0 = never), so a failing read is not retried on every focus. */
+let lastStaleRefreshAt = 0;
 
 /**
  * The waits before each retry of a failed read (UIADOPT1-FU-1): a transient network error on first load, such as
@@ -190,7 +192,9 @@ export const useFeatureFlagsStore = create<FeatureFlagsStore>()(
       },
 
       refreshIfStale: async (maxAgeMs: number) => {
-        if (Date.now() - lastAnsweredAt < maxAgeMs) return;
+        const now = Date.now();
+        if (now - lastAnsweredAt < maxAgeMs || now - lastStaleRefreshAt < maxAgeMs) return;
+        lastStaleRefreshAt = now;
         await useFeatureFlagsStore.getState().fetchFlags();
       },
     })),
@@ -203,6 +207,7 @@ export const useFeatureFlagsStore = create<FeatureFlagsStore>()(
 onSessionEnd(({ refetch }) => {
   fetchPromise = null;
   lastAnsweredAt = 0;
+  lastStaleRefreshAt = 0;
   generation += 1;
   attempt = 0;
   if (retryTimer) clearTimeout(retryTimer);

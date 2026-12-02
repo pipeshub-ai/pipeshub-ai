@@ -93,13 +93,18 @@ export function SearchableCheckboxDropdown({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isOpen]);
 
-  // Escape closes only the open list, wherever focus is. Caught in the capture
-  // phase and marked handled, so a surrounding panel or dialog (and what was
-  // typed in it) stays open.
+  // Escape closes only the open list when focus is in it or nowhere (a clicked
+  // row can leave focus on the page). Caught in the capture phase and marked
+  // handled, so a surrounding panel or dialog (and what was typed in it) stays
+  // open. An Escape from another layer, such as an open menu, is left to it.
   useEffect(() => {
     if (!isOpen) return;
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
+      const target = e.target instanceof Node ? e.target : null;
+      const inList = !!target && !!dropdownRef.current?.contains(target);
+      const nowhere = !target || target === document.body || target === document.documentElement;
+      if (!inList && !nowhere) return;
       e.preventDefault();
       setIsOpen(false);
     };

@@ -38,6 +38,18 @@ describe('SearchableCheckboxDropdown Escape', () => {
       // With the list closed, the next Escape is the panel's.
       fireEvent.keyDown(document.body, { key: 'Escape' });
       expect(panelEscape).toHaveBeenCalledTimes(1);
+
+      // An Escape from another layer (a menu in the same panel) is that layer's, even with the list open.
+      fireEvent.click(screen.getByText('Pick people'));
+      const menu = document.createElement('div');
+      menu.tabIndex = -1;
+      document.body.appendChild(menu);
+      const menuEscape = vi.fn((e: KeyboardEvent) => expect(e.defaultPrevented).toBe(false));
+      menu.addEventListener('keydown', menuEscape);
+      fireEvent.keyDown(menu, { key: 'Escape' });
+      expect(menuEscape).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('Rita Reader')).toBeTruthy();
+      menu.remove();
     } finally {
       window.removeEventListener('keydown', onWindowKey);
     }

@@ -217,8 +217,13 @@ class TestTheLookupNeverFailsTheAnswer:
 
     def test_the_note_does_not_let_the_model_blame_access(self) -> None:
         # A timed-out lookup was once told to the user as their collection being unavailable.
-        assert "not an access problem" in TITLE_LOOKUP_GAP_NOTE
+        assert "says nothing about access" in TITLE_LOOKUP_GAP_NOTE
         assert "restore access" in TITLE_LOOKUP_GAP_NOTE
+
+    def test_the_note_names_no_cause_and_claims_no_completeness(self) -> None:
+        # The lookup fails for errors as well as timeouts, and other sources may have failed too.
+        assert "time limit" not in TITLE_LOOKUP_GAP_NOTE
+        assert "complete" not in TITLE_LOOKUP_GAP_NOTE
 
     @pytest.mark.asyncio
     async def test_with_no_content_the_empty_answer_carries_the_note(self) -> None:
