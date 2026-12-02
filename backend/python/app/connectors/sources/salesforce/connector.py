@@ -136,6 +136,7 @@ from app.connectors.core.base.token_service.startup_service import startup_servi
 from app.connectors.utils.html_utils import embed_html_images_as_base64
 from app.sources.external.salesforce.salesforce_data_source import SalesforceDataSource
 from app.services.cache.invalidation_hooks import notify_connector_permissions_changed
+from app.utils.oauth_config import normalize_salesforce_instance_url
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 
@@ -1172,6 +1173,13 @@ class SalesforceConnector(BaseConnector):
                 return False
             if not instance_url:
                 self.logger.error("Salesforce instance URL not found in configuration.")
+                return False
+            # Every API call carries the access token, so an app saved before the
+            # Instance URL rule existed must not send it off Salesforce.
+            try:
+                instance_url = normalize_salesforce_instance_url(instance_url)
+            except ValueError:
+                self.logger.error("Salesforce instance URL is not a Salesforce host; refusing to connect.")
                 return False
 
             # Initialize Salesforce client
