@@ -1,0 +1,74 @@
+import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
+import { asSentence, describeFailure, isUntoldFailure } from '@/lib/api/error-description';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { toast } from '@/lib/store/toast-store';
+
+/** One item of a batch that failed, with the error its request rejected with. */
+export interface ItemFailure {
+  id: string;
+  error: unknown;
+}
+
+/**
+ * Some items of a batch failed. Keeps each one's error, so the reason the
+ * server gave for each is not reduced to "one or more failed".
+ */
+export class ItemFailuresError extends Error {
+  readonly failures: ItemFailure[];
+
+  constructor(message: string, failures: ItemFailure[]) {
+    super(message);
+    this.name = 'ItemFailuresError';
+    this.failures = failures;
+  }
+}
+
+/** The failed items of an `allSettled` over `ids`, in the same order. */
+export function failuresOf(ids: string[], results: PromiseSettledResult<unknown>[]): ItemFailure[] {
+  return results.flatMap((result, i) =>
+    result.status === 'rejected' ? [{ id: ids[i], error: result.reason }] : []
+  );
+}
+
+/**
+ * The toast for a failed batch. One reason (one item, or every item refused
+ * for the same reason): `toastApiFailure`, so the API client's toast takes the
+ * title and keeps the reason and reference. Different reasons: one line per
+ * item, named by `nameOf`. Any other error goes to `toastApiFailure` as is.
+ */
+export function toastItemFailures(
+  error: unknown,
+  title: string,
+  nameOf: (id: string) => string,
+  fallback?: string
+): string | undefined {
+  if (!(error instanceof ItemFailuresError)) return toastApiFailure(error, title, fallback);
+  const told = error.failures.filter((f) => !isUntoldFailure(f.error));
+  if (told.length === 0) return undefined;
+  const reasons = told.map((f) => asSentence(getUserFacingErrorMessage(f.error, fallback ?? title)));
+  if (new Set(reasons).size === 1) return toastApiFailure(told[0].error, title, fallback);
+  return toast.error(title, {
+    description: told.map((f, i) => `${nameOf(f.id)}: ${reasons[i]}`).join(' '),
+    showCloseButton: true,
+  });
+}
+
+/**
+ * The reason and reference the server gave for a failed request, for a line
+ * shown inline; empty when it gave none a person can read. Only an answer from
+ * the server counts: an error thrown by our own code or by the HTTP client
+ * ("timeout of 300000ms exceeded") is not shown. `refusalsOnly` keeps it to a
+ * 4xx, for a line that already says what to do after a server failure.
+ */
+export function serverReason(error: unknown, { refusalsOnly = false }: { refusalsOnly?: boolean } = {}): string {
+  if (!isProcessedError(error) || isUntoldFailure(error)) return '';
+  const status = error.statusCode ?? 0;
+  if (refusalsOnly && (status < 400 || status >= 500)) return '';
+  return describeFailure(error);
+}
+
+/** An inline failure line: our own sentence, then the server's reason and reference when it gave one. */
+export function withServerReason(sentence: string, error: unknown): string {
+  const detail = serverReason(error);
+  return detail ? `${sentence} ${detail}` : sentence;
+}

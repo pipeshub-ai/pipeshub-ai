@@ -143,6 +143,20 @@ describe('Personal connectors page', () => {
     await waitFor(() => expect(toastTitles()).toContain('Failed to load connectors'));
   });
 
+  it("puts the server's reason and reference under the failure's title", async () => {
+    const refused = { type: 'AUTHORIZATION_ERROR', message: 'Personal connectors are turned off for your role', statusCode: 403, requestId: 'req-p1' };
+    api.getRegistryConnectors.mockRejectedValue(refused);
+    api.getActiveConnectors.mockRejectedValue(refused);
+    renderInTheme(<PersonalConnectorsPage />);
+
+    await waitFor(() =>
+      expect(toasts().map((t) => [t.title, t.description])).toContainEqual([
+        'Failed to load connectors',
+        'Personal connectors are turned off for your role. Reference: req-p1',
+      ])
+    );
+  });
+
   it('turns sync on for one of the member’s instances', async () => {
     const instance = makeInstance({ type: 'Gmail', name: 'Work mail', isActive: false, scope: 'personal' });
     nav.params = new URLSearchParams('connectorType=Gmail');

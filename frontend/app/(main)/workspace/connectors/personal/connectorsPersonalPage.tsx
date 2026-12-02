@@ -4,6 +4,9 @@ import { useEffect, useLayoutEffect, useCallback, useMemo, useState, Suspense, u
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { toastItemFailures } from '../utils/failure-messages';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { isElectron } from '@/lib/electron';
@@ -19,6 +22,7 @@ import { runSyncToggleWithFeedback } from '../utils/sync-toggle-feedback';
 import { filterConnectorsForScope } from '../utils/filter-connectors-by-scope';
 import { fetchFilteredConnectorLists } from '../utils/fetch-filtered-connector-lists';
 import {
+  instanceNameOf,
   refreshAllConnectorInstances,
   refreshConnectorInstanceDetails,
 } from '../utils/refresh-instance-details';
@@ -160,18 +164,16 @@ function PersonalConnectorsPageContent() {
       }
 
       if (registryRes.status === 'rejected' && activeRes.status === 'rejected') {
-        setError(t('workspace.connectors.toasts.loadError'));
-        addToast({
-          variant: 'error',
-          title: t('workspace.connectors.toasts.loadError'),
-        });
+        const title = t('workspace.connectors.toasts.loadError');
+        setError(getUserFacingErrorMessage(activeRes.reason, title));
+        toastApiFailure(activeRes.reason, title);
       }
-    } catch {
-      setError('Failed to load connectors');
+    } catch (error) {
+      setError(getUserFacingErrorMessage(error, t('workspace.connectors.toasts.loadError')));
     } finally {
       setIsLoading(false);
     }
-  }, [setRegistryConnectors, setActiveConnectors, setIsLoading, setError, addToast]);
+  }, [setRegistryConnectors, setActiveConnectors, setIsLoading, setError, t]);
 
   useEffect(() => {
     fetchData();
@@ -333,11 +335,8 @@ function PersonalConnectorsPageContent() {
     try {
       await refreshConnectorsListsQuiet();
       await refreshAllConnectorInstances(instanceIds, refreshInstanceDetailsForPage);
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.connectors.toasts.refreshInstancesError'),
-      });
+    } catch (error) {
+      toastItemFailures(error, t('workspace.connectors.toasts.refreshInstancesError'), instanceNameOf);
     } finally {
       setIsRefreshingAllInstances(false);
     }
@@ -495,11 +494,8 @@ function PersonalConnectorsPageContent() {
       if (result !== 'done') return;
       try {
         await refreshConnectorsListsQuiet();
-      } catch {
-        addToast({
-          variant: 'error',
-          title: t('workspace.connectors.toasts.refreshInstancesError'),
-        });
+      } catch (error) {
+        toastApiFailure(error, t('workspace.connectors.toasts.refreshInstancesError'));
       }
     },
     [

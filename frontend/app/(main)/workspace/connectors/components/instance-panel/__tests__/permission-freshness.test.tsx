@@ -83,6 +83,14 @@ describe('PermissionFreshness: loading, error, empty', () => {
     expect(getStatus).toHaveBeenCalledTimes(2);
   });
 
+  it("shows the server's reason and reference when it refused the read", async () => {
+    getStatus.mockRejectedValueOnce({ type: 'AUTHORIZATION_ERROR', message: 'Only organization admins can see access details', statusCode: 403, requestId: 'req-f1' });
+    renderCard();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('We could not load access details.');
+    expect(alert.textContent).toContain('Only organization admins can see access details. Reference: req-f1');
+  });
+
   it('healthy and empty: a labelled region, the reach line, and calm "nothing" rows', async () => {
     renderCard();
     const region = await screen.findByRole('region', { name: 'Access' });

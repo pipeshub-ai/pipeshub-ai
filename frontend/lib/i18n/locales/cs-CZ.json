@@ -4142,7 +4142,11 @@
         "syncTurnedOn": "Synchronizace pro {{name}} je zapnutá",
         "syncTurnedOff": "Synchronizace pro {{name}} je vypnutá",
         "syncToggleFailed": "Synchronizaci pro {{name}} se nepodařilo změnit",
-        "syncToggleFailedDescription": "Zkuste to znovu. Pokud to stále selhává, zkontrolujte nastavení konektoru."
+        "syncToggleFailedDescription": "Zkuste to znovu. Pokud to stále selhává, zkontrolujte nastavení konektoru.",
+        "fullSyncError": "Úplnou synchronizaci se nepodařilo spustit",
+        "stopSyncError": "Synchronizaci se nepodařilo zastavit",
+        "reindexFailedError": "Nepodařilo se přeindexovat neúspěšné záznamy",
+        "manualIndexError": "Nepodařilo se spustit ruční indexování"
       },
       "tabs": {
         "authenticate": "Ověřit instanci",
@@ -4281,7 +4285,8 @@
         "oauthAppNameHelperPersonal": "Tuto aplikaci OAuth vidíte a používáte jen vy. Můžete ji znovu vybrat pro své další konektory tohoto typu.",
         "oauthAppYours": "{{name}} · Vaše",
         "oauthAppNameRequired": "Zadejte název nové OAuth aplikace.",
-        "oauthAppChangeReauthWarning": "Po změně OAuth aplikace nebo jejích přihlašovacích údajů bude nutné konektor znovu ověřit."
+        "oauthAppChangeReauthWarning": "Po změně OAuth aplikace nebo jejích přihlašovacích údajů bude nutné konektor znovu ověřit.",
+        "oauthAppsLoadError": "Aplikace OAuth pro tento konektor se nepodařilo načíst."
       },
       "docSection": {
         "title": "Dokumentace k nastavení",

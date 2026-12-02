@@ -3972,7 +3972,11 @@
         "syncTurnedOn": "{{name}}의 동기화가 켜졌습니다",
         "syncTurnedOff": "{{name}}의 동기화가 꺼졌습니다",
         "syncToggleFailed": "{{name}}의 동기화를 변경할 수 없습니다",
-        "syncToggleFailedDescription": "다시 시도하세요. 계속 실패하면 커넥터 설정을 확인하세요."
+        "syncToggleFailedDescription": "다시 시도하세요. 계속 실패하면 커넥터 설정을 확인하세요.",
+        "fullSyncError": "전체 동기화를 시작하지 못했습니다",
+        "stopSyncError": "동기화를 중지하지 못했습니다",
+        "reindexFailedError": "실패한 레코드의 다시 인덱싱에 실패했습니다",
+        "manualIndexError": "수동 인덱싱 시작에 실패했습니다"
       },
       "tabs": {
         "authenticate": "인스턴스 인증",
@@ -4111,7 +4115,8 @@
         "oauthAppNameHelperPersonal": "이 OAuth 앱은 나만 보고 사용할 수 있습니다. 같은 유형의 다른 커넥터에서도 다시 선택할 수 있습니다.",
         "oauthAppYours": "{{name}} · 내 앱",
         "oauthAppNameRequired": "새 OAuth 앱의 이름을 입력하세요.",
-        "oauthAppChangeReauthWarning": "OAuth 앱 또는 자격 증명을 변경하면 커넥터를 다시 인증해야 합니다."
+        "oauthAppChangeReauthWarning": "OAuth 앱 또는 자격 증명을 변경하면 커넥터를 다시 인증해야 합니다.",
+        "oauthAppsLoadError": "이 커넥터의 OAuth 앱을 불러오지 못했습니다."
       },
       "docSection": {
         "title": "설정 문서",

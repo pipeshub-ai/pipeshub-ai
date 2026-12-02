@@ -3972,7 +3972,11 @@
         "syncTurnedOn": "{{name}} 的同步已开启",
         "syncTurnedOff": "{{name}} 的同步已关闭",
         "syncToggleFailed": "无法更改 {{name}} 的同步",
-        "syncToggleFailedDescription": "请重试。如果仍然失败，请检查连接器的设置。"
+        "syncToggleFailedDescription": "请重试。如果仍然失败，请检查连接器的设置。",
+        "fullSyncError": "启动完整同步失败",
+        "stopSyncError": "停止同步失败",
+        "reindexFailedError": "重新索引失败的记录时出错",
+        "manualIndexError": "启动手动索引失败"
       },
       "tabs": {
         "authenticate": "认证实例",
@@ -4111,7 +4115,8 @@
         "oauthAppNameHelperPersonal": "只有你可以查看和使用此 OAuth 应用。你可以在同类型的其他连接器中再次选择它。",
         "oauthAppYours": "{{name}} · 我的",
         "oauthAppNameRequired": "请为新的 OAuth 应用输入名称。",
-        "oauthAppChangeReauthWarning": "更改 OAuth 应用或其凭证后，您需要重新认证连接器。"
+        "oauthAppChangeReauthWarning": "更改 OAuth 应用或其凭证后，您需要重新认证连接器。",
+        "oauthAppsLoadError": "无法加载此连接器的 OAuth 应用。"
       },
       "docSection": {
         "title": "设置文档",
