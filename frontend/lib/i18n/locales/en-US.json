@@ -5399,6 +5399,7 @@
         "toggleError": "Failed to update skill availability",
         "deleted": "Skill \"{{name}}\" deleted",
         "deleteError": "Failed to delete skill",
+        "deleteInUse": "It is assigned to: {{names}}. Delete it again to unassign it from them, or deprecate it instead.",
         "imported": "Skill \"{{name}}\" imported",
         "importError": "Failed to import skill",
         "resourceAdded": "Resource added",

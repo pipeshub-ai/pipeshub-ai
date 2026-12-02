@@ -5893,6 +5893,7 @@
         "deprecateError": "Skill konnte nicht als veraltet markiert werden",
         "deleted": "Skill „{{name}}“ gelöscht",
         "deleteError": "Skill konnte nicht gelöscht werden",
+        "deleteInUse": "Er ist folgenden Agenten zugewiesen: {{names}}. Löschen Sie ihn erneut, um diese Zuweisungen zu entfernen, oder markieren Sie ihn stattdessen als veraltet.",
         "imported": "Skill „{{name}}“ importiert",
         "importError": "Skill konnte nicht importiert werden",
         "resourceAdded": "Ressource hinzugefügt",

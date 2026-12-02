@@ -5355,6 +5355,7 @@
         "toggleError": "更新技能可用性失败",
         "deleted": "技能“{{name}}”已删除",
         "deleteError": "删除技能失败",
+        "deleteInUse": "它已分配给：{{names}}。再次删除即可取消这些分配，或改为将其弃用。",
         "imported": "技能“{{name}}”已导入",
         "importError": "导入技能失败",
         "resourceAdded": "资源已添加",

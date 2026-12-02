@@ -5975,6 +5975,7 @@
         "toggleError": "No se ha podido actualizar la disponibilidad de la skill",
         "deleted": "Skill \"{{name}}\" eliminada",
         "deleteError": "No se ha podido eliminar la skill",
+        "deleteInUse": "Está asignada a: {{names}}. Elimínela de nuevo para desasignarla de ellos, o márquela como obsoleta.",
         "imported": "Skill \"{{name}}\" importada",
         "importError": "No se ha podido importar la skill",
         "resourceAdded": "Recurso añadido",
