@@ -21140,7 +21140,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             FOR kh_link IN {CollectionNames.AUTHENTICATED_AS.value}
                 FILTER kh_link._from == u._id
                 LET linked = DOCUMENT("{CollectionNames.APPS.value}", kh_link.connectorId)
-                FILTER linked != null AND linked.orgId == {org} AND linked.accessLimit == null
+                FILTER linked != null AND {aql_app_in_org("linked", org)} AND linked.accessLimit == null
                 RETURN linked._key
         )
         LET kh_limited_apps = !kh_user_ok ? [] : (
@@ -21159,7 +21159,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         FILTER r._from == g
                         RETURN r._to))
                     LET gated = DOCUMENT(app_handle)
-                    FILTER gated != null AND gated.orgId == {org} AND gated.accessLimit == null
+                    FILTER gated != null AND {aql_app_in_org("gated", org)} AND gated.accessLimit == null
                     RETURN gated._key
         )
         """
@@ -25505,6 +25505,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             FOR userDoc IN principals
             LET kb = FIRST(
                 FOR k IN 1..1 OUTBOUND recordDoc._id @@belongs_to
+                // A link to another organisation's collection names nothing and lends no role.
+                FILTER k.orgId == @orgId
                 RETURN k
             )
             LET directAccessPermissionEdge = (
@@ -26174,6 +26176,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             LET parent_rgs = (
                 FOR ancestor, inherit_edge, path IN 1..20 OUTBOUND {node_var}._id inheritPermissions
                     FILTER IS_SAME_COLLECTION("recordGroups", ancestor) OR IS_SAME_COLLECTION("apps", ancestor)
+                    // Only what is of the node's organisation: a stale edge to another's lends no role.
+                    FILTER IS_SAME_COLLECTION("apps", ancestor) ? {aql_app_in_org("ancestor", node_var + ".orgId")}
+                        : {aql_team_of_org("ancestor", node_var + ".orgId")}
                     RETURN ancestor._id
             )
 
@@ -26184,6 +26189,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     FILTER belongs_edge._from == {node_var}._id
                     LET belongs_app = DOCUMENT(belongs_edge._to)
                     FILTER belongs_app != null AND IS_SAME_COLLECTION("apps", belongs_app) AND belongs_app.type == "KB"
+                        AND {aql_team_of_org("belongs_app", node_var + ".orgId")}
                     RETURN belongs_app._id
             )
             LET parent_rgs_all = APPEND(parent_rgs, belongs_kb_apps, true)
@@ -26303,6 +26309,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     FOR belongs_edge IN belongsTo
                         FILTER belongs_edge._from IN principal_ids
                         AND belongs_edge.entityType == "ORGANIZATION"
+                        // Only the node's own organisation's grant: a stale membership of another lends no role.
+                        AND belongs_edge._to == CONCAT("organizations/", {node_var}.orgId)
                         LET org_id = belongs_edge._to
                         FOR org_target_perm IN permission
                             FILTER org_target_perm._from == org_id
@@ -26379,6 +26387,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             LET parent_rgs = (
                 FOR ancestor_rg, inherit_edge, path IN 1..20 OUTBOUND {node_var}._id inheritPermissions
                     FILTER IS_SAME_COLLECTION("recordGroups", ancestor_rg)
+                        AND {aql_team_of_org("ancestor_rg", node_var + ".orgId")}
                     RETURN ancestor_rg._id
             )
 
@@ -26485,6 +26494,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     FOR belongs_edge IN belongsTo
                         FILTER belongs_edge._from IN principal_ids
                         AND belongs_edge.entityType == "ORGANIZATION"
+                        // Only the node's own organisation's grant: a stale membership of another lends no role.
+                        AND belongs_edge._to == CONCAT("organizations/", {node_var}.orgId)
                         LET org_id = belongs_edge._to
                         FOR org_target_perm IN permission
                             FILTER org_target_perm._from == org_id
@@ -28253,7 +28264,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
         LET path3_seed_rgs = (
             FOR org, belongsEdge IN 1..1 ANY user_from {belongs_to}
-                FILTER belongsEdge.entityType == "ORGANIZATION"
+                FILTER belongsEdge.entityType == "ORGANIZATION" AND org._key == @org_id
                 FOR rg, orgPerm IN 1..1 ANY org._id {permission}
                     FILTER orgPerm.type == "ORG"
                     FILTER IS_SAME_COLLECTION("{record_groups}", rg)

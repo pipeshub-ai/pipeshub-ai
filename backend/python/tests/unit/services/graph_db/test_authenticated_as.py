@@ -13,6 +13,7 @@ import logging
 from unittest.mock import AsyncMock, MagicMock
 
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.common.org_scope import aql_app_in_org, cypher_app_in_org
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
 ORG = "org-1"
@@ -225,10 +226,10 @@ class TestAccessContextCountsTheLink:
     def test_the_gate_opens_the_linked_connector(self) -> None:
         cypher = Neo4jProvider._kh_gate_cypher()
         assert "OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(:User)" in cypher
-        assert "kh_linkedApp.orgId = $org_id" in cypher
+        assert cypher_app_in_org("kh_linkedApp", "$org_id") in cypher
         aql = ArangoHTTPProvider._kh_gate_aql()
         assert "FOR kh_link IN authenticatedAs" in aql
-        assert "linked.orgId == @org_id" in aql
+        assert aql_app_in_org("linked", "@org_id") in aql
 
     async def test_neo4j_grants_of_the_linked_account_stay_in_its_connector(self) -> None:
         provider = _neo4j()

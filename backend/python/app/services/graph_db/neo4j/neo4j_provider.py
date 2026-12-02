@@ -9567,7 +9567,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 UNION
                 // An ORG grant reaches every member, so a linked account adds nothing.
                 WITH u, record_level_app_ids
-                MATCH (u)-[:BELONGS_TO {{entityType: 'ORGANIZATION'}}]->(org)
+                MATCH (u)-[:BELONGS_TO {{entityType: 'ORGANIZATION'}}]->(org:Organization {{id: $org_id}})
                 MATCH (org)-[:PERMISSION {{type: 'ORG'}}]->(rg:RecordGroup)
                 WHERE rg.orgId = $org_id
                   AND coalesce(rg.isDeleted, false) = false
@@ -14281,7 +14281,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             CALL (u, kh_kbs) {{
                 UNWIND kh_kbs AS kb2
                 MATCH (team:Teams)-[team_grant:PERMISSION {{type: "TEAM"}}]->(kb2)
-                WHERE team.orgId = $org_id
+                WHERE team.orgId = $org_id AND kb2.orgId = $org_id
                 MATCH (u)-[team_member:PERMISSION {{type: "USER"}}]->(team)
                 RETURN [x IN COLLECT({{
                      type: "KNOWLEDGE_BASE_TEAM",
@@ -21392,13 +21392,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         UNWIND CASE WHEN size(granteeIds) = 0 THEN [null] ELSE granteeIds END AS granteeId
         OPTIONAL MATCH (grantee:User|Group|Role|Teams|Organization {{id: granteeId}})
         OPTIONAL MATCH (grantee)-[gateRel:PERMISSION|USER_APP_RELATION]->(gatedApp:App)
-        WHERE gatedApp.orgId = {org} AND gatedApp.accessLimit IS NULL
+        WHERE {cypher_app_in_org('gatedApp', org)} AND gatedApp.accessLimit IS NULL
           AND (NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB')
                OR {_kb_edge_role_ok('gateRel')})
         WITH {keep}, granteeIds, collect(DISTINCT gatedApp.id) AS gatedApps
         OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(:User)
         OPTIONAL MATCH (kh_linkedApp:App {{id: kh_link.connectorId}})
-        WHERE kh_linkedApp.orgId = {org} AND kh_linkedApp.accessLimit IS NULL AND {cypher_user_in_org('u', org)}
+        WHERE {cypher_app_in_org('kh_linkedApp', org)} AND kh_linkedApp.accessLimit IS NULL AND {cypher_user_in_org('u', org)}
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_linkedApp.id) AS kh_linkedApps
         WITH {keep}, granteeIds, gatedApps + [a IN kh_linkedApps WHERE NOT a IN gatedApps] AS gatedApps
         OPTIONAL MATCH (kh_limitedApp:App)
@@ -27629,7 +27629,10 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             // Filter out nulls
             WITH {node_var}, {user_var}, role_priority,
-                 [t IN permission_targets_raw WHERE t IS NOT NULL] AS permission_targets
+                 // What the node inherits from counts only when it is of the node's organisation: a stale edge to another's lends no role.
+                 [t IN permission_targets_raw WHERE t IS NOT NULL AND (t = {node_var}
+                    OR (t:App AND {cypher_app_in_org('t', node_var + '.orgId')})
+                    OR (NOT t:App AND {cypher_team_of_org('t', node_var + '.orgId')}))] AS permission_targets
 
             // Principals: the user, plus the source account the user authenticated this node's
             // connector as. The link is per connector, so it never grants outside that connector.
@@ -27696,8 +27699,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             // Path 9: User -> Org -> target
             CALL {{
-                WITH principal, target
-                MATCH (principal)-[:BELONGS_TO {{entityType: 'ORGANIZATION'}}]->(org:Organization)-[p9:PERMISSION {{type: 'ORG'}}]->(target)
+                WITH principal, target, {node_var}
+                // Only the node's own organisation's grant: a stale membership of another lends no role.
+                MATCH (principal)-[:BELONGS_TO {{entityType: 'ORGANIZATION'}}]->(org:Organization {{id: {node_var}.orgId}})-[p9:PERMISSION {{type: 'ORG'}}]->(target)
                 WHERE p9.role IS NOT NULL AND p9.role <> ''
                 RETURN collect(DISTINCT p9.role) AS org_roles
             }}
@@ -27767,7 +27771,10 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             // Filter out nulls
             WITH {node_var}, {user_var}, role_priority,
-                 [t IN permission_targets_raw WHERE t IS NOT NULL] AS permission_targets
+                 // What the node inherits from counts only when it is of the node's organisation: a stale edge to another's lends no role.
+                 [t IN permission_targets_raw WHERE t IS NOT NULL AND (t = {node_var}
+                    OR (t:App AND {cypher_app_in_org('t', node_var + '.orgId')})
+                    OR (NOT t:App AND {cypher_team_of_org('t', node_var + '.orgId')}))] AS permission_targets
 
             // Principals: the user, plus the source account the user authenticated this node's
             // connector as. The link is per connector, so it never grants outside that connector.
@@ -27833,8 +27840,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             // Path 5: User -> Org -> target
             CALL {{
-                WITH principal, target
-                MATCH (principal)-[:BELONGS_TO {{entityType: 'ORGANIZATION'}}]->(org:Organization)-[p9:PERMISSION {{type: 'ORG'}}]->(target)
+                WITH principal, target, {node_var}
+                // Only the node's own organisation's grant: a stale membership of another lends no role.
+                MATCH (principal)-[:BELONGS_TO {{entityType: 'ORGANIZATION'}}]->(org:Organization {{id: {node_var}.orgId}})-[p9:PERMISSION {{type: 'ORG'}}]->(target)
                 WHERE p9.role IS NOT NULL AND p9.role <> ''
                 RETURN collect(DISTINCT p9.role) AS org_roles
             }}
