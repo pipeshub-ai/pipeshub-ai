@@ -3,6 +3,7 @@
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import anyio
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
@@ -79,6 +80,7 @@ class _SharedRedis:
         return True
 
     async def eval(self, _script: str, _keys: int, key: str, token: str) -> int:
+        await asyncio.sleep(0)  # a round trip: where a cancelled scope cancels an unshielded release
         if self.held.get(key) != token:
             return 0
         del self.held[key]
@@ -161,6 +163,25 @@ class TestTheCheckAtCreation:
         graph_provider.get_org_apps.side_effect = asyncio.CancelledError()
         with patch(_GATE, AsyncMock(return_value=False)), pytest.raises(asyncio.CancelledError):
             await registry._hold_personal_connector_cap("Drive", "personal", "newcomer", "org-1")
+        assert redis.held == {}
+
+    @pytest.mark.asyncio
+    async def test_a_check_its_request_cancels_still_frees_the_lock(self, redis: _SharedRedis) -> None:
+        # The route runs in an anyio task group (the HTTP middleware), which cancels again at every await.
+        registry, graph_provider = _registry([])
+        started = asyncio.Event()
+
+        async def hang(*_a: object, **_k: object) -> list[dict]:
+            started.set()
+            await asyncio.Event().wait()
+            return []
+
+        graph_provider.get_org_apps.side_effect = hang
+        with patch(_GATE, AsyncMock(return_value=False)):
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(registry._hold_personal_connector_cap, "Drive", "personal", "newcomer", "org-1")
+                await started.wait()
+                tg.cancel_scope.cancel()
         assert redis.held == {}
 
     @pytest.mark.asyncio

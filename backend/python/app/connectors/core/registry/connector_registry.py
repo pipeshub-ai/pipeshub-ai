@@ -8,6 +8,7 @@ from inspect import isawaitable, isclass
 from typing import Any, cast
 from uuid import uuid4
 
+import anyio
 from fastapi import HTTPException
 
 from app.config.constants.arangodb import (
@@ -587,13 +588,15 @@ class ConnectorRegistry:
         )
 
         async def release() -> None:
-            try:
-                await lock.release()
-            except Exception as exc:
-                self.logger.warning("Personal connector cap lock not released (it expires): %s", exc)
-            finally:
-                with contextlib.suppress(Exception):
-                    await redis.aclose()
+            # Shielded: a cancelled request (anyio, as the HTTP middleware runs it) cancels again at every await.
+            with anyio.CancelScope(shield=True):
+                try:
+                    await lock.release()
+                except Exception as exc:
+                    self.logger.warning("Personal connector cap lock not released (it expires): %s", exc)
+                finally:
+                    with contextlib.suppress(Exception):
+                        await redis.aclose()
 
         try:
             for _ in range(_CAP_LOCK_TRIES):
