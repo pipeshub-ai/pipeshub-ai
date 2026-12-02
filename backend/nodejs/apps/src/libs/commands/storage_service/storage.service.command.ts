@@ -12,7 +12,7 @@ export interface StorageCommandOptions {
 }
 
 export class StorageServiceCommand extends BaseCommand<Response> {
-  private method: HttpMethod;
+  protected readonly method: HttpMethod;
   private body?: any;
 
   constructor(options: StorageCommandOptions) {

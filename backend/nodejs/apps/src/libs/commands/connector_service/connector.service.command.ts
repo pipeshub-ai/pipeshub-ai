@@ -28,7 +28,7 @@ const isTimeout = (error: unknown): boolean =>
   (error as { name?: unknown } | null)?.name === 'TimeoutError';
 
 export class ConnectorServiceCommand<T> extends BaseCommand<ConnectorServiceResponse<T>> {
-  private method: HttpMethod;
+  protected readonly method: HttpMethod;
   private body?: any;
   private timeoutMs?: number;
   private retries: number;

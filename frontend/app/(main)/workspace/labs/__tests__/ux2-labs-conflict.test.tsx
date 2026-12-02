@@ -12,6 +12,8 @@ import { i18n } from '@/lib/i18n';
 import LabsPage from '../page';
 import { labsChanges, useLabsStore } from '../store';
 import { isLabsChanged, type AvailableFlag } from '../api';
+import { useToastStore } from '@/lib/store/toast-store';
+import { refusal } from '../../__tests__/refusal';
 
 vi.mock('@/lib/api', () => ({
   apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
@@ -110,5 +112,24 @@ describe('Labs when someone else saved first (UX2 LC-8)', () => {
       expected: { featureFlags: { ENABLE_MCP: true } },
     });
     await waitFor(() => expect(screen.queryByTestId('labs-conflict')).toBeNull());
+  });
+
+  it("says why any other refusal failed: the save is a quiet call, so this toast carries the server's reason, with Try again", async () => {
+    useToastStore.getState().clearAll();
+    page();
+    fireEvent.click(await screen.findByRole('switch', { name: 'Enable MCP Servers' }));
+    post.mockRejectedValueOnce(refusal(403, 'Labs settings are managed by your platform admin'));
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+
+    await waitFor(() => {
+      const shown = useToastStore.getState().toasts.filter((t) => !t.isExiting);
+      expect(shown).toHaveLength(1);
+      expect(shown[0]).toMatchObject({
+        variant: 'error',
+        title: 'Failed updating labs settings',
+        description: 'Labs settings are managed by your platform admin. Reference: req-e9e',
+        action: { label: 'Please try again' },
+      });
+    });
   });
 });

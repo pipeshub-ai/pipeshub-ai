@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { Button, Code, Dialog, Flex, Select, Switch, Text, TextArea } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { AIModelsApi } from '../api';
 import { resolveConnectionSecretError } from '../resolve-model-config-save-error';
 import type {
@@ -111,7 +112,7 @@ export function IdentityForwardingDialog({ model, onClose, onSaved }: IdentityFo
       );
     } catch (err: unknown) {
       setPreview(null);
-      setError(err instanceof Error ? err.message : t('workspace.aiModels.identity.previewFailed'));
+      setError(getUserFacingErrorMessage(err, t('workspace.aiModels.identity.previewFailed')));
     } finally {
       setPreviewing(false);
     }

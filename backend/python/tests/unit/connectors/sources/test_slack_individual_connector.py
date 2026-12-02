@@ -2605,9 +2605,9 @@ class TestFilterOptions:
         with (
             patch.object(type(c), "_ensure_user_caches_for_filters", new=AsyncMock()),
             patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            pytest.raises(RuntimeError, match="conversations.list cache rebuild failed: bad"),
         ):
-            r2 = await c.get_filter_options("channel_ids")
-        assert r2.success is False
+            await c.get_filter_options("channel_ids")
 
     @pytest.mark.asyncio
     async def test_ensure_user_caches_for_filters_fallback(self):

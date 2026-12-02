@@ -1196,7 +1196,7 @@ async def get_validated_connector_instance(
     )
 
     if not instance:
-        logger.error(f"Connector instance {connector_id} not found or access denied")
+        logger.info(f"Connector instance {connector_id} not found or access denied")
         raise HTTPException(
             status_code=HttpStatusCode.NOT_FOUND.value,
             detail=not_found("This connector")
@@ -5691,7 +5691,7 @@ async def get_connector_instance(
         )
 
         if not connector:
-            logger.error(f"Connector instance {connector_id} not found or access denied")
+            logger.info(f"Connector instance {connector_id} not found or access denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail=not_found("This connector")
@@ -5781,7 +5781,7 @@ async def get_connector_instance_config(
             is_admin=is_admin
         )
         if not instance:
-            logger.error(f"Connector instance {connector_id} not found or access denied")
+            logger.info(f"Connector instance {connector_id} not found or access denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail=not_found("This connector")
@@ -6745,7 +6745,7 @@ async def update_connector_instance_config(
                         )
 
                         if not shared_oauth_config:
-                            logger.error(f"OAuth config {oauth_config_id} not found or access denied")
+                            logger.info(f"OAuth config {oauth_config_id} not found or access denied")
                             raise HTTPException(
                                 status_code=HttpStatusCode.NOT_FOUND.value,
                                 detail=f"OAuth config {oauth_config_id} not found or access denied"
@@ -7007,7 +7007,7 @@ async def update_connector_instance_name(
             is_admin=is_admin
         )
         if not instance:
-            logger.error(f"Connector instance {connector_id} not found or access denied")
+            logger.info(f"Connector instance {connector_id} not found or access denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail=not_found("This connector")
@@ -7210,7 +7210,7 @@ async def _get_and_validate_connector_instance(
     )
 
     if not instance:
-        logger.error(f"Connector instance {connector_id} not found or access denied")
+        logger.info(f"Connector instance {connector_id} not found or access denied")
         raise HTTPException(
             status_code=HttpStatusCode.NOT_FOUND.value,
             detail=not_found("This connector")
@@ -9162,7 +9162,7 @@ async def toggle_connector_instance(
             is_admin=is_admin
         )
         if not instance:
-            logger.error(f"Connector instance {connector_id} not found or access denied")
+            logger.info(f"Connector instance {connector_id} not found or access denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail=not_found("This connector")
@@ -9484,7 +9484,7 @@ async def delete_connector_instance(
         )
 
         if not instance:
-            logger.error(f"Connector instance {connector_id} not found or access denied")
+            logger.info(f"Connector instance {connector_id} not found or access denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail=not_found("This connector")
@@ -9876,7 +9876,7 @@ async def check_connector_connection(connector_type: str, request: Request) -> d
         # An instance keeps its own scope: a member's personal connector stays personal.
         scope = instance.get("scope") or ConnectorScope.PERSONAL.value
         config_service = resolve_config_service(container, org_id)
-        saved = await config_service.get_config(_get_config_path_for_instance(connector_id)) or {}
+        saved = await await_or_503(read_oauth_config(config_service, _get_config_path_for_instance(connector_id)))
         stored_auth = _auth_section(cast(object, saved))
         # The auth type is fixed once a connector exists: the instance's wins.
         fixed_type = instance.get("authType") or stored_auth.get("authType")
@@ -10988,7 +10988,7 @@ async def get_oauth_config_by_id(
 
         # Someone else's own app answers like a missing one.
         if not oauth_config or not oauth_app_usable_by(oauth_config, user_context["user_id"]):
-            logger.error("OAuth config not found or access denied")
+            logger.info("OAuth config not found or access denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail="OAuth config not found or access denied"
@@ -11099,7 +11099,7 @@ async def update_oauth_config(
                 user_context["org_id"],
                 config_id,
             )
-            logger.error("OAuth config not found or access denied")
+            logger.info("OAuth config not found or access denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail="OAuth config not found or access denied"
@@ -11207,7 +11207,7 @@ async def delete_oauth_config(
                 user_context["org_id"],
                 config_id,
             )
-            logger.error("OAuth config not found or access denied")
+            logger.info("OAuth config not found or access denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail="OAuth config not found or access denied"

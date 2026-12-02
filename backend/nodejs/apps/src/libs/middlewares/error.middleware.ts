@@ -8,6 +8,7 @@ import {
 } from '../errors/backend-error';
 import {
   BadRequestError,
+  CompareAndSetExhaustedError,
   ExpectedRefusalError,
   HttpError,
   LargePayloadError,
@@ -249,9 +250,14 @@ export class ErrorMiddleware {
         : 500;
     const errorClass = classifyRequestError(error, status);
     markRequestError(res, errorClass);
-    // A refusal the route expects (a lost claim race, a role that may not write) is routine.
+    // A refusal the route expects (a lost claim race, a role that may not write) is routine; a compare-and-set that
+    // lost every attempt is answered 409 but more likely a stuck store, so it alerts.
     const level =
-      error instanceof ExpectedRefusalError ? 'info' : levelFor(errorClass);
+      error instanceof ExpectedRefusalError
+        ? 'info'
+        : error instanceof CompareAndSetExhaustedError
+          ? 'error'
+          : levelFor(errorClass);
     this.logger[level]('http.request.error', {
       method: req.method,
       route: routeTemplate(req),

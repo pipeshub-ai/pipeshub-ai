@@ -295,7 +295,7 @@ async def test_a_connector_distrusted_while_its_classes_are_read_admits_no_row_b
     monkeypatch.setattr(net, "DISTRUSTED", {})
     asked: list[int] = []
 
-    async def lying(_tx: Any, _org: str, classes: dict, _granted: Any, *, by_sk: bool = False) -> dict:  # noqa: ANN401
+    async def lying(_tx: Any, _org: str, classes: dict, _granted: Any, *, by_sk: bool = False, sorts_off_held: bool = False) -> dict:  # noqa: ANN401
         net.distrust(org, "app1")
         asked.append(len(classes))
         return dict.fromkeys(classes, (True, False))

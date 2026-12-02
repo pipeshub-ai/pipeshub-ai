@@ -89,6 +89,18 @@ export class ConflictError extends HttpError {
   }
 }
 
+/**
+ * A save that lost every compare-and-set attempt to another save. The caller's change was not applied and saving
+ * again applies it, so the answer is a 409; but real contention rarely wins every attempt, while a stuck store does,
+ * so the error middleware logs it at error to keep it alerting. `setting` (a config section such as `slack_bot`) and
+ * `attempts` go in the metadata, never a value.
+ */
+export class CompareAndSetExhaustedError extends ConflictError {
+  constructor(message: string, setting: string, attempts: number) {
+    super(message, { setting, attempts });
+  }
+}
+
 export class PreconditionFailedError extends HttpError {
   constructor(message: string, metadata?: ErrorMetadata) {
     super('PRECONDITION_FAILED', message, 412, metadata);

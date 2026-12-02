@@ -37,6 +37,8 @@ export interface ComposerInputProps {
   onFocus?(): void;
   onBlur?(): void;
   ariaLabel: string;
+  /** What the field also tells assistive tech, unchanged while its visible hint rotates (the hints, in order). */
+  ariaDescription?: string;
   /** Knowledge nodes embedded with `@`. Without `onMentionsChange`, `@` is plain text. */
   mentions?: readonly MentionNode[];
   onMentionsChange?(mentions: MentionNode[]): void;

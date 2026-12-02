@@ -291,7 +291,7 @@ class MessagingEnvConfig:
 
         The drain and the release (``RELEASE_TIMEOUT_S``) must end inside the process monitor's drain wait, so
         every cut-short attempt is finished before Node stops, and that wait plus Node's inside the container's
-        stop grace (compose: 20 + 10 s in a 40 s wait, plus Node's 8 s in a 60 s grace). The rest of the teardown
+        stop grace (compose: 20 + 10 s in a 40 s wait, plus Node's 20 s in a 60 s grace). The rest of the teardown
         (the lease renewer's stop, up to 10 s, then the lifespan) can run past the wait: indexing may exit about
         41 s after the stop, and the connector's drain is then cut short, not the attempts. A deployment with a
         longer grace may raise it: the monitor's wait follows it (Helm: 240 s in a 300 s grace).

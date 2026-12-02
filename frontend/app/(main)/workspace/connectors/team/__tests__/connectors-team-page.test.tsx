@@ -207,7 +207,7 @@ describe('Team connectors page: connectors whose data the whole organization can
     fireEvent.click(within(card).getByRole('button', { name: /Set up/ }));
 
     const dialog = await screen.findByRole('dialog', { name: warningName });
-    expect(within(dialog).getByText(/Community Edition, the S3 connector does not apply permissions/)).toBeTruthy();
+    expect(within(dialog).getByText(/The S3 connector does not apply permissions/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Set up personal connector' }));
     expect(nav.push).toHaveBeenCalledWith('/workspace/connectors/personal/?connectorType=S3');
     expect(useConnectorsStore.getState().isPanelOpen).toBe(false);
