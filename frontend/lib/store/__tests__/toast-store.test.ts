@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast, useToastStore } from '../toast-store';
-import { markApiErrorToast } from '@/lib/api/error-description';
+import { markApiErrorToast, markErrorToasted } from '@/lib/api/error-description';
 
 const find = (id: string) => useToastStore.getState().toasts.find((t) => t.id === id);
 
@@ -385,6 +385,41 @@ describe("a bare error toast right after the API client's error toast", () => {
       title: 'Failed to rename project',
       description: 'A project named Ops already exists. Reference: r1',
     });
+  });
+
+  it("keeps the caller's icon and duration: null keeps it up", () => {
+    const id = apiToast();
+    expect(toast.error('Failed to rename project', { duration: null, icon: 'folder' })).toBe(id);
+    vi.advanceTimersByTime(60_000);
+    expect(showing()).toHaveLength(1);
+    expect(showing()[0]).toMatchObject({ id, title: 'Failed to rename project', icon: 'folder', duration: null });
+  });
+
+  it("keeps the caller's own duration for a fold", () => {
+    const id = apiToast();
+    toast.error('Failed to rename project', { duration: 10_000 });
+    vi.advanceTimersByTime(9_000);
+    expect(showing().map((t) => t.id)).toEqual([id]);
+    vi.advanceTimersByTime(1_001);
+    expect(showing()).toEqual([]);
+  });
+
+  it("toast.promise over the API toast for its error keeps errorOptions' icon and duration", async () => {
+    let fail: (e: unknown) => void = () => {};
+    const work = toast.promise(new Promise((_, reject) => { fail = reject; }), {
+      loading: 'Renaming…',
+      success: 'Renamed',
+      error: 'Failed to rename project',
+      errorOptions: { duration: null, icon: 'folder' },
+    });
+    const err = new Error('conflict');
+    const apiId = apiToast();
+    markErrorToasted(err, apiId);
+    fail(err);
+    await expect(work).rejects.toThrow('conflict');
+    vi.advanceTimersByTime(60_000);
+    expect(showing()).toHaveLength(1);
+    expect(showing()[0]).toMatchObject({ id: apiId, title: 'Failed to rename project', icon: 'folder', duration: null });
   });
 
   it.each([

@@ -82,12 +82,14 @@ describe('toastApiFailure', () => {
     expect(shown()[0]).toMatchObject({ title: "Couldn't rename the project", description: 'Check the name and try again.' });
   });
 
-  it('says nothing more once the API toast has gone: it was already said', async () => {
+  it("once the API toast has gone: the caller's title with the server's reason again", async () => {
     const err = await failedCall();
     toast.dismissAll();
 
-    expect(toastApiFailure(err, "Couldn't rename the project")).toBeUndefined();
-    expect(shown()).toEqual([]);
+    expect(toastApiFailure(err, "Couldn't rename the project")).toEqual(expect.any(String));
+    expect(shown()).toEqual([
+      { variant: 'error', title: "Couldn't rename the project", description: `${REASON}. Reference: req-42` },
+    ]);
   });
 
   it('a repeat of the same failure, while its toast shows, retitles that toast', async () => {
@@ -184,6 +186,21 @@ describe('withToast with a string error', () => {
 
     expect(useToastStore.getState().toasts.filter((t) => !t.isExiting).map((t) => [t.variant, t.title])).toEqual([
       ['error', 'Failed to rename project'],
+    ]);
+  });
+
+  it("once the API toast has gone: the title with the server's reason, as toastApiFailure", async () => {
+    const err = await failedCall();
+    toast.dismissAll();
+
+    await withToast(() => Promise.reject(err), {
+      loading: 'Renaming…',
+      success: 'Renamed',
+      error: 'Failed to rename project',
+    });
+
+    expect(shown()).toEqual([
+      { variant: 'error', title: 'Failed to rename project', description: `${REASON}. Reference: req-42` },
     ]);
   });
 
