@@ -488,7 +488,7 @@ async def _read_session_end(config_service: ConfigurationService, key: str) -> o
             config_service.get_config(key, use_cache=False, raise_on_error=True, keep_in_cache=False),
             timeout=SESSION_ENDED_READ_TIMEOUT_SECONDS,
         )
-    except Exception as exc:  # noqa: BLE001 - a timeout or any store failure is "cannot confirm"
+    except Exception as exc:  # a timeout or any store failure is "cannot confirm"
         raise _unconfirmed() from exc
 
 
