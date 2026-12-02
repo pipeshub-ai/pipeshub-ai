@@ -3,7 +3,8 @@
 A connector limited while the install was unlicensed (``accessLimit``) is lifted only by a full sync with a licence
 (``DataSourceEntitiesProcessor.lift_access_limit``). Without this, a MANUAL connector stayed limited until someone ran
 it. ``watch_licence`` notices the licence becoming valid and queues those full syncs through the queue the concurrency
-limit already uses (``EventService._mark_queued``'s fields, released by ``drain_queued_syncs``).
+limit already uses (``EventService._mark_queued``'s fields, released by ``drain_queued_syncs``). When the licence
+lapses, it limits those connectors at once (``limit_gated_connectors``) instead of at each one's next sync start.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import functools
 import logging
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import AppStatus, CollectionNames
+from app.config.constants.arangodb import AppStatus, CollectionNames, PermissionModel
 from app.connectors.core.base.data_processor.permission_sync_gate import (
     LICENCE_MAX_AGE_SECONDS,
     gated,
@@ -27,6 +28,7 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
+    from app.connectors.core.base.data_store.data_store import DataStoreProvider
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 
@@ -84,7 +86,12 @@ async def _queue_org(
         if updates is None:
             continue
         try:
-            await graph_provider.update_node(cid, CollectionNames.APPS.value, updates)
+            # Only over the status read above: a sync that started since keeps its status and is judged on the next pass.
+            if not await graph_provider.update_node_fields_if_match(
+                cid, CollectionNames.APPS.value, updates, {"status": app.get("status")},
+            ):
+                watched.append(cid)
+                continue
             if "status" in updates:
                 tries[cid] = tries.get(cid, 0) + 1
                 queued.append(cid)
@@ -154,25 +161,72 @@ async def publish_connector_states(
         return last
 
 
+async def limit_gated_connectors(
+    graph_provider: IGraphDBProvider, data_store: DataStoreProvider, config_service: ConfigurationService,
+    logger: logging.Logger,
+) -> bool:
+    """When the licence lapses: limit every company-wide connector that copies access (``gated``) and is not limited
+    yet, by the rule a sync start applies (``limit_unlicensed``), so grants the source has since withdrawn stop
+    deciding access now rather than at the connector's next sync start. Returns whether every one was limited."""
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
+
+    failed: list[str] = []
+
+    async def _org(org_id: str) -> None:
+        apps = [
+            app for app in await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True) or []
+            if gated(app) and not (app.get("accessLimit") and app.get("permissionModel") == PermissionModel.APP_LEVEL.value)
+        ]
+        if not apps:
+            return
+        # Built only for the write and its refreshes, as the startup sweep does; never initialized, so it publishes nothing.
+        processor = DataSourceEntitiesProcessor(logger, data_store, config_service)
+        processor.org_id = org_id
+        for app in apps:
+            cid = app.get("_key") or app.get("id")
+            try:
+                await processor.limit_unlicensed(cid, app)
+            except Exception as e:
+                failed.append(cid)
+                error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="licence_lapse",
+                                        target_connector_id=cid)
+
+    failed_orgs = await for_each_org(graph_provider, "licence_lapse", _org, logger, active=True, raise_on_error=True)
+    return not failed and not failed_orgs
+
+
 async def watch_licence(
     config_service: ConfigurationService, graph_provider: IGraphDBProvider, logger: logging.Logger,
-    interval_s: float = LICENCE_MAX_AGE_SECONDS,
+    interval_s: float = LICENCE_MAX_AGE_SECONDS, data_store: DataStoreProvider | None = None,
 ) -> None:
     """Every ``interval_s`` (the licence is read at most that often anyway), queue the limited connectors' full syncs
     when the install has become licensed: on the first check after a start, which covers a key entered while this
     process was down, and on every change from unlicensed to licensed. Checks go on while a limited connector is
     still running or queued, or a pass or the licence read failed, so one whose full sync ends with the limit still set
-    is queued again."""
+    is queued again. On a change from licensed to unlicensed, with ``data_store``, it limits the gated connectors
+    (``limit_gated_connectors``), again on later checks until that pass succeeds; an install that starts unlicensed is
+    limited by the registry's startup sweep."""
     done = False
     tries: dict[str, int] = {}
     published: dict[str, Any] | None = None
+    was_licensed = False
+    lapse_owed = False
     while True:
         try:
             if not await permission_sync_licensed(config_service):
+                lapse_owed = lapse_owed or was_licensed
+                was_licensed = False
                 done = False
                 tries.clear()
-            elif not done:
-                done = await queue_limited_full_syncs(graph_provider, logger, tries)
+                if lapse_owed and data_store is not None:
+                    lapse_owed = not await limit_gated_connectors(graph_provider, data_store, config_service, logger)
+            else:
+                was_licensed = True
+                lapse_owed = False
+                if not done:
+                    done = await queue_limited_full_syncs(graph_provider, logger, tries)
         except Exception as e:
             done = False
             error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="licence_lift")
