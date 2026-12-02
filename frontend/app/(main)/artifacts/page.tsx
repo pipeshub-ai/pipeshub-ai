@@ -252,11 +252,12 @@ function ArtifactsPageContent() {
     ArtifactsApi.get(deepLinkId)
       .then((detail) => openPreview(detail))
       .catch((err: unknown) => {
-        // Gone (404) is said plainly; a refusal or a server failure says why it did not open.
-        if (isProcessedError(err) && err.statusCode !== 404 && err.statusCode !== 410) {
-          toastApiFailure(err, t('artifacts.openFailed'));
-        } else {
+        // Gone is said plainly only when the server said so (404/410); anything
+        // else (a refusal, a server failure, our own error) says it did not open.
+        if (isProcessedError(err) && (err.statusCode === 404 || err.statusCode === 410)) {
           toast.error(t('artifacts.notAvailable'));
+        } else {
+          toastApiFailure(err, t('artifacts.openFailed'));
         }
       });
   }, [deepLinkId, searchParams, hydrateFromUrl, router, openPreview, t]);

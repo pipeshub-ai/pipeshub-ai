@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
+import { isProcessedError } from '@/lib/api/api-error';
+import { describeFailure } from '@/lib/api/error-description';
 import { i18n } from '@/lib/i18n';
 import { WebSearchApi } from '../../../workspace/web-search/api';
 import type { ConfiguredWebSearchProvider } from '../../../workspace/web-search/types';
@@ -26,8 +27,9 @@ export function useWebSearchConfig(enabled: boolean = true): UseWebSearchConfigR
       const config = await WebSearchApi.getConfig();
       setConfiguredProviders(config.providers);
     } catch (e) {
-      // The server's reason when it wrote one for a reader; ProcessedError is not an Error, so `.message` never reached here.
-      setError(getUserFacingErrorMessage(isProcessedError(e) ? e : null, i18n.t('agentBuilder.webSearchLoadFailed')));
+      // The server's reason when it wrote one for a reader, with the reference an admin can find it by;
+      // for our own error, only the generic line.
+      setError(describeFailure(isProcessedError(e) ? e : null, i18n.t('agentBuilder.webSearchLoadFailed')));
     } finally {
       setLoading(false);
     }

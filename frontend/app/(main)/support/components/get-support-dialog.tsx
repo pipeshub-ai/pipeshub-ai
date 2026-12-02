@@ -7,7 +7,6 @@ import { Box, Button, Dialog, Flex, IconButton, Spinner, Text, Tooltip, Visually
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { isProcessedError } from '@/lib/api';
-import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { asSentence, describeFailure } from '@/lib/api/error-description';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { getRecentErrors, installRecentErrorRecorder, type RecentError } from '@/lib/support/recent-errors';
@@ -245,7 +244,7 @@ function SupportDialog() {
         setFinished({ kind: 'limit', mail: buildMail(null) });
       } else if (status === 400 || status === 413) {
         // Something in the request to fix (a file too big, a missing field): the server says what.
-        setSendError(getUserFacingErrorMessage(error, t('support.errors.send')));
+        setSendError(describeFailure(error, t('support.errors.send')));
       } else {
         // The server could not take it: say why when it said so for a reader, and offer email instead.
         const reason = isProcessedError(error) ? describeFailure(error) : '';

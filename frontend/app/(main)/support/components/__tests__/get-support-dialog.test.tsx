@@ -292,7 +292,7 @@ describe('GetSupportDialog', { timeout: 15000 }, () => {
 
   it('lets the person email support when the server cannot take the request at all', async () => {
     mocks.getContext.mockResolvedValue(context(true));
-    mocks.submit.mockRejectedValue({ statusCode: 503, message: 'Service unavailable' });
+    mocks.submit.mockRejectedValue({ type: 'SERVER_ERROR', statusCode: 503, message: 'Service unavailable' });
     renderAndOpen();
     await chooseArea('other');
     typeDescription('Something is off here');
@@ -310,7 +310,7 @@ describe('GetSupportDialog', { timeout: 15000 }, () => {
 
   it('sends an edited request under a new key, and an unchanged retry under the same one', async () => {
     mocks.getContext.mockResolvedValue(context(true));
-    mocks.submit.mockRejectedValue({ statusCode: 503, message: 'Service unavailable' });
+    mocks.submit.mockRejectedValue({ type: 'SERVER_ERROR', statusCode: 503, message: 'Service unavailable' });
     renderAndOpen();
     await chooseArea('other');
     typeDescription('Something is off here');
@@ -329,29 +329,38 @@ describe('GetSupportDialog', { timeout: 15000 }, () => {
     expect(third).not.toBe(first);
   });
 
-  it.each([400, 413])('shows the server message for a %i refusal and offers no email detour for it', async (statusCode) => {
+  it.each([400, 413])('shows the server message and its reference for a %i refusal and offers no email detour for it', async (statusCode) => {
     mocks.getContext.mockResolvedValue(context(true));
-    mocks.submit.mockRejectedValue({ statusCode, message: 'Attachments can total up to 8 MB' });
+    mocks.submit.mockRejectedValue({
+      type: 'VALIDATION_ERROR',
+      statusCode,
+      message: 'Attachments can total up to 8 MB',
+      requestId: 'req-8',
+    });
     renderAndOpen();
     await chooseArea('other');
     typeDescription('Something is off here');
 
     fireEvent.click(screen.getByRole('button', { name: 'support.send' }));
 
-    await screen.findByText('Attachments can total up to 8 MB');
+    await screen.findByText('Attachments can total up to 8 MB. Reference: req-8');
     expect(screen.queryByRole('button', { name: /support.errors.emailInstead/ })).toBeNull();
   });
 
   it('never shows technical text for a 400: the generic line instead', async () => {
     mocks.getContext.mockResolvedValue(context(true));
-    mocks.submit.mockRejectedValue({ statusCode: 400, message: "TypeError: Cannot read properties of undefined (reading 'files')" });
+    mocks.submit.mockRejectedValue({
+      type: 'VALIDATION_ERROR',
+      statusCode: 400,
+      message: "TypeError: Cannot read properties of undefined (reading 'files')",
+    });
     renderAndOpen();
     await chooseArea('other');
     typeDescription('Something is off here');
 
     fireEvent.click(screen.getByRole('button', { name: 'support.send' }));
 
-    await screen.findByText('support.errors.send');
+    await screen.findByText('Support.errors.send.');
     expect(screen.queryByText(/TypeError/)).toBeNull();
   });
 
