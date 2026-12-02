@@ -30636,7 +30636,7 @@ components:
           type: string
         state:
           type: string
-          enum: [empty, syncing, indexing, ready, partial, failed, stuck]
+          enum: [empty, syncing, indexing, ready, partial, failed, stuck, unreadable]
         commit:
           $ref: '#/components/schemas/LocalRepoCommit'
         note:
@@ -30644,7 +30644,11 @@ components:
           description: Present when the state is `partial`; says how many files failed to index.
         error:
           type: string
-          description: Why the state is `failed` or `stuck`.
+          description: Why the state is `failed`, `stuck` or `unreadable`.
+        reasonCode:
+          type: string
+          enum: [state_unreadable]
+          description: Present when the state is `unreadable` (the repository's stored state is damaged or was written by a newer release). In the list, such a repository has only `repoKey`, `state`, `error` and `reasonCode`; `DELETE` removes it.
         generation:
           type: integer
         syncedGeneration:
@@ -74999,7 +75003,11 @@ paths:
         '403':
           description: The token lacks the required scope
         '409':
-          description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`)
+          description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`), or its stored state is damaged or was written by a newer release (`state_unreadable`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '411':
           description: The request has no Content-Length (a chunked body)
         '413':
@@ -75035,6 +75043,12 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user
+        '409':
+          description: The repository's stored state is damaged or was written by a newer release (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
     delete:
       tags:
         - Local Repositories
@@ -75140,6 +75154,12 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user
+        '409':
+          description: The repository's stored state is damaged or was written by a newer release (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '413':
           description: Too many manifest entries (`too_many_entries`, with `detail.limit`), or a body over the size limit (`body_too_large`)
           content:
@@ -75218,6 +75238,12 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user
+        '409':
+          description: The repository's stored state is damaged or was written by a newer release (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '413':
           description: |
             Two different refusals. A batch of more than `limits.maxBatchFiles` files, a batch of several files over `limits.maxBatchBytes` (one
@@ -75302,6 +75328,12 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user
+        '409':
+          description: The repository's stored state is damaged or was written by a newer release (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
           description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`.
           headers:

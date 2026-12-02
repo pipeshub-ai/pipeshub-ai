@@ -717,7 +717,7 @@ def test_the_list_marks_a_damaged_repository_and_still_lists_the_others(world):
     r = world.c.get("/api/v1/local-repos")
     assert r.status_code == 200, r.text
     by_key = {x["repoKey"]: x for x in r.json()["repos"]}
-    assert by_key[KEY]["state"] == "unreadable" and by_key[KEY]["error"]["reasonCode"] == "state_unreadable"
+    assert by_key[KEY]["state"] == "unreadable" and by_key[KEY]["reasonCode"] == "state_unreadable"
     assert by_key[other].get("name") == "shop"
 
 
@@ -731,3 +731,43 @@ def test_a_damaged_repository_can_be_deleted(world, table):
     assert r.status_code == 202, r.text
     assert not store_mod.Repo("org1", "u1", KEY).dir.exists()
     world.graph_module.delete_connector_instance.assert_awaited()  # its connector went with it (named by repo.json)
+
+
+def test_the_status_of_a_repository_another_request_is_changing_is_a_503_the_client_retries(world, monkeypatch):
+    _pushed(world, KEY)
+
+    def busy(self):
+        raise store.StoreError("repository_busy")
+
+    monkeypatch.setattr(store.Repo, "file_count", busy)
+    r = world.c.get(f"/api/v1/local-repos/{KEY}")
+    assert r.status_code == 503 and r.headers["Retry-After"] == "5"
+    assert r.json()["detail"]["reasonCode"] == "repository_busy"
+
+
+def test_the_list_item_of_a_damaged_repository_is_a_local_repo_status_of_the_spec(world):
+    from pathlib import Path
+
+    import jsonschema
+    import yaml
+
+    spec_path = next(p for p in Path(__file__).resolve().parents if (p / "nodejs").is_dir()) / "nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml"
+    spec = yaml.safe_load(spec_path.read_text("utf-8"))
+    _pushed(world, KEY)
+    _damage(world, KEY, "meta")
+    item = world.c.get("/api/v1/local-repos").json()["repos"][0]
+
+    def resolve(node):
+        if isinstance(node, dict):
+            if "$ref" in node:
+                return resolve(spec["components"]["schemas"][node["$ref"].rsplit("/", 1)[1]])
+            return {k: resolve(v) for k, v in node.items() if k != "nullable"}
+        if isinstance(node, list):
+            return [resolve(v) for v in node]
+        return node
+
+    jsonschema.validate(item, resolve(spec["components"]["schemas"]["LocalRepoStatus"]))
+    assert item["state"] == "unreadable" and isinstance(item["error"], str) and item["reasonCode"] == "state_unreadable"
+    for path, op in (("/local-repos/{repoKey}", "get"), ("/local-repos/{repoKey}", "put"), ("/local-repos/{repoKey}/manifest", "post"),
+                     ("/local-repos/{repoKey}/files", "put"), ("/local-repos/{repoKey}/commit", "post")):
+        assert "409" in spec["paths"][path][op]["responses"], (path, op)

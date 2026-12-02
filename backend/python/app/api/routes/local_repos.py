@@ -325,7 +325,7 @@ async def _status(request: Request, repo: store.Repo, *, with_limits: bool = Fal
     """The repository's status. ``commit`` is the state of the build that publishes the pushed files; while one is pending or has failed the
     legacy ``state`` says so (``syncing``, ``failed``), never ``ready`` or ``stuck``, so a client that polls ``state`` keeps polling."""
     out = await _status_of_sync(request, repo, with_limits=with_limits)
-    commit = await asyncio.to_thread(repo.commit_status)
+    commit = await _guarded(repo.commit_status)
     out["commit"] = commit
     if commit["epoch"] > commit["committedEpoch"]:
         if commit["state"] == "failed":
@@ -338,8 +338,8 @@ async def _status(request: Request, repo: store.Repo, *, with_limits: bool = Fal
 
 async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bool = False) -> dict[str, Any]:
     org_id, user_id = _caller(request)
-    meta = await asyncio.to_thread(repo.meta)
-    file_count = await asyncio.to_thread(repo.file_count)
+    meta = await _guarded(repo.meta)
+    file_count = await _guarded(repo.file_count)
     generation, committed_at = int(meta.get("generation", 0)), int(meta.get("committedAt", 0))
     out: dict[str, Any] = {
         "repoKey": repo.key, "name": meta.get("name"), "connectorId": meta.get("connectorId"), "generation": generation,
@@ -547,7 +547,7 @@ async def list_repos(request: Request) -> dict[str, Any]:
         except store.StoreError as exc:
             if exc.reason != "state_unreadable":
                 raise
-            repos.append({"repoKey": k, "state": "unreadable", "error": {"reasonCode": "state_unreadable", "message": UNREADABLE["message"]}})  # one damaged repository does not hide the others
+            repos.append({"repoKey": k, "state": "unreadable", "error": UNREADABLE["message"], "reasonCode": "state_unreadable"})  # one damaged repository does not hide the others
     return {"repos": repos}
 
 
