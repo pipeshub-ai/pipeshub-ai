@@ -3856,6 +3856,7 @@
         "syncStartedLongDescription": "This may take a few minutes. You'll be notified when it's done.",
         "syncError": "Failed to start sync",
         "refreshInstancesError": "कनेक्टर इंस्टेंस रीफ़्रेश नहीं हो सके",
+        "connectorListsName": "कनेक्टर सूची",
         "configLoadError": "Failed to load connector configuration",
         "createError": "Failed to create connector",
         "createSuccess": "कनेक्टर इंस्टेंस '{{name}}' सफलतापूर्वक बनाया गया",
@@ -3867,7 +3868,11 @@
         "syncTurnedOn": "{{name}} के लिए सिंक चालू है",
         "syncTurnedOff": "{{name}} के लिए सिंक बंद है",
         "syncToggleFailed": "{{name}} का सिंक नहीं बदला जा सका",
-        "syncToggleFailedDescription": "फिर से कोशिश करें। अगर यह बार-बार विफल हो, तो कनेक्टर की सेटिंग जाँचें।"
+        "syncToggleFailedDescription": "फिर से कोशिश करें। अगर यह बार-बार विफल हो, तो कनेक्टर की सेटिंग जाँचें।",
+        "fullSyncError": "पूरा सिंक शुरू नहीं हो सका",
+        "stopSyncError": "सिंक रोका नहीं जा सका",
+        "reindexFailedError": "विफल रिकॉर्ड पुनः इंडेक्स नहीं हो सके",
+        "manualIndexError": "मैन्युअल इंडेक्सिंग शुरू नहीं हो सकी"
       },
       "tabs": {
         "authenticate": "प्रमाणित करें",
@@ -4006,7 +4011,8 @@
         "oauthAppNameHelperPersonal": "केवल आप इस OAuth ऐप को देख और उपयोग कर सकते हैं। आप इसे इस प्रकार के अपने अन्य कनेक्टर के लिए फिर से चुन सकते हैं।",
         "oauthAppYours": "{{name}} · आपकी",
         "oauthAppNameRequired": "Enter a name for the new OAuth app.",
-        "oauthAppChangeReauthWarning": "Changing the OAuth app or its credentials will require you to authenticate your connector again."
+        "oauthAppChangeReauthWarning": "Changing the OAuth app or its credentials will require you to authenticate your connector again.",
+        "oauthAppsLoadError": "इस कनेक्टर के OAuth ऐप लोड नहीं हो सके।"
       },
       "docSection": {
         "title": "सेटअप गाइड",
