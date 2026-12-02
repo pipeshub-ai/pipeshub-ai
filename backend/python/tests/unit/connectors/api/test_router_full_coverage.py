@@ -31,6 +31,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
+from fastapi.responses import Response
 
 from tests.support.config_double import bridge_cas
 
@@ -217,7 +218,7 @@ class TestStreamArtifactFromStorage:
         cs.get_config = AsyncMock(return_value={"storage": {"endpoint": "http://store"}})
 
         with patch(f"{_ROUTER}.generate_jwt", new_callable=AsyncMock, return_value="tok"), \
-             patch(f"{_ROUTER}.make_api_call", new_callable=AsyncMock, return_value={"data": b"imgbytes"}):
+             patch(f"{_ROUTER}.relay_stored_file", new_callable=AsyncMock, return_value=Response(content=b"imgbytes")):
             result = await _stream_artifact_from_storage(record, "o1", cs)
         assert result.body == b"imgbytes"
 
@@ -231,10 +232,10 @@ class TestStreamArtifactFromStorage:
         cs.get_config = AsyncMock(return_value={"storage": {"endpoint": "http://store"}})
 
         with patch(f"{_ROUTER}.generate_jwt", new_callable=AsyncMock, return_value="tok"), \
-             patch(f"{_ROUTER}.make_api_call", new_callable=AsyncMock,
-                   return_value={"data": {"data": [65, 66, 67]}}):
+             patch(f"{_ROUTER}.relay_stored_file", new_callable=AsyncMock, return_value=Response(content=b"ABC")) as relay:
             result = await _stream_artifact_from_storage(record, "o1", cs)
         assert result.body == b"ABC"
+        assert relay.await_args.args[0].endswith("/api/v1/document/internal/ext-1/buffer")
 
     @pytest.mark.asyncio
     async def test_pdf_conversion_path(self):

@@ -1310,7 +1310,11 @@ describe('AI Model Registry Proxy Routes', () => {
       mockReq.params = { providerId: 'unknown' }
       await handler(mockReq, mockRes, mockNext)
 
-      expect(mockRes.status.calledWith(404)).to.be.true
+      // Answered by the error middleware, in the envelope, with the status and words kept.
+      expect(mockRes.json.called).to.be.false
+      const passed = mockNext.firstCall.args[0]
+      expect(passed.statusCode).to.equal(404)
+      expect(passed.message).to.equal("Provider 'unknown' not found")
     })
   })
 

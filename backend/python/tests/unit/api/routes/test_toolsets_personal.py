@@ -24,6 +24,7 @@ from app.api.routes.toolset_resolvers import (
 )
 from app.config.configuration_service import ConfigStoreUnavailable
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.env_flags import CONTROL_PLANE_CREDENTIALS
 from app.utils.url_fetcher import FetchError
 from tests.support.bound_org import bind_test_org
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
@@ -111,7 +112,7 @@ def _as(store: FakeConfigService, user_id: str, body: dict[str, Any] | None = No
 
 class _RecordDeleteAnswersFalse(FakeConfigService):
     """Deleting alice-jira's record answers False: ``removed`` says whether it really went (etcd: a delete
-    retried after its answer was lost); ``unreadable`` fails the read-back that checks."""
+    retried after its answer was lost); ``unreadable`` fails the read-back that checks, after the delete."""
 
     RECORD = USER_PATH.format("u-alice", "alice-jira")
 
@@ -402,13 +403,18 @@ class TestTheOwnerManagesIt:
         assert await _status(toolsets.delete_toolset_instance("alice-jira", _as(store, "u-alice"), config_service=store)) == 500
         assert RULES_PATH.format("alice-jira") in store.data
 
-    async def test_deleting_it_when_the_check_cannot_read_raises_and_keeps_its_rules(self) -> None:
+    async def test_deleting_it_when_the_check_cannot_read_is_503_and_keeps_its_rules(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv(CONTROL_PLANE_CREDENTIALS, raising=False)
         store = _RecordDeleteAnswersFalse(
             _store(**{RULES_PATH.format("alice-jira"): {"tools": {}}}), removed=False, unreadable=True,
         )
 
-        with pytest.raises(ConnectionError):
+        with pytest.raises(HTTPException) as exc:
             await toolsets.delete_toolset_instance("alice-jira", _as(store, "u-alice"), config_service=store)
+        assert exc.value.status_code == 503
+        assert exc.value.headers == {"Retry-After": "5"}
         assert RULES_PATH.format("alice-jira") in store.data
 
     async def test_a_new_one_is_found_by_its_id_without_listing_anyones(self) -> None:

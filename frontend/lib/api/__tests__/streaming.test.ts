@@ -4,6 +4,8 @@
  * the message a person reads when a stream fails. Only `fetch` is faked.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { i18n } from '@/lib/i18n';
+import deDE from '@/lib/i18n/locales/de-DE.json';
 import {
   installMemoryStorage,
   abortError,
@@ -21,6 +23,12 @@ vi.mock('@/config', async () => {
   return { useAuthStore: auth.useAuthStore, logoutAndRedirect: () => logoutAndRedirect() };
 });
 
+// One attempt per refresh here; the retry cycle has its own tests in session-check-retry.test.ts.
+vi.mock('../refresh-retry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../refresh-retry')>()),
+  REFRESH_MAX_TOTAL_WAIT_MS: 0,
+}));
+
 const { useAuthStore } = await import('@/config');
 const {
   streamSSERequest,
@@ -31,7 +39,8 @@ const {
   UploadHttpError,
   UPLOAD_STALLED_MESSAGE,
 } = await import('../streaming');
-const { CHAT_STREAM_ERROR_MESSAGES, STREAM_ERROR_MESSAGES, StreamIdleError, busyStreamMessage } = await import('../stream-errors');
+const { CHAT_STREAM_ERROR_MESSAGES, STREAM_ERROR_MESSAGES, StreamIdleError } = await import('../stream-errors');
+const { busyMessage } = await import('../api-error');
 const { REFRESH_TOKEN_ENDPOINT } = await import('../token-refresh');
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -249,13 +258,48 @@ describe('token handshake before a stream', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1); // the stream itself was never requested
     expect(sink.errors.map((e) => e.message)).toEqual([STREAM_ERROR_MESSAGES.sessionExpired]);
   });
+
+  it.each([
+    ['streamSSERequest', (sink: ReturnType<typeof collect>) => streamSSERequest('/s', {}, sink)],
+    ['streamSSEUpload', (sink: ReturnType<typeof collect>) => streamSSEUpload('/s', new FormData(), sink)],
+    ['streamSSEGet', (sink: ReturnType<typeof collect>) => streamSSEGet('/s', sink)],
+  ])('%s does not stream as another account when the refresh hands one over', async (_name, start) => {
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    const mine = jwtExpiringIn(30, { userId: 'u1', orgId: 'o1' });
+    useAuthStore.setState({ accessToken: mine });
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { accessToken: jwtExpiringIn(3600, { userId: 'u2', orgId: 'o1' }) }));
+
+    const sink = collect();
+    await start(sink);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1); // the refresh only; the stream was never requested
+    expect(sink.errors).toEqual([]);
+    expect(useAuthStore.getState().accessToken).toBe(mine);
+    expect(assign).toHaveBeenCalledWith('/chat/');
+    expect(logoutAndRedirect).not.toHaveBeenCalled();
+  });
+
+  it('keeps the person signed in and streams with the token it has when the refresh gets no answer', async () => {
+    const old = jwtExpiringIn(30);
+    useAuthStore.setState({ accessToken: old });
+    fetchMock.mockResolvedValueOnce(jsonResponse(503, {})).mockResolvedValueOnce(sseResponse([sseFrame('ok', {})]));
+
+    const sink = collect();
+    await streamSSERequest('/s', {}, sink);
+
+    expect(logoutAndRedirect).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(requestHeaders(1).Authorization).toBe(`Bearer ${old}`);
+    expect(sink.events).toHaveLength(1);
+  });
 });
 
 describe('what a person reads when the chat stream fails', () => {
   it.each([
     ['401', jsonResponse(401, { message: 'jwt expired' }), CHAT_STREAM_ERROR_MESSAGES.sessionExpired],
-    ['429 with Retry-After', jsonResponse(429, {}, { 'retry-after': '7' }), busyStreamMessage(7)],
-    ['503 without a hint', jsonResponse(503, {}), busyStreamMessage()],
+    ['429 with Retry-After', jsonResponse(429, {}, { 'retry-after': '7' }), busyMessage(7)],
+    ['503 without a hint', jsonResponse(503, {}), busyMessage()],
     ['403 with a readable reason', jsonResponse(403, { message: 'This agent was shared with view-only access.' }), 'This agent was shared with view-only access.'],
     ['403 with no reason', jsonResponse(403, {}), CHAT_STREAM_ERROR_MESSAGES.forbidden],
     ['400 with a traceback', jsonResponse(400, { message: "KeyError: 'model'" }), CHAT_STREAM_ERROR_MESSAGES.unavailable],
@@ -356,6 +400,18 @@ describe('streamSSEUpload', () => {
     const sink = collect();
     await streamSSEUpload('/u', form(), sink);
     expect(sink.errors[0].message).toMatch(/didn't go through.*try again/);
+  });
+
+  it("gives that next step in the reader's language", async () => {
+    await i18n.changeLanguage('de-DE');
+    try {
+      fetchMock.mockResolvedValueOnce(new Response('', { status: 413 }));
+      const sink = collect();
+      await streamSSEUpload('/u', form(), sink);
+      expect(sink.errors[0].message).toBe(deDE.apiError.uploadFailed);
+    } finally {
+      await i18n.changeLanguage('en-US');
+    }
   });
 
   it('does not time out while the upload itself is still being sent', async () => {

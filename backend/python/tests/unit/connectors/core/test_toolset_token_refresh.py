@@ -7,9 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.connectors.core.base.token_service.oauth_service import OAuthToken
 from app.agents.registry.toolset_registry import ToolsetRegistry
-from app.connectors.core.registry.auth_builder import OAuthConfig, OAuthScopeType
+from app.connectors.core.base.token_service.oauth_service import OAuthToken
 from app.connectors.core.base.token_service.toolset_token_refresh_service import (
     INITIAL_RETRY_DELAY,
     LOCK_TIMEOUT,
@@ -22,13 +21,25 @@ from app.connectors.core.base.token_service.toolset_token_refresh_service import
     TOKEN_REFRESH_MAX_RETRIES,
     ToolsetTokenRefreshService,
 )
+from app.connectors.core.registry.auth_builder import OAuthConfig, OAuthScopeType
 from app.utils.oauth_config import get_oauth_config
 from tests.support.config_double import bridge_cas
-
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _refresh_lock_stays_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The config mocks here keep no lock key, so the shared refresh lock would read as lost before every save. The lock
+    itself is tested in tests/unit/utils/test_cluster_refresh_lock.py and test_refresh_persist_guards.py."""
+    from app.utils.cluster_refresh_lock import HeldLock
+
+    async def held(_self: HeldLock) -> bool:
+        return True
+
+    monkeypatch.setattr(HeldLock, "held", held)
 
 
 def _make_service(config_service=None):
@@ -1232,7 +1243,8 @@ class TestPerformTokenRefresh:
     async def test_non_oauth_type_raises(self):
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={
-            "auth": {"type": "API_TOKEN"}
+            "auth": {"type": "API_TOKEN"},
+            "credentials": {"refresh_token": "rt_123"},
         })
         svc = _make_service(cs)
 
@@ -1242,7 +1254,8 @@ class TestPerformTokenRefresh:
     async def test_missing_token_url_raises(self):
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={
-            "auth": {"type": "OAUTH"}
+            "auth": {"type": "OAUTH"},
+            "credentials": {"refresh_token": "rt_123"},
         })
         svc = _make_service(cs)
         svc._build_complete_oauth_config = AsyncMock(return_value={
@@ -1257,7 +1270,8 @@ class TestPerformTokenRefresh:
     async def test_missing_client_id_raises(self):
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={
-            "auth": {"type": "OAUTH"}
+            "auth": {"type": "OAUTH"},
+            "credentials": {"refresh_token": "rt_123"},
         })
         svc = _make_service(cs)
         svc._build_complete_oauth_config = AsyncMock(return_value={
@@ -1272,7 +1286,8 @@ class TestPerformTokenRefresh:
     async def test_missing_client_secret_raises(self):
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={
-            "auth": {"type": "OAUTH"}
+            "auth": {"type": "OAUTH"},
+            "credentials": {"refresh_token": "rt_123"},
         })
         svc = _make_service(cs)
         svc._build_complete_oauth_config = AsyncMock(return_value={
@@ -2470,7 +2485,7 @@ class TestRegistryFallbackRealRegistry:
 
     async def test_unknown_toolset_still_fails_with_missing_token_url(self) -> None:
         cs = AsyncMock()
-        cs.get_config = AsyncMock(return_value=_personal_sign_in("nosuchtoolset"))
+        cs.get_config = AsyncMock(return_value={**_personal_sign_in("nosuchtoolset"), "credentials": {"refresh_token": "rt"}})
         svc = _make_service(cs)
         with (
             patch("app.api.routes.toolset_resolvers.find_personal_instance", new_callable=AsyncMock,
@@ -2636,7 +2651,7 @@ class TestPersonalRefreshEndToEnd:
         ):
             result = await svc._perform_token_refresh(PERSONAL_PATH, "gmail", "rt")
 
-        refresh.assert_awaited_once_with("rt")
+        refresh.assert_awaited_once_with("rt", persist=False)
         assert result.access_token == "new_at"
         saved = store[PERSONAL_PATH]
         assert saved["credentials"]["access_token"] == "new_at"

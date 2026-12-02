@@ -116,7 +116,7 @@ def scan_source(source: str, path: str) -> list[tuple[int, str, str]]:
 def load_baseline() -> set[str]:
     if not BASELINE.exists():
         return set()
-    return {l.strip() for l in BASELINE.read_text().splitlines() if l.strip() and not l.startswith("#")}
+    return {line.strip() for line in BASELINE.read_text().splitlines() if line.strip() and not line.startswith("#")}
 
 
 def collect(root: Path) -> dict[str, list[int]]:
@@ -140,10 +140,10 @@ def main(argv: list[str]) -> int:
     bad = 0
     for key, lines in sorted(found.items()):
         if key not in baseline:
-            print(f"{key} (lines {lines}): a secret-bearing key is written without update_config")
+            print(f"{key} (lines {lines}): a secret-bearing key is written without update_config")  # noqa: T201 - a command-line tool reports on stdout
             bad += 1
     for key in sorted(baseline - set(found)):
-        print(f"{key}: listed in secret_write_baseline.txt but no longer writes; remove the line")
+        print(f"{key}: listed in secret_write_baseline.txt but no longer writes; remove the line")  # noqa: T201 - a command-line tool reports on stdout
         bad += 1
     return 1 if bad else 0
 

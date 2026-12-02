@@ -16,6 +16,7 @@ from langchain_aws import ChatBedrock, ChatBedrockConverse
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_mistralai import ChatMistralAI
 from langchain_openai import AzureChatOpenAI, ChatOpenAI
@@ -40,6 +41,7 @@ from app.exceptions.non_retryable import NonRetryableError
 from app.modules.retrieval import degraded_notice
 from app.services.ai_models.discovery.catalog import lookup_catalog
 from app.services.llm_gateway.gateway import Invocable, get_llm_gateway, provider_key
+from app.services.llm_gateway.wire import forget_last_request
 from app.utils.aimodels import coerce_message_content_to_text
 
 # The sanitizer lives in app.utils.answer_links (imports only ``re``); its names stay importable from here.
@@ -68,7 +70,7 @@ from app.utils.logger import create_logger
 from app.utils.message_chunks import merge_message_chunks_off_loop
 from app.utils.opik import get_llm_invoke_config, get_opik_tracer
 from app.utils.url_fetcher import private_addresses_blocked
-from app.utils.url_redaction import redact_urls_in_text
+from app.utils.url_redaction import has_signature_query, redact_urls_in_text
 
 CITE_BLOCK_RE = re.compile(r'(?:\s*\[[^\]]*\]\([^\)]*\))+')
 # search() tries every "[", so a scan stops at the next one: the last "[" before an unfinished
@@ -748,28 +750,17 @@ def _append_task_markers(answer: str, conversation_tasks: list | None) -> str:
                 artifact_type = art.get("artifactType", "")
                 version = art.get("version", "")
 
-                # PERSISTED markers must never carry a signed URL: it expires
-                # in ~10 min, so it would be permanent dead weight (and a
-                # URL-trust surface the frontend already has to defend
-                # against) in every saved message forever. `recordId` is
-                # the durable identity the frontend already prefers for
-                # streaming/download (`parseArtifactMarkers` in
-                # `parse-download-markers.ts`) — a stable placeholder in the
-                # `(url)` slot keeps that parser's regex (which requires a
-                # non-empty segment there) satisfied without a real URL.
-                # Only fall back to embedding a real URL for the rare
-                # artifact that has none (no recordId to stream through) —
-                # otherwise it would be permanently undownloadable.
-                if record_id:
-                    url = f"record:{record_id}"
-                else:
-                    url = art.get("signedUrl") or art.get("downloadUrl", "")
-                    if not url:
-                        continue
+                # Persisted markers must never carry a signed URL (it expires);
+                # recordId is the durable identity the frontend streams through.
+                # The `(url)` slot must be non-empty for the frontend parser.
+                if not record_id:
+                    logger.info("Skipping artifact marker without recordId: %s", fname)
+                    continue
+                url = f"record:{record_id}"
 
                 # One download card per artifact version, even when two
                 # producers (or a re-run) queued the same artifact twice.
-                dedupe_key = f"{record_id or doc_id or url}:{version}"
+                dedupe_key = f"{record_id}:{version}"
                 if dedupe_key in seen_artifacts:
                     continue
                 seen_artifacts.add(dedupe_key)
@@ -778,7 +769,11 @@ def _append_task_markers(answer: str, conversation_tasks: list | None) -> str:
                 )
         else:
             url = t.get("signedUrl") or t.get("downloadUrl", "")
-            if url:
+            if url and has_signature_query(url):
+                logger.info(
+                    "Skipping download marker with signed URL: %s", t.get("fileName", "Download")
+                )
+            elif url:
                 fname = t.get("fileName", "Download")
                 parts.append(f"::download_conversation_task[{fname}]({url})")
 
@@ -1018,6 +1013,109 @@ def _without_number_bounds(schema: type[BaseModel]) -> type[BaseModel]:
     return _Unbounded
 
 
+# langchain-aws forces the tool for every Bedrock model id with "claude" in it, and newer Claude models refuse that:
+# 'tool_choice: type "tool" and "any" are not supported for this model'.
+_FORCED_TOOL_REFUSED = re.compile(r'tool_choice\W+type\W+tool\W+and\W+any\W+are not supported', re.IGNORECASE)
+# Bedrock models (id and thinking setting) that refused, so later calls skip the request that cannot work.
+_models_refusing_forced_tool: set[tuple[str, str]] = set()
+
+
+def _refuses_forced_tool(error: BaseException) -> bool:
+    response = getattr(error, "response", None)
+    code = (response.get("Error") or {}).get("Code") if isinstance(response, dict) else None
+    return code == "ValidationException" and bool(_FORCED_TOOL_REFUSED.search(str(error)))
+
+
+def _forced_tool_key(llm: ChatBedrockConverse) -> tuple[str, str]:
+    # Whether a model accepts forced tool use can depend on thinking, which is set per configuration.
+    thinking = ((getattr(llm, "additional_model_request_fields", None) or {}).get("thinking") or {})
+    return str(getattr(llm, "model_id", "") or ""), str(thinking.get("type", "") if isinstance(thinking, dict) else "")
+
+
+def _unforced_structured_output(
+    llm: ChatBedrockConverse, schema: type[BaseModel], *, include_raw: bool = False,
+) -> Runnable[Any, Any]:
+    """The schema offered as a tool, not forced. A reply that calls it is parsed as forced output is; a reply that
+    does not comes back as the message itself, whose text the caller reads as JSON or asks again for. (langchain-aws's
+    own unforced path raises for some model ids instead, and drops an answer sent as text.)"""
+    from langchain_core.output_parsers.openai_tools import PydanticToolsParser
+    from langchain_core.runnables import RunnableLambda
+
+    parser = PydanticToolsParser(tools=[schema], first_tool_only=True)
+
+    def parse(message: AIMessage) -> Any:  # noqa: ANN401
+        if not include_raw:
+            return parser.invoke(message) if message.tool_calls else message
+        if not message.tool_calls:
+            return {"raw": message, "parsed": None, "parsing_error": None}
+        try:
+            return {"raw": message, "parsed": parser.invoke(message), "parsing_error": None}
+        except Exception as e:
+            return {"raw": message, "parsed": None, "parsing_error": e}
+
+    return llm.bind_tools([schema]) | RunnableLambda(parse)
+
+
+class _UnforcedToolFallback(Runnable[Any, Any]):
+    """A Bedrock structured-output call that is sent again without forcing the tool when the model refuses forced
+    tool use."""
+
+    def __init__(self, llm: ChatBedrockConverse, schema: type[BaseModel], *, include_raw: bool) -> None:
+        self._llm = llm
+        self._schema = schema
+        self._include_raw = include_raw
+        self._key = _forced_tool_key(llm)
+        kwargs = {"include_raw": True} if include_raw else {}
+        self._forced = llm.with_structured_output(schema, **kwargs)
+        self._unforced: Runnable[Any, Any] | None = None
+
+    def _fallback(self) -> Runnable[Any, Any]:
+        if self._unforced is None:
+            self._unforced = _unforced_structured_output(self._llm, self._schema, include_raw=self._include_raw)
+        return self._unforced
+
+    def _refused(self, error: BaseException) -> bool:
+        if not _refuses_forced_tool(error):
+            return False
+        # The provider refused the request's shape, and it is sent again changed: not a failed send of this call.
+        forget_last_request()
+        if self._key not in _models_refusing_forced_tool:
+            _models_refusing_forced_tool.add(self._key)
+            logger.warning(
+                "Bedrock model %s refuses forced tool use; structured answers are asked for without forcing it",
+                self._key[0],
+            )
+        return True
+
+    def invoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:  # noqa: A002, ANN401
+        if self._key not in _models_refusing_forced_tool:
+            try:
+                return self._forced.invoke(input, config, **kwargs)
+            except Exception as e:
+                if not self._refused(e):
+                    raise
+        return self._fallback().invoke(input, config, **kwargs)
+
+    async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:  # noqa: A002, ANN401
+        if self._key not in _models_refusing_forced_tool:
+            try:
+                return await self._forced.ainvoke(input, config, **kwargs)
+            except Exception as e:
+                if not self._refused(e):
+                    raise
+        return await self._fallback().ainvoke(input, config, **kwargs)
+
+
+def _bedrock_structured_output(llm: ChatBedrockConverse, schema: type[BaseModel], **kwargs: Any) -> Runnable[Any, Any]:  # noqa: ANN401
+    forced = {"tool", "any"} & set(getattr(llm, "supports_tool_choice_values", None) or ())
+    if not forced or not (isinstance(schema, type) and issubclass(schema, BaseModel)) or set(kwargs) - {"include_raw"}:
+        return llm.with_structured_output(schema, **kwargs)
+    include_raw = bool(kwargs.get("include_raw"))
+    if _forced_tool_key(llm) in _models_refusing_forced_tool:
+        return _unforced_structured_output(llm, schema, include_raw=include_raw)
+    return _UnforcedToolFallback(llm, schema, include_raw=include_raw)
+
+
 def _apply_structured_output(llm: BaseChatModel, schema: type[BaseModel], *, include_raw: bool = False) -> BaseChatModel:
     if getattr(llm, "native_structured_output", False) is True:
         # A harness run's model: its own transport chooses how the provider is asked.
@@ -1045,10 +1143,13 @@ def _apply_structured_output(llm: BaseChatModel, schema: type[BaseModel], *, inc
             additional_kwargs["include_raw"] = True
 
         try:
-            model_with_structure = llm.with_structured_output(
-                schema,
-                **additional_kwargs
-            )
+            if isinstance(llm, ChatBedrockConverse):
+                model_with_structure = _bedrock_structured_output(llm, schema, **additional_kwargs)
+            else:
+                model_with_structure = llm.with_structured_output(
+                    schema,
+                    **additional_kwargs
+                )
             logger.debug("Using structured output")
             return model_with_structure
         except Exception as e:

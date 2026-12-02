@@ -295,7 +295,7 @@ def check(roots: list[Path]) -> list[str]:
 def main(argv: list[str]) -> int:
     problems = check([Path(a) for a in argv] or default_roots())
     for p in problems:
-        print(p)
+        print(p)  # noqa: T201 - a command-line tool reports on stdout
     return 1 if problems else 0
 
 

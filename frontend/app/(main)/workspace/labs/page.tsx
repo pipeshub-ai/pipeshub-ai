@@ -25,6 +25,7 @@ import {
 import { useToastStore } from '@/lib/store/toast-store';
 import { labsChanges, useLabsStore } from './store';
 import { LabsApi, bytesToMb, isLabsChanged, mbToBytes, type AvailableFlag } from './api';
+import { isBetaFlag } from './beta';
 import { LABS_SETTINGS_CHANGED } from '../components/durable-default-notice';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
@@ -33,6 +34,7 @@ import { VectorStoreActions } from '../connectors/components/vector-store-action
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 import { StoredSettingsBanner, StoredSettingsReplacingNote } from '@/app/components/stored-settings-banner';
 import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
+import { LabsExtras } from '@/config';
 
 // ========================================
 // Local Sub-components
@@ -80,6 +82,9 @@ function FeatureFlagRow({
 }) {
   const { t } = useTranslation();
   const label = flag.label || flag.key;
+  const description = flag.descriptionKey
+    ? t(flag.descriptionKey, { defaultValue: flag.description, description: flag.description })
+    : flag.description;
   return (
     <Flex
       align="center"
@@ -97,7 +102,7 @@ function FeatureFlagRow({
           >
             {label}
           </Text>
-          {flag.requiresAgentHarness ? <BetaBadge /> : null}
+          {isBetaFlag(flag) ? <BetaBadge /> : null}
           {changed ? (
             <Badge color="amber" variant="soft" size="1" data-testid={`labs-changed-${flag.key}`}>
               {t('workspace.labs.overrides.changed')}
@@ -109,7 +114,7 @@ function FeatureFlagRow({
             </Badge>
           ) : null}
         </Flex>
-        {flag.description && (
+        {description && (
           <Text
             size="1"
             style={{
@@ -120,7 +125,7 @@ function FeatureFlagRow({
               fontWeight: 300,
             }}
           >
-            {flag.description}
+            {description}
           </Text>
         )}
       </Box>
@@ -333,11 +338,18 @@ export default function LabsPage() {
     window.addEventListener(LABS_SETTINGS_CHANGED, reload);
     return () => window.removeEventListener(LABS_SETTINGS_CHANGED, reload);
   }, []);
+  // A failed read must not look like an empty or finished form.
+  const [loadFailed, setLoadFailed] = useState(false);
+  // The store outlives the page: don't offer an earlier visit's form while the first load is pending.
+  useEffect(() => {
+    setLoading(true);
+  }, [setLoading]);
 
   useEffect(() => {
     if (!isProfileInitialized || isAdmin === false) {
       return;
     }
+    let cancelled = false;
     const fetchConfig = async () => {
       try {
         const settingsRead = LabsApi.getSettings();
@@ -347,10 +359,16 @@ export default function LabsPage() {
           settingsRead,
           LabsApi.getAvailableFlags(),
         ]);
-
+        if (cancelled) return;
+        // Settings that cannot be read are shown in place, with their recovery; any other failure is the page's load error.
+        const storedError =
+          settingsResult.status === 'rejected' ? claimStoredSettingsError(settingsResult.reason) : null;
+        if (settingsResult.status === 'rejected' && !storedError) throw settingsResult.reason;
+        if (flagsResult.status === 'rejected') throw flagsResult.reason;
+        setSettingsError(storedError);
         const settings = settingsResult.status === 'fulfilled' ? settingsResult.value : null;
-        setSettingsError(settingsResult.status === 'rejected' ? claimStoredSettingsError(settingsResult.reason) : null);
-        const flags = flagsResult.status === 'fulfilled' ? flagsResult.value : [];
+        const flags = flagsResult.value;
+        setLoadFailed(false);
 
         // Merge server-provided flag values with descriptor defaults so every
         // available flag has an effective boolean value in the form.
@@ -374,10 +392,15 @@ export default function LabsPage() {
           settings?.fileUploadMaxSizeBytes ?? null,
         );
       } catch {
+        if (cancelled) return;
+        setLoadFailed(true);
         setLoading(false);
       }
     };
     fetchConfig();
+    return () => {
+      cancelled = true;
+    };
   }, [isProfileInitialized, isAdmin, setForm, setLoading, reloads]);
 
   // ── Validation ─────────────────────────────────────────────
@@ -491,6 +514,22 @@ export default function LabsPage() {
     );
   }
 
+  if (loadFailed) {
+    return (
+      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', width: '100%' }}>
+        <Text size="2" role="alert" style={{ color: 'var(--slate-11)' }}>
+          {t('workspace.labs.loadError')}
+        </Text>
+        <Button variant="soft" onClick={() => {
+          setLoading(true);
+          setReloads((n) => n + 1);
+        }}>
+          {t('action.tryAgain')}
+        </Button>
+      </Flex>
+    );
+  }
+
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
       {/* Page content */}
@@ -587,7 +626,7 @@ export default function LabsPage() {
 
             {/* ── Feature Flags Section ── */}
             {availableFlags.length > 0 && (
-              <Box style={{ marginBottom: 'var(--space-5)' }}>
+              <Box data-testid="labs-flags-section" style={{ marginBottom: 'var(--space-5)' }}>
                 <SettingsSection
                   title={t('workspace.labs.featureFlags.title', 'Feature flags')}
                   description={t(
@@ -600,6 +639,9 @@ export default function LabsPage() {
                 </SettingsSection>
               </Box>
             )}
+
+            {/* ── Sections an edition adds after the feature flags ── */}
+            <LabsExtras />
 
             {/* ── Vector Store Section ── */}
             {savedForm.featureFlags.ENABLE_VECTOR_STORE_REBUILD === true && (

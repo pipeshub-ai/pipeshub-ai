@@ -4,7 +4,16 @@ import logging
 import math
 import os
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -35,7 +44,7 @@ from app.models.blocks import GroupType
 from app.models.entities import substitute_user_email
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
-from app.modules.retrieval import degraded_notice
+from app.modules.retrieval import degraded_notice, search_trace
 from app.modules.retrieval.entity_filters import (
     TOO_BROAD_MESSAGE,
     EntityFilterResolver,
@@ -90,10 +99,12 @@ from app.services.graph_db.interface.graph_db_provider import (
     _unsupported_container_filters,
     requested_scope_ids,
 )
+from app.services.llm_gateway.embedding_gateway import EmbeddingGateway
 from app.services.model_identity.call_context import narrow_workload
 from app.services.model_identity.workload import Workload
 from app.services.permissions import access_status
 from app.services.permissions.metrics import SERVING_DEGRADED
+from app.services.spend_guard.retry_policy import RetryKind
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
@@ -151,7 +162,7 @@ from harness_core.knowledge.publications import (
 _STORE_FAILURES = (SecretUnavailable, ConfigStoreUnavailable)
 
 # OPTIMIZATION: User data cache with TTL
-_user_cache: dict[str, tuple] = {}  # {user_id: (user_data, timestamp)}
+_user_cache: dict[tuple[str, str], tuple] = {}  # {(user_id, org_id): (user_data, timestamp)}
 USER_CACHE_TTL = 300  # 5 minutes
 MAX_USER_CACHE_SIZE = 1000  # Max number of users to keep in cache
 
@@ -393,6 +404,12 @@ EMBEDDING_OUT_OF_CREDIT_MESSAGE = (
     "Search can't run because the embedding model's provider account is out of credit. "
     "An admin can add credit with the provider, or choose another embedding model in Workspace > AI Models."
 )
+# The embedding provider kept refusing the query as rate limited (another workload can be using the same limit).
+# Allowlisted by the Node gateway like the messages above.
+EMBEDDING_RATE_LIMITED_MESSAGE = (
+    "Search is busy right now because the embedding model's provider is limiting requests, so no results are shown. "
+    "Please try again in a minute."
+)
 # Some collections answered and some failed (timed out, or any other error):
 # the results stand, with this said.
 SEARCH_INCOMPLETE_MESSAGE = (
@@ -536,6 +553,24 @@ _SELECTION_REQUEST_KEYS = frozenset(
     (*SELECTION_FILTER_KEYS, *ALLOWED_FILTER_KEYS, SELECTION_APPS_FILTER_KEY)
 )
 
+class QueryEmbeddingRateLimitedError(Exception):
+    """The embedding provider refused the query with a rate limit (429), after any retries."""
+
+    def __init__(self) -> None:
+        super().__init__("the embedding provider is rate limiting queries")
+
+
+@contextmanager
+def _naming_rate_limits() -> Iterator[None]:
+    """Raise a provider's rate limit inside the block as ``QueryEmbeddingRateLimitedError``, anything else as it is."""
+    try:
+        yield
+    except Exception as exc:
+        if EmbeddingGateway.retry_kind(exc) is not RetryKind.THROTTLE:
+            raise
+        raise QueryEmbeddingRateLimitedError from exc
+
+
 class RetrievalService:
     # Local models may load or download on first use, so their queries get no deadline.
     # A class default, so an instance built without __init__ (as some tests do) has it too.
@@ -619,6 +654,7 @@ class RetrievalService:
 
         shadow_plan = _QueryPlan(dense=plan.dense, sparse=plan.sparse, collections=plan.collections)
 
+        @search_trace.isolated_call     # the comparator's own searches are not the traced search's
         async def run_scoped(flt: Any) -> list[dict[str, Any]]:  # noqa: ANN401
             token = _SHADOW_SCOPE_FILTER.set(flt)
             try:
@@ -830,6 +866,7 @@ class RetrievalService:
             formatted_results.append(formatted_result)
         return formatted_results
 
+    @search_trace.traced_call
     async def search_with_filters(
         self,
         queries: list[str],
@@ -947,6 +984,7 @@ class RetrievalService:
                     PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
                 )
             use_containers = containers is not None
+            search_trace.note_path("container" if use_containers else "record_id", memo=remembered)
             # The connectors this search reached, on either path: what a notice may be about.
             notice_apps = await self._notice_apps(
                 await self._notice_app_ids(containers, user, org_id, filters), user_id, org_id
@@ -1131,6 +1169,7 @@ class RetrievalService:
                         search_results = replacement.results
                         accessible_virtual_id_to_record_id = replacement.accessible
                         replaced_by_record_ids = True
+                        search_trace.note_path("container_record_id")
                         narrow_access_memo.mark(memo_key)
                         self.logger.info(
                             "container search denied too much (user=%s org=%s); "
@@ -1706,6 +1745,9 @@ class RetrievalService:
         except ValueError as e:
             self.logger.error("Filtered search failed with a ValueError: %s", e, exc_info=True)
             return self._create_empty_response("Unexpected server error during search.", Status.ERROR)
+        except QueryEmbeddingRateLimitedError as e:
+            log_failure(self.logger, "search.failed", e, include_error_text=False)
+            return self._create_empty_response(EMBEDDING_RATE_LIMITED_MESSAGE, Status.EMBEDDING_RATE_LIMITED)
         except Exception as e:
             # A refused query embedding lands here too, its text the provider's body.
             log_failure(self.logger, "search.failed", e, include_error_text=False)
@@ -1771,7 +1813,7 @@ class RetrievalService:
                 user_id, org_id, filters, self.graph_provider, time_range=time_range,
                 exclude_app_ids=excluded,
             ),
-            self._get_user_cached(user_id),
+            self._get_user_cached(user_id, org_id),
         )
         admitted = effective_scope(
             ScopeInputs(principal_own=own, published=scope.published, caller_own=scope.caller_own)
@@ -1783,6 +1825,7 @@ class RetrievalService:
             org_id, scope.caller_own is not None, len(own), len(scope.published), len(accessible), len(via),
         )
         return accessible, user, via
+    @search_trace.in_phase(search_trace.CANDIDATES)     # the deeper read's checks are not the page's
     async def _diversity_candidates(
         self,
         queries: list[str],
@@ -1846,6 +1889,7 @@ class RetrievalService:
                     # As for the page: the record-id search, with its own cut and check. Its hits replace the container search's, and so does its
                     # partial search: only what this search said joins the response.
                     candidate_plan.degraded, candidate_plan.degraded_reasons = False, set()
+                    search_trace.note_path("record_id")     # the candidates depend on the user's own record list (kept apart from the page's route)
                     found = await by_record_ids(depth, candidate_plan)
                     hits, accessible = found.results, found.accessible
         except Exception as exc:
@@ -1913,7 +1957,7 @@ class RetrievalService:
         record must lie in (the selection, and an agent's or project's
         allow-list), or the response to return when there is nothing to search.
         """
-        user = await self._get_user_cached(user_id)
+        user = await self._get_user_cached(user_id, org_id)
         user_key = (user.get("_key") or user.get("id")) if user else None
         if not user_key:
             return self._create_empty_response(
@@ -1970,7 +2014,7 @@ class RetrievalService:
 
         # Before the access reads, not beside them: for a brand-new caller this lookup is what writes their graph
         # user, and a read that ran first would answer for a user who is not there yet.
-        user = await self._get_user_cached(user_id)
+        user = await self._get_user_cached(user_id, org_id)
 
         # A container scope cannot leave one app out, so an exclusion keeps the
         # record-id path. So does a scope the container filter recently could
@@ -2373,14 +2417,14 @@ class RetrievalService:
                 break
 
             try:
-                accessible = (await self.graph_provider.check_access(
+                accessible = (await search_trace.watch_check(self.graph_provider.check_access(
                     user_key or "",
                     org_id,
                     virtual_record_ids=returned_vids,
                     indexed_only=True,
                     connector_ids=scope_connector_ids,
                     scopes=scopes,
-                )).records_by_vrid
+                ), returned_vids)).records_by_vrid
             except PermissionVerificationUnavailableError as exc:
                 # The caller turns this into a 503 rather than telling a user
                 # with a full workspace that nothing matched.
@@ -2390,6 +2434,8 @@ class RetrievalService:
                     self.logger, "container_search.verification_unavailable", exc,
                     include_error_text=False, vrid_count=len(returned_vids),
                 )
+            else:
+                search_trace.note_access_check(returned_vids, accessible)
             surviving = sum(
                 1
                 for result in search_results
@@ -2500,6 +2546,7 @@ class RetrievalService:
             return None
         return sum(counts)
 
+    @search_trace.traced_call
     async def search_lexical(
         self,
         queries: list[str],
@@ -2543,6 +2590,7 @@ class RetrievalService:
                 filters = {k: v for k, v in filters.items() if k not in CONTAINER_SCOPE_FILTER_KEYS}
                 filters["apps"] = sorted(selection.connector_ids)
         containers, accessible, user = await self._resolve_search_scope(user_id, org_id, filters, None)
+        search_trace.note_path("container" if containers is not None else "record_id")
         if (containers is not None and containers.is_empty) or (containers is None and not accessible):
             return LexicalSearchResult.nothing(len(queries))
         permission_filter = await self._permission_filter(
@@ -2570,8 +2618,10 @@ class RetrievalService:
         failed_collections = searched_collections = 0
         degraded: list[str] = []
         if requests:
+            collections = await self._resolve_search_collections(org_id, user_id)
+            search_trace.note_path(collections=collections)
             per_collection, failed_collections = await self._lexical_fan_out(
-                await self._resolve_search_collections(org_id, user_id), requests, limit, degraded=degraded,
+                collections, requests, limit, degraded=degraded,
             )
             searched_collections = len(per_collection) + failed_collections
             for j, i in enumerate(sent):
@@ -2592,28 +2642,30 @@ class RetrievalService:
         }
         user_key = ((user or {}).get("_key") or (user or {}).get("id")) or ""
         if containers is not None and returned and scopes:
-            check = await self.graph_provider.check_access(
+            check = await search_trace.watch_check(self.graph_provider.check_access(
                 user_key, org_id, virtual_record_ids=returned, indexed_only=True,
                 connector_ids=(
                     frozenset(containers.scope_connector_ids)
                     if containers.scope_connector_ids is not None else None
                 ),
                 scopes=scopes,
-            )
+            ), returned)
             accessible = dict(check.records_by_vrid)
+            search_trace.note_access_check(returned, accessible)
         elif containers is not None:
-            accessible = (
-                await self.graph_provider.filter_accessible_virtual_record_ids(
-                    list(returned),
-                    user_id,
-                    org_id,
-                    trusted_app_ids=containers.app_ids_trusted,
-                    trusted_group_ids=containers.record_group_ids_trusted,
-                    scope_connector_ids=containers.scope_connector_ids,
-                )
-                if returned
-                else {}
-            ) or {}
+            accessible = {}
+            if returned:
+                accessible = (
+                    await search_trace.watch_check(self.graph_provider.filter_accessible_virtual_record_ids(
+                        list(returned),
+                        user_id,
+                        org_id,
+                        trusted_app_ids=containers.app_ids_trusted,
+                        trusted_group_ids=containers.record_group_ids_trusted,
+                        scope_connector_ids=containers.scope_connector_ids,
+                    ), returned)
+                ) or {}
+                search_trace.note_access_check(returned, accessible)
         else:
             # The enumerated map does not apply the access rules: every hit is
             # checked, as search_with_filters checks its hits.
@@ -2715,25 +2767,29 @@ class RetrievalService:
         if scopes:
             # The enumerated record may lie outside the selection, and asking
             # for it by id would keep it: cite only what the scopes admit.
-            check = await self.graph_provider.check_access(
+            check = await search_trace.watch_check(self.graph_provider.check_access(
                 user_key or "", org_id, virtual_record_ids=hits.keys(), indexed_only=True,
                 connector_ids=connector_ids, scopes=scopes,
-            )
-            return {vrid: check.records_by_vrid[vrid] for vrid in hits if vrid in check.records_by_vrid}
-        check = await self.graph_provider.check_access(
+            ), hits)
+            permitted = {vrid: check.records_by_vrid[vrid] for vrid in hits if vrid in check.records_by_vrid}
+            search_trace.note_access_check(hits, permitted)
+            return permitted
+        check = await search_trace.watch_check(self.graph_provider.check_access(
             user_key or "", org_id, node_ids=hits.values(),
             virtual_record_ids=hits.keys(), indexed_only=True,
             connector_ids=connector_ids,
-        )
+        ), hits, form="node", nodes=hits.values())
         # A placeholder is in node_ids so navigate can open it. It is not a
         # citation: a stub has no content, and a real copy of the same virtual
         # record id is the one to name.
         citable = check.node_ids - check.placeholder_ids
-        return {
+        permitted = {
             vrid: record_id if record_id in citable else check.records_by_vrid[vrid]
             for vrid, record_id in hits.items()
             if record_id in citable or vrid in check.records_by_vrid
         }
+        search_trace.note_access_check(hits, permitted, form="node", nodes=hits.values())
+        return permitted
 
     async def _published_hits(
         self,
@@ -2751,9 +2807,16 @@ class RetrievalService:
         hit_vrids = {(r.get("metadata") or {}).get("virtualRecordId") for r in search_results if isinstance(r, dict)}
         hits = {vrid: pub for vrid, pub in published_via.items() if vrid in hit_vrids and vrid in enumerated}
         if not scopes or not hits:
+            if hits:
+                search_trace.note_access_check(hits, hits, via="publication")
             return hits
-        inside = await within_scopes_by_place(self.graph_provider, org_id, scopes, [enumerated[v] for v in hits])
-        return {vrid: pub for vrid, pub in hits.items() if enumerated[vrid] in inside}
+        inside = await search_trace.watch_check(
+            within_scopes_by_place(self.graph_provider, org_id, scopes, [enumerated[v] for v in hits]),
+            hits, via="publication",
+        )
+        admitted = {vrid: pub for vrid, pub in hits.items() if enumerated[vrid] in inside}
+        search_trace.note_access_check(hits, admitted, via="publication")
+        return admitted
 
     async def _within_caller_access(
         self, permitted: dict[str, str], caller_user_id: str | None, org_id: str,
@@ -2762,17 +2825,29 @@ class RetrievalService:
         access too, by the same one access check: the creator's clearance never opens a record to its caller."""
         if not permitted:
             return permitted
-        caller = await self._get_user_cached(caller_user_id) if caller_user_id else None
+        caller = (
+            await search_trace.watch_check(
+                self._get_user_cached(caller_user_id, org_id), permitted, via="caller", form="node", nodes=permitted.values(),
+                issued=False,
+            )
+            if caller_user_id else None
+        )
         caller_key = (caller.get("_key") or caller.get("id")) if caller else None
         if not caller_key:
+            # No graph user to ask about: nothing is sent, and the caller is denied everything.
+            search_trace.note_access_check(
+                permitted, (), via="caller", form="node", nodes=permitted.values(), issued=False,
+            )
             return {}
-        check = await self.graph_provider.check_access(
+        check = await search_trace.watch_check(self.graph_provider.check_access(
             caller_key, org_id, node_ids=permitted.values(), virtual_record_ids=permitted.keys(), indexed_only=True,
-        )
-        return {
+        ), permitted, via="caller", form="node", nodes=permitted.values())
+        kept = {
             vrid: rid for vrid, rid in permitted.items()
             if rid in check.node_ids or vrid in check.records_by_vrid
         }
+        search_trace.note_access_check(permitted, kept, via="caller", form="node", nodes=permitted.values())
+        return kept
 
     async def _get_accessible_virtual_ids_task(
         self,
@@ -2850,27 +2925,28 @@ class RetrievalService:
             log_failure(self.logger, "search.demo_setting_failed", exc, include_error_text=False)
             return frozenset()
 
-    async def _get_user_cached(self, user_id: str) -> dict[str, Any] | None:
+    async def _get_user_cached(self, user_id: str, org_id: str) -> dict[str, Any] | None:
         """
         OPTIMIZATION: Get user data with caching to avoid repeated DB calls.
         Cache expires after USER_CACHE_TTL seconds (default 5 minutes).
+        The user node of ``org_id``: a person in two orgs has one node in each, so the cache is keyed by both.
         """
         global _user_cache
 
-        # Check cache
-        if user_id in _user_cache:
-            user_data, timestamp = _user_cache[user_id]
+        cache_key = (user_id, org_id)
+        if cache_key in _user_cache:
+            user_data, timestamp = _user_cache[cache_key]
             if time.time() - timestamp < USER_CACHE_TTL:
                 self.logger.debug(f"User cache hit for user_id: {user_id}")
                 return user_data
             else:
                 # Cache expired, remove it
-                del _user_cache[user_id]
+                del _user_cache[cache_key]
 
         # Cache miss - fetch from database
         self.logger.debug(f"User cache miss for user_id: {user_id}")
         try:
-            user_data = await get_caller_user(self.graph_provider, user_id, raise_on_error=True)
+            user_data = await get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id)
         except Exception as exc:
             raise PermissionVerificationUnavailableError() from exc
         if user_data is None:
@@ -2878,7 +2954,7 @@ class RetrievalService:
             return None
 
         # Store in cache
-        _user_cache[user_id] = (user_data, time.time())
+        _user_cache[cache_key] = (user_data, time.time())
 
         # Simple cache size management - keep only last MAX_USER_CACHE_SIZE users
         if len(_user_cache) > MAX_USER_CACHE_SIZE:
@@ -2999,7 +3075,7 @@ class RetrievalService:
 
         # The tasks gather() starts copy the context when they are created, so the
         # scope has to be open across the awaits, not just where the coroutines are built.
-        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"):
+        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"), _naming_rate_limits():
             if sparse_embedder is not None and supports_sparse:
                 # Parallelise dense and sparse embedding generation
                 sparse_tasks = [sparse_embedder.embed_query(query) for query in queries]
@@ -3071,6 +3147,7 @@ class RetrievalService:
             collections = await self._resolve_search_collections(org_id, user_id)
             if plan is not None:
                 plan.collections = collections
+        search_trace.note_path(collections=collections)
         failed_collections: list[str] = []
         degraded: list[str] = []
         search_results = await self._fan_out_searches(
@@ -3226,6 +3303,7 @@ class RetrievalService:
             # 503 so every caller that reads a failed search by its status code keeps doing so, and the gateway
             # passes the message through.
             Status.EMBEDDING_OUT_OF_CREDIT: 503,
+            Status.EMBEDDING_RATE_LIMITED: 503,
             Status.SELECTION_TOO_LARGE: 422,
             Status.SELECTION_NOT_READY: 422,
             Status.SELECTION_EMPTY: 404,

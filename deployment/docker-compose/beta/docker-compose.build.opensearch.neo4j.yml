@@ -168,7 +168,7 @@ services:
       - MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE=${MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE:-1000}
 
       # Set to true to replace secrets in config API responses with **** markers
-      - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-false}
+      - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
 
       # MCP OAuth scopes
       - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:write,conversation:write,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
@@ -264,6 +264,11 @@ services:
       # host as the app user, with its network access. Off unless "true"; catalog
       # and remote (HTTP) MCP servers are unaffected.
       - MCP_ALLOW_CUSTOM_STDIO=${MCP_ALLOW_CUSTOM_STDIO:-false}
+      # Admin-added remote MCP servers (first) and API toolsets (second) may use private
+      # (RFC1918, ULA, CGNAT) addresses only while the value is "true" (the default); any
+      # other value blocks them. Loopback, link-local and cloud metadata stay blocked either way.
+      - MCP_ALLOW_PRIVATE_NETWORK_URLS=${MCP_ALLOW_PRIVATE_NETWORK_URLS:-true}
+      - API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS=${API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS:-true}
 
       # Sandbox execution mode (local = subprocess, docker = ephemeral containers).
       # Defaults to "docker" -- the sandbox-image service below builds the required
@@ -459,6 +464,7 @@ services:
     # it (SETUID, SETGID); redis-server holds none of them. The command goes through
     # that entrypoint: started straight from sh, redis-server ran as root.
     cap_add: [CHOWN, DAC_READ_SEARCH, SETUID, SETGID]
+    # The API needs Redis 6.2 or later: it takes single-use sign-in codes with GETDEL.
     image: redis:7-alpine@sha256:7b1753b4c5ad8458906c272a8132b8c15f5557b000379eb115fb239706a384b7
     ulimits:
       nofile:

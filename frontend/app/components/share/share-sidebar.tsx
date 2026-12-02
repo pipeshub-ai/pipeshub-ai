@@ -25,15 +25,29 @@ import {
   getShareRoleLabels,
   ShareFeedbackShownError,
   type ShareAdapter,
+  type ShareEntityType,
   type SharedMember,
   type ShareTeam,
   type ShareUser,
   type ShareSelection,
+  type ShareSelectionCheck,
   type ShareRole,
   type ShareSubmission,
 } from './types';
-import { LottieLoader } from '../ui/lottie-loader';
+import { ListSkeleton } from '../ui/list-skeleton';
+import { useDeferredLoading } from '../ui/use-deferred-loading';
 import { toast } from '@/lib/store/toast-store';
+
+/** What the remove confirmation names when the adapter gives no item name. */
+const REMOVE_TARGET_KEYS: Partial<Record<ShareEntityType, string>> = {
+  collection: 'shareSidebar.removeTarget.collection',
+  conversation: 'shareSidebar.removeTarget.conversation',
+  search: 'shareSidebar.removeTarget.search',
+  connector: 'shareSidebar.removeTarget.connector',
+  agent: 'shareSidebar.removeTarget.agent',
+  project: 'shareSidebar.removeTarget.project',
+  artifact: 'shareSidebar.removeTarget.artifact',
+};
 
 interface ShareSidebarProps {
   open: boolean;
@@ -43,6 +57,8 @@ interface ShareSidebarProps {
   onShareSuccess?: () => void;
   /** Optional content rendered above the members list (e.g. org-wide toggle). */
   headerContent?: React.ReactNode;
+  /** Typed into the people search each time the sidebar opens. */
+  initialSearch?: string;
 }
 
 export function ShareSidebar({
@@ -51,6 +67,7 @@ export function ShareSidebar({
   adapter,
   onShareSuccess,
   headerContent,
+  initialSearch,
 }: ShareSidebarProps) {
   const isMobile = useIsMobile();
   const { t } = useTranslation();
@@ -73,7 +90,10 @@ export function ShareSidebar({
   const [suggestedTeams, setSuggestedTeams] = useState<ShareTeam[]>([]);
   const [nonPaginatedUsers, setNonPaginatedUsers] = useState<ShareUser[]>([]);
   const [existingMembers, setExistingMembers] = useState<SharedMember[]>([]);
+  const [membersLoadFailed, setMembersLoadFailed] = useState(false);
   const membersScrollRef = useRef<HTMLDivElement>(null);
+  // Each members read gets a number; an older answer must not replace a newer list.
+  const membersRead = useRef(0);
 
   // Paginated mode: hook owns search, page, items. Idle when the sidebar is
   // closed or the adapter doesn't support pagination.
@@ -106,7 +126,37 @@ export function ShareSidebar({
 
   // Loading
   const [isLoading, setIsLoading] = useState(false);
+  const loadingPeople = useDeferredLoading(isLoading);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // The adapter's pre-share check of what is picked; the latest answer wins.
+  const [checks, setChecks] = useState<Record<string, ShareSelectionCheck>>({});
+  const [isChecking, setIsChecking] = useState(false);
+  const checkSelection = adapter.checkSelection;
+  useEffect(() => {
+    if (!checkSelection || selectedItems.length === 0) {
+      setChecks({});
+      setIsChecking(false);
+      return;
+    }
+    let current = true;
+    setIsChecking(true);
+    checkSelection(selectedItems)
+      .then((next) => current && setChecks(next))
+      .catch(() =>
+        current &&
+        setChecks(
+          Object.fromEntries(
+            selectedItems.map((s) => [s.id, { status: 'blocked' as const, message: t('shareSidebar.checkFailed') }])
+          )
+        )
+      )
+      .finally(() => current && setIsChecking(false));
+    return () => {
+      current = false;
+    };
+  }, [checkSelection, selectedItems, t]);
+  const blockedByCheck = isChecking || Object.values(checks).some((c) => c.status === 'blocked');
 
   // Reset state when sidebar closes
   useEffect(() => {
@@ -121,14 +171,36 @@ export function ShareSidebar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  useEffect(() => {
+    if (open && initialSearch) updateSearchQuery(initialSearch);
+    // Only the moment of opening matters; later typing in the field must not be overwritten.
+  }, [open, initialSearch]);
+
   // Fetch non-user data when sidebar opens (paginated users are handled by the hook)
   useEffect(() => {
     if (!open) return;
+    let stale = false;
+    const read = ++membersRead.current;
+    const latest = () => !stale && read === membersRead.current;
 
     const fetchData = async () => {
       setIsLoading(true);
+      setMembersLoadFailed(false);
+      setExistingMembers([]);
       try {
-        const promises: Promise<unknown>[] = [adapter.getSharedMembers()];
+        // Some adapters silence the global toast for this call, so the list itself has to say it failed.
+        // Stored as soon as they arrive, so a failed users or teams read does not hide them.
+        const members = adapter.getSharedMembers().then(
+          (list) => {
+            if (latest()) setExistingMembers(list);
+            return list;
+          },
+          (error) => {
+            if (latest()) setMembersLoadFailed(true);
+            throw error;
+          },
+        );
+        const promises: Promise<unknown>[] = [members];
         if (!isPaginatedMode) {
           promises.push(adapter.getSharingUsers ? adapter.getSharingUsers() : ShareCommonApi.getAllUsers());
         }
@@ -137,7 +209,7 @@ export function ShareSidebar({
         }
 
         const results = await Promise.all(promises);
-        setExistingMembers(results[0] as SharedMember[]);
+        if (stale) return;
         let idx = 1;
         if (!isPaginatedMode) {
           setNonPaginatedUsers(results[idx] as ShareUser[]);
@@ -147,13 +219,16 @@ export function ShareSidebar({
           setSuggestedTeams(results[idx] as ShareTeam[]);
         }
       } catch {
-        // Error handling via global interceptor
+        // Users and teams errors are toasted by the global interceptor
       } finally {
-        setIsLoading(false);
+        if (!stale) setIsLoading(false);
       }
     };
 
     fetchData();
+    return () => {
+      stale = true;
+    };
   }, [open, adapter, isPaginatedMode]);
 
   // Infinite scroll handler — hook's loadMore is a no-op when not paginated
@@ -253,11 +328,23 @@ export function ShareSidebar({
         teamIds: selectedItems.filter((s) => s.type === 'team').map((s) => s.id),
         role: adapter.supportsRoles ? selectedRole : 'READER',
       };
+      const sharedFrom = membersRead.current;
       await adapter.share(submission);
 
-      // Refresh members
-      const updatedMembers = await adapter.getSharedMembers();
-      setExistingMembers(updatedMembers);
+      // Reopened for another item while the share ran: refreshing would replace that item's list with this one's.
+      if (sharedFrom === membersRead.current) {
+        const read = ++membersRead.current;
+        // It replaces any read still pending, so its failure is the one the list must show.
+        const updatedMembers = await adapter.getSharedMembers().catch((error) => {
+          if (read === membersRead.current) setMembersLoadFailed(true);
+          throw error;
+        });
+        // Reopened for another item while this ran: its list is not this one.
+        if (read === membersRead.current) {
+          setExistingMembers(updatedMembers);
+          setMembersLoadFailed(false);
+        }
+      }
 
       const names = selectedItems.map((s) => s.name).join(', ');
       toast.success(t('shareSidebar.accessShared'), { description: t('shareSidebar.sharedWith', { names }) });
@@ -344,16 +431,13 @@ export function ShareSidebar({
     [adapter, existingMembers, onShareSuccess, t]
   );
 
+  // Removing access always asks first, showing who loses what.
   const handleRemoveMember = useCallback(
     (memberId: string, memberType: 'user' | 'team') => {
-      if (!adapter.confirmBeforeRemove) {
-        void removeMemberNow(memberId, memberType);
-        return;
-      }
       const member = existingMembers.find((m) => m.id === memberId && m.type === memberType);
       if (member && !member.isCurrentUser) setPendingRemoval(member);
     },
-    [adapter.confirmBeforeRemove, existingMembers, removeMemberNow]
+    [existingMembers]
   );
 
   // Team created callback
@@ -372,6 +456,8 @@ export function ShareSidebar({
 
   // Create-team form state (when currentView === 'create-team')
   const createFormRef = useRef<CreateTeamFormHandle>(null);
+  /** What had focus when the drawer opened (its page's Share button, say), to give it back on close. */
+  const openerRef = useRef<HTMLElement | null>(null);
   const [createFormState, setCreateFormState] = useState<CreateTeamFormState>({
     isValid: false,
     isSubmitting: false,
@@ -380,6 +466,18 @@ export function ShareSidebar({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Content
+        // The drawer opens from its page, not from a trigger of its own: it gives focus back to what had it then.
+        onOpenAutoFocus={() => {
+          openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        }}
+        onCloseAutoFocus={(e) => {
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (opener?.isConnected) {
+            e.preventDefault();
+            opener.focus();
+          }
+        }}
         onPointerDownOutside={(e) => {
           // Prevent dialog from closing while a portaled role dropdown is open.
           if (isRoleDropdownOpen) {
@@ -398,7 +496,7 @@ export function ShareSidebar({
           display: 'flex',
           flexDirection: 'column',
           transform: 'none',
-          animation: 'slideInFromRight 0.2s ease-out',
+          animation: 'slideInFromRight var(--motion-surface) var(--motion-ease)',
         }}
       >
         <VisuallyHidden>
@@ -513,15 +611,15 @@ export function ShareSidebar({
                 {adapter.sidebarTitle}
               </Text>
               <IconButton
-                aria-label={t('common.close')}
                 variant="ghost"
                 // Radix ghost buttons pull out by their padding; keep the header's own inset
                 style={{ margin: 0 }}
                 color="gray"
                 size="2"
                 onClick={() => onOpenChange(false)}
+                aria-label={t('common.close')}
               >
-                <MaterialIcon name="close" size={16} color="var(--slate-11)" />
+                <MaterialIcon name="close" size={16} color="var(--text-secondary)" />
               </IconButton>
             </Flex>
 
@@ -543,6 +641,61 @@ export function ShareSidebar({
                 }
                 onEmailSubmit={handleEmailSubmit}
               />
+              {checkSelection && selectedItems.length > 0 && (
+                <Flex
+                  direction="column"
+                  gap="1"
+                  aria-live="polite"
+                  // Bounded so a long list scrolls here and never pushes Share and Cancel out of the drawer.
+                  style={{ marginTop: 8, maxHeight: 160, overflowY: 'auto' }}
+                >
+                  {selectedItems.map((s) => {
+                    const check = checks[s.id];
+                    const color =
+                      check?.status === 'blocked'
+                        ? 'var(--red-11)'
+                        : check?.status === 'warning'
+                          ? 'var(--amber-11)'
+                          : 'var(--accent-11)';
+                    return (
+                      <Flex key={s.id} direction="column" style={{ minWidth: 0 }}>
+                        <Text size="1" weight="medium" truncate style={{ color: 'var(--slate-12)' }}>
+                          {s.name || s.email}
+                        </Text>
+                        <Text size="1" style={{ color: check ? color : 'var(--slate-11)' }}>
+                          {check
+                            ? (check.message ??
+                              t(
+                                check.status === 'blocked'
+                                  ? 'shareSidebar.checkBlocked'
+                                  : check.status === 'warning'
+                                    ? 'shareSidebar.checkWarning'
+                                    : 'shareSidebar.checkOk'
+                              ))
+                            : t('shareSidebar.checking')}
+                        </Text>
+                      </Flex>
+                    );
+                  })}
+                </Flex>
+              )}
+              {adapter.notice && (
+                <Flex
+                  align="start"
+                  gap="2"
+                  style={{
+                    marginTop: 8,
+                    padding: '8px 10px',
+                    borderRadius: 'var(--radius-2)',
+                    background: 'var(--amber-a3)',
+                  }}
+                >
+                  <MaterialIcon name="info" size={16} color="var(--amber-11)" />
+                  <Text size="1" style={{ color: 'var(--slate-12)' }}>
+                    {adapter.notice}
+                  </Text>
+                </Flex>
+              )}
             </Box>
 
             {/* Scrollable body */}
@@ -557,30 +710,53 @@ export function ShareSidebar({
             >
               {headerContent}
 
-              {isLoading ? (
-                <Flex align="center" justify="center" style={{ padding: '40px 0' }}>
-                  <LottieLoader variant="loader" size={32} showLabel />
-                </Flex>
-              ) : (
+              {loadingPeople.visible ? (
+                <ListSkeleton
+                  variant="two-line"
+                  glyphSize={32}
+                  glyphShape="circle"
+                  appearDelayMs={0}
+                  exiting={loadingPeople.exiting}
+                  statusLabel={t('shareSidebar.loadingPeople')}
+                />
+              ) : isLoading ? null : (
                 <>
-                  {/* Suggested teams */}
+                  {/* Suggested teams. Creating a team sits on this row, not in the
+                      footer, so the footer keeps one secondary and one primary. */}
+                  {adapter.supportsTeams && (
+                    <Flex
+                      align="center"
+                      justify={filteredTeams.length > 0 ? 'between' : 'end'}
+                      gap="2"
+                      style={{ marginTop: 'var(--space-2)', marginBottom: 'var(--space-2)' }}
+                    >
+                      {filteredTeams.length > 0 && (
+                        <Text
+                          size="1"
+                          weight="medium"
+                          style={{
+                            color: 'var(--text-secondary)',
+                            letterSpacing: '0.05em',
+                          }}
+                        >
+                          {t('shareSidebar.suggestedTeams')}
+                        </Text>
+                      )}
+                      <Button
+                        variant="ghost"
+                        color="gray"
+                        size="1"
+                        onClick={() => setCurrentView('create-team')}
+                      >
+                        <span aria-hidden="true" style={{ display: 'inline-flex' }}>
+                          <MaterialIcon name="add" size={14} color="var(--emerald-11)" />
+                        </span>
+                        {t('shareSidebar.createNewTeam')}
+                      </Button>
+                    </Flex>
+                  )}
                   {adapter.supportsTeams && filteredTeams.length > 0 && (
                     <>
-                      <Text
-                        size="1"
-                        weight="medium"
-                        style={{
-                          color: 'var(--slate-11)',
-                          marginTop: 8,
-                          marginBottom: 8,
-                          display: 'block',
-                          // textTransform: 'uppercase',
-                          letterSpacing: '0.05em',
-                          fontStyle: 'normal',
-                        }}
-                      >
-                        {t('shareSidebar.suggestedTeams')}
-                      </Text>
                       {filteredTeams.map((team) => (
                         <ShareableRow
                           key={team.id}
@@ -644,6 +820,12 @@ export function ShareSidebar({
                     </>
                   )}
 
+                  {membersLoadFailed && (
+                    <Text size="2" role="alert" style={{ color: 'var(--red-11)', marginTop: 16, display: 'block' }}>
+                      {t('shareSidebar.membersLoadError')}
+                    </Text>
+                  )}
+
                   {/* Existing members */}
                   {existingMembers.length > 0 && (
                     <>
@@ -705,7 +887,8 @@ export function ShareSidebar({
                   )}
 
                   {/* Empty state */}
-                  {filteredTeams.length === 0 &&
+                  {!membersLoadFailed &&
+                    filteredTeams.length === 0 &&
                     filteredMembers.length === 0 &&
                     existingMembers.length === 0 && (
                       <Flex
@@ -738,29 +921,17 @@ export function ShareSidebar({
                 color="gray"
                 size="2"
                 onClick={() => onOpenChange(false)}
-                // style={{borderRadius: 'var(--radius-2)', border: '1px solid var(--slate-a8)'}}
               >
                 {t('action.cancel')}
               </Button>
-
-              {adapter.supportsTeams && (
-                <Button
-                  variant="outline"
-                  size="2"
-                  onClick={() => setCurrentView('create-team')}
-                >
-                  {t('shareSidebar.createNewTeam')}
-                </Button>
-              )}
 
               <LoadingButton
                 variant="solid"
                 size="2"
                 onClick={handleShare}
-                disabled={selectedItems.length === 0 || selectedItems.some((s) => s.isInvalid)}
+                disabled={selectedItems.length === 0 || selectedItems.some((s) => s.isInvalid) || blockedByCheck}
                 loading={isSubmitting}
                 loadingLabel={t('shareSidebar.sharing')}
-                style={selectedItems.length > 0 && !isSubmitting && !selectedItems.some((s) => s.isInvalid) ? { backgroundColor: 'var(--emerald-10)' } : undefined}
               >
                 {t('action.share')}
               </LoadingButton>
@@ -768,14 +939,58 @@ export function ShareSidebar({
           </Flex>
         )}
         <AlertDialog.Root open={pendingRemoval !== null} onOpenChange={(next) => !next && setPendingRemoval(null)}>
-          <AlertDialog.Content style={{ maxWidth: '24rem' }}>
+          <AlertDialog.Content style={{ maxWidth: '26rem' }}>
             <AlertDialog.Title size="3">{t('shareSidebar.removeConfirmTitle')}</AlertDialog.Title>
             <AlertDialog.Description size="2">
-              {t('shareSidebar.removeConfirmDescription', { name: pendingRemoval?.name ?? t('shareSidebar.member') })}
+              {t(
+                pendingRemoval?.type === 'team'
+                  ? 'shareSidebar.removeConfirmTeamDescription'
+                  : 'shareSidebar.removeConfirmDescription',
+                {
+                  name: pendingRemoval?.name ?? t('shareSidebar.member'),
+                  target: adapter.entityName
+                    ? t('shareSidebar.removeTargetNamed', { entityName: adapter.entityName })
+                    : t(REMOVE_TARGET_KEYS[adapter.entityType] ?? 'shareSidebar.removeTarget.default'),
+                }
+              )}
             </AlertDialog.Description>
+            {pendingRemoval && (
+              <Flex
+                direction="column"
+                gap="2"
+                mt="3"
+                data-testid="remove-access-member"
+                style={{
+                  padding: 'var(--space-3)',
+                  border: '1px solid var(--olive-3)',
+                  borderRadius: 'var(--radius-3)',
+                  background: 'var(--olive-2)',
+                }}
+              >
+                <ShareableRow
+                  type={pendingRemoval.type === 'user' ? 'member' : 'team'}
+                  name={pendingRemoval.name}
+                  subtitle={
+                    pendingRemoval.type === 'team'
+                      ? pendingRemoval.memberCount != null
+                        ? t('shareSidebar.memberCount', { count: pendingRemoval.memberCount })
+                        : t('shareSidebar.team')
+                      : pendingRemoval.email
+                  }
+                  avatarUrl={pendingRemoval.avatarUrl}
+                />
+                {adapter.supportsRoles && (pendingRemoval.type === 'user' || adapter.teamsHaveRoles) && (
+                  <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                    {t('shareSidebar.removeConfirmCurrentAccess', {
+                      role: (adapter.roleOptions?.labels ?? roleLabels)[pendingRemoval.role]?.label ?? pendingRemoval.role,
+                    })}
+                  </Text>
+                )}
+              </Flex>
+            )}
             <Flex gap="2" justify="end" mt="4">
               <AlertDialog.Cancel>
-                <Button variant="soft" color="gray">
+                <Button variant="outline" color="gray">
                   {t('action.cancel')}
                 </Button>
               </AlertDialog.Cancel>

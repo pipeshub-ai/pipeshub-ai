@@ -1,8 +1,11 @@
 import asyncio
 import base64
 import json
+import re
 import uuid
 import weakref
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Literal, Optional, Union
 
 from app.config.constants.arangodb import (
@@ -48,6 +51,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.core.org_context import current_org_id
 from app.connectors.sources.localKB.handlers.delete_lease import hold_delete_lease
 from app.connectors.sources.localKB.push.contract import is_pushed_revision
+from app.connectors.sources.localKB.upload_grant import GrantedDocument
 from app.harness.knowledge.service import KnowledgePublications, container_id
 from app.models.entities import FileRecord, RecordType, SourcePerson
 from app.models.source_dates import (
@@ -74,11 +78,12 @@ from app.services.graph_db.interface.graph_db_provider import (
     IGraphDBProvider,
     MoveDestinationMissing,
 )
+from app.utils import error_class
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import get_caller_user
-from app.utils.user_messages import PEOPLE_GONE, action_failed, folder_in_trash, not_found
+from app.utils.user_messages import DATABASE_UNREACHABLE, PEOPLE_GONE, action_failed, folder_in_trash, not_found
 
 if TYPE_CHECKING:
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -153,6 +158,14 @@ OWNER_USER_ID_HIDDEN_ONLY_REASON = (
 )
 HIDDEN_GRANTS_ONLY_REASON = (
     "Initial member grants are only valid when creating a hidden knowledge base"
+)
+KB_CREATED_SHARING_UNFINISHED_REASON = (
+    "The knowledge base was created, but sharing it with everyone could not be finished. "
+    "Share it again instead of creating it again."
+)
+KB_NEW_MEMBERS_ADDED_ROLES_UNSAVED_REASON = (
+    "The new people were added, but the role change for people already in this knowledge base "
+    "could not be saved. Change their role again."
 )
 
 
@@ -256,6 +269,13 @@ def _mutation_succeeded(result: object) -> bool:
     return bool(result)
 
 
+def _after_write(refusal: dict | None, landed_reason: str) -> dict | None:
+    """A refusal from a step after a write landed: a 503 says nothing was done and invites a retry, so it is a 500."""
+    if (refusal or {}).get("code") == 503:
+        return {"success": False, "code": 500, "reason": landed_reason}
+    return refusal
+
+
 def _deleted() -> dict:
     return {
         "success": True,
@@ -307,6 +327,58 @@ def _browse_failure(result: object, missing: str, action: str) -> dict:
     if _provider_refusal_code(result) == 404:
         return {"success": False, "code": 404, "reason": missing}
     return {"success": False, "code": 500, "reason": action_failed(action)}
+
+
+# What a user chooses about their own upload. Everything else on the record (keys, ids, org, connector,
+# storage document, paths, URLs, type, origin, revision, delete state, access rule, uploader) comes from the
+# signed grant (key, document, MIME type, extension) or is computed by the server; any other key in the body
+# is ignored. These fields only describe the user's own file, so they are normalised, never a reason to refuse
+# an upload: only a name that is empty once cleaned makes a file unusable.
+MAX_UPLOAD_NAME = 255  # the length the API allows for a KB or folder name (api/models.py)
+_MAX_UPLOAD_SIZE = 1 << 42
+_MAX_UPLOAD_TIME = 1 << 53
+_UPLOAD_EXTENSION = re.compile(r"[A-Za-z0-9_+-]{1,32}")
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+class UnusableUploadError(ValueError):
+    """The file has no usable name."""
+
+
+def _clean_upload_name(record_dict: dict, file_dict: dict) -> str:
+    name = file_dict.get("name") if file_dict.get("name") is not None else record_dict.get("recordName")
+    if not isinstance(name, str):
+        raise UnusableUploadError("file has no name")
+    name = _CONTROL_CHARS.sub("", name).strip()[:MAX_UPLOAD_NAME].strip()
+    if not name:
+        raise UnusableUploadError("file name is empty")
+    return name
+
+
+def _upload_extension(granted_extension: str) -> Optional[str]:
+    """The extension the gateway computed from the file name (it sends the name without it), cleaned: no leading
+    dot, lower-case, and none if outside the safe pattern. The body's own extension is never used."""
+    extension = granted_extension.lstrip(".").lower()
+    return extension if _UPLOAD_EXTENSION.fullmatch(extension) else None
+
+
+def _upload_time(value: Any, default: int) -> int:  # noqa: ANN401
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or not 0 <= value <= _MAX_UPLOAD_TIME:
+        return default
+    return int(value)
+
+
+def checked_upload_fields(record_dict: dict, file_dict: dict, now: int) -> dict[str, Any]:
+    """The only fields of an uploaded file taken from the body (name, size, times), normalised. Raises
+    UnusableUploadError for a file with no usable name; nothing else is a reason to refuse."""
+    name = _clean_upload_name(record_dict, file_dict)
+    size = record_dict.get("sizeInBytes", file_dict.get("sizeInBytes"))
+    return {
+        "name": name,
+        "size": size if type(size) is int and 0 <= size <= _MAX_UPLOAD_SIZE else None,
+        "source_created": _upload_time(record_dict.get("sourceCreatedAtTimestamp"), now),
+        "source_modified": _upload_time(record_dict.get("sourceLastModifiedTimestamp"), now),
+    }
 
 
 # The duplicate-name check reads the parent's names, then the write lands several
@@ -381,6 +453,19 @@ class KnowledgeBaseService:
         self.processor_for_kb = processor_for_kb
         # Needed to resolve the storage endpoint for upload signed-url routes.
         self.config_service = config_service
+
+    async def _read_or_refusal[T](self, read: Awaitable[T]) -> tuple[T | None, dict | None]:
+        """(``read``'s answer, None); (None, a 503 refusal) when the graph store could not answer it.
+
+        The refusal is what ``get_document_or_503`` answers, as a dict: ``kb_router`` sends a 503 with ``Retry-After``.
+        Pass a read made with ``raise_on_error=True``; without it a failed read is None, which reads as absent.
+        """
+        try:
+            return await read, None
+        except Exception as e:
+            # Logged here: the exception stops here, so no cause reaches the request log. A driver's text can quote what was sent.
+            error_class.log_failure(self.logger, "kb.store_read.failed", e, include_error_text=False)
+            return None, {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
     def _mutation_failure(self, result: object, action: str) -> dict:
         """Turn a failed graph-provider write into something a person can act on.
@@ -463,7 +548,9 @@ class KnowledgeBaseService:
             for_write: refuse (409) a KB that is being deleted. Checked after the role, so
                 a caller with no access cannot learn that the KB is being deleted.
         """
-        user = await get_caller_user(self.graph_provider, user_id)
+        user, refusal = await self._read_or_refusal(get_caller_user(self.graph_provider, user_id, raise_on_error=True))
+        if refusal:
+            return None, None, refusal
         if not user:
             self.logger.warning(f"⚠️ User not found: {user_id}")
             return None, None, {
@@ -683,7 +770,9 @@ class KnowledgeBaseService:
                 return {"success": False, "code": 400, "reason": reason}
 
             # Step 1: Look up user
-            user = await get_caller_user(self.graph_provider, user_id)
+            user, refusal = await self._read_or_refusal(get_caller_user(self.graph_provider, user_id, raise_on_error=True))
+            if refusal:
+                return refusal
             if not user:
                 self.logger.warning(f"⚠️ User not found: {user_id}")
                 return {
@@ -856,7 +945,8 @@ class KnowledgeBaseService:
                 extra_teams,
             )
             if share_error:
-                return share_error
+                # A retry would write a second knowledge base: each create makes a new kb_key.
+                return _after_write(share_error, KB_CREATED_SHARING_UNFINISHED_REASON)
 
             caller_role = "OWNER" if requester_key == owner_key else "WRITER"
             self.logger.info(f"✅ KB '{name}' created successfully: {kb_key}")
@@ -973,8 +1063,9 @@ class KnowledgeBaseService:
             self.logger.info(f" Listing knowledge bases for user {user_id}")
 
             self.logger.info(f"Looking up user by user_id: {user_id}")
-            user = await get_caller_user(self.graph_provider, user_id)
-
+            user, refusal = await self._read_or_refusal(get_caller_user(self.graph_provider, user_id, raise_on_error=True))
+            if refusal:
+                return refusal
             if not user:
                 self.logger.warning(f"⚠️ User not found for user_id: {user_id}")
                 return {
@@ -1285,8 +1376,10 @@ class KnowledgeBaseService:
                     connector_id=kb_id, org_id=org_id
                 )
             finally:
-                # Whether or not it finished, the cascade may have removed the members' access.
+                # Whether or not it finished, the cascade may have removed the members' access: the collections'
+                # epoch moves too, so no reader check stored before it is used after it.
                 await notify_principals_changed(org_id)
+                await notify_kb_records_changed(kb_id, org_id)
 
             if result and result.get("success"):
                 # Vector cleanup for every record at once (one connector-scoped
@@ -1795,6 +1888,10 @@ class KnowledgeBaseService:
 
     async def _record_edit_context(self, user_id: str, record_id: str) -> tuple[dict | None, dict | None]:
         """(the record's KB context, None) when the user may edit it, else (None, refusal)."""
+        # The user first: the KB context read answers None when it fails, so an outage would read as a missing record.
+        user, refusal = await self._read_or_refusal(get_caller_user(self.graph_provider, user_id, raise_on_error=True))
+        if refusal:
+            return None, refusal
         kb_context = await self.graph_provider._get_kb_context_for_record(record_id)
         if not kb_context:
             return None, {
@@ -1802,7 +1899,6 @@ class KnowledgeBaseService:
                 "code": 404,
                 "reason": "Knowledge base context not found for record",
             }
-        user = await get_caller_user(self.graph_provider, user_id)
         if not user:
             return None, {
                 "success": False,
@@ -2113,7 +2209,11 @@ class KnowledgeBaseService:
         try:
             if not await is_soft_delete_enabled(self.config_service):
                 return {"success": False, "code": 403, "reason": RESTORE_TURNED_OFF_REASON}
-            record = await self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value)
+            record, refusal = await self._read_or_refusal(
+                self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
+            )
+            if refusal:
+                return refusal
             # Another org's record answers exactly like a missing one, so ids can't be probed.
             if not record or not org_id or record.get("orgId") != org_id:
                 return {"success": False, "code": 404, "reason": not_found("This item")}
@@ -2694,7 +2794,7 @@ class KnowledgeBaseService:
                 if not (updated or {}).get("success"):
                     # The new members above are already written.
                     await notify_kb_records_changed(kb_id, scope_org=_ambient_org())
-                    return updated
+                    return _after_write(updated, KB_NEW_MEMBERS_ADDED_ROLES_UNSAVED_REASON)
             if result.get("success"):
                 result["updatedUsers"] = role_changes
                 self.logger.info(f"✅ Permissions created: {result['grantedCount']} granted")
@@ -3396,13 +3496,34 @@ class KnowledgeBaseService:
         }
 
     # Convenience methods that call the unified upload method
-    async def upload_records_to_kb(self, kb_id: str, user_id: str, org_id: str, files: List[Dict]) -> Dict:
-        """Upload to KB root"""
-        return await self._upload_records(kb_id, user_id, org_id, files, parent_folder_id=None)
+    async def upload_records_to_kb(
+        self, kb_id: str, user_id: str, org_id: str, files: list[dict], granted_documents: Mapping[str, GrantedDocument]
+    ) -> Dict:
+        """Upload to KB root. ``granted_documents`` is the gateway's signed ``{record key: GrantedDocument}``."""
+        return await self._upload_records(
+            kb_id, user_id, org_id, files, parent_folder_id=None, granted_documents=granted_documents
+        )
 
-    async def upload_records_to_folder(self, kb_id: str, folder_id: str, user_id: str, org_id: str, files: List[Dict]) -> Dict:
+    async def upload_records_to_folder(
+        self, kb_id: str, folder_id: str, user_id: str, org_id: str, files: list[dict], granted_documents: Mapping[str, GrantedDocument]
+    ) -> Dict:
         """Upload to specific folder"""
-        return await self._upload_records(kb_id, user_id, org_id, files, parent_folder_id=folder_id)
+        return await self._upload_records(
+            kb_id, user_id, org_id, files, parent_folder_id=folder_id, granted_documents=granted_documents
+        )
+
+    @staticmethod
+    def _ungranted_files(files: list[dict], granted: Mapping[str, GrantedDocument]) -> list[str]:
+        """Files whose record key the grant does not name, or that reuse a key already used."""
+        bad: list[str] = []
+        used: set = set()
+        for file_data in files:
+            key = ((file_data or {}).get("record") or {}).get("_key")
+            if not isinstance(key, str) or key not in granted or key in used:
+                bad.append((file_data or {}).get("filePath") or "")
+            else:
+                used.add(key)
+        return bad
 
     async def _get_storage_url(self) -> str:
         """Resolve the storage endpoint used to build upload signed-url routes."""
@@ -3423,13 +3544,41 @@ class KnowledgeBaseService:
         parent_folder_id: Optional[str],
         storage_url: str,
         uploaded_by: Optional[str] = None,
+        org_id: Optional[str] = None,
+        granted_documents: Mapping[str, GrantedDocument] = MappingProxyType({}),
     ) -> FileRecord:
-        """Build a KB file FileRecord from the (record, fileRecord) dicts the client
-        sends. `from_arango_record` already handles the KB-upload dict shape; we then
-        set the KB anchoring fields the client doesn't send and the signed-url route
-        the indexing consumer uses to fetch the blob."""
-        frec = FileRecord.from_arango_record(
-            arango_base_file_record=file_dict, arango_base_record=record_dict
+        """Build a KB file FileRecord from the upload grant and the few descriptive fields
+        taken from the (record, fileRecord) dicts in the body, then set the KB anchoring
+        fields and the signed-url route the indexing consumer uses to fetch the blob."""
+        key = record_dict.get("_key")
+        if not org_id:
+            raise ValueError("an upload record needs the caller's org")
+        granted = granted_documents.get(key) if isinstance(key, str) else None
+        if not granted or not granted.document_id:
+            # Never build a record the gateway did not create, or point one at a storage document it did not make.
+            raise ValueError("record is not named by the upload grant")
+        now = get_epoch_timestamp_in_ms()
+        chosen = checked_upload_fields(record_dict, file_dict, now)
+        # Allowlist: the record is built from the grant, the server and the few validated fields the user chose.
+        frec = FileRecord(
+            id=key,
+            org_id=org_id,
+            record_name=chosen["name"],
+            record_type=RecordType.FILE,
+            external_record_id=granted.document_id,
+            version=1,
+            origin=OriginTypes.UPLOAD,
+            connector_name=Connectors.KNOWLEDGE_BASE,
+            connector_id=kb_id,
+            mime_type=granted.mime_type,
+            weburl=f"/record/{key}",
+            created_at=now,
+            updated_at=now,
+            source_created_at=chosen["source_created"],
+            source_updated_at=chosen["source_modified"],
+            size_in_bytes=chosen["size"],
+            extension=_upload_extension(granted.extension),
+            is_file=True,
         )
         frec.connector_id = kb_id
         frec.external_record_group_id = kb_id
@@ -3445,7 +3594,10 @@ class KnowledgeBaseService:
         frec.is_placeholder = False
         frec.is_internal = False
         frec.is_file = True
-        frec.source_timestamp_origin = upload_origin(frec.source_created_at, frec.created_at).value
+        # Node's missing-lastModified fallback reads the clock it stamps createdAtTimestamp off,
+        # before the storage upload; ``now`` comes after that upload.
+        received_at = _upload_time(record_dict.get("createdAtTimestamp"), now)
+        frec.source_timestamp_origin = upload_origin(frec.source_created_at, received_at).value
         if storage_url and frec.external_record_id:
             frec.fetch_signed_url = (
                 f"{storage_url}/api/v1/document/internal/{frec.external_record_id}/download"
@@ -3492,6 +3644,8 @@ class KnowledgeBaseService:
         analysis: Dict,
         storage_url: str,
         user_id: Optional[str] = None,
+        org_id: Optional[str] = None,
+        granted_documents: Mapping[str, GrantedDocument] = MappingProxyType({}),
     ) -> tuple[List[FileRecord], List[Dict], List[str]]:
         """Build file FileRecords, deduplicating by name per destination folder (mirrors
         the provider's _create_files_batch skip logic). Returns (records, skipped, failed)."""
@@ -3522,8 +3676,11 @@ class KnowledgeBaseService:
             for file_data in group:
                 file_rec = file_data.get("fileRecord") or {}
                 record = file_data.get("record") or {}
-                file_name = gp._normalize_name(file_rec.get("name") or record.get("recordName")) or ""
-                mime_type = self._file_mime_type(record, file_rec)
+                file_name = gp._normalize_name(
+                    checked_upload_fields(record, file_rec, get_epoch_timestamp_in_ms())["name"]
+                ) or ""
+                granted = granted_documents.get(record.get("_key"))
+                mime_type = granted.mime_type if granted else self._file_mime_type(record, file_rec)
                 key = (file_name.lower(), str(mime_type or ""))
                 variants = gp._normalized_name_variants_lower(file_name)
                 conflict = any((v, str(mime_type or "")) in existing_name_mime for v in variants) or key in seen
@@ -3540,7 +3697,8 @@ class KnowledgeBaseService:
                     record["recordName"] = file_name
                 file_records.append(
                     self._build_kb_file_record(
-                        kb_id, record, file_rec, parent_id, storage_url, uploaded_by=user_id
+                        kb_id, record, file_rec, parent_id, storage_url, uploaded_by=user_id,
+                        org_id=org_id, granted_documents=granted_documents,
                     )
                 )
         return file_records, skipped_files, failed_files
@@ -3562,7 +3720,8 @@ class KnowledgeBaseService:
         return record
 
     async def _upload_records(
-        self, kb_id: str, user_id: str, org_id: str, files: List[Dict], parent_folder_id: Optional[str]
+        self, kb_id: str, user_id: str, org_id: str, files: list[dict], parent_folder_id: Optional[str],
+        granted_documents: Mapping[str, GrantedDocument],
     ) -> Dict:
         """Create uploaded files (and any inferred folders) through the shared processor.
 
@@ -3575,6 +3734,24 @@ class KnowledgeBaseService:
         gp = self.graph_provider
         upload_type = "folder" if parent_folder_id else "KB root"
         try:
+            if (ungranted := self._ungranted_files(files, granted_documents)):
+                self.logger.warning(
+                    f"Upload to KB {kb_id} refused: {len(ungranted)} file(s) are not named by the upload grant"
+                )
+                return {"success": False, "code": 403, "reason": "Upload is not authorised"}
+            # A file with no usable name fails on its own; the rest of the batch goes ahead.
+            unusable: list[str] = []
+            usable: list[dict] = []
+            now = get_epoch_timestamp_in_ms()
+            for file_data in files:
+                try:
+                    checked_upload_fields(file_data.get("record") or {}, file_data.get("fileRecord") or {}, now)
+                    usable.append(file_data)
+                except UnusableUploadError:
+                    unusable.append(file_data.get("filePath") or "")
+            if files and not usable:
+                return {"success": False, "code": 400, "reason": "None of the files in this upload has a usable name"}
+            files = usable
             validation = await gp._validate_upload_context(
                 kb_id=kb_id, user_id=user_id, org_id=org_id, parent_folder_id=parent_folder_id
             )
@@ -3597,7 +3774,8 @@ class KnowledgeBaseService:
                 gp._populate_file_destinations(analysis, folder_map)
 
                 file_records, skipped_files, failed_files = await self._build_upload_file_records(
-                    kb_id, files, analysis, storage_url, user_id=user_id
+                    kb_id, files, analysis, storage_url, user_id=user_id,
+                    org_id=org_id, granted_documents=granted_documents,
                 )
 
                 entities = [(fr, []) for fr in new_folder_records] + [(fr, []) for fr in file_records]
@@ -3611,7 +3789,7 @@ class KnowledgeBaseService:
             result = {
                 "total_created": len(file_records),
                 "folders_created": len(new_folder_records),
-                "failed_files": failed_files,
+                "failed_files": [*unusable, *failed_files],
                 "skipped_files": skipped_files,
             }
             return {
@@ -3620,7 +3798,7 @@ class KnowledgeBaseService:
                 "totalCreated": len(file_records),
                 "foldersCreated": len(new_folder_records),
                 "createdFolders": [{"id": fr.id} for fr in new_folder_records],
-                "failedFiles": failed_files,
+                "failedFiles": [*unusable, *failed_files],
                 "skippedFiles": skipped_files,
                 "kbId": kb_id,
                 "parentFolderId": parent_folder_id,

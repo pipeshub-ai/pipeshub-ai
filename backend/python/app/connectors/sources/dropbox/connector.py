@@ -35,6 +35,7 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     oauth_app_not_linked_error,
 )
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -386,6 +387,10 @@ class DropboxConnector(BaseConnector):
         self._web_links: WebLinks | None = None
         # Emails of the team's members, and of the people outside the team that this run granted something to.
         self._team_emails: set[str] = set()
+        # This sync's member listing: a creator it lists is never linked to the admin's account.
+        self._user_listing: SourceUserListing | None = None
+        # The team_member_id of the admin the team token acts as, read at the start of each sync.
+        self._authenticated_admin_id: str | None = None
         self._external_emails: set[str] = set()
         # Folders whose stored path changed in the page being written: (external id, old path, new path).
         self._moved_folders: list[tuple[str, str, str]] = []
@@ -635,10 +640,12 @@ class DropboxConnector(BaseConnector):
             self._health.skipped("a delete", "could not be written; it is tried again on the next run")
 
     def _note_grant_emails(self, permissions: list[Permission]) -> None:
-        for permission in permissions:
-            email = (permission.email or "").lower()
-            if permission.entity_type == EntityType.USER and email and email not in self._team_emails:
-                self._external_emails.add(email)
+        self._external_emails |= self._external_grant_emails(permissions)
+
+    def _external_grant_emails(self, permissions: list[Permission]) -> set[str]:
+        """Emails of the user grants held by people outside the team."""
+        emails = {(p.email or "").lower() for p in permissions if p.entity_type == EntityType.USER}
+        return {e for e in emails if e and e not in self._team_emails}
 
     def _links(self) -> WebLinks:
         if self._web_links is None or self._web_links.data_source is not self.data_source:
@@ -1722,11 +1729,11 @@ class DropboxConnector(BaseConnector):
             )
         return app_users
 
-    async def _register_authenticated_identity(self) -> None:
-        """Record which source account this connector is authenticated as, so a creator whose
-        PipesHub email differs still resolves that account's permissions for this connector."""
+    async def _read_authenticated_admin(self) -> tuple[str | None, str | None]:
+        """The email and team member id of the admin who generated the team token, so a creator whose
+        PipesHub email differs still resolves that account's permissions. (None, None) when it cannot be read."""
         if not self.data_source:
-            return
+            return None, None
         profile = None
         try:
             response = await self.data_source.team_token_get_authenticated_admin()
@@ -1738,18 +1745,34 @@ class DropboxConnector(BaseConnector):
                     self._health.auth_failed(response.error)
         except Exception as e:
             self.logger.debug("Could not read the authenticated Dropbox admin: %s", e)
-            return
-        await self.register_authenticated_source_user(
-            getattr(profile, "email", None), getattr(profile, "team_member_id", None)
-        )
+            return None, None
+        return getattr(profile, "email", None), getattr(profile, "team_member_id", None)
 
     async def _sync_members(self) -> List[AppUser]:
         """Every member of the team, saved as the connector's users, and the access of those who can no longer
         open anything (suspended, invited, removed) withdrawn. Returns the members."""
         members = await read_team_members(self.data_source)
+        # Active, invited and suspended members alike.
+        listing = self._user_listing = SourceUserListing(includes_inactive=True)
         if members.auth_error:
             self._health.auth_failed(members.error)
+            listing.cut(f"the member list could not be read: {members.error}")
             return []
+        admin_member_id = getattr(self, "_authenticated_admin_id", None)
+        for member in members.raw:
+            listing.add_row(member.profile.email, member.profile.team_member_id)
+            # A secondary email of the admin account itself means the creator is that account's owner, not a
+            # member with an account of their own: they hold the admin's token and keep its link.
+            if admin_member_id and member.profile.team_member_id == admin_member_id:
+                continue
+            # A creator whose email is one of a member's secondary emails is that member.
+            for secondary in getattr(member.profile, "secondary_emails", None) or []:
+                if email := getattr(secondary, "email", None):
+                    listing.add_row(email, member.profile.team_member_id)
+        if members.complete:
+            listing.finish()
+        else:
+            listing.cut(f"the member list was not read to its end: {members.error}")
         if not members.raw:
             raise RuntimeError(f"Could not list the Dropbox team's members: {members.error}")
         self._team_list_complete = members.complete
@@ -1815,7 +1838,12 @@ class DropboxConnector(BaseConnector):
         activity_log_missing: str | None = None
         self.logger.info("Starting Dropbox full sync.")
 
-        await self._register_authenticated_identity()
+        # Reset so a listing left by an earlier run never counts.
+        self._user_listing = None
+        self._team_emails = set()
+        await self.drop_authenticator_link_if_listed()
+        admin_email, admin_id = await self._read_authenticated_admin()
+        self._authenticated_admin_id = admin_id
         if self._health.auth_error is not None:
             return
 
@@ -1828,6 +1856,7 @@ class DropboxConnector(BaseConnector):
         app_users = await self._sync_members()
         if self._health.auth_error is not None:
             return
+        await self.register_authenticated_source_user(admin_email, admin_id, listing=self._user_listing)
 
         # Step 2: fetch and sync all user groups
         group_sync_key = generate_record_sync_point_key("user_group_events", "team_events", "global")
@@ -3275,6 +3304,7 @@ class DropboxConnector(BaseConnector):
             # Write records that changed at source; their content events re-index them.
             if updated:
                 await self._write_updates(updated, "reindex")
+                await self._grant_external_membership([p for u in updated for p in (u.new_permissions or [])])
                 # A folder that moved is stored at its new path now, so no later listing sees the move: the
                 # paths below it are rewritten here.
                 await self._repath_moved_folders()
@@ -3288,6 +3318,23 @@ class DropboxConnector(BaseConnector):
         except Exception as e:
             self.logger.error(f"Error during Dropbox reindex: {e}", exc_info=True)
             raise
+
+    async def _grant_external_membership(self, permissions: list[Permission]) -> None:
+        """App membership for the people outside the team that a reindex just granted, as a sync gives it.
+
+        Without it a first share made by a reindex is unreachable until the next sync, and a sync's reaper that
+        runs while the grant is written may drop the membership it already had. Non-fatal, like the sync's.
+        """
+        if not self._team_emails:
+            # A connector that has not listed the team since it started cannot tell outsiders apart.
+            return
+        emails = self._external_grant_emails(permissions)
+        if not emails:
+            return
+        try:
+            await self.data_entities_processor.on_external_app_users(sorted(emails), self.connector_id)
+        except Exception as e:
+            self.logger.error(f"Could not give app membership to people outside the team: {e}", exc_info=True)
 
     async def _check_and_fetch_updated_record(
         self, org_id: str, record: Record

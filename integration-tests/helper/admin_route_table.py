@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from helper import suite_extensions
-from helper.admin_route_conditional_table import HARNESS_OFF
+from helper.admin_route_conditional_table import HARNESS_OFF, HARNESS_OFF_FOR_ORG
 
 # A well-formed Mongo ObjectId that no document has.
 ABSENT_ID = "65f0c0ffee00000000000000"
@@ -165,10 +165,16 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("GET", "/api/v1/crawlingManager/schedule/all"),
     _no_admin("DELETE", "/api/v1/crawlingManager/schedule/all",
               "removes every sync schedule in the org"),
+    # enterprise_search/routes/es.routes.ts (agent router): which agents use a model or a web search provider
+    AdminRoute("GET", "/api/v1/agents/model-usage/:model_key"),
+    AdminRoute("GET", "/api/v1/agents/web-search-usage/:provider"),
     # oauth_provider routes
     AdminRoute("PUT", "/api/v1/oauth-clients/:appId/token-identity", admin="invalid"),
     AdminRoute("GET", "/api/v1/personal-access-tokens/admin"),
     AdminRoute("DELETE", "/api/v1/personal-access-tokens/admin/:tokenId", admin="invalid"),
+    # Publishing is an admin's; a member is refused before the prompt is looked up.
+    AdminRoute("POST", "/api/v1/prompt-library/:promptId/publish"),
+    AdminRoute("POST", "/api/v1/prompt-library/:promptId/unpublish"),
     AdminRoute("GET", "/api/v1/service-tokens"),
     AdminRoute("POST", "/api/v1/service-tokens", admin="invalid"),
     AdminRoute("GET", "/api/v1/service-tokens/scopes"),
@@ -303,6 +309,8 @@ PYTHON_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
         "connectors/api/user_access_router.py::list_connected_users", refusal_status=404, refusal_words="not found"),
     _py("DELETE", "/api/v1/connectors/:connectorId/user-access/users/:userId",
         "connectors/api/user_access_router.py::remove_connected_user", refusal_status=404, refusal_words="not found"),
+    # Lists every skill of the org (metadata only); an admin's request only reads.
+    _py("GET", "/api/v1/skills/admin/skills", "api/routes/skills.py::list_org_skills"),
 )
 
 # The admin body for rows marked ``admin="admin_body"``: past the admin check,
@@ -322,6 +330,8 @@ PYTHON_BEHIND_NODE_ADMIN = frozenset({
     "connectors/api/router.py::reindex_vector_store",
     "connectors_main.py::vector_db_memory_check",
 })
+
+_AGENT_CREDENTIALS = "admin-only where agent credentials are (an edition setting); otherwise any editor of the agent"
 
 # Python handlers that ask whether the caller is an admin but let members
 # through for some inputs, so there is no single "member is refused" request.
@@ -371,6 +381,14 @@ PYTHON_CONDITIONAL_ADMIN = {
     "api/routes/toolsets.py::update_toolset_instance": "a personal toolset is its owner's",
     "api/routes/toolsets.py::delete_toolset_instance": "a personal toolset is its owner's",
     "api/routes/toolsets.py::update_toolset_tool_rules": "a personal toolset's rules are its owner's",
+    # A service account agent's own credentials answer for everyone who uses the agent. Where the edition
+    # says so (`agent_credentials_admin_only`), only an org admin sets them; otherwise any editor of it does.
+    "api/routes/toolsets.py::authenticate_agent_toolset": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::get_agent_toolset_oauth_url": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::handle_toolset_oauth_callback": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::reauthenticate_agent_toolset": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::remove_agent_toolset_credentials": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::update_agent_toolset_credentials": _AGENT_CREDENTIALS,
     # Record reads: the caller's own access to the record decides, admin or not.
     # The admin flag only reaches the connector loader, which refuses nobody on it.
     "connectors/api/router.py::download_file": "signed link and record permission",
@@ -398,7 +416,6 @@ PYTHON_CONDITIONAL_ADMIN = {
     "api/routes/skills.py::approve_candidate": "the learner or an admin decides",
     "api/routes/skills.py::reject_candidate": "the learner or an admin decides",
     "api/routes/skills.py::get_pending_candidates": "an admin sees every proposal",
-    "api/routes/skills.py::finalize_import": "never asks; matched by name only",
     # Only instances that use the shared admin credential need an admin.
     "api/routes/mcp_servers.py::authenticate_instance": "shared admin credential needs admin",
     "api/routes/mcp_servers.py::update_credentials": "shared admin credential needs admin",
@@ -477,9 +494,15 @@ class SwitchedOff:
 
 
 SWITCHED_OFF: tuple[SwitchedOff, ...] = (
-    # agent-harness/transport/harness-switch.ts: off unless the install sets AGENT_HARNESS_WORKER_ENABLED.
+    # agent-harness/transport/harness-switch.ts: off unless the install sets AGENT_HARNESS_WORKER_ENABLED,
+    # and then off for an org until its admin turns on the Labs flag (the test org does not).
     SwitchedOff(_HARNESS, 404, HARNESS_OFF,
                 "the agent harness is off on this stack"),
+    SwitchedOff(_HARNESS, 404, HARNESS_OFF_FOR_ORG,
+                "the agent harness is off for the test org"),
+    # prompt_library/utils/prompt-library-feature.ts: off until an admin turns on its Labs flag.
+    SwitchedOff("/api/v1/prompt-library", 403, "The prompt library is turned off",
+                "the prompt library is off for the test org"),
 )
 
 # Rows a downstream build adds (helper/suite_extensions.py). Last, so the

@@ -111,6 +111,7 @@ export function AdminManageActionPanel({
 
   const [schemaRaw, setSchemaRaw] = useState<unknown>(null);
   const [schemaLoading, setSchemaLoading] = useState(false);
+  const [schemaFailed, setSchemaFailed] = useState(false);
   const [toolRulesOpen, setToolRulesOpen] = useState(false);
   const [oauthConfigs, setOauthConfigs] = useState<ToolsetOauthConfigListRow[]>([]);
   const [oauthConfigsLoading, setOauthConfigsLoading] = useState(false);
@@ -125,6 +126,7 @@ export function AdminManageActionPanel({
   /** Instance document `auth` from GET /instances/:id (admin); my-toolsets rows often omit this. */
   const [instanceAuthFromGet, setInstanceAuthFromGet] = useState<Record<string, unknown> | null>(null);
   const [instanceAuthLoading, setInstanceAuthLoading] = useState(false);
+  const [instanceAuthFailed, setInstanceAuthFailed] = useState(false);
 
   const [initialNonOauthSnapshot, setInitialNonOauthSnapshot] = useState(stableStringifyRecord({}));
   const [initialOauthConfigId, setInitialOauthConfigId] = useState(instance.oauthConfigId ?? '');
@@ -212,6 +214,7 @@ export function AdminManageActionPanel({
   const [storedSettingsError, setStoredSettingsError] = useState<StoredSettingsErrorKind | null>(null);
 
   useEffect(() => {
+    setInstanceAuthFailed(false);
     if (!instanceId) {
       setInstanceAuthLoading(false);
       setInstanceAuthFromGet(null);
@@ -228,6 +231,7 @@ export function AdminManageActionPanel({
       } catch (e) {
         if (!cancelled) {
           setInstanceAuthFromGet(null);
+          setInstanceAuthFailed(true);
           setStoredSettingsError(claimStoredSettingsError(e));
         }
       } finally {
@@ -240,6 +244,7 @@ export function AdminManageActionPanel({
   }, [instanceId]);
 
   useEffect(() => {
+    setSchemaFailed(false);
     if (!toolsetType) {
       setSchemaRaw(null);
       setSchemaLoading(false);
@@ -253,7 +258,10 @@ export function AdminManageActionPanel({
         const s = await ToolsetsApi.getToolsetRegistrySchema(toolsetType);
         if (!cancelled) setSchemaRaw(s);
       } catch {
-        if (!cancelled) setSchemaRaw(null);
+        if (!cancelled) {
+          setSchemaRaw(null);
+          setSchemaFailed(true);
+        }
       } finally {
         if (!cancelled) setSchemaLoading(false);
       }
@@ -458,6 +466,8 @@ export function AdminManageActionPanel({
     (oauth && oauthConfigsLoading) ||
     (!oauth && instanceAuthLoading);
   const showPersonalActionsCta = !isNoneAuthType(authType) && !oauth && Boolean(toolsetType);
+  const setupFieldsMissing = schemaFailed && !isNoneAuthType(authType);
+  const savedSettingsMissing = instanceAuthFailed && !oauth && !isNoneAuthType(authType);
 
   const hasChanges = useMemo(() => {
     const originalName = instance.instanceName || instance.displayName || '';
@@ -841,7 +851,7 @@ export function AdminManageActionPanel({
                 />
               ))}
             </Flex>
-          ) : (
+          ) : schemaFailed ? null : (
             <FootNote icon="warning">{t('agentBuilder.noCredentialFields')}</FootNote>
           )}
         </>
@@ -879,7 +889,7 @@ export function AdminManageActionPanel({
             />
           ))}
         </Flex>
-      ) : !isNoneAuthType(authType) ? (
+      ) : !isNoneAuthType(authType) && !schemaFailed ? (
         <Callout.Root color="blue">
           <Callout.Icon>
             <MaterialIcon name="info" size={16} />
@@ -895,6 +905,19 @@ export function AdminManageActionPanel({
           </Callout.Icon>
           <Callout.Text>{t('workspace.actions.manage.oauthImpact')}</Callout.Text>
         </Callout.Root>
+      ) : null}
+
+      {setupFieldsMissing ? (
+        <Text size="2" color="red" role="alert">
+          {t('workspace.actions.errors.schemaLoadFailed', {
+            name: instance.displayName || toolsetType,
+          })}
+        </Text>
+      ) : null}
+      {savedSettingsMissing ? (
+        <Text size="2" color="red" role="alert">
+          {t('workspace.actions.errors.savedSettingsLoadFailed')}
+        </Text>
       ) : null}
 
       {toolNames.length > 0 ? (
@@ -996,7 +1019,13 @@ export function AdminManageActionPanel({
           type="button"
           color="jade"
           loading={saving}
-          disabled={!hasChanges || storedSettingsError === 'unreadable'}
+          disabled={
+            !hasChanges ||
+            storedSettingsError === 'unreadable' ||
+            (oauth && (setupFieldsMissing || schemaLoading)) ||
+            savedSettingsMissing ||
+            (!oauth && instanceAuthLoading)
+          }
           onClick={() => void handleSave()}
         >
           {t('action.save')}

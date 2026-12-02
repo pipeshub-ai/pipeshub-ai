@@ -1,4 +1,6 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { i18n } from '@/lib/i18n';
+import deDE from '@/lib/i18n/locales/de-DE.json';
 import { ErrorType, type ProcessedError } from '../api-error';
 
 const errorToast = vi.fn(() => 'toast-1');
@@ -7,9 +9,10 @@ const openToasts: Array<{ id: string; isExiting: boolean }> = [];
 vi.mock('@/lib/store/toast-store', () => ({
   toast: { error: (...args: unknown[]) => errorToast(...args) },
   useToastStore: { getState: () => ({ toasts: openToasts }) },
+  isToastActive: (id: string) => openToasts.some((t) => t.id === id && !t.isExiting),
 }));
 
-import { showErrorToast } from '../error-toast';
+import { asSentence, showErrorToast } from '../error-toast';
 import { claimStoredSettingsError, registerStoredSettingsSurface } from '../stored-settings-error';
 
 beforeEach(() => {
@@ -80,7 +83,7 @@ describe('the toast title', () => {
   it('asks for a retry when the server is busy', () => {
     showErrorToast(serverError({ statusCode: 503 }));
 
-    expect(errorToast.mock.calls[0][0]).toBe('Please try again shortly');
+    expect(errorToast.mock.calls[0][0]).toBe('The server is busy');
   });
 
   it('does not ask for a retry when stored settings cannot be read (it never helps)', () => {
@@ -157,5 +160,64 @@ describe('an error toast that is already open', () => {
     showErrorToast(smtpFailure('ref-d'));
 
     expect(errorToast).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the toast lifetime and fallback sentence', () => {
+  it('closes on the error default instead of staying until dismissed', () => {
+    showErrorToast(serverError());
+
+    const [, options] = errorToast.mock.calls[0] as [string, { duration?: number | null }];
+    expect(options).not.toHaveProperty('duration');
+  });
+
+  it('says what to do next, from the locale, when the server sent nothing readable', () => {
+    showErrorToast(serverError({ message: '' }));
+
+    const [, options] = errorToast.mock.calls[0] as [string, { description: string }];
+    expect(options.description).toBe(
+      "The server couldn't finish this. Try again in a moment. If it keeps happening, contact your workspace admin.",
+    );
+    expect(options.description).not.toMatch(/please/i);
+  });
+
+  it('a busy server with nothing readable gets its own sentence, not the title again', () => {
+    showErrorToast(serverError({ statusCode: 503, message: '' }));
+
+    const [title, options] = errorToast.mock.calls[0] as [string, { description: string }];
+    expect(title).toBe('The server is busy');
+    expect(options.description).toBe('Wait a moment, then try again.');
+  });
+});
+
+describe("the reference in the reader's language", () => {
+  afterEach(() => i18n.changeLanguage('en-US'));
+  const descriptionOf = (index = 0) => (errorToast.mock.calls[index] as [string, { description: string }])[1].description;
+
+  it('uses the language’s own label and word order', async () => {
+    await i18n.changeLanguage('de-DE');
+    showErrorToast(serverError({ message: 'Indexing is paused', requestId: 'ref-1' }));
+    expect(descriptionOf()).toBe(
+      deDE.errorToast.withReference.replace('{{message}}', 'Indexing is paused.').replace('{{requestId}}', 'ref-1'),
+    );
+
+    await i18n.changeLanguage('zh-CN');
+    showErrorToast(serverError({ type: ErrorType.CONFLICT, message: '索引已暂停。', statusCode: 409, requestId: 'ref-2' }));
+    expect(descriptionOf(1)).toBe('索引已暂停。 参考编号：ref-2');
+  });
+
+  // The server's words are an interpolation value here, so i18next must not read them as a template.
+  it.each(['Use {{requestId}} as the ID.', 'Say $t(apiError.busy) to retry.', 'Quota: 5 files.'])(
+    "keeps the server's words verbatim: %s",
+    (message) => {
+      showErrorToast(serverError({ message, requestId: 'ref-9' }));
+      expect(descriptionOf()).toBe(`${message} Reference: ref-9`);
+    },
+  );
+});
+
+describe('a sentence that already ends in its own script', () => {
+  it.each(['请稍后重试。', '稍后再试！', '确定吗？', 'पुनः प्रयास करें।'])('gets no extra full stop: %s', (text) => {
+    expect(asSentence(text)).toBe(text);
   });
 });

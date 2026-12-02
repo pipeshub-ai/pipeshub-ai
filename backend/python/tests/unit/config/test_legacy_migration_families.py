@@ -121,7 +121,7 @@ async def test_the_requeue_does_not_run_again_on_its_legacy_encrypted_record() -
     service = _service(inner)
     await _plant_encrypted(inner, service, FLAG_KEY, REQUEUE)
     flag = await service.get_config(FLAG_KEY, use_cache=False, raise_on_error=True)
-    assert _flag_wants_run(flag, frozenset()) is False
+    assert _flag_wants_run(flag, {}) is False
 
 
 async def test_the_service_account_kind_state_is_read_from_its_legacy_encrypted_document() -> None:
@@ -149,7 +149,7 @@ KNOWN = {
     **{f"/migrations/{name}": "migrationFlag" for name in (
         "agent_hub_knowledge_v1", "all_team_v1", "app_org_id_v1", "class_units_backfill/", "code_block_name_folded_v1",
         "code_graph_backfill/", "connector_oauth_toolset_fields_v1", "folder_mime_type_v1", "hierarchy_backfill_v1",
-        "kb_apps_v1", "kh_listing_state_v1", "nextcloud_user_app_edges_v1", "node_relation_v1", "record_link_v1",
+        "kb_apps_v1", "kh_children_order_v1", "kh_listing_state_v1", "local_repo_browse_v1", "nextcloud_user_app_edges_v1", "node_relation_v1", "record_link_v1",
         "redundant_group_edges_v1", "s3_created_date_filter_v1", "web_sync_settings_backfill_v2", "admin_role_v1",
         "chat_kb_filters_v1", "chat_sessions_v1", "connector_sync_scheduled_jobs_v2", "document_orgid_v1",
         "sign_in_methods_removal_v1", "web_search_duckduckgo_default_v1",

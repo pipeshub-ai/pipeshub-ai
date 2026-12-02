@@ -46,13 +46,18 @@ def _windows(text: str) -> list[str]:
     return [w for w in (w.strip("\r\n") for w in windows) if w.strip()]
 
 
+def plain_text_windows(text: str) -> list[str]:
+    """*text* cut into the pieces ``plain_text_to_blocks`` makes blocks of: whole lines, each at most ``WINDOW_CHARS``."""
+    return _windows(text)
+
+
+def plain_text_block(index: int, window: str) -> Block:
+    return Block(index=index, type=BlockType.TEXT, format=DataFormat.TXT, data=window)
+
+
 def plain_text_to_blocks(text: str) -> BlocksContainer:
     """*text* as TEXT blocks of whole lines, each at most ``WINDOW_CHARS`` characters."""
-    blocks = [
-        Block(index=i, type=BlockType.TEXT, format=DataFormat.TXT, data=window)
-        for i, window in enumerate(_windows(text))
-    ]
-    return BlocksContainer(blocks=blocks)
+    return BlocksContainer(blocks=[plain_text_block(i, window) for i, window in enumerate(_windows(text))])
 
 
 class PlainTextParser:

@@ -13,10 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
-import uuid
 from collections import defaultdict
-from contextlib import AbstractContextManager, asynccontextmanager
 from typing import TYPE_CHECKING, Any, Optional
 
 from app.agents.constants.mcp_server_constants import (
@@ -36,6 +33,7 @@ from app.config.configuration_service import (
     update_config_changed,
 )
 from app.harness.credentials.read_through import credentials_switch_on
+from app.utils.cluster_refresh_lock import cluster_refresh_lock
 from app.utils.credential_refresh_log import (
     EVENT_DEAUTHENTICATE_FAILED,
     EVENT_STRIKE,
@@ -53,9 +51,10 @@ from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from contextlib import AbstractAsyncContextManager, AbstractContextManager
 
     from app.agents.mcp.models import OAuthTokens
+    from app.utils.cluster_refresh_lock import HeldLock
 
 logger = logging.getLogger(__name__)
 
@@ -95,24 +94,14 @@ CLUSTER_LOCK_WAIT_SECONDS = 20.0
 _CLUSTER_LOCK_POLL_SECONDS = 0.25
 
 
-@asynccontextmanager
-async def _cluster_refresh_lock(instance_id: str, owner_id: str, config_service: ConfigurationService) -> AsyncIterator[None]:
-    key = get_mcp_refresh_lock_path(instance_id, owner_id)
-    token = uuid.uuid4().hex
-    deadline = time.monotonic() + CLUSTER_LOCK_WAIT_SECONDS
-    while not await config_service.create_config_if_absent(key, {"owner": token}, ttl_seconds=CLUSTER_LOCK_TTL_SECONDS):
-        if time.monotonic() >= deadline:
-            raise MCPRefreshLockTimeoutError(
-                f"Another process is still refreshing the token at {get_mcp_credentials_path(instance_id, owner_id)}"
-            )
-        await asyncio.sleep(_CLUSTER_LOCK_POLL_SECONDS)
-    try:
-        yield
-    finally:
-        # Only our own lock: after an expiry another holder may own the key now.
-        current = await config_service.get_config(key, default=None, use_cache=False)
-        if isinstance(current, dict) and current.get("owner") == token:
-            await config_service.delete_config(key)
+def _cluster_refresh_lock(instance_id: str, owner_id: str, config_service: ConfigurationService) -> AbstractAsyncContextManager[HeldLock]:
+    return cluster_refresh_lock(
+        config_service, get_mcp_refresh_lock_path(instance_id, owner_id),
+        ttl_seconds=CLUSTER_LOCK_TTL_SECONDS, wait_seconds=CLUSTER_LOCK_WAIT_SECONDS, poll_seconds=_CLUSTER_LOCK_POLL_SECONDS,
+        busy=lambda: MCPRefreshLockTimeoutError(
+            f"Another process is still refreshing the token at {get_mcp_credentials_path(instance_id, owner_id)}"
+        ),
+    )
 
 
 class MCPTokenRefreshError(ValueError):
@@ -303,9 +292,9 @@ async def _refresh_credential_record_under_locks(
 ) -> OAuthTokens:
     # Around both locks: an attempt that never gets them still has its one `end` line.
     async with refresh_attempt(logger, once_key=f"mcp:{instance_id}/{owner_id}") as attempt:
-        async with _refresh_locks[(instance_id, owner_id)], _cluster_refresh_lock(instance_id, owner_id, config_service):
+        async with _refresh_locks[(instance_id, owner_id)], _cluster_refresh_lock(instance_id, owner_id, config_service) as lock:
             return await _refresh_credential_record_locked(
-                instance_id, owner_id, config_service, stale_access_token, attempt,
+                instance_id, owner_id, config_service, stale_access_token, attempt, lock,
             )
 
 
@@ -342,6 +331,7 @@ async def _refresh_credential_record_locked(
     config_service: ConfigurationService,
     stale_access_token: Optional[str],
     attempt: Attempt,
+    lock: HeldLock,
 ) -> OAuthTokens:
     cred_path = get_mcp_credentials_path(instance_id, owner_id)
     record = await config_service.get_config(cred_path, default=None, use_cache=False)
@@ -417,6 +407,12 @@ async def _refresh_credential_record_locked(
         attempt.reason = "superseded"
         return oauth_client_module.parse_tokens(current_tokens)
 
+    if not await lock.held():
+        # Another process may be refreshing this credential now: storing over it could keep a spent refresh token.
+        raise MCPTokenRefreshError(
+            f"The refresh lock of {cred_path} expired before the new token was stored; nothing was stored",
+            refresh_reason="lock_lost",
+        )
     saved = await _save_refreshed_record(
         config_service, cred_path, new_tokens.model_dump(by_alias=True, mode="json"), refresh_token,
     )

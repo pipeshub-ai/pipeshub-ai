@@ -1,8 +1,9 @@
 """Vector search retries, by provider and how the retry ended.
 
 ``outcome`` is one of ``recovered`` (the retry answered), ``failed`` (it did
-not) and ``skipped_budget`` (the first attempt used up the time a retry is
-allowed). Nothing about the query or the collection is recorded.
+not), ``skipped_budget`` (the first attempt used up the time a retry is
+allowed) and ``skipped_indexing`` (an indexing search that timed out, which is
+not retried). Nothing about the query or the collection is recorded.
 """
 
 from app.telemetry.backend import METRICS_BACKEND

@@ -47,6 +47,7 @@ def test_a_key_is_secret_bearing_exactly_when_the_encrypted_store_encrypts_it() 
         "/services/inheritance",
         "/services/keyFence",  # the key fence: a fingerprint every process must read, whatever key it holds
         "/services/vectordb/collection_strategy",  # a layout name, no secret: readable whatever key a process holds
+        config_node_constants.PRECISION_VERDICT.value,  # the weight-precision verdict the Node health route reads
     }
 
 

@@ -490,8 +490,8 @@ class TestFailedRefresh:
     ) -> None:
         endpoint.answers = ["ok"]
         _seed(config)
-        # The provider's own best-effort write goes through; every one of the service's verified saves raises.
-        config.set_config = AsyncMock(side_effect=[True] + [ConnectionError("store down")] * 3)  # type: ignore[method-assign]
+        # Every one of the service's saves raises (the provider is asked not to write).
+        config.set_config = AsyncMock(side_effect=[ConnectionError("store down")] * 3)  # type: ignore[method-assign]
 
         with pytest.raises(CredentialSaveError):
             await service._perform_token_refresh(PATH, TYPE, SEEDED_RT)

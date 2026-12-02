@@ -126,8 +126,8 @@ class LegacyCredentialRecords:
         changed = change(copy.deepcopy(current))
         if changed is NO_CHANGE:
             return True
-        tenant = org_id or org_of(changed) or ""
-        return await self.save(kind, tenant, instance_id, owner_id, changed, user_id=user_id, narrowing=narrowing)
+        org = org_id or org_of(changed) or ""
+        return await self.save(kind, org, instance_id, owner_id, changed, user_id=user_id, narrowing=narrowing)
 
     async def _replace(self, path: str, record: dict[str, Any]) -> bool:
         """A stored record that cannot be read, a lost race or an unreachable store (503 / 409) passes through, never
@@ -148,6 +148,11 @@ class LegacyCredentialRecords:
             for owner in (f"user:{owner_id}", f"agent:{owner_id}"):
                 _ = await writer.revoke_owner(org_id, instance_id, owner, user_id=user_id)
         await delete_config_or_raise(self._config, old_path(kind, instance_id, owner_id))
+
+    async def revoke_instance(self, org_id: str, instance_id: str, *, user_id: str | None = None) -> None:
+        """Every owner's binding of the instance revoked (its connection target changed, or it is gone); a no-op off."""
+        if credentials_switch_on():
+            _ = await (await self._writer()).revoke_installation(org_id, instance_id, user_id=user_id)
 
 
 _PROCESS: dict[int, tuple[object, LegacyCredentialRecords]] = {}

@@ -8,10 +8,26 @@ import {
   KeyValueStoreType,
   StoreType,
 } from '../keyValueStore/constants/KeyValueStoreType';
-import { ConfigConflict, PlainWriteRefused } from '../errors/encryption.errors';
+import {
+  ConfigConflict,
+  ConfigStoreUnavailable,
+  PlainWriteRefused,
+} from '../errors/encryption.errors';
 import { checkKeyName, isSecretBearing } from '../secrets/secretKeys';
 import { assertKeyFence } from '../secrets/keyFence';
 import { ConfigurationManagerConfig } from '../../modules/configuration_manager/config/config';
+import { KvValueCodec, kvValueCodec } from '../../edition';
+
+// An encrypted value (`iv:ciphertext:tag`, hex) as the Python services kept it until they stored it as its own text: JSON-encoded,
+// with the quotes. Read as the text inside, which is what this service keeps and what its callers decrypt.
+const QUOTED_CIPHERTEXT = /^"[0-9a-f]{24}:[0-9a-f]*:[0-9a-f]{32}"$/;
+const CIPHERTEXT = /^[0-9a-f]{24}:[0-9a-f]*:[0-9a-f]{32}$/;
+
+function readable<T>(stored: T | null): T | null {
+  return typeof stored === 'string' && QUOTED_CIPHERTEXT.test(stored)
+    ? (stored.slice(1, -1) as T)
+    : stored;
+}
 
 /** On unless explicitly switched off (emergency roll-back only). Read per call so the switch needs no restart. */
 export const strictSecretWrites = (): boolean =>
@@ -29,6 +45,27 @@ export class KeyValueStoreService implements IKVStoreConnection {
     service: 'KeyValueStoreService',
   });
   private config: ConfigurationManagerConfig;
+  /** The edition's value codec (`kvValueCodec`), read once; null keeps every value as given. */
+  private codec: KvValueCodec | null | undefined;
+
+  private valueCodec(): KvValueCodec | null {
+    if (this.codec === undefined) this.codec = kvValueCodec();
+    return this.codec;
+  }
+
+  private encode<T>(key: string, value: T): T {
+    const codec = this.valueCodec();
+    return codec && typeof value === 'string'
+      ? (codec.encode(key, value) as T)
+      : value;
+  }
+
+  private decode<T>(key: string, stored: T | null): T | null {
+    const codec = this.valueCodec();
+    return codec && typeof stored === 'string'
+      ? (codec.decode(key, stored) as T)
+      : stored;
+  }
 
   private constructor(config: ConfigurationManagerConfig) {
     this.config = config;
@@ -207,9 +244,10 @@ export class KeyValueStoreService implements IKVStoreConnection {
    * @param key - The key to set
    * @param value - The value to store
    */
-  async set<T>(key: string, value: T): Promise<void> {
+  async set<T>(key: string, given: T): Promise<void> {
     checkKeyName(key);
     await this.ensureConnection();
+    const value = this.encode(key, given);
     let guard = await this.fenceGuard(key);
     if (guard === undefined) {
       await this.unguardedSet(key, value);
@@ -275,7 +313,8 @@ export class KeyValueStoreService implements IKVStoreConnection {
    */
   async get<T>(key: string): Promise<T | null> {
     await this.ensureConnection();
-    return await this.store.getKey(key);
+    const kept = readable<T>((await this.store.getKey(key)) as T | null);
+    return this.decode<T>(key, kept);
   }
 
   /**
@@ -321,7 +360,9 @@ export class KeyValueStoreService implements IKVStoreConnection {
     callback: (value: T | null) => void,
   ): Promise<void> {
     await this.ensureConnection();
-    await this.store.watchKey(key, callback);
+    await this.store.watchKey(key, (value: T | null) =>
+      callback(this.decode<T>(key, readable(value))),
+    );
   }
 
   /**
@@ -349,10 +390,59 @@ export class KeyValueStoreService implements IKVStoreConnection {
     checkKeyName(key);
     await this.ensureConnection();
     const guard = await this.fenceGuard(key);
-    const success =
-      guard === undefined
-        ? await this.store.compareAndSet(key, expectedValue, newValue)
-        : await this.store.compareAndSet(key, expectedValue, newValue, guard);
+    const encoded = this.encode(key, newValue);
+    let success: boolean;
+    if (
+      this.valueCodec() &&
+      (typeof expectedValue === 'string' || expectedValue === null)
+    ) {
+      // The caller compares against the string it read (decoded); the store compares what it keeps: swap in the kept string
+      // when it reads as exactly the one expected (quotes off, then the codec), so the store's own compare stays the atomic step.
+      let kept: T | null;
+      try {
+        kept = (await this.store.getKey(key)) as T | null;
+      } catch (error) {
+        if (error instanceof ConfigStoreUnavailable) throw error; // an outage is 503, never a lost race
+        // the same contract as the store's own compare-and-set: a failure is `false` (the callers retry), never a rejection
+        this.logger.warn('compare-and-set read failed', {
+          error: (error as Error).message,
+        });
+        return false;
+      }
+      if (this.decode<T>(key, readable(kept)) !== expectedValue) return false;
+      // the entry keeps the form it had: a value replacing a quoted ciphertext is written quoted, as its earlier readers expect
+      const quoted = typeof kept === 'string' && kept !== readable(kept);
+      const next =
+        quoted && typeof encoded === 'string' && CIPHERTEXT.test(encoded)
+          ? (JSON.stringify(encoded) as T)
+          : encoded;
+      success = await this.store.compareAndSet(key, kept, next, guard);
+    } else {
+      success = await this.store.compareAndSet(key, expectedValue, encoded, guard);
+      if (!success && typeof expectedValue === 'string') {
+        // The caller expects what `get` returned; the store may keep it in the older quoted form. One retry against the kept form
+        // when it reads as the expected value: the store's compare is still the atomic check.
+        let kept: T | null;
+        try {
+          kept = (await this.store.getKey(key)) as T | null;
+        } catch (error) {
+          if (error instanceof ConfigStoreUnavailable) throw error; // an outage is 503, never a lost race
+          // the store's own compare already answered false: a failure of the read after it keeps that answer
+          this.logger.warn('compare-and-set read failed', {
+            error: (error as Error).message,
+          });
+          return false;
+        }
+        if (kept !== expectedValue && readable(kept) === expectedValue) {
+          // the entry keeps the form it had: a ciphertext replacing a quoted one is written quoted, as its earlier readers expect
+          const next =
+            typeof encoded === 'string' && CIPHERTEXT.test(encoded)
+              ? (JSON.stringify(encoded) as T)
+              : encoded;
+          success = await this.store.compareAndSet(key, kept, next, guard);
+        }
+      }
+    }
     // A guarded write that lost: a fence moved to another key is refused, never reported as a plain conflict.
     if (!success && guard !== undefined) await this.fenceGuard(key);
     if (success) {

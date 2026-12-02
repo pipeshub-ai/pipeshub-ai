@@ -165,12 +165,12 @@ def fuzz_file(registry: dict) -> str:
 
 def missing_cases(registry: dict, cases: dict) -> list[dict]:
     have = {row["key"] for row in cases["cases"]}
-    rows = []
-    for key in sorted(literal_keys()):
-        for variant in (key, f"org1{key}"):
-            if variant not in have:
-                rows.append({"key": variant, "class": reference_class(registry, variant), "source": "grep"})
-    return rows
+    return [
+        {"key": variant, "class": reference_class(registry, variant), "source": "grep"}
+        for key in sorted(literal_keys())
+        for variant in (key, f"org1{key}")
+        if variant not in have
+    ]
 
 
 def main() -> int:
@@ -191,23 +191,23 @@ def main() -> int:
         cases = json.loads(CASES.read_text(encoding="utf-8"))
         missing = missing_cases(registry, cases)
         for path in stale:
-            print(f"out of date: {path.relative_to(ROOT)}")
+            print(f"out of date: {path.relative_to(ROOT)}")  # noqa: T201 - a command-line tool reports on stdout
         for row in missing:
-            print(f"no classification case for {row['key']}")
+            print(f"no classification case for {row['key']}")  # noqa: T201 - a command-line tool reports on stdout
         if stale or missing:
-            print("run: python3 scripts/gen_secret_key_registry.py --add-missing-cases")
+            print("run: python3 scripts/gen_secret_key_registry.py --add-missing-cases")  # noqa: T201 - a command-line tool reports on stdout
             return 1
         return 0
     for path in stale:
         path.write_text(wanted[path], encoding="utf-8")
-        print(f"wrote {path.relative_to(ROOT)}")
+        print(f"wrote {path.relative_to(ROOT)}")  # noqa: T201 - a command-line tool reports on stdout
     if args.add_missing_cases:
         cases = json.loads(CASES.read_text(encoding="utf-8"))
         added = missing_cases(registry, cases)
         if added:
             cases["cases"].extend(added)
             CASES.write_text(json.dumps(cases, indent=1) + "\n", encoding="utf-8")
-            print(f"added {len(added)} classification case(s)")
+            print(f"added {len(added)} classification case(s)")  # noqa: T201 - a command-line tool reports on stdout
     return 0
 
 

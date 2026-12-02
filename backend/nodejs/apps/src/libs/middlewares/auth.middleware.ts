@@ -1,7 +1,11 @@
 // auth.middleware.ts
 import { Response, NextFunction, Request, RequestHandler } from 'express';
 import jwt from 'jsonwebtoken';
-import { ForbiddenError, UnauthorizedError } from '../errors/http.errors';
+import {
+  ForbiddenError,
+  InternalServerError,
+  UnauthorizedError,
+} from '../errors/http.errors';
 import { orgLifecycle } from '../org-lifecycle';
 import { Logger } from '../services/logger.service';
 import { AuthenticatedServiceRequest, AuthenticatedUserRequest } from './types';
@@ -16,6 +20,7 @@ import { findSessionRefusal } from '../utils/user-session.utils';
 import { TokenScopes } from '../enums/token-scopes.enum';
 import { OAuthTokenService } from '../../modules/oauth_provider/services/oauth_token.service';
 import { parseScopeString } from '../../modules/oauth_provider/services/scope.validator.service';
+import { withoutRetiredScopes } from '../../modules/oauth_provider/config/scopes.config';
 import { getOrgRepository } from '../repositories/org';
 import {
   getOAuthAppRepository,
@@ -33,10 +38,15 @@ import {
   AuthAttemptMethod,
   recordAuthAttempt,
   refusalOutcome,
-} from '../services/telemetry/modules/auth-metrics';
+} from '../services/telemetry/telemetry-impl';
+import { oauthPrincipalKind } from '../../modules/oauth_provider/utils/principal-kind';
 import { makeOrgContext, runWithOrgContext } from '../context/orgContext';
-import { setContextIdentity } from '../context/request-context';
+import {
+  setContextIdentity,
+  setContextKnowledgeLimit,
+} from '../context/request-context';
 import { recordAgentCall } from './agent-call-recorder';
+import { admitRequest } from '../../edition';
 import { MCP_PATH } from './rate-limit.middleware';
 import {
   auditAuthRefusal,
@@ -123,7 +133,9 @@ export class AuthMiddleware {
       } else {
         if (method === 'session') method = 'oauth_token';
         if (!this.oauthTokenServiceFactory()) {
-          throw new UnauthorizedError('OAuth authentication is not configured');
+          throw new InternalServerError(
+            'OAuth authentication is not configured',
+          );
         }
         // authenticate oauth token
         await this.authenticateOAuthToken(token, req);
@@ -132,6 +144,10 @@ export class AuthMiddleware {
       accepted = true;
       recordAuthAttempt(method, 'success');
       recordAgentCall(req, res);
+
+      // A build may refuse the request here, after its token is accepted and before it runs.
+      const refusal = await admitRequest(req, this.logger);
+      if (refusal) throw refusal;
 
       // Bind the verified token's org for the rest of the request (never a client field).
       const orgId = req.user?.orgId as string | undefined;
@@ -240,57 +256,57 @@ export class AuthMiddleware {
     // current one — pointing an app at a different service account revokes
     // the tokens it has already issued, so a disagreeing claim should not
     // arrive at all.
-    const isClientCredentials = userId === payload.client_id;
+    // Read from how the token was minted (see principal-kind.ts), the same
+    // way the Python services read it.
+    const principalKind = oauthPrincipalKind(payload);
+    if (principalKind === 'unknown') {
+      throw new UnauthorizedError('Token not recognised');
+    }
+    const isClientCredentials = principalKind === 'app';
     if (isClientCredentials) {
-      try {
-        const app = await getOAuthAppRepository().findLiveIdentity(
-          payload.client_id,
-        );
-        if (app) {
-          // Absent means the creator, which is how every app behaves until
-          // someone points it at a service account.
-          const resolved = app.tokenIdentityUserId ?? app.createdBy;
-          // An app no person created has nobody for its client_credentials tokens to act as.
-          if (resolved === NO_APP_CREATOR) {
-            throw new UnauthorizedError(
-              'This application does not act as a user',
-            );
-          }
-
-          // The token carries the identity it was minted for. If the
-          // application has been pointed somewhere else since, this token is
-          // not one of its current credentials and is refused.
-          //
-          // Substituting the live identity instead would leave the two halves
-          // of the product disagreeing: Node would authorise the request as
-          // the new identity while the Python services, which read the claim
-          // rather than the record, would go on reading as the previous one.
-          // Refusing fails both closed, because their role check comes back
-          // through here.
-          //
-          // Revoking on change does not make this unnecessary. A grant that
-          // had already loaded the application can insert its row after the
-          // revocation has run, and a revocation that throws leaves every
-          // existing token carrying the old claim.
-          if (
-            typeof payload.createdBy === 'string' &&
-            payload.createdBy !== resolved
-          ) {
-            throw new UnauthorizedError(
-              'This token was issued for an identity the application no longer acts as',
-            );
-          }
-
-          userId = resolved;
-        } else {
-          throw new UnauthorizedError('OAuth app not found or revoked');
+      // A failed read is no verdict on the token: it goes on as it is (the
+      // store's 503/504, else a 500), never as a 401.
+      const app = await getOAuthAppRepository().findLiveIdentity(
+        payload.client_id,
+      );
+      if (app) {
+        // Absent means the creator, which is how every app behaves until
+        // someone points it at a service account.
+        const resolved = app.tokenIdentityUserId ?? app.createdBy;
+        // An app no person created has nobody for its client_credentials tokens to act as.
+        if (resolved === NO_APP_CREATOR) {
+          throw new UnauthorizedError(
+            'This application does not act as a user',
+          );
         }
-      } catch (err) {
-        if (err instanceof UnauthorizedError) {
-          throw err;
+
+        // The token carries the identity it was minted for. If the
+        // application has been pointed somewhere else since, this token is
+        // not one of its current credentials and is refused.
+        //
+        // Substituting the live identity instead would leave the two halves
+        // of the product disagreeing: Node would authorise the request as
+        // the new identity while the Python services, which read the claim
+        // rather than the record, would go on reading as the previous one.
+        // Refusing fails both closed, because their role check comes back
+        // through here.
+        //
+        // Revoking on change does not make this unnecessary. A grant that
+        // had already loaded the application can insert its row after the
+        // revocation has run, and a revocation that throws leaves every
+        // existing token carrying the old claim.
+        if (
+          typeof payload.createdBy === 'string' &&
+          payload.createdBy !== resolved
+        ) {
+          throw new UnauthorizedError(
+            'This token was issued for an identity the application no longer acts as',
+          );
         }
-        this.logger.error('Failed to look up OAuth app owner', err);
-        throw new UnauthorizedError('Failed to look up OAuth app owner');
+
+        userId = resolved;
+      } else {
+        throw new UnauthorizedError('OAuth app not found or revoked');
       }
     }
 
@@ -357,16 +373,11 @@ export class AuthMiddleware {
       user.role === 'admin' && user.kind !== 'service' ? 'admin' : 'member';
 
     if (!accountType && isClientCredentials) {
-      try {
-        const org = await this.asVerified(orgId, userId, 'oauth', () =>
-          getOrgRepository().getAccountType(orgId),
-        );
-        if (org) {
-          accountType = org.accountType;
-        }
-      } catch (err) {
-        this.logger.error('Failed to look up org for OAuth token', err);
-        throw new UnauthorizedError('Failed to look up org for OAuth token');
+      const org = await this.asVerified(orgId, userId, 'oauth', () =>
+        getOrgRepository().getAccountType(orgId),
+      );
+      if (org) {
+        accountType = org.accountType;
       }
     }
 
@@ -381,10 +392,12 @@ export class AuthMiddleware {
       accountType,
       role,
       isOAuth: true,
+      principalKind,
       tokenId: payload.tokenRowId,
       delegatedBy,
       oauthClientId: payload.client_id,
-      oauthScopes: tokenScopes,
+      // A token issued before config:write was retired keeps it in its claim; it no longer counts.
+      oauthScopes: withoutRetiredScopes(tokenScopes),
       oauthAudience: payload.aud,
       // The Python services take a personal access token's limit from here,
       // via /api/v1/users/me/role, because its owner can change it after the
@@ -401,6 +414,8 @@ export class AuthMiddleware {
         : {}),
     };
     setContextIdentity({ orgId, userId });
+    // What the token may reach: the reader check holds this request's reads to it, as the AI backend does.
+    setContextKnowledgeLimit(payload.knowledgeLimit);
     // The web app's client name lets an agent run wait for a person to approve a tool call.
     // An OAuth or personal access token is a program, not the web app, so it can't claim it.
     if (
@@ -461,17 +476,12 @@ export class AuthMiddleware {
           (scope === TokenScopes.PASSWORD_RESET ||
             scope === TokenScopes.VALIDATE_EMAIL)
         ) {
-          let userActivity: Pick<ActivityDto, 'createdAt'> | null = null;
-          try {
-            userActivity = await this.asVerified(
-              orgId,
-              userId,
-              'scoped_jwt',
-              () => getActivityRepository().latestPasswordChange(userId, orgId),
+          // A failed lookup propagates to next(error): treating it as no password
+          // change would let a used reset link through.
+          const userActivity: Pick<ActivityDto, 'createdAt'> | null =
+            await this.asVerified(orgId, userId, 'scoped_jwt', () =>
+              getActivityRepository().latestPasswordChange(userId, orgId),
             );
-          } catch (activityError) {
-            this.logger.error('Failed to fetch user activity', activityError);
-          }
 
           if (userActivity) {
             const tokenIssuedAt = decoded.iat ? decoded.iat * 1000 : 0;

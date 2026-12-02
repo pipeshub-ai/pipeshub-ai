@@ -18,6 +18,8 @@ _NAMED = "entityRelations edges (a record and the people and organizations it na
 
 WRITERS: dict[str, tuple[str, str]] = {
     "backfill_block_name_folded": (NO_PROJECTION, _CODE),
+    # code files are not access data; a record group's repoKey is not a projected field (kg.proj_doc), so its capture logs no change
+    "backfill_code_path_scope": (PROJECTED, ""),
     "batch_create_edges": (PROJECTED, ""),
     "batch_delete_edges": (PROJECTED, ""),
     "batch_update_connector_status": (NO_PROJECTION, "isActive and isAgentActive of an app are not projected"),
@@ -47,14 +49,18 @@ WRITERS: dict[str, tuple[str, str]] = {
     "delete_records_and_relations": (PROJECTED, ""),
     "delete_records_recursive": (PROJECTED, ""),
     "delete_single_record": (PROJECTED, ""),
+    "delete_sync_points_by_connector_id": (NO_PROJECTION, _SYNC),
     "delete_team_member_edges": (PROJECTED, ""),
     "ensure_app_membership": (PROJECTED, ""),
     "ensure_nodes": (NO_PROJECTION, _CODE),
     "ensure_team_app_edge": (PROJECTED, ""),
     "increment_node_field": (NO_PROJECTION, "the counter that serializes an app's structural writes (scopeProjectionGeneration): kg holds no field of it"),
     "remove_authenticated_as": (PROJECTED, ""),
+    "remove_listed_authenticator_links": (PROJECTED, ""),
+    "restore_external_memberships": (NO_PROJECTION, "clears a note on permission edges (keptExternal): kg holds no field of it"),
     "remove_sync_point": (NO_PROJECTION, _SYNC),
     "stage_state_compare_and_set": (NO_PROJECTION, "stage states of the indexing pipeline"),
+    "stash_external_memberships": (NO_PROJECTION, "notes on permission edges whom they kept (keptExternal): kg holds no field of it"),
     "stage_state_create": (NO_PROJECTION, "stage states of the indexing pipeline"),
     "stage_states_delete_for_virtual_records": (NO_PROJECTION, "stage states of the indexing pipeline"),
     "stage_states_delete_unheld_revisions": (NO_PROJECTION, "stage states of the indexing pipeline"),
@@ -87,7 +93,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "migrate_agent_hub_knowledge": (NO_PROJECTION, "agent knowledge sources and their edges to the agents: kg holds no agent data"),
     # permissions.py
     "batch_update_team_member_roles": (PROJECTED, ""), "delete_all_team_permissions": (PROJECTED, ""), "remove_user_access_to_connector": (PROJECTED, ""),
-    "remove_unlinked_user_access_to_connector": (PROJECTED, ""),
+    "remove_unlinked_user_access_to_connector": (PROJECTED, ""), "remove_grants_on_records_owned_by": (PROJECTED, ""),
     # core.py, lookups.py: an edge's document changes (a grant's role or type is what the projection reads of it), and the sync's edges and the stale external memberships go
     "update_edge": (PROJECTED, ""), "delete_connector_sync_edges": (PROJECTED, ""), "reap_stale_external_app_relations": (PROJECTED, ""),
     # delete.py: a connector instance and everything of it goes in one unit

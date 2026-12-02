@@ -173,7 +173,7 @@ async def test_a_leader_that_lost_its_lease_does_not_record_a_run_that_moved_not
     m, kv = _migration([_docs("v1")] * MAX_PASSES, {"v1": [_holder("r1")]})
     finish, calls = m._finish_pass, []
 
-    async def finish_pass(org_id, progress):
+    async def finish_pass(org_id, progress) -> object:
         calls.append(org_id)
         if len(calls) == MAX_PASSES:
             m.lock.refresh = AsyncMock(return_value=False)  # another replica took over before the last write

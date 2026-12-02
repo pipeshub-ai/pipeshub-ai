@@ -30,8 +30,10 @@ from app.config.configuration_service import (
     ConfigConflict,
     ConfigStoreUnavailable,
     delete_config_confirmed,
+    delete_config_or_raise,
 )
 from app.core.org_context import org_of
+from app.utils import error_class
 from app.utils.concurrency import gather_with_concurrency
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_utils import env_int
@@ -83,7 +85,11 @@ def _personal_record(record: object, org_id: str | None, owner_id: str | None = 
     )
 
 
-async def _read(config_service: ConfigurationService, key: str) -> dict[str, Any] | None:
+async def _read(config_service: ConfigurationService, key: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+    """The record at ``key``, or None; ``raise_on_error`` raises a failed read instead of reading it as none."""
+    if raise_on_error:
+        data = await config_service.get_config(key, default=None, use_cache=False, raise_on_error=True)
+        return data if isinstance(data, dict) else None
     try:
         data = await config_service.get_config(key, default=None, use_cache=False, raise_on_error=True)
     except (SecretUnavailable, ConfigStoreUnavailable):
@@ -112,8 +118,9 @@ async def load_user_instances(config_service: ConfigurationService, org_id: str,
 async def get_personal_instance(
     config_service: ConfigurationService, org_id: str, user_id: str, instance_id: str,
 ) -> dict[str, Any] | None:
-    """`user_id`'s own personal instance `instance_id`, or None: anyone else's reads as missing."""
-    record = await _read(config_service, get_toolset_user_instance_path(org_id, user_id, instance_id))
+    """`user_id`'s own personal instance `instance_id`, or None: anyone else's reads as missing. A failed read
+    raises: read as none, the owner would be told the instance is gone or that only administrators may change it."""
+    record = await _read(config_service, get_toolset_user_instance_path(org_id, user_id, instance_id), raise_on_error=True)
     return record if _personal_record(record, org_id, user_id) and record.get("_id") == instance_id else None
 
 
@@ -125,10 +132,7 @@ async def find_personal_instance(
     `org_id` None searches every org. `raise_on_error` makes a store failure raise rather than
     read as "none", for a caller that would otherwise let something through on it."""
     async def read(key: str) -> dict[str, Any] | None:
-        if not raise_on_error:
-            return await _read(config_service, key)
-        data = await config_service.get_config(key, default=None, use_cache=False, raise_on_error=True)
-        return data if isinstance(data, dict) else None
+        return await _read(config_service, key, raise_on_error=raise_on_error)
 
     def match(record: dict[str, Any] | None) -> dict[str, Any] | None:
         return record if _personal_record(record, org_id) and record.get("_id") == instance_id else None
@@ -187,9 +191,20 @@ def _refresh_service() -> Any:  # noqa: ANN401 - ToolsetTokenRefreshService, imp
         return None
 
 
-async def delete_instance_credentials(config_service: ConfigurationService, instance_id: str) -> int:
-    """Every sign-in to `instance_id` (users' and service-account agents'), after stopping their
-    token refreshes. Returns how many were deleted; a failure is logged, not raised."""
+async def delete_instance_credentials(
+    config_service: ConfigurationService, instance: dict[str, Any], *, user_id: str | None = None,
+) -> int:
+    """Every sign-in to the instance (users' and service-account agents'), after stopping their token
+    refreshes; with ``CONTROL_PLANE_CREDENTIALS`` on, every binding made on it is revoked too (audited as
+    ``user_id``). Returns how many sign-ins went.
+
+    Not best-effort: raises when one may still be stored (the listing failed, the store kept a key, the
+    binder did not confirm), after trying every key, so the caller keeps the instance and the delete can be
+    sent again.
+    """
+    from app.harness.credentials.legacy_records import legacy_records
+
+    instance_id = instance["_id"]
     try:
         refresh_service = _refresh_service()
         if refresh_service:
@@ -200,25 +215,14 @@ async def delete_instance_credentials(config_service: ConfigurationService, inst
         logger.warning(f"Could not cancel refresh tasks for toolset instance {instance_id}: {e}")
 
     prefix = get_toolset_instance_users_prefix(instance_id)
-    try:
-        keys = await config_service.list_keys_in_directory(prefix)
-    except ConfigStoreUnavailable:
-        raise  # read as "no sign-ins", the instance would be deleted and its sign-ins kept
-    except Exception as e:
-        logger.error(f"Could not list the sign-ins of toolset instance {instance_id}: {e}", exc_info=True)
-        return 0
+    keys = await config_service.list_keys_in_directory(prefix)
     # Exactly /services/toolsets/{instanceId}/{owner}: a stray key under the prefix is left alone.
     own = [key for key in keys if key.startswith(prefix) and "/" not in key[len(prefix):] and key[len(prefix):]]
     for key in set(keys) - set(own):
         logger.warning(f"Skipping a key that isn't a sign-in of toolset instance {instance_id}: {key}")
-    results = await asyncio.gather(*[config_service.delete_config(key) for key in own], return_exceptions=True)
-    deleted = 0
-    for key, result in zip(own, results):
-        if isinstance(result, Exception):
-            logger.warning(f"Failed to delete credential {key}: {result}")
-        elif result:
-            deleted += 1
-    return deleted
+    await error_class.attempt_each(own, lambda key: delete_config_or_raise(config_service, key), "toolset sign-ins")
+    await legacy_records(config_service).revoke_instance(org_of(instance) or "", instance_id, user_id=user_id)
+    return len(own)
 
 
 async def delete_instance_rules(config_service: ConfigurationService, instance_id: str) -> None:
@@ -228,18 +232,25 @@ async def delete_instance_rules(config_service: ConfigurationService, instance_i
         logger.warning(f"Couldn't delete the tool approval rules of toolset instance {instance_id}: {e}")
 
 
-async def delete_personal_instance(config_service: ConfigurationService, instance: dict[str, Any]) -> int:
+async def delete_personal_instance(
+    config_service: ConfigurationService, instance: dict[str, Any], *, user_id: str | None = None,
+) -> int:
     """A personal instance with its sign-ins and tool rules. Returns how many sign-ins went.
 
     Raises:
         RuntimeError: the instance record itself couldn't be deleted.
+        Exception: from :func:`delete_instance_credentials`; the record is then kept.
     """
-    return await _delete_personal_keys(config_service, personal_instance_path(instance), instance["_id"])
+    return await _delete_personal_keys(config_service, personal_instance_path(instance), instance, user_id=user_id)
 
 
-async def _delete_personal_keys(config_service: ConfigurationService, record_key: str, instance_id: str) -> int:
-    """The record at `record_key` (a delete reads nothing, so it need not be readable), its sign-ins and tool rules."""
-    deleted = await delete_instance_credentials(config_service, instance_id)
+async def _delete_personal_keys(
+    config_service: ConfigurationService, record_key: str, instance: dict[str, Any], *, user_id: str | None = None,
+) -> int:
+    """The record at `record_key` (a delete reads nothing, so it need not be readable), its sign-ins and tool rules.
+    `instance` is the record, or for one that cannot be read its id and org."""
+    instance_id = instance["_id"]
+    deleted = await delete_instance_credentials(config_service, instance, user_id=user_id)
     if not await delete_config_confirmed(config_service, record_key):
         raise RuntimeError(f"Couldn't delete personal toolset instance {instance_id}")
     await delete_instance_rules(config_service, instance_id)
@@ -266,7 +277,10 @@ async def _remove_all(config_service: ConfigurationService, prefix: str, org_id:
             continue
         instance_id = record["_id"] if record else key.rstrip("/").rsplit("/", 1)[-1]
         try:
-            await _delete_personal_keys(config_service, personal_instance_path(record) if record else key, instance_id)
+            await _delete_personal_keys(
+                config_service, personal_instance_path(record) if record else key,
+                record or {"_id": instance_id, "orgId": org_id},
+            )
             removed += 1
         except Exception as e:
             logger.error(f"Couldn't remove personal toolset instance {instance_id}: {e}")

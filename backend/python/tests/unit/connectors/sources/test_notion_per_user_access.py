@@ -41,6 +41,18 @@ _MOD = "app.connectors.sources.notion.connector"
 
 
 @pytest.fixture(autouse=True)
+def _refresh_lock_stays_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The config mocks here keep no lock key, so the shared refresh lock would read as lost before every save. The lock
+    itself is tested in tests/unit/utils/test_cluster_refresh_lock.py and test_refresh_persist_guards.py."""
+    from app.utils.cluster_refresh_lock import HeldLock
+
+    async def held(_self: HeldLock) -> bool:
+        return True
+
+    monkeypatch.setattr(HeldLock, "held", held)
+
+
+@pytest.fixture(autouse=True)
 def _no_connect_requests() -> Iterator[None]:
     # Revokes ask the user to reconnect (tested in test_notion_connect_invites); no mail or notice here.
     with patch(f"{_MOD}.send_connect_request", new=AsyncMock(return_value=(True, True))),             patch.dict("app.connectors.sources.notion.per_user._REFRESH_LOCKS", clear=True):

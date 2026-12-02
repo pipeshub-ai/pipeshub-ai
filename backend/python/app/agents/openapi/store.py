@@ -19,6 +19,7 @@ from app.agents.constants.api_toolset_constants import (
     get_oauth_client_path,
     get_oauth_state_claim_path,
     get_oauth_state_path,
+    get_refresh_lock_path,
 )
 from app.agents.credential_target import purge_if_refused, stamp_if_unstamped
 from app.agents.openapi.models import (
@@ -34,14 +35,16 @@ from app.config.configuration_service import (
 )
 from app.config.secret_keys import attributed_to_org
 from app.utils import error_class
+from app.utils.cluster_refresh_lock import cluster_refresh_lock
 from app.utils.concurrency import gather_with_concurrency
 from app.utils.encryption.encryption_service import SecretUnavailable
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from contextlib import AbstractAsyncContextManager
 
     from app.agents.mcp.models import OAuthTokens
     from app.config.configuration_service import ConfigurationService
+    from app.utils.cluster_refresh_lock import HeldLock
 
 logger = logging.getLogger(__name__)
 
@@ -166,9 +169,15 @@ class ApiToolsetStore:
             return False
         return True
 
+    def refresh_lock(self, instance_id: str, owner_id: str) -> AbstractAsyncContextManager[HeldLock]:
+        """Held while one process renews the credential's OAuth token, so no two spend one refresh token."""
+        return cluster_refresh_lock(self._config, get_refresh_lock_path(instance_id, owner_id))
+
     async def delete_credentials(self, instance_id: str, owner_id: str) -> None:
-        """Raises when the credential may still be stored."""
-        await delete_config_or_raise(self._config, get_credentials_path(instance_id, owner_id))
+        """Raises when the credential may still be stored. Under the refresh lock, so a renewal that read it cannot store
+        it back after the delete."""
+        async with self.refresh_lock(instance_id, owner_id):
+            await delete_config_or_raise(self._config, get_credentials_path(instance_id, owner_id))
 
     async def remove_org(self, org_id: str, *, sole_org: bool = False) -> int:
         """Every toolset of a deleted org, with its credentials, the rest too when one fails. Returns how many toolsets
@@ -183,14 +192,14 @@ class ApiToolsetStore:
                 ids.append(instance_id)
             else:
                 logger.warning("Kept the API toolset record at %s: its key does not name the deleted organization", key)
-        await _attempt_each(ids, self.delete_instance, "toolsets")
+        await error_class.attempt_each(ids, self.delete_instance, "toolsets")
         return len(ids)
 
     async def remove_owner(self, org_id: str, owner_id: str) -> int:
         """A deleted user's credentials for every toolset of their org, the rest too when one fails. Returns how many
         went."""
         instances = await self.list_instances(org_id, skip_unreadable=True)
-        await _attempt_each(
+        await error_class.attempt_each(
             [instance.id for instance in instances],
             lambda instance_id: self.delete_credentials(instance_id, owner_id),
             "toolsets",
@@ -201,7 +210,9 @@ class ApiToolsetStore:
         """Every user's and the shared credential for one instance, the rest too when one fails; raises when any may
         still be stored."""
         keys = await self._config.list_keys_in_directory(get_credentials_prefix(instance_id))
-        await _attempt_each(keys, lambda key: delete_config_or_raise(self._config, key), "credentials")
+        await error_class.attempt_each(
+            keys, lambda key: self.delete_credentials(instance_id, key.rsplit("/", 1)[-1]), "credentials",
+        )
 
     # -- OAuth app and sign-in state ----------------------------------------
 
@@ -228,18 +239,3 @@ class ApiToolsetStore:
             return False
         await self._config.delete_config(get_oauth_state_path(state))
         return True
-
-
-async def _attempt_each(items: list[str], delete: Callable[[str], Awaitable[None]], what: str) -> None:
-    """Runs ``delete`` on every item, the rest too when one fails; then raises the first failure that is not an outage
-    (a bug of ours stays one), else the first."""
-    failures: list[Exception] = []
-    for item in items:
-        try:
-            await delete(item)
-        except Exception as e:
-            failures.append(e)
-    if failures:
-        first = next((e for e in failures if not error_class.retry_later(e)), failures[0])
-        first.add_note(f"{len(failures)} of {len(items)} {what} failed")
-        raise first

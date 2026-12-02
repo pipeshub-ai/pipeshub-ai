@@ -3,7 +3,8 @@ an organization.
 
 Every function is best-effort: a delete that fails is logged and the rest still run, because the
 caller has usually already committed the change that made the data stale (the user, agent or org
-is gone) and has nothing to roll back. Each returns the keys it removed.
+is gone) and has nothing to roll back. Each returns the keys it removed. The exception is
+`purge_instance_credentials`, which raises: its caller is about to save a new target.
 """
 from __future__ import annotations
 
@@ -24,7 +25,10 @@ from app.agents.constants.mcp_server_constants import (
     get_mcp_user_instances_prefix,
 )
 from app.agents.mcp import service as mcp_service
+from app.config.configuration_service import delete_config_or_raise
 from app.config.secret_keys import attributed_to_org
+from app.core.org_context import org_of
+from app.utils import error_class
 from app.utils.encryption.encryption_service import SecretUnavailable
 
 if TYPE_CHECKING:
@@ -78,27 +82,62 @@ async def _list(config_service: ConfigurationService, prefix: str) -> list[str]:
         return []
 
 
-async def purge_instance_credentials(config_service: ConfigurationService, instance_id: str) -> list[str]:
+async def purge_instance_credentials(
+    config_service: ConfigurationService, instance: dict[str, Any], *, user_id: str | None = None,
+) -> list[str]:
     """Every user's and agent's credentials for the instance, its shared DCR client and any
-    authorization still in flight. The admin's static OAuth app config is kept."""
+    authorization still in flight; with ``CONTROL_PLANE_CREDENTIALS`` on, every binding made on it is
+    revoked too (audited as ``user_id``). The admin's static OAuth app config is kept.
+
+    Not best-effort: raises when anything may still be stored (a listing that failed, a delete the
+    store refused, a revoke the binder did not confirm), after trying everything, so a new target is
+    never saved next to the old one's secrets.
+    """
+    from app.harness.credentials.legacy_records import legacy_records
+
+    instance_id = instance["_id"]
     refresh_service = _refresh_service()
     if refresh_service:
         refresh_service.cancel_refresh_tasks_for_instance(instance_id)
 
-    removed: list[str] = []
-    for key in await _list(config_service, get_mcp_instance_credentials_prefix(instance_id)):
-        await _delete(config_service, key, removed)
-    await _delete(config_service, get_mcp_shared_dcr_client_path(instance_id), removed)
+    failures: list[Exception] = []
 
-    for key in await _list(config_service, get_mcp_oauth_states_prefix()):
+    async def listed(prefix: str) -> list[str]:
         try:
-            state = await config_service.get_config(key, default=None)
+            return list(await config_service.list_keys_in_directory(prefix))
+        except Exception as e:
+            # Still delete what was found, then raise: a server delete has already dropped the record, so
+            # nothing could reach these keys later.
+            failures.append(e)
+            return []
+
+    keys = await listed(get_mcp_instance_credentials_prefix(instance_id))
+    keys.append(get_mcp_shared_dcr_client_path(instance_id))
+    for key in await listed(get_mcp_oauth_states_prefix()):
+        try:
+            state = await config_service.get_config(key, default=None, raise_on_error=True)
         except SecretUnavailable:
             # Whose sign-in it is cannot be told, so it is left alone; it expires on its own (SIGN_IN_STATE_TTL_SECONDS).
             continue
+        except Exception:
+            # A store that is down fails its delete too, so the purge still raises.
+            keys.append(key)
+            continue
         if isinstance(state, dict) and state.get("instanceId") == instance_id:
-            await _delete(config_service, key, removed)
-    return removed
+            keys.append(key)
+    try:
+        await error_class.attempt_each(keys, lambda key: delete_config_or_raise(config_service, key), "MCP credentials")
+    except Exception as e:
+        failures.append(e)
+    # Last, and even when a delete failed: with the sign-in states gone no new sign-in for the old target can start,
+    # and one that was saved before this point is revoked here.
+    try:
+        await legacy_records(config_service).revoke_instance(org_of(instance) or "", instance_id, user_id=user_id)
+    except Exception as e:
+        failures.append(e)
+    if failures:
+        raise error_class.first_to_raise(failures)
+    return keys
 
 
 async def delete_unreadable_instances(
@@ -123,7 +162,7 @@ async def delete_unreadable_instances(
     ]
     deleted: list[dict[str, Any]] = []
     for key in keys:
-        entry = await _delete_unreadable_instance(config_service, key, agents_using)
+        entry = await _delete_unreadable_instance(config_service, key, agents_using, org_id)
         if entry is not None:
             deleted.append(entry)
     return deleted
@@ -133,6 +172,7 @@ async def _delete_unreadable_instance(
     config_service: ConfigurationService,
     key: str,
     agents_using: Callable[[str], Awaitable[list[dict[str, str]]]],
+    org_id: str,
 ) -> dict[str, Any] | None:
     instance_id = key.rstrip("/").rsplit("/", 1)[-1]
     agents: list[dict[str, str]] = []
@@ -143,32 +183,39 @@ async def _delete_unreadable_instance(
 
     if not await config_service.delete_unreadable_config(key, impact=impact):
         return None
-    await purge_instance_credentials(config_service, instance_id)
+    await purge_instance_credentials(config_service, {"_id": instance_id, "orgId": org_id})
     await _delete(config_service, get_mcp_oauth_client_config_path(instance_id), [])
     return {"instanceId": instance_id, "referencingAgents": agents}
 
 
 async def delete_instance_data(config_service: ConfigurationService, instance: dict[str, Any]) -> list[str]:
     """The instance record and everything stored for it."""
-    return await _delete_instance_keys(config_service, mcp_service.instance_record_path(instance), instance["_id"])
+    return await _delete_instance_keys(config_service, mcp_service.instance_record_path(instance), instance)
 
 
-async def _delete_instance_keys(config_service: ConfigurationService, record_key: str, instance_id: str) -> list[str]:
-    """An instance's record (which need not be readable: a delete reads nothing) and everything stored for it."""
+async def _delete_instance_keys(config_service: ConfigurationService, record_key: str, instance: dict[str, Any]) -> list[str]:
+    """An instance's record (which need not be readable: a delete reads nothing) and everything stored for it.
+    `instance` is the record, or for one that cannot be read its id and org."""
+    instance_id = instance["_id"]
     removed: list[str] = []
     await _delete(config_service, record_key, removed)
-    removed += await purge_instance_credentials(config_service, instance_id)
+    try:
+        removed += await purge_instance_credentials(config_service, instance)
+    except Exception as e:
+        logger.warning(f"Could not remove every credential of MCP instance {instance_id}: {e}")
     await _delete(config_service, get_mcp_oauth_client_config_path(instance_id), removed)
     await _delete(config_service, get_mcp_logo_path(instance_id), removed)
     return removed
 
 
-async def _remove_left_personal_records(config_service: ConfigurationService, prefix: str, removed: list[str]) -> None:
+async def _remove_left_personal_records(
+    config_service: ConfigurationService, prefix: str, removed: list[str], org_id: str,
+) -> None:
     """Personal records still under `prefix` (a deleted user's or org's own path) after the readable ones went: the
     unreadable ones. They are deleted with their credentials, since their path names their owner."""
     for key in await _list(config_service, prefix):
         if key not in removed:
-            removed += await _delete_instance_keys(config_service, key, key.rstrip("/").rsplit("/", 1)[-1])
+            removed += await _delete_instance_keys(config_service, key, {"_id": key.rstrip("/").rsplit("/", 1)[-1], "orgId": org_id})
 
 
 async def remove_owner_credentials(
@@ -207,7 +254,7 @@ async def remove_user_mcp_data(config_service: ConfigurationService, org_id: str
     removed += await remove_owner_credentials(config_service, org_id, user_id)
     for instance in await mcp_service.load_user_instances(config_service, org_id, user_id, skip_unreadable=True):
         removed += await delete_instance_data(config_service, instance)
-    await _remove_left_personal_records(config_service, get_mcp_user_instances_prefix(org_id, user_id), removed)
+    await _remove_left_personal_records(config_service, get_mcp_user_instances_prefix(org_id, user_id), removed, org_id)
     return removed
 
 
@@ -246,10 +293,10 @@ async def remove_org_mcp_data(config_service: ConfigurationService, org_id: str,
     # What is still listed is unreadable or another org's: it goes only when its key attributes it to this org.
     for key in await _list(config_service, get_mcp_instances_prefix()):
         if attributed_to_org(key, org_id, sole_org=sole_org):
-            removed += await _delete_instance_keys(config_service, key, key.rstrip("/").rsplit("/", 1)[-1])
+            removed += await _delete_instance_keys(config_service, key, {"_id": key.rstrip("/").rsplit("/", 1)[-1], "orgId": org_id})
         else:
             logger.warning(f"Kept the MCP server record at {key}: its key does not name the deleted organization")
     for instance in await mcp_service.load_personal_instances_for_admin(config_service, org_id, skip_unreadable=True):
         removed += await delete_instance_data(config_service, instance)
-    await _remove_left_personal_records(config_service, get_mcp_org_user_instances_prefix(org_id), removed)
+    await _remove_left_personal_records(config_service, get_mcp_org_user_instances_prefix(org_id), removed, org_id)
     return removed

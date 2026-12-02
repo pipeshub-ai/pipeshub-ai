@@ -28,16 +28,19 @@ from app.agents.openapi.models import (
 from app.agents.openapi.request_builder import RequestBuildError
 from app.agents.openapi.spec_compiler import MAX_SPEC_BYTES, SpecError, compile_spec
 from app.agents.openapi.store import ApiToolsetStore
-from app.api.middlewares.auth import require_scopes
+from app.api.middlewares.auth import require_interactive_session, require_scopes
 from app.api.middlewares.caller_role import fetch_caller_role
 from app.api.middlewares.request_log import path_log_fields
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import DefaultEndpoints, OAuthScopes
 from app.services.featureflag.platform_settings import is_api_toolsets_enabled
+from app.utils.cluster_refresh_lock import RefreshLockTimeoutError
 from app.utils.desktop_state import strip_desktop_state
 from app.utils.user_lookup import await_or_503
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable
+
     from app.config.configuration_service import ConfigurationService
 
 DEFAULT_ENDPOINTS_PATH = "/services/endpoints"
@@ -87,6 +90,18 @@ async def _instance_or_404(store: ApiToolsetStore, org_id: str, instance_id: str
     if instance is None:
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="API action not found.")
     return instance
+
+
+async def _delete_or_503[T](delete: Awaitable[T]) -> T:
+    """``delete``'s result. A credential being renewed right now (its refresh lock stayed taken) is a 503 with Retry-After:
+    the same delete succeeds once the renewal ends. Other failures as ``await_or_503`` answers them."""
+    try:
+        return await await_or_503(delete)
+    except RefreshLockTimeoutError as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, headers={"Retry-After": "5"},
+            detail="This sign-in is being renewed right now. Try again in a few seconds.",
+        ) from e
 
 
 def _bad_request(e: Exception) -> HTTPException:
@@ -241,7 +256,7 @@ async def _save(request: Request, body: InstanceRequest, instance_id: str, exist
         # Before anything new is saved, so a failed delete changes nothing else (503, and a retry deletes again). An
         # edit read from a record that changed meanwhile is refused (409) first, so it drops nothing.
         await store.check_unchanged(existing)
-        await await_or_503(store.delete_instance_credentials(instance_id))
+        await _delete_or_503(store.delete_instance_credentials(instance_id))
     # The guarded save before the OAuth app: an edit refused because the record changed meanwhile leaves the app alone.
     await store.save_instance(instance, replaces=existing)
     if uses_oauth_app and oauth_app is not None:
@@ -249,13 +264,15 @@ async def _save(request: Request, body: InstanceRequest, instance_id: str, exist
     return await _admin_view(store, instance, user_id)
 
 
-@router.post("/instances", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+# Creating or editing an instance sets the host its stored credentials are sent to and the
+# OAuth app it signs in with, so both take an interactive session.
+@router.post("/instances", dependencies=[Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
 async def create_api_toolset(request: Request, body: InstanceRequest) -> dict[str, Any]:
     await _require_admin(request, "add API actions")
     return await _save(request, body, uuid.uuid4().hex, None)
 
 
-@router.put("/instances/{instance_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.put("/instances/{instance_id}", dependencies=[Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
 async def update_api_toolset(request: Request, instance_id: str, body: InstanceRequest) -> dict[str, Any]:
     await _require_admin(request, "change API actions")
     _, org_id = _get_user_context(request)
@@ -270,7 +287,7 @@ async def delete_api_toolset(request: Request, instance_id: str) -> dict[str, An
     store = _store(request)
     instance = await _instance_or_404(store, org_id, instance_id)
     await _assert_not_in_use(request, instance)
-    await await_or_503(store.delete_instance(instance_id))
+    await _delete_or_503(store.delete_instance(instance_id))
     return {"success": True}
 
 
@@ -333,7 +350,7 @@ async def _save_credentials(store: ApiToolsetStore, instance: ApiToolsetInstance
 
 
 async def _delete_credentials(store: ApiToolsetStore, instance: ApiToolsetInstance, user_id: str) -> dict[str, Any]:
-    await await_or_503(store.delete_credentials(instance.id, service.credential_owner(instance, user_id)))
+    await _delete_or_503(store.delete_credentials(instance.id, service.credential_owner(instance, user_id)))
     return {"success": True, "isConnected": instance.auth_scheme.type is AuthType.NONE}
 
 

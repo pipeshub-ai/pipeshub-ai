@@ -30,12 +30,12 @@ from app.connectors.api.router import (
 from app.connectors.sources.google.drive.individual import (
     connector as _drive,  # noqa: F401
 )
-from tests.support.config_double import bridge_cas_class
 from app.utils.oauth_config import (
     OAUTH_APP_OWNER_FIELD,
     oauth_app_public_only,
     remove_personal_oauth_apps,
 )
+from tests.support.config_double import bridge_cas_class
 
 ORG_ID = "org-1"
 ALICE = "user-alice"

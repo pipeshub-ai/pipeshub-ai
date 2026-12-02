@@ -4,21 +4,20 @@ Handles automatic token refresh for OAuth connectors
 """
 
 import asyncio
+import hashlib
 import logging
+import time
 import weakref
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Any, Optional
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import NO_CHANGE, ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthToken,
     RefreshConfigError,
     RefreshTokenInvalidError,
-)
-from app.connectors.core.base.token_service.refresh_store import (
-    store_refreshed_credentials,
 )
 from app.connectors.core.constants import (
     AuthFieldKeys,
@@ -26,10 +25,22 @@ from app.connectors.core.constants import (
     ConnectorStateKeys,
     OAuthConfigKeys,
 )
-from app.core.org_context import spawn_detached
+from app.connectors.services.kafka_service import KafkaService
+from app.core.org_context import spawn_detached, spawn_in_request
 from app.core.org_jobs import for_each_org
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.interface.producer import IMessagingProducer
+from app.services.notification.notification_service import NotificationService
+from app.services.notification.types import (
+    NotificationOrigin,
+    NotificationSeverity,
+    NotificationType,
+)
+from app.utils.cluster_refresh_lock import (
+    HeldLock,
+    cluster_refresh_lock,
+    refresh_lock_key,
+)
 from app.utils.credential_refresh_log import (
     EVENT_APP_DISABLED_EVENT_FAILED,
     EVENT_DEAUTHENTICATE_FAILED,
@@ -64,9 +75,17 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # Consecutive rejections before deactivating; guards against provider blips
 MAX_REFRESH_TOKEN_INVALID_FAILURES = 3
+# Long enough for the run that turned a connector off to finish and stop asking its owner to reconnect.
+SWITCHED_OFF_NOTICE_WINDOW_SECONDS = 15 * 60
 
 CREDENTIAL_SAVE_ATTEMPTS = 3
 CREDENTIAL_SAVE_RETRY_DELAY_SECONDS = 0.5
+
+
+class CredentialRemovedError(Exception):
+    """The credential was removed while it was being refreshed: the new token is not written back."""
+
+    refresh_reason = "credential_removed"
 
 
 class CredentialSaveError(Exception):
@@ -98,6 +117,42 @@ def connector_refresh_lock(connector_id: str) -> asyncio.Lock:
     return lock
 
 
+def token_pair(credentials: object) -> tuple[object, object]:
+    """The access and refresh token of a stored credential, the identity of what one sign-in or refresh wrote."""
+    stored = credentials if isinstance(credentials, dict) else {}
+    return stored.get("access_token"), stored.get("refresh_token")
+
+
+def adopt_stored_token(credentials: object, requested_refresh_token: str) -> tuple[Optional[OAuthToken], str]:
+    """What a refresh that read ``credentials`` (under the lock) does instead of spending ``requested_refresh_token``:
+    ``(token to return without refreshing, or None; the refresh token to spend)``.
+
+    - Nothing stored any more (signed out): ``CredentialRemovedError``, and nothing is refreshed.
+    - A stored sign-in with no refresh token (the provider granted none) replaced the one asked for: it is the live
+      credential and there is nothing to refresh it with, so it is returned as it is.
+    - Another refresh already rotated the token: its access token is returned while still good; else the stored refresh
+      token is the one to spend, never the caller's spent one."""
+    stored = credentials if isinstance(credentials, dict) else {}
+    if not stored.get("access_token") and not stored.get("refresh_token"):
+        raise CredentialRemovedError("The credential was removed before its token was refreshed")
+    stored_rt = stored.get("refresh_token")
+    if not stored_rt:
+        return OAuthToken.from_dict(stored), requested_refresh_token
+    if stored_rt != requested_refresh_token and stored.get("access_token"):
+        live = OAuthToken.from_dict(stored)
+        if not live.is_expired:
+            return live, stored_rt
+    return None, stored_rt
+
+
+def connector_refresh_lock_key(connector_id: str) -> str:
+    """The lock every process takes on refreshing the connector's stored token (see :func:`cluster_refresh_lock`)."""
+    key = refresh_lock_key(f"/services/connectors/{connector_id}/config")
+    assert key is not None
+    return key
+
+
+
 def _once_key(connector_id: str) -> str:
     return f"connector:{connector_id}"
 
@@ -121,6 +176,13 @@ class TokenRefreshService:
         self._refresh_lock = asyncio.Lock()  # Prevent concurrent refresh operations
         self._processing_connectors: set = set()  # Track connectors currently being processed to prevent recursion
         self._invalid_refresh_failures: dict[str, int] = {}  # Consecutive refresh-token rejections per connector
+        # Consecutive runs whose token the source rejected and nothing can refresh, with that token's digest:
+        # a new sign-in starts the count again.
+        self._rejected_access_tokens: dict[str, tuple[str, int]] = {}
+        # When each connector was turned off and its owner told. The run that ran into it sends no
+        # reconnect notice of its own, so the owner gets one notice, not two.
+        self._told_switched_off: dict[str, float] = {}
+        self._switch_off_tasks: set[asyncio.Task] = set()  # held so a running one is not collected
         # Per-connector lock: Atlassian-style rotating RTs are single-use.
         # refresh_now / delayed / immediate must not POST the same RT twice.
         self._connector_refresh_locks: dict[str, asyncio.Lock] = {}
@@ -656,13 +718,7 @@ class TokenRefreshService:
         self, config: dict, requested_refresh_token: str
     ) -> tuple[Optional[OAuthToken], str]:
         """If store already rotated the RT, reuse the live token instead of POSTing the consumed one."""
-        credentials = config.get("credentials") or {}
-        stored_rt = credentials.get("refresh_token") or requested_refresh_token
-        if stored_rt != requested_refresh_token and credentials.get("access_token"):
-            live = OAuthToken.from_dict(credentials)
-            if not live.is_expired:
-                return live, stored_rt
-        return None, stored_rt
+        return adopt_stored_token(config.get("credentials"), requested_refresh_token)
 
     # ============================================================================
     # Core Token Refresh Logic
@@ -734,24 +790,60 @@ class TokenRefreshService:
         self._invalid_refresh_failures.pop(connector_id, None)
         await self._mark_connector_unauthenticated(connector_id)
 
-    async def _mark_connector_unauthenticated(self, connector_id: str) -> None:
-        """Flip the connector to unauthenticated so refresh scans stop until re-auth."""
+    async def note_access_token_rejected(self, connector_id: str, access_token: str, cause: Exception) -> bool:
+        """A sync's access token was rejected and has no refresh token. True when this rejection, the last of
+        MAX_REFRESH_TOKEN_INVALID_FAILURES in a row, switched the connector off and its owner was told."""
+        digest = hashlib.sha256(access_token.encode()).hexdigest()
+        rejected, count = self._rejected_access_tokens.get(connector_id, (digest, 0))
+        strikes = count + 1 if rejected == digest else 1
+        log_strike(self.logger, strike=strikes, max_strikes=MAX_REFRESH_TOKEN_INVALID_FAILURES, cause=cause)
+        if strikes < MAX_REFRESH_TOKEN_INVALID_FAILURES:
+            self._rejected_access_tokens[connector_id] = (digest, strikes)
+            return False
+        self._rejected_access_tokens.pop(connector_id, None)
+        return await self._mark_connector_unauthenticated(connector_id, reason="access_token_rejected")
+
+    def note_access_token_accepted(self, connector_id: str) -> None:
+        self._rejected_access_tokens.pop(connector_id, None)
+        self._told_switched_off.pop(connector_id, None)
+
+    def told_switched_off_recently(self, connector_id: str) -> bool:
+        """Whether this connector was turned off, and its owner told, in the last few minutes."""
+        told_at = self._told_switched_off.get(connector_id)
+        return told_at is not None and time.monotonic() - told_at < SWITCHED_OFF_NOTICE_WINDOW_SECONDS
+
+    async def _mark_connector_unauthenticated(
+        self, connector_id: str, *, reason: str = "refresh_token_invalid"
+    ) -> bool:
+        """Flip the connector to unauthenticated so refresh scans stop until re-auth.
+        Returns whether its owner was told."""
         # Cancelling our own task here would abort the state update below.
         existing_task = self._refresh_tasks.get(connector_id)
         if existing_task is not None and existing_task is not asyncio.current_task():
             self._cancel_existing_refresh_task(connector_id)
         self._scheduled_at.pop(connector_id, None)
 
+        # appDisabled stops a sync of this connector, and this may be running inside that sync; the stop can
+        # land while the event is still being published. Cancelling it must not cut off the event, the state
+        # write or the owner's notice: nothing tells them once it is off.
+        switch_off = spawn_in_request(
+            self._switch_off(connector_id, reason=reason), name=f"switch-off-{connector_id}"
+        )
+        self._switch_off_tasks.add(switch_off)
+        switch_off.add_done_callback(self._switch_off_tasks.discard)
+        return await asyncio.shield(switch_off)
+
+    async def _switch_off(self, connector_id: str, *, reason: str) -> bool:
         updates = {
             ConnectorStateKeys.IS_AUTHENTICATED: False,
             ConnectorStateKeys.UPDATED_AT_TIMESTAMP: get_epoch_timestamp_in_ms(),
         }
-
         # The appDisabled consumer owns isActive and sync-stop; write directly if it can't be reached
         event_sent = await self._send_app_disabled_event(connector_id)
         if not event_sent:
             updates[ConnectorStateKeys.IS_ACTIVE] = False
 
+        updated = False
         try:
             updated = await self.graph_provider.update_node(
                 connector_id,
@@ -760,13 +852,55 @@ class TokenRefreshService:
             )
             if updated:
                 log_deauthenticated(
-                    self.logger, reason="refresh_token_invalid", strikes=MAX_REFRESH_TOKEN_INVALID_FAILURES,
+                    self.logger, reason=reason, strikes=MAX_REFRESH_TOKEN_INVALID_FAILURES,
                     app_disabled_event="sent" if event_sent else "direct_write",
                 )
             else:
                 log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.ERROR, outcome="failure", reason="not_updated")
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_DEAUTHENTICATE_FAILED, e, level=logging.ERROR)
+        told = bool(event_sent or updated) and await self._notify_switched_off(connector_id)
+        if told:
+            self._told_switched_off[connector_id] = time.monotonic()
+        return told
+
+    async def _notify_switched_off(self, connector_id: str) -> bool:
+        """Tell the creator and whoever last synced it; from here on no sync runs to tell them."""
+        producer = self._messaging_producer
+        if producer is None:
+            return False
+        try:
+            app_doc = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value) or {}
+            org_id = org_of(app_doc)
+            recipients = list(dict.fromkeys(
+                user for user in (app_doc.get(ConnectorStateKeys.CREATED_BY), app_doc.get("lastSyncedBy")) if user
+            ))
+            if not org_id or not recipients:
+                return False
+            connector_type = str(app_doc.get("type") or "")
+            name = app_doc.get("name") or connector_type or "Connector"
+            service = NotificationService(
+                KafkaService(self.configuration_service, self.logger, producer), self.logger
+            )
+            return await service.publish_notification(
+                org_id=org_id,
+                origin=NotificationOrigin.CONNECTOR,
+                type=NotificationType.CONNECTOR_AUTH_ERROR,
+                severity=NotificationSeverity.ERROR,
+                title=f"{name}: sync turned off, sign-in no longer accepted",
+                message=(
+                    f"{connector_type or 'The source'} kept rejecting this connector's sign-in. It may have been "
+                    "revoked or expired, or the OAuth app may have changed. Syncing is off until someone signs in "
+                    "again from the connector's settings and turns sync back on."
+                ),
+                redirect_link=f"workspace/connectors/{app_doc.get('scope')}/?connectorType={connector_type}",
+                recipient_user_ids=recipients,
+            )
+        except Exception as e:
+            self.logger.warning(
+                "Could not notify that connector %s was turned off: %s", connector_id, type(e).__name__
+            )
+            return False
 
     async def _send_app_disabled_event(self, connector_id: str) -> bool:
         """Publish the platform appDisabled event for this connector instance."""
@@ -835,9 +969,9 @@ class TokenRefreshService:
         with self._scope(connector_id, connector_type):
             async with connector_refresh_lock(connector_id), refresh_attempt(
                 self.logger, once_key=_once_key(connector_id)
-            ) as attempt:
+            ) as attempt, cluster_refresh_lock(self.configuration_service, connector_refresh_lock_key(connector_id)) as lock:
                 return await self._perform_token_refresh_locked(
-                    connector_id, connector_type, refresh_token, attempt
+                    connector_id, connector_type, refresh_token, attempt, lock
                 )
 
     async def _perform_token_refresh_locked(
@@ -846,6 +980,7 @@ class TokenRefreshService:
         connector_type: str,
         refresh_token: str,
         attempt: Attempt,
+        lock: HeldLock,
     ) -> OAuthToken:
         """Refresh body, serialised per connector by ``_perform_token_refresh``."""
         config_key = f"/services/connectors/{connector_id}/config"
@@ -877,12 +1012,15 @@ class TokenRefreshService:
         )
 
         try:
-            new_token = await oauth_provider.refresh_access_token(refresh_token)
+            new_token = await oauth_provider.refresh_access_token(refresh_token, persist=False)
 
-            await self._persist_refreshed_credentials(connector_id, config_key, config, new_token, refresh_token)
+            await lock.ensure_held()
+            stored = await self._persist_refreshed_credentials(connector_id, config_key, new_token, config.get('credentials'))
+            if stored is not new_token:
+                attempt.reason = "superseded"
 
             self._invalid_refresh_failures.pop(connector_id, None)
-            return new_token
+            return stored
         finally:
             await oauth_provider.close()
 
@@ -890,49 +1028,51 @@ class TokenRefreshService:
         self,
         connector_id: str,
         config_key: str,
-        fallback_config: dict,  # kept for the callers; the record is the stored one, never this earlier read
         new_token: OAuthToken,
-        used_refresh_token: str | None = None,
-    ) -> None:
-        """Save the new access and refresh token together, retrying a refused write.
+        read_credentials: dict | None,
+    ) -> OAuthToken:
+        """Save the new access and refresh token together, retrying a failed write, and return the token now in force.
 
-        One guarded write (``store_refreshed_credentials``): nothing is stored for a record removed meanwhile or one that
-        holds another refresh token than ``used_refresh_token`` (a newer sign-in). Raises ``CredentialSaveError`` when
-        the credentials are not stored.
+        Writes only while the stored access and refresh token are still the pair this refresh read (``read_credentials``):
+        a sign-in that stored newer credentials meanwhile wins, even one with no refresh token, and its token is returned. A
+        connector removed meanwhile is not written back (``CredentialRemovedError``). The write is a compare-and-set
+        (``update_config``) on the record as stored, so its other fields are never an earlier read's. Raises
+        ``CredentialSaveError`` when nothing was stored.
         """
-        await self._persist_refreshed_credentials_in(
-            self.configuration_service, connector_id, config_key, fallback_config, new_token, used_refresh_token,
-        )
+        newer: dict[str, Any] = {}
 
-    async def _persist_refreshed_credentials_in(
-        self,
-        kv: ConfigurationService,
-        connector_id: str,
-        config_key: str,
-        fallback_config: dict,
-        new_token: OAuthToken,
-        used_refresh_token: str | None = None,
-    ) -> None:
-        """``_persist_refreshed_credentials`` against ``kv`` (the org's store)."""
+        def store(current: Any) -> Any:  # noqa: ANN401
+            newer.clear()
+            if not isinstance(current, dict):
+                raise CredentialRemovedError(f"Connector {connector_id} was removed while its token was being refreshed")
+            stored = current.get('credentials')
+            if self._credentials_match(stored, new_token):
+                return NO_CHANGE  # an earlier write of this refresh holds them
+            if token_pair(stored) != token_pair(read_credentials):
+                # Written since this refresh read them: a sign-in (with or without a refresh token) or a sign-out.
+                if not isinstance(stored, dict) or not stored.get('access_token'):
+                    raise CredentialRemovedError(f"Connector {connector_id} was signed out while its token was being refreshed")
+                newer["credentials"] = stored
+                return NO_CHANGE
+            return {**current, 'credentials': new_token.to_dict()}
+
         for attempt in range(1, CREDENTIAL_SAVE_ATTEMPTS + 1):
             try:
-                outcome = await store_refreshed_credentials(kv, config_key, new_token.to_dict(), used_refresh_token)
-            except ConnectionError:
-                outcome = "refused"  # a store outage is a failed try, retried like one
-            if outcome == "stored":
-                self.logger.debug("Stored the refreshed credentials")
-                return
-            if outcome == "already":
-                self.logger.debug("Refreshed credentials already stored")
-                return
-            if outcome == "superseded":
-                raise CredentialSaveError(
-                    f"The credentials of connector {connector_id} changed while they were refreshed (a disconnect or a "
-                    f"newer sign-in); the refreshed token was not stored."
-                )
-            self.logger.warning("Saving the refreshed credentials failed", extra={"attempt": attempt})
-            if attempt < CREDENTIAL_SAVE_ATTEMPTS:
-                await asyncio.sleep(CREDENTIAL_SAVE_RETRY_DELAY_SECONDS * attempt)
+                await self.configuration_service.update_config(config_key, store)
+            except (CredentialRemovedError, SecretUnavailable):
+                raise
+            except Exception as e:
+                # Not stored (a store outage or races lost): try again, and fail as a save that never landed.
+                self.logger.warning("Saving the refreshed credentials failed",
+                                    extra={"attempt": attempt, "error_type": type(e).__name__})
+                if attempt < CREDENTIAL_SAVE_ATTEMPTS:
+                    await asyncio.sleep(CREDENTIAL_SAVE_RETRY_DELAY_SECONDS * attempt)
+                continue
+            if newer:
+                self.logger.info("Newer credentials were stored while refreshing; keeping them")
+                return OAuthToken.from_dict(newer["credentials"])
+            self.logger.debug("Stored the refreshed credentials")
+            return new_token
         raise CredentialSaveError(
             f"Could not save refreshed credentials for connector {connector_id} after "
             f"{CREDENTIAL_SAVE_ATTEMPTS} attempts. The old refresh token may already be spent, "

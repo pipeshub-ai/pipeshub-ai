@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import check_secret_writes as check  # noqa: E402
+import check_secret_writes as check
 
 ROOT = Path(__file__).resolve().parent.parent
 

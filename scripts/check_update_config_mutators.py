@@ -90,7 +90,7 @@ class _Uses(ast.NodeVisitor):
     visit_FunctionDef = _nested
     visit_AsyncFunctionDef = _nested
 
-    def visit_Assign(self, node: ast.Assign) -> None:  # noqa: N802
+    def visit_Assign(self, node: ast.Assign) -> None:
         if all(isinstance(t, ast.Name) and t.id.startswith("_") for t in node.targets):
             return  # `_ = current` keeps the value for nothing
         self.generic_visit(node)
@@ -199,7 +199,7 @@ class _Finder(ast.NodeVisitor):
         self.hits: list[tuple[str, int, str]] = []
         self.statements: set[int] = set()  # the calls whose result is dropped
 
-    def visit_Expr(self, node: ast.Expr) -> None:  # noqa: N802
+    def visit_Expr(self, node: ast.Expr) -> None:
         value = node.value.value if isinstance(node.value, ast.Await) else node.value
         if isinstance(value, ast.Call):
             self.statements.add(id(value))
@@ -327,7 +327,7 @@ def check(roots: list[Path]) -> list[str]:
 def main(argv: list[str]) -> int:
     problems = check([Path(a) for a in argv] or default_roots())
     for p in problems:
-        print(p)
+        print(p)  # noqa: T201 - a command-line tool reports on stdout
     return 1 if problems else 0
 
 

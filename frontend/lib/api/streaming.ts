@@ -40,12 +40,16 @@ import {
   isTokenExpired,
   isRefreshInProgress,
   refreshOrSignOut,
+  accountChanged,
+  sessionOver,
 } from './token-refresh';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { streamingFetch, isElectron } from '@/lib/electron';
 import { generateRequestId } from '@/lib/utils/request-id';
 import { uiLanguageHeader } from './ui-language';
+import { i18n } from '@/lib/i18n';
 import { busyMessage, parseRetryAfter } from './api-error';
+import { sessionUnavailableMessage } from './session-notice';
 
 /**
  * WP-100: the revision of the durable stream's frames this app reads (`projection/frame-version.ts`): version 2 adds
@@ -128,7 +132,7 @@ async function readUploadHttpError(response: Response): Promise<UploadHttpError>
   if (!message) {
     message = [429, 503, 504].includes(response.status)
       ? busyMessage(parseRetryAfter(retryAfter))
-      : "The upload didn't go through. Please try again, and if it keeps failing, contact your admin.";
+      : i18n.t('apiError.uploadFailed');
   }
   return new UploadHttpError({ status: response.status, message, code, retryAfter });
 }
@@ -145,7 +149,9 @@ async function readUploadHttpError(response: Response): Promise<UploadHttpError>
  *
  * Returns the token (possibly refreshed), or `{ sessionExpired: true }` when
  * the refresh failed (the person has been signed out) or the session ended
- * while it was out. Caller should `onError` and bail.
+ * while it was out. Caller should `onError` and bail. Throws an `AbortError`
+ * (a quiet stop) when the refresh handed over another account's token: the
+ * stream is never sent as them.
  */
 async function ensureFreshToken(): Promise<
   { token: string | null; sessionExpired: false } | { token: null; sessionExpired: true }
@@ -156,10 +162,20 @@ async function ensureFreshToken(): Promise<
   }
 
   if (isRefreshInProgress() || isTokenExpired(token)) {
-    if ((await refreshOrSignOut()) !== 'refreshed') {
+    const outcome = await refreshOrSignOut(token);
+    if (sessionOver(outcome)) {
       return { token: null, sessionExpired: true };
     }
-    token = useAuthStore.getState().accessToken;
+    // No answer keeps the token we have; one that has run out fails this stream, not the session.
+    if (outcome === 'unreachable' && isTokenExpired(token, 0)) throw new StreamError(sessionUnavailableMessage());
+    // Read and checked in one step: the store may have changed since refreshOrSignOut checked it.
+    const refreshed = useAuthStore.getState().accessToken;
+    if (outcome === 'account-changed' || accountChanged(token, refreshed)) {
+      const stop = new Error('The signed-in account changed.');
+      stop.name = 'AbortError';
+      throw stop;
+    }
+    token = refreshed;
   }
 
   return { token, sessionExpired: false };
@@ -272,6 +288,8 @@ export interface SSEEvent<T = unknown> {
 export interface SSEStreamingOptions<T = unknown> {
   onEvent: (event: SSEEvent<T>) => void;
   onError: (error: Error) => void;
+  /** Called once with the response of a successful request, before its body is read. */
+  onResponse?: (response: Response) => void;
   signal?: AbortSignal;
 }
 
@@ -375,7 +393,7 @@ export async function streamSSERequest<T = unknown>(
   body: Record<string, unknown>,
   options: SSEStreamingOptions<T>
 ): Promise<void> {
-  const { onEvent, onError, signal } = options;
+  const { onEvent, onError, onResponse, signal } = options;
 
   let responseStarted = false;
   try {
@@ -407,6 +425,7 @@ export async function streamSSERequest<T = unknown>(
       throw await streamHttpError(response, CHAT_STREAM_ERROR_MESSAGES);
     }
     responseStarted = true;
+    onResponse?.(response);
 
     const reader = response.body?.getReader();
     if (!reader) {

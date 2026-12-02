@@ -237,7 +237,7 @@ class VaultSecretStore:
         return str(number)
 
     async def _change(
-        self, path: str, change: Callable[[object], object], failed: str, tenant: str | None = None
+        self, path: str, change: Callable[[object], object], failed: str, org: str | None = None
     ) -> None:
         """A compare-and-set on the stored document (``update_config``): never over one that cannot be read, nor over
         another process's write. A store that cannot be read or reached is ``CredentialStoreUnavailable``, as for a read."""
@@ -245,7 +245,7 @@ class VaultSecretStore:
             stored = await self._config.update_config(path, change)
         except (SecretUnavailable, ConfigStoreUnavailable) as exc:
             self._log.warning(
-                "credential.vault_unreadable", reason="store_unavailable", orgId=tenant, errorType=type(exc).__name__
+                "credential.vault_unreadable", reason="store_unavailable", orgId=org, errorType=type(exc).__name__
             )
             raise CredentialStoreUnavailable("the vault could not be written") from None
         if not stored:

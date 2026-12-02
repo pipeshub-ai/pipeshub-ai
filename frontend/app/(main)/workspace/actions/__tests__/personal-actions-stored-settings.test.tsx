@@ -26,6 +26,7 @@ vi.mock('@/app/components/ui/service-gate', () => ({
 }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => null }));
+vi.mock('@/lib/hooks/use-frontend-public-url', () => ({ useFrontendPublicUrl: () => 'https://ph.example.com' }));
 
 import PersonalActionsPage from '../personal/page';
 

@@ -70,13 +70,14 @@ describe('Connector config routes: replaceUnreadable', () => {
         expect(h.backend.calls).to.have.length(0)
       })
 
-      it('forwards an OAuth app token as it is, so the service sees a token caller and refuses', async () => {
+      it('refuses an OAuth app token: this save takes a signed-in session, so nothing reaches the service', async () => {
         h.backend.on('PUT', upstream, { status: 503, body: { detail: { code: 'CONFIG_UNREADABLE' } } })
         const token = oauthToken(h, ADMIN, 'connector:write')
 
-        await call(h, 'PUT', path, token, { auth: { apiToken: 'fresh' }, replaceUnreadable: true, ...extra })
+        const r = await call(h, 'PUT', path, token, { auth: { apiToken: 'fresh' }, replaceUnreadable: true, ...extra })
 
-        expect(single(h.backend.callsTo('PUT', upstream)).headers.authorization).to.equal(`Bearer ${token}`)
+        expect(r.status).to.equal(403)
+        expect(h.backend.calls).to.have.length(0)
       })
     })
   }
