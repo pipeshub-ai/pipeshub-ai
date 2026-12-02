@@ -24,7 +24,11 @@ import weakref
 from collections.abc import Awaitable, Callable, Iterator
 
 from app.services.base_client import ServiceAuthRefusedError
-from app.services.messaging.error_classifier import CONTENT_ERRORS, extract_status_code
+from app.services.messaging.error_classifier import (
+    CONTENT_ERRORS,
+    extract_status_code,
+    is_budget_refusal,
+)
 from app.utils.log_redaction import (
     URL_PATTERN,
     redact_error_for_log,
@@ -178,6 +182,10 @@ def _classify_link(link: BaseException) -> str | None:
         return stamped
     if isinstance(link, (asyncio.CancelledError, concurrent.futures.CancelledError, RunCancelled)):
         return "cancelled"
+    # The model gateway's budget refusal (HTTP 402 by default): a limit being reached, not a malformed request and not
+    # an upstream fault, whatever status this SDK reports it with.
+    if is_budget_refusal(link, this_link_only=True):
+        return "rate_limited"
     if (
         isinstance(link, ServiceAuthRefusedError)
         or getattr(link, "code", None) == _LLM_NOT_CONFIGURED
