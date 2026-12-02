@@ -151,6 +151,21 @@ describe('a component that still calls toast.error(title) in its catch', () => {
     expect(shown()).toEqual([{ variant: 'error', title: "Couldn't upload the file", description: undefined }]);
   });
 
+  it("a long task's failure in the same task as another call's failure does not take that call's reason", async () => {
+    let fail: (e: unknown) => void = () => {};
+    const upload = toast.promise(new Promise((_, reject) => { fail = reject; }), {
+      loading: 'Uploading…',
+      success: 'Uploaded',
+      error: "Couldn't upload the file",
+    });
+    // Another request fails while the upload runs, and the upload fails before that task ends.
+    await failedCall();
+    fail(new Error('The file is too large'));
+    await expect(upload).rejects.toThrow();
+
+    expect(shown()).toEqual([{ variant: 'error', title: "Couldn't upload the file", description: undefined }]);
+  });
+
   it('with its own description, still replaces it (the caller chose what to say)', async () => {
     await failedCall();
     toast.error('2 of 5 projects were not renamed', { description: 'The others were renamed.' });
@@ -201,6 +216,27 @@ describe('withToast with a string error', () => {
 
     expect(shown()).toEqual([
       { variant: 'error', title: 'Failed to rename project', description: `${REASON}. Reference: req-42` },
+    ]);
+  });
+
+  it('over a quiet call whose message is technical: the generic sentence and the reference', async () => {
+    fakeApi({
+      'PUT /api/v1/projects/p1': {
+        status: 409,
+        data: { error: { code: 'HTTP_CONFLICT', message: 'TypeError: x is undefined', requestId: 'req-42' } },
+      },
+    });
+    const { i18n } = await import('@/lib/i18n');
+    await withToast(() => apiClient.put('/api/v1/projects/p1', { name: 'Ops' }, { suppressErrorToast: true }), {
+      loading: 'Renaming…',
+      success: 'Renamed',
+      error: 'Failed to rename project',
+    });
+
+    const generic = i18n.t('errorToast.somethingWentWrongDescription');
+    expect(generic).not.toBe('errorToast.somethingWentWrongDescription');
+    expect(shown()).toEqual([
+      { variant: 'error', title: 'Failed to rename project', description: `${generic} Reference: req-42` },
     ]);
   });
 
