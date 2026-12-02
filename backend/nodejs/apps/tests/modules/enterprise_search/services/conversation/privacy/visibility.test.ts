@@ -2902,6 +2902,25 @@ describe('the reader check: who may see an answer', () => {
       expect((await read(CAROL)).map((r) => r.content)).to.deep.equal([withheld, PICKS])
     })
 
+    it("an answer to a card with an id, named only by its sender, reaches the owner only as answered; its sender gets it whole", async () => {
+      type Row = ReaderRow & Record<string, unknown>
+      const PICKS = 'User selections:\n1. "Which code word?" → CANARY-PICK-1'
+      // A collaborator's turn as the harness stores it: by `senderId` alone.
+      const carol: Row = { ...question(PICKS), senderId: CAROL }
+      delete carol.authorUserId
+      // Dana's own, named by her as the author: hers to read whole.
+      const dana: Row = question(PICKS)
+      const rows: Row[] = [carol, dana]
+      const w = world(rows)
+      const perRecordView = async <M extends object>(list: M[]): Promise<M[]> => list
+      const read = async (who: string) =>
+        (await readerView(reader(who), session, rows, { deps: off(w), member: true, perRecordView })).rows as Row[]
+      const withheld = 'User selections:\nAnswered a question from the assistant.'
+      expect((await read(DANA)).map((r) => r.content)).to.deep.equal([withheld, PICKS])
+      expect((await read(CAROL)).map((r) => r.content)).to.deep.equal([PICKS, withheld])
+      expect((await read(BOB)).map((r) => r.content)).to.deep.equal([withheld, withheld])
+    })
+
     it("an answer that names its asker only by sender keeps its run ids for that sender alone", async () => {
       const a = answer('R says.', { requestedBy: undefined, senderId: CAROL, runId: 'run-carol' }, null)
       const w = world([a])

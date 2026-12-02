@@ -3867,7 +3867,8 @@ const perRecordJudged = (
   for (const row of rows) {
     const id = idOf(row._id);
     if (id === undefined) continue;
-    const own = rowAuthorOf(row, ownerId) === reader.userId;
+    // A collaborator's turn the harness stored names them by `senderId` alone: theirs, not the owner's.
+    const own = rowAuthorOf(row, turnOwnerOf(row, ownerId)) === reader.userId;
     const card =
       answeredCardOf(row) !== undefined ||
       isApprovalAnswer(row) ||

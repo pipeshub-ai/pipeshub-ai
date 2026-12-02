@@ -860,6 +860,60 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
     expect(JSON.stringify(page)).to.not.contain(SECRET)
   })
 
+  describe("with an edition's row filter, the rows before a page are read with the same filter", () => {
+    const LEFT_OUT = 'row-the-edition-leaves-out'
+    afterEach(() => {
+      useConversationExtensions(undefined)
+    })
+
+    for (const [route, handler, kind] of [
+      ['a chat', getChat, {}],
+      ['an agent chat', getAgentChat, { agentKey: 'agent-1' }],
+    ] as const) {
+      it(`${route}: a page that starts with a card of a hidden answer hides it, not judged by the filtered-out turn before`, async () => {
+        stubAccess(['rec-ok', 'att-ok'])
+        // Stored order. The edition gives the reader none of the first turn, so the reader's rows are the hidden
+        // answer's turn alone: its question, the answer, and its card.
+        const rows = [
+          { messageType: 'user_query', content: LEFT_OUT, ...at(0) },
+          { messageType: 'bot_response', content: LEFT_OUT, citations: [], ...at(1) },
+          { messageType: 'user_query', content: QUESTION, ...at(2) },
+          { ...answer(), ...at(3) },
+          card(4),
+        ]
+        useConversationExtensions({
+          details: { ...conversationExtensions().details, rowFilter: async () => ({ content: { $ne: LEFT_OUT } }) },
+        })
+        stubConversation(rows, undefined, kind)
+        const filtered = (filter: unknown) =>
+          JSON.stringify(filter ?? {}).includes(LEFT_OUT) ? rows.filter((m) => m.content !== LEFT_OUT) : rows
+        ;(ChatSessionMessage.countDocuments as sinon.SinonStub).callsFake(async (filter: unknown) => filtered(filter).length)
+        ;(ChatSessionMessage.find as sinon.SinonStub).callsFake((filter: unknown) => {
+          let skip = 0
+          let limit: number | undefined
+          const q: any = chain(undefined)
+          q.skip = sinon.stub().callsFake((n: number) => ((skip = n), q))
+          q.limit = sinon.stub().callsFake((n: number) => ((limit = n), q))
+          const value = () => filtered(filter).slice(skip, limit === undefined ? undefined : skip + limit).map((m) => ({ ...m }))
+          q.exec = sinon.stub().callsFake(async () => value())
+          q.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(value()).then(ok, bad)
+          return q
+        })
+        // One row a page: the first page holds only the card; its answer is on the page before.
+        const r = res()
+        const next = sinon.stub()
+        const params = { conversationId: SESSION, ...('agentKey' in kind && { agentKey: kind.agentKey }) }
+        await handler()(req(OWNER, { params, query: { page: '1', limit: '1' } }), r, next)
+        sinon.assert.notCalled(next)
+        const page = r.json.firstCall.args[0].conversation.messages as any[]
+
+        expect(page.map((m) => m.messageType)).to.deep.equal(['tool_call'])
+        expect(page[0].answerHidden).to.deep.equal(lost)
+        expect(JSON.stringify(page)).to.not.contain(SECRET)
+      })
+    }
+  })
+
   const pageOf = async (userId: string, rows: any[], query: Record<string, string>) => {
     stubConversation(rows)
     pageReads(rows)

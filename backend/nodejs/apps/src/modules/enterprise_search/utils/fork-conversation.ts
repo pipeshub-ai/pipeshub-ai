@@ -741,7 +741,13 @@ async function forkerMaySee<R extends object>(
     ) {
       return [];
     }
-    if (mine) return [{ stored: r, view: row }];
+    // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
+    // Only the forker's own row goes as it is.
+    if (
+      mine &&
+      rowAuthorOf(r, idOfValue(r.senderId) ?? ownerId) === idOfValue(userId)
+    )
+      return [{ stored: r, view: row }];
     // Another person's answer to a card goes as the forker read it: that it was answered, never with what.
     return [
       {

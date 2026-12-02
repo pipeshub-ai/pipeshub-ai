@@ -133,6 +133,27 @@ describe('copySessionUpToMessage', () => {
     expect(forked).to.deep.equal([])
   })
 
+  it("the owner's fork never copies what a collaborator picked on a card when their answer names them only by sender", async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const bob = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat', isShared: true, sharedWith: [{ userId: bob, accessLevel: 'write' }] })
+    store.addMessage(source, { messageType: 'user_query', content: 'Which deck leads?', authorUserId: owner })
+    store.addMessage(source, { messageType: 'bot_response', content: 'Pick one.', requestedBy: owner })
+    // A collaborator's turn as the harness stores it: by `senderId` alone.
+    const picks = store.addMessage(source, { messageType: 'user_query', content: 'User selections:\n1. "Which deck?" → CANARY-BOARD', senderId: bob })
+
+    const result = await copySessionUpToMessage(source, String(picks._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const forked = store.messagesOf(result.conversation._id).map((m) => m.content)
+    expect(forked).to.have.length(3)
+    expect(JSON.stringify(forked)).to.not.include('CANARY-BOARD')
+    // The fork keeps only the stub of another person's turn; the row the fork judged is withheld before that too.
+    expect(forked[2]).to.equal('[A turn by another participant in this shared conversation is not shown to you.]')
+  })
+
   it("a copied answer keeps its label, bound to the copy's own version and text", async () => {
     const store = new InMemoryChatStore()
     store.install()
