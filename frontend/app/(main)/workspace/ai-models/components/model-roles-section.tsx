@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { SWR_POLICY } from '@/lib/api/swr-cache';
 import { AI_MODEL_KEYS, AIModelsApi } from '../api';
@@ -118,8 +119,8 @@ export function ModelRolesSection({
         await AIModelsApi.updateRoles(updatedRoles);
         await mutateRoles({ ...rolesData, modelRoles: updatedRoles }, { revalidate: false });
         toast.success(t('workspace.aiModels.roles.toastSaved'));
-      } catch {
-        toast.error(t('workspace.aiModels.roles.toastSaveError'));
+      } catch (err: unknown) {
+        toastApiFailure(err, t('workspace.aiModels.roles.toastSaveError'));
       } finally {
         setSaving(false);
       }
