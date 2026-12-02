@@ -29222,7 +29222,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         except Exception:
             raise
 
-    async def get_agent(self, agent_id: str, org_id: str | None = None, transaction: str | None = None) -> dict | None:
+    async def get_agent(self, agent_id: str, org_id: str | None = None, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         """
         Fetch the complete agent document with linked graph data.
 
@@ -29444,11 +29444,13 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return decode_agent_json_fields(agent)
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_agent")
             return None
 
     async def check_agent_permission(
-        self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None
+        self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None, *, raise_on_error: bool = False
     ) -> dict | None:
         try:
             query = f"""
@@ -29506,6 +29508,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return result[0]
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="check_agent_permission")
             return None
@@ -29634,6 +29638,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         sort_order: str | None = None,
         is_deleted: bool = False,
         transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> list[dict] | dict[str, Any]:
         """Get agents accessible to a user (individual + org) with optional pagination and search."""
         try:
@@ -29931,6 +29937,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return payload.get("agents", [])
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_all_agents")
             return []
 
@@ -30767,7 +30775,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                                     op="update_agent_permission")
             return {"success": False, "reason": f"Internal error: {str(e)}"}
 
-    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None) -> list[dict]:
+    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
         """Get all agent templates accessible to a user via individual or team access"""
         try:
             query = f"""
@@ -30849,11 +30857,13 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return result if result else []
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_all_agent_templates")
             return []
 
-    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None) -> dict | None:
+    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         """Get a template by ID with user permissions"""
         try:
             query = f"""
@@ -30940,6 +30950,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return result[0]
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_template")
             return None
 

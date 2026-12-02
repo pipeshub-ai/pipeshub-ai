@@ -60486,7 +60486,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: AI query service unreachable
+          description: |
+            AI query service unreachable.
+            Also sent, with `Retry-After`, when the agent could not be read from the database just now (`DATABASE_UNREACHABLE`); retry.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5), when the database could not answer.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -60632,6 +60639,12 @@ paths:
             changing `serviceAccountUserId`) and the role could not be confirmed just
             now, or the knowledge of a service-account agent could not be checked.
             Nothing was saved; retry.
+            Also sent, with `Retry-After`, when the agent could not be read from the database just now (`DATABASE_UNREACHABLE`); retry.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5), when the database could not answer.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -60726,6 +60739,12 @@ paths:
           description: |
             The gateway could not record that the agent's memories are to be erased, so it did not ask to delete
             the agent (`reasonCode: agent_erasure_unrecorded`); nothing changed. Try again.
+            Also sent, with `Retry-After`, when the agent could not be read from the database just now (`DATABASE_UNREACHABLE`); retry.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5), when the database could not answer.
+              schema:
+                type: string
           content:
             application/json:
               schema:
