@@ -40,12 +40,12 @@ def _graph(apps: list[dict]) -> AsyncMock:
     gp = AsyncMock()
     gp.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}])
     gp.get_org_apps = AsyncMock(return_value=apps)
-    gp.update_node = AsyncMock(return_value=True)
+    gp.update_node_fields_if_match = AsyncMock(return_value=True)
     return gp
 
 
 def _writes(gp: AsyncMock) -> dict[str, dict]:
-    return {c.args[0]: c.args[2] for c in gp.update_node.await_args_list}
+    return {c.args[0]: c.args[2] for c in gp.update_node_fields_if_match.await_args_list}
 
 
 @pytest.fixture
@@ -75,7 +75,9 @@ async def test_each_limited_idle_connector_is_queued_for_one_full_sync_and_a_run
     assert writes["idle"][FULL] and writes["idle"][RESYNC] and writes["idle"]["status"] == "QUEUED"
     assert writes["off"] == {FULL: True}, "not started; enabling it later runs a full sync"
     assert writes["queued"] == {FULL: True}, "already queued: not queued twice"
-    assert all(c.args[1] == CollectionNames.APPS.value for c in gp.update_node.await_args_list)
+    assert all(c.args[1] == CollectionNames.APPS.value for c in gp.update_node_fields_if_match.await_args_list)
+    assert {c.args[0]: c.args[3] for c in gp.update_node_fields_if_match.await_args_list}["idle"] == {"status": "IDLE"}, \
+        "written only over the status it was judged on"
     drain.assert_awaited_once()
 
 
@@ -86,7 +88,7 @@ async def test_a_full_sync_already_running_is_not_flagged_for_another_on_a_later
     assert await queue_limited_full_syncs(_graph([_app("a")]), _LOG, tries) is False
     gp = _graph([_app("a", status="FULL_SYNCING")])
     assert await queue_limited_full_syncs(gp, _LOG, tries) is False
-    gp.update_node.assert_not_awaited()
+    gp.update_node_fields_if_match.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -99,7 +101,7 @@ async def test_a_connector_whose_full_sync_ended_still_limited_is_queued_again_u
         assert _writes(gp)["a"]["status"] == "QUEUED"
     gp = _graph([{**_app("a"), FULL: True}])
     assert await queue_limited_full_syncs(gp, _LOG, tries) is True, "left to its schedule or a person: nothing to watch"
-    gp.update_node.assert_not_awaited()
+    gp.update_node_fields_if_match.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -107,7 +109,7 @@ async def test_a_limited_connector_still_queued_is_drained_again_on_a_later_chec
     # The earlier drain may have published nothing (no dispatcher, a lost claim, a refused submit); no finishing sync drains it.
     gp = _graph([{**_app("a", status="QUEUED"), FULL: True}])
     assert await queue_limited_full_syncs(gp, _LOG) is False
-    gp.update_node.assert_not_awaited()
+    gp.update_node_fields_if_match.assert_not_awaited()
     drain.assert_awaited_once()
 
 
@@ -115,23 +117,33 @@ async def test_a_limited_connector_still_queued_is_drained_again_on_a_later_chec
 async def test_a_disabled_connector_already_owing_a_full_sync_is_not_written_again(drain: AsyncMock) -> None:
     gp = _graph([{**_app("off", active=False), FULL: True}])
     assert await queue_limited_full_syncs(gp, _LOG) is True
-    gp.update_node.assert_not_awaited()
+    gp.update_node_fields_if_match.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_with_no_limited_connector_nothing_is_written_or_drained(drain: AsyncMock) -> None:
     gp = _graph([_app("open", limit=None), _app("bucket", type_="S3")])
     assert await queue_limited_full_syncs(gp, _LOG) is True
-    gp.update_node.assert_not_awaited()
+    gp.update_node_fields_if_match.assert_not_awaited()
     drain.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_a_failed_queue_write_asks_for_another_pass(drain: AsyncMock) -> None:
     gp = _graph([_app("a", active=False), _app("b", active=False)])
-    gp.update_node = AsyncMock(side_effect=[ConnectionError("down"), True])
+    gp.update_node_fields_if_match = AsyncMock(side_effect=[ConnectionError("down"), True])
     assert await queue_limited_full_syncs(gp, _LOG) is False
-    assert gp.update_node.await_count == 2, "one failure does not stop the others"
+    assert gp.update_node_fields_if_match.await_count == 2, "one failure does not stop the others"
+
+
+@pytest.mark.asyncio
+async def test_a_sync_that_starts_between_the_read_and_the_write_keeps_its_status(drain: AsyncMock) -> None:
+    """The write is refused because the status moved: the connector is not counted as queued, and the next pass judges it."""
+    gp = _graph([_app("idle")])
+    gp.update_node_fields_if_match = AsyncMock(return_value=False)
+    tries: dict[str, int] = {}
+    assert await queue_limited_full_syncs(gp, _LOG, tries) is False, "watched: its new status is read on the next pass"
+    assert tries == {}, "no full sync was queued by this pass"
 
 
 async def _run_watch(licensed: list[bool], queue: AsyncMock) -> None:

@@ -79,7 +79,12 @@ async def _queue_org(
         if updates is None:
             continue
         try:
-            await graph_provider.update_node(cid, CollectionNames.APPS.value, updates)
+            # Only over the status read above: a sync that started since keeps its status and is judged on the next pass.
+            if not await graph_provider.update_node_fields_if_match(
+                cid, CollectionNames.APPS.value, updates, {"status": app.get("status")},
+            ):
+                watched.append(cid)
+                continue
             if "status" in updates:
                 tries[cid] = tries.get(cid, 0) + 1
                 queued.append(cid)
