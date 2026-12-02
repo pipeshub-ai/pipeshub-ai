@@ -260,6 +260,8 @@ class ReposSync:
         entry = code_pin_for(self.c.sync_filters, repo.id, repo.full_name)
         if entry is None:
             return self.branch_for(repo)
+        if is_sha40(entry.revision) and (repo.id, entry.revision) in self._tag_commits:
+            return self._tag_commits[(repo.id, entry.revision)]  # answered by the tag lookup below earlier: no commit has this id
         if is_sha40(entry.revision):
             # GitHub serves any commit of the fork network by id, so the id alone is no proof it belongs to this repository: only one a run proved
             # (the stored containment proof) is read. Without it (a refused pin, or the proof deleted by a full sync's prep) the caller fails closed.
@@ -416,8 +418,11 @@ class ReposSync:
         # A pin or branch edit keeps the checkpoint (it is not a reason to walk everything), but a difference sync carries no guard: with Include or
         # Exclude entries set, a commit that lacks the included path would have its records deleted (and a full listing would have refused it).
         # So the move is one guarded listing, as a first sync is.
+        # A pinned tag moved upstream keeps its label and changes its commit: the same unguarded delete, so it is covered too. A followed branch that
+        # moves (or is renamed) upstream is the source's doing and keeps its difference sync.
         moved_under_filters = bool(
-            last_sha is not None and last_sha != current_sha and last_branch and last_branch != branch
+            last_sha is not None and last_sha != current_sha
+            and ((last_branch and last_branch != branch) or target.pinned)
             and (self._policy.include_specs or self._policy.exclude_globs)
         )
         if moved_under_filters:

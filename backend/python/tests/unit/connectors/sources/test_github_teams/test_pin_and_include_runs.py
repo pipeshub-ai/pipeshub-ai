@@ -10,7 +10,10 @@ import pytest
 from app.connectors.core.registry.filters import FilterCollection, SyncFilterKey
 from app.connectors.sources.github_teams.pins import PinError
 from app.connectors.sources.github_teams.repos import ReposSync
-from app.modules.parsers.code_parser.path_policy import PathPolicy
+from app.modules.parsers.code_parser.path_policy import (
+    EXCLUDE_MEANING_VERSION,
+    PathPolicy,
+)
 from tests.support.fake_github_git import FakeGitRepo
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     make_mock_connector,
@@ -126,8 +129,10 @@ class TestPinnedRuns:
         """A difference sync has no "selects nothing" guard: moved to a commit that lacks the included folder it deleted every record under it,
         where a full listing refuses and removes nothing."""
         git = _git()
+        # The checkpoint is already under the current reading of Exclude entries, so only the move itself can ask for the full listing.
         c = _connector(
-            git, _filters(pins=["acme/widgets@v2"], **filters), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"},
+            git, _filters(pins=["acme/widgets@v2"], **filters),
+            checkpoint={"last_commit_sha": A, "default_branch": "pin:v1", "exclude_meaning": EXCLUDE_MEANING_VERSION},
         )
         sync = _sync(c)
 
@@ -137,6 +142,28 @@ class TestPinnedRuns:
         assert sync._full_sync.await_args.args[1] == B
         sync._incremental_sync.assert_not_awaited()
         assert _checkpoint(c)["default_branch"] == "pin:v2"
+
+    async def test_a_pinned_tag_moved_upstream_under_an_include_takes_the_guarded_listing(self) -> None:
+        """The label ``pin:v1`` is unchanged but the tag now names another commit (a force-moved tag): the same unguarded delete otherwise."""
+        git = _git()
+        git.refs["tags/v1"] = ("commit", B)  # v1 was A when the checkpoint was written
+        c = _connector(
+            git, _filters(pins=["acme/widgets@v1"], includes=["acme/widgets:chrome/"]),
+            checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"},
+        )
+        sync = _sync(c)
+        assert await sync.run(make_repo()) is True
+        sync._full_sync.assert_awaited_once()
+        sync._incremental_sync.assert_not_awaited()
+
+    async def test_a_pinned_tag_moved_upstream_without_path_filters_syncs_the_difference(self) -> None:
+        git = _git()
+        git.refs["tags/v1"] = ("commit", B)
+        c = _connector(git, _filters(pins=["acme/widgets@v1"]), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"})
+        sync = _sync(c)
+        assert await sync.run(make_repo()) is True
+        sync._incremental_sync.assert_awaited_once()
+        sync._full_sync.assert_not_awaited()
 
     async def test_a_refused_move_under_an_include_keeps_the_checkpoint_and_deletes_nothing(self) -> None:
         git = _git()
@@ -468,6 +495,18 @@ class TestRefOutsideARun:
             await ReposSync(c).ref_of(make_repo())
         c.record_sync_point.read_sync_point = AsyncMock(return_value={"sha": A, "ref": "refs/heads/release/b", "tip": B})
         assert await ReposSync(c).ref_of(make_repo()) == A
+
+    async def test_a_forty_hex_tag_is_looked_up_once_not_once_per_read(self) -> None:
+        git = _git()
+        d = "d" * 40
+        git.refs[f"tags/{d}"] = ("commit", A)
+        c = _connector(git, _filters(pins=[f"acme/widgets@{d}"]))
+        c.record_sync_point.read_sync_point = AsyncMock(return_value=None)
+        sync = ReposSync(c)
+        assert await sync.ref_of(make_repo()) == A
+        before = len(git.calls)
+        assert await sync.ref_of(make_repo()) == A
+        assert len(git.calls) == before  # no commit lookup and no tag lookup the second time
 
     async def test_a_commit_pin_with_a_ref_is_never_answered_by_a_tag_named_like_the_commit(self) -> None:
         git = _git()
