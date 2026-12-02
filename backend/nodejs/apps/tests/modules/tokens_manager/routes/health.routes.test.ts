@@ -316,7 +316,7 @@ describe('tokens_manager/routes/health.routes', () => {
         const warnStub = sinon.stub(LoggerModule.Logger.prototype, 'warn')
         const debugStub = sinon.stub(LoggerModule.Logger.prototype, 'debug')
         const unreadableLines = (stub: sinon.SinonStub) =>
-          stub.getCalls().filter((c: any) => String(c.args[0]).startsWith('Could not read a health warning source'))
+          stub.getCalls().filter((c: any) => c.args[0] === 'Could not read a health warning source')
         const call = async () => {
           const res = mockRes()
           await findHandler('/', 'get')({}, res, sinon.stub())
@@ -329,7 +329,7 @@ describe('tokens_manager/routes/health.routes', () => {
           expect(body.warnings).to.equal(undefined)
         }
         expect(unreadableLines(warnStub)).to.have.length(1)
-        expect(unreadableLines(warnStub)[0].args[0]).to.contain('the weight-precision state')
+        expect(unreadableLines(warnStub)[0].args[1].source).to.equal('the weight-precision state')
         expect(unreadableLines(debugStub)).to.have.length(1)
 
         stored = { mismatch: false }
@@ -337,6 +337,40 @@ describe('tokens_manager/routes/health.routes', () => {
         stored = unreadable
         await call()
         expect(unreadableLines(warnStub)).to.have.length(2)
+      })
+
+      it('does not count a stalled read as a recovery', async () => {
+        const unreadable = '0'.repeat(24) + ':ab:' + '0'.repeat(32)
+        let stall = false
+        mockKV.get = sinon.stub().callsFake((key: string) => {
+          if (key !== PRECISION_KEY) return Promise.resolve(null)
+          return stall ? new Promise(() => undefined) : Promise.resolve(unreadable)
+        })
+        sinon.stub(require('axios'), 'get').resolves({ status: 200 })
+        const LoggerModule = require('../../../../src/libs/services/logger.service')
+        const warnStub = sinon.stub(LoggerModule.Logger.prototype, 'warn')
+        const unreadableWarnings = () =>
+          warnStub.getCalls().filter((c: any) => c.args[0] === 'Could not read a health warning source')
+        const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+          const call = async () => {
+            const res = mockRes()
+            const answered = findHandler('/', 'get')({}, res, sinon.stub())
+            await clock.tickAsync(2000)
+            await answered
+            return res.json.firstCall.args[0]
+          }
+
+          await call()
+          stall = true
+          expect((await call()).warnings).to.equal(undefined)
+          stall = false
+          await call()
+
+          expect(unreadableWarnings()).to.have.length(1)
+        } finally {
+          clock.restore()
+        }
       })
     })
 

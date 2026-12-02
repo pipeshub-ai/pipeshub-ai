@@ -538,20 +538,22 @@ export function createHealthRouter(
       ): Promise<string | null> => {
         let timer: NodeJS.Timeout | undefined;
         try {
-          const warning = await Promise.race([
-            read,
+          return await Promise.race([
+            read.then((warning) => {
+              // Only a read that answered clears the failing state; a stall says nothing.
+              failingWarningSources.delete(what);
+              return warning;
+            }),
             new Promise<null>((resolve) => {
               timer = setTimeout(() => {
                 resolve(null);
               }, STORAGE_WARNING_TIMEOUT_MS);
             }),
           ]);
-          failingWarningSources.delete(what);
-          return warning;
         } catch (error) {
           const level = failingWarningSources.has(what) ? 'debug' : 'warn';
           failingWarningSources.add(what);
-          logger[level](`Could not read a health warning source: ${what}`, {
+          logger[level]('Could not read a health warning source', {
             source: what,
             error,
           });
