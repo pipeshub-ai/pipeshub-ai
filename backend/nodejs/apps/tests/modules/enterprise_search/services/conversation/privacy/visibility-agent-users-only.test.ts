@@ -371,6 +371,54 @@ describe('a turn kept to the users of an agent (agentUsersOnly)', () => {
       expect((forUser.rows[0] as Row).replyTo).to.deep.include({ messageId: a._id, kind: 'answer' })
     })
 
+    it('with the label rule off, a reply to the hidden turn still quotes nothing for who may not use the agent', async () => {
+      const { a } = hiddenTurn()
+      const toAnswer = {
+        ...question('Nice.', { authorUserId: USER, messageType: 'note' }),
+        replyTo: { messageId: a._id, authorUserId: ASKER, kind: 'answer', agentKey: AGENT, excerpt: 'It says hello.', ver: a.labelVer },
+      }
+      const w = world([a, toAnswer])
+      w.deps.labelRule = async () => false
+      const view = { deps: w.deps, member: true, perRecordView: async <R extends object>(list: R[]) => list }
+      const { rows } = await readerView(reader(OTHER), session, [toAnswer], view)
+      expect(rows[0] as Row).to.include({ content: 'Nice.' })
+      expect(rows[0] as Row).to.not.have.property('replyTo')
+      const sent = JSON.stringify(rows)
+      expect(sent).to.not.include('hello')
+      expect(sent).to.not.include(String(a._id))
+      expect(sent).to.not.include(AGENT)
+      const forUser = await readerView(reader(USER), session, [toAnswer], view)
+      expect((forUser.rows[0] as Row).replyTo).to.deep.include({ messageId: a._id, kind: 'answer' })
+    })
+
+    it('a question quoting an answer of a row the reader may not have at all is a reply to nothing, not a withheld quote', async () => {
+      const { q } = hiddenTurn()
+      const quoting = {
+        ...question('Why?', { authorUserId: USER }),
+        replyTo: { messageId: q._id, authorUserId: ASKER, kind: 'message', excerpt: 'Quoted excerpt:\n"""\nIt says hello.\n"""' },
+      }
+      const w = world([q, quoting])
+      const { rows } = await readerView(reader(OTHER), session, [quoting], { deps: w.deps, member: true })
+      expect(rows[0] as Row).to.not.have.property('replyTo')
+      expect(JSON.stringify(rows)).to.not.include(String(q._id))
+      expect(JSON.stringify(rows)).to.not.include('withheld')
+    })
+
+    it('an agent the read was granted keeps the reply to its thread\'s answer, even when asking about the agent fails', async () => {
+      // An answer of the agent's own thread (another session), replied to in the room.
+      const a = answer('It says hello.', { sessionId: nextId() })
+      const toAnswer = {
+        ...question('Nice.', { authorUserId: USER, messageType: 'note' }),
+        replyTo: { messageId: a._id, authorUserId: ASKER, kind: 'answer', agentKey: AGENT, excerpt: 'It says hello.', ver: a.labelVer },
+      }
+      const w = world([a, toAnswer])
+      w.deps.canUseAgent = async () => {
+        throw new Error('agent service down')
+      }
+      const { rows } = await readerView(reader(USER), session, [toAnswer], { deps: w.deps, member: true, usableAgents: [AGENT] })
+      expect((rows[0] as Row).replyTo).to.deep.include({ messageId: a._id, kind: 'answer' })
+    })
+
     it('a reply to an answer hidden for its sources (not kept to an agent) keeps "You can\'t see the quoted answer"', async () => {
       const record = { records: ['r-board-deck'], vrids: ['v-board-deck'], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
       const hidden = answer('Four runbooks.', {}, { direct: record })

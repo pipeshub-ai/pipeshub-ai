@@ -5951,15 +5951,22 @@ export async function readerView<M extends object>(
       agentThread: session?.agentRoomId != null,
       now,
     });
+    // A reply to a row that is not this reader's at all quotes nothing, as under the label rule.
+    const replies = await replyVerdicts(viewer, session, asRows, verdicts, {
+      ...opts,
+      known,
+    });
     return {
       rows: viewedRows.map((view, i) => {
         const row = asRows[i] ?? {};
         if (isAbsentFor(row)) return absentRow(row) as M;
         // Someone else's answer to a card reads only as answered, as under the label rule.
         const id = idOf(row._id);
-        return id !== undefined && verdicts.get(id)?.cardWithheld === true
-          ? withheldCardAnswer({ ...view, content: row.content })
-          : view;
+        const shownRow =
+          id !== undefined && verdicts.get(id)?.cardWithheld === true
+            ? withheldCardAnswer({ ...view, content: row.content })
+            : view;
+        return withoutAbsentReply(shownRow, replies);
       }),
       verdicts,
     };
@@ -6443,7 +6450,13 @@ async function replyVerdicts(
     if (idOf(replied.sessionId) !== here) agentOf.set(target, agent);
   }
   const uses = new Map<string, boolean | undefined>();
+  // An agent the read was already granted (as `markAbsent` takes it) is usable without asking again.
+  const granted = new Set(opts.usableAgents ?? []);
   for (const agent of new Set(agentOf.values())) {
+    if (granted.has(agent)) {
+      uses.set(agent, true);
+      continue;
+    }
     uses.set(
       agent,
       await deps.canUseAgent(viewer, agent).catch(() => undefined),
@@ -6483,6 +6496,23 @@ async function replyVerdicts(
 }
 
 /**
+ * A reply to a row that is not the reader's at all (kept to the users of an agent they can't use, or an agent thread's
+ * answer whose agent they can't use) stays, its own words, as a reply to nothing: a line saying "you can't see the
+ * quoted answer" would tell them it is there. Any other row is returned as it is.
+ */
+const withoutAbsentReply = <M>(
+  row: M,
+  replies: ReadonlyMap<string, QuotedAnswer>,
+): M => {
+  const r = row as unknown as Plain;
+  const quotedRow = quotedRowOf(r);
+  if (quotedRow === undefined || replies.get(quotedRow)?.absent !== true)
+    return row;
+  const { replyTo: _reply, ...unquoted } = r;
+  return unquoted as unknown as M;
+};
+
+/**
  * A reply keeps the words it quotes only for a reader who may see the answer they come from (S-1.8), and only as text
  * for one it was shared with, as the share shows the answer. An excerpt of a question that opens with a quote holds
  * an answer's words, not the question's, so it is withheld from everyone.
@@ -6491,6 +6521,9 @@ const withCheckedReply = <M>(
   row: M,
   replies: ReadonlyMap<string, QuotedAnswer>,
 ): M => {
+  // Checked first: no other rule may leave a trace of a row that is not the reader's at all.
+  const unquoted = withoutAbsentReply(row, replies);
+  if (unquoted !== row) return unquoted;
   const r = row as unknown as Plain;
   const reply = r.replyTo;
   // The version the excerpt was copied from is for this check alone.
@@ -6516,14 +6549,6 @@ const withCheckedReply = <M>(
       .startsWith(QUOTE_HEADER.replace(/\s+/gu, ' ').trim())
   )
     return withheld();
-  // A row that is not the reader's at all (kept to the users of an agent they can't use, or an agent thread's answer
-  // whose agent they can't use): the reply stays, its own words, as a reply to nothing. A line saying "you can't see the
-  // quoted answer" would tell them it is there.
-  const quotedRow = quotedRowOf(r);
-  if (quotedRow !== undefined && replies.get(quotedRow)?.absent === true) {
-    const { replyTo: _reply, ...unquoted } = r;
-    return unquoted as unknown as M;
-  }
   const target = replyTargetOf(r);
   if (target === undefined)
     return copiedFrom === undefined
