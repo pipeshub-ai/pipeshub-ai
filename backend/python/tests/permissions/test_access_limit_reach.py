@@ -63,14 +63,15 @@ async def test_entity_search_and_the_team_list_reach_a_limited_connector_exactly
 
 
 def _listed(provider, org: str) -> ListFn:
-    """The connectors page lists as the routes ask them, for a member (the limit applied) or an admin (not)."""
+    """The connectors page lists as the routes ask them, for a member (the limit applied) or an admin (not, and
+    ``is_admin`` as the registry passes it: a non-admin list with no scope still drops what the limit refuses)."""
     async def listed(user: str, limited: bool) -> dict[str, set[str]]:
         mine = await provider.get_user_connector_instances(
             collection=CollectionNames.APPS.value, user_id=user, org_id=org, team_scope="team", personal_scope="personal",
             apply_access_limit=limited)
         page, _ = await provider.get_filtered_connector_instances(
             collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value, org_id=org, user_id=user,
-            limit=10000, apply_access_limit=limited)
+            limit=10000, is_admin=not limited, apply_access_limit=limited)
         return {"instances": {a.get("_key") or a.get("id") for a in mine}, "filtered": {a.get("_key") or a.get("id") for a in page}}
     return listed
 

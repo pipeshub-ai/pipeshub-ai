@@ -61,7 +61,7 @@ async def test_the_connector_lists_show_a_limited_connector_exactly_as_its_limit
                     with bind(OrgContext(org, None, "job", "job:test", "t")):
                         mine = await pg_provider.get_user_connector_instances("apps", user, org, "team", "personal", apply_access_limit=limited)
                         page, _ = await pg_provider.get_filtered_connector_instances("apps", "orgAppRelation", org, user, limit=10000,
-                                                                                     apply_access_limit=limited)
+                                                                                     is_admin=not limited, apply_access_limit=limited)
                     return {"instances": {a["_key"] for a in mine}, "filtered": {a["_key"] for a in page}}
 
                 with bind(OrgContext(org, None, "job", "job:test", "t")):
