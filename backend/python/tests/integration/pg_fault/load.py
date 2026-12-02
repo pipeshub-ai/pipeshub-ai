@@ -674,9 +674,9 @@ class Reads(Component):
 
     def __init__(self, stack: Stack, writer: KernelDB, reader: KernelDB, step: int = 1, kh_step: int = 1) -> None:
         super().__init__()
+        from tests.integration.graph_db.postgres.pg_support import corpus
         from tests.integration.graph_db.postgres.test_conformance import PgLayer
         from tests.integration.graph_db.postgres.test_conformance_kh_pg import _Ns
-        from tests.integration.graph_db.postgres.pg_support import corpus
 
         class KhReader(PgLayer):
             name = "postgres-kh"
