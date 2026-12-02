@@ -1081,8 +1081,6 @@ class FakeBoxRecordsDb:
         """As the processor does: every record shared into the group leaves it, except those kept, one whose own group
         it is, and one it is the only group of."""
         self._check("unlink_shared_records_except")
-        if await self.skips_permission_writes(connector_id):
-            return 0
         if external_group_id not in self.record_groups:
             return 0
         keep, left = set(keep_external_ids), 0
