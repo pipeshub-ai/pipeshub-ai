@@ -27,6 +27,7 @@ from app.services.vector_db.strategy_resolver import (
     resolve_persisted_strategy_name,
 )
 from app.utils.encryption.encryption_service import DecryptionError, EncryptionService
+from tests.support.log_capture import assert_not_logged
 
 ENDPOINTS_KEY = config_node_constants.ENDPOINTS.value
 SECRET_KEY = "fd4753a4ed0d0b07b2764602695947595e35caf128486cfe1235561112cfb9d5"
@@ -506,7 +507,8 @@ class TestCreateIfAbsent:
             assert await h.store.create_key("/k", {"v": "mine"}, overwrite=False) is False
 
         assert await h.store.get_key("/k") == {"v": "theirs"}
-        assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []
+        assert_not_logged(caplog.records, "Failed to store key")
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
     async def test_a_value_under_another_secret_key_is_kept(self, h) -> None:
         await h.store.create_key("/k", {"v": "theirs"})

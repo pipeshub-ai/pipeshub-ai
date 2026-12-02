@@ -13,6 +13,7 @@ vi.mock('@/lib/store/toast-store', () => ({ toast: { success: vi.fn(), error: vi
 vi.mock('@/config', async () => ({ useAuthStore: (sel: (s: unknown) => unknown) => sel({ user: { _id: 'owner' } }) }));
 
 import { ShareSidebar } from '../share-sidebar';
+import { ShareCommonApi } from '../api';
 import type { ShareAdapter } from '../types';
 
 const USERS = [
@@ -64,5 +65,24 @@ describe('share sidebar without permission to share', () => {
     expect(screen.queryByRole('button', { name: 'Share' })).toBeNull();
     expect(screen.queryByRole('combobox')).toBeNull();
     expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it('shows who has access without waiting for the people and team reads it does not need', async () => {
+    // A slow or stuck suggestions read must not hide the list someone came to remove people from.
+    const never = () => new Promise<never>(() => undefined);
+    const getSharingUsers = vi.fn(never);
+    const getSharingUsersPaginated = vi.fn(never);
+    const listUserTeams = vi.spyOn(ShareCommonApi, 'listUserTeams').mockImplementation(never);
+    const unpaginated: ShareAdapter = { ...removeOnly, supportsTeams: true, getSharingUsersPaginated: undefined, getSharingUsers };
+    renderInTheme(<ShareSidebar open onOpenChange={() => undefined} adapter={unpaginated} />);
+    expect(await screen.findByText('Rita Reader')).toBeTruthy();
+    expect(getSharingUsers).not.toHaveBeenCalled();
+    expect(listUserTeams).not.toHaveBeenCalled();
+
+    cleanup();
+    renderInTheme(<ShareSidebar open onOpenChange={() => undefined} adapter={{ ...removeOnly, getSharingUsersPaginated }} />);
+    expect(await screen.findByText('Rita Reader')).toBeTruthy();
+    expect(getSharingUsersPaginated).not.toHaveBeenCalled();
+    listUserTeams.mockRestore();
   });
 });

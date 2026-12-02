@@ -103,6 +103,9 @@ export function ShareSidebar({
   // Paginated mode: hook owns search, page, items. Idle when the sidebar is
   // closed or the adapter doesn't support pagination.
   const isPaginatedMode = !!adapter.getSharingUsersPaginated;
+  // Remove-only (canAdd false): no search or suggestions, so the people and team reads are skipped
+  // and the list of who has access shows as soon as it arrives.
+  const canAdd = adapter.canAdd !== false;
   const paginatedUsersFetcher = useCallback(
     async (search: string | undefined, page: number, limit: number) => {
       if (!adapter.getSharingUsersPaginated) return { items: [] as ShareUser[], totalCount: 0 };
@@ -114,7 +117,7 @@ export function ShareSidebar({
   const paginated = usePaginatedList<ShareUser>({
     fetcher: paginatedUsersFetcher,
     limit: USERS_PAGE_LIMIT,
-    enabled: open && isPaginatedMode,
+    enabled: open && isPaginatedMode && canAdd,
   });
 
   // Unified view: in paginated mode the hook is the source of truth; otherwise
@@ -206,21 +209,23 @@ export function ShareSidebar({
           },
         );
         const promises: Promise<unknown>[] = [members];
-        if (!isPaginatedMode) {
+        const readsUsers = canAdd && !isPaginatedMode;
+        const readsTeams = canAdd && !!adapter.supportsTeams;
+        if (readsUsers) {
           promises.push(adapter.getSharingUsers ? adapter.getSharingUsers() : ShareCommonApi.getAllUsers());
         }
-        if (adapter.supportsTeams) {
+        if (readsTeams) {
           promises.push(ShareCommonApi.listUserTeams());
         }
 
         const results = await Promise.all(promises);
         if (stale) return;
         let idx = 1;
-        if (!isPaginatedMode) {
+        if (readsUsers) {
           setNonPaginatedUsers(results[idx] as ShareUser[]);
           idx += 1;
         }
-        if (adapter.supportsTeams && results[idx]) {
+        if (readsTeams && results[idx]) {
           setSuggestedTeams(results[idx] as ShareTeam[]);
         }
       } catch {
@@ -234,7 +239,7 @@ export function ShareSidebar({
     return () => {
       stale = true;
     };
-  }, [open, adapter, isPaginatedMode]);
+  }, [open, adapter, isPaginatedMode, canAdd]);
 
   // Infinite scroll handler — hook's loadMore is a no-op when not paginated
   const handleUsersScroll = useCallback(() => {
@@ -262,7 +267,6 @@ export function ShareSidebar({
   // Filtered suggested teams — teams always come from a single, non-paginated
   // endpoint, so filter client-side regardless of the user-list mode.
   // Without permission to share, the sidebar only lists who has access so they can be removed.
-  const canAdd = adapter.canAdd !== false;
 
   const filteredTeams = useMemo(() => {
     if (!adapter.supportsTeams || !canAdd) return [];
