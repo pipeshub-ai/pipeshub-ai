@@ -91,4 +91,4 @@ async def test_one_publish_scans_redis_twice_whatever_the_topic_count(group_coun
         assert await check(groups) == ["old-pod"]
         assert await check_any(groups) == ["old-pod"]
 
-    assert len(scans) <= 2
+    assert len(scans) == 2

@@ -45,8 +45,9 @@ ENTRY_TTL_SECONDS = 300
 REDIS_IDLE_LIVE_MS = 10 * 60 * 1000
 #: How long an evaluated result is reused by a reader.
 READER_CACHE_SECONDS = 30.0
-# shortcut: the stream discovery walks the whole keyspace, about keyspace / COUNT calls; near 20M keys that outlasts the
-# check period again (the slow-check warning says so); then raise the count or keep the replay set out of this keyspace.
+# shortcut: the stream discovery walks the whole keyspace, about keyspace / COUNT calls, twice per cycle; near 4M keys at a
+# busy loop's ~3 ms per call that outlasts the check period again (the slow-check warning says so); then raise the count
+# or keep the replay set out of this keyspace.
 #: Keys per SCAN call of the stream discovery.
 STREAM_SCAN_COUNT = 1000
 
