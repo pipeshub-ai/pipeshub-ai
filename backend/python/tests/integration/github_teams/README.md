@@ -62,6 +62,7 @@ To use other servers, set `NEO4J_IT_URI`, `NEO4J_IT_PASSWORD`, `ARANGO_IT_URL` a
 | Behaviour | Source | Confidence |
 |---|---|---|
 | `GET /repositories/{id}` answers like `/repos/{owner}/{repo}` (200 readable, 404 otherwise). It is not in the OpenAPI document. | Live: 200 for cli/cli's id, 404 for an unknown id | High |
+| Repository `size` is in KB: the bytes of the default branch's files, rounded up (0 for an empty repository). The connector prices a first listing from it | OpenAPI description (`size`: "The size of the repository, in kilobytes"); the real value also counts history, so the simulator's is a lower bound | Medium |
 | Issue listing `since` is inclusive (an issue updated exactly at `since` is returned) | Docs say "after". Live: inclusive | High |
 | `page=N` on listings is an offset, so a list that changes between requests shifts | Docs ("page" parameter). Live: the issues `Link` header also offers an `after=` keyset cursor, which the connector follows on the issues listing (next row) | High |
 | The issues listing refuses `page` once page × per_page reaches 10,000 items, with a 422 asking for cursor pagination (`after`/`before`). Its `next` link carries `after=` next to `page=`, and there is no `last` link. `after` is not in the OpenAPI description, so `sim/spec.py` allows it there by name. Switch `issues_page_limit` | Live, apache/airflow at per_page=100 (2026-10-24): page 99 → 200, page 100 → 422 with that message; page 1's only link is `rel="next"` with `after=`. Small repositories were not checked | High |

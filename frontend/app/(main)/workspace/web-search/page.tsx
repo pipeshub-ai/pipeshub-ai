@@ -62,6 +62,8 @@ export default function WebSearchPage() {
   const [isSetUp, setIsSetUp] = useState<boolean | undefined>(undefined);
 
   const [isLoading, setIsLoading] = useState(true);
+  // Only a failed first read (or retry): a failed background reload keeps the rows already shown.
+  const [loadFailed, setLoadFailed] = useState(false);
   const [settingDefaultType, setSettingDefaultType] = useState<WebSearchProviderType | null>(null);
 
   // Configure panel
@@ -117,6 +119,7 @@ export default function WebSearchPage() {
       const loadStartedAt = beginLoad();
       try {
         const config = await WebSearchApi.getConfig();
+        setLoadFailed(false);
         setConfiguredProviders(config.providers);
         setInherited(config?.inherited ?? false);
         setIsSetUp(config.configured);
@@ -124,19 +127,14 @@ export default function WebSearchPage() {
         // Chat reads the same setting to decide whether its web search switch can be turned on.
         revalidateSwrNamespace(SWR_NS.webSearchConfig);
 
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Please try again.';
-        addToast({
-          variant: 'error',
-          title: 'Failed to load web search settings',
-          description: message,
-          duration: 5000,
-        });
+      } catch {
+        // The API client's toast already gives the reason.
+        if (showLoading) setLoadFailed(true);
       } finally {
         if (showLoading) setIsLoading(false);
       }
     },
-    [addToast, beginLoad, applyLoaded],
+    [beginLoad, applyLoaded],
   );
 
   // ── Handlers: images on fetched pages ─────────────────────
@@ -403,6 +401,20 @@ export default function WebSearchPage() {
                 Loading web search settings…
               </Text>
             </Flex>
+          ) : loadFailed ? (
+            <Box style={{ padding: '12px 14px' }}>
+              <Callout.Root color="red" size="1" role="alert">
+                <Callout.Icon>
+                  <MaterialIcon name="error_outline" size={16} color="var(--red-11)" />
+                </Callout.Icon>
+                <Callout.Text>
+                  {t('workspace.webSearch.loadError')}{' '}
+                  <Button variant="ghost" size="1" onClick={() => loadData()} style={{ cursor: 'pointer' }}>
+                    {t('action.tryAgain')}
+                  </Button>
+                </Callout.Text>
+              </Callout.Root>
+            </Box>
           ) : (
             <Flex direction="column" gap="2" style={{ padding: '12px 14px' }}>
               {WEB_SEARCH_PROVIDER_META.map((meta) => {

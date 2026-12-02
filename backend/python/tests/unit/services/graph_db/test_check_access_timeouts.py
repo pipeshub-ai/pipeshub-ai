@@ -198,7 +198,7 @@ class TestPostgres:
         provider = _postgres()
         gate = AsyncMock(return_value=None)
         with patch.object(pg_permissions.kg_read, "enabled", return_value=False), \
-                patch.object(PostgresGraphProvider, "_gate", gate):
+                patch.object(PostgresGraphProvider, "_gate_rows", gate):
             await provider._kh_v3_accessible_rows("user-key", ORG, ["n1"], [], access=None, transaction=None, timeout=2.0)
 
         assert [unit.get("timeout_ms") for unit in provider._db.units] == [2000]
@@ -226,7 +226,7 @@ class TestPostgres:
     async def test_with_no_limit_the_units_keep_the_class_limit(self, pg_request: Any) -> None:  # noqa: ANN401
         provider = _postgres()
         with patch.object(pg_permissions.kg_read, "enabled", return_value=False), \
-                patch.object(PostgresGraphProvider, "_gate", AsyncMock(return_value=None)):
+                patch.object(PostgresGraphProvider, "_gate_rows", AsyncMock(return_value=None)):
             await provider._kh_v3_accessible_rows("user-key", ORG, ["n1"], [], access=None, transaction=None)
 
         assert all("timeout_ms" not in unit for unit in provider._db.units)

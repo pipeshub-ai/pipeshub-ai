@@ -17,26 +17,24 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
 from fastapi import HTTPException
 
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.data_processor.pr_links import Linked
 from app.connectors.core.base.error.stream_errors import to_stream_error
+from app.connectors.sources.github_teams import comments as comments_module
 from app.connectors.sources.github_teams.comments import (
     CommentsHelper,
     _file_type_from_url,
     _image_format_from_bytes,
     _is_github_attachment_url,
 )
-from app.connectors.sources.github_teams import comments as comments_module
 from app.connectors.sources.github_teams.constants import (
     PR_DIFF_TEXT_MAX_BYTES,
     PR_FILE_INLINE_CONTENT_MAX_BYTES,
 )
 from app.models.blocks import GroupSubType, GroupType
 from app.models.entities import FileRecord
-
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,

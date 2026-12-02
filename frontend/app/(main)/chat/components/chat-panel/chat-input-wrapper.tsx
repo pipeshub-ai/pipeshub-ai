@@ -23,6 +23,7 @@ import { InteractionWaitingBar } from '../interaction-waiting-bar';
 import { JobAskFloat } from '../job-ask/job-ask-float';
 import { sendChatMessage } from '../../send-chat-message';
 import { i18n } from '@/lib/i18n';
+import { toast } from '@/lib/store/toast-store';
 import { readAccessNotices } from '@/app/components/feedback/access-notice';
 import { chatSlots } from '@/config';
 import type { ComposerSendExtra } from '../../chat-extension';
@@ -189,9 +190,15 @@ export function ChatInputWrapper() {
     let store = useChatStore.getState();
 
     // Search mode: direct API call, no slots/runtime (disabled for agent-scoped chat)
-    // Attachments are not supported in search mode — silently ignored.
     if (store.settings.mode === 'search' && !isAgentChat) {
       if (message.trim()) handleSearchSubmit(message.trim());
+      if (attachments && attachments.length > 0) {
+        toast.info(
+          i18n.t('chat.attachments.notUsedInSearch', {
+            defaultValue: "Search doesn't use attachments, so your files weren't included.",
+          }),
+        );
+      }
       return;
     }
 

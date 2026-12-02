@@ -260,7 +260,7 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
-    async def get_app_by_id(self, connector_id: str) -> Optional[AppMetadata]:
+    async def get_app_by_id(self, connector_id: str, *, raise_on_error: bool = False) -> Optional[AppMetadata]:
         pass
 
     @abstractmethod
@@ -364,6 +364,31 @@ class BaseDataStore(ABC):
     async def remove_user_access_to_connector(self, connector_id: str, user_id: str) -> int:
         """Delete the user's own PERMISSION edges to this connector's records, record groups, user groups and roles.
         Returns how many were deleted."""
+        raise NotImplementedError
+
+    async def remove_grants_on_records_owned_by(
+        self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
+    ) -> int:
+        """Delete every PERMISSION edge into this connector's records that are these owners' content, whoever holds it: a
+        record whose stored owner is one of these users or people (node ids), or that belongs to one of the connector's
+        record groups with an external id in ``owned_group_ids``. Returns how many were deleted."""
+        raise NotImplementedError
+
+    async def get_records_owned_by(
+        self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """The connector's live records that are these owners' content, found as ``remove_grants_on_records_owned_by``
+        finds them, as ``{"externalRecordId", "mimeType"}`` items. A failed read raises."""
+        raise NotImplementedError
+
+    async def get_people_by_emails(self, emails: list[str], org_id: str) -> dict[str, list[str]]:
+        """``{email: [person id, ...]}`` of the org's people with these lowercased emails, every match, each by the (org,
+        email) key. A failed read raises."""
+        raise NotImplementedError
+
+    async def get_record_group_grantees(self, connector_id: str, external_group_ids: list[str]) -> dict[str, list[str]]:
+        """The ids of the users holding a grant on each of the connector's record groups with these external ids. A failed
+        read raises."""
         raise NotImplementedError
 
     async def remove_unlinked_user_access_to_connector(self, connector_id: str) -> int:

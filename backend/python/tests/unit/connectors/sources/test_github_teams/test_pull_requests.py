@@ -10,7 +10,6 @@ Covers:
 from __future__ import annotations
 
 import asyncio
-
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -25,7 +24,6 @@ from app.connectors.sources.github_teams.common.utils import epoch_ms_or_now
 from app.connectors.sources.github_teams.pull_requests import PullRequestsSync
 from app.models.blocks import BlocksContainer
 from app.models.entities import PullRequestRecord
-
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,

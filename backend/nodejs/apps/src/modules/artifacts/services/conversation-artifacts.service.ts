@@ -59,7 +59,8 @@ export async function deleteConversationArtifacts(
       { timeoutMs: CLEANUP_TIMEOUT_MS },
     );
     if (purge.statusCode < 200 || purge.statusCode >= 300) {
-      throw handleBackendError(purge, operation);
+      // Node's own storage token: a 401/403 refuses Node, not the caller.
+      throw handleBackendError(purge, operation, { credential: 'service' });
     }
   } catch (error: unknown) {
     throw handleBackendError(error, operation);

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from app.modules.parse_engine import wiring
 from app.modules.parse_engine.cost import FormatKind
+from app.utils.spool import SpoolHandle
 
 _logger = logging.getLogger(__name__)
 
@@ -23,10 +24,10 @@ class InspectedFacts:
 
 
 def wants_inspection(extension: str | None, mime_type: str | None, content: object) -> bool:
-    """A PDF or an Office document whose bytes are in hand, with classes on."""
+    """A PDF or an Office document whose bytes are in hand (or whose file is: a ``SpoolHandle``), with classes on."""
     return (
         wiring.classes_enabled()
-        and isinstance(content, (bytes, bytearray))
+        and isinstance(content, (bytes, bytearray, SpoolHandle))
         and wiring.format_kind(extension, mime_type) in _INSPECTED
     )
 
@@ -35,10 +36,13 @@ _INSPECTED = (FormatKind.PDF, FormatKind.DOCX, FormatKind.PPTX, FormatKind.XLSX)
 
 
 async def inspect_facts(
-    content: bytes, *, label: str = "", extension: str | None = None, mime_type: str | None = None
+    content: bytes | SpoolHandle, *, label: str = "", extension: str | None = None, mime_type: str | None = None
 ) -> InspectedFacts:
     """Page count and scanned flag of a PDF, the page or slide count of a docx or pptx, or the cell area of an
-    xlsx; empty when it cannot be read cheaply."""
+    xlsx; empty when it cannot be read cheaply.
+
+    A ``SpoolHandle`` is read where it is, by its path: an Office package (the central directory and two members' first
+    bytes) in a thread, a PDF in the inspect pool's worker, so neither process holds a copy of the file."""
     kind = wiring.format_kind(extension, mime_type)
     if kind in (FormatKind.DOCX, FormatKind.PPTX, FormatKind.XLSX):
         import asyncio
@@ -46,14 +50,18 @@ async def inspect_facts(
         from app.modules.parse_engine.office_facts import office_facts
 
         try:
-            office = await asyncio.to_thread(office_facts, bytes(content))
+            office = await asyncio.to_thread(
+                office_facts, content.path if isinstance(content, SpoolHandle) else bytes(content)
+            )
         except Exception:  # best effort: nothing here may fail the record's attempt
             _logger.info("No Office facts for %s; its class stays on the size prior", label, exc_info=True)
             return InspectedFacts()
         return InspectedFacts(pages=office.pages, cells=office.cells)
+    import asyncio
+
     from app.modules.parsers.pdf.untrusted_pdf import inspect_for_class
 
-    facts = await inspect_for_class(bytes(content), label=label)
+    facts = await inspect_for_class(content.path if isinstance(content, SpoolHandle) else bytes(content), label=label)
     if facts is None or facts.page_count <= 0:
         return InspectedFacts()
     return InspectedFacts(pages=facts.page_count, scanned=facts.scanned)

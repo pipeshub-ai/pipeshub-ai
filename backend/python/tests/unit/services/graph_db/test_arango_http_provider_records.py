@@ -3220,21 +3220,18 @@ class TestDeleteNodesByConnectorId:
 # ===================================================================
 
 class TestDeleteSyncPointsByConnectorId:
-    async def test_delegates_to_delete_nodes_by_connector_id(self, connected_provider):
-        connected_provider._delete_nodes_by_connector_id = AsyncMock(return_value=(5, True))
+    async def test_deletes_the_connectors_sync_points_but_the_lasting_ones(self, connected_provider):
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[1] * 5)
         deleted, success = await connected_provider.delete_sync_points_by_connector_id("c1")
-        assert deleted == 5
-        assert success is True
-        connected_provider._delete_nodes_by_connector_id.assert_called_once_with(
-            transaction=None, connector_id="c1", collection="syncPoints"
-        )
+        assert (deleted, success) == (5, True)
+        kwargs = connected_provider.http_client.execute_aql.await_args.kwargs
+        assert kwargs["bind_vars"] == {"@collection": "syncPoints", "connector_id": "c1"}
+        assert "doc.keepOnFullSync != true" in kwargs["query"]
 
     async def test_forwards_transaction(self, connected_provider):
-        connected_provider._delete_nodes_by_connector_id = AsyncMock(return_value=(0, True))
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[])
         await connected_provider.delete_sync_points_by_connector_id("c1", transaction="txn1")
-        connected_provider._delete_nodes_by_connector_id.assert_called_once_with(
-            transaction="txn1", connector_id="c1", collection="syncPoints"
-        )
+        assert connected_provider.http_client.execute_aql.await_args.kwargs["txn_id"] == "txn1"
 
 
 # ===================================================================

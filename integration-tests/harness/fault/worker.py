@@ -53,6 +53,7 @@ from tests.unit.harness_core.durable.support import assert_paired, render_pairs
 
 from dependencies import Clients, add_dependency_tools, model_port
 from stack import HANDED_BACK
+from projection_retry import read_when_journal_returns
 from latency import WaveDelegation, add_latency_tools, add_mcp_tools, chunk_texts, latency_script, paced
 
 ROOT = Path(sys.argv[1])
@@ -92,9 +93,6 @@ SCRIPTS: dict[str, list[tuple[str, list[tuple[str, dict[str, Any]]]]]] = {
         ("Refunds are accepted within 30 days: SENTINEL-ANSWER", []),
     ],
 }
-
-
-PROJECTION_ATTEMPTS = 10
 
 
 def _calls() -> list[dict[str, Any]]:
@@ -378,16 +376,17 @@ class RecordingDriver(RunDriver):
         if done.status in HANDED_BACK:
             fsync_append("dispositions.jsonl", record)
             return done
-        # Retried: during a rolling deploy the Node this reads through may be the one being replaced.
-        for attempt in range(PROJECTION_ATTEMPTS):
-            try:
-                record["projection"] = await project_journal(self.journal, claim)
-                record.pop("projectionError", None)
-                break
-            except Exception as exc:  # reported by the checker as a failed projection
-                record["projectionError"] = f"{type(exc).__name__}: {exc}"
-                if attempt + 1 < PROJECTION_ATTEMPTS:
-                    await asyncio.sleep(1)
+        # Retried until the journal answers or the deadline passes: the Node this reads through may be the one being
+        # replaced (a rolling deploy) or stopped and restarted on its port (a graceful stop, OPS1.1).
+        try:
+            record["projection"] = await read_when_journal_returns(lambda: project_journal(self.journal, claim))
+        except Exception as exc:  # reported by the checker as a failed projection
+            record["projectionError"] = f"{type(exc).__name__}: {exc}"
+        except asyncio.CancelledError:
+            # The worker's drain (30 s) cut the wait short: say so, so the checker names it instead of timing out.
+            record["projectionError"] = "CancelledError: the worker's drain interrupted the projection"
+            fsync_append("dispositions.jsonl", record)
+            raise
         fsync_append("dispositions.jsonl", record)
         return done
 

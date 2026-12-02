@@ -276,7 +276,7 @@ async def test_the_access_read_runs_after_the_callers_lookup(monkeypatch, kwargs
     svc.graph_provider = AsyncMock()
     order: list[str] = []
 
-    async def user_lookup(user_id: str) -> dict:
+    async def user_lookup(user_id: str, org_id: str) -> dict:
         await asyncio.sleep(0.01)
         order.append("user")
         return {"_key": "u1"}

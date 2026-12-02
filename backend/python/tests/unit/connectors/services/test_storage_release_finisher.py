@@ -175,7 +175,7 @@ async def test_a_live_kb_is_never_finished() -> None:
 
 @pytest.mark.asyncio
 async def test_the_leader_lock_is_renewed_while_the_delete_runs() -> None:
-    """R6-6: a long delete must not let a second replica start the same one."""
+    """a long delete must not let a second replica start the same one."""
     async def slow(org_id: str, kb_id: str) -> dict:
         await asyncio.sleep(0.12)
         return {"success": True}

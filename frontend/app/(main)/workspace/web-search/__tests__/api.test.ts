@@ -11,9 +11,10 @@ beforeEach(() => {
 });
 
 describe('WebSearchApi — a failed read or save', () => {
-  it('a read that fails gives no settings, so defaults are never offered for editing', async () => {
-    client.get.mockRejectedValue(new Error('Network Error'));
-    expect((await WebSearchApi.getConfig()).settings).toBeUndefined();
+  it('a read that fails rejects, so it is never taken for "no provider configured"', async () => {
+    const failure = new Error('Network Error');
+    client.get.mockRejectedValue(failure);
+    await expect(WebSearchApi.getConfig()).rejects.toBe(failure);
   });
 
   it('toasts a failed read unless the caller asks for a quiet one', async () => {

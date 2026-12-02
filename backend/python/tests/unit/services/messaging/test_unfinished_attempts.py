@@ -8,10 +8,13 @@ and never finished, which is exactly what a killed process leaves in Redis.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import threading
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, PropertyMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 
@@ -33,12 +36,16 @@ from app.services.messaging.redis_streams.indexing_consumer import (
     IndexingRedisStreamsConsumer,
 )
 from app.services.messaging.retry_manager import RetryManager
+from app.services.messaging.worker_loop import WorkerLoop
+from tests.support.settle import SETTLE_S
 
 pytest.importorskip("fakeredis.aioredis")
+from fakeredis import FakeServer
 from fakeredis.aioredis import FakeRedis
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    import concurrent.futures
+    from collections.abc import AsyncGenerator, Awaitable
 
 LOGGER = logging.getLogger("test-unfinished-attempts")
 
@@ -493,3 +500,246 @@ class TestSuspectLockAcrossRestarts:
                 loop.run_until_complete(contend())
             finally:
                 loop.close()
+
+
+class _ProcessTracker(FailSafeRetryTracker):
+    """One process's retry tracker, as the factory builds it: it owns (and closes) its own Redis client.
+    ``closed`` is set once it has closed it."""
+
+    def __init__(self, server: FakeServer) -> None:
+        inner = RetryManager(LOGGER, redis_client=FakeRedis(server=server))
+        inner._owns_client = True
+        super().__init__(inner, LOGGER, ttl_seconds=60)
+        self.closed = threading.Event()
+
+    async def cleanup(self) -> None:
+        await super().cleanup()
+        self.closed.set()
+
+
+class StuckIndexer:
+    """A record still being indexed when the stop arrives: it ends only when cancelled. Its way out lasts until
+    ``way_out`` is set or ``bound`` seconds pass, and further cancels do not cut it short."""
+
+    def __init__(self, way_out: threading.Event | None = None, bound: float = 0.0) -> None:
+        self.started = threading.Event()
+        self.way_out, self.bound = way_out, bound
+
+    async def __call__(self, message: StreamMessage) -> AsyncGenerator[PipelineEvent, None]:
+        self.started.set()
+        try:
+            await asyncio.Event().wait()
+            yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id="never"))
+        finally:
+            if self.way_out is not None:
+                out = asyncio.ensure_future(asyncio.to_thread(self.way_out.wait, self.bound))
+                while not out.done():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.shield(out)
+
+
+# How long a cut-short record's way out may take when nothing ends it sooner; far inside RELEASE_TIMEOUT_S.
+CLEANUP_S = 1.0
+
+
+def _redis_delivery(consumer: IndexingRedisStreamsConsumer, delivery: int):  # noqa: ANN202
+    return consumer._process_message_wrapper("t", f"{delivery}-0", _fields("r1"))
+
+
+def _kafka_delivery(consumer: IndexingKafkaConsumer, delivery: int):  # noqa: ANN202
+    return consumer._IndexingKafkaConsumer__process_message_wrapper(_Message("r1", delivery))
+
+
+BROKERS = [
+    pytest.param(_consumer, _redis_delivery, id="redis_streams"),
+    pytest.param(_kafka_consumer, _kafka_delivery, id="kafka"),
+]
+
+
+class _Process:
+    """One indexing process as the image runs it: the record consumer on the shared WorkerLoop, a tracker of its
+    own, and indexing_main's shutdown order. Redis is a FakeServer every process shares."""
+
+    def __init__(self, server: FakeServer, build, deliver, indexer: StuckIndexer | None = None) -> None:
+        self.tracker = _ProcessTracker(server)
+        # Its way out lasts until the tracker has closed: a stop that does not wait for it finishes nothing.
+        self.indexer = indexer or StuckIndexer(self.tracker.closed, CLEANUP_S)
+        self.sink = Sink()
+        self.consumer = build(self.tracker, self.sink, self.indexer)
+        self.deliver = deliver
+        self.worker = WorkerLoop(LOGGER)
+
+    async def start_record(self, delivery: int) -> concurrent.futures.Future[bool]:
+        consumer, loop = self.consumer, self.worker.start()
+        consumer._shared_worker = self.worker
+        consumer.worker_loop = loop
+        consumer.main_loop = asyncio.get_running_loop()
+        self.worker.call(lambda: consumer._on_worker_loop_started(loop))
+        future = asyncio.run_coroutine_threadsafe(self.deliver(consumer, delivery), loop)
+        with consumer._futures_lock:
+            consumer._active_futures.add(future)
+        future.add_done_callback(lambda f: consumer._active_futures.discard(f))
+        assert await asyncio.to_thread(self.indexer.started.wait, SETTLE_S), "the record never started"
+        return future
+
+    async def stop_consumer(self) -> None:
+        from app.indexing_main import _stop_consumers_then_shared_resources
+
+        # No drain: the record is one that would outlast any drain window.
+        with patch.object(type(messaging_env), "shutdown_task_timeout", new_callable=PropertyMock, return_value=0.0):
+            await _stop_consumers_then_shared_resources([("record", self.consumer, None)], LOGGER)
+
+    async def sigterm(self) -> None:
+        await self.stop_consumer()
+        await self.worker.aclose()  # the lifespan closes the shared loop after the clients bound to it
+
+
+async def _planned_stop_mid_record(server: FakeServer, build, deliver, delivery: int) -> _Process:
+    process = _Process(server, build, deliver)
+    await process.start_record(delivery)
+    await process.sigterm()
+    return process
+
+
+def _unfinished(server: FakeServer) -> Awaitable[int]:
+    return RetryManager(LOGGER, redis_client=FakeRedis(server=server)).unfinished_attempts("r1")
+
+
+class TestPlannedStop:
+    """A planned stop (SIGTERM, ``docker compose stop``) releases the records it cuts short: they are redelivered,
+    and their attempts are finished, so two restarts do not give a healthy record up as a crash."""
+
+    @pytest.mark.parametrize(("build", "deliver"), BROKERS)
+    async def test_two_planned_stops_mid_record_do_not_give_the_record_up(self, build, deliver) -> None:
+        server = FakeServer()
+        for delivery in (1, 2):
+            await _planned_stop_mid_record(server, build, deliver, delivery)
+
+        tracker = RetryManager(LOGGER, redis_client=FakeRedis(server=server))
+        sink, indexer = Sink(), Indexer(tracker)
+        assert await deliver(build(tracker, sink, indexer), 3) is True
+
+        assert sink.abandoned == []
+        assert indexer.seen == ["r1"]
+
+    @pytest.mark.parametrize(("build", "deliver"), BROKERS)
+    async def test_a_planned_stop_finishes_the_attempt_it_cut_short(self, build, deliver) -> None:
+        server = FakeServer()
+        await _planned_stop_mid_record(server, build, deliver, 1)
+
+        assert await _unfinished(server) == 0
+
+    @pytest.mark.parametrize(("build", "deliver"), BROKERS)
+    async def test_a_planned_stop_keeps_the_crash_before_it(self, build, deliver) -> None:
+        server = FakeServer()
+        await _crash(RetryManager(LOGGER, redis_client=FakeRedis(server=server)), "r1")
+
+        await _planned_stop_mid_record(server, build, deliver, 1)
+
+        assert await _unfinished(server) == 1
+
+    @pytest.mark.parametrize(("build", "deliver"), BROKERS)
+    async def test_a_planned_stop_leaves_the_message_for_redelivery(self, build, deliver) -> None:
+        process = await _planned_stop_mid_record(FakeServer(), build, deliver, 1)
+
+        settle = process.consumer._ack_message if build is _consumer else process.consumer._commit_offset
+        settle.assert_not_awaited()
+        process.consumer._requeue_message.assert_not_awaited()
+        assert process.sink.abandoned == []
+
+    @pytest.mark.parametrize(("build", "deliver"), BROKERS)
+    async def test_a_record_whose_way_out_hangs_does_not_hold_the_stop(self, build, deliver, caplog) -> None:
+        server = FakeServer()
+        let_go = threading.Event()
+        process = _Process(server, build, deliver, StuckIndexer(let_go, SETTLE_S))
+        future = await process.start_record(1)
+
+        with patch.object(concurrency, "RELEASE_TIMEOUT_S", 0.2), caplog.at_level(logging.WARNING, LOGGER.name):
+            await process.stop_consumer()
+
+        assert "1 record(s) still unwinding" in caplog.text
+        assert await _unfinished(server) == 1  # counted, as after a crash
+        assert future.cancelled()  # the stop gave up on it rather than leave it pending
+        let_go.set()
+        await asyncio.gather(asyncio.wrap_future(future), return_exceptions=True)
+        await process.worker.aclose()
+
+    async def test_a_stop_releases_only_its_own_consumers_records(self) -> None:
+        """The record and priority consumers share one worker loop; stopping one leaves the other's records be."""
+        server, other_server = FakeServer(), FakeServer()
+        stopped = _Process(server, _consumer, _redis_delivery)
+        running = _Process(other_server, _consumer, _redis_delivery)
+        running.worker = stopped.worker
+        running_future = await running.start_record(1)
+        await stopped.start_record(1)
+
+        await stopped.stop_consumer()
+
+        assert not running_future.done()
+        assert await _unfinished(other_server) == 1
+        await running.sigterm()
+
+    async def test_control_a_killed_process_still_leaves_its_attempt_counted(self) -> None:
+        """A crash (SIGKILL, OOM) runs no finally, so its attempt stays counted."""
+        server = FakeServer()
+        indexer = StuckIndexer()
+        consumer = _consumer(_ProcessTracker(server), Sink(), indexer)
+        task = asyncio.ensure_future(_redis_delivery(consumer, 1))
+        assert await asyncio.to_thread(indexer.started.wait, SETTLE_S)
+        assert await _unfinished(server) == 1
+        consumer.retry_manager = None  # the dead process's late writes never land
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert await _unfinished(server) == 1
+
+
+class _GatedTracker:
+    def __init__(self) -> None:
+        self.entered, self.gate = asyncio.Event(), asyncio.Event()
+        self.finished: list[tuple[str, bool]] = []
+
+    async def finish_attempt(self, work_key: str, *, settled: bool) -> None:
+        self.entered.set()
+        await self.gate.wait()
+        self.finished.append((work_key, settled))
+
+
+class TestFinishAttempt:
+    async def test_a_cancel_during_the_finish_waits_for_the_write_before_the_task_ends(self) -> None:
+        """A stop's release can land on a record already finishing; it waits for the task, not for the write."""
+        tracker = _GatedTracker()
+        task = asyncio.ensure_future(
+            concurrency.finish_attempt(SimpleNamespace(retry_manager=tracker), "r1", settled=True)
+        )
+        await tracker.entered.wait()
+
+        task.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)  # yields only: a task the cancel ended is done after one
+        assert not task.done()
+        tracker.gate.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert tracker.finished == [("r1", True)]
+
+
+class TestRecordTasks:
+    def test_a_drain_that_left_nothing_running_never_calls_into_the_worker_loop(self) -> None:
+        loop = MagicMock()
+        with patch.object(asyncio, "run_coroutine_threadsafe") as hop:
+            concurrency.RecordTasks().release(loop, [], LOGGER)
+
+        hop.assert_not_called()
+
+    async def test_a_record_that_ended_is_no_longer_held(self) -> None:
+        """Every record a consumer runs passes through it: one it kept after the end would leak for the process's life."""
+        tasks = concurrency.RecordTasks()
+
+        async def record() -> None:
+            with tasks.track():
+                assert tasks._tasks == {asyncio.current_task()}
+
+        await asyncio.ensure_future(record())
+
+        assert tasks._tasks == set()

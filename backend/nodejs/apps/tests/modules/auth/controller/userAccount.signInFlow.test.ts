@@ -1251,7 +1251,9 @@ describe('UserAccountController sign-in flow', () => {
         next,
       );
 
-      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError);
+      // The caller is signed in, so the refusal is about the form, not the session: no 401.
+      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError);
+      expect(next.firstCall.args[0]).to.not.be.instanceOf(UnauthorizedError);
       expect(credentialsByUser[alice._id]?.hashedPassword).to.equal(before);
     });
   });

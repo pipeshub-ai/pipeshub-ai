@@ -133,8 +133,11 @@ class _Graph:
     def __init__(self) -> None:
         self.users: dict[str, dict] = {}
 
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False) -> dict | None:
-        found = next((u for u in self.users.values() if u.get("userId") == user_id), None)
+    async def get_user_by_user_id(
+        self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None,
+    ) -> dict | None:
+        found = next((u for u in self.users.values()
+                      if u.get("userId") == user_id and (org_id is None or u.get("orgId") == org_id)), None)
         await asyncio.sleep(0.01)
         return found
 

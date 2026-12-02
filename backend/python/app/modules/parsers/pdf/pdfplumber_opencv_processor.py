@@ -25,7 +25,11 @@ from app.models.blocks import (
     TableMetadata,
 )
 from app.modules.parsers import parse_pool
-from app.modules.parsers.pdf.layout_pages import ParsedPageData, parse_pdf_layout
+from app.modules.parsers.pdf.layout_pages import (
+    ParsedPageData,
+    parse_pdf_layout,
+    parse_pdf_layout_file,
+)
 from app.modules.parsers.pdf.opencv_layout_analyzer import (
     LayoutRegion,
     LayoutRegionType,
@@ -37,6 +41,7 @@ from app.utils.aimodels import INDEXING_SDK_RETRIES
 from app.utils.indexing_helpers import generate_simple_row_text, unique_column_keys
 from app.utils.indexing_metrics import track_indexing_enrichment
 from app.utils.llm import get_llm_for_role
+from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import (
     TableEnrichmentResult,
     enrich_table_grid,
@@ -227,21 +232,33 @@ class PDFPlumberOpenCVProcessor:
         self.config = config
 
     async def parse_document(
-        self, doc_name: str, content: bytes | BytesIO
+        self, doc_name: str, content: bytes | BytesIO | SpoolHandle
     ) -> List[ParsedPageData]:
-        stream = content if isinstance(content, BytesIO) else BytesIO(content)
-        stream.seek(0)
-        pdf_bytes = stream.read()
+        if isinstance(content, SpoolHandle):
+            # The job carries the path and the worker opens the record's file: no copy of it in this process or in
+            # the job. The caller keeps the handle until this returns (the handler releases it after the parse).
+            pages_data = await parse_pool.submit(
+                parse_pdf_layout_file,
+                content.path,
+                label=doc_name,
+                size=content.size,
+                timeout=messaging_env.pdf_record_processing_timeout,
+                kind=ParseKind.PDF_LAYOUT,
+            )
+        else:
+            stream = content if isinstance(content, BytesIO) else BytesIO(content)
+            stream.seek(0)
+            pdf_bytes = stream.read()
 
-        # The worker may run as long as the PDF record it parses for.
-        pages_data = await parse_pool.submit(
-            parse_pdf_layout,
-            pdf_bytes,
-            label=doc_name,
-            size=len(pdf_bytes),
-            timeout=messaging_env.pdf_record_processing_timeout,
-            kind=ParseKind.PDF_LAYOUT,
-        )
+            # The worker may run as long as the PDF record it parses for.
+            pages_data = await parse_pool.submit(
+                parse_pdf_layout,
+                pdf_bytes,
+                label=doc_name,
+                size=len(pdf_bytes),
+                timeout=messaging_env.pdf_record_processing_timeout,
+                kind=ParseKind.PDF_LAYOUT,
+            )
         for pd in pages_data:
             self.logger.debug(
                 f"Page {pd.page_number}: detected {len(pd.regions)} layout regions"

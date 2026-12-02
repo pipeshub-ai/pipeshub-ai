@@ -404,6 +404,22 @@ class TestGetUserConnectorInstances:
 
 
 class TestGetFilteredConnectorInstances:
+    @pytest.fixture(autouse=True)
+    def _team_keys(self, connected_provider) -> None:
+        # A member's list with no scope reads the team keys to hide limited connectors; a test that cares sets its own.
+        connected_provider._get_user_accessible_team_app_keys = AsyncMock(return_value=[])
+
+    @pytest.mark.asyncio
+    async def test_no_scope_hides_a_limited_team_connector_the_limit_does_not_admit(self, connected_provider) -> None:
+        connected_provider._get_user_accessible_team_app_keys = AsyncMock(return_value=["mine"])
+        connected_provider.execute_query = AsyncMock(side_effect=[[1], [{"_key": "mine"}]])
+        await connected_provider.get_filtered_connector_instances(
+            collection="apps", edge_collection="orgAppRelation", org_id="org1", user_id="user1")
+        query, bind_vars = connected_provider.execute_query.await_args_list[0].args[0], \
+            connected_provider.execute_query.await_args_list[0].kwargs["bind_vars"]
+        assert "doc.scope != @team_scope OR doc.accessLimit == null OR doc._key IN @accessible_team_keys" in query
+        assert bind_vars["accessible_team_keys"] == ["mine"]
+
     @pytest.mark.asyncio
     async def test_basic_no_filters(self, connected_provider):
         connected_provider.execute_query = AsyncMock(side_effect=[
@@ -482,7 +498,7 @@ class TestGetFilteredConnectorInstances:
         assert total == 2
         assert len(docs) == 2
         connected_provider._get_user_accessible_team_app_keys.assert_awaited_once_with(
-            "user1", None
+            "user1", "org1", None
         )
 
     @pytest.mark.asyncio
@@ -722,7 +738,7 @@ class TestGetUserAccessibleTeamAppKeys:
     async def test_returns_keys_for_known_user(self, connected_provider):
         """Happy path: returns a list of _key strings for a user with team app edges."""
         connected_provider.execute_query = AsyncMock(return_value=["key1", "key2", "key3"])
-        result = await connected_provider._get_user_accessible_team_app_keys("user123")
+        result = await connected_provider._get_user_accessible_team_app_keys("user123", "org1")
         assert result == ["key1", "key2", "key3"]
         connected_provider.execute_query.assert_awaited_once()
 
@@ -731,14 +747,14 @@ class TestGetUserAccessibleTeamAppKeys:
         """When no user doc is found, the AQL FILTER user_doc != null stops execution
         and execute_query returns an empty list (no results)."""
         connected_provider.execute_query = AsyncMock(return_value=[])
-        result = await connected_provider._get_user_accessible_team_app_keys("unknown_user")
+        result = await connected_provider._get_user_accessible_team_app_keys("unknown_user", "org1")
         assert result == []
 
     @pytest.mark.asyncio
     async def test_returns_empty_list_when_no_team_edges(self, connected_provider):
         """User exists but has no team app edges — UNION_DISTINCT returns empty."""
         connected_provider.execute_query = AsyncMock(return_value=[])
-        result = await connected_provider._get_user_accessible_team_app_keys("user_no_edges")
+        result = await connected_provider._get_user_accessible_team_app_keys("user_no_edges", "org1")
         assert result == []
 
     @pytest.mark.asyncio
@@ -746,14 +762,14 @@ class TestGetUserAccessibleTeamAppKeys:
         """DB errors are NOT swallowed: they propagate to the caller."""
         connected_provider.execute_query = AsyncMock(side_effect=RuntimeError("ArangoDB down"))
         with pytest.raises(RuntimeError, match="ArangoDB down"):
-            await connected_provider._get_user_accessible_team_app_keys("user1")
+            await connected_provider._get_user_accessible_team_app_keys("user1", "org1")
 
     @pytest.mark.asyncio
     async def test_with_transaction(self, connected_provider):
         """transaction parameter is forwarded to execute_query."""
         connected_provider.execute_query = AsyncMock(return_value=["k1"])
         result = await connected_provider._get_user_accessible_team_app_keys(
-            "user1", transaction="txn-abc"
+            "user1", "org1", transaction="txn-abc"
         )
         assert result == ["k1"]
         _, kwargs = connected_provider.execute_query.call_args
