@@ -126,8 +126,12 @@ export function SkillEditorPanel() {
   // The skill the editor shows now. A "changed elsewhere" toast stays up until clicked, so its Reload
   // must not load one skill into an editor since closed or opened on another.
   const shownSkillRef = useRef<string | null>(null);
+  const editorSessionRef = useRef(0);
   useEffect(() => {
     shownSkillRef.current = editorOpen && isEditMode ? editingSkillName : null;
+    // A new editing session (closed, reopened, another skill): a Reload started
+    // in the old one must not overwrite what is typed in this one.
+    editorSessionRef.current += 1;
   }, [editorOpen, isEditMode, editingSkillName]);
 
   const applyLoaded = useCallback((data: Skill) => {
@@ -246,10 +250,11 @@ export function SkillEditorPanel() {
             label: t('workspace.skills.toasts.conflictReload'),
             onClick: () => {
               const target = editingSkillName;
+              const session = editorSessionRef.current;
               if (!target || shownSkillRef.current !== target) return;
               void SkillsApi.getSkill(target)
                 .then((data) => {
-                  if (shownSkillRef.current === target) applyLoaded(data);
+                  if (editorSessionRef.current === session && shownSkillRef.current === target) applyLoaded(data);
                 })
                 .catch((reloadError) => toastApiFailure(reloadError, t('workspace.skills.toasts.loadError')));
             },

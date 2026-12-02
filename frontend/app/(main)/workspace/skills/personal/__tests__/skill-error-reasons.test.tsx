@@ -154,6 +154,42 @@ describe('skill editor › save that lost a race', () => {
     expect(screen.queryByDisplayValue('Reads PDFs')).toBeNull();
   });
 
+  it('a Reload that answers after the editor was closed and reopened on the same skill keeps the new edits', async () => {
+    let answerReload: () => void = () => {};
+    const stale = { ...SKILL, description: 'Reloaded elsewhere', updatedAt: CONFLICT_FIELDS.currentUpdatedAt };
+    let gets = 0;
+    fakeApi({
+      [`GET ${BASE}/${NAME}`]: () => {
+        gets += 1;
+        if (gets !== 2) return { status: 200, data: SKILL };
+        return new Promise((resolve) => {
+          answerReload = () => resolve({ status: 200, data: stale });
+        });
+      },
+      [`GET ${BASE}/commands/share-targets`]: { status: 200, data: { org: false, teams: [] } },
+      [`PUT ${BASE}/${NAME}`]: { status: 409, data: { detail: { message: CONFLICT_MESSAGE, ...CONFLICT_FIELDS } } },
+    });
+    renderInTheme(<SkillEditorPanel />);
+    act(() => useSkillsStore.getState().openEditEditor(NAME));
+    await screen.findByDisplayValue('Reads PDFs');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(shown().map((t) => t.action)).toEqual(['Reload']));
+    act(() => useToastStore.getState().toasts[0].action!.onClick!());
+    await waitFor(() => expect(gets).toBe(2));
+
+    act(() => useSkillsStore.getState().closeEditor());
+    act(() => useSkillsStore.getState().openEditEditor(NAME));
+    await waitFor(() => expect(gets).toBe(3));
+    fireEvent.change(await screen.findByDisplayValue('Reads PDFs'), { target: { value: 'Reads PDFs and scans' } });
+    await act(async () => {
+      answerReload();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(screen.getByDisplayValue('Reads PDFs and scans')).toBeTruthy();
+    expect(screen.queryByDisplayValue('Reloaded elsewhere')).toBeNull();
+  });
+
   it('a Reload takes the sharing scope saved elsewhere, so choosing "Only you" again is saved', async () => {
     const command = { ...SKILL, invocation: { user: true, model: true }, scope: 'personal' };
     const reloaded = { ...command, scope: 'org', updatedAt: CONFLICT_FIELDS.currentUpdatedAt };
