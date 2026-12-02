@@ -547,12 +547,12 @@ class KhListingMixin(PgBase):
                             if r["id"] not in counted:
                                 counted[r["id"]] = r
                                 found["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] += 1
+                    scanned += len(got)      # every read counts, a page's refills too: the budget and the cap hold across them
                     if len(got) < window:
                         whole = True
                         break
-                    if len(kept) >= need and (not counting or scanned + len(got) >= COUNT_SCAN):
+                    if len(kept) >= need and (not counting or scanned >= COUNT_SCAN):
                         break
-                    scanned += len(got)
                     boundary = edge(got[-1])
                     if scanned >= MAX_SCANNED or time.monotonic() - t0 > BUDGET_S:
                         if len(kept) < need:
@@ -564,7 +564,7 @@ class KhListingMixin(PgBase):
                 dropped = await by_class.refuse(kept[:need]) if by_class is not None else set()
                 if not dropped:
                     break
-                full = len(kept) >= need
+                full, last = len(kept) >= need, kept[-1] if kept else None
                 refused |= dropped
                 if found is not None:
                     for r in kept:
@@ -574,10 +574,13 @@ class KhListingMixin(PgBase):
                 kept = [r for r in kept if r["id"] not in dropped]
                 if not full:      # the windows kept every row they admitted (none was cut at the page's end): what they read is decided, and the page ends where they ended
                     break
-                # The page was cut at its last row: the rows the last window admitted past it were dropped unread, so the page resumes right after the last row it still keeps
-                # (not after that window), and a budget that runs out there hands back that row as the position reached.
-                boundary = edge(kept[-1]) if kept else after
+                # The page was cut at its last row: the rows the last window admitted past it were dropped unread, so the page resumes right after the page's last row
+                # (not after that window). Every row up to it is decided (kept, refused, or not admitted), so a page all of whose rows were refused still moves on.
+                boundary = edge(last)
                 whole, resume = False, None
+                if scanned >= MAX_SCANNED or time.monotonic() - t0 > BUDGET_S:      # a refill is a read like any other: past the budget or the cap, hand back the position reached
+                    resume = boundary
+                    break
                 window = min(WINDOW_MAX, max(need * 4, 100))
             if by_class is not None and found is not None and counted:
                 # the windows counted rows the classes admitted past the page too: their documents are read as the page's own were, so a total the windows count

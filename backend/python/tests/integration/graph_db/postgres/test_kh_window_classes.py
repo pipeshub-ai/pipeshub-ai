@@ -267,6 +267,41 @@ async def test_a_scan_budget_that_runs_out_during_a_top_up_hands_back_where_it_r
     assert ids == expected
 
 
+@pytest.mark.parametrize("stop", ["cap", "budget"])
+async def test_a_page_whose_every_row_is_refused_window_after_window_stops_at_the_cap_and_resumes(pg_db, monkeypatch, stop) -> None:
+    """Pages of 1 (2 asked), windows of four (the group, then r0000-r0002). The classes admit r0000-r0023; the documents of r0000-r0019 are refused, so window after window
+    fills the page and every row of it is refused: the page reads on past them. Those refills are reads like any other: they count toward the scan cap and the time
+    budget, so the first page stops with no rows at the last row it decided (two windows under a cap of eight, one when the budget is spent at once). The listing, paged
+    on from there, is exactly the walk's, each refused row refused once, none listed."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 24)
+    gone = [f"r{i:04d}" for i in range(20)]
+    for rec in gone:
+        await _other_org_document(org, rec)
+    expected = await _walked(p, org, 1, monkeypatch, granted=24)
+    assert expected == [f"r{i:04d}" for i in range(20, 24)]
+    monkeypatch.setattr(kh_listing, "WINDOW_MAX", 4)
+    monkeypatch.setattr(kh_listing, *(("MAX_SCANNED", 8) if stop == "cap" else ("BUDGET_S", -1.0)))
+    refused: list[str] = []
+    real = kh_listing.WindowClasses.refuse
+
+    async def refuse(self, rows) -> set:
+        got = await real(self, rows)
+        refused.extend(got)
+        return got
+    monkeypatch.setattr(kh_listing.WindowClasses, "refuse", refuse)
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    seen = window_classes(monkeypatch)
+    with ctx(org):
+        first = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=24), limit=1, include_total=True)
+    assert first["rows"] == [] and first["hasMore"] and first.get("resume"), first          # stopped at the cap or the budget, inside its refills
+    assert (first["resume"]["id"], seen["windows"]) == (("r0003", 2) if stop == "cap" else ("r0001", 1)), (first["resume"], seen)
+    refused.clear()
+    ids, _, _ = await walk(p, org, 1, granted=24)
+    assert ids == expected
+    assert sorted(refused) == gone, refused          # each refused once over all the pages: none read past twice, none skipped
+
+
 async def test_a_depth_bound_total_counted_from_the_windows_never_counts_a_refused_document(pg_db, monkeypatch) -> None:
     """A depth bound too wide to carry counts its first page's total from the windows, past the page's own rows. a2_19 is within the bound, its class admits it and its
     document names another organisation: the total must leave it out, as the walk's does, even though no page row reads it."""
