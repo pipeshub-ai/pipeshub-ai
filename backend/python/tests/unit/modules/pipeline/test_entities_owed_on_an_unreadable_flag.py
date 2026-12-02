@@ -41,3 +41,15 @@ async def test_the_record_handlers_promotion_reads_a_failed_read_as_owed() -> No
     handler = RecordEventHandler.__new__(RecordEventHandler)
     handler.event_processor = MagicMock(config_service=_unreadable_config())
     assert await handler._entities_owed() is True
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_is_logged_once_by_its_error_class(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    import logging
+
+    monkeypatch.setattr(platform_settings, "_owed_read_failure_logged", False)
+    with caplog.at_level(logging.WARNING, logger=platform_settings.__name__):
+        for _ in range(3):
+            assert await platform_settings.named_entities_owed(_unreadable_config()) is True
+    lines = [r.getMessage() for r in caplog.records if "named_entities_owed" in r.getMessage()]
+    assert len(lines) == 1 and "ConnectionError" in lines[0] and "the store went away" not in lines[0], lines
