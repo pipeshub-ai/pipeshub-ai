@@ -243,9 +243,15 @@ function UsersPageContent() {
     }
   }, [beginRequest, page, limit, searchQuery, filters, setUsers, setLoading, setError, openProfilePanel]);
 
+  // A bulk action asks for a refresh when it ends rather than calling the
+  // `fetchUsers` of the render it started in: that one would load the page it
+  // started on, over the page (or search, filters) the user has moved to.
+  const [refreshRequests, setRefreshRequests] = useState(0);
+  const refreshCurrentView = useCallback(() => setRefreshRequests((n) => n + 1), []);
+
   useEffect(() => {
     fetchUsers();
-  }, [fetchUsers]);
+  }, [fetchUsers, refreshRequests]);
 
   // ── URL ↔ Store panel sync ──────────────────────────────────────────
   // Same pattern as groups page — see docs/url-driven-panel-state.md
@@ -501,8 +507,8 @@ function UsersPageContent() {
       success: 'workspace.users.bulk.removeSuccess',
       failure: 'workspace.users.bulk.removePartialError',
     });
-    fetchUsers();
-  }, [selectedUsersList, reportBulkResult, fetchUsers]);
+    refreshCurrentView();
+  }, [selectedUsersList, reportBulkResult, refreshCurrentView]);
 
   const handleBulkResendInvite = useCallback(async () => {
     const batch = selectedUsersList;
@@ -544,8 +550,8 @@ function UsersPageContent() {
       success: 'workspace.users.bulk.cancelSuccess',
       failure: 'workspace.users.bulk.cancelPartialError',
     });
-    fetchUsers();
-  }, [selectedUsersList, reportBulkResult, fetchUsers, showDemoteAdminBeforeCancelToast]);
+    refreshCurrentView();
+  }, [selectedUsersList, reportBulkResult, refreshCurrentView, showDemoteAdminBeforeCancelToast]);
 
   /** Bulk actions shown in the floating bar — varies by selection composition */
   const hasAdminSelected = useMemo(

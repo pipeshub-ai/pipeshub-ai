@@ -47,6 +47,7 @@ vi.mock('../components', () => ({
 }));
 
 import UsersPage from '../page';
+import { UsersApi } from '../api';
 import { useUsersStore } from '../store';
 import { useToastStore } from '@/lib/store/toast-store';
 
@@ -146,5 +147,24 @@ describe('Users page — bulk remove', () => {
       ])
     );
     expect([...useUsersStore.getState().selectedUsers]).toEqual(['u3']);
+  });
+
+  it('refreshes the page the user moved to, not the one the action started on', async () => {
+    let settle: (r: BulkResult) => void = () => {};
+    bulkRemoveUsers.mockReturnValue(new Promise<BulkResult>((r) => { settle = r; }));
+    const fetchMergedUsers = vi.mocked(UsersApi.fetchMergedUsers);
+
+    await removeSelected(['u1']);
+    await act(async () => {
+      useUsersStore.getState().setPage(2);
+    });
+    await waitFor(() => expect(fetchMergedUsers.mock.lastCall?.[0]).toMatchObject({ page: 2 }));
+    const callsBefore = fetchMergedUsers.mock.calls.length;
+    await act(async () => {
+      settle({ succeeded: 1, failed: [] });
+    });
+
+    await waitFor(() => expect(fetchMergedUsers.mock.calls.length).toBeGreaterThan(callsBefore));
+    expect(fetchMergedUsers.mock.lastCall?.[0]).toMatchObject({ page: 2 });
   });
 });
