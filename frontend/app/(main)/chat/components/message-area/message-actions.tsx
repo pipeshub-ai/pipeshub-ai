@@ -442,10 +442,12 @@ export function MessageActions({
           setCopiedTooltipOpen(false);
         }, 2000);
       } catch {
-        // Clipboard API may fail in some contexts
+        toast.error(
+          t('chat.copyFailed', { defaultValue: "Couldn't copy. Select the text and copy it manually." }),
+        );
       }
     },
-    [],
+    [t],
   );
 
   const handleCopyMarkdown = useCallback(() => {
