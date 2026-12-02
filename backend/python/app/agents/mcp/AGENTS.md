@@ -267,7 +267,7 @@ Each query should list your `type_id` with the capability it matched. If a job s
 | `type_id` | The entry's id, stored on every instance made from it, and the prefix of its tool names. |
 | `display_name` | The name on the catalog card. |
 | `description` | One line on the card. Catalog search matches it. |
-| `icon` | Path of the logo the catalog pages show, `/icons/connectors/<file>.svg`. See step 3. |
+| `icon` | Path of the logo the catalog pages show, under `/icons/connectors/`. See step 3 for supported formats. |
 | `transport` | `STREAMABLE_HTTP`, `SSE` or `STDIO`. Instances can't change it. |
 | `default_auth_mode`, `supported_auth_modes` | The modes the person adding the server may pick, and the one selected first. |
 | `command`, `args` | STDIO only: the exact command to run. |
@@ -305,7 +305,7 @@ Each query should list your `type_id` with the capability it matched. If a job s
 
 The UI finds logos in two ways, so there are two places to update:
 
-1. **The catalog pages** show the template's `icon` as an image. Put the SVG in `frontend/public/icons/connectors/<name>.svg` (many vendors' logos are already there) and set `icon="/icons/connectors/<name>.svg"`.
+1. **The catalog pages** show the template's `icon` as an image. Prefer an SVG. An official high-resolution PNG is allowed when the vendor provides no SVG for the mark. Put the file in `frontend/public/icons/connectors/` and set `icon` to its `/icons/connectors/` path.
 2. **The agent builder, chat and tool cards** find a server's logo from its `type_id`, through `resolveConnectorType` in `frontend/app/components/ui/ConnectorIcon.tsx` (used by `McpServerIcon`). Without an entry there they show the generic MCP icon. Add the key to `ConnectorType` and `CONNECTOR_ICONS`, with `needDarkModeInvert: true` for a dark logo. When the `type_id` with `_` turned into `-` isn't that key, add a `FUZZY_MATCH_RULES` pattern too, before any broader pattern it contains (`dropbox` comes before `box`).
 
 ### 4. Test it

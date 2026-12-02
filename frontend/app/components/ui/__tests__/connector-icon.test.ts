@@ -41,6 +41,12 @@ describe('resolveConnectorType', () => {
     expect(resolveConnectorType('Smartleader')).toBe('generic');
   });
 
+  it('prefers Smartlead Inbox and Dropbox over the broader Box match', () => {
+    expect(resolveConnectorType('Smartlead Inbox')).toBe('smartlead');
+    expect(resolveConnectorType('Box')).toBe('box');
+    expect(resolveConnectorType('Dropbox')).toBe('dropbox');
+  });
+
   it('maps the bare Google toolset slugs to their logos', () => {
     expect(resolveConnectorType('docs')).toBe('google-docs');
     expect(resolveConnectorType('sheets')).toBe('google-sheets');

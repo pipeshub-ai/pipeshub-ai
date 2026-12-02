@@ -15,6 +15,7 @@ from app.agents.mcp.models import (
         type_id="smartlead",
         display_name="Smartlead",
         description="Manage cold email campaigns, leads, mailboxes, inbox replies, and analytics.",
+        # Official 512×512 PNG from the favicon metadata at https://www.smartlead.ai/.
         icon="/icons/connectors/smartlead.png",
         transport=MCPTransport.STREAMABLE_HTTP,
         default_auth_mode=MCPAuthMode.OAUTH,

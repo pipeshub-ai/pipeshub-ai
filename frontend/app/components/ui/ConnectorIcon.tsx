@@ -285,7 +285,7 @@ const FUZZY_MATCH_RULES: Array<[string, ConnectorType, boolean?]> = [
   ['azure-storage', 'azure-blob'],
   ['local-filesystem', 'local-fs'], ['local-fs', 'local-fs'], ['localfs', 'local-fs'],
   ['local-files', 'local-fs'],
-  ['dropbox', 'dropbox'], ['box', 'box'],
+  ['dropbox', 'dropbox'], ['smartlead', 'smartlead', true], ['box', 'box'],
   ['minio', 'minio'], ['nextcloud', 'nextcloud'],
   ['cloudflare-r2', 'cloudflare-r2'], ['cloudflarer2', 'cloudflare-r2'],
   ['network-drive', 'smb'], ['smb3', 'smb'], ['smb2', 'smb'], ['smb', 'smb'],
@@ -329,7 +329,6 @@ const FUZZY_MATCH_RULES: Array<[string, ConnectorType, boolean?]> = [
   ['miro', 'miro'],
   ['canva', 'canva'],
   ['instantly', 'instantly', true],
-  ['smartlead', 'smartlead', true],
   ['apollo', 'apollo', true],
   ['zapmail', 'zapmail', true],
   // Broad fallbacks (last — only match if nothing specific matched)
