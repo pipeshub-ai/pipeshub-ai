@@ -407,6 +407,33 @@ class TestRefOutsideARun:
         c.record_sync_point.read_sync_point = AsyncMock(return_value=None)
         assert await ReposSync(c).ref_of(make_repo()) == A
 
+    async def test_a_pin_whose_ref_was_edited_is_not_read_on_the_old_refs_proof(self) -> None:
+        # ``S~release/a`` proved, then edited to ``S~release/b``: no sync point is deleted by that save, and the new ref has not been shown to contain S.
+        c = _connector(_git(), _filters(pins=[f"acme/widgets@{A}~refs/heads/release/b"]))
+        c.record_sync_point.read_sync_point = AsyncMock(return_value={"sha": A, "ref": "refs/heads/release/a", "tip": B})
+        with pytest.raises(PinError):
+            await ReposSync(c).ref_of(make_repo())
+        c.record_sync_point.read_sync_point = AsyncMock(return_value={"sha": A, "ref": "refs/heads/release/b", "tip": B})
+        assert await ReposSync(c).ref_of(make_repo()) == A
+
+    async def test_a_commit_pin_with_a_ref_is_never_answered_by_a_tag_named_like_the_commit(self) -> None:
+        git = _git()
+        git.refs[f"tags/{C}"] = ("commit", A)  # a tag named C that points at another commit
+        c = _connector(git, _filters(pins=[f"acme/widgets@{C}~refs/heads/main"]))
+        c.record_sync_point.read_sync_point = AsyncMock(return_value=None)
+        with pytest.raises(PinError):
+            await ReposSync(c).ref_of(make_repo())
+
+    async def test_a_tag_that_no_longer_resolves_is_not_served_from_the_cache_after_the_run_refuses_it(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=["acme/widgets@v1"]))
+        sync = _sync(c)
+        assert await sync.ref_of(make_repo()) == A  # cached
+        del git.refs["tags/v1"]
+        assert await sync.run(make_repo()) is False
+        with pytest.raises(PinError):
+            await sync.ref_of(make_repo())
+
     async def test_a_commit_proved_once_and_then_force_pushed_off_its_branch_is_no_longer_read(self) -> None:
         git = _git()
         c = _connector(git, _filters(pins=[f"acme/widgets@{A}"]))

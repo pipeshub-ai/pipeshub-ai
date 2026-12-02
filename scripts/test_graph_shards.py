@@ -49,7 +49,7 @@ class GraphShardsTest(unittest.TestCase):
 
     def test_the_workflow_runs_every_shard_on_both_stores(self) -> None:
         include = yaml.safe_load(WORKFLOW.read_text())["jobs"]["backend"]["strategy"]["matrix"]["include"]
-        graph = [entry for entry in include if entry["suite"] == "graph"]
+        graph = [entry for entry in include if entry["suite"] == "graph" and not entry.get("pg")]  # the PostgreSQL leg is one job, not a shard
         expected = sorted(f"{k}/{gs.SHARD_COUNT}" for k in ALL_SHARDS)
         for backend in ("neo4j", "arangodb"):
             shards = sorted(str(e.get("shard")) for e in graph if e["backend"] == backend)

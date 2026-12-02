@@ -16,6 +16,7 @@ from app.connectors.core.registry.code_repo_entries import (
     PinEntry,
     canonical_include,
     canonical_pin,
+    entry_texts,
     is_sha40,
     parse_include_entry,
     parse_pin_entry,
@@ -30,7 +31,7 @@ class CanonicalisationError(ValueError):
 def _entry_list(values: dict[str, Any], key: SyncFilterKey) -> list[str]:
     entry = values.get(key.value)
     raw = entry.get("value") if isinstance(entry, dict) else None
-    return [str(v).strip() for v in (raw if isinstance(raw, list) else [raw]) if v is not None and str(v).strip()]
+    return entry_texts(raw)
 
 
 def needs_canonicalisation(values: dict[str, Any], stored: dict[str, Any] | None = None) -> bool:
@@ -72,6 +73,10 @@ async def canonicalise_entries(values: dict[str, Any], connector: Any, stored: d
         if key not in repos:
             res = await connector.runtime.ds_call(connector.data_source.get_repo, owner, name)
             if not res.success or not res.data:
+                status = getattr(res, "status_code", None)
+                if status != HttpStatusCode.NOT_FOUND.value:
+                    # Only a 404 says the repository is not there; a rate limit or a server error says nothing.
+                    raise CanonicalisationError(f"{text!r}: could not look up repository {owner}/{name} (status {status}); try again")
                 raise CanonicalisationError(f"{text!r}: repository {owner}/{name} was not found or is not readable with this connection")
             repos[key] = res.data
         repo = repos[key]

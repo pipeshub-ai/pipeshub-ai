@@ -258,10 +258,16 @@ class ReposSync:
             # GitHub serves any commit of the fork network by id, so the id alone is no proof it belongs to this repository: only one a run proved
             # (the stored containment proof) is read. Without it (a refused pin, or the proof deleted by a full sync's prep) the caller fails closed.
             proof = await self._read_point(repo.id, "pin-check")
-            if proof and proof.get("sha") == entry.revision:
+            # The proof is for the ref the pin names now: an edit of only the ref (``S~release/a`` to ``S~release/b``) deletes nothing, and the new ref
+            # has not been shown to contain the commit until a run does it.
+            wanted = entry.ref or (f"refs/heads/{repo.default_branch}" if repo.default_branch else None)
+            if proof and proof.get("sha") == entry.revision and (wanted is None or proof.get("ref") == wanted):
                 return entry.revision
-            # No proof: the id may still be a TAG whose name is 40 hex characters (``PinResolver.resolve`` accepts one and writes no proof), so the
-            # tag lookup below decides. An unproven commit id fails closed there too.
+            if entry.ref is not None:
+                # A pin with a containing ref names a commit; a tag that happens to be named like it must never stand in for it.
+                raise PinError(f"{repo.full_name} has no proof that commit {entry.revision[:10]} is on {entry.ref} yet")
+            # No proof and no ref: the id may still be a TAG whose name is 40 hex characters (``PinResolver.resolve`` accepts one and writes no
+            # proof), so the tag lookup below decides. An unproven commit id fails closed there too.
         key = (repo.id, entry.revision)
         if key not in self._tag_commits:
             sha = await self.pins.tag_commit(repo.owner.login, repo.name, entry.revision)
@@ -284,6 +290,8 @@ class ReposSync:
     async def _pinned_target(self, repo: GhObject, entry: Any) -> Target | None:  # noqa: ANN401
         """Resolve a repository's pin; None (nothing read or written, records kept) when it cannot be applied."""
         verified = await self._read_point(repo.id, "pin-check")
+        # Dropped before resolving, so a tag that no longer resolves is not served from an earlier run's answer by a read outside the run.
+        self._tag_commits.pop((repo.id, entry.revision), None)
         try:
             target = await self.pins.resolve(repo, entry, verified=verified)
         except PinError as why:
@@ -301,7 +309,6 @@ class ReposSync:
                 except Exception:
                     self.logger.error("Could not overwrite the pin proof of %s", repo.full_name, exc_info=True)
             return None
-        self._tag_commits.pop((repo.id, entry.revision), None)
         if target.ref_tip is not None and (
             (verified or {}).get("tip") != target.ref_tip or (verified or {}).get("sha") != target.sha
         ):

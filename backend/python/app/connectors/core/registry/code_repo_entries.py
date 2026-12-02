@@ -109,10 +109,11 @@ def qualified_ref_refusal(typed: str) -> str | None:
     return tag_name_refusal(typed)
 
 
-def _split_repo(text: str) -> tuple[str, str, int | None]:
+def _split_repo(text: str, entry: str | None = None) -> tuple[str, str, int | None]:
+    """``entry``: the whole entry, named in the message (the repository part alone may be empty, as in ``@v1``)."""
     match = _REPO.match(text.strip())
     if match is None:
-        raise EntryError(f"{text!r}: expected `owner/repo` (optionally `owner/repo#<id>`)")
+        raise EntryError(f"{(text if entry is None else entry)!r}: expected `owner/repo` (optionally `owner/repo#<id>`)")
     return match["owner"], match["name"], int(match["id"]) if match["id"] else None
 
 
@@ -121,7 +122,7 @@ def parse_pin_entry(text: str) -> PinEntry:
     repo_part, at, rest = text.strip().partition("@")
     if not at or not rest:
         raise EntryError(f"{text!r}: expected `owner/repo@<tag or 40-character commit id>`")
-    owner, name, repo_id = _split_repo(repo_part)
+    owner, name, repo_id = _split_repo(repo_part, text)
     revision, tilde, ref = rest.partition("~")
     if tilde and not ref:
         raise EntryError(f"{text!r}: `~` must be followed by a branch or tag")
@@ -141,7 +142,7 @@ def parse_include_entry(text: str) -> IncludeEntry:
     repo_part, colon, spec = text.strip().partition(":")
     if not colon or not spec.strip("/"):
         raise EntryError(f"{text!r}: expected `owner/repo:<path or glob>`")
-    owner, name, repo_id = _split_repo(repo_part)
+    owner, name, repo_id = _split_repo(repo_part, text)
     if (why := spec_refusal(spec)) is not None:
         raise EntryError(f"{text!r}: spec {spec!r}: {why}")
     return IncludeEntry(owner, name, repo_id, spec)
@@ -157,12 +158,19 @@ def canonical_include(entry: IncludeEntry) -> str:
     return f"{repo}:{entry.spec}"
 
 
+def entry_texts(raw: object) -> list[str]:
+    """The entries of a LIST filter value as text. An item may arrive as ``{"id": ..., "label": ...}``; the filter reads its ``id``."""
+    items = raw if isinstance(raw, list) else [raw]
+    texts = [v.get("id") if isinstance(v, dict) else v for v in items]
+    return [str(v).strip() for v in texts if v is not None and str(v).strip()]
+
+
 def _values(sync_filters: FilterCollection | None, key: SyncFilterKey) -> list[str]:
     if not sync_filters:
         return []
     found = sync_filters.get(key)
     raw = found.get_value(default=[]) if found is not None else []
-    return [str(v).strip() for v in (raw or []) if str(v).strip()]
+    return entry_texts(raw or [])
 
 
 def _matches(entry_id: int | None, entry_name: str, repo_id: int, full_name: str) -> bool:
@@ -229,7 +237,7 @@ def entries_awaiting_lookup(sync_values: object) -> list[str]:
     for key in (SyncFilterKey.PINNED_REVISIONS, SyncFilterKey.INCLUDE_PATHS):
         entry = sync_values.get(key.value) if isinstance(sync_values, dict) else None
         raw = entry.get("value") if isinstance(entry, dict) else None
-        found += [str(v).strip() for v in (raw if isinstance(raw, list) else [raw]) if v is not None and str(v).strip()]
+        found += entry_texts(raw)
     return found
 
 
@@ -241,7 +249,7 @@ def entry_problems(sync_values: object, stored_sync_values: object = None) -> li
     def values(source: object, key: SyncFilterKey) -> list[str]:
         entry = source.get(key.value) if isinstance(source, dict) else None
         raw = entry.get("value") if isinstance(entry, dict) else None
-        return [str(v).strip() for v in (raw if isinstance(raw, list) else [raw]) if v is not None and str(v).strip()]
+        return entry_texts(raw)
 
     problems: list[str] = []
     pins = values(sync_values, SyncFilterKey.PINNED_REVISIONS)

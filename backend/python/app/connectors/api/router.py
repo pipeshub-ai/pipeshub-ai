@@ -142,7 +142,10 @@ from app.connectors.core.registry.code_indexing_flags import (
     code_filters_need_full_sync,
     exclude_path_problems,
 )
-from app.connectors.core.registry.code_repo_entries import entries_awaiting_lookup, entry_problems
+from app.connectors.core.registry.code_repo_entries import (
+    entries_awaiting_lookup,
+    entry_problems,
+)
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.core.registry.connector_registry import (
     ConnectorInstanceNotDeletedError,
@@ -1666,7 +1669,7 @@ async def _canonicalise_code_entries(
     One function for every route that saves filters. It does nothing (no connector is built, no call is made) unless an
     entry is new or changed in this save. A repository, branch or tag that does not exist is a 400 naming the entry.
     """
-    from app.connectors.sources.github_teams.canonical import (
+    from app.connectors.core.registry.code_repo_canonical import (
         CanonicalisationError,
         canonicalise_entries,
         needs_canonicalisation,

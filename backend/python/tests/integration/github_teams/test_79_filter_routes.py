@@ -39,7 +39,10 @@ def _sync_values(repo, **entries: list[str]) -> dict[str, Any]:
     return {"filters": {"sync": {"values": values}}}
 
 
-async def _save(world, route, body: dict[str, Any], *, existing: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+async def _save(
+    world, route, body: dict[str, Any], *, existing: dict[str, Any] | None = None, seen: dict[str, Any] | None = None,
+    set_config_error: Exception | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Run one save route as the product does. Returns (config as stored, the updates sent to the registry)."""
     connector = world.connector or await world.start()
     config_service = _build_config_service(existing_config=existing or {"auth": {"connectorScope": "team"}})
@@ -52,7 +55,11 @@ async def _save(world, route, body: dict[str, Any], *, existing: dict[str, Any] 
         return other(path, **kwargs)
 
     config_service.get_config = AsyncMock(side_effect=get_config)
+    if set_config_error is not None:
+        config_service.set_config = AsyncMock(side_effect=set_config_error)
     registry = _build_connector_registry()
+    if seen is not None:
+        seen.update(config_service=config_service, registry=registry)  # for a test whose save raises, and so returns nothing
     container = _build_container(config_service, has_connectors_map=True, connectors_map={world.connector_id: connector})
     request = _mock_request(container=container, connector_registry=registry, is_admin=True, body=body)
     with patch(f"{_ROUTER}.get_validated_connector_instance", new_callable=AsyncMock, return_value=_instance(auth_type="NONE", connector_type="GitHub Teams")), \
@@ -97,6 +104,24 @@ async def test_a_pin_edit_alone_needs_no_full_sync(world, org, route) -> None:
 
 
 @pytest.mark.parametrize("route", [update_connector_instance_filters_sync_config, update_connector_instance_config], ids=["filters-sync", "put-config"])
+async def test_a_configuration_write_that_fails_after_the_owed_sync_was_recorded_is_retried_with_the_same_body(world, org, route) -> None:
+    """The marker is written first (so a refused write cannot leave filters with no sync owed); the save then fails, and the same body saved again must work."""
+    repo = org["repo"]
+    body = _sync_values(repo, include_paths=[f"{repo.full_name}:src/"])
+    seen: dict[str, Any] = {}
+    with pytest.raises(Exception) as failed:  # noqa: PT011 - the route's own error for a failed store write
+        await _save(world, route, body, seen=seen, set_config_error=RuntimeError("config store down"))
+    assert getattr(failed.value, "status_code", 500) == 500
+    owed = [call.kwargs["updates"] for call in seen["registry"].update_connector_instance.call_args_list]
+    assert any(u.get(ConnectorStateKeys.PENDING_FULL_SYNC) is True for u in owed), "the owed sync was recorded before the failed write"
+    seen["config_service"].set_config.assert_awaited_once()
+
+    stored, updates = await _save(world, route, body)  # the retry, with a store that works
+    assert updates[ConnectorStateKeys.PENDING_FULL_SYNC] is True  # owed again: nothing relied on the first attempt's marker
+    assert stored["filters"]["sync"]["values"]["include_paths"]["value"] == [f"{repo.full_name}#{repo.id}:src/"]
+
+
+@pytest.mark.parametrize("route", [update_connector_instance_filters_sync_config, update_connector_instance_config], ids=["filters-sync", "put-config"])
 @pytest.mark.parametrize(
     ("entry", "why"),
     [
@@ -111,11 +136,12 @@ async def test_entries_that_name_nothing_real_are_refused_with_a_400_and_nothing
     repo = org["repo"]
     sha = repo.head().sha
     world.gh.tag(repo, "v1", sha)
-    config_service = None
+    seen: dict[str, Any] = {}
     with pytest.raises(HTTPException) as refused:
-        await _save(world, route, _sync_values(repo, pinned_revisions=[entry.format(repo=repo.full_name, sha=sha)]))
+        await _save(world, route, _sync_values(repo, pinned_revisions=[entry.format(repo=repo.full_name, sha=sha)]), seen=seen)
     assert refused.value.status_code == 400 and why in refused.value.detail
-    del config_service
+    seen["config_service"].set_config.assert_not_awaited()  # a refused entry is never stored
+    seen["registry"].update_connector_instance.assert_not_awaited()  # nor is a full sync owed for it
 
 
 async def test_an_ambiguous_ref_name_must_be_written_qualified(world, org) -> None:

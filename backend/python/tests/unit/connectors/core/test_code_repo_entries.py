@@ -13,6 +13,7 @@ from app.connectors.core.registry.code_repo_entries import (
     canonical_pin,
     code_include_for,
     code_pin_for,
+    entries_awaiting_lookup,
     entry_problems,
     parse_include_entry,
     parse_pin_entry,
@@ -75,9 +76,10 @@ class TestPinEntries:
         ["o/r", "o/r@", "@v1", "o/r@v1~main", f"o/r@{SHA}~refs/pull/7/head", f"o/r@{SHA}~", "o/r@a b", "o/r@-x", "just-a-name@v1", "o/r/x@v1"],
     )
     def test_malformed_entries_are_refused_with_the_entry_named(self, text: str) -> None:
-        with pytest.raises(EntryError, match="") as raised:
+        with pytest.raises(EntryError) as raised:
             parse_pin_entry(text)
-        assert text.split("@")[0] in str(raised.value) or text in str(raised.value)
+        named = text.split("@")[0] or text  # `@v1` names no repository: the whole entry must be in the message
+        assert named in str(raised.value) or text in str(raised.value)
 
     def test_a_commit_id_followed_by_a_newline_is_not_a_commit_id(self) -> None:
         """``$`` accepts a final newline: ``<sha>\n~main`` parsed as a commit pin whose revision held the newline."""
@@ -88,6 +90,23 @@ class TestPinEntries:
     def test_hex_only_tag_names_are_tags(self) -> None:
         assert parse_pin_entry("o/r@20231101").revision == "20231101"
         assert parse_pin_entry("o/r@deadbeef").revision == "deadbeef"
+
+
+class TestOptionObjectsAreReadByTheirId:
+    """A LIST filter item may arrive as ``{"id": ..., "label": ...}``; its Python text used to be parsed, so a valid save was refused."""
+
+    def test_an_option_object_pin_and_include_are_accepted_and_read(self) -> None:
+        values = {
+            "pinned_revisions": {"operator": "in", "value": [{"id": f"o/r@{SHA}", "label": "pin"}]},
+            "include_paths": {"operator": "in", "value": [{"id": "o/r:src/", "label": "src/"}]},
+        }
+        assert entry_problems(values) == []
+        assert entries_awaiting_lookup(values) == [f"o/r@{SHA}", "o/r:src/"]
+
+    def test_an_option_object_is_read_from_the_filters_a_sync_holds(self) -> None:
+        sync = _filters(pins=[{"id": f"o/r@{SHA}", "label": "x"}], includes=[{"id": "o/r:src/", "label": "x"}])  # type: ignore[list-item]
+        assert code_pin_for(sync, 1, "o/r") is not None
+        assert code_include_for(sync, 1, "o/r") == ("src/",)
 
 
 class TestIncludeEntries:

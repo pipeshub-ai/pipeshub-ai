@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.connectors.core.registry.filters import SyncFilterKey
-from app.connectors.sources.github_teams.canonical import (
+from app.connectors.core.registry.code_repo_canonical import (
     CanonicalisationError,
     canonicalise_entries,
     needs_canonicalisation,
@@ -46,7 +46,10 @@ def _connector() -> tuple[MagicMock, FakeGitRepo]:
     git.refs["tags/both"] = ("commit", SHA)
     c = make_mock_connector()
     git.wire(c)
-    repos = {"acme/widgets": make_repo(repo_id=42, owner_login="Acme", name="widgets")}
+    repos = {
+        "acme/widgets": make_repo(repo_id=42, owner_login="Acme", name="widgets"),
+        "acme/gadgets": make_repo(repo_id=43, owner_login="Acme", name="gadgets"),
+    }
 
     async def get_repo(owner: str, name: str) -> MagicMock:
         found = repos.get(f"{owner}/{name}".lower().replace("acme/", "acme/"))
@@ -128,6 +131,19 @@ class TestCanonicalisation:
         with pytest.raises(CanonicalisationError, match="could not look up"):
             await canonicalise_entries(_values(pins=[f"acme/widgets@{SHA}~refs/heads/main"]), c)
 
+    @pytest.mark.parametrize("status", [429, 500, 502])
+    async def test_a_failed_repository_lookup_is_not_reported_as_a_missing_repository(self, status: int) -> None:
+        c, _ = _connector()
+
+        async def flaky(owner: str, name: str) -> MagicMock:
+            res = MagicMock()
+            res.success, res.data, res.error, res.status_code = False, None, "boom", status
+            return res
+
+        c.data_source.get_repo = flaky
+        with pytest.raises(CanonicalisationError, match=rf"could not look up repository.*status {status}.*try again"):
+            await canonicalise_entries(_values(pins=["acme/widgets@v1"]), c)
+
     async def test_a_typed_id_that_matches_is_kept(self) -> None:
         c, _ = _connector()
         values = _values(includes=["acme/widgets#42:src/"])
@@ -160,4 +176,6 @@ class TestOnePinPerRepositoryOnTheCanonicalList:
 
     async def test_pins_of_two_repositories_are_fine(self) -> None:
         c, _ = _connector()
-        await canonicalise_entries(_values(pins=["acme/widgets@v1"]), c)
+        values = _values(pins=["acme/widgets@v1", "acme/gadgets@v2"])  # two distinct repositories, two ids
+        await canonicalise_entries(values, c)
+        assert values[SyncFilterKey.PINNED_REVISIONS.value]["value"] == ["Acme/widgets#42@v1", "Acme/gadgets#43@v2"]
