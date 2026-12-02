@@ -28,8 +28,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from redis.client import NEVER_DECODE
-
 from app.services.messaging.storage_protocol import is_tagged
 
 if TYPE_CHECKING:
@@ -55,6 +53,10 @@ STREAM_SCAN_COUNT = 1000
 
 #: Kafka's answer for a group that does not exist (no consumer has ever joined it).
 GROUP_ID_NOT_FOUND = 69
+
+# redis-py's per-command option (``redis.client.NEVER_DECODE``) for raw replies; spelled here so this module needs no
+# client import (only the connection providers import one).
+NEVER_DECODE = "NEVER_DECODE"
 
 _registered: dict[str, set[str]] = {}
 _expected: dict[str, set[str]] = {}
