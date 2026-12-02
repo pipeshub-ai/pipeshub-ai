@@ -63,7 +63,11 @@ from app.modules.indexing.parse_now_marker import (
 from app.modules.parsers import parse_pool
 from app.modules.parsers.code_parser import engine as code_parser_engine
 from app.modules.parsers.code_parser.lang_config import detect_language
-from app.modules.parsers.code_parser.routing import CodeFileRoute, plan_code_file, repository_text_skip
+from app.modules.parsers.code_parser.routing import (
+    CodeFileRoute,
+    plan_code_file,
+    repository_text_skip,
+)
 from app.modules.parsers.csv.csv_parser import CSVParser
 from app.modules.parsers.email.msg_to_html import msg_to_html
 from app.modules.parsers.epub.epub_reader import read_epub

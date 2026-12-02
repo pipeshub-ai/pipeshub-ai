@@ -217,10 +217,14 @@ class TestOutlineOfCode:
 
 class TestSearchProvenance:
     @pytest.fixture(autouse=True)
-    def _fresh_line_cache(self) -> None:
+    def _fresh_line_cache(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from collections import OrderedDict
+
         from app.agents.actions.code_graph import search
 
-        search._LINE_CACHE.clear()
+        # Both the entries and their size counter are process-wide: patched, so pytest restores them after each test.
+        monkeypatch.setattr(search, "_LINE_CACHE", OrderedDict())
+        monkeypatch.setattr(search, "_line_cache_size", 0)
 
     async def _search(self, blob: FakeBlobStore) -> dict:
         return await search_code_impl(graph_provider=_graph(), blob_store=blob, connector_id=CONN, org_id=ORG, user_id=USER,

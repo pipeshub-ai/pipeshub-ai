@@ -93,7 +93,11 @@ from app.modules.parse_engine.inspection import (
     inspect_facts,
     wants_inspection,
 )
-from app.modules.parsers.code_parser.routing import CodeFileRoute, plan_code_file
+from app.modules.parsers.code_parser.routing import (
+    CodeFileRoute,
+    plan_code_file,
+    repository_text_skip,
+)
 from app.modules.parsers.code_parser.secret_scan import redact_secrets_bytes
 from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.file_prep import bound_text, needs_preparing, prepare_file
@@ -3091,6 +3095,16 @@ class EventProcessor:
 
             if reads_as_source_text(connector or doc.get("connectorName"), route, record_name) and file_content:
                 # A repository's file is source: its lines are kept as they are, whichever reader its type names.
+                # Like any repository text file, it is held to the code size limit and refused when binary.
+                if isinstance(file_content, (bytes, bytearray)) and (skip := repository_text_skip(bytes(file_content))) is not None:
+                    async for event in self.processor._skip_code_file(  # noqa: SLF001
+                        record_name, record_id, len(file_content), skip.skip_cause.value, skip.skip_reason,
+                        org_id=org_id, virtual_record_id=virtual_record_id,
+                    ):
+                        if event.event == IndexingEvent.PARSING_COMPLETE:
+                            file_content = content_bytes = None
+                        yield event
+                    return
                 async for event in self.processor.process_plain_text_document(
                     recordName=record_name,
                     recordId=record_id,

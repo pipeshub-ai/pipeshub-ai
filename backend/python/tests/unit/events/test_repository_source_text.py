@@ -198,3 +198,35 @@ async def test_an_attachment_keeps_its_reader_unless_it_is_text(connector: str, 
 @pytest.mark.parametrize("mime", ["text/plain", "text/markdown"])
 async def test_a_dot_markdown_file_is_read_as_markdown_not_as_lines(connector: str, mime: str) -> None:
     assert "process_plain_text_document" not in await _routed("markdown", mime, connector, b"# Title\n")
+
+
+@pytest.mark.parametrize("connector", ["LOCAL REPOSITORY", "GITHUB", "GITLAB"])
+@pytest.mark.parametrize(("ext", "mime"), [("json", "application/json"), ("yaml", "application/yaml"), ("html", "text/html"),
+                                           ("txt", "text/plain")])
+@pytest.mark.parametrize(("content", "why"), [(b'{"a": 1}\n' * 400, "too_large"), (b"\x00\x01\x02" * 100, "binary")])
+async def test_a_repository_file_the_lines_route_would_take_is_skipped_when_too_large_or_binary(
+    monkeypatch: pytest.MonkeyPatch, connector: str, ext: str, mime: str, content: bytes, why: str,
+) -> None:
+    from app.modules.parsers.code_parser import engine
+
+    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 1024)
+    ep, _, processor, gp = _make_event_processor()
+    gp.get_document.return_value = {"_key": "rec-1", "recordType": "FILE", "connectorName": connector}
+    skipped: list[tuple[str, str]] = []
+
+    async def skip(_name: str, _rid: str, _size: int, cause: str, reason: str | None, **_kw: object):  # noqa: ANN202
+        skipped.append((cause, reason or ""))
+        async for event in _mock_processor_gen():
+            yield event
+
+    for method in _PROCESSORS:
+        setattr(processor, method, MagicMock(side_effect=_mock_processor_gen))
+    processor._skip_code_file = MagicMock(side_effect=skip)
+    processor._mark_record = AsyncMock()
+    with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+                      return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
+        await _drain(ep.on_event(_make_event_payload(
+            extension=ext, mime_type=mime, buffer=content, record_name=f"a.{ext}", connector_name=connector,
+        )))
+    assert [cause for cause, _ in skipped] == ["too_large" if why == "too_large" else "binary"]
+    processor.process_plain_text_document.assert_not_called()
