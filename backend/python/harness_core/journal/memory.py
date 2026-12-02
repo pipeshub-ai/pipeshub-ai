@@ -40,6 +40,7 @@ from harness_core.contracts.generated.common import ContentRef
 from harness_core.contracts.generated.event_catalog import EVENT_MODELS, EVENT_WRITERS
 from harness_core.contracts.generated.run_spec import RunSpec
 from harness_core.interactions.connect import skipped_connects
+from harness_core.journal.bounds import COMMIT_MAX_BYTES
 from harness_core.journal.child_model import (
     ROLE_MODELS_DIMENSION,
     ChildSpecModel,
@@ -60,7 +61,7 @@ from harness_core.journal.children import (
     forks_for,
     run_workspace,
 )
-from harness_core.journal.commit_parts import MAX_COMMIT_EVENTS
+from harness_core.journal.commit_parts import MAX_COMMIT_EVENTS, commit_body, json_bytes
 from harness_core.journal.inline import inline_bytes, inline_ref
 from harness_core.journal.live_rate import LiveRateCap
 from harness_core.journal.open_calls import node_closing_outcomes
@@ -254,6 +255,14 @@ def _request_digest(request: ChildRequest) -> str:
     return canonical_digest(body)
 
 
+def _body_bytes(request: CommitRequest) -> int:
+    """The commit's body as the journal client sends it."""
+    body = commit_body(
+        request.command_id, request.token.attempt_id, request.token.fence, request.events, request.transition
+    )
+    return json_bytes(body)
+
+
 class InMemoryJournal:
     """Reference ``JournalPort`` and ``ChildRunPort`` plus the Node-side operations tests need."""
 
@@ -270,6 +279,7 @@ class InMemoryJournal:
         accepts: frozenset[str] | None = None,
         refuses: frozenset[str] = frozenset(),
         max_commit_events: int = MAX_COMMIT_EVENTS,
+        max_commit_bytes: int = COMMIT_MAX_BYTES,
         configured_models: Mapping[str, str] | None = None,
         claim_floor_every: int = DEFAULT_CLAIM_FLOOR_EVERY,
     ) -> None:
@@ -279,6 +289,7 @@ class InMemoryJournal:
         self._floor_every = claim_floor_every
         self._next_claims = 0
         self._max_commit_events = max_commit_events
+        self._max_commit_bytes = max_commit_bytes
         # UX2: what claims advertise (``None``: this build, everything) and the event types this journal does not
         # know, as an older Node would not: together they play a Node older than the worker.
         self._accepts = accepts
@@ -338,6 +349,9 @@ class InMemoryJournal:
         if len(request.events) > self._max_commit_events:
             # Node validates the body before it looks at the run: nothing is written, and no retry helps.
             raise CommitRejected("VALIDATION_ERROR")
+        if _body_bytes(request) > self._max_commit_bytes:
+            # Node's JSON parser refuses the body first (413), as the journal client reports it.
+            raise CommitRejected("PAYLOAD_TOO_LARGE")
         now = self._now()
         receipt = self._do_commit(request, now)
         if not receipt.replayed:

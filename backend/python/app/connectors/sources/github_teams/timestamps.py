@@ -39,10 +39,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from app.sources.external.github.github_async import GhObject
-
 from app.config.constants.arangodb import CollectionNames
 from app.models.entities import RecordType
+from app.sources.external.github.github_async import GhObject
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_redaction import redact_urls_in_text
 
