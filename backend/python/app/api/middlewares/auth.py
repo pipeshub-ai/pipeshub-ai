@@ -475,7 +475,11 @@ def _session_end_time(recorded: object) -> float | None:
     return _epoch_ms(recorded)
 
 
-def _unconfirmed() -> AuthRejected:
+def unconfirmed_caller() -> AuthRejected:
+    """Node, or the store it records session ends in, could not say whether the caller is still signed in or what
+    role they hold: retry, don't refuse.
+
+    A new exception per call: an exception carries its request's traceback and must not be shared."""
     return AuthRejected(
         status.HTTP_503_SERVICE_UNAVAILABLE,
         "We couldn't confirm your sign-in just now. Please try again in a few seconds.",
@@ -491,7 +495,7 @@ async def _read_session_end(config_service: ConfigurationService, key: str) -> o
             timeout=SESSION_ENDED_READ_TIMEOUT_SECONDS,
         )
     except Exception as exc:  # a timeout or any store failure is "cannot confirm"
-        raise _unconfirmed() from exc
+        raise unconfirmed_caller() from exc
 
 
 async def _refuse_if_session_ended(config_service: ConfigurationService, payload: dict[str, Any]) -> None:
@@ -529,12 +533,7 @@ def _refuse_unconfirmed(caller: CallerRole, rejected_detail: str, rejected_reaso
         raise AuthRejected(status.HTTP_401_UNAUTHORIZED, rejected_detail, reason=rejected_reason, headers=_BEARER)
     if caller.status is CallerRoleStatus.UNKNOWN:
         # Without Node's answer a revoked token looks exactly like a valid one.
-        raise AuthRejected(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "We couldn't confirm your sign-in just now. Please try again in a few seconds.",
-            reason="unconfirmed",
-            headers={"Retry-After": "5"},
-        )
+        raise unconfirmed_caller()
 
 
 @dataclass(frozen=True)
