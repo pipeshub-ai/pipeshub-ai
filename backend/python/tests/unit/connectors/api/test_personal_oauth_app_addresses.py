@@ -44,7 +44,7 @@ class InMemoryConfigService:
         del use_cache
         return copy.deepcopy(self.values.get(path, default))
 
-    async def set_config(self, path: str, value: object) -> bool:
+    async def set_config(self, path: str, value: object, **_: object) -> bool:
         self.values[path] = copy.deepcopy(value)
         return True
 
