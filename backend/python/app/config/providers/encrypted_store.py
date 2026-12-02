@@ -227,9 +227,13 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
                     return False
 
             return True
-        else:
-            self.logger.error("Failed to store key: %s", key)
+        if not overwrite:
+            # Another writer created it between the read above and this write; a
+            # create-if-absent caller expects that and handles the False.
+            self.logger.debug("Key already exists, not overwritten: %s", key)
             return False
+        self.logger.error("Failed to store key: %s", key)
+        return False
 
     def _encode_value(self, key: str, value: T) -> object:
         # Datetime-safe: a datetime that slipped into a config value must not fail the write.
