@@ -61,3 +61,21 @@ async def test_the_executor_runs_a_hidden_tool_called_by_name() -> None:
     executor = ToolExecutor(_registry())
     result = await executor.call_tool(ToolCall(id="c1", name="box__old", input={}))
     assert not result.is_error and result.content == "old"
+
+
+def test_adopt_and_restricted_keep_a_hidden_tool_hidden_with_its_toolset_tags() -> None:
+    from app.agent_loop_lib.tools.base import Tag
+
+    new, old = ToolsetBuilder(_Box(), name="box", description="", path_prefix="/tools/box").tools
+    source = ToolRegistry()
+    source.register_tool(new)
+    source.register_hidden_tool(old, extra_tags=(Tag("provider", "platform"),))
+
+    adopted = ToolRegistry()
+    for name in (*source.names(), *source.hidden_names()):
+        adopted.adopt(source, name)
+
+    assert adopted.names() == ["box__new"] and adopted.hidden_names() == ["box__old"]
+    assert adopted.is_hidden("box__old") and not adopted.has("box__old")
+    assert Tag("provider", "platform") in adopted.tags_for_name("box__old")
+    assert source.restricted(["box__new", "box__old"]).is_hidden("box__old")

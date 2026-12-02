@@ -1,8 +1,9 @@
 """The knowledge-graph tools one request sees, from its ``KnowledgeGraphPolicy``
 (``agent_loop/knowledge_graph_policy``).
 
-- ``off``: no entity tools, and ``search`` without ``entity_ids``, which only
-  takes ids those tools return.
+- ``off``: no entity tools. ``search`` and ``search_timeline`` keep ``entity_ids``
+  for the record groups the conversation selected or ``navigate`` showed, with
+  the wording about ``search_entities`` removed.
 - ``taxonomy``: the entity tools with people and organisations edited out of
   their descriptions, since the mode never returns them, and without
   ``find_records_by_person``, which only lists people's records.
@@ -220,17 +221,36 @@ _TAXONOMY_VARIANTS: dict[str, _Variant] = {
 }
 
 
-# Without entity tools, nothing returns an entityId for these to take.
+# Without entity tools nothing returns an entityId from search_entities, so
+# entity_ids on these two keeps only what the conversation itself provides: the
+# record groups it is limited to and the ones navigate showed.
 _OFF_VARIANTS: dict[str, _Variant] = {
-    SEARCH_TOOL_NAME: _Variant(removed=("entity_ids",)),
+    SEARCH_TOOL_NAME: _Variant(parameters=(("entity_ids", (
+        _Edit(
+            "Optional entityIds returned by search_entities in this turn, or the id of a record group "
+            "this conversation is limited to or navigate showed in this turn",
+            "Optional ids of the record groups this conversation is limited to or navigate showed in this turn",
+        ),
+        _Edit(
+            "Accepts department/category/subcategory/topic/language entities and record_group entities",
+            "Accepts record_group entities",
+        ),
+    )),)),
     TIMELINE_TOOL_NAME: _Variant(
         description=(_Edit(
-            " To keep to one channel, "
-            "project or space, pass its record_group entityId from "
-            "knowledgegraph__search_entities in entity_ids.",
-            "",
+            "pass its record_group entityId from knowledgegraph__search_entities in entity_ids, or its id from this "
+            "conversation's selection or from knowledgegraph__navigate.",
+            "pass its id in entity_ids, from this conversation's selection or from knowledgegraph__navigate.",
         ),),
-        removed=("entity_ids",),
+        parameters=(("entity_ids", (
+            _Edit(
+                "Optional entityIds returned by search_entities in this turn, or the id of a record "
+                "group this conversation is limited to or navigate showed in this turn: a record_group",
+                "Optional ids of the record groups this conversation is limited to or navigate showed in "
+                "this turn: a record_group",
+            ),
+            _Edit("; a department/category/topic narrows by it.", "."),
+        )),),
     ),
 }
 

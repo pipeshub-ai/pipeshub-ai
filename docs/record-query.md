@@ -49,7 +49,7 @@ graph providers, or the `find_records` agent tool.
 | `resolution_days` | number | ticket | derived: `resolved - created`, whole days |
 | `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType` |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
-| `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` |
+| `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read) |
 
 Each role is one stored edge type, and `record_fields.ROLE_EDGES` is the only
 list of them: assignee `ASSIGNED_TO`; reporter `REPORTED_BY`; creator
@@ -86,6 +86,12 @@ version 4), indexing writes their points from `get_record_people`, and every
 person path in both providers (membership, listing, the access-checked walk,
 record query) reads `users` and `person` alike, each node gated to the org.
 Like a member, an outsider is found only through a record the user can open.
+
+**A link to a record the user cannot read is a link to none.** The engine runs the
+access check on every `linked_to` id before pushdown and keeps only the readable
+ones, so the scan is never seeded from one it must not name: the answer is the
+one for an id that exists nowhere, and the records linking to it cannot tell it
+exists.
 
 **Unknown is never "no".** A record whose connector did not supply a field
 neither matches nor fails a condition on it: the engine counts it as
@@ -166,9 +172,15 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
 ## Result
 
 - `total`: exact count of admitted records matching, or a lower bound with
-  `approximate: true` when the scan cap or deadline was hit. Never silent,
-  except that a scan which admitted no record reads as exact: a value, id or
-  name found only in records the user cannot read answers as one found nowhere.
+  `approximate: true` when a limit stopped the count. Never silent, except
+  that a count which admitted no record reads as exact: a value, id or name
+  found only in records the user cannot read answers as one found nowhere.
+  The scan cap counts admitted records (`SCAN_CAP`, 20,000), never
+  candidates, so a total never shows how many unreadable candidates there
+  were. Two stops: the cap of admitted records ("approximate"), and the
+  deadline or the candidate ceiling ("incomplete by time or size": a lower
+  bound that does not say more records match). Copies of one document are
+  separate records and each is counted: the total is of records.
 - `value`: the aggregate, over admitted rows only.
 - `groups`: `[{key, label, count, value}]`, top N by count.
 - `unassigned`: for `group_by` organization (the one grouping classification
@@ -184,7 +196,11 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
   `classification` counts records not classified yet, `classification_failed`
   those whose classification failed.
 - `rows`: a page, readable names first (title, type, source, status, people
-  by role, dates, amount), with record ids for fetch. Each row gets a
+  by role, dates, amount), with record ids for fetch. Where the request's
+  policy has no people and companies (`KnowledgeGraphPolicy.people_and_companies`)
+  a row carries no person or organisation: the engine drops them from every
+  row as it reads it, so rows, possible matches and the judge's input hold
+  none. Each row gets a
   record-level Citation ID through `cite_listed_records`, as navigate,
   lookup_record and list_files rows do, quoting the row's own facts (type,
   source, status, priority, dates, amount, outcome); totals and groups are
@@ -211,7 +227,11 @@ timeout_seconds, within)` returns `RecordCandidates(keys, capped)`:
   are read (`capped` says the cap was hit) and returned as keys only,
   `CandidateKey(id, sort_ts)`, in the entity candidate order (newest first by
   `sort_ts`, then id). The scan is never re-run per window, so its cost is
-  linear in the cap. The cap stops the scan, so a capped scan holds the
+  linear in the cap. The engine reads a capped scan again, with the cap
+  times four up to sixteen times `SCAN_CAP`, only while fewer than `SCAN_CAP`
+  records have been admitted (the cap counts what the user can read, so a
+  user who reads few of many candidates still gets an exact total); a record
+  already decided is not decided twice. The cap stops the scan, so a capped scan holds the
   matches it read first, not the newest ones: sorting every match first
   would read all of them, which on a large organisation outlasts the
   deadline. The result says so: its rows are "ordered among the records
@@ -288,8 +308,9 @@ It is a bounded hybrid search beside the engine
   request's entity filter) and its permission path, with the query's
   created/updated window; top 50 (`RECALL_TOP_K`), a 4-second deadline
   (`RECALL_DEADLINE_SECONDS`) for the search and again for reconciling.
-- **Reconcile**: each hit the engine did not match (nor another copy of,
-  by virtual record id) is run through the scan restricted to the hits
+- **Reconcile**: each hit the engine did not match (a hit whose virtual
+  record id another matched record already carries is that document counted,
+  not a missed one; every other hit is keyed on its record) is run through the scan restricted to the hits
   (`records`) with the query's structural conditions only (source, type,
   container, window, link, taxonomy entity), then the access check every
   row passes, then its row is read and evaluated in recall mode: a known
@@ -299,24 +320,38 @@ It is a bounded hybrid search beside the engine
   mention) makes it a possible match.
 - **Role carriers**: a missing person edge is unknown only for a record type
   that ever carries the role. Each connector node holds the
-  `RECORD_TYPE:EDGE_TYPE` pairs its records carry (`roleCarriers`), noted by
+  `RECORD_TYPE:EDGE_TYPE` pairs its records carry (`roleCarriers` on
+  ArangoDB; on Neo4j one `roleCarrier:RECORD_TYPE:EDGE_TYPE` property per
+  pair, so two writers never overwrite each other's), noted by
   `batch_create_entity_relations` and `replace_record_entity_relations`
-  in the edges' own transaction and only when a pair is new, so an
-  ordinary batch never writes the connector node. A backfill adds the
-  existing edges and sets `roleCarriersComplete`. It is queued the first
-  time the recall check meets the connector (`role_carriers.py`) and runs
-  in the background, never inside the query that queued it: one worker per
-  process pages through the queued connectors in turn, 500 records per
-  page with a pause between pages, and the connector node keeps the cursor
-  (`roleCarriersAfter`), so a backfill stopped by a restart or a failure
-  resumes where it stopped. A failed page waits five minutes before a
-  query can queue the connector again. Until the set is complete, and when
-  the read fails or the backend has none (PostgreSQL), every hit stays
-  possible: a pending backfill only keeps more hits for the judge, it
-  never drops one. Once
-  complete, a mail found for "assigned to Mira" is a miss, not a candidate
-  for the judge: live, all 20 possible matches the judge marked unclear for
-  that question were mail, files, pages or deals.
+  before the edges are written, in the edges' transaction where it can
+  write the connector, and only when a pair is new, so an ordinary batch
+  never writes the connector node. The set is exact for the person-role
+  edge types and writer protocol it was backfilled under
+  (`roleCarriersVersion`, a hash of both, `role_carriers_version`): a
+  connector completed under any other set reads as pending, as one never
+  backfilled does. The backfill adds the existing edges and sets that
+  version. It is queued the first time the recall check meets the connector
+  (`role_carriers.py`) and runs in the background, never inside the query
+  that queued it: one worker per process pages through the queued
+  connectors in turn, 500 records per page with a pause between pages, and
+  the connector node keeps the cursor (`roleCarriersAfter`, valid for the
+  version in `roleCarriersScan`), so a backfill stopped by a restart or a
+  failure resumes where it stopped. A claim with an owner and a time limit
+  on the connector node (`roleCarriersClaim`, `roleCarriersClaimUntil`)
+  lets one process page a connector at a time, the cursor moves only
+  forward, and a process that finds a connector claimed leaves it for 30
+  seconds; a stopped process's claim runs out. The worker is replaced
+  when it died or runs on another loop, a connector it was paging goes
+  back to the queue however it stopped, and the app's shutdown stops it.
+  A failed page waits five minutes before a query can queue the connector
+  again. Until the set is complete, and when the read fails or the backend
+  has none (PostgreSQL), every hit stays possible: a pending backfill only
+  keeps more hits for the judge, it never drops one. Once complete, a mail
+  found for "assigned to Mira" is a miss, not a candidate for the judge:
+  live, all 20 possible matches the judge marked unclear for that question
+  were mail, files, pages or deals. On ArangoDB an edge that names a record
+  the write cannot read fails the batch, since its pair could not be noted.
 - **Render**: the exact total as before, then "Possible matches the graph
   could not confirm: M" with up to 10 listed and cited like rows, and the
   rule that they are never added to an exact total. A failed or late search
@@ -391,6 +426,24 @@ would need parsing anyway. One batched call has one round trip, a fixed
 input size, and a reply checked against a schema; a candidate that needs
 more reading is still possible, and the agent can `fetch` it.
 
+## Settings and the request's policy
+
+`KnowledgeGraphPolicy` is decided once per request from `KNOWLEDGE_GRAPH_TOOLS`,
+`KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES` and `KNOWLEDGE_GRAPH_RECORD_QUERY`
+(`platform_settings.knowledge_graph_flags`). A settings read that fails never
+widens exposure: the org's last successfully read values answer it, and an org
+not read before (or a call with no settings service) has all three off. Every
+such answer is logged as `knowledge_graph_flags.unreadable`. A request that
+decided nothing is served the closed policy (`CLOSED_POLICY`: no entity tools,
+no record query), never the defaults.
+
+The three flags are Labs stages a durable run's pin holds
+(`rollout.KNOWLEDGE_GRAPH_TOOLS`, `rollout.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES`,
+`rollout.KNOWLEDGE_GRAPH_RECORD_QUERY`, as `ENABLE_NAMED_ENTITY_EXTRACTION` is),
+so every attempt of a run, a resumed one included, is offered the tools its
+admission saw; a flag changed meanwhile applies from the next run. A pin made
+before the stages existed reads the settings live, as before.
+
 ## One listing tool
 
 With `KnowledgeGraphPolicy.record_query` on, the model is offered
@@ -416,10 +469,11 @@ one picked gets `find_records` too. Each routes to the equivalent query
 (`ops/merged_listings.py`) and says the tool was merged and what to call
 instead; an old integer cursor cannot continue there and says so. A
 `find_records_by_value` call with `entity_ids` has no equivalent query (a
-mentions condition takes no entity ids), so the old tool answers it. This is
-the classic agent loop's registry; a harness run offers `find_records` and
-answers a retired name as an unknown tool. With record query off, every tool
-is as before.
+mentions condition takes no entity ids), so the old tool answers it. A
+harness run keeps them the same way: the toolset source adopts the hidden
+tools with the toolset's provenance, effect and grant (`SourcedTool.hidden`),
+the catalog gives each its effect, and `Catalog.offered_names` leaves them out
+of what the model is offered. With record query off, every tool is as before.
 
 ## Lazy exposure
 
@@ -460,7 +514,7 @@ questions worse.
   large organisation returns an approximate total and asks for a narrower one.
 - **Count what the user can open.** Every candidate, whatever its
   connector's permission model, is paged and decided by the access check
-  (`admitted_node_ids`) in windows, up to the scan cap, and totals, sums
+  (`admitted_node_ids`) in windows, until the scan cap of admitted records, and totals, sums
   and groups are computed over the admitted rows. The total is exact when
   no cap or deadline stopped the scan, and marked approximate when one did.
 - **The not-yet-classified seed** reads the `(orgId, extractionStatus)`

@@ -157,11 +157,12 @@ def _recall_pushdown(resolved: RecordQuery, hit_ids: list[str]) -> Pushdown:
 
 async def reconcile(
     graph: IGraphDBProvider, context: EntityAccessContext, result: RecordQueryResult, hit_ids: list[str], *,
-    correlation_id: str = "", deadline_seconds: float = RECALL_DEADLINE_SECONDS,
+    correlation_id: str = "", deadline_seconds: float = RECALL_DEADLINE_SECONDS, people_and_companies: bool = False,
 ) -> RecallCheck:
     """``hit_ids`` (search's record ids) the engine did not match, each judged
     on what the graph holds: dropped when a fact contradicts the query,
-    possible when the graph cannot tell. Only ids the access check admits are read."""
+    possible when the graph cannot tell. Only ids the access check admits are read. Without
+    ``people_and_companies`` (the request's policy) a possible match carries no person or organisation."""
     resolved = result.resolved_query
     started = time.monotonic()
     outside = [i for i in dict.fromkeys(hit_ids) if i not in result.matched_ids]
@@ -192,7 +193,8 @@ async def reconcile(
         verdict = evaluate_all(resolved.where, {**row, ROLE_CARRIERS: pairs} if pairs is not None else row, recall=True)
         if verdict.value is False:
             continue
-        check.possible.append({**row, "sortTs": sort_ts.get(str(row.get("_key")), 0)})
+        kept_row = row if people_and_companies else {k: v for k, v in row.items() if k not in ("people", "organizations")}
+        check.possible.append({**kept_row, "sortTs": sort_ts.get(str(row.get("_key")), 0)})
         kinds.update(verdict.unknown_fields or {"unchecked"})
     check.possible.sort(key=lambda r: (-int(r.get("sortTs") or 0), str(r.get("_key"))))
     check.dropped = len(outside) - len(check.possible)
@@ -207,7 +209,7 @@ async def reconcile(
 
 async def finish_recall(
     graph: IGraphDBProvider, context: EntityAccessContext, result: RecordQueryResult,
-    task: asyncio.Task[list[str]] | None, *, correlation_id: str = "",
+    task: asyncio.Task[list[str]] | None, *, correlation_id: str = "", people_and_companies: bool = False,
 ) -> RecallCheck:
     """The recall check once the engine is done: never an error for the
     whole call; a failed or late search says the check did not run."""
@@ -216,7 +218,8 @@ async def finish_recall(
     try:
         hits = await task
         return await asyncio.wait_for(
-            reconcile(graph, context, result, hits, correlation_id=correlation_id),
+            reconcile(graph, context, result, hits, correlation_id=correlation_id,
+                      people_and_companies=people_and_companies),
             RECALL_DEADLINE_SECONDS,
         )
     except Exception as exc:  # a timeout too: the answer stands, the check just did not run
