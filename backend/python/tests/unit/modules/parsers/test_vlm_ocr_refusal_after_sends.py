@@ -109,7 +109,7 @@ async def test_a_page_whose_truncated_answer_is_retried_into_a_refusal_counts_as
     strat._page_images = {1: "data:image/png;base64,AAAA"}
 
     async def process_page(page, number):  # noqa: ANN202
-        raise VlmOutputTruncated("cut off")  # a paid answer came back
+        raise VlmOutputTruncated("cut off")  # an answer came back: a request went out
 
     async def refused(*_args, **_kwargs):  # noqa: ANN202
         raise _refusal()  # the page's next send is refused
