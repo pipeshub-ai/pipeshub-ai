@@ -230,6 +230,17 @@ the auth middleware bound.
   raised `HTTPException` with nothing in its chain is classified by its status (500 `internal`, 503 `unavailable`, 504 `timeout`),
   one raised `from` a failure by that failure. A request whose exception was already logged (lower down, or behind another
   request that failed with the same object) still gets its own line, WARNING at most, without the stack.
+- **A raised 500 whose cause is an outage is answered 503.** When a route's catch-all raises `HTTPException(500, …)` from (or
+  while handling) a failure `error_class.retry_later` accepts (a store or service that could not answer: `unavailable` or
+  `timeout`), the hand-over answers 503 with `Retry-After: 5` (a header the route set wins) and the route's own `detail`. The
+  line keeps the route's exception and its hints: `status=503`, the cause's class, WARNING, and no `error_message` (the route's exception
+  is stamped `hide_text`). A bug stays a 500: the walk stops at our own error types, and a group counts only when every member
+  is an outage. `CommitOutcomeUnknown` stays a 500 too, anywhere in the chain or a group, since the write may have landed (logged
+  `unavailable`). So does a 500 the route raised with `retry_safe = False`, for a write it knows partly landed (a connector
+  create that left its connector behind); its line keeps the cause's class. A group of outages logs
+  `unavailable`. Any other status, a 500 with no cause
+  and a 500 raised `from None` are answered as raised. A handler registered before `install_request_logging` gets the 503,
+  with the route's 500 as its `__cause__`. Only a raised `HTTPException` is mapped: an exception nobody handled is still our 500.
 - The client-facing `detail` is not a field. It appears only inside a 5xx line's `error_message` (the exception's text), redacted.
 - The 503 that `app/utils/user_lookup.py` answers for a failed user, org, document or record read stamps its cause
   `hide_text`, so that line has no `error_message`: a driver's text can quote what was sent.
@@ -239,6 +250,9 @@ the auth middleware bound.
   (503: Node could not confirm the session), `unauthenticated`, `service_token_not_allowed`, `service_token_required`,
   `insufficient_scope`, `org_mismatch`, `not_admin`, `auth_error`, `auth_config` (500). A refusal is INFO because an expired
   session is routine; `org_mismatch` (a service token naming another org) is WARNING. Alert on `reason`, not on the level.
+  A store or service the check needs that could not answer (`error_class.retry_later`) is not a refusal: the gate answers the
+  user-lookup 503 (`Retry-After: 5`, no `reason`, class `unavailable` or `timeout`, no `error_message`); a secret that
+  cannot be read for another reason is `auth_config` (500).
 - Code that turns a failure into a response itself (the auth middleware's 401, a route that answers a 200 after a dependency
   failed) hands it over with `mark_request_failure(request, exc=None, /, *, error_class=None, reason=None,
   include_error_text=True)`. The line then logs it as a failure whatever the status: a 2xx or 3xx and a 5xx at the class's
@@ -652,7 +666,9 @@ the calls are dispatched, bind their own call's `tool` and `tool_call_id`.
   create answers `partial_success`), `cleanup` (`collection`, `nodes`; tidy-up after a failed save), `rollback`, `enrich_models`,
   `size_knowledge_limit`, `remove_mcp_credentials`, `cancel_refresh`. `agent.skill.skipped` (INFO, `reason` unknown, not_owned or
   inactive, `skill`) is a skill a save named but could not link; `agent.model.unknown` (DEBUG, `model_key`) and
-  `agent.model.default_effort_ignored` (INFO, `model_key`, `error_type`) are read-time notes. A graph provider that answers an
+  `agent.model.default_effort_ignored` (INFO, `model_key`, `error_type`) are read-time notes. `agent.audit` (INFO, `action=create`,
+  `agent_id`, `created_via` `ui` or `chat`, and for an agent drafted from a chat `source_conversation_id`) records a created agent;
+  who created it, and in which org, are the line's `user_id` and `org_id`, and no name, prompt or handle is logged. A graph provider that answers an
   outage with None or `[]` still reads as "not found" or an empty list there.
 
 - Every tool call has exactly one `tool_call.end` at INFO or above, whatever the exit: run, raised, denied, blocked, malformed,
@@ -1120,7 +1136,10 @@ their own HTTP clients.
   nothing; a 5xx it maps carries `{ status }` as its cause, so an upstream 500 is `upstream_5xx` (WARNING) on the request's
   lines too, and is answered 502 (501 stays 501; 503 and 504 stay transient). A 4xx it passes on keeps its status and the
   service's words in its message (405/406 and the hop's own 407/411/414/417/421/426/431 are our wiring: a 500
-  `internal`; a 408 is a 504 `timeout`). A 5xx's own detail
+  `internal`; a 408 is a 504 `timeout`), except a 401 or 403 to a call made with a credential Node minted
+  (`{ credential: 'service' }`): that is a 502 with `serverFailureMessage`, the upstream status as its cause, classed
+  `misconfigured` (ERROR) on the request's lines. The call's own `upstream.call.end` still says `status=401` or `403` with
+  `auth_expired` or `forbidden`: the transport cannot know whose credential it was. A 5xx's own detail
   stays in the service's log. A service command keeps the status of an error answer whose body is not JSON (a proxy's HTML
   page), so it is classed by that status, not as our `internal` parse failure.
   A controller that passes a failure to `next` does not log it itself (see "Connector proxy (Node)").

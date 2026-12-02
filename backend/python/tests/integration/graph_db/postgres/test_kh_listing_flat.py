@@ -1240,3 +1240,50 @@ async def test_a_name_search_in_a_callers_transaction_lists_what_its_later_state
         finally:
             await p.rollback_transaction(tid)
     assert fired and [r["id"] for r in page["rows"]] == ["n00"] and page["total"] == 1, (fired, page["rows"], page["total"])
+
+
+def _asked_currency(monkeypatch) -> list[list[str]]:
+    """The connectors each kg currency read (``kg.current_mode``, the first statement of ``drainer.serving_apps``) asks about, in order."""
+    from app.core.db import uow
+    asked: list[list[str]] = []
+    real = uow.Tx._run
+
+    async def run(self, op, sql, *args, **kw):  # noqa: ANN202
+        if "pipeshub:kg.current_mode */" in (sql or ""):
+            asked.append(list(args[1]))
+        return await real(self, op, sql, *args, **kw)
+    monkeypatch.setattr(uow.Tx, "_run", run)
+    return asked
+
+
+async def test_a_page_asks_whether_kg_serves_each_connector_once_and_the_next_page_sees_a_changed_mode(pg_db, monkeypatch) -> None:
+    """A page reads one snapshot, and its head, its grant read and the access check of each window all ask whether kg serves the connector: the first answer is
+    kept on the page's unit, so each connector is asked about once a page. The next page is a new unit: a connector taken out of service in between is seen there."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 12, readable=9)
+    monkeypatch.setattr(kh_listing, "COUNT_SCAN", 5)
+    asked = _asked_currency(monkeypatch)
+    with ctx(org):
+        served = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=9), limit=3)
+    assert served["total"] == 9 and not served.get("totalCapped"), served
+    flat = [a for batch in asked for a in batch]
+    assert flat.count("app1") == 1, asked
+    await _admin("UPDATE kg.projection_state SET mode = 'shadow' WHERE org_id = $1 AND app_sk <> 0", org)
+    asked.clear()
+    with ctx(org):
+        walked = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=9), limit=3)
+    assert walked["totalCapped"] is True and 0 < walked["total"] <= 9, walked      # not served: counted by the scan, as a connector kg does not serve
+    assert [a for batch in asked for a in batch].count("app1") == 1, asked
+
+
+@pytest.mark.parametrize("isolation", ["read_committed", "repeatable_read"])
+async def test_a_unit_that_reads_at_each_statement_asks_every_time_and_a_snapshot_asks_once(pg_db, monkeypatch, isolation) -> None:
+    from app.services.graph_db.postgres.kg import drainer
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 2)
+    asked = _asked_currency(monkeypatch)
+    with ctx(org):
+        async with pg_db.uow(isolation=isolation) as tx:
+            first, second = await drainer.serving_apps(tx, org, ["app1"]), await drainer.serving_apps(tx, org, ["app1"])
+    assert first == second == {"app1"}
+    assert len(asked) == (2 if isolation == "read_committed" else 1), asked

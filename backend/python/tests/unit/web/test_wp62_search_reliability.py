@@ -144,3 +144,90 @@ def test_wp62_srch_7_the_free_engines_are_limited_and_the_container_shares_one_l
 @pytest.mark.parametrize("error", [Blocked("b"), TimedOut("t")])
 def test_wp62_srch_8_a_single_failure_outside_a_chain_has_no_attempts_to_explain(error: WebError) -> None:
     assert search_hint(error) is None
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _Gated:
+    """One search at a time. The first holds its slot until ``release`` is set, then the clock reads ``at``. Every
+    search answers ``outcome`` and records the time it was given."""
+
+    max_in_flight = 1
+
+    def __init__(self, clock: _Clock, at: float, outcome: object, source: str) -> None:
+        self.id = self.cooldown_key = source
+        self.release = asyncio.Event()
+        self._clock, self._at, self._outcome = clock, at, outcome
+        self.given: list[float] = []
+
+    async def search(self, query: str, deadline: Deadline) -> object:
+        self.given.append(deadline.remaining())
+        if len(self.given) == 1:
+            await self.release.wait()
+            self._clock.now = self._at
+        if isinstance(self._outcome, WebError):
+            raise self._outcome
+        return self._outcome
+
+
+class _Answers:
+    """A fallback that answers at once, after which the clock reads ``at``."""
+
+    id = cooldown_key = "fallback"
+
+    def __init__(self, clock: _Clock, at: float) -> None:
+        self._clock, self._at = clock, at
+
+    async def search(self, query: str, deadline: Deadline) -> list[WebResult]:
+        self._clock.now = self._at
+        return []
+
+
+async def _held_then_waiting(engine: _Gated, clock: _Clock, cooldowns: Cooldowns, fallback_at: float) -> list[object]:
+    """A search holding ``engine``, and a second one that began waiting for it before the first finished."""
+    in_flight, fallback = InFlight(), _Answers(clock, fallback_at)
+
+    def search(query: str) -> object:
+        return run_chain(
+            [engine, fallback], lambda s, d: s.search(query, d), Deadline.after(12.0, clock),
+            attempt_s=5.0, cooldowns=cooldowns, in_flight=in_flight,
+        )
+
+    first = asyncio.create_task(search("a"))
+    await asyncio.sleep(0)
+    second = asyncio.create_task(search("b"))
+    await asyncio.sleep(0)
+    engine.release.set()
+    return await asyncio.gather(first, second)
+
+
+async def test_wp62_srch_9_a_search_that_skips_a_blocked_engine_leaves_its_block_where_it_was() -> None:
+    clock = _Clock()
+    cooldowns = Cooldowns(clock)
+    engine = _Gated(clock, at=4.0, outcome=Blocked("blocked", source="duckduckgo"), source="duckduckgo")
+    await _held_then_waiting(engine, clock, cooldowns, fallback_at=8.0)
+    assert len(engine.given) == 1, "the waiting search skipped the engine instead of asking it"
+    clock.now = 4.0 + 300.0 + 1.0  # blocked at 4 for 300 s; the skip came at 8 and must not restart the 300 s
+    assert not cooldowns.cooling("duckduckgo")
+
+
+async def test_wp62_srch_10_each_skip_says_once_that_the_engine_was_not_asked_again() -> None:
+    engine, cooldowns, in_flight = _Engine(), Cooldowns(), InFlight()
+    results = await asyncio.gather(*(_search([engine], f"q{i}", cooldowns, in_flight) for i in range(3)), return_exceptions=True)
+    assert engine.calls == 1
+    assert all(isinstance(r, ChainFailed) for r in results), results
+    assert [str(r).count("not asked again") for r in results] == [0, 1, 1]
+
+
+async def test_wp62_srch_11_waiting_for_a_free_slot_does_not_shorten_the_search_that_follows() -> None:
+    clock = _Clock()
+    engine = _Gated(clock, at=3.0, outcome=[], source="ddgs")
+    outcomes = await _held_then_waiting(engine, clock, Cooldowns(clock), fallback_at=3.0)
+    assert {o.served_by for o in outcomes} == {"ddgs"}  # type: ignore[attr-defined]
+    assert engine.given == [5.0, 5.0], "the second search waited 3 s for the slot and still gets its 5 s"

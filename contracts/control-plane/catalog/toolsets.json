@@ -7493,11 +7493,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/internaltools@c.a4ce96ba7085",
+      "ref": "toolset:pipeshub/internaltools@c.0e23a7ae7e08",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "internaltools",
-      "version": "c.a4ce96ba7085",
+      "version": "c.0e23a7ae7e08",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -7579,8 +7579,8 @@
                       },
                       "options": {
                         "type": "array",
-                        "description": "2 to 4 options that lead to different results. Never put the answer in an option: if you already know what each option would lead to (each project's owner or deadline), reply with those answers instead of asking. NEVER use catch-all labels such as 'Other', 'Something else', 'None of the above' or 'Enter your own': the app adds its own 'Something else' choice for typed answers.",
-                        "minItems": 2,
+                        "description": "2 to 4 options that lead to different results, or one isUserInput option when the user must type the value. Never put the answer in an option: if you already know what each option would lead to (each project's owner or deadline), reply with those answers instead of asking. NEVER use catch-all labels such as 'Other', 'Something else', 'None of the above' or 'Enter your own': the app adds its own 'Something else' choice for typed answers.",
+                        "minItems": 1,
                         "maxItems": 4,
                         "items": {
                           "type": "object",
@@ -7624,11 +7624,11 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:285e8f1eba8bad56dc730ec737b63351c613e7d6f4dc17a2270b724e9b103fd9"
+            "digest": "sha256:80cc94964f32f8d9aee95b5f2ed879b4c904d0d6f8d543b45a30ac29067f741b"
           }
         ]
       },
-      "descriptorSetDigest": "sha256:c185f612d7eb02ec88d58141c022efadd6d3048b89e4e296eb87a7861f471ebd",
+      "descriptorSetDigest": "sha256:f1c30baed3ebab0bd3d91c77a2aae1085ee734c7e101b5f04f27b11a88c5d346",
       "deprecated": false,
       "createdAt": 0
     },
@@ -9054,11 +9054,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/knowledgegraph@c.86559415c08c",
+      "ref": "toolset:pipeshub/knowledgegraph@c.1d69cd2674dc",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "knowledgegraph",
-      "version": "c.86559415c08c",
+      "version": "c.1d69cd2674dc",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -9260,7 +9260,7 @@
                 {
                   "name": "entity_ids",
                   "type": "array",
-                  "description": "Optional entityIds returned by search_entities in this turn — restricts the search to content connected to those entities. Accepts department/category/subcategory/topic/language entities and record_group entities (a Drive folder, Jira project, Slack channel, ...; restricts to that group's records). Nothing is detected from the query text automatically. If nothing matches inside the entity, the result says the entity filter was dropped.",
+                  "description": "Optional entityIds returned by search_entities in this turn, or the id of a record group this conversation is limited to or navigate showed in this turn — restricts the search to content connected to those entities. Accepts department/category/subcategory/topic/language entities and record_group entities (a Drive folder, Jira project, Slack channel, ...; restricts to that group's records). Nothing is detected from the query text automatically. If nothing matches inside the entity, the result says the entity filter was dropped.",
                   "required": false,
                   "items": {
                     "type": "string"
@@ -9281,7 +9281,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:76fe1d7bebc6c4096fcfa47e1c69bae8503e39875f07bd7ff9e5599d51fe9dcb"
+            "digest": "sha256:23668a2aa872f3f3126a6dc266e841f0d41d240dbe0051c272d95edcc7cc2678"
           },
           {
             "name": "summarize",
@@ -9826,7 +9826,7 @@
                 {
                   "name": "entity_ids",
                   "type": "array",
-                  "description": "Optional entityIds returned by search_entities in this turn: a record_group (a Slack channel, Jira project, Confluence space, Drive folder) keeps the timeline to that group's records; a department/category/topic narrows by it.",
+                  "description": "Optional entityIds returned by search_entities in this turn, or the id of a record group this conversation is limited to or navigate showed in this turn: a record_group (a Slack channel, Jira project, Confluence space, Drive folder) keeps the timeline to that group's records; a department/category/topic narrows by it.",
                   "required": false,
                   "items": {
                     "type": "string"
@@ -9837,11 +9837,11 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:5cc2459176465e917a1c0d5fd0dd3b10ef788c3990db89c71b87722c7d729d4a"
+            "digest": "sha256:050097ada5d3285bfbfe3b98c9e463bb3356cb486e4e7010db07c0b9b3087ef5"
           }
         ]
       },
-      "descriptorSetDigest": "sha256:96335c7cf677b20f7c2497efac6ccdc7afce305327bbdf96be84e4cddc9c8f74",
+      "descriptorSetDigest": "sha256:7432ca7da9ba1a427aceadd5462db1359626cc363385a686d5ddc8fcae408fdf",
       "deprecated": false,
       "createdAt": 0
     },
