@@ -29,7 +29,7 @@ from app.utils.user_errors import (
     unsupported_file_type,
 )
 
-__all__ = ["CodeFilePlan", "CodeFileRoute", "SkipCause", "plan_code_file", "repository_text_skip"]
+__all__ = ["CodeFilePlan", "CodeFileRoute", "SkipCause", "plan_code_file", "repository_text_skip", "skipped_by_name"]
 
 
 class CodeFileRoute(str, Enum):
@@ -172,6 +172,12 @@ def plan_code_file(
     if ext in _DATA_WITHOUT_A_PARSER:
         return _skip(SkipCause.NO_PARSER, unsupported_file_type(ext))
     return repository_text_skip(content) or CodeFilePlan(CodeFileRoute.TEXT)
+
+
+def skipped_by_name(record_name: str | None) -> bool:
+    """Whether a repository file is skipped by its name alone (a lock file, a minified bundle, a line-delimited data file)."""
+    name = record_name or ""
+    return is_generated_file_name(name) or _extension(name) in _DATA_WITHOUT_A_PARSER
 
 
 def repository_text_skip(content: bytes) -> CodeFilePlan | None:

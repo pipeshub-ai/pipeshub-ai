@@ -22,8 +22,8 @@ __all__ = ["REWRITING_ROUTES", "SOURCE_TEXT_ROUTE", "is_document_name", "is_repo
 #: rewriting readers before has another label, so only those records are rebuilt when the labels are compared.
 SOURCE_TEXT_ROUTE = "source_text"
 
-# The readers that rewrite what they are given. Markdown, tables and code keep their own.
-REWRITING_ROUTES = frozenset({Route.TXT, Route.JSON, Route.YAML, Route.HTML})
+# The readers that rewrite what they are given (a .log or .cfg is capped to a head and tail). Markdown, tables and code keep their own.
+REWRITING_ROUTES = frozenset({Route.TXT, Route.JSON, Route.YAML, Route.HTML, Route.PLAIN_TEXT})
 
 
 # Read as documents even in a repository: Markdown keeps its structure, and a table its rows.

@@ -366,3 +366,68 @@ def test_a_markdown_extension_is_labelled_as_md_is_whatever_its_stored_mime(mime
     for service in (False, True):
         assert pi.parser_key(mime, "markdown", "a.markdown", "FILE", service=service) == \
             pi.parser_key(mime, "md", "a.md", "FILE", service=service)
+
+def _build_log(lines: int = 12_000) -> bytes:
+    return b"".join(f"line {n:05d} of the build output, padded to make the file longer than the log cap\n".encode() for n in range(1, lines + 1))
+
+
+async def _indexed_text(record_type: str, ext: str, mime: str, connector: str, content: bytes) -> tuple[list[str], list[str]]:
+    ep, _, processor, gp = _make_event_processor()
+    gp.get_document.return_value = {"_key": "rec-1", "recordType": record_type, "connectorName": connector, "mimeType": mime}
+    seen: list[str] = []
+    skipped: list[str] = []
+
+    async def capture(*_a: object, **kw: object):  # noqa: ANN202
+        text = kw.get("text_binary") or kw.get("txt_binary")
+        seen.append(text.decode() if isinstance(text, (bytes, bytearray)) else str(text))
+        async for event in _mock_processor_gen():
+            yield event
+
+    async def skip(_n: str, _r: str, _s: int, cause: str, _reason: str | None, **_kw: object):  # noqa: ANN202
+        skipped.append(cause)
+        async for event in _mock_processor_gen():
+            yield event
+
+    for method in _PROCESSORS:
+        setattr(processor, method, MagicMock(side_effect=_mock_processor_gen))
+    processor.process_plain_text_document = MagicMock(side_effect=capture)
+    processor.process_txt_document = MagicMock(side_effect=capture)
+    processor._skip_code_file = MagicMock(side_effect=skip)
+    processor._mark_record = AsyncMock()
+    with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+                      return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
+        await _drain(ep.on_event(_make_event_payload(
+            extension=ext, mime_type=mime, buffer=content, record_name=f"build.{ext}", connector_name=connector,
+        )))
+    return seen, skipped
+
+
+@pytest.mark.parametrize("ext", ["log", "cfg"])
+@pytest.mark.parametrize(("connector", "record_type"), [
+    ("LOCAL REPOSITORY", "FILE"), ("GITHUB", "CODE_FILE"), ("GITLAB", "CODE_FILE"),
+])
+async def test_a_repository_log_over_the_log_cap_is_kept_whole_as_its_own_lines(connector: str, record_type: str, ext: str) -> None:
+    """The head-and-tail cut of a .log or .cfg would give the file's tail under the wrong line numbers."""
+    content = _build_log()
+    assert len(content) > 256 * 1024
+    seen, skipped = await _indexed_text(record_type, ext, "text/plain", connector, content)
+    assert skipped == [] and len(seen) == 1
+    assert seen[0] == content.decode(), "every line, in order, with no omission marker"
+    assert "omitted" not in seen[0]
+
+
+@pytest.mark.parametrize(("connector", "record_type"), [("LOCAL REPOSITORY", "FILE"), ("GITHUB", "CODE_FILE")])
+async def test_a_repository_log_over_the_code_size_limit_is_skipped_not_cut(
+    monkeypatch: pytest.MonkeyPatch, connector: str, record_type: str,
+) -> None:
+    from app.modules.parsers.code_parser import engine
+
+    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 300 * 1024)
+    seen, skipped = await _indexed_text(record_type, "log", "text/plain", connector, _build_log())
+    assert seen == [] and skipped == ["too_large"]
+
+
+async def test_another_connectors_log_over_the_cap_is_still_cut_to_its_head_and_tail() -> None:
+    seen, skipped = await _indexed_text("FILE", "log", "text/plain", "DRIVE", _build_log())
+    assert skipped == [] and len(seen) == 1
+    assert "omitted" in seen[0] and len(seen[0]) < len(_build_log().decode())

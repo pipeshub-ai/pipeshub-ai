@@ -170,6 +170,18 @@ async def test_another_connectors_json_twin_is_shared_as_before(monkeypatch: pyt
                                                            "recordName": "a.txt"}) is True
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("identity", "shares"), [("inproc:source_text@1", False), ("inproc:json@1", True), (None, True)])
+async def test_another_connectors_file_never_takes_a_repository_copy_built_as_lines_with_identity_writes_off(
+    monkeypatch: pytest.MonkeyPatch, identity: str | None, shares: bool,
+) -> None:
+    """A Drive file with the same bytes as a repository file keeps its own reader: the lines copy is not its copy."""
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "false")
+    world = World(node={"connectorName": "DRIVE", "origin": "CONNECTOR"})
+    twin = {**_twin(identity), "mimeType": "application/json"}
+    assert await world.ep._twin_shares_parser(world.state, twin) is shares
+
+
 # ------------------------------------------------------------------------------------------------ the label of a run
 
 
@@ -220,3 +232,19 @@ def test_a_dot_markdown_file_keeps_the_markdown_reader(record_type: str, mime: s
     for connector in ("LOCAL REPOSITORY", "GITHUB"):
         key = pi.parser_key(mime, "markdown", "README.markdown", record_type, service=False, connector_name=connector)
         assert key != "source_text@1"
+
+
+@pytest.mark.parametrize("connector", ["GITHUB", "GITLAB", "LOCAL REPOSITORY"])
+@pytest.mark.parametrize("name", ["package-lock.json", "yarn.lock", "app.min.js", "events.ndjson", "events.jsonl"])
+def test_a_file_skipped_by_name_is_not_labelled_as_read_by_the_lines_reader(connector: str, name: str) -> None:
+    ext = name.rsplit(".", 1)[-1]
+    for record_type in ("FILE", "CODE_FILE"):
+        assert pi.parser_key("text/plain", ext, name, record_type, service=False, connector_name=connector) != "source_text@1"
+
+
+@pytest.mark.parametrize("ext", ["log", "cfg"])
+@pytest.mark.parametrize(("connector", "record_type"), CONNECTORS)
+def test_a_repository_log_or_cfg_is_labelled_as_read_by_the_lines_reader(connector: str, record_type: str, ext: str) -> None:
+    for service in (False, True):
+        assert pi.parser_key("text/plain", ext, f"build.{ext}", record_type, service=service, connector_name=connector) == "source_text@1"
+    assert pi.parser_key("text/plain", ext, f"build.{ext}", "FILE", service=False, connector_name="DRIVE") != "source_text@1"
