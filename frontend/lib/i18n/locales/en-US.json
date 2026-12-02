@@ -1069,6 +1069,10 @@
     "askAnything": "Ask anything...",
     "askOrSearchWorkspace": "Ask or search anything on {{workspace}}...",
     "askAboutPaste": "Ask about the pasted content...",
+    "hints": {
+      "sources": "Type @ to search a collection or app",
+      "commands": "Type / to see commands"
+    },
     "quick": "Quick",
     "listening": "Listening...",
     "voiceInputNotSupported": "Voice input is not supported in this browser",
