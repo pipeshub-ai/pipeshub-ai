@@ -1143,7 +1143,10 @@ their own HTTP clients.
   nothing; a 5xx it maps carries `{ status }` as its cause, so an upstream 500 is `upstream_5xx` (WARNING) on the request's
   lines too, and is answered 502 (501 stays 501; 503 and 504 stay transient). A 4xx it passes on keeps its status and the
   service's words in its message (405/406 and the hop's own 407/411/414/417/421/426/431 are our wiring: a 500
-  `internal`; a 408 is a 504 `timeout`). A 5xx's own detail
+  `internal`; a 408 is a 504 `timeout`), except a 401 or 403 to a call made with a credential Node minted
+  (`{ credential: 'service' }`): that is a 502 with `serverFailureMessage`, the upstream status as its cause, classed
+  `misconfigured` (ERROR) on the request's lines. The call's own `upstream.call.end` still says `status=401` or `403` with
+  `auth_expired` or `forbidden`: the transport cannot know whose credential it was. A 5xx's own detail
   stays in the service's log. A service command keeps the status of an error answer whose body is not JSON (a proxy's HTML
   page), so it is classed by that status, not as our `internal` parse failure.
   A controller that passes a failure to `next` does not log it itself (see "Connector proxy (Node)").

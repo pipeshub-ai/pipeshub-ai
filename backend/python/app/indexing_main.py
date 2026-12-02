@@ -183,13 +183,6 @@ _T = TypeVar("_T")
 class CoordinationRunner(Protocol):
     def __call__(self, coro: Awaitable[_T]) -> Awaitable[_T]: ...
 
-# def handle_sigterm(signum, frame) -> None:
-#     print(f"Received signal {signum}, {frame} shutting down gracefully")
-#     sys.exit(0)
-
-# signal.signal(signal.SIGTERM, handle_sigterm)
-# signal.signal(signal.SIGINT, handle_sigterm)
-
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
 
@@ -2600,14 +2593,20 @@ async def _stop_consumers_then_shared_resources(
     tracker and retry producer. A consumer that is still stopping renews leases,
     counts deliveries and re-queues through them, so none may close before the
     last consumer has stopped.
+
+    The consumers stop together: each drains for up to SHUTDOWN_TASK_TIMEOUT, and
+    one after another their drains would outlast the process monitor's wait, so
+    the records still running would be killed and counted as crashes.
     """
-    for item in consumers:
-        name, consumer = item[0], item[1]
-        try:
-            await consumer.stop()
+    results = await asyncio.gather(*(item[1].stop() for item in consumers), return_exceptions=True)
+    for item, result in zip(consumers, results, strict=True):
+        name = item[0]
+        if isinstance(result, Exception):
+            logger.error("❌ Error stopping %s consumer%s: %s", name, during, result)
+        elif isinstance(result, BaseException):
+            raise result
+        else:
             logger.info("✅ %s message consumer stopped%s", str(name).title(), during)
-        except Exception as exc:
-            logger.error("❌ Error stopping %s consumer%s: %s", name, during, exc)
 
     # Injected into the consumers but owned by start_kafka_consumers: consumer.stop()
     # does not close them (that broke restart).
