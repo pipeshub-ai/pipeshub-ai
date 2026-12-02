@@ -65,6 +65,7 @@ def _numbered_windows(text: str) -> list[tuple[int, str]]:
     last = len(lines) - 1
     for number, line in enumerate(lines, start=1):
         whole = line + "\n" if number - 1 < last else line  # the break goes with the line it ends
+        line_has_text = bool(line.strip())  # once per line: every piece of a line shares it
         for piece in _split_line(whole) if len(whole) > WINDOW_CHARS else [whole]:
             if current and size + len(piece) > WINDOW_CHARS:
                 flush()
@@ -72,7 +73,7 @@ def _numbered_windows(text: str) -> list[tuple[int, str]]:
                 first = number
             current.append(piece)
             size += len(piece)
-            of_text_line = of_text_line or bool(line.strip())
+            of_text_line = of_text_line or line_has_text
     flush()
     return out
 

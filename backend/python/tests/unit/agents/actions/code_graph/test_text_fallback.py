@@ -265,3 +265,15 @@ def test_a_line_indented_past_a_window_keeps_its_indentation() -> None:
     windows = _numbered_windows(" " * 4010 + "x\nnext\n")
     assert "".join(text for _, text in windows).startswith(" " * 4010 + "x")
     assert windows[0][0] == 1
+
+
+def test_a_very_long_indented_line_is_cut_in_linear_time() -> None:
+    import time
+
+    from app.modules.parsers.text.plain_text_parser import _numbered_windows
+
+    text = " " * (16 * 1024 * 1024) + "x\n"
+    started = time.perf_counter()
+    windows = _numbered_windows(text)
+    assert time.perf_counter() - started < 3.0
+    assert "".join(w for _, w in windows) == text.rstrip("\n")
