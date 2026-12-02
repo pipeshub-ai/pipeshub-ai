@@ -472,6 +472,7 @@
       "enterPipeshub": "Vstoupit do PipesHub",
       "finishing": "Dokončování…",
       "finishFailed": "Nastavení se nepodařilo dokončit. Zkontrolujte připojení a zkuste to znovu.",
+      "finishFailedTitle": "Nastavení se nepodařilo dokončit",
       "saveLlmFirst": "Pro pokračování nejprve uložte krok Model AI"
     },
     "save": "Uložit",
@@ -560,6 +561,7 @@
     "emptyShared": "Zatím s vámi nikdo nic nesdílel",
     "emptySharedHint": "Artefakty, které s vámi sdílejí vaši kolegové, se zobrazí zde.",
     "notAvailable": "Tento artefakt již není k dispozici",
+    "openFailed": "Tento artefakt se nepodařilo otevřít",
     "deleteTitle": "Smazat artefakt?",
     "deleteConfirmMessage": "\"{{name}}\" a všechny jeho verze budou trvale smazány. Chaty, které jej zobrazují, jej označí jako již nedostupný.",
     "deleteSuccess": "\"{{name}}\" smazáno",
@@ -837,6 +839,7 @@
       "body": "Tuto část stránky se nepodařilo zobrazit. Zkuste to znovu nebo se vraťte do chatu.",
       "retry": "Zkusit znovu",
       "goToChat": "Přejít do chatu",
+      "reference": "Reference: {{digest}}",
       "notFoundTitle": "Stránka nenalezena",
       "notFoundBody": "Tato stránka neexistuje nebo byla přesunuta."
     },
@@ -1133,6 +1136,9 @@
     "listening": "Poslouchám...",
     "voiceInputNotSupported": "Hlasový vstup není v tomto prohlížeči podporován",
     "voiceError": "Nepodařilo se získat přístup k mikrofonu",
+    "voiceTranscriptionFailed": "Vaši řeč se nepodařilo převést na text. Zkuste to znovu.",
+    "voiceTooLong": "Nahrávka je příliš dlouhá na přepis. Nahrajte kratší zprávu.",
+    "voiceFailed": "Hlasový vstup se kvůli chybě zastavil. Zkuste to znovu.",
     "noModelsAvailable": "Zatím nejsou nakonfigurovány žádné modely AI",
     "modelUnavailableGroup": "Nedostupné: vaše organizace povoluje tento model jen některým skupinám",
     "failedToLoadModels": "Nepodařilo se načíst modely AI",
@@ -1602,7 +1608,8 @@
         "instructionsPlaceholder": "Pokyny, které má asistent v tomto projektu vždy dodržovat (nepovinné)",
         "create": "Vytvořit projekt",
         "creating": "Vytváření…",
-        "nameRequired": "Název je povinný"
+        "nameRequired": "Název je povinný",
+        "createFailed": "Projekt se nepodařilo vytvořit. Zkuste to znovu."
       },
       "workspace": {
         "failedToLoad": "Nepodařilo se načíst tento projekt",
@@ -1620,6 +1627,7 @@
         "uploading": "Nahrávání…",
         "noFiles": "Zatím žádné soubory",
         "removeFile": "Odebrat soubor",
+        "removeFileFailed": "Soubor se nepodařilo odebrat",
         "connectorsTitle": "Konektory",
         "connectorsSubtitle": "Chaty v tomto projektu prohledávají pouze tyto konektory.",
         "noConnectorsAvailable": "Zatím nejsou k dispozici žádné konektory k přidání.",
@@ -6770,6 +6778,7 @@
     "agentCreated": "Agent byl vytvořen",
     "dismiss": "Zavřít",
     "saveFailed": "Uložení se nezdařilo",
+    "resourcesLoadFailed": "Modely, dovednosti a nástroje editoru se nepodařilo načíst.",
     "deleteAgentFailed": "Agenta se nepodařilo smazat",
     "svcAcctEnableFailed": "Režim servisního agenta se nepodařilo zapnout.",
     "svcAcctNameRequired": "Před zapnutím režimu servisního agenta zadejte název agenta.",
@@ -7670,6 +7679,11 @@
     "busyIn_other": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekund.",
     "serverError": "Chyba serveru. Zkuste to prosím znovu později.",
     "unexpected": "Došlo k neočekávané chybě.",
+    "paymentRequired": "Vyžaduje to změnu tarifu nebo fakturace. Obraťte se na správce pracovního prostoru.",
+    "gone": "Toto už není k dispozici.",
+    "preconditionFailed": "Od otevření se to změnilo. Obnovte stránku a zkuste to znovu.",
+    "unsupportedMediaType": "Tento typ souboru nebo obsahu není podporován.",
+    "notImplemented": "Server to zatím nepodporuje.",
     "uploadFailed": "Nahrání se nepodařilo. Zkuste to prosím znovu, a pokud se to nedaří, obraťte se na správce."
   },
   "errorToast": {
@@ -7989,7 +8003,8 @@
     "peopleCanSee_many": "Tento chat vidí {{count}} osoby",
     "peopleCanSee_other": "Tento chat vidí {{count}} osob",
     "loadingPeople": "Načítání lidí…",
-    "membersLoadError": "Nepodařilo se načíst, kdo má přístup. Zavřete okno a zkuste to znovu."
+    "membersLoadFailed": "Nepodařilo se načíst, kdo má přístup.",
+    "membersRetry": "Zkusit znovu"
   },
   "demoData": {
     "badge": {

@@ -347,6 +347,7 @@
       "enterPipeshub": "Pipeshub betreten",
       "finishing": "Abschließen…",
       "finishFailed": "Die Einrichtung konnte nicht abgeschlossen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+      "finishFailedTitle": "Die Einrichtung konnte nicht abgeschlossen werden",
       "saveLlmFirst": "Speichern Sie zuerst den KI-Modell-Schritt, um fortzufahren"
     },
     "save": "Speichern",
@@ -433,6 +434,7 @@
     "emptyShared": "Noch nichts mit Ihnen geteilt",
     "emptySharedHint": "Artefakte, die Ihre Teammitglieder mit Ihnen teilen, erscheinen hier.",
     "notAvailable": "Dieses Artefakt ist nicht mehr verfügbar",
+    "openFailed": "Dieses Artefakt konnte nicht geöffnet werden",
     "deleteTitle": "Artefakt löschen?",
     "deleteConfirmMessage": "„{{name}}“ und alle Versionen werden endgültig gelöscht. Chats, die es anzeigen, markieren es als nicht mehr verfügbar.",
     "deleteSuccess": "„{{name}}“ gelöscht",
@@ -706,6 +708,7 @@
       "body": "Dieser Teil der Seite konnte nicht angezeigt werden. Versuchen Sie es erneut oder kehren Sie zum Chat zurück.",
       "retry": "Erneut versuchen",
       "goToChat": "Zum Chat",
+      "reference": "Referenz: {{digest}}",
       "notFoundTitle": "Seite nicht gefunden",
       "notFoundBody": "Diese Seite existiert nicht oder wurde verschoben."
     },
@@ -987,6 +990,9 @@
     "listening": "Zuhören...",
     "voiceInputNotSupported": "Spracheingabe wird in diesem Browser nicht unterstützt",
     "voiceError": "Zugriff auf das Mikrofon nicht möglich",
+    "voiceTranscriptionFailed": "Ihre Sprache konnte nicht in Text umgewandelt werden. Bitte versuchen Sie es erneut.",
+    "voiceTooLong": "Die Aufnahme ist zu lang für die Transkription. Nehmen Sie eine kürzere Nachricht auf.",
+    "voiceFailed": "Die Spracheingabe wurde wegen eines Fehlers beendet. Bitte versuchen Sie es erneut.",
     "noModelsAvailable": "Es sind noch keine KI-Modelle konfiguriert",
     "modelUnavailableGroup": "Nicht verfügbar: Ihre Organisation erlaubt dieses Modell nur bestimmten Gruppen",
     "failedToLoadModels": "KI-Modelle konnten nicht geladen werden",
@@ -1415,7 +1421,8 @@
         "instructionsPlaceholder": "Anweisungen, die der Assistent in diesem Projekt immer befolgen soll (optional)",
         "create": "Projekt erstellen",
         "creating": "Wird erstellt…",
-        "nameRequired": "Name ist erforderlich"
+        "nameRequired": "Name ist erforderlich",
+        "createFailed": "Das Projekt konnte nicht erstellt werden. Versuchen Sie es erneut."
       },
       "workspace": {
         "failedToLoad": "Dieses Projekt konnte nicht geladen werden",
@@ -1433,6 +1440,7 @@
         "uploading": "Wird hochgeladen…",
         "noFiles": "Noch keine Dateien",
         "removeFile": "Datei entfernen",
+        "removeFileFailed": "Die Datei konnte nicht entfernt werden",
         "connectorsTitle": "Konnektoren",
         "connectorsSubtitle": "Chats in diesem Projekt durchsuchen nur diese Konnektoren.",
         "noConnectorsAvailable": "Noch keine Konnektoren zum Hinzufügen.",
@@ -6676,6 +6684,7 @@
     "nodeAppGroupSubtitle": "{{count}} Apps",
     "dismiss": "Schließen",
     "saveFailed": "Speichern fehlgeschlagen",
+    "resourcesLoadFailed": "Die Modelle, Skills und Tools des Editors konnten nicht geladen werden.",
     "deleteAgentFailed": "Agent konnte nicht gelöscht werden",
     "svcAcctEnableFailed": "Service-Agent-Modus konnte nicht aktiviert werden.",
     "svcAcctNameRequired": "Bitte geben Sie einen Agentennamen ein, bevor Sie den Service-Agent-Modus aktivieren.",
@@ -7658,6 +7667,11 @@
     "busyIn_other": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in {{count}} Sekunden erneut.",
     "serverError": "Serverfehler. Bitte versuchen Sie es später erneut.",
     "unexpected": "Ein unerwarteter Fehler ist aufgetreten.",
+    "paymentRequired": "Dafür ist eine Änderung an Ihrem Tarif oder an der Abrechnung nötig. Wenden Sie sich an Ihren Workspace-Admin.",
+    "gone": "Dies ist nicht mehr verfügbar.",
+    "preconditionFailed": "Dies wurde geändert, seit Sie es geöffnet haben. Aktualisieren Sie die Seite und versuchen Sie es erneut.",
+    "unsupportedMediaType": "Dieser Datei- oder Inhaltstyp wird nicht unterstützt.",
+    "notImplemented": "Der Server unterstützt dies noch nicht.",
     "uploadFailed": "Der Upload hat nicht geklappt. Bitte versuchen Sie es erneut; wenn es weiterhin fehlschlägt, wenden Sie sich an Ihren Administrator."
   },
   "errorToast": {
@@ -7781,7 +7795,8 @@
     "peopleCanSee_one": "{{count}} Person kann diesen Chat sehen",
     "peopleCanSee_other": "{{count}} Personen können diesen Chat sehen",
     "loadingPeople": "Personen werden geladen…",
-    "membersLoadError": "Wir konnten nicht laden, wer Zugriff hat. Schließen Sie das Fenster und versuchen Sie es erneut."
+    "membersLoadFailed": "Es konnte nicht geladen werden, wer Zugriff hat.",
+    "membersRetry": "Erneut versuchen"
   },
   "demoData": {
     "badge": {

@@ -356,6 +356,7 @@
       "enterPipeshub": "Entrar a Pipeshub",
       "finishing": "Finalizando…",
       "finishFailed": "No se pudo completar la configuración. Comprueba tu conexión e inténtalo de nuevo.",
+      "finishFailedTitle": "No se pudo terminar la configuración",
       "saveLlmFirst": "Guarda el paso de modelo de IA primero para continuar"
     },
     "save": "Guardar",
@@ -443,6 +444,7 @@
     "emptyShared": "Aún no se ha compartido nada contigo",
     "emptySharedHint": "Los artefactos que tus compañeros compartan contigo aparecerán aquí.",
     "notAvailable": "Este artefacto ya no está disponible",
+    "openFailed": "No se pudo abrir este artefacto",
     "deleteTitle": "¿Eliminar artefacto?",
     "deleteConfirmMessage": "«{{name}}» y todas sus versiones se eliminarán de forma permanente. Los chats que lo muestran lo marcarán como no disponible.",
     "deleteSuccess": "«{{name}}» eliminado",
@@ -718,6 +720,7 @@
       "body": "No se pudo mostrar esta parte de la página. Inténtalo de nuevo o vuelve al chat.",
       "retry": "Reintentar",
       "goToChat": "Ir al chat",
+      "reference": "Referencia: {{digest}}",
       "notFoundTitle": "Página no encontrada",
       "notFoundBody": "Esta página no existe o se ha movido."
     },
@@ -1005,6 +1008,9 @@
     "listening": "Escuchando...",
     "voiceInputNotSupported": "La entrada de voz no es compatible con este navegador",
     "voiceError": "No se pudo acceder al micrófono",
+    "voiceTranscriptionFailed": "No se pudo convertir tu voz en texto. Inténtalo de nuevo.",
+    "voiceTooLong": "La grabación es demasiado larga para transcribirla. Graba un mensaje más corto.",
+    "voiceFailed": "La entrada de voz se detuvo por un error. Inténtalo de nuevo.",
     "noModelsAvailable": "Aún no hay modelos de IA configurados",
     "modelUnavailableGroup": "No disponible: tu organización solo permite este modelo a algunos grupos",
     "failedToLoadModels": "No se pudieron cargar los modelos de IA",
@@ -1436,7 +1442,8 @@
         "instructionsPlaceholder": "Instrucciones que el asistente debe seguir siempre en este proyecto (opcional)",
         "create": "Crear proyecto",
         "creating": "Creando…",
-        "nameRequired": "El nombre es obligatorio"
+        "nameRequired": "El nombre es obligatorio",
+        "createFailed": "No se pudo crear el proyecto. Inténtalo de nuevo."
       },
       "workspace": {
         "failedToLoad": "Error al cargar este proyecto",
@@ -1454,6 +1461,7 @@
         "uploading": "Subiendo…",
         "noFiles": "Aún no hay archivos",
         "removeFile": "Eliminar archivo",
+        "removeFileFailed": "No se pudo quitar el archivo",
         "connectorsTitle": "Conectores",
         "connectorsSubtitle": "Los chats de este proyecto buscan solo en estos conectores.",
         "noConnectorsAvailable": "Aún no hay conectores para añadir.",
@@ -6760,6 +6768,7 @@
     "nodeAppGroupSubtitle": "{{count}} aplicaciones",
     "dismiss": "Descartar",
     "saveFailed": "Error al guardar",
+    "resourcesLoadFailed": "No se pudieron cargar los modelos, habilidades y herramientas del editor.",
     "deleteAgentFailed": "No se pudo eliminar el agente",
     "svcAcctEnableFailed": "No se pudo activar el modo de agente de servicio.",
     "svcAcctNameRequired": "Introduzca un nombre de agente antes de activar el modo de agente de servicio.",
@@ -7760,6 +7769,11 @@
     "busyIn_other": "PipesHub está ocupado en este momento. Inténtalo de nuevo en {{count}} segundos.",
     "serverError": "Se produjo un error en el servidor. Inténtalo de nuevo más tarde.",
     "unexpected": "Se produjo un error inesperado.",
+    "paymentRequired": "Esto requiere un cambio en tu plan o en la facturación. Pide ayuda al administrador de tu espacio de trabajo.",
+    "gone": "Esto ya no está disponible.",
+    "preconditionFailed": "Esto ha cambiado desde que lo abriste. Actualiza e inténtalo de nuevo.",
+    "unsupportedMediaType": "Este tipo de archivo o contenido no es compatible.",
+    "notImplemented": "El servidor aún no admite esta acción.",
     "uploadFailed": "La subida no se completó. Inténtalo de nuevo y, si sigue fallando, contacta con tu administrador."
   },
   "errorToast": {
@@ -7885,7 +7899,8 @@
     "peopleCanSee_many": "{{count}} de personas pueden ver este chat",
     "peopleCanSee_other": "{{count}} personas pueden ver este chat",
     "loadingPeople": "Cargando personas…",
-    "membersLoadError": "No pudimos cargar quién tiene acceso. Cierra e inténtalo de nuevo."
+    "membersLoadFailed": "No se pudo cargar quién tiene acceso.",
+    "membersRetry": "Reintentar"
   },
   "demoData": {
     "badge": {

@@ -347,6 +347,7 @@
       "enterPipeshub": "Enter Pipeshub",
       "finishing": "Finishing…",
       "finishFailed": "Couldn't finish setup. Check your connection and try again.",
+      "finishFailedTitle": "Couldn't finish setup",
       "saveLlmFirst": "Save the AI model step first to continue"
     },
     "save": "Save",
@@ -433,6 +434,7 @@
     "emptyShared": "Nothing shared with you yet",
     "emptySharedHint": "Artifacts your teammates share with you will show up here.",
     "notAvailable": "This artifact is no longer available",
+    "openFailed": "Couldn't open this artifact",
     "deleteTitle": "Delete artifact?",
     "deleteConfirmMessage": "\"{{name}}\" and all its versions will be permanently deleted. Chats that show it will mark it as no longer available.",
     "deleteSuccess": "\"{{name}}\" deleted",
@@ -706,6 +708,7 @@
       "body": "This part of the page couldn't be shown. Try again, or go back to chat.",
       "retry": "Try again",
       "goToChat": "Go to chat",
+      "reference": "Reference: {{digest}}",
       "notFoundTitle": "Page not found",
       "notFoundBody": "This page doesn't exist or has moved."
     },
@@ -988,6 +991,9 @@
     "listening": "Listening...",
     "voiceInputNotSupported": "Voice input is not supported in this browser",
     "voiceError": "Could not access microphone",
+    "voiceTranscriptionFailed": "Couldn't turn your speech into text. Please try again.",
+    "voiceTooLong": "The recording is too long to transcribe. Record a shorter message.",
+    "voiceFailed": "Voice input stopped because of an error. Please try again.",
     "noModelsAvailable": "No AI models are configured yet",
     "modelUnavailableGroup": "Unavailable: your organisation lets only some groups use this model",
     "failedToLoadModels": "Failed to load AI models",
@@ -1457,7 +1463,8 @@
         "instructionsPlaceholder": "Instructions the assistant should always follow in this project (optional)",
         "create": "Create project",
         "creating": "Creating…",
-        "nameRequired": "Name is required"
+        "nameRequired": "Name is required",
+        "createFailed": "Couldn't create the project. Try again."
       },
       "workspace": {
         "failedToLoad": "Failed to load this project",
@@ -1475,6 +1482,7 @@
         "uploading": "Uploading…",
         "noFiles": "No files yet",
         "removeFile": "Remove file",
+        "removeFileFailed": "Couldn't remove the file",
         "connectorsTitle": "Connectors",
         "connectorsSubtitle": "Chats in this project search only these connectors.",
         "noConnectorsAvailable": "No connectors to add yet.",
@@ -6678,6 +6686,7 @@
     "nodeAppGroupSubtitle": "{{count}} apps",
     "dismiss": "Dismiss",
     "saveFailed": "Save failed",
+    "resourcesLoadFailed": "Couldn't load the builder's models, skills and tools.",
     "deleteAgentFailed": "Failed to delete agent",
     "svcAcctEnableFailed": "Failed to enable service agent mode.",
     "svcAcctNameRequired": "Please enter an agent name before enabling service agent mode.",
@@ -7747,6 +7756,11 @@
     "busyIn_other": "PipesHub is busy right now. Please try again in {{count}} seconds.",
     "serverError": "Server error. Please try again later.",
     "unexpected": "An unexpected error occurred.",
+    "paymentRequired": "This needs a change to your plan or billing. Ask your workspace admin.",
+    "gone": "This is no longer available.",
+    "preconditionFailed": "This changed since you opened it. Refresh and try again.",
+    "unsupportedMediaType": "This type of file or content is not supported.",
+    "notImplemented": "The server does not support this yet.",
     "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin."
   },
   "errorToast": {
@@ -7870,7 +7884,8 @@
     "peopleCanSee_one": "{{count}} person can see this chat",
     "peopleCanSee_other": "{{count}} people can see this chat",
     "loadingPeople": "Loading people…",
-    "membersLoadError": "We could not load who has access. Close and try again."
+    "membersLoadFailed": "Couldn't load who has access.",
+    "membersRetry": "Try again"
   },
   "graph": {
     "status": {

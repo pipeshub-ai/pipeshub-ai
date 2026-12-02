@@ -74,9 +74,11 @@ describe('userAccount error messages', () => {
     );
     expect(getUserAccountServerReason(networkFailure())).toBeUndefined();
     expect(getUserAccountServerReason(serverRefusal(502))).toBeUndefined();
+    // An id inside a sentence is masked (D4); text that is technical throughout gives nothing.
     expect(
       getUserAccountServerReason(serverRefusal(400, { error: { message: 'Token 0a1b2c3d-1111-2222-3333-444455556666 rejected' } })),
-    ).toBeUndefined();
+    ).toBe('Token rejected');
+    expect(getUserAccountServerReason(serverRefusal(400, { error: { message: "KeyError: 'token'" } }))).toBeUndefined();
   });
 
   it('strips the cooldown marker and reads its time, from either client', () => {
