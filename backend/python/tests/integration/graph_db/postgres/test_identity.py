@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.config.constants.arangodb import Connectors
+from app.connectors.core.base.connector.source_user_listing import Presence
 from app.core import org_context
 from app.core.org_context import MissingOrgContext, OrgMismatch, SystemContextNotAllowed
 from app.models.entities import AppRole, AppUser, AppUserGroup
@@ -415,7 +416,8 @@ async def test_a_withdrawn_user_gets_the_link_back_when_the_next_listing_shows_t
     from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 
     await member(w, "m", userId="um", email="m@x.com")
-    processor = DataSourceEntitiesProcessor(logging.getLogger("t"), GraphDataStore(logging.getLogger("t"), w.p), MagicMock())
+    processor = DataSourceEntitiesProcessor(logging.getLogger("t"), GraphDataStore(logging.getLogger("t"), w.p),
+                                            MagicMock(list_keys_in_directory=AsyncMock(return_value=[])))      # no one listed
     processor.org_id = w.org
     processor.messaging_producer = MagicMock(send_message=AsyncMock(return_value=True), send_messages=AsyncMock(return_value=[]))
     listed = app_user("m@x.com", "m")
@@ -531,7 +533,7 @@ async def test_the_configuring_user_reads_through_the_source_account_only_while_
     await processor.on_new_app_users([app_user("sa@x.com", "sa")])
     assert await w.allowed("admin", "own", "public") == set()
 
-    await processor.link_authenticator_to_source_user(APP, "u-admin", "sa@x.com", "src-sa", Connectors.JIRA)
+    await processor.link_authenticator_to_source_user(APP, "u-admin", "sa@x.com", "src-sa", Connectors.JIRA, presence=Presence.UNKNOWN)
     assert await w.allowed("admin", "own", "public") == {"own", "public"}
     assert await processor.get_linked_source_user_id(APP, "u-admin") == "src-sa"      # the account the link points at
     await processor.withdraw_app_user_access(APP, [app_user("sa@x.com", "sa")], drop_grants=True)

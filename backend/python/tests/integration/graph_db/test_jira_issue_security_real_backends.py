@@ -24,6 +24,7 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.connector.source_user_listing import Presence
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -170,7 +171,8 @@ async def new_world(graph: IGraphDBProvider, run: str, org_id: str, connector_id
               "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.BELONGS_TO.value)
         user_ids[name] = user_id
 
-    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+    # the listed-authenticators marker reads empty: no configuring user is listed in Jira
+    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock(list_keys_in_directory=AsyncMock(return_value=[])))
     processor.org_id = org_id
     processor.messaging_producer = AsyncMock()
     processor.messaging_producer.send_messages.side_effect = lambda _topic, messages, **_: [True] * len(messages)
@@ -841,9 +843,9 @@ async def test_credentials_moved_to_another_account_replace_the_link_to_the_earl
 
     dave, alice = await reads(world["user_ids"]["dave"]), await reads(world["user_ids"]["alice"])
     assert alice - dave, "the world must give alice a record dave cannot read"
-    await processor.link_authenticator_to_source_user(world["connector_id"], erin_id, _email("alice", run), PEOPLE["alice"], Connectors.JIRA)
+    await processor.link_authenticator_to_source_user(world["connector_id"], erin_id, _email("alice", run), PEOPLE["alice"], Connectors.JIRA, presence=Presence.UNKNOWN)
     assert await reads(erin_id) == alice
-    await processor.link_authenticator_to_source_user(world["connector_id"], erin_id, _email("dave", run), PEOPLE["dave"], Connectors.JIRA)
+    await processor.link_authenticator_to_source_user(world["connector_id"], erin_id, _email("dave", run), PEOPLE["dave"], Connectors.JIRA, presence=Presence.UNKNOWN)
     assert await reads(erin_id) == dave
     # The account the link points at, as a connector compares it with the one its credentials name now.
     assert await processor.get_linked_source_user_id(world["connector_id"], erin_id) == PEOPLE["dave"]
@@ -876,7 +878,7 @@ async def test_the_configuring_user_reads_through_the_connectors_jira_account_on
 
     assert await reads() == set()
     await processor.link_authenticator_to_source_user(
-        world["connector_id"], erin_id, _email("dave", run), PEOPLE["dave"], Connectors.JIRA)
+        world["connector_id"], erin_id, _email("dave", run), PEOPLE["dave"], Connectors.JIRA, presence=Presence.UNKNOWN)
     assert unleveled <= await reads()
     await processor.withdraw_app_user_access(
         world["connector_id"], [AppUser(app_name=Connectors.JIRA, connector_id=world["connector_id"],
