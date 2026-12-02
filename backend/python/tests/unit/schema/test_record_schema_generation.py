@@ -45,6 +45,7 @@ APPS_PINNED = {
     1: "98a503a14a4e9c5c6c9d7268889bc88f8e0422abf815da390f0252ad88c51fe8",
     2: "cfdd018a2668045ed11c1fe51a478f0d30ad34001e918821299b1909e4a068bf",  # + accessLimit
     3: "de9e7d06d5443e854f89ace5ac894fc527bcba82ac0042f8f03b544d89461257",  # + roleCarriers, roleCarriersComplete, roleCarriersAfter
+    4: "aae66c4a49f862874e1563356442719835fc6c4acb8ac8b905da50ade1c81939",  # + roleCarriersVersion, roleCarriersScan, roleCarriersClaim, roleCarriersClaimUntil
 }
 
 

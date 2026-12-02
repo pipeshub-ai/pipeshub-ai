@@ -207,8 +207,8 @@ from app.services.graph_db.common.utils import (
     KB_LIST_FOLDERS_CAP,
     PATH_MAX_CANDIDATES,
     PERSON_ENTITY_TYPE,
-    PERSON_ROLE_EDGE_TYPES,
     RECORD_UPDATE_DROPPED_FIELDS,
+    ROLE_CARRIERS_CLAIM_TTL_MS,
     TRASH_LIST_OTHER_ROOT_NAMES,
     TRASH_STATE_FIELDS,
     TRASHED_EXTERNAL_ID_PREFIX,
@@ -231,7 +231,9 @@ from app.services.graph_db.common.utils import (
     record_incarnation_write,
     record_taxonomy_refs,
     restore_items,
+    role_carrier_edge_types,
     role_carrier_probes,
+    role_carriers_version,
     select_canonical_chain_names,
     soft_delete_request_result,
     soft_delete_result,
@@ -969,6 +971,14 @@ _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
 # The file-type re-queue's paging index, created by ensure_schema.
 _UNSUPPORTED_PAGE_INDEX = "record_connector_status_id"
 _UNSUPPORTED_PAGE_HINT = "USING INDEX r:Record(connectorId, indexingStatus, id)"
+# The role-carrier backfill's paging index (record_connector_id_key, created by ensure_schema). With orgId also
+# filtered, the planner may take the org's index and sort every record of the org for each page.
+_ROLE_CARRIER_PAGE_INDEX = "record_connector_id_key"
+_ROLE_CARRIER_PAGE_HINT = "USING INDEX r:Record(connectorId, id)"
+# One property of the connector node per pair, ``roleCarrier:RECORD_TYPE:EDGE_TYPE``: a writer sets only the
+# properties of its own pairs, so two writers never overwrite each other's (a list would be read, extended and
+# written back, and the later write would drop the other's pairs).
+_ROLE_CARRIER_PREFIX = "roleCarrier:"
 
 
 def _record_ids_by_type_page(hint: str) -> str:
@@ -1169,6 +1179,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         self._kh_scope_untrusted: set[str] = set()
         # The hinted indexes being read without, so each is logged once.
         self._hint_indexes_missing: set[str] = set()
+        # Who holds this process's claim on a connector's role-carrier backfill.
+        self._role_carrier_owner = uuid.uuid4().hex
         self._unique_id_verified: set[str] = set()
 
 
@@ -3549,10 +3561,10 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 key = (edge["from_label"], edge["to_label"], edge["edge_type"])
                 grouped_edges[key].append(edge)
 
-            probes = role_carrier_probes(written)
-            if probes and transaction is None:
-                # Committed on their own, the edges must never outlive a missing pair: an extra pair only widens recall.
-                await self.client.execute_query(self._NOTE_ROLE_CARRIERS, parameters={"probes": probes}, txn_id=None)
+            # First, whether or not the transaction is a real one (NEO4J_EXPLICIT_TRANSACTIONS=false makes every statement
+            # commit on its own): a stop between the two leaves an extra pair, which only widens recall, and never an
+            # edge whose pair is missing. A record this transaction wrote is visible to the note, which runs in it.
+            await self._note_role_carriers(role_carrier_probes(written), transaction)
 
             # Process each group separately
             for (from_label, to_label, _edge_type), group_edges in grouped_edges.items():
@@ -3569,12 +3581,6 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     query,
                     parameters={"edges": group_edges},
                     txn_id=transaction
-                )
-
-            if probes and transaction is not None:
-                # In the edges' transaction, so a record it created is visible and a rollback takes the note too.
-                await self.client.execute_query(
-                    self._NOTE_ROLE_CARRIERS, parameters={"probes": probes}, txn_id=transaction,
                 )
 
             self.logger.debug(
@@ -26274,17 +26280,45 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
     # A connector node is written only when a pair is new: one lock per connector
     # taken on every edge batch would queue all of its sync transactions.
-    _NOTE_ROLE_CARRIERS = """
+    _NEW_ROLE_CARRIERS = """
     UNWIND $probes AS p
     MATCH (r:Record {id: p.rid})
     WITH r.connectorId AS app_id, r.recordType + ':' + p.edge AS carrier
     WHERE app_id IS NOT NULL AND carrier IS NOT NULL
     WITH app_id, collect(DISTINCT carrier) AS carriers
     MATCH (a:App {id: app_id})
-    WITH a, [c IN carriers WHERE NOT c IN coalesce(a.roleCarriers, [])] AS added
+    WITH a.id AS app, [c IN carriers WHERE a[$prefix + c] IS NULL] AS added
     WHERE size(added) > 0
-    SET a.roleCarriers = coalesce(a.roleCarriers, []) + added
+    RETURN app, added
     """
+    # Sets only the properties of the pairs it was given (``+=``), so a concurrent writer's pairs stay.
+    _ADD_ROLE_CARRIERS = """
+    UNWIND $notes AS n
+    MATCH (a:App {id: n.app})
+    SET a += n.props
+    """
+
+    async def _note_role_carriers(self, probes: list[dict[str, str]], transaction: str | None) -> None:
+        """Add the record-type and role pairs *probes* bring to their connectors.
+
+        One read of what is new (the common answer is nothing, and then nothing is written, so an ordinary batch
+        never locks the connector), then one write of exactly those pairs as properties of their own: it never
+        reads a set and writes it back, so concurrent writers cannot lose each other's pairs.
+        """
+        if not probes:
+            return
+        notes = await self.client.execute_query(
+            self._NEW_ROLE_CARRIERS, parameters={"probes": probes, "prefix": _ROLE_CARRIER_PREFIX}, txn_id=transaction,
+        )
+        if not notes:
+            return
+        await self.client.execute_query(
+            self._ADD_ROLE_CARRIERS,
+            parameters={"notes": [
+                {"app": n["app"], "props": {f"{_ROLE_CARRIER_PREFIX}{c}": True for c in n["added"]}} for n in notes
+            ]},
+            txn_id=transaction,
+        )
 
     # An app of ``$org_id``: its stamped org, or for one written before apps carried one, the org's edge to it.
     _APP_OF_ORG = (
@@ -26298,29 +26332,24 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         rows = await self.client.execute_query(
             f"""
             MATCH (a:App) WHERE a.id IN $app_ids AND {self._APP_OF_ORG}
-            RETURN a.id AS id, a.roleCarriersComplete = true AS complete, coalesce(a.roleCarriers, []) AS carriers
+            RETURN a.id AS id, a.roleCarriersVersion AS version,
+                   [k IN keys(a) WHERE k STARTS WITH $prefix | substring(k, size($prefix))] AS carriers
             """,
-            parameters={"app_ids": list(app_ids), "org_id": org_id},
+            parameters={"app_ids": list(app_ids), "org_id": org_id, "prefix": _ROLE_CARRIER_PREFIX},
         )
-        return {r["id"]: frozenset(r["carriers"]) if r["complete"] else None for r in rows or []}
+        version = role_carriers_version()
+        return {r["id"]: frozenset(r["carriers"]) if r["version"] == version else None for r in rows or []}
 
-    async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool:
-        """See :meth:`IGraphDBProvider.backfill_role_carriers`."""
-        rows = await self.client.execute_query(
-            f"MATCH (a:App {{id: $app_id}}) WHERE {self._APP_OF_ORG} "
-            "RETURN a.roleCarriersAfter AS after, a.roleCarriersComplete = true AS done",
-            parameters={"app_id": app_id, "org_id": org_id},
-        )
-        if not rows or rows[0]["done"]:
-            return True
-        after = rows[0]["after"]
-        # Two variants, like build_entity_index_source_page_cypher: an `$after IS NULL OR` predicate would stop the
-        # planner range-scanning on id.
-        rows = await self.client.execute_query(
-            f"""
+    @staticmethod
+    def _role_carrier_page(hint: str) -> str:
+        # A seek of record_connector_id_key in its order, stopping at the limit; ORDER BY names the index's properties in
+        # sequence, or Neo4j sorts. "" rather than null for the first page: a composite index needs a predicate on each
+        # of its properties.
+        return f"""
             MATCH (r:Record)
-            WHERE r.orgId = $org_id AND r.connectorId = $app_id{" AND r.id > $after" if after else ""}
-            WITH r ORDER BY r.id LIMIT $limit
+            {hint}
+            WHERE r.connectorId = $app_id AND r.id > $after AND r.orgId = $org_id
+            WITH r ORDER BY r.connectorId, r.id LIMIT $limit
             WITH collect(r) AS page
             CALL {{
               WITH page
@@ -26329,19 +26358,76 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
               WHERE e.edgeType IN $edges
               RETURN collect(DISTINCT r.recordType + ':' + e.edgeType) AS carriers
             }}
+            RETURN carriers, size(page) AS size, last([r IN page | r.id]) AS last_id
+            """
+
+    async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
+        """See :meth:`IGraphDBProvider.backfill_role_carriers`."""
+        version = role_carriers_version()
+        limit = max(1, int(limit))
+        # The node's write lock is taken first (the idiom of the taxonomy sweep), so what is read after it is what the
+        # last writer committed: two processes claiming at once cannot both read the claim as free.
+        claimed = await self.client.execute_query(
+            f"""
             MATCH (a:App {{id: $app_id}}) WHERE {self._APP_OF_ORG}
-            WITH a, carriers, size(page) < $limit AS done, last([r IN page | r.id]) AS last_id
-            SET a.roleCarriers = coalesce(a.roleCarriers, []) + [c IN carriers WHERE NOT c IN coalesce(a.roleCarriers, [])],
-                a.roleCarriersAfter = CASE WHEN done THEN null ELSE last_id END,
-                a.roleCarriersComplete = CASE WHEN done THEN true ELSE a.roleCarriersComplete END
-            RETURN done
+            SET a._LOCK_ = true
+            REMOVE a._LOCK_
+            WITH a, timestamp() AS now
+            WITH a, now, coalesce(a.roleCarriersVersion = $version, false) AS done,
+                 (a.roleCarriersClaim IS NULL OR a.roleCarriersClaim = $owner
+                  OR coalesce(a.roleCarriersClaimUntil, 0) <= now) AS free
+            FOREACH (_ IN CASE WHEN free AND NOT done THEN [1] ELSE [] END |
+                SET a.roleCarriersClaim = $owner, a.roleCarriersClaimUntil = now + $ttl)
+            RETURN done, free, CASE WHEN a.roleCarriersScan = $version THEN a.roleCarriersAfter END AS after
+            """,
+            parameters={"app_id": app_id, "org_id": org_id, "owner": self._role_carrier_owner,
+                        "version": version, "ttl": ROLE_CARRIERS_CLAIM_TTL_MS},
+        )
+        if not claimed:
+            return True
+        if claimed[0]["done"]:
+            return True
+        if not claimed[0]["free"]:
+            return None
+        rows = await self._execute_hinted(
+            self._role_carrier_page(_ROLE_CARRIER_PAGE_HINT),
+            self._role_carrier_page(""),
+            {"org_id": org_id, "app_id": app_id, "after": claimed[0]["after"] or "", "limit": limit,
+             "edges": role_carrier_edge_types()},
+            None,
+            index=_ROLE_CARRIER_PAGE_INDEX,
+        )
+        page = (rows or [{}])[0]
+        done = int(page.get("size") or 0) < limit
+        # Written only by the claim's owner, and only forward: a page that another run has already passed adds its
+        # pairs (they are true) and leaves the cursor where it is.
+        written = await self.client.execute_query(
+            f"""
+            MATCH (a:App {{id: $app_id}}) WHERE {self._APP_OF_ORG}
+            SET a._LOCK_ = true
+            REMOVE a._LOCK_
+            WITH a, timestamp() AS now
+            WITH a, now, (a.roleCarriersClaim = $owner AND coalesce(a.roleCarriersClaimUntil, 0) > now) AS mine,
+                 (coalesce(a.roleCarriersScan, '') <> $version OR a.roleCarriersAfter IS NULL
+                  OR a.roleCarriersAfter < $last OR $done) AS forward
+            FOREACH (_ IN CASE WHEN mine THEN [1] ELSE [] END | SET a += $props)
+            FOREACH (_ IN CASE WHEN mine AND forward THEN [1] ELSE [] END |
+                SET a.roleCarriersScan = $version,
+                    a.roleCarriersAfter = CASE WHEN $done THEN null ELSE $last END,
+                    a.roleCarriersVersion = CASE WHEN $done THEN $version ELSE a.roleCarriersVersion END,
+                    a.roleCarriersClaim = CASE WHEN $done THEN null ELSE $owner END,
+                    a.roleCarriersClaimUntil = CASE WHEN $done THEN null ELSE now + $ttl END)
+            RETURN mine, forward
             """,
             parameters={
-                "org_id": org_id, "app_id": app_id, "after": after, "limit": max(1, int(limit)),
-                "edges": sorted(PERSON_ROLE_EDGE_TYPES),
+                "app_id": app_id, "org_id": org_id, "owner": self._role_carrier_owner, "version": version,
+                "ttl": ROLE_CARRIERS_CLAIM_TTL_MS, "done": done, "last": page.get("last_id"),
+                "props": {f"{_ROLE_CARRIER_PREFIX}{c}": True for c in page.get("carriers") or []},
             },
         )
-        return not rows or bool(rows[0]["done"])
+        if not written or not written[0]["mine"]:
+            return None
+        return done and bool(written[0]["forward"])
 
     @staticmethod
     def _record_query_linked(match: str, item: str, decides: str | None) -> str:
@@ -27075,13 +27161,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 MERGE (from)-[r:{rel} {{edgeType: edge.props.edgeType}}]->(to)
                 SET r = edge.props
             }}""")
-        probes = role_carrier_probes(edges)
-        if probes:
-            # As batch_create_entity_relations notes them: the recall check trusts a connector's carriers once its
-            # backfill is done, so a pair first written here must reach them, in this statement and its rollback.
-            parameters["probes"] = probes
-            creates.append(f"""
-            CALL {{{self._NOTE_ROLE_CARRIERS}}}""")
+        # As batch_create_entity_relations notes them, and before the statement that writes the edges: the recall
+        # check trusts a connector's carriers once its backfill is done, so a pair first written here must reach them.
+        await self._note_role_carriers(role_carrier_probes(edges), transaction)
         # One statement: a failure in the creates rolls the delete back, whatever NEO4J_EXPLICIT_TRANSACTIONS says.
         await self.client.execute_query(
             f"""

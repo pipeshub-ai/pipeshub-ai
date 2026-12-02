@@ -6102,10 +6102,15 @@ class IGraphDBProvider(ABC):
         Batch create entity relation edges.
 
         A person-role edge also adds its record's type and role to the
-        connector's set that ``get_role_carriers`` reads. A ``transaction``
-        needs to write only the edges' own collection for that: a store that
-        cannot write the connector in it notes the pair on its own before the
-        call returns, so a rollback can leave an extra pair but never drop one.
+        connector's set that ``get_role_carriers`` reads. The pair is noted
+        before the edge is written, in ``transaction`` where it can write the
+        connector, otherwise on its own before the call returns: a rollback or
+        a stop in between can leave an extra pair but never an edge whose pair
+        is missing. Noting only adds the pair it was given, so concurrent writers
+        of one connector never lose each other's pairs. Where the store would
+        write an edge for a record it cannot read (ArangoDB), such a
+        person-role edge fails the call (``GraphWriteError``) before any edge
+        of the batch is written, since its pair could not be noted.
 
         Args:
             edges (List[Dict]): List of edge data
@@ -9521,27 +9526,36 @@ class IGraphDBProvider(ABC):
         person role, as ``"RECORD_TYPE:EDGE_TYPE"`` strings.
 
         The set is exact once ``backfill_role_carriers`` has paged through
-        the connector: ``batch_create_entity_relations`` adds a pair the first
+        the connector under the current person-role edge types and writer
+        protocol (``common.utils.role_carriers_version``, kept on the
+        connector as ``roleCarriersVersion``): the writers add a pair the first
         time an edge of that type reaches a record of that type, and nothing
-        removes one. Before that the value is None (not known); a connector
-        with no node is left out.
+        removes one. Before that, and whenever the stored version is not the
+        current one (a connector completed under other edge types), the value
+        is None (not known); a connector with no node is left out.
         """
         pass
 
     @abstractmethod
-    async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool:
+    async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
         """One page of the backfill: add the pairs the person edges of the
         connector's next ``limit`` records carry (by id, after the cursor its
-        node keeps in ``roleCarriersAfter``), then move the cursor, or, once
-        a page comes back short, clear it and mark the set exact. Returns
-        whether the set is exact, True too for a connector with no node.
+        node keeps, which belongs to the version it was read for), then move
+        the cursor, or, once a page comes back short, clear it and mark the
+        set exact for the current version. Returns True when the set is
+        exact (True too for a connector with no node), False when more pages
+        remain, and None when another process holds the connector's backfill
+        (a claim with an owner and a time limit on the connector node, taken
+        at the first page and renewed with each): ask again later.
 
         One page is one bounded read, so a connector of any size is
         backfilled in steps that each fit a store timeout, and a backfill
-        stopped anywhere resumes where it stopped. Safe beside concurrent
-        writes and beside another backfill of the same connector: every
-        step only adds, and a cursor a racing page moves back re-reads
-        records whose pairs are already in."""
+        stopped anywhere resumes where it stopped (the claim of a stopped
+        process runs out). Safe beside concurrent writes and beside another
+        process backfilling the same connector: the writers and the backfill
+        only add pairs, each as a write of its own that never replaces
+        another's, and the cursor is written only by the claim's owner and
+        only forward."""
         pass
 
     @abstractmethod

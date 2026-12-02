@@ -61,6 +61,7 @@ from app.edition import extra_node_collections
 from app.exceptions.graph_db_exceptions import (
     GraphLockUnavailableError,
     GraphQueryError,
+    GraphWriteError,
     PermissionVerificationUnavailableError,
     RecordSchemaNarrowError,
 )
@@ -250,8 +251,8 @@ from app.services.graph_db.common.utils import (
     KB_LIST_FOLDERS_CAP,
     KB_MAX_FOLDER_DEPTH,
     PERSON_ENTITY_TYPE,
-    PERSON_ROLE_EDGE_TYPES,
     RECORD_UPDATE_DROPPED_FIELDS,
+    ROLE_CARRIERS_CLAIM_TTL_MS,
     SOFT_DELETE_CHUNK,
     TRASH_LIST_OTHER_ROOT_NAMES,
     TRASH_STATE_FIELDS,
@@ -275,7 +276,9 @@ from app.services.graph_db.common.utils import (
     record_status_field,
     record_update_doc,
     restore_items,
+    role_carrier_edge_types,
     role_carrier_probes,
+    role_carriers_version,
     select_canonical_chain_names,
     soft_delete_request_result,
     soft_delete_result,
@@ -1230,6 +1233,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         self.logger = logger
         self.config_service = config_service
         self.http_client: ArangoHTTPClient | None = None
+        # Who holds this process's claim on a connector's role-carrier backfill.
+        self._role_carrier_owner = uuid.uuid4().hex
         # The skills collections' schema guards for the current client (start and poll only), by collection name.
         self._skill_schema_guards: dict[str, RecordSchemaGuard] = {}
         # The walk index's actual name, found by its fields (is_trash_walk_index_ready).
@@ -5072,15 +5077,11 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # Translate edges from generic format to ArangoDB format
             arango_edges = self._translate_edges_to_arango(edges)
 
-            probes = role_carrier_probes(arango_edges)
-            if probes and transaction is None:
-                # Committed on their own, the edges must never outlive a missing pair: an extra pair only widens recall.
-                await self._note_role_carriers(probes, None)
+            # First, so the edges never outlive a missing pair: an extra pair only widens recall. A record the
+            # transaction wrote is visible to the note, which reads in it.
+            await self._note_role_carriers(role_carrier_probes(arango_edges), transaction)
 
             results = await self._upsert_entity_relations(arango_edges, "UPDATE edge", transaction)
-
-            if probes and transaction is not None:
-                await self._note_role_carriers(probes, transaction)
 
             self.logger.debug(
                 f"✅ Successfully created {len(results)} entity relation edges."
@@ -24458,22 +24459,32 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
     # A connector document is written only when a pair is new: one write per
     # connector on every edge batch would make its sync transactions conflict.
+    # ``missing`` is every record the probes name that the read cannot see: its pair cannot be noted, and the edge
+    # that names it must not be written without one.
     _NEW_ROLE_CARRIERS = """
-    FOR p IN @probes
-        LET r = DOCUMENT(CONCAT("records/", p.rid))
-        FILTER r != null AND r.connectorId != null AND r.recordType != null
-        COLLECT app_id = r.connectorId INTO carriers = CONCAT(r.recordType, ":", p.edge)
-        LET a = DOCUMENT(CONCAT("apps/", app_id))
-        FILTER a != null
-        LET added = MINUS(UNIQUE(carriers), a.roleCarriers || [])
-        FILTER LENGTH(added) > 0
+    LET resolved = (
+        FOR p IN @probes
+            LET r = DOCUMENT(CONCAT("records/", p.rid))
+            RETURN {
+                rid: p.rid, seen: r != null, app: r.connectorId,
+                pair: (r != null AND r.recordType != null) ? CONCAT(r.recordType, ":", p.edge) : null
+            }
+    )
+    LET notes = (
+        FOR x IN resolved
+            FILTER x.app != null AND x.pair != null
+            COLLECT app_id = x.app INTO pairs = x.pair
+            LET a = DOCUMENT(CONCAT("apps/", app_id))
+            FILTER a != null
+            LET added = MINUS(UNIQUE(pairs), a.roleCarriers || [])
+            FILTER LENGTH(added) > 0
+            RETURN {app: app_id, added}
+    )
+    RETURN {missing: UNIQUE(FOR x IN resolved FILTER NOT x.seen RETURN x.rid), notes}
     """
-    _NOTE_ROLE_CARRIERS = _NEW_ROLE_CARRIERS + """
-        UPDATE a WITH {roleCarriers: APPEND(a.roleCarriers || [], added, true)} IN apps
-    """
-    _LIST_ROLE_CARRIERS = _NEW_ROLE_CARRIERS + """
-        RETURN {app: app_id, added}
-    """
+    # The pairs are added to what the document holds when the write runs. A concurrent writer's committed change to
+    # the same document makes this write fail with errorNum 1200 (a write-write conflict) instead of overwriting it:
+    # outside a transaction ``execute_aql`` runs it again, which reads the set again.
     _ADD_ROLE_CARRIERS = """
     FOR n IN @notes
         LET a = DOCUMENT(CONCAT("apps/", n.app))
@@ -24488,21 +24499,31 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
         The pairs are read in the edges' transaction, where a record it created
         is visible. Where that transaction may write ``apps`` the note is
-        written in it too, so a rollback takes it with the edges. Otherwise it
-        is written on its own before the caller commits: a transaction that
-        registered only the edges can still write them, and a rollback then
-        leaves an extra pair, which only widens what ``get_role_carriers``
-        reports. A missing pair is what would hide records, and a transaction
-        that commits after this returns never leaves one.
+        written in it too, so a rollback takes it with the edges. A transaction
+        the client did not register (or no longer tracks) is taken as unable to:
+        ArangoDB refuses a write to a collection a stream transaction did not
+        register (errorNum 1652). Then the note is written on its own before the
+        caller commits, and a rollback leaves an extra pair, which only widens
+        what ``get_role_carriers`` reports. A missing pair is what would hide
+        records, and a transaction that commits after this returns never leaves one.
+
+        A record the read cannot see has no connector to note, and an edge written
+        for it would leave its pair missing for good, so the batch fails instead.
         """
-        apps = CollectionNames.APPS.value
-        writes = self.http_client.transaction_writes(transaction) if transaction else None
-        if writes is None or apps in writes:
-            await self.http_client.execute_aql(self._NOTE_ROLE_CARRIERS, {"probes": probes}, txn_id=transaction)
+        if not probes:
             return
-        notes = await self.http_client.execute_aql(self._LIST_ROLE_CARRIERS, {"probes": probes}, txn_id=transaction)
-        if notes:
-            await self.http_client.execute_aql(self._ADD_ROLE_CARRIERS, {"notes": notes})
+        found = await self.http_client.execute_aql(self._NEW_ROLE_CARRIERS, {"probes": probes}, txn_id=transaction)
+        answer = (found or [{}])[0] or {}
+        if answer.get("missing"):
+            raise GraphWriteError("a person-role edge names a record the graph cannot read yet")
+        notes = answer.get("notes")
+        if not notes:
+            return
+        writes = self.http_client.transaction_writes(transaction) if transaction else None
+        in_transaction = writes is not None and CollectionNames.APPS.value in writes
+        await self.http_client.execute_aql(
+            self._ADD_ROLE_CARRIERS, {"notes": notes}, txn_id=transaction if in_transaction else None,
+        )
 
     # An app of ``@org_id``: its stamped org, or for one written before apps carried one, the org's edge to it.
     _APP_OF_ORG = (
@@ -24516,24 +24537,50 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         rows = await self.http_client.execute_aql(
             f"""
             FOR a IN @@apps FILTER a._key IN @app_ids AND {self._APP_OF_ORG}
-                RETURN {{id: a._key, complete: a.roleCarriersComplete == true, carriers: a.roleCarriers || []}}
+                RETURN {{id: a._key, version: a.roleCarriersVersion, carriers: a.roleCarriers || []}}
             """,
             {"@apps": CollectionNames.APPS.value, "app_ids": list(app_ids), "org_id": org_id},
         )
-        return {r["id"]: frozenset(r["carriers"]) if r["complete"] else None for r in rows or []}
+        version = role_carriers_version()
+        return {r["id"]: frozenset(r["carriers"]) if r["version"] == version else None for r in rows or []}
 
-    async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool:
+    # Takes the connector's backfill when no other process holds it (or its hold has run out) and it is not done.
+    # Two claims at once: the later write finds the document changed since it read it, fails with errorNum 1200, and
+    # runs again, now reading the claim as held.
+    _CLAIM_ROLE_CARRIERS = f"""
+    FOR a IN @@apps
+        FILTER a._key == @app_id AND {_APP_OF_ORG}
+            AND a.roleCarriersVersion != @version
+            AND (a.roleCarriersClaim == null OR a.roleCarriersClaim == @owner
+                 OR NOT_NULL(a.roleCarriersClaimUntil, 0) <= DATE_NOW())
+        UPDATE a WITH {{roleCarriersClaim: @owner, roleCarriersClaimUntil: DATE_NOW() + @ttl}} IN @@apps
+        RETURN {{after: OLD.roleCarriersScan == @version ? OLD.roleCarriersAfter : null}}
+    """
+    _ROLE_CARRIER_STATE = f"""
+    FOR a IN @@apps FILTER a._key == @app_id AND {_APP_OF_ORG}
+        RETURN {{done: a.roleCarriersVersion == @version}}
+    """
+
+    async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
         """See :meth:`IGraphDBProvider.backfill_role_carriers`."""
         apps = CollectionNames.APPS.value
-        rows = await self.http_client.execute_aql(
-            f"FOR a IN @@apps FILTER a._key == @app_id AND {self._APP_OF_ORG} "
-            "RETURN {after: a.roleCarriersAfter, done: a.roleCarriersComplete == true}",
-            {"@apps": apps, "app_id": app_id, "org_id": org_id},
+        version = role_carriers_version()
+        limit = max(1, int(limit))
+        claimed = await self.http_client.execute_aql(
+            self._CLAIM_ROLE_CARRIERS,
+            {"@apps": apps, "app_id": app_id, "org_id": org_id, "owner": self._role_carrier_owner,
+             "version": version, "ttl": ROLE_CARRIERS_CLAIM_TTL_MS},
         )
-        if not rows or rows[0]["done"]:
-            return True
-        after = rows[0]["after"]
+        if not claimed:
+            # No such app, a finished one (both: nothing to do), or another process holds it.
+            state = await self.http_client.execute_aql(
+                self._ROLE_CARRIER_STATE, {"@apps": apps, "app_id": app_id, "org_id": org_id, "version": version},
+            )
+            return None if state and not state[0]["done"] else True
+        after = claimed[0]["after"]
         # Two variants, like build_entity_index_source_page_aql, so the page reads the key range it needs.
+        # The pairs and the cursor are written only if the claim is still ours when the write runs, and the cursor only
+        # moves forward.
         rows = await self.http_client.execute_aql(
             f"""
             LET page = (
@@ -24551,23 +24598,39 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         RETURN CONCAT(r.recordType, ":", e.edgeType)
             )
             LET done = LENGTH(page) < @limit
+            LET last = LAST(page)._key
             LET a = DOCUMENT(@@apps, @app_id)
             FILTER a != null AND {self._APP_OF_ORG}
-            UPDATE a WITH {{
-                roleCarriers: UNION_DISTINCT(a.roleCarriers || [], carriers),
-                roleCarriersAfter: done ? null : LAST(page)._key,
-                roleCarriersComplete: done ? true : a.roleCarriersComplete
-            }} IN @@apps
-            RETURN done
+            LET now = DATE_NOW()
+            LET mine = a.roleCarriersClaim == @owner AND NOT_NULL(a.roleCarriersClaimUntil, 0) > now
+            LET forward = done OR NOT_NULL(a.roleCarriersScan, "") != @version OR a.roleCarriersAfter == null
+                OR a.roleCarriersAfter < last
+            LET patch = mine ? MERGE(
+                {{roleCarriers: UNION_DISTINCT(a.roleCarriers || [], carriers)}},
+                forward ? {{
+                    roleCarriersScan: @version,
+                    roleCarriersAfter: done ? null : last,
+                    roleCarriersVersion: done ? @version : a.roleCarriersVersion,
+                    roleCarriersClaim: done ? null : @owner,
+                    roleCarriersClaimUntil: done ? null : now + @ttl
+                }} : {{}}
+            ) : null
+            LET written = (FOR p IN (patch == null ? [] : [patch]) UPDATE a WITH p IN @@apps RETURN 1)
+            RETURN {{mine, forward, done}}
             """,
             {
                 "@records": CollectionNames.RECORDS.value, "@relations": CollectionNames.ENTITY_RELATIONS.value,
                 "@apps": apps, "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
-                "org_id": org_id, "app_id": app_id, "limit": max(1, int(limit)),
-                "edges": sorted(PERSON_ROLE_EDGE_TYPES), **({"after": after} if after else {}),
+                "org_id": org_id, "app_id": app_id, "limit": limit, "owner": self._role_carrier_owner,
+                "version": version, "ttl": ROLE_CARRIERS_CLAIM_TTL_MS,
+                "edges": role_carrier_edge_types(), **({"after": after} if after else {}),
             },
         )
-        return not rows or bool(rows[0])
+        if not rows:
+            return True
+        if not rows[0]["mine"]:
+            return None
+        return bool(rows[0]["done"] and rows[0]["forward"])
 
     async def get_record_query_rows(
         self,

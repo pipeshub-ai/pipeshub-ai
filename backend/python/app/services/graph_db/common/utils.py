@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -396,6 +397,27 @@ def role_carrier_probes(edges: Iterable[dict[str, Any]]) -> list[dict[str, str]]
         if record_id:
             seen.setdefault((record_id, edge_type), {"rid": record_id, "edge": edge_type})
     return list(seen.values())
+
+
+# What a connector's ``RECORD_TYPE:EDGE_TYPE`` set was computed under (``docs/record-query.md``, "Role carriers"). The set
+# is exact for the person-role edge types and the writer protocol it was backfilled under, and for nothing else: a
+# connector whose stored version differs reads as pending and is backfilled again. Raise the protocol number when a
+# writer starts noting something it did not before, or stops.
+ROLE_CARRIERS_WRITER_PROTOCOL = 1
+# How long a backfill claim on a connector holds without being renewed; a page is far shorter, so only a stopped
+# process leaves one to expire.
+ROLE_CARRIERS_CLAIM_TTL_MS = 120_000
+
+
+def role_carrier_edge_types() -> list[str]:
+    """The edge types the backfill and the writers note, in a fixed order."""
+    return sorted(PERSON_ROLE_EDGE_TYPES)
+
+
+def role_carriers_version() -> str:
+    """A stable hash of the person-role edge-type set and the writer protocol."""
+    basis = f"{ROLE_CARRIERS_WRITER_PROTOCOL}|{','.join(role_carrier_edge_types())}"
+    return hashlib.sha256(basis.encode()).hexdigest()[:16]
 
 
 _FULL_ADDRESS = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s.]+")

@@ -164,6 +164,7 @@ _MAP_SET = re.compile(r"\bSET\s+(?:[^\n]*?,\s*)?(\w+)\s*(\+=|=)\s*(\$\w+|\w+\.\w
 MAPS_OF_ITS_OWN = {
     "_move_stub_edges_query": "a user stub's edges, moved with their own properties",
     "_record_group_link_cypher": "a map of timestamps the method builds",
+    "backfill_role_carriers": "an App's role carrier properties, named by the method (roleCarrier:RECORD_TYPE:EDGE_TYPE)",
     "batch_create_entity_relations": "entity relation edges",
     "create_organization_if_absent": "Organization nodes",
     "ensure_app_membership": "a principal's edge to an App",
@@ -240,7 +241,6 @@ NO_DOCUMENT_HANDED_OUT = {
     "get_team_permissions_and_owner_count": "Teams nodes and permission edges",
     "delete_all_edges_for_node": "returns counts",
     "hard_delete_agent": "agent nodes and edges: returns counts",
-    "backfill_role_carriers": "returns whether the backfill is done",
     "get_person_nodes": "returns rows of named fields of User and Person nodes",
 }
 
