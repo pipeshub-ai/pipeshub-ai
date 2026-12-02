@@ -175,3 +175,44 @@ describe('an id inside an otherwise readable sentence', () => {
     expect(getUserFacingErrorMessage(new Error('Name is required.'), FALLBACK)).toBe('Name is required.');
   });
 });
+
+describe('an id whose removal would not leave a readable sentence', () => {
+  const UUID = '3f2a9c1e-8b7d-4e6f-9a0b-1c2d3e4f5a6b';
+  const OID = '65f1c2ab9e4d7a3b1c0d8e2f';
+
+  it.each([
+    ['an id inside a URL path', `Cannot GET /api/v1/records/${UUID}/stream`],
+    ['an id inside a query string', `Not found: /api/v1/kb?recordId=${OID}`],
+    ['an id glued to a file name', `Could not open ${OID}.json`],
+    ['two ids joined by "and"', `Shared with ${UUID} and ${OID}`],
+    ['an id that was the object of a word mid-sentence', `Moved to ${UUID} yesterday`],
+    ['a single word left', `Invalid ${UUID}`],
+  ])('replaces %s with the caller\'s fallback', (_label, message) => {
+    expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(FALLBACK);
+  });
+
+  it('drops a dangling word before a sentence end that is not the last one', () => {
+    expect(getUserFacingErrorMessage(new Error(`No access to ${UUID}. Ask the owner for access.`), FALLBACK)).toBe(
+      'No access. Ask the owner for access.',
+    );
+  });
+
+  it('leaves the words of a later sentence as they are', () => {
+    expect(
+      getUserFacingErrorMessage(new Error(`Record ${OID} is locked. Ask an admin to turn it on.`), FALLBACK),
+    ).toBe('Record is locked. Ask an admin to turn it on.');
+  });
+});
+
+describe('technical text the old filter caught and the class-name pattern must still catch', () => {
+  it.each([
+    ['a sentence that opens with "Exception"', 'Exception occurred while processing the request'],
+    ['an ArangoDB driver error', 'Error creating collection: [HTTP 409][ERR 1210] unique constraint violated'],
+    [
+      'an ArangoDB driver error naming an id',
+      'Failed to fetch record 3f2a9c1e-8b7d-4e6f-9a0b-1c2d3e4f5a6b: [HTTP 404][ERR 1202] document not found',
+    ],
+  ])('replaces %s with the caller\'s fallback', (_label, message) => {
+    expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(FALLBACK);
+  });
+});

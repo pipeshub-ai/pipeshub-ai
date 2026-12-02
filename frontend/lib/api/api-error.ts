@@ -417,6 +417,10 @@ const TECHNICAL_MESSAGE_PATTERNS: RegExp[] = [
   // starts with the word ("Error setting smtp config") is written for a reader.
   /^(?:[A-Za-z_]\w*\.)*[A-Za-z_]*(?:Error|Exception)\s*[:(]/,
   /\b(KeyError|TypeError|ValueError|AttributeError|NoneType|undefined is not)\b/,
+  // A sentence that opens with the word "Exception" is a log line, not a reply.
+  /^[A-Za-z_]*Exception\b/,
+  // The ArangoDB driver's own error: "[HTTP 404][ERR 1202] document not found".
+  /\[ERR \d+\]/,
   // Stack frames: Python's `File "x.py", line 3` and JavaScript's `at fn (x.js:1:2)`.
   /File "[^"]*", line \d+/,
   /^\s*at\s.*:\d+:\d+\)?\s*$/m,
@@ -437,34 +441,50 @@ function looksTechnical(message: string): boolean {
   return TECHNICAL_MESSAGE_PATTERNS.some((pattern) => pattern.test(message));
 }
 
-// A UUID or a Mongo ObjectId, with the quotes or brackets around it and an
-// "id"/"with id" label in front of it.
+// A UUID or a Mongo ObjectId, with the quotes or brackets around it, an
+// "id"/"with id" label in front of it, and the word it may be the object of
+// ("to", "with", "and", ...), captured so the caller can tell whether the
+// sentence still reads without it.
 const ID_IN_TEXT =
-  /\s*[([]?(?:\b(?:with\s+)?id\b\s*[:=#]?\s*)?[`'"]?\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24})\b[`'")\]]?/gi;
+  /(\s+(?:to|for|of|in|on|from|with|by|at|the|a|an|and|or)\b)?\s*[([]?(\b(?:with\s+)?id\b\s*[:=#]?\s*)?[`'"]?\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24})\b[`'")\]]?/gi;
 
-// What an id taken off the end can leave dangling: "No access to" -> "No access".
-const DANGLING_END = /\s+(?:to|for|of|in|on|from|with|by|at|the|a|an)\s*$/i;
+// Next to an id, these make it part of a path, a key or a file name
+// ("/records/<id>/stream", "recordId=<id>", "<id>.json"), not a word of the sentence.
+const GLUED_BEFORE = /[\w/\\=&?#@%+.-]/;
+const GLUED_AFTER = /^(?:[\w/\\=&?#@%+-]|\.\w)/;
 
 /**
  * The sentence without the ids in it: "Agent 3f2a…-… not found" reads
  * "Agent not found". An id means nothing to the reader, but the words around
- * it often do, so only the id goes.
+ * it often do, so only the id goes. Empty when what is left would not read as
+ * a sentence: an id inside a path or key, an id that was the object of a word
+ * in the middle of a clause ("Moved to <id> yesterday"), or a single word.
  */
 export function withoutIds(message: string): string {
-  const masked = message.replace(ID_IN_TEXT, '');
+  let unreadable = false;
+  const masked = message.replace(
+    ID_IN_TEXT,
+    (match: string, word: string | undefined, label: string | undefined, offset: number, whole: string) => {
+      const before = offset > 0 && !/^\s/.test(match) ? whole[offset - 1] : '';
+      const rest = whole.slice(offset + match.length);
+      if ((before && GLUED_BEFORE.test(before)) || GLUED_AFTER.test(rest)) unreadable = true;
+      // "with id <id>" is a label, not a word the id is the object of.
+      const governed = word && !(label && /^\s*with$/i.test(word));
+      // At the end of its clause the word goes with the id ("No access to <id>." -> "No access.");
+      // in the middle of one, nothing is left for it to govern.
+      if (governed && !/^\s*(?:[.,;:!?)]|$)/.test(rest)) unreadable = true;
+      return '';
+    },
+  );
   if (masked === message) return message;
+  if (unreadable) return '';
   const text = masked
     .replace(/\s{2,}/g, ' ')
     .replace(/\s+([.,;:!?])/g, '$1')
+    // A colon or comma the id followed, now in front of a sentence end or the end.
+    .replace(/[:,;]+(?=[.!?]?(?:\s|$))/g, '')
     .trim();
-  const stop = /[.!?]$/.exec(text)?.[0] ?? '';
-  let body = stop ? text.slice(0, -1) : text;
-  // A colon or comma left at the end, and a preposition the id was the object of.
-  for (let i = 0; i < 2; i += 1) {
-    body = body.replace(/[\s:,;]+$/, '').replace(DANGLING_END, '');
-  }
-  body = body.trim();
-  return body ? `${body}${stop}` : '';
+  return text.split(/\s+/).length > 1 ? text : '';
 }
 
 /**
