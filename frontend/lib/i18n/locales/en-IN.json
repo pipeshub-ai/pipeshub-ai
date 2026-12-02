@@ -705,6 +705,7 @@
       "body": "This part of the page couldn't be shown. Try again, or go back to chat.",
       "retry": "Try again",
       "goToChat": "Go to chat",
+      "reference": "Reference: {{digest}}",
       "notFoundTitle": "Page not found",
       "notFoundBody": "This page doesn't exist or has moved."
     },
@@ -951,6 +952,9 @@
     "listening": "Listening...",
     "voiceInputNotSupported": "Voice input is not supported in this browser",
     "voiceError": "Could not access microphone",
+    "voiceTranscriptionFailed": "Couldn't turn your speech into text. Please try again.",
+    "voiceTooLong": "The recording is too long to transcribe. Record a shorter message.",
+    "voiceFailed": "Voice input stopped because of an error. Please try again.",
     "noModelsAvailable": "No AI models are configured yet",
     "modelUnavailableGroup": "Unavailable: your organisation lets only some groups use this model",
     "failedToLoadModels": "Failed to load AI models",
@@ -7798,7 +7802,9 @@
     "roleOf": "{{role}}, {{name}}",
     "peopleCanSee_one": "{{count}} person can see this chat",
     "peopleCanSee_other": "{{count}} people can see this chat",
-    "loadingPeople": "Loading people…"
+    "loadingPeople": "Loading people…",
+    "membersLoadFailed": "Couldn't load who has access.",
+    "membersRetry": "Try again"
   },
   "graph": {
     "status": {

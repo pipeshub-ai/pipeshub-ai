@@ -132,7 +132,12 @@ describe('chat share adapter', () => {
 
     await createChatShareAdapter('conv-1').share({ userIds: ['u-ben'], teamIds: [], role: 'READER' });
 
-    expect(h.post).toHaveBeenCalledWith('/api/v1/conversations/conv-1/share', { userIds: ['u-ben'], accessLevel: 'read' });
+    // Quiet: the share sidebar shows the failure with the server's reason, as the one toast.
+    expect(h.post).toHaveBeenCalledWith(
+      '/api/v1/conversations/conv-1/share',
+      { userIds: ['u-ben'], accessLevel: 'read' },
+      { suppressErrorToast: true },
+    );
     expect(sharedWithOf(slotId)).toEqual([BEN]);
   });
 
@@ -142,7 +147,11 @@ describe('chat share adapter', () => {
 
     await createChatShareAdapter('conv-1', { agentId: 'agent-7' }).removeMember('u-ben', 'user');
 
-    expect(h.post).toHaveBeenCalledWith('/api/v1/agents/agent-7/conversations/conv-1/unshare', { userIds: ['u-ben'] });
+    expect(h.post).toHaveBeenCalledWith(
+      '/api/v1/agents/agent-7/conversations/conv-1/unshare',
+      { userIds: ['u-ben'] },
+      { suppressErrorToast: true },
+    );
     expect(sharedWithOf(slotId)).toEqual([CARA]);
   });
 

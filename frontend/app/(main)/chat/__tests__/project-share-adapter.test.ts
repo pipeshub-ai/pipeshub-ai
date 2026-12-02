@@ -61,20 +61,21 @@ describe('createProjectShareAdapter', () => {
     expect(projectApi.upsertMembers).toHaveBeenCalledWith('p1', [
       { principalId: 'u1', principalType: 'user', role: 'editor' },
       { principalId: 'team-1', principalType: 'team', role: 'editor' },
-    ]);
+    ], { quiet: true });
   });
 
   it('never saves OWNER as a member role', async () => {
     await createProjectShareAdapter(project).updateRole!('u1', 'user', 'OWNER');
     expect(projectApi.upsertMembers).toHaveBeenCalledWith('p1', [
       { principalId: 'u1', principalType: 'user', role: 'editor' },
-    ]);
+    ], { quiet: true });
   });
 
   it('removes a team by its principal type and passes on removed:false', async () => {
     projectApi.removeMember.mockResolvedValue({ members: [], removed: false });
     const result = await createProjectShareAdapter(project).removeMember('team-1', 'team');
-    expect(projectApi.removeMember).toHaveBeenCalledWith('p1', 'team-1', 'team');
+    // Quiet: the share sidebar shows the failure with the server's reason, as the one toast.
+    expect(projectApi.removeMember).toHaveBeenCalledWith('p1', 'team-1', 'team', { quiet: true });
     expect(result).toEqual({ removed: false });
   });
 });

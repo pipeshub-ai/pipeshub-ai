@@ -34,7 +34,8 @@ export function ErrorFallback({
   compact = false,
   nested = false,
 }: {
-  error: Error;
+  /** `digest` is set by Next on an error raised while rendering on the server. */
+  error: Error & { digest?: string };
   reset: () => void;
   compact?: boolean;
   /** Inside a container that already has a height (shell, canvas): fill it instead of the viewport. */
@@ -44,6 +45,7 @@ export function ErrorFallback({
   useEffect(() => {
     reloadOnceForChunk(error);
   }, [error]);
+  const digest = typeof error?.digest === 'string' && error.digest ? error.digest : null;
   if (compact) {
     return (
       <Flex align="center" gap="3" wrap="wrap" role="alert" style={{ padding: 'var(--space-3)' }}>
@@ -70,6 +72,12 @@ export function ErrorFallback({
           <Link href="/chat/">{t('common.errorBoundary.goToChat')}</Link>
         </Button>
       </Flex>
+      {/* Next's id for an error raised on the server, so a report can be matched to the server log. */}
+      {digest && (
+        <Text size="1" color="gray">
+          {t('common.errorBoundary.reference', { digest })}
+        </Text>
+      )}
     </Flex>
   );
 }

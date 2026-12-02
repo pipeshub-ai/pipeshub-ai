@@ -787,6 +787,7 @@
       "body": "页面的这一部分无法显示。请重试，或返回聊天。",
       "retry": "重试",
       "goToChat": "前往聊天",
+      "reference": "参考编号：{{digest}}",
       "notFoundTitle": "页面未找到",
       "notFoundBody": "此页面不存在或已移动。"
     },
@@ -1037,6 +1038,9 @@
     "listening": "正在聆听…",
     "voiceInputNotSupported": "此浏览器不支持语音输入",
     "voiceError": "无法访问麦克风",
+    "voiceTranscriptionFailed": "无法将您的语音转换为文字。请重试。",
+    "voiceTooLong": "录音太长，无法转写。请录制更短的消息。",
+    "voiceFailed": "语音输入因错误而停止。请重试。",
     "noModelsAvailable": "尚未配置任何 AI 模型",
     "modelUnavailableGroup": "不可用：您的组织只允许部分组使用此模型",
     "failedToLoadModels": "加载 AI 模型失败",
@@ -7656,7 +7660,9 @@
     "removeSelection": "移除 {{name}}",
     "roleOf": "{{role}}，{{name}}",
     "peopleCanSee_other": "{{count}} 人可以查看此聊天",
-    "loadingPeople": "正在加载人员…"
+    "loadingPeople": "正在加载人员…",
+    "membersLoadFailed": "无法加载有权访问的人员。",
+    "membersRetry": "重试"
   },
   "demoData": {
     "badge": {

@@ -146,17 +146,21 @@ export function createChatShareAdapter(
       const accessLevel: 'read' | 'write' =
         submission.role === 'WRITER' ? 'write' : 'read';
 
-      const { data } = await apiClient.post<SharingAnswer>(`${conversationBasePath}/share`, {
-        userIds: Array.from(userIdsSet),
-        accessLevel,
-      });
+      // The share sidebar toasts the failure with the server's reason; the API client stays quiet.
+      const { data } = await apiClient.post<SharingAnswer>(
+        `${conversationBasePath}/share`,
+        { userIds: Array.from(userIdsSet), accessLevel },
+        { suppressErrorToast: true },
+      );
       rememberSharedWith(conversationId, data?.sharedWith);
     },
 
     async removeMember(memberId: string): Promise<void> {
-      const { data } = await apiClient.post<SharingAnswer>(`${conversationBasePath}/unshare`, {
-        userIds: [memberId],
-      });
+      const { data } = await apiClient.post<SharingAnswer>(
+        `${conversationBasePath}/unshare`,
+        { userIds: [memberId] },
+        { suppressErrorToast: true },
+      );
       rememberSharedWith(conversationId, data?.sharedWith);
     },
 
@@ -316,23 +320,26 @@ export function createProjectShareAdapter(project: ProjectDetail): ShareAdapter 
         ...submission.teamIds.map((id) => ({ principalId: id, principalType: 'team' as const, role })),
       ];
       if (members.length === 0) return;
-      await ProjectApi.upsertMembers(projectId, members);
+      // The share sidebar toasts the failure with the server's reason; the API client stays quiet.
+      await ProjectApi.upsertMembers(projectId, members, { quiet: true });
     },
 
     async updateRole(memberId: string, memberType: 'user' | 'team', newRole: ShareRole): Promise<void> {
       if (memberType === 'user' && memberId === ownerId) {
         throw new Error(i18next.t('chat.projects.ownerCannotChange'));
       }
-      await ProjectApi.upsertMembers(projectId, [
-        { principalId: memberId, principalType: memberType, role: toProjectRole(newRole) },
-      ]);
+      await ProjectApi.upsertMembers(
+        projectId,
+        [{ principalId: memberId, principalType: memberType, role: toProjectRole(newRole) }],
+        { quiet: true },
+      );
     },
 
     async removeMember(memberId: string, memberType: 'user' | 'team'): Promise<{ removed: boolean }> {
       if (memberType === 'user' && memberId === ownerId) {
         throw new Error(i18next.t('chat.projects.ownerCannotChange'));
       }
-      const { removed } = await ProjectApi.removeMember(projectId, memberId, memberType);
+      const { removed } = await ProjectApi.removeMember(projectId, memberId, memberType, { quiet: true });
       return { removed };
     },
 

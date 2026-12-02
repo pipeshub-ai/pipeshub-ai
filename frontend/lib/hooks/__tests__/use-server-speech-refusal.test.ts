@@ -36,6 +36,10 @@ describe('reading aloud', () => {
   it('hands on none for any other failure', async () => {
     expect((await read(OUTAGE))[1]).toBeUndefined();
   });
+
+  it('hands on what the request threw, so the caller can say the reason', async () => {
+    expect(await read(OUTAGE)).toEqual(['speech-synthesis-failed', undefined, OUTAGE]);
+  });
 });
 
 describe('dictation', () => {
@@ -85,5 +89,9 @@ describe('dictation', () => {
 
   it('hands on none for any other failure', async () => {
     expect((await dictate(OUTAGE))[1]).toBeUndefined();
+  });
+
+  it('names the failure and hands on what the request threw, so the caller can say the reason', async () => {
+    expect(await dictate(OUTAGE)).toEqual(['transcription-failed', undefined, OUTAGE]);
   });
 });

@@ -705,6 +705,7 @@
       "body": "Dieser Teil der Seite konnte nicht angezeigt werden. Versuchen Sie es erneut oder kehren Sie zum Chat zurück.",
       "retry": "Erneut versuchen",
       "goToChat": "Zum Chat",
+      "reference": "Referenz: {{digest}}",
       "notFoundTitle": "Seite nicht gefunden",
       "notFoundBody": "Diese Seite existiert nicht oder wurde verschoben."
     },
@@ -950,6 +951,9 @@
     "listening": "Zuhören...",
     "voiceInputNotSupported": "Spracheingabe wird in diesem Browser nicht unterstützt",
     "voiceError": "Zugriff auf das Mikrofon nicht möglich",
+    "voiceTranscriptionFailed": "Ihre Sprache konnte nicht in Text umgewandelt werden. Bitte versuchen Sie es erneut.",
+    "voiceTooLong": "Die Aufnahme ist zu lang für die Transkription. Nehmen Sie eine kürzere Nachricht auf.",
+    "voiceFailed": "Die Spracheingabe wurde wegen eines Fehlers beendet. Bitte versuchen Sie es erneut.",
     "noModelsAvailable": "Es sind noch keine KI-Modelle konfiguriert",
     "modelUnavailableGroup": "Nicht verfügbar: Ihre Organisation erlaubt dieses Modell nur bestimmten Gruppen",
     "failedToLoadModels": "KI-Modelle konnten nicht geladen werden",
@@ -7709,7 +7713,9 @@
     "roleOf": "{{role}}, {{name}}",
     "peopleCanSee_one": "{{count}} Person kann diesen Chat sehen",
     "peopleCanSee_other": "{{count}} Personen können diesen Chat sehen",
-    "loadingPeople": "Personen werden geladen…"
+    "loadingPeople": "Personen werden geladen…",
+    "membersLoadFailed": "Es konnte nicht geladen werden, wer Zugriff hat.",
+    "membersRetry": "Erneut versuchen"
   },
   "demoData": {
     "badge": {
