@@ -270,7 +270,8 @@ export function asWorkerNamedOrg<T>(
 /**
  * SEC-C-09: the size of the JSON body each kind of internal route takes, parsed only after its guard. A worker's
  * journal commit is the largest (events and their payloads); a credential route takes a few fields; a gateway's
- * report is a few KiB.
+ * report is a few KiB. Workers cut their commits to fit 'attempt-token' (`COMMIT_MAX_BYTES` in
+ * backend/python/harness_core/journal/bounds.py, pinned to this value by a test): change both together.
  */
 export const INTERNAL_JSON_LIMITS = {
   'worker-credential': '1mb',
