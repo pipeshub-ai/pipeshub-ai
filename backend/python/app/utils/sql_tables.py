@@ -131,14 +131,83 @@ def _visible_ctes(table: object) -> set[str]:
     return names
 
 
+_LINE_COMMENT_OK = frozenset("\t")
+
+
+def lexes_unambiguously(query: str, source_type: str) -> bool:
+    """Whether every database this module parses for reads ``query`` with the same quotes and comments.
+
+    The parser and the database lex the text on their own, and they differ where a dialect has its own rule: a
+    backslash in a string, ``E'..'`` and ``U&'..'`` strings, dollar quotes, executable comments (``/*! */``,
+    ``/*M! */``), ``--`` without a space, ``#`` comments, nested block comments, ``//`` comments. A subquery can sit
+    in text one side reads as a comment or string and the other as code. So a query that uses any of these is not
+    read at all: the text the parser saw is then the text the database runs, because both read it the plain way
+    (``'..'`` and ``".."`` with doubled quotes, ``-- `` line comments, ``/* */`` comments that do not nest).
+    A scan that is unsure answers ``False``.
+    """
+    backtick_ok = source_type == "mariadb"
+    n = len(query)
+    i = 0
+    while i < n:
+        c = query[i]
+        if c == "\\" or c == "\x00" or c in "$#":
+            return False
+        if c == "'" or c == '"' or c == "`":
+            if c == "`" and not backtick_ok:
+                return False
+            prev = query[i - 1] if i else ""
+            before = query[i - 2] if i > 1 else ""
+            if c != "`" and (
+                (prev in ("e", "E") and not (before.isalnum() or before in "_$"))
+                or (prev == "&" and before in ("u", "U"))
+            ):
+                return False  # an escape string or a Unicode-escape literal
+            j = i + 1
+            while True:
+                j = query.find(c, j)
+                if j < 0:
+                    return False  # unterminated
+                if query.startswith(c, j + 1):
+                    j += 2
+                    continue
+                break
+            if "\\" in query[i:j]:
+                return False
+            i = j + 1
+            continue
+        if c == "/" and query.startswith("//", i):
+            return False
+        if c == "/" and query.startswith("/*", i):
+            if query.startswith(("/*!", "/*M!", "/*m!"), i):
+                return False
+            end = query.find("*/", i + 2)
+            if end < 0 or "/*" in query[i + 2:end]:
+                return False
+            i = end + 2
+            continue
+        if c == "-" and query.startswith("--", i):
+            nxt = query[i + 2] if i + 2 < n else ""
+            if nxt and not nxt.isspace():
+                return False
+            end = query.find("\n", i)
+            end = n if end < 0 else end
+            if any(not (ch.isprintable() or ch in _LINE_COMMENT_OK) for ch in query[i:end]):
+                return False
+            i = end
+            continue
+        i += 1
+    return True
+
+
 def parse_query_tables(query: str, source_type: str) -> ParsedQuery | None:
-    """The tables and table-reading functions of ``query``, or ``None`` when it cannot be resolved."""
+    """The tables and table-reading functions of ``query``, or ``None`` when it cannot be resolved (a text the
+    databases and the parser could read differently counts as not resolved: see ``lexes_unambiguously``)."""
     import sqlglot
     from sqlglot import exp
     from sqlglot.errors import SqlglotError
 
     dialect = _DIALECTS.get(source_type)
-    if dialect is None or not isinstance(query, str):
+    if dialect is None or not isinstance(query, str) or not lexes_unambiguously(query, source_type):
         return None
     try:
         statements = [s for s in sqlglot.parse(query, read=dialect) if s is not None]
