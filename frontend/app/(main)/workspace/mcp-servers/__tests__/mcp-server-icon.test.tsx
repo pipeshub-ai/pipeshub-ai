@@ -81,6 +81,23 @@ describe('McpServerIcon', () => {
     expect(logoPath(<McpServerIcon typeId="clay" name={name} />)).toBe('/icons/connectors/clay.png');
   });
 
+  it('shows Todoist at the catalog asset URL', () => {
+    const { container } = render(<McpServerIcon typeId="todoist" name="Todoist" />);
+    const image = container.querySelector('img');
+
+    expect(image?.getAttribute('alt')).toBe('todoist icon');
+    expect(new URL(image?.getAttribute('src') ?? '', window.location.origin).pathname).toBe('/icons/connectors/todoist.svg');
+    expect(image?.style.filter).toBe('');
+  });
+
+  it('keeps the Todoist logo when the instance was renamed', () => {
+    expect(logo(<McpServerIcon typeId="todoist" name="Personal tasks" />)).toBe('todoist icon');
+  });
+
+  it('resolves a custom server named Todoist', () => {
+    expect(logo(<McpServerIcon typeId={null} name="Todoist" />)).toBe('todoist icon');
+  });
+
   it('shows the logo of the service a custom server is named after', () => {
     expect(logo(<McpServerIcon typeId={null} name="Notion" />)).toBe('notion icon');
   });

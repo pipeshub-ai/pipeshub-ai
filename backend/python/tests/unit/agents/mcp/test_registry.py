@@ -9,9 +9,14 @@ import pytest
 
 import app.agents.mcp.mcp_server_decorator as decorator_module
 from app.agents.mcp import servers as servers_pkg
-from app.agents.mcp.catalog import paginate, search_templates
+from app.agents.mcp.catalog import paginate, rank_templates, search_templates
 from app.agents.mcp.mcp_server_decorator import get_registered_templates, mcp_server
-from app.agents.mcp.models import MCPAuthMode, MCPServerTemplate, MCPTransport
+from app.agents.mcp.models import (
+    MCPAuthMode,
+    MCPCategory,
+    MCPServerTemplate,
+    MCPTransport,
+)
 from app.agents.mcp.registry import MCPRegistry, get_mcp_registry
 
 
@@ -79,6 +84,7 @@ class TestMCPRegistry:
         assert "atlassian_rovo" in type_ids
         assert "linear" in type_ids
         assert "notion" in type_ids
+        assert "todoist" in type_ids
         assert "monday" in type_ids
         assert "airtable" in type_ids
         assert "slack" in type_ids
@@ -476,6 +482,40 @@ class TestMCPRegistry:
         assert "/sse" not in (intercom.default_url or "")
         assert ".eu." not in (intercom.default_url or "")
         assert "docs.fireflies.ai" not in (fireflies.default_url or "")
+
+    def test_todoist_uses_official_hosted_oauth_server(self) -> None:
+        registry = MCPRegistry()
+        registry.auto_discover_templates()
+        template = registry.get_template("todoist")
+
+        assert template is not None
+        assert template.type_id == "todoist"
+        assert template.display_name == "Todoist"
+        assert template.transport == MCPTransport.STREAMABLE_HTTP
+        assert template.default_auth_mode == MCPAuthMode.OAUTH
+        assert template.supported_auth_modes == [MCPAuthMode.OAUTH]
+        assert template.default_url == "https://ai.todoist.net/mcp"
+        assert template.authorization_url == "https://todoist.com/oauth/authorize"
+        assert template.token_url == "https://todoist.com/oauth/access_token"
+        assert template.supports_dcr is True
+        assert template.default_scopes == []
+        assert template.icon == "/icons/connectors/todoist.svg"
+        assert template.documentation_url == "https://github.com/Doist/todoist-mcp"
+        assert template.authorization_params == {}
+        assert template.category == MCPCategory.PROJECTS
+        assert "Find tasks" in template.capabilities
+
+    def test_todoist_is_found_by_its_task_capability(self) -> None:
+        registry = MCPRegistry()
+        registry.auto_discover_templates()
+        matches = rank_templates(
+            registry.list_templates(), "find tasks", MCPCategory.PROJECTS.value,
+        )
+
+        assert any(
+            match.template.type_id == "todoist" and match.capability == "Find tasks"
+            for match in matches
+        )
 
     def test_auto_discover_templates_are_well_formed(self) -> None:
         """Every registered template must carry the fields its own transport/auth mode
