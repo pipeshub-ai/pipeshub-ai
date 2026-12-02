@@ -195,6 +195,10 @@ async def class_sets(tx: Tx, org: str, app_sk: int, held: KhGrants, only: list[i
             return None
         found = {int(c): cl for c, cl in json.loads(got["doc"]).items()}
         verdicts = await kg_read.class_verdicts(tx, org, found, held.held, by_sk=held.by_sk, sorts_off_held=sorts_off_held or was is not None)
+    except BaseException:
+        # a failed read aborted the unit, which ends the setting with it: a statement now would fail too and hide the read's own error (as hierarchy.depths)
+        was = None
+        raise
     finally:
         if was is not None:
             await tx.fetchval(kg_read.SORTS_BACK, was)

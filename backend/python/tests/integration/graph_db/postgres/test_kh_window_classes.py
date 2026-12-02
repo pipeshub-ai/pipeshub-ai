@@ -360,3 +360,18 @@ async def test_the_window_settings_are_put_back_when_a_window_read_fails(pg_db, 
         finally:
             await p.rollback_transaction(tid)
     assert len(calls) == 2
+
+
+async def test_a_failed_class_read_raises_its_own_error_not_the_put_back_of_the_sort_setting(pg_db, monkeypatch) -> None:
+    """A statement of the connector's class read fails and aborts the unit: the setting ends with the unit, so the error raised is that statement's own (a timeout the
+    caller classifies), never the aborted transaction's refusal of a put-back."""
+    import asyncpg
+
+    from app.services.graph_db.postgres.kg import read as kg_read
+
+    async def fails(tx, *a, **kw) -> object:
+        return await tx.fetchval("SELECT 1 / 0")
+    monkeypatch.setattr(kg_read, "class_verdicts", fails)
+    org = new_org()
+    with ctx(org), pytest.raises(asyncpg.DivisionByZeroError):
+        await pg_db.run(lambda tx: kh_listing.class_sets(tx, org, 1, kh_listing.KhGrants(held=frozenset()), app_id="app1"))
