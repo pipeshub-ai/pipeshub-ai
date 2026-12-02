@@ -5,7 +5,7 @@ search filter, so the offline P0 journeys' access answers are the ones a real gr
 Needs the graph services; fails when ``NEO4J_IT_URI`` / ``ARANGO_IT_URL`` is set and the server is unusable, skips
 otherwise (``tests/integration/real_graph.py``):
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml up -d --wait neo4j-graph-it
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml up -d --wait neo4j-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_g49_seeded_tenant_real_backends.py -m integration
 
 The store lane (``python -m tests.integration.store_lane``) starts its own Neo4j and Qdrant and runs this.

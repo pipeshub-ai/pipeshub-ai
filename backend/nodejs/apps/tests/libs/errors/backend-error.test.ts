@@ -16,14 +16,19 @@ import {
   ConflictError,
   ForbiddenError,
   GatewayTimeoutError,
+  GoneError,
   InternalServerError,
+  LargePayloadError,
   NotFoundError,
+  NotImplementedError,
   PaymentRequiredError,
   ServiceUnavailableError,
   TooManyRequestsError,
+  UnauthorizedError,
   UnprocessableEntityError,
 } from '../../../src/libs/errors/http.errors'
 import { BaseError } from '../../../src/libs/errors/base.error'
+import { isClientSafeError, serverFailureMessage } from '../../../src/libs/errors/reader-friendly'
 
 describe('handleBackendError', () => {
   describe('a 4xx keeps the service\'s own words', () => {
@@ -112,6 +117,73 @@ describe('handleBackendError', () => {
     })
   })
 
+  describe("another Node service's error body ({ error: { code, message } })", () => {
+    const nodeAnswer = (status: number, error: unknown, extra: Record<string, unknown> = {}) => ({
+      response: { status, data: { error, ...extra } },
+    })
+
+    it("keeps a 400's sentence", () => {
+      const sentence = 'Uploaded file extension .docx does not match the original document extension pdf'
+      const result = handleBackendError(nodeAnswer(400, { code: 'HTTP_BAD_REQUEST', message: sentence }), 'save this file')
+      expect(result).to.be.instanceOf(BadRequestError)
+      expect(result.message).to.equal(sentence)
+    })
+
+    it("keeps a 409's sentence", () => {
+      const result = handleBackendError(
+        nodeAnswer(409, { code: 'HTTP_CONFLICT', message: 'That name is already taken.' }),
+        'save this file',
+      )
+      expect(result).to.be.instanceOf(ConflictError)
+      expect(result.message).to.equal('That name is already taken.')
+    })
+
+    it("reads it from a service command's answer before the status text the command keeps", () => {
+      const result = handleBackendError(
+        { statusCode: 400, data: { error: { message: 'This document cannot be versioned' } }, msg: 'Bad Request' },
+        'delete the conversation files',
+      )
+      expect(result.message).to.equal('This document cannot be versioned')
+    })
+
+    it('a top-level detail still wins over error.message', () => {
+      const result = handleBackendError(
+        nodeAnswer(400, { message: 'node words' }, { detail: 'Pick at least one folder to sync.' }),
+        'create connector',
+      )
+      expect(result.message).to.equal('Pick at least one folder to sync.')
+    })
+
+    it('a top-level message or reason still wins over error.message', () => {
+      for (const key of ['message', 'reason']) {
+        const result = handleBackendError(nodeAnswer(400, { message: 'node words' }, { [key]: 'top' }), 'save this file')
+        expect(result.message, key).to.equal('top')
+      }
+    })
+
+    it('a plain-string error is not read as the sentence', () => {
+      const result = handleBackendError(nodeAnswer(400, 'invalid_grant'), 'save this file')
+      expect(result).to.be.instanceOf(BadRequestError)
+      expect(result.message).to.equal('Bad Request')
+    })
+
+    it('an error.message that is not a string is ignored', () => {
+      const result = handleBackendError(nodeAnswer(400, { message: { text: 'nested' } }), 'save this file')
+      expect(result.message).to.equal('Bad Request')
+    })
+
+    it("a 5xx still gets our sentence, never the service's words", () => {
+      const result = handleBackendError(
+        nodeAnswer(500, { code: 'INTERNAL_ERROR', message: 'disk /var/lib/storage full' }),
+        'save this file',
+      )
+      expect(result).to.be.instanceOf(BadGatewayError)
+      expect(result.message).to.equal(
+        'Something went wrong while PipesHub tried to save this file. Please try again in a moment; if it keeps happening, ask your admin to check the services page.',
+      )
+    })
+  })
+
   describe('a validation array never reads as "[object Object]"', () => {
     it('joins the messages a FastAPI 422 sends', () => {
       const result = handleBackendError(
@@ -155,7 +227,7 @@ describe('handleBackendError', () => {
         },
         'create team',
       )
-      expect(result).to.be.instanceOf(InternalServerError)
+      expect(result).to.be.instanceOf(BadGatewayError)
       expect(result.message).to.equal(
         'Something went wrong while PipesHub tried to create team. Please try again in a moment; if it keeps happening, ask your admin to check the services page.',
       )
@@ -310,6 +382,93 @@ describe('handleBackendError', () => {
     expect(result.message).to.equal('Name is required')
   })
 
+  // API1-P3: every status a service can send, against the rules (not the code): a 4xx keeps its status and words
+  // (405/406 and the hop's own 4xx are our wiring: 500; 408 is our call timing out: 504), a 5xx is a 502 in our words (501 kept, 503/504
+  // transient), anything else is our 500.
+  describe('relays the service\'s status', () => {
+    const WORDS = 'upstream words'
+    const NAMED: Record<number, string> = {
+      400: 'BAD_REQUEST', 401: 'UNAUTHORIZED', 402: 'PAYMENT_REQUIRED', 403: 'FORBIDDEN', 404: 'NOT_FOUND',
+      409: 'CONFLICT', 410: 'GONE', 412: 'PRECONDITION_FAILED', 413: 'PAYLOAD_TOO_LARGE', 415: 'UNSUPPORTED_MEDIA_TYPE',
+      422: 'UNPROCESSABLE_ENTITY', 423: 'LOCKED', 424: 'FAILED_DEPENDENCY', 429: 'TOO_MANY_REQUESTS',
+      451: 'UNAVAILABLE_FOR_LEGAL_REASONS', 499: 'CLIENT_ERROR',
+    }
+    const WIRING = new Set([405, 406, 407, 411, 414, 417, 421, 426, 431])
+    type Want = { status: number; code?: string; words: boolean; cause?: { status: number }; relaysCode: boolean }
+    const expected = (sent: number): Want => {
+      const ours = { status: 500, code: 'INTERNAL_SERVER_ERROR', words: false, cause: { status: sent }, relaysCode: false }
+      if (!Number.isInteger(sent) || sent < 400 || sent > 599 || WIRING.has(sent)) return ours
+      if (sent === 408) return { status: 504, code: 'GATEWAY_TIMEOUT', words: false, relaysCode: true }
+      if (sent === 503 || sent === 504) return { status: sent, words: false, relaysCode: true }
+      if (sent === 501) return { status: 501, code: 'NOT_IMPLEMENTED', words: false, cause: { status: 501 }, relaysCode: false }
+      if (sent >= 500) return { status: 502, code: 'BAD_GATEWAY', words: false, cause: { status: sent }, relaysCode: sent === 502 }
+      return { status: sent, code: NAMED[sent], words: true, relaysCode: true }
+    }
+    const statuses = [...Array.from({ length: 501 }, (_, i) => 100 + i), 450.5, 502.5]
+
+    for (const sent of statuses) {
+      const want = expected(sent)
+      it(`${String(sent)} → ${String(want.status)}`, () => {
+        const result = handleBackendError({ statusCode: sent, data: { detail: WORDS } }, 'do the thing') as BaseError
+        expect(result.statusCode).to.equal(want.status)
+        if (want.code) expect(result.code).to.equal(`HTTP_${want.code}`)
+        else expect(result.code).to.match(/^HTTP_[A-Z]+(_[A-Z]+)*$/)
+        if (want.words) expect(result.message).to.equal(WORDS)
+        else expect(result.message).to.not.include(WORDS)
+        expect((result as Error & { cause?: unknown }).cause).to.deep.equal(want.cause)
+
+        const coded = handleBackendError(
+          { statusCode: sent, data: { detail: { reasonCode: 'some_code', message: 'coded words' } } },
+          'do the thing',
+        ) as BaseError
+        expect(coded.metadata?.reasonCode).to.equal(want.relaysCode ? 'some_code' : undefined)
+      })
+    }
+
+    it('a status that is not a number is our 500', () => {
+      const result = handleBackendError({ statusCode: '502', data: { detail: WORDS } }, 'do the thing')
+      expect(result).to.be.instanceOf(InternalServerError)
+      expect(result.message).to.not.include(WORDS)
+    })
+
+    it('a coded 402 keeps its code and its sentence (A-12)', () => {
+      const result = handleBackendError(
+        { statusCode: 402, data: { detail: { code: 'credits_exhausted', message: 'Out of credits.' } } },
+        'chat',
+      ) as BaseError
+      expect(result).to.be.instanceOf(PaymentRequiredError)
+      expect(result.message).to.equal('Out of credits.')
+      expect(result.metadata?.reasonCode).to.equal('credits_exhausted')
+    })
+
+    it('a 408 keeps the Retry-After it came with', () => {
+      const result = handleBackendError(
+        { response: { status: 408, data: {}, headers: { 'retry-after': '7' } } },
+        'do the thing',
+      ) as BaseError
+      expect(result).to.be.instanceOf(GatewayTimeoutError)
+      expect(result.metadata).to.deep.equal({ retryAfter: '7' })
+      expect(result.message).to.include('7 seconds')
+    })
+
+    it('a 408 keeps words a person wrote for the reader', () => {
+      const words = "We couldn't reach PipesHub's database just now. Please try again in a few seconds."
+      const result = handleBackendError({ statusCode: 408, data: { detail: words } }, 'do the thing')
+      expect(result).to.be.instanceOf(GatewayTimeoutError)
+      expect(result.message).to.equal(words)
+    })
+
+    it('a 4xx with no words and an empty status text reads the standard reason phrase', () => {
+      const result = handleBackendError({ statusCode: 413, data: undefined, msg: '' }, 'upload')
+      expect(result).to.be.instanceOf(LargePayloadError)
+      expect(result.message).to.equal('Payload Too Large')
+      expect(handleBackendError({ statusCode: 424, msg: 'Failed Dependency' }, 'upload').message).to.equal(
+        'Failed Dependency',
+      )
+      expect(handleBackendError({ statusCode: 499, msg: '' }, 'upload').message).to.equal('Unknown error')
+    })
+  })
+
   // H3 RL-1..RL-7: a Python route's `{reasonCode, message}` arrives as a typed
   // error instead of JSON text inside a generic message.
   describe('a Python refusal with a machine code', () => {
@@ -376,17 +535,19 @@ describe('handleBackendError', () => {
       })
     }
 
-    it('RL-5: a 502 without a code, and a 500 with one, stay the generic 500', () => {
+    it('RL-5: a 502 without a code is a 502 with none; a 500 with a code is a 502 without it', () => {
       const bare = handleBackendError({ statusCode: 502, data: { detail: 'bad gateway' } }, 'list')
-      expect(bare).to.be.instanceOf(InternalServerError)
+      expect(bare).to.be.instanceOf(BadGatewayError)
       expect(reasonOf(bare)).to.equal(undefined)
-      const coded = handleBackendError(
-        { statusCode: 500, data: { detail: { reasonCode: 'store_failed', message: 'mongo at 10.0.0.9' } } },
-        'list',
-      )
-      expect(coded).to.be.instanceOf(InternalServerError)
-      expect(reasonOf(coded)).to.equal(undefined)
-      expect(coded.message).to.not.include('10.0.0.9')
+      for (const status of [500, 507]) {
+        const coded = handleBackendError(
+          { statusCode: status, data: { detail: { reasonCode: 'store_failed', message: 'mongo at 10.0.0.9' } } },
+          'list',
+        )
+        expect(coded).to.be.instanceOf(BadGatewayError)
+        expect(reasonOf(coded)).to.equal(undefined)
+        expect(coded.message).to.not.include('10.0.0.9')
+      }
     })
 
     it('RL-6: a 503 with a code keeps the transient sentence and adds the code', () => {
@@ -429,6 +590,94 @@ describe('handleBackendError', () => {
     })
   })
 
+  // The call carried a token Node signed: a 401/403 refuses Node, so the browser must not read it as its session or rights.
+  describe('a refusal of a credential Node minted', () => {
+    const OP = 'delete conversation artifacts'
+    const SERVICE = { credential: 'service' } as const
+    const causeOf = (error: Error) => (error as Error & { cause?: unknown }).cause
+
+    for (const status of [401, 403]) {
+      for (const [shape, failure] of [
+        ['command', { statusCode: status, data: { detail: 'Invalid token' } }],
+        ['axios', { response: { status, data: { detail: 'Invalid token' } } }],
+      ] as const) {
+        it(`a ${status} (${shape} shape) is our 502 in our words, its status the cause, classed misconfigured`, () => {
+          const result = handleBackendError(failure, OP, SERVICE)
+          expect(result).to.be.instanceOf(BadGatewayError)
+          expect((result as BaseError).statusCode).to.equal(502)
+          expect(result.message).to.equal(serverFailureMessage(OP))
+          expect(isClientSafeError(result)).to.equal(true)
+          expect(causeOf(result)).to.deep.equal({ status })
+          expect(classifyRequestError(result, 502)).to.equal('misconfigured')
+        })
+      }
+
+      it(`a ${status} with a typed refusal body carries no reasonCode`, () => {
+        const result = handleBackendError(
+          { statusCode: status, data: { detail: { reasonCode: 'scope_missing', message: 'needs entity:user:write' } } },
+          OP,
+          SERVICE,
+        ) as BaseError
+        expect(result).to.be.instanceOf(BadGatewayError)
+        expect(result.metadata?.reasonCode).to.equal(undefined)
+        expect(result.message).to.equal(serverFailureMessage(OP))
+      })
+    }
+
+    for (const [status, type] of [
+      [400, BadRequestError],
+      [404, NotFoundError],
+      [409, ConflictError],
+      [422, UnprocessableEntityError],
+    ] as const) {
+      it(`a ${status} keeps its status and the service's words`, () => {
+        const result = handleBackendError({ statusCode: status, data: { detail: 'their words' } }, OP, SERVICE)
+        expect(result).to.be.instanceOf(type)
+        expect((result as BaseError).statusCode).to.equal(status)
+        expect(result.message).to.equal('their words')
+      })
+    }
+
+    for (const status of [429, 503, 504]) {
+      it(`a ${status} stays transient with its Retry-After`, () => {
+        const result = handleBackendError(
+          { response: { status, data: {}, headers: { 'retry-after': '7' } } },
+          OP,
+          SERVICE,
+        ) as BaseError
+        expect(result.statusCode).to.equal(status)
+        expect(result.metadata?.retryAfter).to.equal('7')
+      })
+    }
+
+    it('a 500 is the 502 it always was, classed upstream_5xx; a 502 keeps its code', () => {
+      const failed = handleBackendError({ statusCode: 500, data: { detail: 'boom' } }, OP, SERVICE)
+      expect(failed).to.be.instanceOf(BadGatewayError)
+      expect(causeOf(failed)).to.deep.equal({ status: 500 })
+      expect(classifyRequestError(failed, 502)).to.equal('upstream_5xx')
+      const coded = { statusCode: 502, data: { detail: { reasonCode: 'runner_start_failed', message: 'x' } } }
+      expect((handleBackendError(coded, OP, SERVICE) as BaseError).metadata?.reasonCode).to.equal('runner_start_failed')
+    })
+
+    it('an unreachable service is a 503 as without the option', () => {
+      expect(handleBackendError(new TypeError('fetch failed'), OP, SERVICE)).to.be.instanceOf(ServiceUnavailableError)
+    })
+
+    it('without the option a 401/403 keeps its class and words (the caller\'s own credential)', () => {
+      const expired = handleBackendError({ statusCode: 401, data: { detail: 'Could not validate credentials' } }, OP)
+      const refused = handleBackendError({ statusCode: 403, data: { detail: 'You do not own this' } }, OP)
+      expect(expired).to.be.instanceOf(UnauthorizedError)
+      expect(expired.message).to.equal('Could not validate credentials')
+      expect(refused).to.be.instanceOf(ForbiddenError)
+      expect(refused.message).to.equal('You do not own this')
+    })
+
+    it('an error already mapped comes back as the same instance', () => {
+      const mapped = new UnauthorizedError('already mapped')
+      expect(handleBackendError(mapped, OP, SERVICE)).to.equal(mapped)
+    })
+  })
+
   // The call's own upstream.call.end line and the error middleware's line report it; this layer only maps.
   describe('logs nothing; the cause tells the middleware why', () => {
     afterEach(() => sinon.restore())
@@ -451,19 +700,21 @@ describe('handleBackendError', () => {
       expect(levels.map((stub) => stub.callCount)).to.deep.equal([0, 0, 0, 0])
     })
 
-    for (const [status, errorClass] of [
-      [500, 'upstream_5xx'],
-      [502, 'upstream_5xx'],
-      [501, 'upstream_5xx'],
-      [408, 'timeout'],
-      [405, 'internal'],
-      [410, 'internal'],
+    for (const [status, type, answered, errorClass, cause] of [
+      [500, BadGatewayError, 502, 'upstream_5xx', { status: 500 }],
+      [502, BadGatewayError, 502, 'upstream_5xx', { status: 502 }],
+      [501, NotImplementedError, 501, 'upstream_5xx', { status: 501 }],
+      [408, GatewayTimeoutError, 504, 'timeout', undefined],
+      [405, InternalServerError, 500, 'internal', { status: 405 }],
+      [410, GoneError, 410, 'not_found', undefined],
+      [413, LargePayloadError, 413, 'bad_request', undefined],
     ] as const) {
-      it(`a ${String(status)} from the service is our 500 classed ${errorClass}`, () => {
+      it(`a ${String(status)} from the service is our ${String(answered)} classed ${errorClass}`, () => {
         const result = handleBackendError({ statusCode: status, data: { detail: 'broke' } }, 'create connector')
-        expect(result).to.be.instanceOf(InternalServerError)
-        expect(classifyRequestError(result, 500)).to.equal(errorClass)
-        expect((result as Error & { cause?: unknown }).cause).to.deep.equal({ status })
+        expect(result).to.be.instanceOf(type)
+        expect((result as BaseError).statusCode).to.equal(answered)
+        expect(classifyRequestError(result, answered)).to.equal(errorClass)
+        expect((result as Error & { cause?: unknown }).cause).to.deep.equal(cause)
       })
     }
 

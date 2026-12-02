@@ -80,25 +80,29 @@ const trustMs = (): number => trust;
 export const FENCE_VISIBLE_MS = FENCE_READ_DEADLINE_MS + ACTIVE_FENCE_TRUST_MS;
 
 /**
- * A write that passed the fence is handed to the driver at once, but the driver may wait before it sends: for a pooled
- * connection (`waitQueueTimeoutMS`, unbounded by default), to open one (`connectTimeoutMS`) and to find the primary
- * (`serverSelectionTimeoutMS`), and it retries a failed write once (`retryWrites`). While the fence is armed the only change to the
- * client is a bound on the wait queue; everything else stays as the deployment has it.
+ * A write that passed the fence is handed to the driver at once, but the driver may wait before it sends: to find the primary
+ * (`serverSelectionTimeoutMS`) and for a pooled connection (`waitQueueTimeoutMS`, unbounded by default; opening a new connection
+ * happens inside this wait), and it retries a failed write (`retryWrites`). While the fence is armed the client bounds the wait
+ * queue and makes no overload retries (`maxAdaptiveRetries: 0`, which would add attempts and backoff); everything else stays as the
+ * deployment has it.
  */
-export const FENCE_WAIT_QUEUE_MS = 30_000;
+export const FENCE_WAIT_QUEUE_MS = 10_000;
 /**
  * The name an armed client gives its connections (`appName`), so that `$currentOp` shows which connected clients carry the fence: a
  * client without it is an application process that does not wrap its writes, and the cutover tool will not drain while one is connected.
  */
 export const FENCED_APP_NAME = 'pipeshub-fenced';
+const ARMED_CLIENT_OPTIONS = {
+  waitQueueTimeoutMS: FENCE_WAIT_QUEUE_MS,
+  maxAdaptiveRetries: 0,
+  appName: FENCED_APP_NAME,
+};
 /** The MongoClient options to merge in while the fence is armed; empty when it is off. */
 export const fenceClientOptions = (): {
   waitQueueTimeoutMS?: number;
+  maxAdaptiveRetries?: number;
   appName?: string;
-} =>
-  mongoFenceArmed()
-    ? { waitQueueTimeoutMS: FENCE_WAIT_QUEUE_MS, appName: FENCED_APP_NAME }
-    : {};
+} => (mongoFenceArmed() ? { ...ARMED_CLIENT_OPTIONS } : {});
 
 /**
  * The connection options the application's `MongoService` sets in code (it passes no others): the migration tool derives the
@@ -117,24 +121,44 @@ export const APP_MONGO_DEFAULT_OPTIONS = {
 /** The client's resolved options (`mongoose.connection.getClient().options`), as far as the send bound needs them. */
 export interface FenceSendOptions {
   waitQueueTimeoutMS: number;
-  connectTimeoutMS: number;
   serverSelectionTimeoutMS: number;
+  socketTimeoutMS: number;
   retryWrites: boolean;
+  maxAdaptiveRetries: number;
 }
+/** The driver's longest wait before an overload retry (mongodb `operations/execute_operation.js`, MAX_BACKOFF_MS). */
+export const DRIVER_MAX_BACKOFF_MS = 10_000;
 /**
- * The longest a write can spend in the driver before it reaches the server: the three pre-send waits, twice when a failed write
- * is retried. Infinity when the wait queue is unbounded (0), i.e. when the fence is not armed.
+ * The longest a write can spend in the driver until its last attempt reaches the server, from what the driver does
+ * (mongodb `operations/execute_operation.js`, `cmap/connection_pool.js`):
+ *  - each attempt waits for server selection, then for a connection; the wait-queue timer also covers opening a new one, so
+ *    `connectTimeoutMS` adds nothing;
+ *  - with `retryWrites` a write has 2 attempts, or `maxAdaptiveRetries` + 1 when the server answers that it is overloaded;
+ *  - an attempt that was sent can fail as late as `socketTimeoutMS` after it was sent (no answer), and an overload retry first
+ *    backs off up to DRIVER_MAX_BACKOFF_MS; only then does the next attempt start.
+ * Infinity when a wait that counts is unbounded (0): the wait queue when the fence is not armed, server selection, or the socket
+ * timeout of a client that retries. A missing option gives NaN, which the cutover refuses as it refuses Infinity.
  */
-export const fenceSendMs = (o: FenceSendOptions): number =>
-  o.waitQueueTimeoutMS === 0
-    ? Infinity
-    : (o.retryWrites ? 2 : 1) *
-      (o.waitQueueTimeoutMS + o.connectTimeoutMS + o.serverSelectionTimeoutMS);
+export const fenceSendMs = (o: FenceSendOptions): number => {
+  const tries = o.retryWrites ? Math.max(2, o.maxAdaptiveRetries + 1) : 1;
+  if (
+    o.waitQueueTimeoutMS === 0 ||
+    o.serverSelectionTimeoutMS === 0 ||
+    (tries > 1 && o.socketTimeoutMS === 0)
+  )
+    return Infinity;
+  const between =
+    o.socketTimeoutMS + (o.maxAdaptiveRetries > 0 ? DRIVER_MAX_BACKOFF_MS : 0);
+  return (
+    tries * (o.serverSelectionTimeoutMS + o.waitQueueTimeoutMS) +
+    (tries - 1) * between
+  );
+};
 /**
  * The rule for the cutover tool, after it sets `draining`:
  *  1. wait fenceCutoverWaitMs(client options) = FENCE_VISIBLE_MS + fenceSendMs: every writer has seen `draining`, and any write
- *     that passed the fence earlier has reached the server. With the usual options (30 s wait queue, 30 s connect, 5 s selection,
- *     one retry) this is about 2.2 minutes, which is fine for an operator step;
+ *     that passed the fence earlier has reached the server. With the armed application client (5 s selection, 10 s wait queue,
+ *     45 s socket timeout, one retry) this is 2.5 + 2 x 15 + 45 = 77.5 s;
  *  2. poll `$currentOp` ({ allUsers: true, idleSessions: true }, match FENCED_WRITE_OP_MATCH) twice, FENCE_POLL_GAP_MS apart,
  *     and go on only when both polls (and every poll until then) show no such operation;
  *  3. only then set `readonly` or `retired`.
@@ -153,13 +177,14 @@ export const FENCE_POLL_GAP_MS = 1_000;
 export const appFenceSendOptions = (uri: string): FenceSendOptions => {
   const o = new MongoClient(uri, {
     ...APP_MONGO_DEFAULT_OPTIONS,
-    waitQueueTimeoutMS: FENCE_WAIT_QUEUE_MS,
+    ...ARMED_CLIENT_OPTIONS,
   }).options;
   return {
     waitQueueTimeoutMS: o.waitQueueTimeoutMS,
-    connectTimeoutMS: o.connectTimeoutMS,
     serverSelectionTimeoutMS: o.serverSelectionTimeoutMS,
+    socketTimeoutMS: o.socketTimeoutMS,
     retryWrites: o.retryWrites,
+    maxAdaptiveRetries: o.maxAdaptiveRetries,
   };
 };
 /**
