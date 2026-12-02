@@ -15,6 +15,7 @@ from app.services.vector_db.qdrant.memory_sizing import (
     SOURCE_HOST,
     SOURCE_REPORTED,
     STATUS_INSUFFICIENT,
+    STATUS_LAYOUT_COLD,
     STATUS_OK,
     STATUS_UNKNOWN,
     assess_memory,
@@ -24,7 +25,7 @@ from app.services.vector_db.qdrant.memory_sizing import (
 )
 
 # GET /collections/records on a 5.08M-point collection, trimmed to the fields
-# the estimate reads. Files on disk for these parts: quantized vectors 8.33e9 B,
+# the estimate reads, with the quantized copy pinned and the graph cached. Files on disk for these parts: quantized vectors 8.33e9 B,
 # keyword payload indexes 1.33e9 B, HNSW 0.30e9 B, sparse index 0.24e9 B.
 LARGE_COLLECTION = {
     "points_count": 5082556,
@@ -35,9 +36,9 @@ LARGE_COLLECTION = {
             "replication_factor": 1,
             "sparse_vectors": {"sparse": {"index": {"on_disk": True}, "modifier": "idf"}},
         },
-        "hnsw_config": {"m": 16},
+        "hnsw_config": {"m": 16, "on_disk": True, "memory": "cached"},
         "quantization_config": {
-            "scalar": {"type": "int8", "quantile": 0.95, "always_ram": False}
+            "scalar": {"type": "int8", "quantile": 0.95, "always_ram": True, "memory": "pinned"}
         },
     },
     "payload_schema": {
@@ -93,14 +94,17 @@ class TestCollectionFootprint:
 
         assert fp.points == 5082556
         assert fp.quantization == "scalar"
-        assert fp.always_ram is False
+        assert fp.always_ram is True
         assert fp.quantized_vectors_bytes == 5082556 * (1536 + 4)
-        assert fp.hnsw_bytes == 5082556 * 60
+        assert fp.hnsw_bytes == 5082556 * 80
         assert fp.sparse_index_bytes == 5082556 * 50
-        assert fp.payload_index_bytes == (5082506 + 3 * 5082556 + 150000) * 65
-        # Within 5% of the measured 10.21e9 bytes, on the low side.
-        on_disk = 8_333_677_660 + 1_334_957_180 + 297_276_584 + 242_166_749
-        assert 0.95 * on_disk <= fp.index_bytes <= on_disk
+        # Payload indexes in RAM measured about 33 B per field and point on Qdrant 1.20, half their size on disk.
+        assert fp.payload_index_bytes == (5082506 + 3 * 5082556 + 150000) * 33
+        assert fp.cold_hot_path == ()
+        # The quantized copy, graph and sparse index within 5% of their files on disk, on the low side.
+        on_disk = 8_333_677_660 + 297_276_584 + 242_166_749
+        vectors = fp.quantized_vectors_bytes + fp.hnsw_bytes + fp.sparse_index_bytes
+        assert 0.95 * on_disk <= vectors <= 1.05 * on_disk
 
     def test_empty_collection_needs_nothing(self) -> None:
         fp = collection_footprint("records", _collection(0))
@@ -150,7 +154,7 @@ class TestCollectionFootprint:
     def test_hnsw_scales_with_m_and_is_absent_at_zero(self) -> None:
         info = _collection(1000)
         info["config"]["hnsw_config"]["m"] = 32
-        assert collection_footprint("x", info).hnsw_bytes == 1000 * 120
+        assert collection_footprint("x", info).hnsw_bytes == 1000 * 160
         info["config"]["hnsw_config"]["m"] = 0
         assert collection_footprint("x", info).hnsw_bytes == 0
 
@@ -177,17 +181,18 @@ class TestNodeShare:
 
 
 class TestAssessMemory:
-    def test_large_index_at_twelve_gib_is_ok(self) -> None:
+    def test_large_index_at_fourteen_gib_is_ok(self) -> None:
         report = assess_memory(
             {"records": LARGE_COLLECTION},
-            configured_limit_bytes=12 * GIB,
+            configured_limit_bytes=14 * GIB,
             host_ram_bytes=61 * GIB,
         )
         assert report.status == STATUS_OK
-        assert report.available_bytes == 12 * GIB
+        assert report.available_bytes == 14 * GIB
         assert report.available_source == SOURCE_CONFIGURED
-        assert report.needed_bytes == report.index_bytes + BASE_BYTES
-        assert 10.9 * GIB < report.needed_bytes < 11.2 * GIB
+        # 20 % headroom on the working set for the optimizer, then Qdrant's own base.
+        assert report.needed_bytes == int(report.index_bytes * 1.2) + BASE_BYTES
+        assert 12.1 * GIB < report.needed_bytes < 12.4 * GIB
 
     def test_large_index_at_four_gib_is_insufficient(self) -> None:
         report = assess_memory(
@@ -227,11 +232,11 @@ class TestAssessMemory:
         assert below.status == STATUS_INSUFFICIENT
 
     def test_a_container_limit_reported_by_qdrant_can_say_ok(self) -> None:
-        # Qdrant 1.20.2 under a 12 GiB cgroup reports ram_size 12 GiB on a 31 GiB host.
+        # Qdrant 1.20.2 under a 14 GiB cgroup reports ram_size 14 GiB on a 31 GiB host.
         report = assess_memory(
             {"records": LARGE_COLLECTION},
             configured_limit_bytes=None,
-            host_ram_bytes=12 * GIB,
+            host_ram_bytes=14 * GIB,
             reported_is_container_limit=True,
         )
         assert report.status == STATUS_OK
@@ -328,7 +333,7 @@ class TestAssessMemory:
         assert report["status"] == STATUS_INSUFFICIENT
         assert set(report) == {
             "status", "neededBytes", "indexBytes", "baseBytes", "availableBytes",
-            "availableSource", "points", "nodes",
+            "availableSource", "points", "nodes", "coldHotPathBytes",
         }
 
     def test_to_dict_leaves_out_collection_names_and_counts(self) -> None:
@@ -389,7 +394,7 @@ class TestQdrantServiceMemoryReport:
             "/telemetry": RuntimeError("telemetry disabled"),
             "/cluster": RuntimeError("no cluster"),
         })
-        with patch.dict(os.environ, {"QDRANT_MEMORY_LIMIT": "12G"}):
+        with patch.dict(os.environ, {"QDRANT_MEMORY_LIMIT": "14G"}):
             report = await service.memory_report()
         assert report.status == STATUS_OK
         assert report.nodes == 1
@@ -462,3 +467,67 @@ class TestPayloadIndexTiers:
         cooled = collection_footprint("r", info).payload_index_bytes
         assert cooled < hot
         assert cooled == pytest.approx(hot * (5082506 + 5082556 + 150000) / (5082506 + 3 * 5082556 + 150000), rel=1e-6)
+
+
+# GET /collections/records on the test site (Qdrant 1.20.2, 3.67M points), trimmed: only VECTOR_QUANTIZATION=turbo
+# and VECTOR_TURBO_BITS=2 were set, so the 2-bit copy and the graph were created cold. The cgroup was reclaiming
+# continuously while the old estimate said "ok".
+SITE_COLLECTION = {
+    "points_count": 3_670_713,
+    "segments_count": 30,
+    "config": {
+        "params": {
+            "vectors": {"dense": {"size": 1536, "distance": "Cosine", "on_disk": True}},
+            "sparse_vectors": {"sparse": {"index": {"on_disk": True}, "modifier": "idf"}},
+        },
+        "hnsw_config": {"m": 16, "ef_construct": 256, "on_disk": True},
+        "quantization_config": {"turbo": {"bits": "bits2", "always_ram": False}},
+    },
+    "payload_schema": {
+        name: {"data_type": "keyword", "points": 3_670_000}
+        for name in ("metadata.virtualRecordId", "metadata.orgId", "metadata.blockId", "metadata.contentRev",
+                     "metadata.embedKey", "connectorIds", "recordGroupIds")
+    },
+}
+
+
+class TestColdHotPath:
+    def test_the_sites_cold_copy_and_graph_are_counted_and_named(self) -> None:
+        fp = collection_footprint("records", SITE_COLLECTION)
+        assert fp.cold_hot_path == ("hnsw", "quantized")
+        assert fp.quantized_vectors_bytes == 3_670_713 * 1536 * 2 // 8
+        assert fp.hnsw_bytes == 3_670_713 * 80
+        assert fp.write_path_payload_index_bytes == 3 * 3_670_000 * 33
+        assert fp.segments == 30
+
+    def test_the_site_is_never_ok_under_its_6g_limit(self) -> None:
+        report = assess_memory({"records": SITE_COLLECTION}, configured_limit_bytes=6 * GIB, host_ram_bytes=None)
+        assert report.status == STATUS_LAYOUT_COLD
+        assert report.to_dict()["coldHotPathBytes"] == report.cold_hot_path_bytes > 1.5 * GIB
+
+    @pytest.mark.parametrize("limit", [6, 64])
+    def test_a_cold_working_set_is_never_ok_at_any_limit(self, limit) -> None:
+        report = assess_memory({"records": SITE_COLLECTION}, configured_limit_bytes=limit * GIB, host_ram_bytes=None)
+        assert report.status != STATUS_OK
+
+    def test_a_cold_working_set_that_does_not_fit_is_insufficient(self) -> None:
+        report = assess_memory({"records": SITE_COLLECTION}, configured_limit_bytes=4 * GIB, host_ram_bytes=None)
+        assert report.status == STATUS_INSUFFICIENT
+
+    def test_explicit_tiers_override_the_legacy_flags(self) -> None:
+        info = copy.deepcopy(SITE_COLLECTION)
+        info["config"]["quantization_config"]["turbo"]["memory"] = "pinned"
+        info["config"]["hnsw_config"]["memory"] = "cached"
+        fp = collection_footprint("records", info)
+        assert fp.cold_hot_path == ()
+        assert assess_memory({"r": info}, configured_limit_bytes=6 * GIB, host_ram_bytes=None).status == STATUS_OK
+
+    def test_always_ram_pins_a_copy_without_a_tier(self) -> None:
+        info = copy.deepcopy(SITE_COLLECTION)
+        info["config"]["quantization_config"]["turbo"]["always_ram"] = True
+        assert collection_footprint("records", info).cold_hot_path == ("hnsw",)
+
+    def test_an_empty_collection_has_nothing_cold(self) -> None:
+        info = copy.deepcopy(SITE_COLLECTION)
+        info["points_count"] = 0
+        assert collection_footprint("records", info).cold_hot_path == ()

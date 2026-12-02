@@ -8,16 +8,40 @@ from typing import Never
 from app.services.vector_db.const.const import WRITE_PATH_PAYLOAD_INDEX_FIELDS
 from app.services.vector_db.layout_autotune.autotuner import EVENT, LayoutAutotuner
 from app.services.vector_db.layout_autotune.model import (
-    BALANCED_HNSW_MEMORY,
-    BALANCED_QUANTIZATION,
     LayoutSnapshot,
     Rung,
+    Tier,
 )
 from app.services.vector_db.layout_autotune.rebuild_gate import SharedRebuildGate
 from app.services.vector_db.layout_autotune.settings import AutotuneSettings, Mode
-from app.services.vector_db.models import MemoryTier
+from app.services.vector_db.models import (
+    DenseQuantization,
+    MemoryTier,
+    QuantizationType,
+    TurboBits,
+)
 
-from .fakes import report, snapshot
+from .fakes import GIB, TURBO_2BIT, report, snapshot
+
+COLD_2BIT = DenseQuantization(QuantizationType.TURBO, turbo_bits=TurboBits.BITS2, memory=MemoryTier.COLD)
+
+
+def cold(name: str = "records", **kwargs) -> LayoutSnapshot:
+    """The test site's layout: codes and graph cold."""
+    return snapshot(name, quantization=COLD_2BIT, hnsw=MemoryTier.COLD, **kwargs)
+
+
+def pinned(name: str = "records", **kwargs) -> LayoutSnapshot:
+    return snapshot(name, quantization=TURBO_2BIT, hnsw=MemoryTier.CACHED, **kwargs)
+
+
+def fits(**kwargs) -> object:
+    return report(bytes_per_code=384, **kwargs)
+
+
+def tight() -> object:
+    """5M points in 4 GiB: only the write-indexes-cold tier fits."""
+    return report(collections={"records": 5_000_000}, bytes_per_code=384, budget=4 * GIB)
 
 LOG = logging.getLogger("test.autotune")
 
@@ -39,11 +63,13 @@ class FakeTunable:
     async def set_payload_index_tier(self, name, fields, tier) -> None:
         self.calls.append(("tier", name, frozenset(fields), tier))
         snap = self.snapshots[name]
-        self.snapshots[name] = snapshot(name, quantization=snap.quantization, cold=snap.cold_payload_indexes | set(fields))
+        self.snapshots[name] = snapshot(name, quantization=snap.quantization, hnsw=snap.hnsw_memory,
+                                        cold=snap.cold_payload_indexes | set(fields))
 
     async def set_dense_quantization(self, name, quantization, hnsw_memory) -> None:
         self.calls.append(("quantization", name, quantization, hnsw_memory))
-        self.snapshots[name] = snapshot(name, quantization=quantization, cold=self.snapshots[name].cold_payload_indexes)
+        self.snapshots[name] = snapshot(name, quantization=quantization, hnsw=hnsw_memory,
+                                        cold=self.snapshots[name].cold_payload_indexes)
         self.running[name] = True
 
 
@@ -60,58 +86,66 @@ def tuner(settings: AutotuneSettings | None = None, clock: Clock | None = None) 
                            clock=clock or Clock())
 
 
-async def test_a_short_layout_walks_the_ladder_one_step_per_report() -> None:
-    store, clock = FakeTunable(), Clock()
+async def test_a_cold_site_is_pinned_once_and_then_left_alone() -> None:
+    store = FakeTunable(records=cold())
+    t = tuner(AutotuneSettings(min_interval_s=3600, quantization_owned=True))
+    first = await t(fits(status="layout_cold"), store)
+    assert first.rung.rung == Rung.DENSE_LAYOUT and first.tier == Tier.PINNED
+    assert store.calls == [("quantization", "records", TURBO_2BIT, MemoryTier.CACHED)]
+    store.running["records"] = False
+    assert (await t(fits(status="ok"), store)).reason == "fits" and len(store.calls) == 1
+
+
+async def test_a_store_past_its_budget_steps_down_one_change_per_report() -> None:
+    store, clock = FakeTunable(records=pinned()), Clock()
     t = tuner(clock=clock)
-
-    first = await t(report(), store)
-    assert first is not None and first.rung.rung == Rung.COLD_WRITE_INDEXES
+    first = await t(tight(), store)
+    assert first.rung.rung == Rung.COLD_WRITE_INDEXES and first.tier == Tier.COLD_WRITE_INDEXES
     assert store.calls == [("tier", "records", WRITE_PATH_PAYLOAD_INDEX_FIELDS, MemoryTier.COLD)]
-
-    second = await t(report(), store)
-    assert second.rung.rung == Rung.TURBO_2BIT
-    assert store.calls[-1] == ("quantization", "records", BALANCED_QUANTIZATION, BALANCED_HNSW_MEMORY)
-
-    third = await t(report(), store)
-    assert third.reason == "exhausted" and len(store.calls) == 2
+    second = await t(tight(), store)
+    assert second.rung.rung == Rung.DENSE_LAYOUT
+    assert store.calls[-1][2].memory == MemoryTier.CACHED and store.calls[-1][3] == MemoryTier.CACHED
+    store.running["records"] = False
+    assert (await t(tight(), store)).reason == "fits" and len(store.calls) == 2
 
 
 async def test_the_cold_step_moves_only_the_write_indexes_the_collection_has_warm() -> None:
     """A missing index would be built by the store, and one already cold needs nothing."""
     one = sorted(WRITE_PATH_PAYLOAD_INDEX_FIELDS)[0]
     other = sorted(WRITE_PATH_PAYLOAD_INDEX_FIELDS)[1]
-    store = FakeTunable(records=snapshot(indexed=frozenset({one, other}), cold=frozenset({other})))
-    decision = await tuner()(report(), store)
+    store = FakeTunable(records=pinned(indexed=frozenset({one, other}), cold=frozenset({other})))
+    decision = await tuner()(tight(), store)
     assert decision is not None and decision.rung.rung == Rung.COLD_WRITE_INDEXES
     assert store.calls == [("tier", "records", frozenset({one}), MemoryTier.COLD)]
 
 
 async def test_a_rebuild_in_progress_waits_then_the_interval_holds_the_next() -> None:
-    store, clock = FakeTunable(), Clock()
-    t = tuner(AutotuneSettings(min_interval_s=3600, allow_lossy=True), clock)
-    await t(report(), store)
-    await t(report(), store)
-    assert (await t(report(), store)).reason == "rebuild_running"
+    store, clock = FakeTunable(records=cold("records"), entities=cold("entities")), Clock()
+    both = fits(collections={"records": 1_000_000, "entities": 50_000})
+    t = tuner(AutotuneSettings(min_interval_s=3600), clock)
+    assert (await t(both, store)).collection == "records"
+    assert (await t(both, store)).reason == "rebuild_running"
     store.running["records"] = False
     clock.now += 60
-    assert (await t(report(), store)).reason == "waiting_interval"
+    assert (await t(both, store)).reason == "waiting_interval"
     clock.now += 3600
-    assert (await t(report(), store)).rung.rung == Rung.TURBO_1BIT
+    decision = await t(both, store)
+    assert decision.rung.rung == Rung.DENSE_LAYOUT and decision.collection == "entities"
 
 
-async def test_a_layout_that_fits_is_not_even_read() -> None:
+async def test_a_report_without_a_budget_is_not_even_read() -> None:
     store = FakeTunable()
 
     async def refuse(name) -> Never:
-        raise AssertionError("read a collection that fits")
+        raise AssertionError("read a collection with no budget to compare with")
 
     store.layout_snapshot = refuse  # type: ignore[method-assign]
-    assert (await tuner()(report("ok"), store)).reason == "fits"
+    assert (await tuner()(report("unknown", budget=None), store)).reason == "no_budget"
 
 
 async def test_plan_mode_decides_but_changes_nothing() -> None:
     store = FakeTunable()
-    decision = await tuner(AutotuneSettings(mode=Mode.PLAN))(report(), store)
+    decision = await tuner(AutotuneSettings(mode=Mode.PLAN))(fits(), store)
     assert decision.acts and store.calls == []
 
 
@@ -124,37 +158,36 @@ async def test_off_does_not_touch_the_store() -> None:
 
 
 async def test_a_failing_store_is_logged_not_raised(caplog) -> None:
-    store = FakeTunable()
+    store = FakeTunable(records=pinned())
 
     async def broken(name, fields, tier) -> Never:
         raise RuntimeError("down")
 
     store.set_payload_index_tier = broken  # type: ignore[method-assign]
     with caplog.at_level(logging.WARNING, logger=LOG.name):
-        assert await tuner()(report(), store) is None
+        assert await tuner()(tight(), store) is None
     assert EVENT in caplog.text
 
 
 async def test_the_largest_collection_is_rebuilt_first() -> None:
-    store = FakeTunable(records=snapshot("records", cold=WRITE_PATH_PAYLOAD_INDEX_FIELDS),
-                        entities=snapshot("entities", cold=WRITE_PATH_PAYLOAD_INDEX_FIELDS))
-    decision = await tuner()(report(collections={"entities": 1 << 20, "records": 10 << 30}), store)
+    store = FakeTunable(records=cold("records"), entities=cold("entities"))
+    decision = await tuner()(fits(collections={"entities": 50_000, "records": 1_000_000}), store)
     assert decision.collection == "records"
 
 
 async def test_a_repeated_no_op_is_logged_quietly(caplog) -> None:
-    store = FakeTunable(records=snapshot("records", cold=WRITE_PATH_PAYLOAD_INDEX_FIELDS))
+    store = FakeTunable(records=cold())
     store.running["records"] = True
     t = tuner()
     with caplog.at_level(logging.INFO, logger=LOG.name):
-        await t(report(), store)
-        await t(report(), store)
+        await t(fits(), store)
+        await t(fits(), store)
     assert caplog.text.count(EVENT) == 1
 
 
 async def test_an_operator_owned_layout_is_reported_not_changed() -> None:
-    store = FakeTunable()
-    decision = await tuner(AutotuneSettings(operator_owned=True))(report(), store)
+    store = FakeTunable(records=cold())
+    decision = await tuner(AutotuneSettings(operator_owned=True))(fits(), store)
     assert decision.reason == "operator_owned" and store.calls == []
 
 
@@ -184,28 +217,27 @@ def pods(config: FakeConfig, clock: Clock, n: int = 2) -> list[LayoutAutotuner]:
                             rebuild_gate=SharedRebuildGate(config, clock=clock), clock=clock) for _ in range(n)]
 
 
-BOTH = {"records": 10 << 30, "entities": 1 << 30}
+BOTH = {"records": 1_000_000, "entities": 50_000}
 
 
 def two_collections() -> FakeTunable:
-    return FakeTunable(records=snapshot("records", cold=WRITE_PATH_PAYLOAD_INDEX_FIELDS),
-                       entities=snapshot("entities", cold=WRITE_PATH_PAYLOAD_INDEX_FIELDS))
+    return FakeTunable(records=cold("records"), entities=cold("entities"))
 
 
 async def test_a_second_pod_does_not_start_another_rebuild_within_the_interval() -> None:
     store, clock, config = two_collections(), Clock(), FakeConfig()
     first, second = pods(config, clock)
-    assert (await first(report(collections=BOTH), store)).collection == "records"
+    assert (await first(fits(collections=BOTH), store)).collection == "records"
     store.running["records"] = False  # finished, or between segments and not yet queued
-    decision = await second(report(collections=BOTH), store)
+    decision = await second(fits(collections=BOTH), store)
     assert decision.reason == "waiting_interval" and len(store.calls) == 1
 
 
 async def test_a_restarted_pod_remembers_the_last_rebuild() -> None:
     store, clock, config = two_collections(), Clock(), FakeConfig()
-    await pods(config, clock, 1)[0](report(collections=BOTH), store)
+    await pods(config, clock, 1)[0](fits(collections=BOTH), store)
     store.running["records"] = False
-    assert (await pods(config, clock, 1)[0](report(collections=BOTH), store)).reason == "waiting_interval"
+    assert (await pods(config, clock, 1)[0](fits(collections=BOTH), store)).reason == "waiting_interval"
 
 
 async def test_the_claim_is_taken_atomically_even_when_both_read_none() -> None:
@@ -218,5 +250,5 @@ async def test_the_claim_is_taken_atomically_even_when_both_read_none() -> None:
 async def test_an_unreachable_claim_store_starts_no_rebuild(caplog) -> None:
     store, clock = two_collections(), Clock()
     with caplog.at_level(logging.WARNING, logger=LOG.name):
-        assert await pods(FakeConfig(fail=True), clock, 1)[0](report(collections=BOTH), store) is None
+        assert await pods(FakeConfig(fail=True), clock, 1)[0](fits(collections=BOTH), store) is None
     assert store.calls == [] and EVENT in caplog.text

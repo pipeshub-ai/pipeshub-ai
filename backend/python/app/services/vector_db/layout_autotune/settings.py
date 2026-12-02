@@ -32,10 +32,12 @@ DEFAULT_MIN_INTERVAL_S = 6 * 3600
 # Below this a second rebuild could start while the first is still queued behind ingestion.
 MIN_INTERVAL_FLOOR_S = 600
 
-# Settings that mean the operator chose the layout; the autotuner then only reports.
-_OPERATOR_LAYOUT_ENVS = (
-    PRESET_ENV, QUANTIZATION_ENV, BINARY_ENCODING_ENV, BINARY_QUERY_ENCODING_ENV, TURBO_BITS_ENV, *TIER_ENVS.values(),
-)
+# Settings that mean the operator chose where structures live; the autotuner then only reports. A preset names
+# tiers too.
+_OPERATOR_LAYOUT_ENVS = (PRESET_ENV, *TIER_ENVS.values())
+# Settings that choose only the quantization: the autotuner keeps it and still places the structures, since a
+# quantization alone says nothing about memory (it left the copy and graph cold before this split).
+_QUANTIZATION_ENVS = (QUANTIZATION_ENV, BINARY_ENCODING_ENV, BINARY_QUERY_ENCODING_ENV, TURBO_BITS_ENV)
 
 
 class Mode(Enum):
@@ -50,6 +52,7 @@ class AutotuneSettings:
     allow_lossy: bool = False
     min_interval_s: float = DEFAULT_MIN_INTERVAL_S
     operator_owned: bool = False
+    quantization_owned: bool = False
 
     @classmethod
     def from_env(cls, logger: logging.Logger, env: Mapping[str, str] | None = None) -> AutotuneSettings:
@@ -59,6 +62,7 @@ class AutotuneSettings:
             allow_lossy=parse_env_flag(ALLOW_LOSSY_ENV, env.get(ALLOW_LOSSY_ENV), default=False),
             min_interval_s=_interval(env.get(MIN_INTERVAL_ENV), logger),
             operator_owned=_operator_owned(env),
+            quantization_owned=any((env.get(name) or "").strip() for name in _QUANTIZATION_ENVS),
         )
 
 

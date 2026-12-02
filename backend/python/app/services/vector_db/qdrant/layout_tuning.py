@@ -5,6 +5,7 @@ Kept out of ``qdrant.py`` so the service only delegates; the parsing is pure and
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -41,6 +42,9 @@ def snapshot_from_info(name: str, info: object, server_version: ServerVersion | 
     config = getattr(info, "config", None)
     current = _current_quantization(_dense_quantization_config(config)[0])
     quantization = _dense_quantization_of(current) if current is not None else None
+    if quantization is not None and quantization.memory is None and current.always_ram:
+        # Legacy always_ram resolves to pinned (Memory tiers page).
+        quantization = replace(quantization, memory=MemoryTier.PINNED)
     hnsw = getattr(config, "hnsw_config", None)
     hnsw_memory = _text(getattr(hnsw, "memory", None))
     schema = getattr(info, "payload_schema", None) or {}

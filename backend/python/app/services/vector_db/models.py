@@ -534,6 +534,11 @@ class CollectionMemoryFootprint:
     payload_index_bytes: int
     # Full-precision vectors held in the cached tier; 0 when they are only read to rescore.
     original_vectors_bytes: int = 0
+    # The part of payload_index_bytes that only the write path filters on (WRITE_PATH_PAYLOAD_INDEX_FIELDS).
+    write_path_payload_index_bytes: int = 0
+    segments: int = 0
+    # Structures every query walks that sit in the cold tier ("quantized", "hnsw"): counted above all the same.
+    cold_hot_path: tuple[str, ...] = ()
 
     @property
     def index_bytes(self) -> int:
@@ -557,6 +562,7 @@ class CollectionMemoryFootprint:
             "sparseIndexBytes": self.sparse_index_bytes,
             "payloadIndexBytes": self.payload_index_bytes,
             "originalVectorsBytes": self.original_vectors_bytes,
+            "coldHotPath": list(self.cold_hot_path),
         }
 
 
@@ -586,7 +592,17 @@ class VectorDBMemoryReport:
             "availableSource": self.available_source,
             "points": self.points,
             "nodes": self.nodes,
+            # Bytes of the search working set that sit cold (read from disk on every query); 0 when none.
+            "coldHotPathBytes": self.cold_hot_path_bytes,
         }
+
+    @property
+    def cold_hot_path_bytes(self) -> int:
+        return sum(
+            (fp.quantized_vectors_bytes if "quantized" in fp.cold_hot_path else 0)
+            + (fp.hnsw_bytes if "hnsw" in fp.cold_hot_path else 0)
+            for fp in self.collections
+        )
 
 
 @dataclass

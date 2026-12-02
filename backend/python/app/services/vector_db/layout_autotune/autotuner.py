@@ -16,10 +16,7 @@ from app.services.vector_db.const.const import (
     WRITE_PATH_PAYLOAD_INDEX_FIELDS,
 )
 from app.services.vector_db.layout_autotune.model import Decision, LayoutSnapshot, Rung
-from app.services.vector_db.layout_autotune.planner import (
-    STATUS_INSUFFICIENT,
-    plan_next_step,
-)
+from app.services.vector_db.layout_autotune.planner import plan_next_step
 from app.services.vector_db.layout_autotune.port import LayoutTunable
 from app.services.vector_db.layout_autotune.rebuild_gate import (
     LocalRebuildGate,
@@ -77,8 +74,8 @@ class LayoutAutotuner:
     ) -> Decision:
         snapshots: list[LayoutSnapshot] = []
         running: dict[str, bool | None] = {}
-        # Only a short report can lead to a step, so only then are the collections read.
-        observe = report.status == STATUS_INSUFFICIENT and not settings.operator_owned
+        # Every report is read, not only a short one: a cold working set that would fit is moved into memory too.
+        observe = settings.mode != Mode.OFF and not settings.operator_owned and bool(report.available_bytes)
         names = [fp.name for fp in sorted(report.collections, key=lambda fp: fp.index_bytes, reverse=True)]
         for name in names if observe else ():
             snapshot = await provider.layout_snapshot(name)
@@ -87,7 +84,7 @@ class LayoutAutotuner:
             snapshots.append(snapshot)
             running[name] = await provider.layout_rebuild_running(name)
         since = await self._gate.seconds_since_last_rebuild() if observe else None
-        return plan_next_step(status=report.status, snapshots=snapshots, settings=settings,
+        return plan_next_step(report=report, snapshots=snapshots, settings=settings,
                               rebuild_running=running, seconds_since_last_rebuild=since)
 
     async def _apply(self, decision: Decision, provider: LayoutTunable) -> None:
@@ -115,10 +112,17 @@ class LayoutAutotuner:
         self._last_reason = decision.reason
         quiet = not decision.acts and not changed
         level = logging.DEBUG if quiet else (logging.WARNING if decision.reason == "exhausted" else logging.INFO)
+        target = decision.rung.target_quantization if decision.rung else None
         log_event(
             self._logger, EVENT, level=level,
             reason=decision.reason,
             rung=decision.rung.rung.value if decision.rung else None,
+            tier=decision.tier.value if decision.tier else None,
+            projected_bytes_per_million_points=decision.projected_bytes_per_million_points,
+            target_quantization=target.encoding if target else None,
+            target_memory=target.memory.value if target and target.memory else None,
+            hnsw_memory=decision.rung.hnsw_memory.value if decision.rung and decision.rung.hnsw_memory else None,
+            hint=decision.hint,
             collection=decision.collection,
             applied=applied,
             mode=settings.mode.value,

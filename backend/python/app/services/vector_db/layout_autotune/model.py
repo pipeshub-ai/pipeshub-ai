@@ -29,11 +29,20 @@ class LayoutSnapshot:
 
 
 class Rung(Enum):
-    """A step on the ladder, cheapest first."""
+    """A step the autotuner can take on one collection."""
 
-    COLD_WRITE_INDEXES = "cold_write_indexes"
-    TURBO_2BIT = "turbo_2bit"
-    TURBO_1BIT = "turbo_1bit"
+    COLD_WRITE_INDEXES = "cold_write_indexes"  # in place, seconds
+    DENSE_LAYOUT = "dense_layout"  # the quantized copy's placement and depth and the graph's placement: a rebuild
+
+
+class Tier(Enum):
+    """The placements the memory budget picks from, most memory first. Each keeps a smaller part of the search
+    working set in RAM; what it drops is read from disk instead (slower, never killed)."""
+
+    PINNED = "codes_pinned"  # quantized copy pinned, graph cached: the recommended layout
+    CACHED = "codes_cached"  # quantized copy and graph cached: evictable, so it cannot outgrow the limit
+    COLD_WRITE_INDEXES = "write_indexes_cold"  # as cached, and the write-path payload indexes cold
+    COLD = "all_cold"  # quantized copy, graph and write-path payload indexes cold
 
 
 @dataclass(frozen=True)
@@ -56,6 +65,10 @@ class Decision:
     rung: RungSpec | None = None
     collection: str | None = None
     skipped: tuple[str, ...] = field(default_factory=tuple)
+    tier: Tier | None = None
+    # What the chosen tier keeps in RAM per million points, headroom included.
+    projected_bytes_per_million_points: int | None = None
+    hint: str | None = None
 
     @property
     def acts(self) -> bool:

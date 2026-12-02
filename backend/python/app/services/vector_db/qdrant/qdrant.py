@@ -205,8 +205,19 @@ def _with_store_default(config: CollectionConfig, version: Optional[tuple[int, i
         and not config.quantization_always_ram
         and not config.tiers.configured()
     )
-    if not unchosen or version is None or version < _BALANCED_DEFAULT_SINCE:
+    if version is None or version < _BALANCED_DEFAULT_SINCE:
         return config
+    if not unchosen:
+        # A chosen quantization says nothing about memory. Left without a tier, Qdrant puts the copy where the
+        # on-disk originals are (cold) and the graph on disk, so every query reads both from disk: pin the copy
+        # and cache the graph unless the operator placed them.
+        tiers = config.tiers
+        quantized = config.quantization != QuantizationType.NONE and not config.quantization_always_ram
+        return replace(config, tiers=replace(
+            tiers,
+            quantized=tiers.quantized or (BALANCED_QUANTIZATION.memory if quantized else None),
+            hnsw=tiers.hnsw or BALANCED_HNSW_MEMORY,
+        ))
     return replace(
         config,
         quantization=BALANCED_QUANTIZATION.kind,

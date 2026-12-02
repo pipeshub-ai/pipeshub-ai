@@ -1,85 +1,204 @@
 """Which layout step to take next: a pure function of what was measured, so every rule is testable alone.
 
-Design: docs/deployment/vector-storage-autotune.md.
+The budget is the memory Qdrant has (``QDRANT_MEMORY_LIMIT``, or the container limit Qdrant 1.20 reports). The
+planner picks the heaviest ``Tier`` whose part of the working set fits it, then moves one collection one step
+toward that tier. Design: docs/deployment/vector-storage-autotune.md.
 """
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from app.services.vector_db.const.const import WRITE_PATH_PAYLOAD_INDEX_FIELDS
 from app.services.vector_db.layout_autotune.model import (
-    BALANCED_HNSW_MEMORY,
     BALANCED_QUANTIZATION,
     Decision,
     LayoutSnapshot,
     Rung,
     RungSpec,
+    Tier,
 )
 from app.services.vector_db.layout_autotune.settings import AutotuneSettings, Mode
 from app.services.vector_db.models import (
+    CollectionMemoryFootprint,
     DenseQuantization,
     MemoryTier,
     QuantizationType,
     TurboBits,
+    VectorDBMemoryReport,
+)
+from app.services.vector_db.qdrant.memory_sizing import (
+    HEADROOM,
+    SOURCE_CONFIGURED,
+    SOURCE_REPORTED,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-# Cheapest first. TurboQuant 2-bit kept recall@10 at or above int8 on real 1536-dim vectors; 1-bit cost about
-# two points, so it is lossy and runs only when allowed.
-LADDER: tuple[RungSpec, ...] = (
-    RungSpec(Rung.COLD_WRITE_INDEXES, min_server=(1, 11, 0), rebuilds=False, lossy=False),
-    RungSpec(
-        Rung.TURBO_2BIT, min_server=(1, 19, 0), rebuilds=True, lossy=False,
-        target_quantization=BALANCED_QUANTIZATION, hnsw_memory=BALANCED_HNSW_MEMORY,
-    ),
-    RungSpec(
-        Rung.TURBO_1BIT, min_server=(1, 19, 0), rebuilds=True, lossy=True,
-        target_quantization=DenseQuantization(QuantizationType.TURBO, turbo_bits=TurboBits.BITS1,
-                                              memory=MemoryTier.PINNED),
-        hnsw_memory=MemoryTier.CACHED,
-    ),
-)
+TIERS = (Tier.PINNED, Tier.CACHED, Tier.COLD_WRITE_INDEXES, Tier.COLD)
+# (quantized copy, graph) per tier.
+PLACEMENT: dict[Tier, tuple[MemoryTier, MemoryTier]] = {
+    Tier.PINNED: (MemoryTier.PINNED, MemoryTier.CACHED),
+    Tier.CACHED: (MemoryTier.CACHED, MemoryTier.CACHED),
+    Tier.COLD_WRITE_INDEXES: (MemoryTier.CACHED, MemoryTier.CACHED),
+    Tier.COLD: (MemoryTier.COLD, MemoryTier.COLD),
+}
+# Moving to a heavier tier than a collection has needs this much slack, so a store near the line is not rewritten
+# back and forth (each move rewrites every segment).
+UPGRADE_MARGIN = 1.1
+# Memory tiers on the quantized copy and the graph.
+TIERS_SINCE = (1, 19, 0)
+WRITE_INDEX_TIER_SINCE = (1, 11, 0)
+TURBO_1BIT = DenseQuantization(QuantizationType.TURBO, turbo_bits=TurboBits.BITS1, memory=MemoryTier.PINNED)
+_BUDGET_SOURCES = (SOURCE_CONFIGURED, SOURCE_REPORTED)
+_HOT = (MemoryTier.PINNED, MemoryTier.CACHED)
+LOSSY_HINT = ("1-bit codes (VECTOR_TURBO_BITS=1) would halve the 2-bit copy for about 2 points of recall@10; "
+              "never applied automatically")
+OVER_BUDGET_HINT = "raise QDRANT_MEMORY_LIMIT, or shard the collection across nodes"
 
-STATUS_INSUFFICIENT = "insufficient"
+
+@dataclass(frozen=True)
+class _Candidate:
+    tier: Tier
+    lossy: bool = False
 
 
-def rung_done(spec: RungSpec, snapshot: LayoutSnapshot) -> bool:
-    """Whether ``snapshot`` already has what ``spec`` would give it, or something lighter."""
-    if spec.rung == Rung.COLD_WRITE_INDEXES:
-        return (WRITE_PATH_PAYLOAD_INDEX_FIELDS & snapshot.indexed_payload_fields) <= snapshot.cold_payload_indexes
-    target = spec.target_quantization
+def target_quantization(
+    current: DenseQuantization | None, settings: AutotuneSettings, *, lossy: bool = False
+) -> DenseQuantization | None:
+    """The quantization a collection keeps or moves to (its memory set by the tier), or None to leave it alone."""
+    if current is None or current.kind == QuantizationType.PRODUCT:
+        # Product quantization's size depends on a ratio this model does not compare.
+        return None
+    if settings.quantization_owned:
+        return None if lossy or current.kind == QuantizationType.NONE else current
+    goal = TURBO_1BIT if lossy else BALANCED_QUANTIZATION
+    if current.kind == QuantizationType.NONE or current.bits_per_dimension > goal.bits_per_dimension:
+        return goal
+    return current
+
+
+def current_tier(snapshot: LayoutSnapshot) -> Tier | None:
+    """The tier ``snapshot`` is at, or None when its placement is none of them (for example a legacy cold copy)."""
+    codes = snapshot.quantization.memory if snapshot.quantization is not None else None
+    graph = snapshot.hnsw_memory
+    if codes == MemoryTier.PINNED and graph in _HOT:
+        return Tier.PINNED
+    if codes == MemoryTier.CACHED and graph in _HOT:
+        return Tier.COLD_WRITE_INDEXES if _write_indexes_cold(snapshot) else Tier.CACHED
+    if codes == MemoryTier.COLD and graph == MemoryTier.COLD and _write_indexes_cold(snapshot):
+        return Tier.COLD
+    return None
+
+
+def _write_indexes_cold(snapshot: LayoutSnapshot) -> bool:
+    return (WRITE_PATH_PAYLOAD_INDEX_FIELDS & snapshot.indexed_payload_fields) <= snapshot.cold_payload_indexes
+
+
+def _rank(tier: Tier | None) -> int:
+    return TIERS.index(tier) if tier is not None else len(TIERS) - 1
+
+
+def _dense_done(snapshot: LayoutSnapshot, tier: Tier, target: DenseQuantization) -> bool:
+    codes, graph = PLACEMENT[tier]
     current = snapshot.quantization
-    if target is None or current is None:
-        # No quantization at all is the heaviest layout; one of the store's own choosing is left alone.
-        return target is None
-    if current.kind == QuantizationType.PRODUCT:
-        # Its size depends on a compression ratio this model does not carry (x32 is lighter than 2-bit), so
-        # it is never compared and never replaced.
-        return True
-    return _resident_bits(current) <= _resident_bits(target)
+    if current is None or current.memory != codes:
+        return False
+    if graph == MemoryTier.CACHED and snapshot.hnsw_memory not in _HOT:
+        return False
+    if graph == MemoryTier.COLD and snapshot.hnsw_memory != MemoryTier.COLD:
+        return False
+    # A cold copy costs no memory, so its depth is left as it is.
+    return codes == MemoryTier.COLD or (current.kind, current.encoding) == (target.kind, target.encoding)
 
 
-def _resident_bits(quantization: DenseQuantization) -> float:
-    """Bits per dimension the quantized copy keeps in memory. A cold copy is read from disk by choice and is not in
-    the working set at all, so a pinned copy of any depth would be heavier, not lighter."""
-    return 0.0 if quantization.memory == MemoryTier.COLD else quantization.bits_per_dimension
+def _codes_bytes(fp: CollectionMemoryFootprint, snapshot: LayoutSnapshot, target: DenseQuantization) -> int:
+    current_bits = snapshot.quantization.bits_per_dimension if snapshot.quantization is not None else 32.0
+    return int(fp.quantized_vectors_bytes * target.bits_per_dimension / current_bits) if current_bits else 0
 
 
-def _keeping_cold(spec: RungSpec, snapshot: LayoutSnapshot) -> RungSpec:
-    """``spec`` as applied to ``snapshot``: a graph the operator or an earlier step put cold stays cold, because moving
-    it into memory would add to the working set this rung is meant to shrink."""
-    if spec.hnsw_memory is not None and snapshot.hnsw_memory == MemoryTier.COLD:
-        return replace(spec, hnsw_memory=MemoryTier.COLD)
-    return spec
+def must_fit(fp: CollectionMemoryFootprint, tier: Tier, codes_bytes: int) -> int:
+    """What ``tier`` keeps in RAM for one collection: what has to fit the budget for search to stay as fast as
+    the tier promises. A cached copy is preloaded but evictable, so it is not part of it."""
+    search_indexes = fp.payload_index_bytes - fp.write_path_payload_index_bytes
+    if tier == Tier.PINNED:
+        return codes_bytes + fp.hnsw_bytes + fp.sparse_index_bytes + fp.payload_index_bytes
+    if tier == Tier.CACHED:
+        return fp.hnsw_bytes + fp.sparse_index_bytes + fp.payload_index_bytes
+    if tier == Tier.COLD_WRITE_INDEXES:
+        return fp.hnsw_bytes + fp.sparse_index_bytes + search_indexes
+    return search_indexes
+
+
+@dataclass(frozen=True)
+class _Projection:
+    need: int  # bytes the budget must hold, headroom, base and one rewritten segment included
+    per_million: int
+    targets: dict[str, DenseQuantization]
+
+
+def _project(
+    candidate: _Candidate,
+    report: VectorDBMemoryReport,
+    snapshots: Sequence[LayoutSnapshot],
+    settings: AutotuneSettings,
+) -> _Projection | None:
+    footprints = {fp.name: fp for fp in report.collections}
+    held = 0
+    temp_segment = 0
+    points = 0
+    targets: dict[str, DenseQuantization] = {}
+    for snapshot in snapshots:
+        fp = footprints.get(snapshot.collection)
+        if fp is None:
+            continue
+        target = target_quantization(snapshot.quantization, settings, lossy=candidate.lossy)
+        if target is None:
+            if candidate.lossy:
+                continue
+            # Left alone: it keeps what it holds now.
+            held += fp.index_bytes
+            points += fp.points
+            continue
+        targets[snapshot.collection] = target
+        size = must_fit(fp, candidate.tier, _codes_bytes(fp, snapshot, target))
+        held += size
+        points += fp.points
+        if not _dense_done(snapshot, candidate.tier, target):
+            # While a segment is rewritten its old and new copies both exist.
+            temp_segment = max(temp_segment, size // max(fp.segments, 1))
+    if candidate.lossy and not targets:
+        return None
+    need = int(held * HEADROOM) + report.base_bytes + temp_segment
+    per_million = int(held * HEADROOM * 1_000_000 / points) if points else 0
+    return _Projection(need=need, per_million=per_million, targets=targets)
+
+
+def choose_tier(
+    report: VectorDBMemoryReport, snapshots: Sequence[LayoutSnapshot], settings: AutotuneSettings, budget: int
+) -> tuple[_Candidate, _Projection, bool]:
+    """The heaviest tier that fits ``budget`` (and whether none did: then the lightest)."""
+    candidates = [_Candidate(Tier.PINNED)]
+    if settings.allow_lossy:
+        candidates.append(_Candidate(Tier.PINNED, lossy=True))
+    candidates += [_Candidate(t) for t in TIERS[1:]]
+    now = max((_rank(current_tier(s)) for s in snapshots), default=len(TIERS) - 1)
+    projection = None
+    for candidate in candidates:
+        projection = _project(candidate, report, snapshots, settings)
+        if projection is None:
+            continue
+        margin = UPGRADE_MARGIN if _rank(candidate.tier) < now else 1.0
+        if projection.need * margin <= budget:
+            return candidate, projection, False
+    return candidates[-1], projection, True  # type: ignore[return-value]
 
 
 def plan_next_step(
     *,
-    status: str,
+    report: VectorDBMemoryReport,
     snapshots: Sequence[LayoutSnapshot],
     settings: AutotuneSettings,
     rebuild_running: Mapping[str, bool | None],
@@ -87,33 +206,55 @@ def plan_next_step(
 ) -> Decision:
     """The one step to take now, or why none.
 
-    ``snapshots`` are the collections largest first. Every collection gets a rung before any gets the next, so
-    the cheap, in-place rung runs everywhere before the first rebuild. Rebuilds are serialised across
-    collections, since they share the disk.
+    ``snapshots`` are the collections largest first. The in-place step runs on every collection before the first
+    rebuild, and rebuilds are serialised across collections, since they share the disk.
     """
     if settings.mode == Mode.OFF:
         return Decision("off")
-    if status != STATUS_INSUFFICIENT:
-        return Decision("fits")
     if settings.operator_owned:
         return Decision("operator_owned")
+    if report.available_source not in _BUDGET_SOURCES or not report.available_bytes:
+        # The host's RAM is not a budget: Qdrant may be capped well below it.
+        return Decision("no_budget")
+
+    candidate, projection, over = choose_tier(report, snapshots, settings, report.available_bytes)
+    tier = candidate.tier
+    hint = OVER_BUDGET_HINT if over else (LOSSY_HINT if tier != Tier.PINNED and not candidate.lossy else None)
+
+    def decision(reason: str, **kwargs: object) -> Decision:
+        return Decision(reason, tier=tier, projected_bytes_per_million_points=projection.per_million, hint=hint,
+                        **kwargs)  # type: ignore[arg-type]
 
     skipped: list[str] = []
-    for spec in LADDER:
-        if spec.lossy and not settings.allow_lossy:
-            skipped.append(f"{spec.rung.value}:lossy_not_allowed")
-            continue
+    if tier in (Tier.COLD_WRITE_INDEXES, Tier.COLD):
         for snapshot in snapshots:
-            if rung_done(spec, snapshot):
+            if _write_indexes_cold(snapshot):
                 continue
-            if snapshot.server_version is None or snapshot.server_version < spec.min_server:
-                skipped.append(f"{spec.rung.value}:{snapshot.collection}:server_too_old")
+            if snapshot.server_version is None or snapshot.server_version < WRITE_INDEX_TIER_SINCE:
+                skipped.append(f"{Rung.COLD_WRITE_INDEXES.value}:{snapshot.collection}:server_too_old")
                 continue
-            if spec.rebuilds:
-                if any(running is not False for running in rebuild_running.values()):
-                    return Decision("rebuild_running", collection=snapshot.collection, skipped=tuple(skipped))
-                if seconds_since_last_rebuild is not None and seconds_since_last_rebuild < settings.min_interval_s:
-                    return Decision("waiting_interval", collection=snapshot.collection, skipped=tuple(skipped))
-            return Decision("apply", rung=_keeping_cold(spec, snapshot), collection=snapshot.collection,
-                            skipped=tuple(skipped))
-    return Decision("exhausted", skipped=tuple(skipped))
+            spec = RungSpec(Rung.COLD_WRITE_INDEXES, min_server=WRITE_INDEX_TIER_SINCE, rebuilds=False, lossy=False)
+            return decision("apply", rung=spec, collection=snapshot.collection, skipped=tuple(skipped))
+
+    codes, graph = PLACEMENT[tier]
+    for snapshot in snapshots:
+        target = projection.targets.get(snapshot.collection)
+        if target is None:
+            skipped.append(f"{Rung.DENSE_LAYOUT.value}:{snapshot.collection}:left_alone")
+            continue
+        if _dense_done(snapshot, tier, target):
+            continue
+        if snapshot.server_version is None or snapshot.server_version < TIERS_SINCE:
+            skipped.append(f"{Rung.DENSE_LAYOUT.value}:{snapshot.collection}:server_too_old")
+            continue
+        if any(running is not False for running in rebuild_running.values()):
+            return decision("rebuild_running", collection=snapshot.collection, skipped=tuple(skipped))
+        if seconds_since_last_rebuild is not None and seconds_since_last_rebuild < settings.min_interval_s:
+            return decision("waiting_interval", collection=snapshot.collection, skipped=tuple(skipped))
+        if tier == Tier.COLD:
+            # A cold copy costs no memory, so it keeps its depth: no requantizing to save what is not spent.
+            target = snapshot.quantization or target
+        spec = RungSpec(Rung.DENSE_LAYOUT, min_server=TIERS_SINCE, rebuilds=True, lossy=candidate.lossy,
+                        target_quantization=replace(target, memory=codes), hnsw_memory=graph)
+        return decision("apply", rung=spec, collection=snapshot.collection, skipped=tuple(skipped))
+    return decision("exhausted" if over else "fits", skipped=tuple(skipped))
