@@ -235,18 +235,18 @@ async def is_named_entity_extraction_enabled(
 async def named_entities_owed(config_service: ConfigurationService | None) -> bool:
     """Whether a duplicate copy written now owes named-entity mentions. A settings read that fails answers yes: a marker that was not
     needed is settled SKIPPED, and a copy written without one never gets its mentions."""
-    global _owed_read_failure_logged
     try:
         return await is_named_entity_extraction_enabled(config_service, raise_on_error=True)
     except Exception as exc:
-        if not _owed_read_failure_logged:
-            _owed_read_failure_logged = True
+        if not _owed_read_failures_logged:
+            _owed_read_failures_logged.add(type(exc).__name__)
             logger.warning("named_entities_owed: the settings read failed (%s); copies are written owing their mentions", type(exc).__name__)
         return True
 
 
-#: ``named_entities_owed`` logs the first failed read of the process only: an outage would otherwise log once per copy.
-_owed_read_failure_logged = False
+#: ``named_entities_owed`` logs the first failed read of the process only (its error class is kept here): an outage would otherwise log
+#: once per copy.
+_owed_read_failures_logged: set[str] = set()
 
 
 async def is_artifact_write_enabled(config_service: ConfigurationService | None = None) -> bool:

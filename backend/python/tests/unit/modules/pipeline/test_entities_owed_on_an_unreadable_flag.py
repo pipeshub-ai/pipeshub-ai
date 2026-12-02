@@ -47,7 +47,7 @@ async def test_the_record_handlers_promotion_reads_a_failed_read_as_owed() -> No
 async def test_a_failed_read_is_logged_once_by_its_error_class(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
     import logging
 
-    monkeypatch.setattr(platform_settings, "_owed_read_failure_logged", False)
+    monkeypatch.setattr(platform_settings, "_owed_read_failures_logged", set())
     with caplog.at_level(logging.WARNING, logger=platform_settings.__name__):
         for _ in range(3):
             assert await platform_settings.named_entities_owed(_unreadable_config()) is True
