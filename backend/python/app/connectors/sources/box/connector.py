@@ -3742,10 +3742,6 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         at_root = walk.roots_listed.get(box_id)
         if at_root is None or not user.email:
             return False
-        if unlink and await self.data_entities_processor.skips_permission_writes(self.connector_id):
-            # Unlicensed: the unlink is skipped, and the full sync that lifts the limit does not unlink, so the mark
-            # stays until a licensed run does it. (A join needs no mark: that full sync writes it from the root.)
-            return False
         group = f"0S:{user.email.lower()}"
         # Not the user's own, nor a hidden owner's (the walk's discovery leaves those out and knows no owner for them).
         shared = sorted(i for i in at_root if walk.current_owner(i) not in (None, box_id))
