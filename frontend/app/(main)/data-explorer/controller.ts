@@ -226,6 +226,8 @@ export class ExplorerController {
    */
   async expand(id: string): Promise<void> {
     if (id.startsWith('group:')) return this.expandGroup(id);
+    const generation = this.generation;
+    const cleared = () => generation !== this.generation;
     const [collection, key] = splitId(id);
     const detail = this.snap.detail?.node.id === id ? this.snap.detail : await this.run((s) => this.api.node(s, collection, key));
     if (!detail) return;
@@ -247,7 +249,8 @@ export class ExplorerController {
     }
     this.set({ failure: null });
     const pages = await inBatches(small, EXPAND_PARALLEL, (c) =>
-      this.run((s) => this.api.expand(s, { collection, id: key, edgeCollection: c.edgeCollection, direction: c.direction, limit: GROUP_AT }), false));
+      cleared() ? Promise.resolve(null) : this.run((s) => this.api.expand(s, { collection, id: key, edgeCollection: c.edgeCollection, direction: c.direction, limit: GROUP_AT }), false));
+    if (cleared()) return; // cleared or a new session meanwhile: nothing of this expansion comes back
     // Merged now, not copied before the reads: a group paged in meanwhile keeps its cursor and count.
     this.add(mergePages(pages), id, { groups: { ...this.snap.groups, ...created } });
   }

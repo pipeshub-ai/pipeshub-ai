@@ -200,6 +200,24 @@ describe('ExplorerController', () => {
     expect(c.getSnapshot()).toMatchObject({ counts: { nodes: 0, edges: 0, groups: 0 }, search: null, busy: 0 });
   });
 
+  it('an expansion cleared between its batches brings nothing back', async () => {
+    const many = Array.from({ length: 7 }, (_, i) => ({ edgeCollection: `e${i}`, direction: 'out', count: 1, capped: false })) as EdgeCount[];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const expand = vi.fn(async (_s: unknown, body: { edgeCollection: string }) => {
+      if (body.edgeCollection === 'e0') await gate;
+      return { nodes: [node('files', body.edgeCollection)], edges: [], nextCursor: null };
+    });
+    const { c } = make(fakeApi({ node: vi.fn(async (_s, collection, key) => ({ node: node(collection, key), edgeCounts: many })), expand }));
+    const pending = c.expand('users/u001');
+    await vi.waitFor(() => expect(expand).toHaveBeenCalledTimes(6));
+    c.clear();
+    release();
+    await pending;
+    expect(expand).toHaveBeenCalledTimes(6);                  // the seventh read is never sent
+    expect(c.getSnapshot().counts).toEqual({ nodes: 0, edges: 0, groups: 0 });
+  });
+
   it('a failed batch of an expansion stays shown after later batches succeed', async () => {
     const many = Array.from({ length: 7 }, (_, i) => ({ edgeCollection: `e${i}`, direction: 'out', count: 1, capped: false })) as EdgeCount[];
     const { c } = make(fakeApi({
