@@ -207,3 +207,38 @@ describe('NotificationRow connect request', () => {
     expect(screen.queryByRole('button', { name: /^connect / })).toBeNull();
   });
 });
+
+describe('NotificationRow footer', () => {
+  const notice: NotificationListItem = { _id: 'n3', type: 'any', title: 'A notice', message: 'Its message', status: 'unread' };
+  const renderWith = (decoration: React.ComponentProps<typeof NotificationRow>['decoration']) =>
+    render(
+      <Theme>
+        <NotificationRow
+          notification={notice}
+          decoration={decoration}
+          onMarkRead={vi.fn()}
+          onMarkUnread={vi.fn()}
+          onArchive={vi.fn()}
+          onUnarchive={vi.fn()}
+          onDismiss={vi.fn()}
+          markReadLabel="read"
+          markUnreadLabel="unread"
+          archiveLabel="archive"
+          unarchiveLabel="unarchive"
+          dismissLabel="dismiss"
+        />
+      </Theme>,
+    );
+
+  it('draws what the decoration puts under the message', () => {
+    renderWith({ footer: <button type="button">Do it</button> });
+    const footer = document.querySelector('[data-ph-notification-footer]');
+    expect(footer?.textContent).toBe('Do it');
+    expect(screen.getByRole('button', { name: 'Do it' })).toBeTruthy();
+  });
+
+  it('draws nothing there without one', () => {
+    renderWith({ title: 'Decorated' });
+    expect(document.querySelector('[data-ph-notification-footer]')).toBeNull();
+  });
+});
