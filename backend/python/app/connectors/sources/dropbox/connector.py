@@ -35,6 +35,7 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     oauth_app_not_linked_error,
 )
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -386,6 +387,10 @@ class DropboxConnector(BaseConnector):
         self._web_links: WebLinks | None = None
         # Emails of the team's members, and of the people outside the team that this run granted something to.
         self._team_emails: set[str] = set()
+        # This sync's member listing: a creator it lists is never linked to the admin's account.
+        self._user_listing: SourceUserListing | None = None
+        # The team_member_id of the admin the team token acts as, read at the start of each sync.
+        self._authenticated_admin_id: str | None = None
         self._external_emails: set[str] = set()
         # Folders whose stored path changed in the page being written: (external id, old path, new path).
         self._moved_folders: list[tuple[str, str, str]] = []
@@ -695,7 +700,8 @@ class DropboxConnector(BaseConnector):
     async def _members_to_ask(self, record: Record, member_id: str | None) -> list[str]:
         """The reporting member, the members who can open the record, and the member whose sync wrote it."""
         members = [member_id] if member_id else []
-        for member in await self._members_with_access(record, _MAX_MEMBERS_TO_ASK):
+        # Not the limited connector's creator: a not_found from someone who may not see the folder confirms no delete.
+        for member in await self._members_with_access(record, _MAX_MEMBERS_TO_ASK, reader_fallback=False):
             if member not in members:
                 members.append(member)
         writer = record.external_record_group_id
@@ -703,12 +709,13 @@ class DropboxConnector(BaseConnector):
             members.append(writer)
         return members
 
-    async def _members_with_access(self, record: Record, limit: int) -> list[str]:
+    async def _members_with_access(self, record: Record, limit: int, *, reader_fallback: bool = True) -> list[str]:
         """Team member ids the graph says can open a record, to act as when reading it.
 
         Users granted on the record or a folder above it come first. Only when there
         is none, the members of the groups granted there are listed from Dropbox: a
-        record shared through a group alone names no user.
+        record shared through a group alone names no user. With ``reader_fallback``, a connector limited to its
+        creator that names nobody reads as ``_members_for_limited``.
         """
         members: list[str] = []
         for user in await self.data_entities_processor.get_users_with_permission_to_node(
@@ -736,7 +743,7 @@ class DropboxConnector(BaseConnector):
                 members.append(member_id)
                 if len(members) >= limit:
                     return members
-        if not members and await self._limited():
+        if not members and reader_fallback and await self._limited():
             members = await self._members_for_limited(record)
         return members
 
@@ -763,7 +770,8 @@ class DropboxConnector(BaseConnector):
         return [creator] if creator else []
 
     async def _creator_member_id(self) -> str | None:
-        """The active team member whose email is the connector creator's, or None. Found once per connector object."""
+        """The active team member whose email is the connector creator's, or None. Found once per connector object;
+        a miss is looked up again next time, since the creator may join the team or be reactivated."""
         if "_creator_member" in self.__dict__:
             return self.__dict__["_creator_member"]
         from dropbox.team import UserSelectorArg
@@ -787,7 +795,8 @@ class DropboxConnector(BaseConnector):
                 profile = item.get_member_info().profile
                 if profile.status.is_active():
                     member_id = profile.team_member_id
-        self.__dict__["_creator_member"] = member_id
+        if member_id:
+            self.__dict__["_creator_member"] = member_id
         return member_id
 
     async def _process_dropbox_items_generator(
@@ -1776,11 +1785,11 @@ class DropboxConnector(BaseConnector):
             )
         return app_users
 
-    async def _register_authenticated_identity(self) -> None:
-        """Record which source account this connector is authenticated as, so a creator whose
-        PipesHub email differs still resolves that account's permissions for this connector."""
+    async def _read_authenticated_admin(self) -> tuple[str | None, str | None]:
+        """The email and team member id of the admin who generated the team token, so a creator whose
+        PipesHub email differs still resolves that account's permissions. (None, None) when it cannot be read."""
         if not self.data_source:
-            return
+            return None, None
         profile = None
         try:
             response = await self.data_source.team_token_get_authenticated_admin()
@@ -1792,18 +1801,34 @@ class DropboxConnector(BaseConnector):
                     self._health.auth_failed(response.error)
         except Exception as e:
             self.logger.debug("Could not read the authenticated Dropbox admin: %s", e)
-            return
-        await self.register_authenticated_source_user(
-            getattr(profile, "email", None), getattr(profile, "team_member_id", None)
-        )
+            return None, None
+        return getattr(profile, "email", None), getattr(profile, "team_member_id", None)
 
     async def _sync_members(self) -> List[AppUser]:
         """Every member of the team, saved as the connector's users, and the access of those who can no longer
         open anything (suspended, invited, removed) withdrawn. Returns the members."""
         members = await read_team_members(self.data_source)
+        # Active, invited and suspended members alike.
+        listing = self._user_listing = SourceUserListing(includes_inactive=True)
         if members.auth_error:
             self._health.auth_failed(members.error)
+            listing.cut(f"the member list could not be read: {members.error}")
             return []
+        admin_member_id = getattr(self, "_authenticated_admin_id", None)
+        for member in members.raw:
+            listing.add_row(member.profile.email, member.profile.team_member_id)
+            # A secondary email of the admin account itself means the creator is that account's owner, not a
+            # member with an account of their own: they hold the admin's token and keep its link.
+            if admin_member_id and member.profile.team_member_id == admin_member_id:
+                continue
+            # A creator whose email is one of a member's secondary emails is that member.
+            for secondary in getattr(member.profile, "secondary_emails", None) or []:
+                if email := getattr(secondary, "email", None):
+                    listing.add_row(email, member.profile.team_member_id)
+        if members.complete:
+            listing.finish()
+        else:
+            listing.cut(f"the member list was not read to its end: {members.error}")
         if not members.raw:
             raise RuntimeError(f"Could not list the Dropbox team's members: {members.error}")
         self._team_list_complete = members.complete
@@ -1869,7 +1894,12 @@ class DropboxConnector(BaseConnector):
         activity_log_missing: str | None = None
         self.logger.info("Starting Dropbox full sync.")
 
-        await self._register_authenticated_identity()
+        # Reset so a listing left by an earlier run never counts.
+        self._user_listing = None
+        self._team_emails = set()
+        await self.drop_authenticator_link_if_listed()
+        admin_email, admin_id = await self._read_authenticated_admin()
+        self._authenticated_admin_id = admin_id
         if self._health.auth_error is not None:
             return
 
@@ -1882,6 +1912,7 @@ class DropboxConnector(BaseConnector):
         app_users = await self._sync_members()
         if self._health.auth_error is not None:
             return
+        await self.register_authenticated_source_user(admin_email, admin_id, listing=self._user_listing)
 
         # Step 2: fetch and sync all user groups
         group_sync_key = generate_record_sync_point_key("user_group_events", "team_events", "global")

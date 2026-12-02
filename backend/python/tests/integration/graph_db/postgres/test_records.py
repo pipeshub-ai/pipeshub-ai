@@ -22,6 +22,7 @@ from app.models.entities import CodeFileRecord, FileRecord, Record, RecordType
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.postgres.records import RecordsMixin
 from tests.integration.graph_db.sync_point_contract import (
+    assert_a_full_sync_prep_keeps_a_lasting_sync_point,
     assert_a_null_clears_a_sync_point_field,
 )
 
@@ -257,6 +258,27 @@ async def test_a_sync_point_is_created_once_merged_cleared_and_removed(pg_db) ->
 
 async def test_a_field_written_as_none_reads_back_absent_as_on_every_store(pg_db) -> None:
     await assert_a_null_clears_a_sync_point_field(bound(pg_db), "cleared")
+
+
+async def test_a_full_sync_prep_keeps_a_sync_point_stored_to_last_as_on_every_store(pg_db) -> None:
+    p = bound(pg_db)
+    await assert_a_full_sync_prep_keeps_a_lasting_sync_point(p, p.org, "conn-lasting")
+
+
+async def test_deleting_the_connector_removes_its_sync_points_stored_to_last(pg_db) -> None:
+    """A sync point a full sync's preparation keeps (``keepOnFullSync``) names its connector like every other, so
+    deleting the connector instance removes it."""
+    p = bound(pg_db)
+    await p.batch_upsert_nodes([{"_key": "conn-del", "orgId": p.org, "type": "BOX", "name": "Box"}], "apps")
+    base = {"orgId": p.org, "connectorId": "conn-del"}
+    await p.upsert_sync_point("conn-del/lasting", {**base, "keepOnFullSync": True, "n": 1}, "syncPoints")
+    await p.upsert_sync_point("conn-del/reset", {**base, "cursor": "c"}, "syncPoints")
+
+    result = await p.delete_connector_instance("conn-del", p.org)
+
+    assert result.get("success") is True, result
+    assert await p.get_sync_point("conn-del/lasting", "syncPoints") is None
+    assert await p.get_sync_point("conn-del/reset", "syncPoints") is None
 
 
 async def test_wp87_fu_4b_one_orgs_sync_points_page_in_key_order_and_another_org_reads_nothing(pg_db) -> None:

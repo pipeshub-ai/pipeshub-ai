@@ -48,7 +48,11 @@ async function until(cond: () => boolean, ms = 15000): Promise<void> {
 (URL ? describe : describe.skip)('PostgreSQL key-value store and work queue', function () {
   this.timeout(60000)
   let p: string
+  let secretKeyBefore: string | undefined
   before(() => {
+    // The Labs-flag write seals its settings with the secret key ring, which refuses to run without a key.
+    secretKeyBefore = process.env.SECRET_KEY
+    process.env.SECRET_KEY ??= 'pg-runtime-itest-secret-key'
     process.env.PG_NODE_URL = URL
     process.env.PG_POOLER = 'none'
     process.env.PG_QUEUE_RETRY_BASE_S = '0.1'
@@ -56,7 +60,11 @@ async function until(cond: () => boolean, ms = 15000): Promise<void> {
     process.env.PG_LISTEN_URL = URL
   })
   beforeEach(() => { p = `/n${randomBytes(5).toString('hex')}/` })
-  after(() => configurePg(undefined))
+  after(() => {
+    if (secretKeyBefore === undefined) delete process.env.SECRET_KEY
+    else process.env.SECRET_KEY = secretKeyBefore
+    return configurePg(undefined)
+  })
 
   describe('key-value store', () => {
     it('creates once, updates only what exists, deletes', async () => {
