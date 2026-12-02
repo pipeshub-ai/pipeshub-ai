@@ -149,6 +149,34 @@ def provider_rate_limit_wait(exc: BaseException) -> float | None:
         wait = getattr(cause, "retry_after", None)
         if getattr(cause, "rate_limited", False) is True and isinstance(wait, (int, float)) and not isinstance(wait, bool):
             return max(0.0, float(wait)) if math.isfinite(float(wait)) else None
+    # The model gateway refused for budget: it names no wait, so the hand-back's own growing backoff sets it, bounded by
+    # the same total as a rate limit.
+    from app.services.messaging.error_classifier import is_budget_refusal
+
+    if is_budget_refusal(exc):
+        return 0.0
+    return None
+
+
+def provider_refusal_wait(exc: BaseException) -> float | None:
+    """Seconds until a model provider may serve again when ``exc`` (or a cause) is a call it refused before any request left
+    (``LLMUnavailableError`` with ``sent=False``: the circuit is open, or the call was not let out); None otherwise.
+
+    Nothing was sent, so the record is not at fault and no attempt of it was used: it waits for the provider instead of failing.
+    A failure after a request went out (``sent=True``) stays an ordinary counted one: the document may have caused it."""
+    from app.utils.llm import LLMUnavailableError
+
+    # The operation's own error and what it was raised from (``__cause__``), never ``__context__``: an error raised while a refusal was
+    # being handled is not the refusal.
+    seen: set[int] = set()
+    cause: BaseException | None = exc
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        nxt = cause.__cause__
+        if isinstance(cause, LLMUnavailableError) and cause.sent is False and getattr(cause, "rate_limited", False) is not True:
+            wait = cause.retry_after
+            return max(0.0, float(wait)) if isinstance(wait, (int, float)) and math.isfinite(float(wait)) else 0.0
+        cause = nxt
     return None
 
 

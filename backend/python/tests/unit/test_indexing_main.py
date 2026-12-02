@@ -19,6 +19,7 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.messaging.config import MessageBrokerType
 from app.services.messaging.worker_loop import WorkerLoop
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.settle import settle
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -2655,7 +2656,10 @@ def _sweep_graph(pages, active_ids):
     ):
         if skip:
             return []
-        return pages.get((filters or {}).get("indexingStatus"), [])
+        rows = pages.get((filters or {}).get("indexingStatus"), [])
+        connector = (filters or {}).get("connectorId")
+        rows = [r for r in rows if connector is None or r.get("connectorId") == connector]
+        return sorted((r for r in rows if not after_key or r["_key"] > after_key), key=lambda r: r["_key"])[:limit]
 
     graph.get_documents_paginated = AsyncMock(side_effect=_paged)
 
@@ -4743,6 +4747,53 @@ class TestSharedConsumerResourcesCloseLast:
 
         shared.cleanup.assert_awaited_once()
 
+    async def test_the_consumers_drain_together_and_the_shared_resources_close_after_the_last(self) -> None:
+        """Each consumer drains for up to SHUTDOWN_TASK_TIMEOUT: one after another, four of them outlast the
+        process monitor's wait and the records still running are killed and counted as crashes."""
+        from app.indexing_main import _stop_consumers_then_shared_resources
+
+        order: list[str] = []
+        stage_draining = asyncio.Event()
+        tracker = MagicMock()
+        tracker.cleanup = AsyncMock(side_effect=lambda: order.append("tracker"))
+
+        async def record_stop() -> None:
+            await settle(stage_draining.wait())  # returns only once the stage consumer drains alongside it
+            order.append("record")
+
+        async def stage_stop() -> None:
+            stage_draining.set()
+            order.append("stage")
+
+        record = MagicMock(concurrency_manager=None, retry_manager=tracker, stop=record_stop)
+        stage = MagicMock(concurrency_manager=None, retry_manager=tracker, stop=stage_stop)
+
+        await _stop_consumers_then_shared_resources([("record", record), ("pipeline.classify", stage)], MagicMock())
+
+        assert order == ["stage", "record", "tracker"]  # "record" only once "stage" had started, while it waited
+
+    async def test_a_consumer_that_fails_to_stop_does_not_keep_the_others_running(self) -> None:
+        from app.indexing_main import _stop_consumers_then_shared_resources
+
+        logger = MagicMock()
+        broken = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock(side_effect=RuntimeError("x")))
+        healthy = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock())
+
+        await _stop_consumers_then_shared_resources([("record", broken), ("priority", healthy)], logger)
+
+        healthy.stop.assert_awaited_once()
+        assert logger.error.call_args.args[1] == "record"
+
+    async def test_a_cancel_from_one_consumers_stop_still_propagates_once_the_others_stopped(self) -> None:
+        from app.indexing_main import _stop_consumers_then_shared_resources
+
+        cancelled = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock(side_effect=asyncio.CancelledError))
+        healthy = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock())
+
+        with pytest.raises(asyncio.CancelledError):
+            await _stop_consumers_then_shared_resources([("record", cancelled), ("priority", healthy)], MagicMock())
+        healthy.stop.assert_awaited_once()
+
 
 class TestWorkerLoopClosesAfterItsClients:
     async def test_the_lifespan_can_keep_the_worker_loop_for_the_clients_bound_to_it(self) -> None:
@@ -5013,6 +5064,13 @@ class TestSweepsRunUnderEachOrganisation:
 
         graph.get_documents_paginated = AsyncMock(side_effect=paged)
         graph.get_document = AsyncMock(return_value={"isActive": False})
+        graph.get_org_apps = AsyncMock(return_value=[{"_key": "c"}])
+
+        async def waiting(org_id, connector_id, status, after_key, limit, count_foreign=True) -> list[dict]:
+            seen.append(("waiting", current_org_id()))
+            return [r for r in orgs[current_org_id()] if r["orgId"] == org_id and r["connectorId"] == connector_id and r.get("indexingStatus") == status]
+
+        graph.get_waiting_record_page = AsyncMock(side_effect=waiting)
 
         async def update_node(key, collection, fields, *a, **k: object) -> bool:
             seen.append(("update:" + key, current_org_id()))

@@ -202,6 +202,19 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
+    async def get_slack_message_records_in_span(
+        self,
+        connector_id: str,
+        external_group_id: str,
+        start_ms: int,
+        end_ms: int,
+    ) -> list[Record]:
+        """The live MESSAGE records of a Slack channel or thread group whose span
+        (first to last message, in ms) lies inside ``[start_ms, end_ms]``. Raises
+        when the records cannot be read."""
+        pass
+
+    @abstractmethod
     async def create_record_groups_relation(self, child_id: str, parent_id: str) -> None:
         pass
 
@@ -247,7 +260,7 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
-    async def get_app_by_id(self, connector_id: str) -> Optional[AppMetadata]:
+    async def get_app_by_id(self, connector_id: str, *, raise_on_error: bool = False) -> Optional[AppMetadata]:
         pass
 
     @abstractmethod

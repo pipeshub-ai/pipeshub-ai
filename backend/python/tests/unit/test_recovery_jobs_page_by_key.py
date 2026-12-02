@@ -31,7 +31,6 @@ RECOVERY_MODULES = (
 # fails. Each is a job that is to move to a keyset, or a read of a collection that holds a handful of rows.
 OFFSET_PAGED = {
     ("indexing_main.py", "recover_in_progress_records", "call get_documents_paginated"): (1, "the IN_PROGRESS scan of the three status fields (to move to a keyset)"),
-    ("indexing_main.py", "_sweep_queued_records_for_inactive_connectors", "call get_documents_paginated"): (1, "the connector sweep (to move to a keyset)"),
     ("modules/indexing/lane_upkeep.py", "_read_apps", "call get_documents_paginated"): (1, "the org's connector instances: a few rows, one page per org"),
     # The connectors' record listing the recovery pass reaches through the rebuild job's helpers they are to move to a keyset and leave this list.
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "get_records_by_status", "call get_records_by_status"): (2, "the sync's listing of a connector's records (to move to a keyset)"),

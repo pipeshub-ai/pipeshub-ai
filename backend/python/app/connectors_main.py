@@ -18,6 +18,7 @@ from app.edition_config import (
     authMiddleware,
     connector_router,
     ensure_org_context,
+    entity_extension_router,
     knowledge_hub_service_factory,
     oauth_apps_router,
     sharing_router,
@@ -976,6 +977,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.services.permissions.wiring import register_viewer_scope_version
 
     await register_viewer_scope_version(app_container.config_service(), logger)
+    from app.services.permissions.wiring import register_permission_epochs
+
+    await register_permission_epochs(app_container.config_service(), logger)
     from app.services.permissions.wiring import register_scope_generation
 
     await register_scope_generation(app_container.config_service(), logger)
@@ -1075,6 +1079,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         await run_nextcloud_user_app_edges_migration(graph_provider, app_container.config_service(), logger)
     except Exception as e:
         logger.error(f"❌ Nextcloud user-app edges migration failed: {e}", exc_info=True)
+
+    # Before syncs resume: earlier syncs linked the creator of a Gmail/Drive Workspace or Dropbox team connector to the admin account its credentials act as.
+    try:
+        from app.migrations.workspace_admin_link_migration import (
+            run_workspace_admin_link_migration,
+        )
+
+        await run_workspace_admin_link_migration(graph_provider, app_container.config_service(), logger)
+    except Exception as e:
+        logger.error(f"Workspace admin link migration failed: {e}", exc_info=True)
 
     # Before any connector reads its settings, so none crawls with a value the form doesn't show.
     try:
@@ -1418,7 +1432,7 @@ async def authenticate_requests(request: Request, call_next) -> JSONResponse:
         authenticated_request = await authMiddleware(request)
     except HTTPException as exc:
         mark_request_failure(request, exc)
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
     # A route's exception is logged and answered by http.request.end (request_log).
     return await call_next(authenticated_request)
 
@@ -1779,6 +1793,8 @@ async def vector_db_memory_check(request: Request) -> JSONResponse:
 
 # Include routes - more specific routes first
 app.include_router(entity_router)
+if entity_extension_router is not None:
+    app.include_router(entity_extension_router)
 app.include_router(toolsets_router)
 app.include_router(mcp_servers_router)
 app.include_router(api_toolsets_router)

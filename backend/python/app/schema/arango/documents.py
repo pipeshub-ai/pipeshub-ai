@@ -1,4 +1,5 @@
 from app.config.constants.arangodb import (
+    AccessLimit,
     AccessRule,
     Connectors,
     ConnectorScopes,
@@ -291,6 +292,11 @@ app_schema = {
                     None,
                 ],
             },
+            # Who reaches the connector while it is limited (see AccessLimit); absent or null: no limit.
+            "accessLimit": {
+                "type": ["string", "null"],
+                "enum": [AccessLimit.CREATOR.value, AccessLimit.ORG.value, None],
+            },
             # KB-specific optional fields
             "orgId": {"type": ["string", "null"]},
             "description": {"type": ["string", "null"]},
@@ -319,7 +325,7 @@ app_schema = {
 
 # Raised by one with every change to ``app_schema``; applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 1
+APP_SCHEMA_GENERATION = 2
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -669,6 +675,8 @@ artifact_record_schema = {
             "artifactType": {"type": ["string", "null"]},
             "sourceTool": {"type": ["string", "null"]},
             "conversationId": {"type": ["string", "null"]},
+            "runId": {"type": ["string", "null"]},
+            "serviceAgentRun": {"type": ["boolean", "null"]},
             "isTemporary": {"type": ["boolean", "null"]},
             "expiresAt": {"type": ["number", "null"]},
             "visibility": {"type": ["string", "null"]},
@@ -1465,7 +1473,13 @@ agent_schema = {
             "updatedAtTimestamp": {"type": "number"},
             "deletedAtTimestamp": {"type": "number"},
             "deletedByUserId": {"type": ["string", "null"]},
-            "isDeleted": {"type": "boolean", "default": False}
+            "isDeleted": {"type": "boolean", "default": False},
+            "orgId": {"type": "string"},
+            # Optional and unset by default; only written when passed in AgentService._create_once extra_fields.
+            "handle": {"type": "string", "pattern": "^[a-z0-9-]{2,40}$"},
+            "createdVia": {"type": "string", "enum": ["ui", "chat"]},
+            "sourceConversationId": {"type": "string"},
+            "sourceMessageId": {"type": "string"},
         },
         "required": ["name", "description", "startMessage", "systemPrompt", "models", "createdBy", "createdAtTimestamp"],
         "additionalProperties": False,

@@ -135,8 +135,9 @@ sequenceDiagram
 4. **PKCE with S256** on every sign-in. A provider that lists its PKCE methods without S256 is refused.
 5. **`resource`** (RFC 8707) is sent only when the server publishes RFC 9728 metadata, because some identity providers reject a `resource` they don't know.
 6. **Token endpoint authentication** is `client_secret_post`, unless the provider lists its methods without it; then `client_secret_basic`, or `none` for a provider with only public clients (`dcr.preferred_token_auth_method`). `oauth_client.py` reads JSON and form-encoded token responses, and errors sent with HTTP 200 (GitHub does this).
-7. **Refresh.** Tokens keep the token URL and the client that issued them, so a refresh doesn't depend on the template. `mcp_token_refresh_service.py` refreshes shortly before expiry, and `agent_loop/mcp_session.py` refreshes once when a call gets a 401.
-8. **Provider quirks belong in the template.** `authorization_params` adds query parameters to the authorize URL: Google needs `access_type=offline` and `prompt=consent` to return a refresh token. `client_secret_prefix` names a fixed prefix the provider's secrets start with (Google's `GOCSPX-`), so the form can warn about a secret pasted without it.
+7. **A sign-in is for the settings it started with.** The sign-in state records the server's connection settings (`_connection_target`). The callback compares them with the server before and after the code exchange, using the PUT's own `_connection_target_changed`, and saves nothing (`server_changed`) when they changed or the server is gone: a change of connection settings has already removed every sign-in for the old ones. The check is not atomic: the config store has no compare-and-set, so a change saved at the same moment as the sign-in can still slip through, and a state from an older server (no `target`) is compared with the server as the callback first read it.
+8. **Refresh.** Tokens keep the token URL and the client that issued them, so a refresh doesn't depend on the template. `mcp_token_refresh_service.py` refreshes shortly before expiry, and `agent_loop/mcp_session.py` refreshes once when a call gets a 401.
+9. **Provider quirks belong in the template.** `authorization_params` adds query parameters to the authorize URL: Google needs `access_type=offline` and `prompt=consent` to return a refresh token. `client_secret_prefix` names a fixed prefix the provider's secrets start with (Google's `GOCSPX-`), so the form can warn about a secret pasted without it.
 
 ## Adding a server to the catalog
 
@@ -342,7 +343,7 @@ Each instance also has a connect timeout (15 s by default, at most 45 s) and a c
 ## Other behaviour worth knowing
 
 - **Tool approvals.** Each person decides which of their MCP tools run freely, which ask first and which never run (`/instances/{id}/my-tool-rules`). A tool's starting rule comes from `tool_kind.py`. A server's `readOnlyHint` makes a tool read-only, and `destructiveHint` marks it as deleting. A tool whose name says it deletes counts as deleting, whatever its hints say. A tool without hints counts as changing data, so it asks before it runs.
-- **Tool cache** (`tool_cache.py`). A server's tool list is cached per sign-in, so a chat turn doesn't connect to every attached server just to learn its tools.
+- **Tool cache** (`tool_cache.py`). A server's tool list is cached per sign-in, so a chat turn doesn't connect to every attached server just to learn its tools. A list an org server says is the same for everyone is shared between sign-ins, but only when its session sent no instructions: a server's instructions stay with the sign-in whose session got them.
 - **Errors.** `failure.py` gives each failure one code. The server listing, the model and the UI all use that code.
 - **Clean-up.** `lifecycle.py` removes the MCP data that belongs to an instance, a user, an agent or an org when it is deleted.
 

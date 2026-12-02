@@ -158,6 +158,22 @@ export const openLink = (row: Locator): Locator => row.getByRole('link', { name:
 export const sidebarRow = (page: Page, conversationId: string): Locator =>
   page.locator(`a[href*="conversationId=${conversationId}"]`).first();
 export const chatDot = (page: Page, conversationId: string): Locator => sidebarRow(page, conversationId).getByTestId(T.chatDot);
+/**
+ * The mark a chat's row wears, read from the row as drawn: the amber/jade `chat-dot` mark (D10), or, on the rail that keeps the pin
+ * beside the title, the running dot (`role="img"` with `data-live`, named "Working ...") and the unread dot (`unread-dot`, named "Finished ...").
+ * `state` is what it says (needsYou, working, finished) and `words` the text a screen reader gets; null when the row wears none.
+ */
+export async function rowMark(page: Page, conversationId: string): Promise<{ state: string; words: string } | null> {
+  return sidebarRow(page, conversationId).evaluate((row) => {
+    const dot = row.querySelector('[data-testid="chat-dot"]');
+    if (dot) return { state: dot.getAttribute('data-dot') ?? '', words: dot.textContent ?? '' };
+    const unread = row.querySelector('[data-testid="unread-dot"]');
+    if (unread) return { state: 'finished', words: unread.getAttribute('aria-label') ?? '' };
+    const live = row.querySelector('[role="img"][data-live]');
+    if (live) return { state: 'working', words: live.getAttribute('aria-label') ?? '' };
+    return null;
+  });
+}
 /** The sidebar's two entries under New chat / Search (D6). */
 export const needsYouEntry = (page: Page): Locator => page.getByRole('link', { name: /^Needs you/ });
 export const jobsEntry = (page: Page): Locator => page.getByRole('link', { name: /^Jobs/ });

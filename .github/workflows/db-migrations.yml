@@ -58,7 +58,7 @@ jobs:
           - shard: integration
             files: tests/test_integration.py tests/test_import_role.py tests/test_restore_window.py tests/test_kv_access_map.py tests/test_identity_slugs.py
           - shard: graph
-            files: tests/test_graph.py tests/test_retrieval.py tests/test_graph_waiting_page.py tests/test_graph_waiting_split.py
+            files: tests/test_graph.py tests/test_graph_chain_order.py tests/test_retrieval.py tests/test_graph_waiting_page.py tests/test_graph_waiting_split.py
           - shard: vetted
             files: tests/test_vetted.py tests/test_vetted_kernel.py tests/test_change_log.py
           - shard: pins
@@ -86,7 +86,7 @@ jobs:
       - name: Install
         run: |
           pip install --require-hashes --no-deps -r backend/db/requirements-test.lock
-          sudo apt-get update -qq && sudo apt-get install -y -qq pgbouncer
+          sudo apt-get update -qq -o Acquire::Retries=5 && sudo apt-get install -y -qq -o Acquire::Retries=5 pgbouncer
 
       - name: Start PostgreSQL ${{ matrix.pg }} in memory, with no fsync
         # The tests create and drop databases and run migrations all the time. A runner's disk made each commit wait for a flush, and a
