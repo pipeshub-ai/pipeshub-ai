@@ -7592,6 +7592,11 @@
     "busyIn_other": "PipesHub 目前忙碌中。請在 {{count}} 秒後再試。",
     "serverError": "伺服器錯誤。請稍後再試。",
     "unexpected": "發生未預期的錯誤。",
+    "paymentRequired": "需要變更你的方案或帳單設定。請聯絡工作區管理員。",
+    "gone": "此內容已無法使用。",
+    "preconditionFailed": "自你開啟後它已被變更。請重新整理後再試一次。",
+    "unsupportedMediaType": "不支援此類型的檔案或內容。",
+    "notImplemented": "伺服器目前尚不支援此操作。",
     "uploadFailed": "上傳未成功。請再試一次；如果仍然失敗，請聯絡你的管理員。"
   },
   "errorToast": {

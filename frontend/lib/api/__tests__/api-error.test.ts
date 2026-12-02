@@ -165,6 +165,11 @@ describe('the sentence shown when the server sends no words of its own', () => {
     ['500', () => axiosError(500, {}), 'serverError', 'Server error. Please try again later.'],
     ['502', () => axiosError(502, {}), 'serverError', 'Server error. Please try again later.'],
     ['418', () => axiosError(418, {}), 'unexpected', 'An unexpected error occurred.'],
+    ['402', () => axiosError(402, {}), 'paymentRequired', 'This needs a change to your plan or billing. Ask your workspace admin.'],
+    ['410', () => axiosError(410, {}), 'gone', 'This is no longer available.'],
+    ['412', () => axiosError(412, {}), 'preconditionFailed', 'This changed since you opened it. Refresh and try again.'],
+    ['415', () => axiosError(415, {}), 'unsupportedMediaType', 'This type of file or content is not supported.'],
+    ['501', () => axiosError(501, {}), 'notImplemented', 'The server does not support this yet.'],
   ];
 
   it.each(cases)("is in the reader's language for %s", async (_name, make, key) => {

@@ -324,7 +324,7 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
       case 402: // Payment Required: a plan or billing limit someone has to lift.
         return {
           type: ErrorType.CONFLICT,
-          message: message || 'This needs a change to your plan or billing. Ask your workspace admin.',
+          message: message || i18n.t('apiError.paymentRequired'),
           statusCode: status,
           details: bodyDetails,
           originalError: error,
@@ -333,7 +333,7 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
       case 410: // Gone: the thing existed and was removed for good.
         return {
           type: ErrorType.NOT_FOUND,
-          message: message || 'This is no longer available.',
+          message: message || i18n.t('apiError.gone'),
           statusCode: status,
           details: bodyDetails,
           originalError: error,
@@ -342,7 +342,7 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
       case 412: // Precondition Failed: it changed since the caller last read it.
         return {
           type: ErrorType.CONFLICT,
-          message: message || 'This changed since you opened it. Refresh and try again.',
+          message: message || i18n.t('apiError.preconditionFailed'),
           statusCode: status,
           details: bodyDetails,
           originalError: error,
@@ -351,7 +351,7 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
       case 415: // Unsupported Media Type: the file or content type is refused.
         return {
           type: ErrorType.VALIDATION_ERROR,
-          message: message || 'This type of file or content is not supported.',
+          message: message || i18n.t('apiError.unsupportedMediaType'),
           statusCode: status,
           details: bodyDetails,
           originalError: error,
@@ -360,7 +360,7 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
       case 501: // Not Implemented: the server cannot do this at all.
         return {
           type: ErrorType.SERVER_ERROR,
-          message: message || 'The server does not support this yet.',
+          message: message || i18n.t('apiError.notImplemented'),
           statusCode: status,
           details: bodyDetails,
           originalError: error,

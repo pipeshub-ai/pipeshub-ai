@@ -7454,6 +7454,11 @@
     "busyIn_other": "PipesHub is busy right now. Please try again in {{count}} seconds.",
     "serverError": "Server error. Please try again later.",
     "unexpected": "An unexpected error occurred.",
+    "paymentRequired": "This needs a change to your plan or billing. Ask your workspace admin.",
+    "gone": "This is no longer available.",
+    "preconditionFailed": "This changed since you opened it. Refresh and try again.",
+    "unsupportedMediaType": "This type of file or content is not supported.",
+    "notImplemented": "The server does not support this yet.",
     "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin."
   },
   "errorToast": {

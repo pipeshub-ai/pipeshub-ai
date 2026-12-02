@@ -7592,6 +7592,11 @@
     "busyIn_other": "PipesHub 当前繁忙。请在 {{count}} 秒后重试。",
     "serverError": "服务器错误。请稍后重试。",
     "unexpected": "发生意外错误。",
+    "paymentRequired": "需要更改你的套餐或账单设置。请联系工作区管理员。",
+    "gone": "此内容已不再可用。",
+    "preconditionFailed": "自你打开后它已被更改。请刷新后重试。",
+    "unsupportedMediaType": "不支持此类型的文件或内容。",
+    "notImplemented": "服务器暂不支持此操作。",
     "uploadFailed": "上传未成功。请重试；如果仍然失败，请联系你的管理员。"
   },
   "errorToast": {
