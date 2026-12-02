@@ -1,0 +1,146 @@
+/**
+ * One toast shows at a time. A failed call is toasted by the API client with the
+ * server's reason; the component's own "Failed to …" toast must not replace it
+ * with a bare title. The backend is faked at the axios adapter, so every error
+ * here is the `ProcessedError` the real `apiClient` rejects with.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { installMemoryStorage, jwtExpiringIn } from './sse-response';
+
+installMemoryStorage();
+
+vi.mock('@/config', async () => {
+  const auth = await vi.importActual<typeof import('@/lib/store/auth-store')>('@/lib/store/auth-store');
+  return { useAuthStore: auth.useAuthStore, logoutAndRedirect: vi.fn() };
+});
+
+const { useAuthStore } = await import('@/lib/store/auth-store');
+const { fakeApi } = await import('./fake-api');
+const { apiClient } = await import('../axios-instance');
+const { toastApiFailure } = await import('../error-toast');
+const { withToast } = await import('../with-toast');
+const { toast, useToastStore } = await import('@/lib/store/toast-store');
+
+const REASON = 'A project named Ops already exists';
+const CONFLICT = {
+  status: 409,
+  data: { error: { code: 'HTTP_CONFLICT', message: REASON, requestId: 'req-42' } },
+};
+
+const shown = () =>
+  useToastStore
+    .getState()
+    .toasts.filter((t) => !t.isExiting)
+    .map((t) => ({ variant: t.variant, title: t.title, description: t.description }));
+
+async function failedCall(config: Record<string, unknown> = {}): Promise<unknown> {
+  try {
+    await apiClient.put('/api/v1/projects/p1', { name: 'Ops' }, config);
+  } catch (err) {
+    return err;
+  }
+  throw new Error('the call was expected to fail');
+}
+
+beforeEach(() => {
+  useToastStore.getState().clearAll();
+  useAuthStore.setState({ accessToken: jwtExpiringIn(3600, { userId: 'u1', orgId: 'o1' }) });
+  fakeApi({ 'PUT /api/v1/projects/p1': CONFLICT });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('toastApiFailure', () => {
+  it("after the API client's toast: one toast, the caller's title over the server's reason and reference", async () => {
+    const err = await failedCall();
+    toastApiFailure(err, "Couldn't rename the project");
+
+    expect(shown()).toEqual([
+      { variant: 'error', title: "Couldn't rename the project", description: `${REASON}. Reference: req-42` },
+    ]);
+  });
+
+  it('for a quiet call: the caller title with the reason the server gave', async () => {
+    const err = await failedCall({ suppressErrorToast: true });
+    expect(shown()).toEqual([]);
+
+    toastApiFailure(err, "Couldn't rename the project");
+
+    expect(shown()).toEqual([
+      { variant: 'error', title: "Couldn't rename the project", description: `${REASON}. Reference: req-42` },
+    ]);
+  });
+
+  it("uses the caller's fallback when the server's words are not for a reader", async () => {
+    fakeApi({ 'PUT /api/v1/projects/p1': { status: 400, data: { message: 'TypeError: x is undefined' } } });
+    const err = await failedCall({ suppressErrorToast: true });
+
+    toastApiFailure(err, "Couldn't rename the project", 'Check the name and try again.');
+
+    expect(shown()[0]).toMatchObject({ title: "Couldn't rename the project", description: 'Check the name and try again.' });
+  });
+
+  it('says nothing more once the API toast has gone: it was already said', async () => {
+    const err = await failedCall();
+    toast.dismissAll();
+
+    expect(toastApiFailure(err, "Couldn't rename the project")).toBeUndefined();
+    expect(shown()).toEqual([]);
+  });
+
+  it('says nothing for a request the app cancelled', () => {
+    toastApiFailure({ type: 'REQUEST_CANCELLED', message: 'Request was cancelled.' }, 'Failed');
+    expect(shown()).toEqual([]);
+  });
+});
+
+describe('a component that still calls toast.error(title) in its catch', () => {
+  it("keeps the server's reason under its title instead of replacing it", async () => {
+    try {
+      await apiClient.put('/api/v1/projects/p1', { name: 'Ops' });
+    } catch {
+      toast.error('Failed to rename project');
+    }
+
+    expect(shown()).toEqual([
+      { variant: 'error', title: 'Failed to rename project', description: `${REASON}. Reference: req-42` },
+    ]);
+  });
+
+  it('with its own description, still replaces it (the caller chose what to say)', async () => {
+    await failedCall();
+    toast.error('2 of 5 projects were not renamed', { description: 'The others were renamed.' });
+
+    expect(shown()).toEqual([
+      { variant: 'error', title: '2 of 5 projects were not renamed', description: 'The others were renamed.' },
+    ]);
+  });
+});
+
+describe('withToast with a string error', () => {
+  it("over a call the API client toasted: one toast, the caller's title, the server's reason", async () => {
+    await withToast(() => apiClient.put('/api/v1/projects/p1', { name: 'Ops' }), {
+      loading: 'Renaming…',
+      success: 'Renamed',
+      error: 'Failed to rename project',
+    });
+
+    expect(shown()).toEqual([
+      { variant: 'error', title: 'Failed to rename project', description: `${REASON}. Reference: req-42` },
+    ]);
+  });
+
+  it('over a quiet call: the server reason is the description', async () => {
+    await withToast(() => apiClient.put('/api/v1/projects/p1', { name: 'Ops' }, { suppressErrorToast: true }), {
+      loading: 'Renaming…',
+      success: 'Renamed',
+      error: 'Failed to rename project',
+    });
+
+    expect(shown()).toEqual([
+      { variant: 'error', title: 'Failed to rename project', description: `${REASON}. Reference: req-42` },
+    ]);
+  });
+});

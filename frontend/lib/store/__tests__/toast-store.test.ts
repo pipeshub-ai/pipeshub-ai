@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast, useToastStore } from '../toast-store';
+import { markApiErrorToast } from '@/lib/api/error-description';
 
 const find = (id: string) => useToastStore.getState().toasts.find((t) => t.id === id);
 
@@ -354,5 +355,76 @@ describe('exit timing', () => {
     toast.dismiss(id);
     vi.advanceTimersByTime(0);
     expect(find(id)).toBeUndefined();
+  });
+});
+
+describe("a bare error toast right after the API client's error toast", () => {
+  // What the API client shows for a failed call: a title for the kind of failure, the server's reason under it.
+  const apiToast = () => {
+    const id = toast.error('Action required', { description: 'A project named Ops already exists. Reference: r1' });
+    markApiErrorToast(id);
+    return id;
+  };
+  const showing = () => useToastStore.getState().toasts.filter((t) => !t.isExiting && !t.isWaiting);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useToastStore.getState().clearAll();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("takes the API toast's place as its title, keeping the server's reason", () => {
+    const id = apiToast();
+    expect(toast.error('Failed to rename project')).toBe(id);
+    expect(showing()).toHaveLength(1);
+    expect(showing()[0]).toMatchObject({
+      id,
+      variant: 'error',
+      title: 'Failed to rename project',
+      description: 'A project named Ops already exists. Reference: r1',
+    });
+  });
+
+  it.each([
+    ['an error with its own description', () => toast.error('2 of 5 failed', { description: 'The others were saved.' })],
+    ['a success', () => toast.success('Saved')],
+    ['an info', () => toast.info('Heads up')],
+    ['a loading toast', () => toast.loading('Retrying…')],
+  ])('%s still replaces it', (_name, raise) => {
+    const apiId = apiToast();
+    const id = raise();
+    expect(id).not.toBe(apiId);
+    expect(showing().map((t) => t.id)).toEqual([id]);
+  });
+
+  it('replaces it once the moment has passed (an unrelated failure later on)', () => {
+    apiToast();
+    vi.advanceTimersByTime(2001);
+    toast.error('Name is required');
+    expect(showing().map((t) => t.title)).toEqual(['Name is required']);
+    expect(showing()[0].description).toBeUndefined();
+  });
+
+  it('shows on its own when the API toast was closed', () => {
+    const id = apiToast();
+    toast.dismiss(id);
+    toast.error('Failed to rename project');
+    expect(showing().map((t) => t.title)).toEqual(['Failed to rename project']);
+  });
+
+  it("toast.promise's error over a loading toast the API toast replaced: one toast, its title, the reason", async () => {
+    let fail: (e: unknown) => void = () => {};
+    const work = toast.promise(new Promise((_, reject) => { fail = reject; }), {
+      loading: 'Renaming…',
+      success: 'Renamed',
+      error: 'Failed to rename project',
+    });
+    const apiId = apiToast();
+    fail(new Error('boom'));
+    await expect(work).rejects.toThrow('boom');
+    expect(showing()).toHaveLength(1);
+    expect(showing()[0]).toMatchObject({ id: apiId, title: 'Failed to rename project', description: expect.stringContaining('Ops') });
   });
 });

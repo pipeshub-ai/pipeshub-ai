@@ -5,6 +5,14 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
 import { onSessionEnd } from '@/lib/api/session-cache';
+import {
+  describeFailure,
+  errorToastIdOf,
+  forgetApiErrorToast,
+  isUntoldFailure,
+  recentApiErrorToast,
+} from '@/lib/api/error-description';
+import { isProcessedError } from '@/lib/api/api-error';
 // ========================================
 // Toast Types
 // ========================================
@@ -94,6 +102,22 @@ type ToastSnapshot = Omit<Toast, 'id' | 'createdAt' | 'isExiting'> & { renderDes
 const replacedLoading = new Map<string, ToastSnapshot>();
 // A returned outcome has a new id; updates and dismissals sent to the old id follow it.
 const forwardedIds = new Map<string, string>();
+
+// The API client's toast for a failed call carries the server's reason. The
+// component that made the call usually raises its own "Failed to …" toast a
+// moment later, and with one toast at a time that would replace the reason. So
+// an error toast with nothing under its title, raised shortly after, is folded
+// into the API toast instead: its title, the server's reason under it.
+const API_ERROR_FOLD_MS = 2000;
+
+type NewToast = Omit<Toast, 'id' | 'createdAt' | 'isExiting'>;
+
+/** The API error toast a bare error toast folds into, if there is one. */
+function apiToastToFoldInto(toast: NewToast): string | null {
+  if (toast.variant !== 'error' || toast.description || toast.renderDescription || toast.action) return null;
+  const apiToastId = recentApiErrorToast(API_ERROR_FOLD_MS);
+  return apiToastId && isToastActive(apiToastId) ? apiToastId : null;
+}
 
 function resolveToastId(id: string): string {
   let current = id;
@@ -212,6 +236,11 @@ export const useToastStore = create<ToastStore>()(
       ...initialState,
 
       addToast: (toastData) => {
+        const foldInto = apiToastToFoldInto(toastData);
+        if (foldInto) {
+          get().updateToast(foldInto, { title: toastData.title });
+          return foldInto;
+        }
         const id = generateId();
         const { renderDescription, ...toastFields } = toastData;
         if (renderDescription) {
@@ -379,6 +408,7 @@ export const useToastStore = create<ToastStore>()(
         renderDescriptionByToastId.clear();
         replacedLoading.clear();
         forwardedIds.clear();
+        forgetApiErrorToast();
         removalTimers.forEach((timer) => {
           if (timer.handle) clearTimeout(timer.handle);
         });
@@ -525,11 +555,27 @@ export const toast = {
       const errorMessage = typeof options.error === 'function'
         ? options.error(err)
         : options.error;
+      const { errorOptions } = options;
+      const ownDescription = Boolean(errorOptions?.description || errorOptions?.renderDescription);
+
+      // The API client already showed this failure with the server's reason:
+      // that toast takes this title, rather than a bare title replacing it.
+      const shownId = errorToastIdOf(err);
+      if (shownId && isToastActive(shownId) && !ownDescription && !errorOptions?.action) {
+        toast.update(shownId, { title: errorMessage });
+        toast.dismiss(id);
+        throw err;
+      }
+
+      // A quiet call's failure: say why under the title, when the server said it for a reader.
+      const reason =
+        !ownDescription && !shownId && isProcessedError(err) && !isUntoldFailure(err) ? describeFailure(err) : '';
 
       toast.update(id, {
         variant: 'error',
         title: errorMessage,
-        ...options.errorOptions,
+        ...errorOptions,
+        ...(reason ? { description: reason } : {}),
       });
 
       throw err;
