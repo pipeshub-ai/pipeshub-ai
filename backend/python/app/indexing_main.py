@@ -2544,13 +2544,7 @@ async def run_membership_publisher(app_container: IndexingAppContainer) -> None:
         redis_config = await MessagingUtils._get_redis_config(app_container)
         provider = get_redis_provider(RedisConnectionConfig.from_redis_config(redis_config))
         redis = provider.get_client()
-        streams: dict[str, list[str]] = {}
-        for group, topics in groups.items():
-            found = set(topics)
-            for topic in topics:
-                async for key in redis.scan_iter(match=f"{topic}.*"):
-                    found.add(key.decode() if isinstance(key, bytes) else str(key))
-            streams[group] = sorted(found)
+        streams = await membership_module.redis_group_streams(redis, groups)
         return await membership_module.redis_untagged(redis, streams)
 
     async def check_any(groups: dict[str, list[str]]) -> list[str]:
@@ -2559,13 +2553,7 @@ async def run_membership_publisher(app_container: IndexingAppContainer) -> None:
             return await check(groups)
         redis_config = await MessagingUtils._get_redis_config(app_container)
         redis = get_redis_provider(RedisConnectionConfig.from_redis_config(redis_config)).get_client()
-        streams: dict[str, list[str]] = {}
-        for group, topics in groups.items():
-            found = set(topics)
-            for topic in topics:
-                async for key in redis.scan_iter(match=f"{topic}.*"):
-                    found.add(key.decode() if isinstance(key, bytes) else str(key))
-            streams[group] = sorted(found)
+        streams = await membership_module.redis_group_streams(redis, groups)
         return await membership_module.redis_untagged(redis, streams, idle_live_ms=None)
 
     publisher = membership_module.MembershipPublisher(
