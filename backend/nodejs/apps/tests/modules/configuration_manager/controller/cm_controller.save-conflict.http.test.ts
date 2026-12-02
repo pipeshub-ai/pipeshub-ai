@@ -3,6 +3,8 @@ import { expect } from 'chai'
 import http from 'http'
 import { AddressInfo } from 'net'
 import express from 'express'
+import sinon from 'sinon'
+import { LogRecord, captureLogRecords, newRequestId, recordsOf } from '../../../helpers/log-capture'
 import {
   createSlackBotConfig,
   setCustomSystemPrompt,
@@ -63,16 +65,24 @@ describe('Configuration manager: a save that keeps losing to another save is a 4
     port = (server.address() as AddressInfo).port
   })
 
+  let records: LogRecord[]
+  beforeEach(() => {
+    records = captureLogRecords()
+  })
+  afterEach(() => {
+    sinon.restore()
+  })
+
   after(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()))
     if (savedSecretKey === undefined) delete process.env.SECRET_KEY
     else process.env.SECRET_KEY = savedSecretKey
   })
 
-  async function send(method: string, path: string, body: unknown) {
+  async function send(method: string, path: string, body: unknown, requestId: string) {
     const response = await fetch(`http://127.0.0.1:${port}${path}`, {
       method,
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-request-id': requestId },
       body: JSON.stringify(body),
     })
     return {
@@ -88,6 +98,7 @@ describe('Configuration manager: a save that keeps losing to another save is a 4
       path: '/api/v1/configurationManager/slack-bot',
       body: { name: 'Support bot', botToken: 'xoxb-new', signingSecret: 'sig-new' },
       message: SLACK_BOT_SETTINGS_CHANGED,
+      setting: 'slack_bot',
     },
     {
       what: 'saving the custom system prompts',
@@ -95,6 +106,7 @@ describe('Configuration manager: a save that keeps losing to another save is a 4
       path: '/api/v1/configurationManager/prompts/system',
       body: { customSystemPrompt: 'a', customSystemPromptWebSearch: 'b', customSystemPromptAgent: 'c' },
       message: SYSTEM_PROMPTS_CHANGED,
+      setting: 'system_prompt',
     },
     {
       what: 'saving the web search settings',
@@ -102,6 +114,7 @@ describe('Configuration manager: a save that keeps losing to another save is a 4
       path: '/api/v1/configurationManager/web-search/settings',
       body: { includeImages: true, maxImages: 3 },
       message: WEB_SEARCH_SETTINGS_CHANGED,
+      setting: 'web_search',
     },
     {
       what: 'saving the AI model settings',
@@ -109,12 +122,14 @@ describe('Configuration manager: a save that keeps losing to another save is a 4
       path: '/api/v1/configurationManager/ai-models/roles',
       body: { roles: {} },
       message: AI_MODELS_SETTINGS_CHANGED,
+      setting: 'ai_models',
     },
   ]
 
   for (const c of cases) {
     it(`answers 409 with a reload-and-save-again sentence when ${c.what} loses every attempt`, async () => {
-      const { status, body } = await send(c.method, c.path, c.body)
+      const requestId = newRequestId('cas')
+      const { status, body } = await send(c.method, c.path, c.body, requestId)
 
       expect(status).to.equal(409)
       expect(body.error.code).to.equal('HTTP_CONFLICT')
@@ -122,6 +137,21 @@ describe('Configuration manager: a save that keeps losing to another save is a 4
       expect(body.error.message).to.match(/Reload the page and save again\.$/)
       expect(body.error.message).to.not.match(/Something went wrong on PipesHub's side/)
       expect(kv.writes).to.equal(0)
+    })
+
+    // Real contention rarely wins every attempt; a stuck store does. The answer stays a 409, but its one failure
+    // line is at error so it alerts, naming the setting and the attempts and no value from the request.
+    it(`logs one error line naming the setting and the attempts when ${c.what} loses every attempt`, async () => {
+      const requestId = newRequestId('cas-log')
+      await send(c.method, c.path, c.body, requestId)
+
+      const lines = recordsOf(records, requestId).filter((r) => r.message === 'http.request.error')
+      expect(lines).to.have.length(1)
+      const line = lines[0] as LogRecord
+      expect(line).to.include({ level: 'error', status: 409, error_class: 'conflict' })
+      expect(line.metadata.error.metadata).to.deep.equal({ setting: c.setting, attempts: 5 })
+      const rendered = JSON.stringify(line)
+      for (const value of ['xoxb-new', 'sig-new', 'Support bot']) expect(rendered).to.not.include(value)
     })
   }
 })

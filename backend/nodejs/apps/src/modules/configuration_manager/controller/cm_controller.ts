@@ -10,6 +10,7 @@ import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import { configPaths } from '../paths/paths';
 import {
   BadRequestError,
+  CompareAndSetExhaustedError,
   ConflictError,
   ForbiddenError,
   InternalServerError,
@@ -769,7 +770,8 @@ export const setSmtpConfigEnabled =
 const SLACK_BOT_CAS_MAX_RETRIES = 5;
 
 // A save that lost every compare-and-set attempt to another save is a 409: the
-// caller's change was not applied, and saving again will apply it.
+// caller's change was not applied, and saving again will apply it. It is thrown
+// as CompareAndSetExhaustedError, which the error middleware logs at error.
 export const SLACK_BOT_SETTINGS_CHANGED =
   'Someone else changed the Slack bot settings at the same time, so your change was not saved. Reload the page and save again.';
 export const SYSTEM_PROMPTS_CHANGED =
@@ -867,7 +869,11 @@ const updateSlackBotStoreWithCAS = async <T>(
   }
 
   // Every attempt lost to another save: the caller's change is not applied.
-  throw new ConflictError(SLACK_BOT_SETTINGS_CHANGED);
+  throw new CompareAndSetExhaustedError(
+    SLACK_BOT_SETTINGS_CHANGED,
+    'slack_bot',
+    SLACK_BOT_CAS_MAX_RETRIES,
+  );
 };
 
 /** Admin-facing shape. Credentials are masked; an edit re-submitting the
@@ -4864,7 +4870,11 @@ export const setCustomSystemPrompt =
       }
 
       if (!success) {
-        throw new ConflictError(SYSTEM_PROMPTS_CHANGED);
+        throw new CompareAndSetExhaustedError(
+          SYSTEM_PROMPTS_CHANGED,
+          'system_prompt',
+          MAX_RETRIES,
+        );
       }
 
       res.status(200).json({
@@ -5100,7 +5110,11 @@ export const updateWebSearchSettings =
       }
 
       if (!success || normalizedSettings === null) {
-        throw new ConflictError(WEB_SEARCH_SETTINGS_CHANGED);
+        throw new CompareAndSetExhaustedError(
+          WEB_SEARCH_SETTINGS_CHANGED,
+          'web_search',
+          MAX_RETRIES,
+        );
       }
 
       res.status(200).json({

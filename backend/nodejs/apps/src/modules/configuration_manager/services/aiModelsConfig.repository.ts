@@ -1,5 +1,5 @@
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
-import { ConflictError } from '../../../libs/errors/http.errors';
+import { CompareAndSetExhaustedError } from '../../../libs/errors/http.errors';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { loadConfigurationManagerConfig } from '../config/config';
 import { configPaths } from '../paths/paths';
@@ -32,9 +32,9 @@ export const AI_MODELS_SETTINGS_CHANGED =
  * caller's change was not applied and saving again will apply it, so it is a
  * 409, not a plain Error that the error middleware would answer as a 500.
  */
-export class AiModelsConfigConflictError extends ConflictError {
+export class AiModelsConfigConflictError extends CompareAndSetExhaustedError {
   constructor() {
-    super(AI_MODELS_SETTINGS_CHANGED);
+    super(AI_MODELS_SETTINGS_CHANGED, 'ai_models', MAX_CAS_RETRIES);
   }
 }
 
