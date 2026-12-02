@@ -181,6 +181,9 @@ except Exception as e:
   `auth_expired` is a user's or a connector's grant that expired or was revoked. The first decisive exception in the chain wins,
   outermost first (`__cause__`, else `__context__` unless `from None`). OAuth error codes are read before the HTTP status, our
   own `HTTPException` 5xx counts as `internal`, and our programming errors (`KeyError`, `TypeError`, …) stop the walk. It never raises.
+  A broker or store driver's own connection or timeout error (aiokafka, redis-py, asyncpg; none of them is a builtin
+  `ConnectionError`) is `unavailable` or `timeout`, so `retry_later` accepts it. A refused Redis password or ACL stays `internal`, even when
+  raised while reconnecting (redis-py derives some of those from its `ConnectionError`).
   Domain codes (`ParseErrorCode`, `MCPFailureReason`) go in their own field (`code=`, `reason=`).
 - **Levels** (`level_for(error_class)`): `internal` and `misconfigured` → ERROR, `cancelled` → INFO, every other class → WARNING.
 - `log_failure(logger, event, exc, /, *, level=None, error_class=None, include_error_text=True, **fields)` adds `error_class` (an
@@ -353,6 +356,7 @@ consumer's or the boot job's OrgContext. So every line of a run, the connector's
 | `sync_run.start` | INFO | `sync_type` (`full`, `incremental`) |
 | `sync_run.end` | INFO; WARNING for `partial` or a lost lease; a failure at its class's level | `sync_type`, `duration_ms`, `outcome`, `reason`, `full_sync_cut_short=true` when the next sync runs in full, the run's counts and `backoff_wait_ms` (below); on failure the `log_failure` fields |
 | `sync_run.refused` | INFO | `reason` (the admission) |
+| `sync_run.superseded` | WARNING | `outcome=failure`: the run's heartbeat found the connector no longer its own (another run started, or another process marked this one failed after it showed no progress for the stale window). The run stops and writes no status |
 | `sync_run.start_failed` | the failure's level | the `log_failure` fields |
 | `sync_step.failed` | ERROR, WARNING for an optional step | `step` (`status_write`, `idle_write`, `drain`, `unlink`, …), the `log_failure` fields |
 
@@ -767,7 +771,7 @@ refresh of one credential reads the same everywhere:
 | --- | --- | --- |
 | `credential_refresh.scheduled` | INFO when the refresh time is new, DEBUG when a scan re-arms the same one | `next_refresh_at` (UTC), `delay_s` |
 | `credential_refresh.start` | DEBUG | |
-| `credential_refresh.end` | INFO on success; a failure at its class's level | `outcome`, `reason` (`adopted`, `superseded`, `invalid_grant`, `config_missing`, `no_access_token`, `malformed_token`, `save_failed`, `recursion`; MCP also `no_credential`, `invalid_token_record`, `no_refresh_token`, `no_token_url`, `credential_removed`, `lock_contention`, `url_blocked`, `host_unresolved`), `duration_ms`, and on failure `error_class`, `error_type`, `error_message`, `http_status`, `oauth_error`. Toolsets add `oauth_app` (`linked` to an admin OAuth app, or `unlinked`: a fact, not a warning; it is normal for a personal instance) |
+| `credential_refresh.end` | INFO on success; a failure at its class's level | `outcome`, `reason` (`adopted`, `superseded`, `invalid_grant`, `config_missing`, `no_access_token`, `malformed_token`, `save_failed`, `recursion`, `lock_contention`, `lock_lost`, `credential_removed`; MCP also `no_credential`, `invalid_token_record`, `no_refresh_token`, `no_token_url`, `url_blocked`, `host_unresolved`), `duration_ms`, and on failure `error_class`, `error_type`, `error_message`, `http_status`, `oauth_error`. Toolsets add `oauth_app` (`linked` to an admin OAuth app, or `unlinked`: a fact, not a warning; it is normal for a personal instance) |
 | `credential_refresh.check_failed` | the failure's level; DEBUG when the attempt's `end` already logged it | as a failed `end` |
 | `credential_refresh.strike` | INFO | `strike` (`2/3`), `counted` (false: the rejected token was already rotated; MCP adds `reason`: `rotated`, `within_window`, `not_saved`), the cause's `error_class` and `oauth_error` |
 | `credential_refresh.deauthenticated` | WARNING | `reason` (`refresh_token_invalid`; MCP also `oauth_client_rejected`), `strikes`, `app_disabled_event` (connectors: `sent`, `direct_write`) |
@@ -791,6 +795,12 @@ or `scheduled`, and `on_demand` only on the `scheduled` line written when a sign
 
 Every MCP refresh, whoever starts it (the background service, the refresh route, tool listing or discovery, an agent's 401), goes
 through `app/agents/mcp/token_refresh.py`, which writes its `end`; `duration_ms` includes waiting for another process's refresh lock.
+Connector, toolset and API-action refreshes take the same kind of lock, shared by every process (`app/utils/cluster_refresh_lock.py`):
+a refresh that waited for it re-reads the stored token and ends `adopted` when another process already renewed it, `superseded`
+when a sign-in stored newer credentials meanwhile, `lock_contention` when the lock stayed taken, `lock_lost` when it expired
+before the new token was stored (nothing is stored), and `credential_removed` when the credential was removed meanwhile
+(it is not written back). A token request times out after 20 s, a third of the lock's 60 s TTL. An API-action
+renewal writes no `credential_refresh` lines: a lock it could not get, or lost, reaches the caller as an error on the tool call.
 A refusal that says the sign-in can't be renewed (a dead grant, or the provider refusing our client) is a strike on the
 credential record, whichever path saw it, at most one per 5 minutes; the third signs it out with `deauthReason`, and a
 success clears the count. A refused request shape (`invalid_request`, `invalid_scope`, `unsupported_grant_type`) is no
@@ -1136,7 +1146,10 @@ their own HTTP clients.
   nothing; a 5xx it maps carries `{ status }` as its cause, so an upstream 500 is `upstream_5xx` (WARNING) on the request's
   lines too, and is answered 502 (501 stays 501; 503 and 504 stay transient). A 4xx it passes on keeps its status and the
   service's words in its message (405/406 and the hop's own 407/411/414/417/421/426/431 are our wiring: a 500
-  `internal`; a 408 is a 504 `timeout`). A 5xx's own detail
+  `internal`; a 408 is a 504 `timeout`), except a 401 or 403 to a call made with a credential Node minted
+  (`{ credential: 'service' }`): that is a 502 with `serverFailureMessage`, the upstream status as its cause, classed
+  `misconfigured` (ERROR) on the request's lines. The call's own `upstream.call.end` still says `status=401` or `403` with
+  `auth_expired` or `forbidden`: the transport cannot know whose credential it was. A 5xx's own detail
   stays in the service's log. A service command keeps the status of an error answer whose body is not JSON (a proxy's HTML
   page), so it is classed by that status, not as our `internal` parse failure.
   A controller that passes a failure to `next` does not log it itself (see "Connector proxy (Node)").
@@ -1184,8 +1197,9 @@ run. Each says why it failed on the request's lines:
   connection dropped after the answer started, else the class, with `network_code` (`UND_ERR_SOCKET`, `ECONNREFUSED`). A failure our own API
   answered (a 404, a 500) adds no line: that request logged it, and it carries this request's id, because these calls go
   through `upstreamFetch` with `injectRequestHeaders` and so also write `upstream.call.end`.
-- **The skills proxy** passes the skills service's answer through as it came. A 5xx there marks the access line `upstream_5xx`,
-  as its `upstream.call.end` says, not `internal`.
+- **The skills export** (`GET /skills/:name/export`) passes the skills service's text answer through as it came. A 5xx there
+  marks the access line `upstream_5xx`, as its `upstream.call.end` says, not `internal`. The other skills routes pass an error
+  answer to the error middleware (`handleBackendError`), which logs it.
 - **The desktop proxy** answers a desktop that is offline (409), slow (504) or refusing (502) itself; the access line's class
   comes from that status.
 - **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, the `/authorize` redirect, and
@@ -1278,6 +1292,11 @@ error middleware's `http.request.error` is the one failure line, at its class's 
 `bad_request`, a key-value store outage ERROR `internal` with one stack), and the access line records the request. A failure
 Node wraps keeps what caused it as the error's `cause`: the AI model registry unreachable (503), a container reload that
 failed, unreadable Slack bot settings (a `JSON.parse` failure reads `response was not valid JSON`, never the stored text).
+
+- **A save that lost every compare-and-set attempt.** The Slack bot, custom system prompt, web search settings and AI models
+  saves answer 409 (`CompareAndSetExhaustedError`), but the `http.request.error` line is ERROR `conflict`, not WARNING: real
+  contention rarely wins every attempt, a stuck store does. The error's metadata has `setting` (`slack_bot`, `system_prompt`,
+  `web_search`, `ai_models`) and `attempts`, never a value.
 
 - **AI model health check.** A model the AI service's health check refuses, when it is added or updated, is answered with the
   reason for the admin's dialog and one WARNING `ai_model.health_check.failed` with `status` (the check's), `model_type` and
