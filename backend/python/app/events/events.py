@@ -93,6 +93,7 @@ from app.modules.parse_engine.inspection import (
     inspect_facts,
     wants_inspection,
 )
+from app.modules.parsers.code_parser.lang_config import detect_language
 from app.modules.parsers.code_parser.routing import (
     CodeFileRoute,
     plan_code_file,
@@ -104,6 +105,7 @@ from app.modules.parsers.file_prep import bound_text, needs_preparing, prepare_f
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untrusted_pdf
 from app.modules.parsers.push_origin import record_is_push_origin
 from app.modules.parsers.text.source_text import (
+    is_document_name,
     is_repository_connector,
     reads_as_source_text,
 )
@@ -389,6 +391,23 @@ class EventProcessor:
         return (
             parser_identity.PIPELINE_SERVICE if self._use_service_pipeline() else parser_identity.PIPELINE_IN_PROCESS
         )
+
+    @staticmethod
+    def _repository_code_file_as_lines(
+        connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
+        event_data: Mapping[str, Any], content: object,
+    ) -> bool:
+        """Whether a repository file read on the code path (a CODE_FILE, which GitHub and GitLab store as ``text/plain``) is a data or
+        text file with no grammar: it takes the lines route whatever its stored mime, as its parser label says.
+
+        Generated, LFS-pointer and line-delimited files stay on the code path, which skips them with their reason."""
+        if route is not Route.CODE or not is_repository_connector(connector) or is_document_name(record_name):
+            return False
+        if detect_language(record_name) is not None or (code_ext and detect_language(f"x.{code_ext}") is not None):
+            return False
+        data = content.encode("utf-8") if isinstance(content, str) else bytes(content)  # type: ignore[call-overload]
+        plan = plan_code_file(record_name, event_data.get("filePath"), extension, data, repository_file=True)
+        return plan.route in (CodeFileRoute.STRUCTURED, CodeFileRoute.TEXT)
 
     async def _files_document(self, record_key: str) -> dict[str, Any] | None:
         """The ``files`` document of a record: the graph keeps the file's extension there, not on the ``records`` node."""
@@ -3093,7 +3112,10 @@ class EventProcessor:
                 # and so on reaches its own parser with its own bytes; the hard limit bounds it.
                 file_content, _truncated = await bound_text(file_content)
 
-            if reads_as_source_text(connector or doc.get("connectorName"), route, record_name) and file_content:
+            if file_content and (
+                reads_as_source_text(connector or doc.get("connectorName"), route, record_name)
+                or self._repository_code_file_as_lines(connector or doc.get("connectorName"), route, record_name, code_ext, extension, event_data, file_content)
+            ):
                 # A repository's file is source: its lines are kept as they are, whichever reader its type names.
                 # Like any repository text file, it is held to the code size limit and refused when binary.
                 lines_bytes = file_content.encode("utf-8") if isinstance(file_content, str) else bytes(file_content)

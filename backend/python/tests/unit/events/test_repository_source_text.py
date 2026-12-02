@@ -257,3 +257,52 @@ async def test_a_repository_file_that_arrives_as_text_is_held_to_the_same_limits
         )))
     assert len(skipped) == 1
     processor.process_plain_text_document.assert_not_called()
+
+
+async def _routed_as(
+    record_type: str, ext: str, mime: str, connector: str, content: bytes, *, service: str = "false", name: str | None = None,
+) -> list[str]:
+    import os
+
+    ep, _, processor, gp = _make_event_processor()
+    gp.get_document.return_value = {"_key": "rec-1", "recordType": record_type, "connectorName": connector, "mimeType": mime}
+    for method in _PROCESSORS:
+        setattr(processor, method, MagicMock(side_effect=_mock_processor_gen))
+    processor._mark_record = AsyncMock()
+    with patch.dict(os.environ, {"USE_PARSING_SERVICE": service}), \
+         patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+                      return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
+        await _drain(ep.on_event(_make_event_payload(
+            extension=ext, mime_type=mime, buffer=content, record_name=name or f"a.{ext}", connector_name=connector,
+        )))
+    return [call for call, *_ in processor.method_calls if call.startswith("process_")]
+
+
+@pytest.mark.parametrize("service", ["false", "true"])
+@pytest.mark.parametrize(("connector", "record_type"), [
+    ("GITHUB", "CODE_FILE"), ("GITHUB TEAMS", "CODE_FILE"), ("GITLAB", "CODE_FILE"), ("GITLAB PERSONAL", "CODE_FILE"),
+    ("LOCAL REPOSITORY", "FILE"),
+])
+@pytest.mark.parametrize(("ext", "content"), [
+    ("json", b'{\n  "b": 1,\n  "a": 2\n}\n'), ("yaml", b"b: 1\n# kept\na: 2\n"), ("yml", b"b: 1\n"), ("txt", b"a note\n * star\n"),
+    ("idl", b"interface A {\n * x\n};\n"),
+])
+async def test_a_repository_data_or_text_file_takes_the_lines_route_whatever_its_stored_mime_and_record_type(
+    connector: str, record_type: str, ext: str, content: bytes, service: str,
+) -> None:
+    """GitHub and GitLab store their files as CODE_FILE with text/plain; the label says source_text, so the reader must be it."""
+    from app.modules.pipeline import parser_identity as pi
+
+    for mime in ("text/plain",):
+        assert await _routed_as(record_type, ext, mime, connector, content, service=service) == ["process_plain_text_document"], mime
+        assert pi.parser_key(mime, ext, f"a.{ext}", record_type, service=service == "true", connector_name=connector) == "source_text@1"
+
+
+@pytest.mark.parametrize("connector", ["GITHUB", "GITLAB"])
+@pytest.mark.parametrize(("name", "content"), [
+    ("package-lock.json", b'{"lockfileVersion": 3}\n'), ("app.min.js", b"function a(){return 1}"), ("events.ndjson", b'{"a": 1}\n'),
+])
+async def test_a_generated_repository_file_is_still_skipped_not_indexed_as_lines(connector: str, name: str, content: bytes) -> None:
+    ext = name.rsplit(".", 1)[-1]
+    routed = await _routed_as("CODE_FILE", ext, "text/plain", connector, content, name=name)
+    assert "process_plain_text_document" not in routed
