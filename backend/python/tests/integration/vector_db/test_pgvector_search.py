@@ -365,15 +365,24 @@ async def test_tied_lexical_hits_come_back_in_id_order_whatever_order_they_were_
             assert [h.id for h in hits] == [tied_point(org, n).id for n in range(1, limit + 1)], (org, limit)
 
 
-@pytest.mark.xfail(strict=True, reason="Known gap: retrieval.search_sparse cuts its answer at the leg size with ties broken by point_sk, "
-                                       "which follows the write order; which tied points make that cut needs the tie-break on point_id "
-                                       "inside the function (a new migration).")
 async def test_a_lexical_tie_cut_by_the_leg_keeps_the_lowest_ids_whatever_order_they_were_written_in(store) -> None:
     """Ten tied points, a leg of four rows (2 * limit): the four kept are the lowest ids in both orgs, though org B wrote them in the
-    opposite order."""
+    opposite order (the function ranks a tie by point id at its own cut, not by the write order)."""
     await store.upsert_points("records", [tied_point(A, n, (7,)) for n in range(1, 11)])
     for n in range(10, 0, -1):
         await store.upsert_points("records", [tied_point(B, n, (7,))])
     for org in (A, B):
         [hits] = await store.query_nearest_points("records", [lex(org, 7, limit=2)])
         assert [h.id for h in hits] == [tied_point(org, n).id for n in (1, 2)], org
+
+
+async def test_a_lexical_tie_wider_than_the_functions_first_pass_keeps_the_lowest_ids_whatever_order_they_were_written_in(store) -> None:
+    """600 tied points and a leg of four rows: the function's first pass holds 4 * 128 = 512 rows, fewer than the tie, so it reads the
+    tie in full; the lowest ids come back in both orgs, though org B wrote them in the opposite order."""
+    await store.upsert_points("records", [tied_point(A, n, (7,)) for n in range(1, 601)])
+    for start in range(600, 0, -50):
+        await store.upsert_points("records", [tied_point(B, n, (7,)) for n in range(start, start - 50, -1)])
+    for org in (A, B):
+        for limit in (2, 5):
+            [hits] = await store.query_nearest_points("records", [lex(org, 7, limit=limit)])
+            assert [h.id for h in hits] == [tied_point(org, n).id for n in range(1, limit + 1)], (org, limit)
