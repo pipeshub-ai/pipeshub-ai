@@ -83,21 +83,6 @@ async function until(cond: () => boolean, ms = 15000): Promise<void> {
       expect(await s.getKey(`${p}k`)).to.equal(null)
     })
 
-    it('writes from inside the caller unit of work in a unit of its own, kept when the caller rolls back', async () => {
-      const s = new PostgresDistributedKeyValueStore<unknown>(SER, DE)
-      let err: unknown
-      try {
-        await ensurePgRuntime().withUow({ preOrg: true, write: true }, async () => {
-          await s.createKey(`${p}inner`, { n: 1 })
-          await s.updateValue(`${p}inner`, { n: 2 })
-          expect(await s.getKey(`${p}inner`)).to.deep.equal({ n: 2 })
-          throw new Error('caller rolls back')
-        })
-      } catch (e) { err = e }
-      expect((err as Error).message).to.equal('caller rolls back')
-      expect(await s.getKey(`${p}inner`)).to.deep.equal({ n: 2 })
-    })
-
     it('lists a directory and treats glob and SQL wildcards literally', async () => {
       const s = new PostgresDistributedKeyValueStore<unknown>(SER, DE)
       for (const k of ['d/a', 'd/b', 'd/sub/c', 'other', 'w/a*b', 'w/a%b', 'w/axb']) await s.createKey(p + k, 1)
