@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CHAT_STREAM_ERROR_MESSAGES,
   STREAM_ERROR_MESSAGES,
+  isReadableServerText,
   StreamError,
   streamFailure,
   streamHttpError,
@@ -18,7 +19,7 @@ function jsonResponse(status: number, body: unknown, headers: Record<string, str
 describe('streamHttpError', () => {
   it('asks the user to wait on a 429, using Retry-After when present', async () => {
     const err = await streamHttpError(
-      jsonResponse(429, { error: { message: 'Too many requests' } }, { 'Retry-After': '12' }),
+      jsonResponse(429, { error: { code: 'RATE_LIMITED' } }, { 'Retry-After': '12' }),
       CHAT_STREAM_ERROR_MESSAGES,
     );
     expect(err).toBeInstanceOf(StreamError);
@@ -95,7 +96,7 @@ describe('streamHttpError status branches (characterization)', () => {
     ['403 technical text -> forbidden', 403, { detail: "KeyError: 'orgId'" }, M.forbidden],
     ['403 no body -> forbidden', 403, {}, M.forbidden],
     ['404 no body -> unavailable', 404, {}, M.unavailable],
-    ['500 readable text is not shown', 500, { message: 'Something readable' }, M.unavailable],
+    ['500 uncoded readable text is not shown', 500, { message: 'Something readable' }, M.unavailable],
     ['502 -> unavailable', 502, {}, M.unavailable],
   ];
 
@@ -133,5 +134,84 @@ describe('streamHttpError code and details', () => {
     const str = await streamHttpError(jsonResponse(400, { error: 'plain' }));
     expect(str.code).toBeUndefined();
     expect(str.message).toBe('plain');
+  });
+});
+
+describe('E3: a refusal keeps the server\'s readable reason', () => {
+  it('a 429 says the quota the server named, with its code and rule', async () => {
+    const err = await streamHttpError(
+      jsonResponse(
+        429,
+        { error: { code: 'HTTP_AGENT_HARNESS_QUOTA_EXCEEDED', reasonCode: 'daily_runs_user', message: 'You have used all 50 agent runs for today. Your quota resets at midnight UTC.' } },
+        { 'Retry-After': '30' },
+      ),
+      CHAT_STREAM_ERROR_MESSAGES,
+    );
+    expect(err.message).toBe('You have used all 50 agent runs for today. Your quota resets at midnight UTC.');
+    expect(err.serverText).toBe(true);
+    expect(err.code).toBe('HTTP_AGENT_HARNESS_QUOTA_EXCEEDED');
+    expect(err.reasonCode).toBe('daily_runs_user');
+  });
+
+  it('a 429 with no readable reason still asks to wait', async () => {
+    const err = await streamHttpError(jsonResponse(429, { error: { message: "KeyError: 'quota'" } }, { 'Retry-After': '5' }));
+    expect(err.message).toBe('PipesHub is busy right now. Please try again in 5 seconds.');
+    expect(err.serverText).toBe(false);
+  });
+
+  it.each([
+    [502, 'MCP_SERVER_UNREACHABLE', 'PipesHub could not reach the GitHub MCP server. Check that it is running.'],
+    [503, 'SERVICE_UNAVAILABLE', 'This part of PipesHub is briefly unavailable. Please try again in a few seconds.'],
+    [500, 'INTERNAL_ERROR', "Something went wrong while PipesHub tried to start this chat. Please try again."],
+  ])('a coded %i keeps the words Node wrote for it', async (status, code, message) => {
+    const err = await streamHttpError(jsonResponse(status, { error: { code, message } }), CHAT_STREAM_ERROR_MESSAGES);
+    expect(err.message).toBe(message);
+    expect(err.serverText).toBe(true);
+  });
+
+  it('an uncoded 5xx, or a coded one with technical text, keeps the fixed line', async () => {
+    expect((await streamHttpError(jsonResponse(502, { message: 'upstream connect error' }), CHAT_STREAM_ERROR_MESSAGES)).message).toBe(
+      CHAT_STREAM_ERROR_MESSAGES.unavailable,
+    );
+    expect(
+      (await streamHttpError(jsonResponse(500, { error: { code: 'INTERNAL_ERROR', message: 'ECONNREFUSED 10.0.0.4:8000' } }), CHAT_STREAM_ERROR_MESSAGES)).message,
+    ).toBe(CHAT_STREAM_ERROR_MESSAGES.unavailable);
+  });
+
+  it('a 403 that says why keeps its words', async () => {
+    const err = await streamHttpError(jsonResponse(403, { error: { code: 'FORBIDDEN', message: 'This agent is not shared with you.' } }), CHAT_STREAM_ERROR_MESSAGES);
+    expect(err.message).toBe('This agent is not shared with you.');
+  });
+});
+
+describe('E3: isReadableServerText', () => {
+  it.each([
+    'Error saving your message. Please try again.',
+    'The model is undefined for this agent. Pick one in Agent Builder.',
+    'Errors in your agent configuration must be fixed first.',
+    'This WebSocket connection is not allowed for your workspace.',
+    'Null values are not allowed in the prompt.',
+  ])('keeps a sentence that merely contains a technical word: %s', (text) => {
+    expect(isReadableServerText(text)).toBe(true);
+  });
+
+  it.each([
+    "KeyError: 'orgId'",
+    'TypeError: Cannot read properties of undefined (reading \'id\')',
+    "Cannot read properties of null (reading 'x')",
+    'agentId is not defined',
+    'undefined',
+    'Traceback (most recent call last): ...',
+    'ValueError raised in handler',
+    'connect ECONNREFUSED 127.0.0.1:8000',
+    'socket hang up',
+    'Request failed with status code 500',
+    '[object Object]',
+    '{"detail": "boom"}',
+    "'NoneType' object has no attribute 'get'",
+    '500 Internal Server Error',
+    '   ',
+  ])('drops technical text: %s', (text) => {
+    expect(isReadableServerText(text)).toBe(false);
   });
 });

@@ -118,9 +118,9 @@ export function approvalStreamCallbacks(
 export const decidedRuns = new Set<string>();
 
 /** The refusal of a decision, as the shared send reads it: an older mock or caller without `failure` is a refusal. */
-const decisionAttempt = <T,>(sent: { refused: string; failure?: SendFailure } | T): SendAttempt<T> =>
+const decisionAttempt = <T,>(sent: { refused: string; failure?: SendFailure; message?: string } | T): SendAttempt<T> =>
   typeof sent === 'object' && sent !== null && 'refused' in sent
-    ? { failed: sent.failure ?? { retry: false, code: sent.refused } }
+    ? { failed: sent.failure ?? { retry: false, code: sent.refused, ...(sent.message ? { message: sent.message } : {}) } }
     : { sent: sent as T };
 
 /** The call's arguments as each kind of decision always sent them: only up to the last one it sets. */
@@ -188,7 +188,7 @@ export async function decideApproval(
     list.map((a) => {
       if (!isThis(a) || a.status !== 'sending') return a;
       if ('stopped' in outcome) return { ...a, status: 'pending', errorCode: null };
-      if ('refused' in outcome) return { ...a, status: 'pending', errorCode: outcome.refused ?? 'HTTP_AGENT_HARNESS_DECISION_FAILED' };
+      if ('refused' in outcome) return { ...a, status: 'pending', errorCode: outcome.refused ?? 'HTTP_AGENT_HARNESS_DECISION_FAILED', errorMessage: outcome.message ?? null };
       if (counted !== undefined) {
         return { ...a, status: 'pending', errorCode: null, approvedByYou: true, approvals: counted };
       }
@@ -257,7 +257,7 @@ export async function decideApprovals(
     list.map((a) => {
       if (!isOne(a) || a.status !== 'sending') return a;
       if ('stopped' in outcome) return { ...a, status: 'pending', errorCode: null };
-      if ('refused' in outcome) return { ...a, status: 'pending', errorCode: outcome.refused ?? 'HTTP_AGENT_HARNESS_DECISION_FAILED' };
+      if ('refused' in outcome) return { ...a, status: 'pending', errorCode: outcome.refused ?? 'HTTP_AGENT_HARNESS_DECISION_FAILED', errorMessage: outcome.message ?? null };
       const stands = outcome.sent.decided[a.interactionId] ?? decision;
       const status: PendingApproval['status'] = DECIDED.has(stands) ? (stands as ApprovalDecision) : 'closed';
       return {

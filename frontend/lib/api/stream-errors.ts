@@ -81,13 +81,29 @@ export function busyStreamMessage(retryAfterSeconds?: number): string {
     : 'PipesHub is busy right now. Please try again in a few seconds.';
 }
 
-// Server text that is a raw error rather than a sentence for the user.
-const TECHNICAL_TEXT =
-  /traceback|\b\w+(Error|Exception)\b|\[object Object\]|status code|NoneType|undefined|ECONN|socket|^\s*\d{3}\b|\{\s*"|'\w+'$/i;
+// Server text that is a raw error rather than a sentence for the user: an exception's class name (`KeyError`,
+// `TypeError: …`), a stack or traceback, a JS failure about `undefined`/`null`, a socket or axios status line, raw
+// JSON, a bare status number, or a quoted key at the end (`KeyError: 'orgId'`). A sentence that merely contains a
+// word such as "error" or "undefined" ("Error saving your settings", "The model is undefined for this agent") is
+// written for a person and stays.
+const TECHNICAL_TEXT: readonly RegExp[] = [
+  /traceback|\bat \S+ \(|\bNoneType\b|\[object Object\]/i,
+  /\b[A-Z][A-Za-z0-9]*(?:Error|Exception)\b/,
+  /\b(?:cannot|can't) read propert(?:y|ies) of (?:undefined|null)\b|\bis not (?:a function|defined)\b|^\s*(?:undefined|null)\s*$/i,
+  /\bE(?:CONN\w+|TIMEDOUT|NOTFOUND|PIPE|AI_AGAIN)\b|socket hang up|status code \d{3}/i,
+  /^\s*\d{3}\b|\{\s*"|'\w+'$/,
+];
 
-function readableServerMessage(body: unknown): string | null {
+/** Whether server text reads as a sentence for a person, not a raw error. */
+export function isReadableServerText(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.length > 0 && !TECHNICAL_TEXT.some((pattern) => pattern.test(trimmed));
+}
+
+/** The server's message in an error body when it is written for a person; null when it has none or it is technical. */
+export function readableServerMessage(body: unknown): string | null {
   const message = extractApiErrorMessage(body);
-  return message && !TECHNICAL_TEXT.test(message) ? message : null;
+  return message && isReadableServerText(message) ? message : null;
 }
 
 function retryAfterSeconds(response: Response): number | undefined {
@@ -96,9 +112,9 @@ function retryAfterSeconds(response: Response): number | undefined {
 }
 
 /**
- * Builds the error for a stream request the server refused before streaming
- * began. A clear message from the server is kept for a 4xx; otherwise the
- * status picks a fixed message with a next step.
+ * Builds the error for a stream request the server refused before streaming began. A clear message from the server
+ * is kept for a 4xx, a 429 (a quota names its rule) and a 5xx the server coded (Node writes every 5xx's words
+ * itself; a coded 502 names what was unreachable). Otherwise the status picks a fixed message with a next step.
  */
 export async function streamHttpError(
   response: Response,
@@ -113,16 +129,16 @@ export async function streamHttpError(
   const { status } = response;
   const code = extractApiErrorCode(body);
   const details = extractApiErrorDetails(body);
-  const fail = (message: string, reasonCode?: string) => new StreamError(message, status, code, { details, reasonCode });
+  const reasonCode = reasonCodeOf(body);
+  const fail = (message: string, reason?: string) => new StreamError(message, status, code, { details, reasonCode: reason });
   if (status === 401) return fail(messages.sessionExpired);
+  const keepsServerText = (status >= 400 && status < 500) || (status >= 500 && code !== undefined);
+  const serverMessage = keepsServerText ? readableServerMessage(body) : null;
+  if (serverMessage) return new StreamError(serverMessage, status, code, { details, reasonCode, serverText: true });
   if (status === 429 || status === 503 || status === 504) {
-    return fail(busyStreamMessage(retryAfterSeconds(response)), reasonCodeOf(body));
+    return fail(busyStreamMessage(retryAfterSeconds(response)), reasonCode);
   }
-  if (status >= 400 && status < 500) {
-    const serverMessage = readableServerMessage(body);
-    if (serverMessage) return new StreamError(serverMessage, status, code, { details, serverText: true });
-    if (status === 403) return fail(messages.forbidden);
-  }
+  if (status === 403) return fail(messages.forbidden);
   return fail(messages.unavailable);
 }
 

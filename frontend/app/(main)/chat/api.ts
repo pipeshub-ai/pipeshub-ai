@@ -2,7 +2,7 @@ import { apiClient, sharedGet, streamSSERequest, type SSEEvent } from '@/lib/api
 import { onSessionEnd } from '@/lib/api/session-cache';
 import { OrgApi, type OrgResponse } from '@/app/(main)/workspace/general/api';
 import { blobToDataUrl } from '@/lib/utils/blob-to-data-url';
-import { CHAT_STREAM_ERROR_MESSAGES, StreamDroppedError, StreamError } from '@/lib/api/stream-errors';
+import { CHAT_STREAM_ERROR_MESSAGES, readableServerMessage, StreamDroppedError, StreamError } from '@/lib/api/stream-errors';
 import { detailToast } from '@/lib/api/api-error';
 import { CONVERSATION_MESSAGES_PAGE_SIZE } from './constants';
 import { PROJECT_ID_UNASSIGNED } from './project-types';
@@ -169,10 +169,13 @@ function denialReason(decision: string, reason: string | undefined): { reason?: 
   return decision === 'denied' && text ? { reason: text } : {};
 }
 
-/** A refusal of the turn, in the reader's language when the harness named it (UX3's texts). */
+/**
+ * A refusal of the turn, in the reader's language when the harness named it (UX3's texts); a harness code this build
+ * has no words for keeps the server's readable message.
+ */
 function turnError(error: Error): Error {
   return error instanceof StreamError && error.code?.startsWith('HTTP_AGENT_HARNESS_')
-    ? new DurableAdmissionError(error.code, error.reasonCode ?? null, error.status)
+    ? new DurableAdmissionError(error.code, error.reasonCode ?? null, error.status, error.serverText ? error.message : null)
     : error;
 }
 
@@ -302,6 +305,12 @@ function errorCode(error: unknown): string | null {
   return typeof body?.error?.code === 'string' ? body.error.code : null;
 }
 
+/** The server's message of a refused request when it is written for a person (not technical text), else undefined. */
+function serverMessageOf(error: unknown): string | undefined {
+  const original = (error as { originalError?: { response?: { data?: unknown } } } | null)?.originalError;
+  return readableServerMessage(original?.response?.data) ?? undefined;
+}
+
 /** What became of a message sent to a running task (steering, P1b T2). */
 export type SteerOutcome =
   | { status: 'queued'; messageSeq: number }
@@ -329,6 +338,8 @@ interface DecisionResponse {
 export interface DecisionRefusal {
   refused: string;
   failure?: SendFailure;
+  /** The server's readable reason, said when the card has no words of its own for the code. */
+  message?: string;
 }
 
 /**
@@ -346,9 +357,10 @@ async function postDecision(
     return { data: data ?? {} };
   } catch (error) {
     const code = errorCode(error);
-    const failure = sendFailureOf(statusOf(error), code);
+    const message = serverMessageOf(error);
+    const failure = sendFailureOf(statusOf(error), code, message);
     durableStreamLog.warn('approval.refused', { ...log, code, status: statusOf(error) ?? null, retry: failure.retry });
-    return { refused: code ?? 'HTTP_AGENT_HARNESS_DECISION_FAILED', failure };
+    return { refused: code ?? 'HTTP_AGENT_HARNESS_DECISION_FAILED', failure, ...(message ? { message } : {}) };
   }
 }
 
