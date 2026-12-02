@@ -272,6 +272,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     STRICT_SCOPE_FILTER_KEY,
     UNSUPPORTED_PAGE_FIELDS,
     WAITING_RECORD_STATUSES,
+    WAITING_SPLIT_KINDS,
     AccessibleContainers,
     CodeFileInfo,
     IGraphDBProvider,
@@ -708,9 +709,36 @@ def _cypher_kh_edge_order(v: str) -> str:
 _KH_STATE_INPUTS = frozenset({"name", "recordName", "groupName", "isDeleted", "hideChildren", "isPlaceholder", "mimeType", "recordType"})
 
 
+_WAITING_LABEL = "RecordWaiting"
+_WAITING_STATUSES_CYPHER = ", ".join(f"'{status}'" for status in WAITING_RECORD_STATUSES)
+
+
+def _cypher_waiting_state(v: str, status: object = None) -> str:
+    """Keep the label ``RecordWaiting`` on the Record ``v`` exactly while its ``indexingStatus`` is one the stranded-record sweep reads (QUEUED, NOT_STARTED),
+    derived from the node's own state after the write, so no writer has to say it. The sweep's due index is on that label: it holds only waiting records,
+    and a record that is not waiting costs it nothing.
+
+    When the caller knows the status the statement writes (``status``, a string), the label is set or removed directly: one operation, with no test of the
+    node and no loop. A label set on a node that has it, or removed from one that has not, writes nothing. Otherwise (rows with different statuses) the
+    label is derived from the node as written."""
+    if isinstance(status, str):
+        return f"SET {v}:{_WAITING_LABEL}" if status in WAITING_RECORD_STATUSES else f"REMOVE {v}:{_WAITING_LABEL}"
+    holds = f"({v}:Record AND {v}.indexingStatus IN [{_WAITING_STATUSES_CYPHER}])"
+    return (
+        f"FOREACH (_ IN CASE WHEN {holds} THEN [1] ELSE [] END | SET {v}:{_WAITING_LABEL})\n"
+        f"            FOREACH (_ IN CASE WHEN {holds} THEN [] ELSE [1] END | REMOVE {v}:{_WAITING_LABEL})"
+    )
+
+
 def _cypher_kh_state_for(v: str, label: str, keys: Iterable[str]) -> str:
-    """`_cypher_kh_node_state` for a write of ``keys`` to ``v``, a ``label`` node: empty when the write cannot change that state."""
-    return _cypher_kh_node_state(v) if label in _KH_STATE_LABELS and _KH_STATE_INPUTS.intersection(keys) else ""
+    """`_cypher_kh_node_state` for a write of ``keys`` to ``v``, a ``label`` node: empty when the write cannot change that state. A write of a
+    Record's ``indexingStatus`` also keeps its waiting label (`_cypher_waiting_state`)."""
+    if label in _KH_STATE_LABELS and _KH_STATE_INPUTS.intersection(keys):
+        return _cypher_kh_node_state(v)
+    if label == Neo4jLabel.RECORDS.value and "indexingStatus" in keys:
+        written = keys.get("indexingStatus") if isinstance(keys, dict) else None          # the status the write carries, when the caller gave the fields
+        return _cypher_waiting_state(v, written)
+    return ""
 
 
 def _cypher_kh_node_state(v: str) -> str:
@@ -727,6 +755,7 @@ def _cypher_kh_node_state(v: str) -> str:
         lines.append(f"FOREACH (_ IN CASE WHEN {holds} THEN [1] ELSE [] END | SET {v}:{label})")
         lines.append(f"FOREACH (_ IN CASE WHEN {holds} THEN [] ELSE [1] END | REMOVE {v}:{label})")
     lines.append(_cypher_kh_edge_order(v))
+    lines.append(_cypher_waiting_state(v))
     return "\n            ".join(lines)
 
 
@@ -1016,7 +1045,46 @@ def waiting_record_page_query(hint: str, *, org_filtered: bool = False) -> str:
     {hint}
     WHERE r.connectorId = $connector_id AND r.indexingStatus = $status AND r.id > $after{" AND r.orgId = $org_id" if org_filtered else ""}
     WITH r ORDER BY r.connectorId, r.indexingStatus, r.id LIMIT $limit
-    RETURN r, r.orgId = $org_id AS own
+    RETURN r, r.orgId = $org_id AS own, r:RecordWaiting AS marked
+    """
+
+
+# The three seeks of ``get_waiting_split_page``: (label, hint properties, index, predicate, clock property, order). The predicate is the equality prefix of the index
+# (the whole predicate for an upload). A due or deferral page is read as two bounded branches, each an equality prefix plus ONE range on the index, so each starts where
+# its range does and reads only rows after the cursor, in the index's own order with no sort: the rows AT the cursor's clock after its id, then the rows AFTER its clock
+# (a single ``clock > c OR (clock = c AND id > k)`` is a filter: the seek starts at the clock's lower bound and rereads every row of the cursor's clock, so a deep page
+# over many tied clocks costs the rows already consumed).
+_SPLIT_SEEKS = {
+    "due": ("RecordWaiting", "connectorId, indexingStatus, queuedAtTimestamp, id", "record_waiting_due",
+            "r.connectorId = $connector_id AND r.indexingStatus = $status", "r.queuedAtTimestamp", "r.connectorId, r.indexingStatus, r.queuedAtTimestamp, r.id"),
+    "deferral": ("Record", "indexingStatus, deferralPending, retryNotBefore, id", "record_waiting_deferral",
+                 "r.indexingStatus = $status AND r.deferralPending = true", "r.retryNotBefore", "r.indexingStatus, r.deferralPending, r.retryNotBefore, r.id"),
+    "upload": ("Record", "connectorId, indexingStatus, strandRepublish, id", "record_waiting_upload",
+               "r.connectorId = $connector_id AND r.indexingStatus = $status AND r.strandRepublish = true AND r.id > $after", "0", "r.connectorId, r.indexingStatus, r.strandRepublish, r.id"),
+}
+# The branches of a due or deferral page, in order: the rows at the cursor's clock after its id, then the rows after its clock within the bound.
+_SPLIT_BRANCHES = ("at_clock", "after_clock")
+
+
+_SPLIT_SEEK_HINT = "USING INDEX SEEK r:{label}({props})"
+
+
+def waiting_split_query(kind: str, *, hinted: bool, branch: str = "") -> str:
+    label, props, _index, predicate, clock, order = _SPLIT_SEEKS[kind]
+    if kind != "upload":
+        if branch == "at_clock":
+            predicate += f" AND {clock} = $clock AND r.id > $after"   # no bound here: with float clocks a range on the seek makes it read the whole range
+        elif branch == "after_clock":
+            predicate += f" AND {clock} > $clock AND {clock} <= $bound AND r.id >= ''"
+        else:
+            raise ValueError(f"a {kind} page is read by branch: {_SPLIT_BRANCHES}, not {branch!r}")
+    hint = _SPLIT_SEEK_HINT.format(label=label, props=props) if hinted else ""
+    return f"""
+    MATCH (r:{label})
+    {hint}
+    WHERE {predicate} AND r.orgId = $org_id
+    WITH r ORDER BY {order} LIMIT $limit
+    RETURN r
     """
 
 
@@ -1094,6 +1162,11 @@ _HINTED_INDEX_DEFINITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     "record_parked_while_off": ("Record", ("connectorId", "indexingStatus", "reason", "id")),
     "record_parked_flag": ("Record", ("connectorId", "indexingStatus", "parkedWhileOff", "id")),
 }
+# The three seeks of ``get_waiting_split_page`` are asked by definition too: the same index under another name serves the hint.
+_HINTED_INDEX_DEFINITIONS.update({
+    index: (label, tuple(part.strip() for part in props.split(",")))
+    for label, props, index, *_rest in _SPLIT_SEEKS.values()
+})
 # Stage states removed per statement, as records are: a connector can hold millions.
 _STAGE_STATE_DELETE_BATCH = 5000
 # Virtual records whose stage states one statement removes.
@@ -1825,6 +1898,23 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         indexes.append(
             "CREATE INDEX record_connector_status_id IF NOT EXISTS "
             "FOR (n:Record) ON (n.connectorId, n.indexingStatus, n.id)"
+        )
+
+        # COMPOSITES: the three kinds of waiting record the stranded-record sweep seeks apart, each in the order its seek reads. The due index is on the
+        # label that only a waiting record carries (`_cypher_waiting_state`), so a record that is not waiting costs it nothing. The status leads the
+        # property that only a waiting record carries, so a seek reads waiting rows and no others. due: by queue time, for the age rule; deferral: the
+        # records whose rate-limit wait is pending, by when it ends; upload: the uploads the sweep may re-send (restored, pushed).
+        indexes.append(
+            f"CREATE INDEX record_waiting_due IF NOT EXISTS "
+            f"FOR (n:{_WAITING_LABEL}) ON (n.connectorId, n.indexingStatus, n.queuedAtTimestamp, n.id)"
+        )
+        indexes.append(
+            "CREATE INDEX record_waiting_deferral IF NOT EXISTS "
+            "FOR (n:Record) ON (n.indexingStatus, n.deferralPending, n.retryNotBefore, n.id)"
+        )
+        indexes.append(
+            "CREATE INDEX record_waiting_upload IF NOT EXISTS "
+            "FOR (n:Record) ON (n.connectorId, n.indexingStatus, n.strandRepublish, n.id)"
         )
 
         # COMPOSITE: "did this connector index anything since?", asked for a
@@ -17872,6 +17962,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 {"SET n += $fields" if fields else ""}
                 {cypher_parked_flag("n", "$status", "$fields.reason" if fields and "reason" in fields else None)}
                 {_cypher_kh_state_for("n", label, fields or {})}
+                {_cypher_waiting_state("n", status)}
                 """,
                 parameters={"ids": unique_ids, "status": status, "now": get_epoch_timestamp_in_ms(), **({"fields": dict(fields)} if fields else {})},
                 txn_id=None,
@@ -17977,6 +18068,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             {run_with}
             SET n.indexingStatus = $status{reason_clause}, n += {run_patch}
             {cypher_parked_flag("n", "$status", "$reason" if reason is not None else None)}
+            {_cypher_waiting_state("n", status)}
             """
             parameters: dict = {
                 "connector_id": connector_id,
@@ -18148,6 +18240,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             {run_with}
             SET n.indexingStatus = $new_status{queued_stamp}, n += {run_patch}
             {cypher_parked_flag("n", "$new_status")}
+            {_cypher_waiting_state("n", new_status)}
             RETURN n.id AS id
             """
             results = await self.client.execute_query(
@@ -18239,7 +18332,74 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             raise GraphQueryError(f"Could not page the waiting records of connector {connector_id}") from e
         docs = [(self._neo4j_to_arango_node(dict(row["r"]), CollectionNames.RECORDS.value), bool(row.get("own"))) for row in rows or []]
         own = [doc for doc, mine in docs if mine]
-        return WaitingRecordPage(own, rows_read=len(docs), last_key=docs[-1][0].get("_key") if docs else None, foreign_org_rows=len(docs) - len(own))
+        marked = {(row["r"].get("id")) for row in rows or [] if row.get("marked")}
+        unmarked = [doc.get("_key") for doc in own if doc.get("_key") not in marked]
+        return WaitingRecordPage(own, rows_read=len(docs), last_key=docs[-1][0].get("_key") if docs else None, foreign_org_rows=len(docs) - len(own), unmarked=unmarked)
+
+    @override
+    async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]], deferring: Sequence[str] = ()) -> int:
+        if not rows:
+            return 0
+        waiting = ", ".join(f"'{s}'" for s in WAITING_RECORD_STATUSES)
+        self.validator.validate_node_update(CollectionNames.RECORDS.value, {"queuedAtTimestamp": rows[0][1]})
+        try:
+            out = await self.client.execute_query(
+                f"""
+                UNWIND $rows AS row
+                MATCH (r:Record {{id: row.key}})
+                WHERE r.orgId = $org_id AND r.indexingStatus IN [{waiting}]
+                SET r.{_MATCH_LOCK} = true
+                REMOVE r.{_MATCH_LOCK}
+                WITH r, row WHERE r.indexingStatus IN [{waiting}]
+                SET r:{_WAITING_LABEL}
+                SET r.deferralPending = CASE WHEN r.id IN $deferring AND r.retryNotBefore IS NOT NULL
+                    AND coalesce(r.queuedAtTimestamp, 0) < r.retryNotBefore AND coalesce(r.lastRepublishedAt, 0) < r.retryNotBefore
+                    THEN true ELSE r.deferralPending END
+                SET r.queuedAtTimestamp = CASE WHEN (r.queuedAtTimestamp IS :: INTEGER NOT NULL OR r.queuedAtTimestamp IS :: FLOAT NOT NULL) AND r.queuedAtTimestamp >= 0
+                                               THEN r.queuedAtTimestamp ELSE row.clock END
+                RETURN count(r) AS written
+                """,
+                parameters={"rows": [{"key": k, "clock": max(0.0, c)} for k, c in rows], "org_id": org_id, "deferring": list(deferring)},
+            )
+        except Exception as e:
+            raise GraphQueryError("Could not mark the waiting records") from e
+        return int((out[0].get("written") if out else 0) or 0)
+
+    @override
+    async def get_waiting_split_page(
+        self, org_id: str, kind: str, status: str, connector_id: str | None, bound: float, after: tuple[float, str] | None, limit: int
+    ) -> list[dict[str, Any]]:
+        if kind not in WAITING_SPLIT_KINDS:
+            raise ValueError(f"get_waiting_split_page reads {WAITING_SPLIT_KINDS}, not {kind!r}")
+        if status not in WAITING_RECORD_STATUSES:
+            raise ValueError(f"get_waiting_split_page pages {WAITING_RECORD_STATUSES}, not {status!r}")
+        if kind != "deferral" and not connector_id:
+            raise ValueError(f"get_waiting_split_page needs a connector for {kind!r}")
+        clock, after_id = after if after is not None else (0, "")
+        n = max(1, int(limit))
+        parameters = {"connector_id": connector_id, "status": status, "bound": bound, "clock": clock, "after": after_id, "org_id": org_id, "limit": n}
+        try:
+            rows: list[Any] = []
+            for branch in ("",) if kind == "upload" else _SPLIT_BRANCHES:
+                if branch == "at_clock" and clock > bound:
+                    continue                                # the cursor's clock is past the bound: no row at it is due (the bound is not in this branch's seek)
+                if branch == "after_clock" and clock >= bound:
+                    break                                   # nothing is left after the cursor's clock within the bound
+                if len(rows) >= n:
+                    break
+                got = await self._execute_hinted(
+                    waiting_split_query(kind, hinted=True, branch=branch), waiting_split_query(kind, hinted=False, branch=branch),
+                    {**parameters, "limit": n - len(rows)}, None, index=_SPLIT_SEEKS[kind][2], background=True,
+                )
+                rows += list(got or [])
+        except GraphIndexNotReady:
+            raise
+        except Exception as e:
+            raise GraphQueryError(f"Could not page the {kind} waiting records") from e
+        docs = [self._neo4j_to_arango_node(dict(row["r"]), CollectionNames.RECORDS.value) for row in rows]
+        clock_field = {"due": "queuedAtTimestamp", "deferral": "retryNotBefore"}.get(kind)
+        last_clock = docs[-1].get(clock_field) if docs and clock_field else None
+        return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None, last_clock=last_clock)
 
     @override
     @system_unscoped
@@ -18290,6 +18450,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             {run_with}
             SET n.indexingStatus = $to, n.reason = null{stamp}, n += {run_patch}
             {cypher_parked_flag("n", "$to")}
+            {_cypher_waiting_state("n", to_status)}
             RETURN n.id AS id
             """,
             parameters={

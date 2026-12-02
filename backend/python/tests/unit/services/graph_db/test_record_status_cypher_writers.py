@@ -35,6 +35,7 @@ EXEMPT = {            # cannot write a record's status or reason, and why
     "update_edge": "edges",
     "update_knowledge_base": "a record group",
     "update_sync_point_if": "sync points",
+    "mark_waiting_records": "the waiting marker, the queue time and the deferral flag of a record that already waits; its status and reason are not written",
     "_stamp": "kh_scope: the browse's sort stamps",
     "ineligible": "kh_scope: the browse's eligibility",
 }
