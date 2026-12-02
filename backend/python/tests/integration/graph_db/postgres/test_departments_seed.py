@@ -295,6 +295,29 @@ async def test_an_edge_the_new_classification_names_too_is_kept(pg_provider, org
         assert await _record_links(pg_provider, org) == sorted([("r1", global_department_key("Finance")), ("r1", global_department_key("Sales"))])
 
 
+async def test_an_undo_that_fails_after_its_page_committed_is_logged_and_the_run_goes_on(
+    pg_provider, org: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    await _one_classified_record(pg_provider, org)
+    real = uow.Tx._run
+
+    async def failing_undo(self: Any, op: Any, sql: str, *args: Any, internal: bool = False) -> object:  # noqa: ANN401
+        if "pipeshub:graph.relink_classified_departments_undo " in sql[:120]:
+            raise RuntimeError("the store went away")
+        return await real(self, op, sql, *args, internal=internal)
+
+    uow.Tx._run = failing_undo
+    try:
+        with _in(org), caplog.at_level(logging.WARNING):
+            assert await pg_provider.relink_classified_departments(org) == {"linked": 1}
+    finally:
+        uow.Tx._run = real
+    (line,) = [r for r in caplog.records if getattr(r, "step", None) == "undo"]
+    assert line.levelno == logging.WARNING and line.page_after == "" and line.page_last == "r1"
+    with _in(org):
+        assert await _record_links(pg_provider, org) == [("r1", global_department_key("Sales"))]
+
+
 async def test_the_relink_and_the_indexing_writers_never_deadlock(pg_provider, org: str) -> None:
     """Writers shaped as the indexing ones run against the relink of a few thousand classified records: a classification's edge write
     followed by its record update in one unit, and unordered multi-record updates that also write new revisions (the clears of
