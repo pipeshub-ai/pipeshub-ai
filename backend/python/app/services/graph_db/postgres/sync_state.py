@@ -274,15 +274,12 @@ class SyncStateMixin(PgBase):
         # Through the vetted reads by virtual record: under row-level security a plain statement cannot seek ``doc->>'virtualRecordId'`` (not
         # leakproof) and reads the whole org. A revision's records are few; the marker and the page are applied to them.
         if rev:
-            source = "graph.records_by_revision(ARRAY[$1]::text[], ARRAY[$2]::text[])"
-            args: tuple = (virtual_record_id, rev)
+            sql = """/* pipeshub:graph.owed_copies_for_revision */ SELECT r.doc FROM graph.records_by_revision(ARRAY[$1]::text[], ARRAY[$2]::text[]) r
+                WHERE coalesce(r.doc->>'contentRev', '') = $2 AND r.doc->>$3::text = 'true' AND r.node_id > $4 ORDER BY r.node_id LIMIT $5"""
         else:
-            source = "graph.records_by_virtual_id(ARRAY[$1]::text[])"
-            args = (virtual_record_id,)
-        n = len(args)
-        sql = (f"/* pipeshub:graph.owed_copies_for_revision */ SELECT r.doc FROM {source} r WHERE coalesce(r.doc->>'contentRev', '') = ${n + 1} "
-               f"AND r.doc->>${n + 2}::text = 'true' AND r.node_id > ${n + 3} ORDER BY r.node_id LIMIT ${n + 4}")
-        rows = await self._q(lambda tx: tx.fetch(sql, *args, rev, marker, after_key, limit), None)
+            sql = """/* pipeshub:graph.owed_copies_for_revision */ SELECT r.doc FROM graph.records_by_virtual_id(ARRAY[$1]::text[]) r
+                WHERE coalesce(r.doc->>'contentRev', '') = $2 AND r.doc->>$3::text = 'true' AND r.node_id > $4 ORDER BY r.node_id LIMIT $5"""
+        rows = await self._q(lambda tx: tx.fetch(sql, virtual_record_id, rev, marker, after_key, limit), None)
         return [_arango(_doc(r["doc"]), "records") for r in rows]
 
     async def get_extraction_waiting_page(self, org_id: str, kind: str, after_key: str | None, limit: int) -> list[dict]:
