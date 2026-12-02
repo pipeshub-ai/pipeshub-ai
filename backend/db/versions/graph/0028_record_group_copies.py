@@ -2,8 +2,8 @@
 from alembic import op
 from db.lib.vetted import run_vetted
 
-revision = "graph_0027"
-down_revision = "graph_0026"
+revision = "graph_0028"
+down_revision = "graph_0027"
 branch_labels = None
 depends_on = None
 older_code_compatible = "adds a function only; older code does not call it and reads the same rows"

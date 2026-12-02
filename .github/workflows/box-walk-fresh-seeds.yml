@@ -1,7 +1,7 @@
 name: Box walk fresh seeds
 
 # The Box connector's walk and its event handling are checked against generated enterprises on fixed seeds in every PR
-# (unit-test.yml, connectors-b), with no filter and under random folder and owner filters. This nightly run takes 200
+# (unit-test.yml, connectors-a), with no filter and under random folder and owner filters. This nightly run takes 200
 # fresh seeds for each of the six generators. A failure names its seed, which replays with BOX_WALK_SEEDS,
 # BOX_WALK_GROUP_SEEDS, BOX_WALK_COMPANY_SEEDS, BOX_EVENT_WORLD_SEEDS, BOX_SCOPE_SEEDS or BOX_SCOPE_EVENT_SEEDS=<seed>.
 on:
