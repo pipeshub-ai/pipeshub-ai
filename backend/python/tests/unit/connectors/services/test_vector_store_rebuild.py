@@ -195,7 +195,7 @@ async def test_cleanup_publishes_delete_event_only():
     graph.reset_indexing_status_for_connector.assert_awaited_with(
         "app-1",
         ProgressStatus.NOT_STARTED.value,
-        exclude_statuses=[ProgressStatus.IN_PROGRESS.value],
+        exclude_statuses=[ProgressStatus.IN_PROGRESS.value, ProgressStatus.AUTO_INDEX_OFF.value],
     )
     assert JOB_LOCK_KEY not in redis.store
 
@@ -1191,3 +1191,86 @@ async def test_a_record_retried_after_the_first_epoch_move_and_completed_before_
     )
     assert seen == {"first_attempt_fenced": True, "retry_confirms": True}
     assert statuses["rec"] == "NOT_STARTED"  # not COMPLETED with its points gone
+
+class _StatusGraph:
+    """Records by id with an indexing status: the reset and the paged read honour ``exclude_statuses``."""
+
+    def __init__(self, statuses: dict[str, str]) -> None:
+        self.statuses = statuses
+
+    async def reset(self, connector_id: str, to: str, exclude_statuses: list[str] | None = None) -> None:
+        for key, value in self.statuses.items():
+            if value not in (exclude_statuses or []):
+                self.statuses[key] = to
+
+    async def by_status(
+        self, *, exclude_statuses: list[str] | None = None, after_key: str | None = None, limit: int = 100, **_: object,
+    ) -> list[MagicMock]:
+        rows = [MagicMock(id=k, is_placeholder=False, virtual_record_id=None) for k, v in sorted(self.statuses.items())
+                if v not in (exclude_statuses or []) and (after_key is None or k > after_key)]
+        return rows[:limit]
+
+
+@pytest.mark.asyncio
+async def test_a_cleanup_leaves_records_waiting_with_indexing_off_as_they_are() -> None:
+    """AUTO_INDEX_OFF records were never indexed (manual indexing, an indexing filter, a turned-off connector): the drop
+    takes nothing of theirs, and resetting them would send them to indexing."""
+    statuses = _StatusGraph({"done": "COMPLETED", "off": "AUTO_INDEX_OFF", "failed": "FAILED"})
+
+    graph, _, error = await _cleanup_with(statuses.reset)
+
+    assert error is None
+    assert statuses.statuses == {"done": "NOT_STARTED", "off": "AUTO_INDEX_OFF", "failed": "NOT_STARTED"}
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_neither_resets_nor_sends_records_waiting_with_indexing_off() -> None:
+    from app.connectors.services import vector_store_rebuild as rebuild
+
+    store = _StatusGraph({"done": "COMPLETED", "off": "AUTO_INDEX_OFF", "running": "IN_PROGRESS"})
+    redis = FakeRedis()
+    lock = RebuildJobLock(redis, token="reindex")
+    await lock.try_acquire()
+    graph = AsyncMock()
+    graph.reset_indexing_status_for_connector = AsyncMock(side_effect=store.reset)
+    graph.get_records_by_status = AsyncMock(side_effect=store.by_status)
+    processor = AsyncMock()
+
+    with patch.object(rebuild, "DataSourceEntitiesProcessor", return_value=processor):
+        await rebuild.start_vector_store_reindex(
+            logger=MagicMock(), graph_provider=graph, data_store_provider=MagicMock(), config_service=MagicMock(),
+            lock=lock, redis=redis, apps=[("org-1", "app-1")],
+        )
+
+    sent = [r.id for call in processor.reindex_existing_records.await_args_list for r in call.args[0]]
+    assert sent == ["done"]
+    assert store.statuses == {"done": "NOT_STARTED", "off": "AUTO_INDEX_OFF", "running": "IN_PROGRESS"}
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "The rebuild re-embeds what was indexed before, as stored, without a connector: it does not ask a connector's "
+    "records_outside_sync_filters or records_excluded_by_indexing_filters. Asking them would build every connector of "
+    "the org in this job and read each record at its source; a record a filter saved after it was indexed leaves out "
+    "stays searchable until the connector's own reindex or sync."
+))
+@pytest.mark.asyncio
+async def test_a_rebuild_does_not_re_embed_an_indexed_record_a_filter_saved_since_leaves_out() -> None:
+    from app.connectors.services import vector_store_rebuild as rebuild
+
+    store = _StatusGraph({"kept": "COMPLETED", "left-out-since": "COMPLETED"})
+    redis = FakeRedis()
+    lock = RebuildJobLock(redis, token="reindex")
+    await lock.try_acquire()
+    graph = AsyncMock()
+    graph.reset_indexing_status_for_connector = AsyncMock(side_effect=store.reset)
+    graph.get_records_by_status = AsyncMock(side_effect=store.by_status)
+    processor = AsyncMock()
+
+    with patch.object(rebuild, "DataSourceEntitiesProcessor", return_value=processor):
+        await rebuild.start_vector_store_reindex(
+            logger=MagicMock(), graph_provider=graph, data_store_provider=MagicMock(), config_service=MagicMock(),
+            lock=lock, redis=redis, apps=[("org-1", "app-1")],
+        )
+
+    sent = [r.id for call in processor.reindex_existing_records.await_args_list for r in call.args[0]]
+    assert sent == ["kept"]
