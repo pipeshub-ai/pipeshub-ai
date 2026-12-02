@@ -47,6 +47,10 @@ def _relation(doc: object, from_id: str, to_id: str) -> dict:
     return {**_doc(doc), "from_id": from_id, "from_collection": "users", "to_id": to_id, "to_collection": "apps"}
 
 
+#: The largest page ``graph.records_owed_due`` answers (its p_limit range).
+OWED_DUE_PAGE_MAX = 1000
+
+
 class SyncStateMixin(PgBase):
     # ---- a user's sync state on an app (the relation edge of the user to the app of that name) ----------------------
     async def get_user_sync_state(self, user_email: str, service_type: str, transaction: str | None = None, *, org_id: str) -> dict | None:
@@ -305,10 +309,12 @@ class SyncStateMixin(PgBase):
         self._owed(stage)
         if not org_id or org_id != org or limit <= 0:
             return []
+        if limit > OWED_DUE_PAGE_MAX:
+            raise ValueError(f"owed_copies_due pages at most {OWED_DUE_PAGE_MAX} rows (the vetted function's limit), not {limit}")
         after_due, after_id = after if after is not None else (None, "")
         rows = await self._q(lambda tx: tx.fetch(
             "/* pipeshub:graph.owed_copies_due */ SELECT doc FROM graph.records_owed_due($1, $2, $3, $4, $5)",
-            stage, due_at_or_before_ms, min(limit, 1000), after_due, after_id), None)
+            stage, due_at_or_before_ms, limit, after_due, after_id), None)
         return [_arango(_doc(r["doc"]), "records") for r in rows]
 
     async def settle_owed_copy(self, record_id: str, rev: str, stage: str, fields: dict, *, keep_marker: bool = False,
