@@ -438,7 +438,8 @@ const TECHNICAL_MESSAGE_PATTERNS: RegExp[] = [
   /\b(?:violates (?:unique|foreign key|not-null|check) constraint|duplicate key value|syntax error at or near|psycopg|sqlalchemy)\b/i,
   // A JSON object or a list of objects stringified into the message. A list of
   // plain strings (`Allowed types: ["pdf", "docx"]`) is written for a reader.
-  /\{\s*"|\[\s*\{/,
+  // Python's repr of a dict (`{'error': {...}}`) is the same thing.
+  /\{\s*["']|\[\s*\{/,
   /\b(kafka|redis|mongodb|qdrant|arangodb|neo4j|etcd)\b/i,
   // Every message our Node API writes with one of these names is a 5xx about
   // its own plumbing ("Failed to get response from AI service"), where the
@@ -469,10 +470,34 @@ const TECHNICAL_MESSAGE_PATTERNS: RegExp[] = [
   /\b[0-9a-f]{32,}\b/i,
   /(?<![\w+/=-])(?=[\w+/=-]*\d)(?=[\w+/=-]*[a-z])(?=[\w+/=-]*[A-Z])[\w+/=-]{32,}/,
   ...VENDOR_CREDENTIAL,
-  // A provider key shown masked ("sk-proj-****abcd"), and OpenAI's own refusal of one.
-  /(?<![A-Za-z0-9_])sk-(?:proj-)?[A-Za-z0-9_-]*\*{2,}[A-Za-z0-9_-]*/,
-  /\bIncorrect API key provided\b/i,
 ];
+
+// A provider key shown masked ("sk-proj-****abcd", "sk-****6789"), with the colon
+// and quotes that set it off. Not a credential: `withoutMaskedKeys` takes it out
+// and the sentence around it still shows.
+const MASKED_KEY = /(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]*\*{2,}[A-Za-z0-9_*-]*/;
+const MASKED_KEY_IN_TEXT = new RegExp(`(?:\\s*:)?\\s*([\`'"]?)${MASKED_KEY.source}\\1`, 'g');
+// OpenAI echoes what it was given after "Incorrect API key provided:", masked
+// when it is long and as typed when it is short: the value goes whatever its shape.
+const ECHOED_KEY = /(\bIncorrect API key provided)\s*:\s*[`'"]?[^\s`'"]*?[`'"]?(?=[.,;!?]*(?:\s|$|[`'")]))/gi;
+
+/**
+ * The sentence without the key fragment a provider echoed: "Incorrect API key
+ * provided: sk-proj-****abcd. You can find your API key at ..." reads "Incorrect
+ * API key provided. You can find your API key at ...". The fragment tells the
+ * reader nothing and is still part of a secret; the refusal around it is what
+ * they need to act on.
+ */
+function withoutMaskedKeys(message: string): string {
+  const masked = message.replace(ECHOED_KEY, '$1').replace(MASKED_KEY_IN_TEXT, '');
+  if (masked === message) return message;
+  const text = masked
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([.,;:!?])/g, '$1')
+    .trim();
+  // One word left ("Invalid") is not a sentence; the caller's fallback says more.
+  return text.split(/\s+/).length > 1 ? text : '';
+}
 
 function looksTechnical(message: string): boolean {
   return TECHNICAL_MESSAGE_PATTERNS.some((pattern) => pattern.test(message));
@@ -564,8 +589,8 @@ export function getUserFacingErrorMessage(error: unknown, fallback: string): str
   // The whole text first: masking an id can break the shape that marks it as
   // technical (`{"<id>":"..."}` would read `{:"..."}`).
   if (looksTechnical(raw)) return fallback;
-  const text = withoutIds(raw);
-  if (!text || looksTechnical(text)) return fallback;
+  const text = withoutIds(withoutMaskedKeys(raw));
+  if (!text || looksTechnical(text) || MASKED_KEY.test(text)) return fallback;
   return text;
 }
 
