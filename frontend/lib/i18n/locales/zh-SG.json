@@ -989,7 +989,8 @@
     "selectionActionsNotice": "优先索引",
     "selectionActionsNoticeEnterprise": "选择先为哪些已选项目建立索引属于企业版。",
     "uploadExtrasNotice": "优先索引这些文件",
-    "uploadExtrasNoticeEnterprise": "选择先为哪些上传文件建立索引属于企业版。"
+    "uploadExtrasNoticeEnterprise": "选择先为哪些上传文件建立索引属于企业版。",
+    "replaceFileWrongType": "请选择一个 .{{extension}} 文件来替换此文件。"
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -1740,7 +1741,8 @@
       "closePreview": "关闭",
       "loadingPreview": "加载中…",
       "pasteMeta_other": "{{count}} 行 · {{chars}} 个字符",
-      "pasteChipLabel": "{{label}}，{{meta}}。打开阅读。"
+      "pasteChipLabel": "{{label}}，{{meta}}。打开阅读。",
+      "notUsedInSearch": "搜索不使用附件，因此未包含您的文件。"
     },
     "voiceSttNotConfigured": "请在 AI 模型设置中配置语音转文字（STT）模型，以启用语音输入。",
     "voiceSttLoading": "正在检查语音功能…",
@@ -2274,7 +2276,8 @@
       "show": "查看从 {{name}} 选择的工具",
       "remove": "移除从 {{name}} 选择的工具",
       "unknown": "工具"
-    }
+    },
+    "copyFailed": "无法复制。请选中文本后手动复制。"
   },
   "workspaceMenu": {
     "appearance": "外观",
@@ -3516,7 +3519,9 @@
         "openPersonalActionsCta": "打开我的操作"
       },
       "errors": {
-        "instanceNameRequired": "请输入实例名称。"
+        "instanceNameRequired": "请输入实例名称。",
+        "schemaLoadFailed": "无法加载 {{name}} 的设置字段。请关闭后重试。",
+        "savedSettingsLoadFailed": "无法加载此操作已保存的设置。请关闭后重试。"
       },
       "validation": {
         "fieldRequired": "{{field}} 为必填项",
@@ -3896,7 +3901,8 @@
       "conflict": {
         "message": "在您编辑期间，其他人更改了 Labs。页面现在显示他们保存的内容，并保留了您未保存的更改。请检查后再次保存。",
         "badge": "已被他人更改"
-      }
+      },
+      "loadError": "无法加载 Labs 设置。请重试。"
     },
     "authentication": {
       "loading": "正在加载身份验证设置…",
@@ -5690,7 +5696,8 @@
       "notSetUp": {
         "title": "网络搜索尚未设置。",
         "description": "请在下方选择一个提供商来开启。在此之前，组织中的任何人都无法在聊天中搜索网络。"
-      }
+      },
+      "loadError": "无法加载网页搜索设置。"
     },
     "profile": {
       "subtitle": "在此管理您的所有个人资料信息",
@@ -7688,7 +7695,8 @@
     "removeSelection": "移除 {{name}}",
     "roleOf": "{{role}}，{{name}}",
     "peopleCanSee_other": "{{count}} 人可以查看此聊天",
-    "loadingPeople": "正在加载人员…"
+    "loadingPeople": "正在加载人员…",
+    "membersLoadError": "无法加载有访问权限的成员。请关闭后重试。"
   },
   "demoData": {
     "badge": {
