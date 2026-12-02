@@ -3,7 +3,7 @@ import contextlib
 import logging
 import re
 import threading
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, TypeVar
@@ -161,8 +161,45 @@ async def _block_heavy_requests(route: Route) -> None:
         await route.fallback()
 
 
-async def _route_page(page: Page, **_: object) -> Page:
-    await page.route("**/*", _block_heavy_requests)
+# Which addresses a page fetched under a given ``context_key`` may request: ``(url, is_document)`` gives
+# whether it may load. A document is the page itself, a frame, or a script's navigation; everything else is
+# a subresource. Set on the caller's thread with ``request_rule`` and read on the browser thread when the
+# page is created; one dict get, set or pop at a time, which the GIL keeps whole.
+RequestRule = Callable[[str, bool], bool]
+_REQUEST_RULES: dict[str, RequestRule] = {}
+
+
+@contextlib.contextmanager
+def request_rule(context_key: str, rule: RequestRule) -> Iterator[None]:
+    """While open, a page fetched with ``context_key`` loads only what ``rule`` allows; the rest is aborted
+    before the browser sends anything, so a refused host is never contacted."""
+    _REQUEST_RULES[context_key] = rule
+    try:
+        yield
+    finally:
+        _REQUEST_RULES.pop(context_key, None)
+
+
+async def _route_request(route: Route, rule: RequestRule | None = None) -> None:
+    request = route.request
+    if rule is not None:
+        document = request.is_navigation_request() or request.resource_type == "document"
+        try:
+            allowed = rule(request.url, document)
+        except Exception:
+            logger.warning("A page request rule failed; refusing the request", exc_info=True)
+            allowed = False
+        if not allowed:
+            await route.abort("blockedbyclient")
+            return
+    await _block_heavy_requests(route)
+
+
+async def _route_page(page: Page, config: object = None, **_: object) -> Page:
+    # The context key rides on the run config as the proxy user name (see ``_config_for``).
+    key = getattr(getattr(config, "proxy_config", None), "username", None)
+    rule = _REQUEST_RULES.get(key) if isinstance(key, str) else None
+    await page.route("**/*", partial(_route_request, rule=rule))
     return page
 
 

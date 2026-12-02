@@ -135,6 +135,20 @@ class AccessDenied(WebError):
     error_type = "access_denied"
     ends_chain = True
 
+    def __init__(self, message: str, *, source: str | None = None, hint: str = "", policy: bool = False) -> None:
+        super().__init__(message, source=source)
+        self.hint = hint
+        self.policy = policy
+
+    def to_tool_payload(self) -> dict[str, Any]:
+        payload = super().to_tool_payload()
+        if self.hint:
+            payload["hint"] = self.hint
+        if self.policy:
+            # Read by the web tools' adapter, which gives the call its "policy_blocked" code for the step card.
+            payload["policy"] = True
+        return payload
+
 
 class BudgetExhausted(WebError):
     """The answer's or the run's web allowance is spent: the payload says what is left and what to do next, so the

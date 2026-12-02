@@ -240,6 +240,7 @@
       "notFound": "{{tool}}에서 에이전트가 요청한 항목을 찾지 못했습니다.",
       "invalidCall": "에이전트가 {{tool}}을(를) 잘못 호출했습니다. 다시 시도할 수 있습니다.",
       "recovered": "에이전트가 {{tool}}을(를) 잘못 호출한 뒤 다시 호출해 성공했습니다.",
+      "policyBlocked": "조직의 웹 정책에 의해 {{tool}}이(가) 차단되었습니다.",
       "failed": "{{tool}}이(가) 실패했습니다.",
       "nothingSent": "아무것도 전송되지 않았습니다."
     },
@@ -2289,7 +2290,9 @@
       "remove": "{{name}}에서 선택한 도구 제거",
       "unknown": "도구"
     },
-    "copyFailed": "복사하지 못했습니다. 텍스트를 선택해 직접 복사하세요."
+    "copyFailed": "복사하지 못했습니다. 텍스트를 선택해 직접 복사하세요.",
+    "orgApproved": "조직 승인",
+    "orgApprovedTooltip": "이 페이지는 조직에서 승인한 도메인 중 하나에 있습니다."
   },
   "workspaceMenu": {
     "appearance": "화면 모드",

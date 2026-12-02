@@ -240,6 +240,7 @@
       "notFound": "{{tool}} 找不到代理請求的內容。",
       "invalidCall": "代理呼叫 {{tool}} 的方式不正確，它可以重試。",
       "recovered": "代理呼叫 {{tool}} 的方式不正確，隨後重新呼叫並成功。",
+      "policyBlocked": "{{tool}} 已被你所屬組織的網路政策封鎖。",
       "failed": "{{tool}} 失敗。",
       "nothingSent": "未傳送任何內容。"
     },
@@ -2289,7 +2290,9 @@
       "remove": "移除從 {{name}} 選擇的工具",
       "unknown": "工具"
     },
-    "copyFailed": "無法複製。請選取文字後手動複製。"
+    "copyFailed": "無法複製。請選取文字後手動複製。",
+    "orgApproved": "組織已核准",
+    "orgApprovedTooltip": "此頁面屬於貴組織已核准的網域之一。"
   },
   "workspaceMenu": {
     "appearance": "外觀",

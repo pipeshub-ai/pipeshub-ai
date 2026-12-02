@@ -9,15 +9,20 @@ Each render loads in a browser context of its own, so nothing a site stores for 
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 import uuid
+from typing import TYPE_CHECKING
 
 from app.connectors.sources.web.address_guard import ALLOWED_HOSTS_ENV
 from app.utils.url_redaction import redact_url
 from app.web.deadline import Deadline
 from app.web.errors import TimedOut, UpstreamError
 from app.web.fetch.http import FetchedBody, check_page_status, check_public
+
+if TYPE_CHECKING:
+    from app.connectors.sources.web.crawl4ai_fetcher import RequestRule
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +31,13 @@ _OFF = frozenset({"0", "false", "no", "off"})
 
 
 class BrowserRenderer:
+    """``request_allowed`` (``(url, is_document)``) decides every request the page makes while it renders: its
+    scripts, frames and script redirects, not only the address it was asked for (the org's site rules)."""
+
     id = "browser"
+
+    def __init__(self, request_allowed: "RequestRule | None" = None) -> None:
+        self._request_allowed = request_allowed
 
     @staticmethod
     def available() -> bool:
@@ -36,13 +47,19 @@ class BrowserRenderer:
 
     async def render(self, url: str, deadline: Deadline) -> FetchedBody:
         """The page's HTML after its scripts ran. Raises a ``WebError``."""
-        from app.connectors.sources.web.crawl4ai_fetcher import shared_fetcher
+        from app.connectors.sources.web.crawl4ai_fetcher import (
+            request_rule,
+            shared_fetcher,
+        )
 
         await check_public(url)
+        context_key = f"chat:{uuid.uuid4().hex}"
+        rule = request_rule(context_key, self._request_allowed) if self._request_allowed else contextlib.nullcontext()
         try:
             async with asyncio.timeout(deadline.remaining()):
                 async with shared_fetcher(browser_like=True) as fetcher:
-                    result = await fetcher.fetch(url, browser_like=True, context_key=f"chat:{uuid.uuid4().hex}")
+                    with rule:
+                        result = await fetcher.fetch(url, browser_like=True, context_key=context_key)
         except TimeoutError as e:
             raise TimedOut(f"The browser did not finish {redact_url(url)} in time", source=self.id) from e
         final = result.url or url

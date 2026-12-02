@@ -6,8 +6,11 @@ from typing import Literal, Protocol
 
 from app.web.deadline import Deadline
 from app.web.models import Attempt, CallerContext, WebPage, WebResult
+from app.web.site_rules import SearchScope
 
 HopCheck = Callable[[str], Awaitable[bool]]
+# Whether a rendered page's browser may make one request: ``(url, is_document)``.
+RequestRule = Callable[[str, bool], bool]
 
 
 class Source(Protocol):
@@ -42,7 +45,11 @@ class AccessRequest:
 @dataclass(frozen=True)
 class AccessDecision:
     allowed: bool
-    reason: str = ""
+    reason: str = ""  # shown to people when refused
+    hint: str = ""  # what the model should do next, when it differs from the default for a refusal
+    # Refused by a policy an admin set (not by the address check): the step says so, and a refused
+    # redirect is reported as this refusal rather than as the fetch failing.
+    policy: bool = False
 
 
 class WebAccessGate(Protocol):
@@ -55,3 +62,32 @@ class WebAccessGate(Protocol):
         """Told once a search it allowed has run, answered or failed, with the sources it tried.
         Not told of a search stopped before any source was tried."""
         ...
+
+
+# Optional members a gate may define, read through the functions below; a gate without them gets the
+# defaults, which change nothing:
+#   search_scope() -> SearchScope       sites to search first or only, and to ask providers to leave out
+#   is_approved(url) -> bool            a page from a site the organization marked approved
+#   agent_note() -> str                 what the agent is told up front, added to the web tools' descriptions
+#   request_rule() -> RequestRule|None  which requests a rendered page's browser may make
+
+
+def search_scope(gate: object) -> SearchScope:
+    scope = getattr(gate, "search_scope", None)
+    return scope() if callable(scope) else SearchScope()
+
+
+def is_approved(gate: object, url: str) -> bool:
+    approved = getattr(gate, "is_approved", None)
+    return callable(approved) and approved(url) is True
+
+
+def agent_note(gate: object) -> str:
+    note = getattr(gate, "agent_note", None)
+    text = note() if callable(note) else ""
+    return text if isinstance(text, str) else ""
+
+
+def request_rule(gate: object) -> RequestRule | None:
+    rule = getattr(gate, "request_rule", None)
+    return rule() if callable(rule) else None

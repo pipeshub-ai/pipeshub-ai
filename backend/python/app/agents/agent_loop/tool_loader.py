@@ -299,6 +299,7 @@ def _build_dynamic_tools(context: "AgentContext") -> list["Tool"]:
             from app.web.container import build_web_services
             from app.web.models import CallerContext
             from app.web.own_files import ISSUED_DOWNLOAD_LINKS_KEY
+            from app.web.ports import agent_note
             from app.web.tools.fetch_url import create_fetch_url_tool
             from app.web.tools.web_search import create_web_search_tool
 
@@ -307,13 +308,18 @@ def _build_dynamic_tools(context: "AgentContext") -> list["Tool"]:
             )
             # The web tools' adapter reads what is left, so a long run's model sees its allowance (WP-62).
             state[WEB_BUDGET_KEY] = budget
-            services = build_web_services(web_search_config, get_web_access_gate(), budget)
+            gate = get_web_access_gate(web_search_config)
+            services = build_web_services(web_search_config, gate, budget)
             caller = CallerContext(org_id=context.org_id, user_id=context.user_id, conversation_id=context.conversation_id)
             fetch_url = create_fetch_url_tool(
                 services.fetch, caller, ref_mapper=ref_mapper,
                 issued_links=state.setdefault(ISSUED_DOWNLOAD_LINKS_KEY, {}),
             )
             web_tools = [create_web_search_tool(services.search, caller, scope=budget.scope), fetch_url]
+            # What the gate tells the agent up front, so it does not reach for a site it will refuse.
+            if note := agent_note(gate):
+                for web_tool in web_tools:
+                    web_tool.description += note
             image_options = _page_image_options(web_search_config, services.fetch, caller)
         except Exception as e:
             web_tools, fetch_url, image_options = [], None, {}

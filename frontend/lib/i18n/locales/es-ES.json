@@ -157,6 +157,7 @@
       "notFound": "{{tool}} no encontró lo que pidió el agente.",
       "invalidCall": "El agente llamó a {{tool}} de forma incorrecta; puede volver a intentarlo.",
       "recovered": "El agente llamó a {{tool}} de forma incorrecta y luego de nuevo con éxito.",
+      "policyBlocked": "La política web de tu organización bloqueó {{tool}}.",
       "failed": "{{tool}} falló.",
       "nothingSent": "No se envió nada."
     },
@@ -2256,7 +2257,9 @@
       "remove": "Quitar las herramientas elegidas de {{name}}",
       "unknown": "Herramientas"
     },
-    "copyFailed": "No se pudo copiar. Selecciona el texto y cópialo manualmente."
+    "copyFailed": "No se pudo copiar. Selecciona el texto y cópialo manualmente.",
+    "orgApproved": "Aprobada por la organización",
+    "orgApprovedTooltip": "Esta página pertenece a uno de los dominios aprobados de tu organización."
   },
   "workspaceMenu": {
     "appearance": "Apariencia",

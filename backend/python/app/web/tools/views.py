@@ -30,11 +30,13 @@ def _link(url: object) -> str | None:
 
 
 def search_view(payload: dict[str, Any]) -> dict[str, Any] | None:
-    """A table of the results: title, site and (when any result has one) date, each row linked."""
+    """A table of the results: title, site, (when any result has one) date, and (when the access
+    gate's approved sites were searched) which results came from them, each row linked."""
     results = [r for r in payload.get("web_results") or [] if isinstance(r, dict)]
     if not results:
         return None
     dated = any(r.get("published") for r in results)
+    approved = isinstance(payload.get("search_scope"), dict)
     rows = []
     for result in results[:MAX_ROWS]:
         link = _link(result.get("link"))
@@ -42,10 +44,12 @@ def search_view(payload: dict[str, Any]) -> dict[str, Any] | None:
         cells = [_clip(result.get("title") or site or "Untitled"), _clip(site)]
         if dated:
             cells.append(_clip(result.get("published") or ""))
+        if approved:
+            cells.append("Org-approved" if result.get("approved") is True else "")
         rows.append({"cells": cells, **({"url": link} if link else {})})
     view = {
         "kind": "records",
-        "columns": ["Title", "Site", *(["Date"] if dated else [])],
+        "columns": ["Title", "Site", *(["Date"] if dated else []), *(["Source"] if approved else [])],
         "rows": rows,
         "total": len(results),
     }

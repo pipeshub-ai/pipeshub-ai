@@ -12,7 +12,7 @@ from app.web.fetch.browser import BrowserRenderer
 from app.web.fetch.builtin import BuiltinFetcher
 from app.web.http_client import shared_http_client
 from app.web.models import WebResult
-from app.web.ports import ContentFetcher, SearchProvider, WebAccessGate
+from app.web.ports import ContentFetcher, SearchProvider, WebAccessGate, request_rule
 from app.web.search import FREE_PROVIDERS, PROVIDERS
 from app.web.services import WebFetchService, WebSearchService
 
@@ -84,19 +84,24 @@ def search_providers(selection: dict[str, Any]) -> list[SearchProvider]:
     return built or [NoSearchProvider()]
 
 
-def fetchers(selection: dict[str, Any]) -> list[ContentFetcher]:
+def fetchers(selection: dict[str, Any], gate: WebAccessGate | None = None) -> list[ContentFetcher]:
     """The built-in fetcher, then the stored providers that read pages (Firecrawl, Crawl4AI), which
-    render JavaScript and get past more bot checks but cost a request to another server."""
+    render JavaScript and get past more bot checks but cost a request to another server. The built-in
+    browser asks the gate's ``request_rule`` about every request a page makes; a remote provider loads
+    pages on its own servers, so only the page it lands on is checked (``WebFetchService.fetch``)."""
     stored = [{"provider": selection.get("provider"), "configuration": selection.get("configuration")}, *_others(selection)]
     remote = [FETCHERS[p["provider"]](p.get("configuration") or {}) for p in stored if p.get("provider") in FETCHERS]
-    return [BuiltinFetcher(BrowserRenderer() if BrowserRenderer.available() else None), *remote]
+    renderer = BrowserRenderer(request_rule(gate)) if BrowserRenderer.available() else None
+    return [BuiltinFetcher(renderer), *remote]
 
 
 def build_web_services(selection: dict[str, Any], gate: WebAccessGate, budget: WebBudget | None = None) -> WebServices:
-    """``budget`` is shared by both services: one answer's searches and page reads."""
+    """``budget`` is shared by both services: one answer's searches and page reads. ``gate`` is asked
+    about every search, result, page, redirect and image, and its optional hooks shape searches and
+    the browser (``app.web.ports``)."""
     return WebServices(
         search=WebSearchService(
             search_providers(selection), gate, cooldowns=COOLDOWNS, budget=budget, in_flight=IN_FLIGHT
         ),
-        fetch=WebFetchService(fetchers(selection), gate, cooldowns=COOLDOWNS, budget=budget),
+        fetch=WebFetchService(fetchers(selection, gate), gate, cooldowns=COOLDOWNS, budget=budget),
     )

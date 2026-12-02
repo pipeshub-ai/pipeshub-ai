@@ -43,6 +43,8 @@ export interface CitationData {
   previewRenderable: boolean;
   /** Whether the webUrl should be hidden from the user */
   hideWeburl: boolean;
+  /** A web page from a site the organization marked approved (the web access gate's ``is_approved``) */
+  approvedSource?: boolean;
   /** Citation type from backend e.g. "vectordb|document" */
   citationType: string;
   /** Origin of the record — UPLOAD for KB/collection records, CONNECTOR for external sources */
@@ -105,6 +107,7 @@ export interface StreamingCitationData {
     webUrl?: string;
     previewRenderable: boolean;
     hideWeburl: boolean;
+    approvedSource?: boolean;
     updatedAt?: string;
   };
   citationType: string;

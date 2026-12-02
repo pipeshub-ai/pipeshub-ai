@@ -210,7 +210,7 @@ def _web_search_args(args: dict[str, Any]) -> str | None:
 
 
 @register_result("dynamic__web_search", "web_search")
-def _web_search_result(args: dict[str, Any], result: "ToolResult") -> str | None:
+def web_search_summary(args: dict[str, Any], result: "ToolResult") -> str | None:
     # `WebToolAdapter` replaces `result.content` with citation-formatted
     # text and carries the actual results as `result.sources` — prefer
     # that. The JSON-parsing path below is the legacy loop's fallback,
@@ -263,7 +263,7 @@ def _fetch_url_args(args: dict[str, Any]) -> str | None:
 
 @register_result("dynamic__fetch_url", "fetch_url", "web_scrape")
 def _fetch_url_result(args: dict[str, Any], result: "ToolResult") -> str | None:
-    # See `_web_search_result` above — `WebToolAdapter` carries the fetched
+    # See `web_search_summary` above — `WebToolAdapter` carries the fetched
     # page's URL as `result.sources[0]`; the JSON-parsing path is the
     # legacy loop's fallback.
     if result.sources:

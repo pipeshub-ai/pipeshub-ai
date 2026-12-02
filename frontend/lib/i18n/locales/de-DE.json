@@ -155,6 +155,7 @@
       "notFound": "{{tool}} konnte nicht finden, wonach der Agent gefragt hat.",
       "invalidCall": "Der Agent hat {{tool}} falsch aufgerufen; er kann es erneut versuchen.",
       "recovered": "Der Agent hat {{tool}} falsch aufgerufen, dann erneut mit Erfolg.",
+      "policyBlocked": "{{tool}} wurde durch die Web-Richtlinie Ihrer Organisation blockiert.",
       "failed": "{{tool}} ist fehlgeschlagen.",
       "nothingSent": "Es wurde nichts gesendet."
     },
@@ -2215,7 +2216,9 @@
       "remove": "Ausgewählte Tools von {{name}} entfernen",
       "unknown": "Tools"
     },
-    "copyFailed": "Kopieren nicht möglich. Markieren Sie den Text und kopieren Sie ihn manuell."
+    "copyFailed": "Kopieren nicht möglich. Markieren Sie den Text und kopieren Sie ihn manuell.",
+    "orgApproved": "Von der Organisation freigegeben",
+    "orgApprovedTooltip": "Diese Seite gehört zu einer der freigegebenen Domains Ihrer Organisation."
   },
   "workspaceMenu": {
     "appearance": "Darstellung",

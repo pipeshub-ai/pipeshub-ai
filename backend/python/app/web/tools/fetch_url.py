@@ -172,6 +172,11 @@ def _own_file_payload(own: IssuedFile) -> str:
     })
 
 
+def _approved(service: WebFetchService, url: str) -> bool:
+    is_approved = getattr(service, "is_approved", None)
+    return callable(is_approved) and is_approved(url) is True
+
+
 def create_fetch_url_tool(
     service: WebFetchService,
     caller: CallerContext,
@@ -259,6 +264,8 @@ def create_fetch_url_tool(
             # Addresses only: the bytes are read later, and only when an admin sends images.
             "images": [dataclasses.asdict(image) for image in page.images],
         }
+        if _approved(service, page.url):
+            payload["approved"] = True
         if total > MAX_PAGE_TEXT_CHARS:
             payload["truncated"] = truncation_note(total)
         return json.dumps(payload)

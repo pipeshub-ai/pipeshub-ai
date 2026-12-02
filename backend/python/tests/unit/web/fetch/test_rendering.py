@@ -183,3 +183,70 @@ class TestRendererChecks:
         with self.browser(fetch=slow) as shared, pytest.raises(TimedOut):
             await BrowserRenderer().render("https://a.example/", Deadline.after(0.2))
         shared.release.assert_awaited_once()
+
+
+class TestRequestRuleInTheBrowser:
+    """A rendered page's own requests (scripts, frames, script redirects) follow the access gate's
+    ``request_rule``, when it has one."""
+
+    def test_the_gate_rule_reaches_the_browser(self) -> None:
+        from app.web.container import fetchers
+
+        rule = lambda url, doc: "blocked" not in url  # noqa: E731
+
+        class Gate:
+            def request_rule(self) -> object:
+                return rule
+
+        with patch.object(BrowserRenderer, "available", return_value=True):
+            with_rule = fetchers({"provider": "duckduckgo"}, Gate())[0]
+            without = fetchers({"provider": "duckduckgo"}, object())[0]
+        assert with_rule._renderer._request_allowed is rule
+        assert without._renderer._request_allowed is None
+
+    async def test_a_refused_request_is_aborted_before_it_is_sent(self) -> None:
+        aborted, passed = [], []
+        request = SimpleNamespace(url="https://cdn.blocked.example/x.js", resource_type="script",
+                                  is_navigation_request=lambda: False)
+        route = SimpleNamespace(request=request, abort=AsyncMock(side_effect=lambda *a: aborted.append(a)),
+                                fallback=AsyncMock(side_effect=lambda: passed.append(1)))
+        await crawl4ai_fetcher._route_request(route, rule=lambda url, doc: "blocked" not in url)
+        assert aborted == [("blockedbyclient",)] and passed == []
+        request.url = "https://cdn.fine.example/x.js"
+        await crawl4ai_fetcher._route_request(route, rule=lambda url, doc: "blocked" not in url)
+        assert passed == [1]
+
+    async def test_a_failing_rule_refuses(self) -> None:
+        request = SimpleNamespace(url="https://a.example/", resource_type="document", is_navigation_request=lambda: True)
+        route = SimpleNamespace(request=request, abort=AsyncMock(), fallback=AsyncMock())
+        await crawl4ai_fetcher._route_request(route, rule=lambda url, doc: 1 / 0)
+        route.abort.assert_awaited_once()
+        route.fallback.assert_not_awaited()
+
+    async def test_a_page_gets_the_rule_of_its_render(self) -> None:
+        installed = {}
+        page = SimpleNamespace(route=AsyncMock(side_effect=lambda pattern, handler: installed.update(h=handler)))
+        rule = lambda url, doc: False  # noqa: E731
+        config = SimpleNamespace(proxy_config=SimpleNamespace(username="chat:abc"))
+        with crawl4ai_fetcher.request_rule("chat:abc", rule):
+            await crawl4ai_fetcher._route_page(page, config=config)
+        assert installed["h"].keywords["rule"] is rule
+        assert "chat:abc" not in crawl4ai_fetcher._REQUEST_RULES
+        await crawl4ai_fetcher._route_page(page, config=SimpleNamespace(proxy_config=None))
+        assert installed["h"].keywords["rule"] is None
+
+    async def test_the_renderer_holds_its_rule_for_the_render(self, fake_browser: FakeWeb) -> None:
+        seen = []
+        original = crawl4ai_fetcher._REQUEST_RULES
+
+        class Watching(dict):
+            def __setitem__(self, key: str, value: object) -> None:
+                seen.append(key)
+                super().__setitem__(key, value)
+
+        with patch.object(crawl4ai_fetcher, "_REQUEST_RULES", Watching()):
+            fake_browser.add(f"{SITE}/docs", Page(body=SHELL, rendered=RENDERED))
+            await BuiltinFetcher(BrowserRenderer(lambda url, doc: True)).fetch(f"{SITE}/docs", deadline())
+            assert seen == fake_browser.browser_context_keys
+            assert not crawl4ai_fetcher._REQUEST_RULES
+        assert crawl4ai_fetcher._REQUEST_RULES is original

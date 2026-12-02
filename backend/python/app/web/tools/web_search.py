@@ -40,6 +40,20 @@ _PAUSED_ERROR = (
 )
 
 
+_APPROVED_FIRST_HINT = (
+    "Your organization's approved sites were searched first: results marked approved come from them. Prefer "
+    "them when they answer the question, and use the other results where they don't."
+)
+_APPROVED_ONLY_HINT = (
+    "Your organization limits web search to its approved sites: every result comes from them, and other "
+    "sites cannot be opened."
+)
+_NO_APPROVED_RESULTS = (
+    "No results found in your organization's approved sites. Say so to the user; other sites cannot be "
+    "searched or opened under the organization's web policy."
+)
+
+
 class WebSearchArgs(BaseModel):
     """Arguments for web search tool."""
     query: str = Field(
@@ -185,7 +199,7 @@ def create_web_search_tool(
         settle(productive=bool(outcome.results))
         _record(outcome.attempts)
         logger.info("Got %d web search results from %s", len(outcome.results), outcome.served_by)
-        return json.dumps({
+        payload: dict[str, object] = {
             "ok": True,
             "result_type": "web_search",
             "query": query,
@@ -199,9 +213,22 @@ def create_web_search_tool(
                     "domain": r.domain,
                     "published": r.published,
                     "source": r.source,
+                    **({"approved": True} if r.approved else {}),
                 }
                 for r in outcome.results
             ],
-        })
+        }
+        if outcome.hidden:
+            # Counted on the step card; the model is told too, so it can say why a site it expected is missing.
+            payload["hidden_by_policy"] = outcome.hidden
+        if outcome.approved_first:
+            payload["search_scope"] = {
+                "approved_only": outcome.approved_only,
+                "approved_sites": outcome.approved_sites,
+            }
+            payload["hint"] = _APPROVED_ONLY_HINT if outcome.approved_only else _APPROVED_FIRST_HINT
+            if outcome.approved_only and not outcome.results:
+                payload["note"] = _NO_APPROVED_RESULTS
+        return json.dumps(payload)
 
     return web_search_tool

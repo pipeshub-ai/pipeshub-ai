@@ -271,9 +271,11 @@ def register_identity_forwarders(registry: "ForwarderRegistry") -> None:
     pass
 
 
-def get_web_access_gate() -> "WebAccessGate":
-    """Decides which web searches and fetches may happen. OSS: any search, and any http(s) URL
-    whose address is public (checked again for every redirect when it is fetched)."""
+def get_web_access_gate(selection: "dict[str, Any] | None" = None) -> "WebAccessGate":
+    """Decides which web searches and fetches may happen. ``selection`` is the org's web search
+    configuration (its providers and ``settings``), for a gate that reads its rules from it. OSS: any
+    search, and any http(s) URL whose address is public (checked again for every redirect when it is
+    fetched); ``selection`` is not used."""
     from app.web.gate import DefaultWebAccessGate
 
     return DefaultWebAccessGate()

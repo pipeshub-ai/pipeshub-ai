@@ -55,6 +55,7 @@ class FakeFetcher:
     cooldown_key: str = "fake"
     redirect_to: str | None = None
     hop_answers: list[bool] = field(default_factory=list)
+    lands_on: str | None = None  # where a browser script or a remote fetcher ended up, unseen by ``allow_hop``
 
     async def fetch(self, url: str, deadline: Deadline, *, allow_hop=None) -> WebPage:
         if self.redirect_to:
@@ -62,7 +63,7 @@ class FakeFetcher:
             self.hop_answers.append(allowed)
             if not allowed:
                 raise Blocked("redirect refused")
-        return WebPage(url=url, title="T", blocks=(), fetched_by=self.id)
+        return WebPage(url=self.lands_on or url, title="T", blocks=(), fetched_by=self.id)
 
 
 def result(url: str, source: str = "a") -> WebResult:
@@ -131,6 +132,18 @@ class TestFetch:
         with pytest.raises(ChainFailed):
             await WebFetchService([fetcher], gate, cooldowns=Cooldowns()).fetch("https://start.example/", CALLER)
         assert fetcher.hop_answers == [False]
+
+    async def test_the_page_a_fetcher_landed_on_is_checked_too(self) -> None:
+        gate = RecordingGate(denied={"https://blocked.example/page"})
+        fetcher = FakeFetcher(lands_on="https://blocked.example/page")
+        with pytest.raises(AccessDenied):
+            await WebFetchService([fetcher], gate, cooldowns=Cooldowns()).fetch("https://start.example/", CALLER)
+        assert [r.target for r in gate.seen] == ["https://start.example/", "https://blocked.example/page"]
+
+    async def test_landing_where_it_started_asks_the_gate_once(self) -> None:
+        gate = RecordingGate()
+        await WebFetchService([FakeFetcher()], gate, cooldowns=Cooldowns()).fetch("https://start.example/#top", CALLER)
+        assert [r.target for r in gate.seen] == ["https://start.example/"]
 
     async def test_a_refused_url_is_never_fetched(self) -> None:
         fetcher = FakeFetcher()

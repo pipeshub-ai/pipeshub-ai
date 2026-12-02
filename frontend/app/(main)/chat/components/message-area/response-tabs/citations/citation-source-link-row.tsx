@@ -7,6 +7,7 @@ import type { CitationData } from './types';
 import { getCitationCopyHref } from './utils';
 import { useOrgHref } from '@/lib/navigation';
 import { DemoSourceBadge } from '@/app/(main)/workspace/connectors/demo-data/components';
+import { ApprovedSourceBadge } from './approved-source-badge';
 
 const titleTextStyle: React.CSSProperties = {
   color: 'var(--accent-11)',
@@ -60,7 +61,12 @@ export function CitationSourceLinkRow({
     </>
   );
 
-  const badge = <DemoSourceBadge connectorId={citation.connectorId} />;
+  const badge = (
+    <>
+      <DemoSourceBadge connectorId={citation.connectorId} />
+      <ApprovedSourceBadge approved={citation.approvedSource} />
+    </>
+  );
 
   if (!copyHref) {
     return (

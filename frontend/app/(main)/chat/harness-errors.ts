@@ -309,6 +309,8 @@ const TOOL_FAILURES: Readonly<Record<ToolErrorCode, (tool: string) => string>> =
   auth: (tool) => i18n.t('chatStream.toolFailure.auth', { tool }),
   not_found: (tool) => i18n.t('chatStream.toolFailure.notFound', { tool }),
   invalid_call: (tool) => i18n.t('chatStream.toolFailure.invalidCall', { tool }),
+  // A policy the organization set refused it: said as the policy's doing, not the tool failing.
+  policy_blocked: (tool) => i18n.t('chatStream.toolFailure.policyBlocked', { tool }),
   failed: (tool) => i18n.t('chatStream.toolFailure.failed', { tool }),
 };
 

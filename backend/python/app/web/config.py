@@ -36,6 +36,14 @@ def image_settings(stored: object) -> dict[str, Any]:
     }
 
 
+def web_settings(stored: object) -> dict[str, Any]:
+    """The stored ``settings`` a run uses: ``image_settings``, read leniently, and every other setting
+    stored with them as it is, for an access gate that reads its rules from them
+    (``app.edition_services.get_web_access_gate``)."""
+    others = {k: v for k, v in stored.items() if isinstance(k, str)} if isinstance(stored, dict) else {}
+    return {**others, **image_settings(stored)}
+
+
 def _whole_number(value: object) -> int | None:
     """``value`` as a whole number as the Node API reads it (``Number(value)``): an int, an
     integral float or a string of one. A boolean is not a count."""
@@ -61,10 +69,10 @@ def _selection(
 ) -> dict[str, Any]:
     """The chosen provider, plus every stored one in stored order (``providers``): the others
     are tried after it, and the ones that read pages back up the built-in fetcher. ``settings``
-    are the org's web settings (``image_settings``)."""
+    are the org's web settings (``web_settings``)."""
     return {
         "provider": provider,
-        "settings": image_settings(settings),
+        "settings": web_settings(settings),
         "configuration": _configuration(entry),
         "providers": [
             {"provider": _normalized(e.get("provider")), "configuration": _configuration(e)}

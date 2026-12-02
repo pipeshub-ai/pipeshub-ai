@@ -47,6 +47,8 @@ export interface ICitationMetadata {
   webUrl: string;
   previewRenderable: boolean;
   hideWeburl?: boolean;
+  /** A page from a site the organization marked approved. */
+  approvedSource?: boolean;
   /** ISO time the cited record was last updated at its source. */
   updatedAt?: string;
 }
@@ -108,6 +110,7 @@ const citationMetadataSchema = new Schema<ICitationMetadata>({
   webUrl: { type: String },
   previewRenderable: { type: Boolean, default: true },
   hideWeburl: { type: Boolean },
+  approvedSource: { type: Boolean },
   updatedAt: { type: String },
 });
 

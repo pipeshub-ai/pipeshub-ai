@@ -13,6 +13,7 @@ class WebResult:
     snippet: str
     source: str  # id of the provider that returned it
     published: str | None = None  # as the provider gave it
+    approved: bool = False  # from a site the access gate marks approved (``app.web.ports.is_approved``)
 
     @property
     def domain(self) -> str:

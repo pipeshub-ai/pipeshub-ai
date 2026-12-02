@@ -389,3 +389,41 @@ class TestSendPageImages:
         output = await adapter.execute(url="https://example.com/report")
         view = adapter.result_view({}, ToolResult(tool_call_id="c1", name="dynamic__fetch_url", content=output.data))
         assert view is not None and view["fields"][0]["label"] == "Page"
+
+
+class TestHiddenByPolicy:
+    """A search whose results a policy cut says so on the step card and to the model."""
+
+    async def test_the_summary_counts_the_hidden_results(self) -> None:
+        from app.agent_loop_lib.core.types import ToolResult
+
+        adapter = WebToolAdapter(
+            _web_search_tool(_web_search_payload(hidden_by_policy=3)), "dynamic", "web_search", make_context(),
+        )
+        output = await adapter.execute(query="python 3.12 release")
+        assert "3 results hidden by your organization's web policy" in output.data
+        result = ToolResult(tool_call_id="c1", name="dynamic__web_search", content=output.data, sources=output.sources)
+        summary = adapter.summarize_result({"query": "q"}, result)
+        assert summary.startswith("Found 1 result")
+        assert summary.endswith("3 results hidden by your organization's web policy.")
+
+    async def test_every_result_hidden_still_says_so(self) -> None:
+        from app.agent_loop_lib.core.types import ToolResult
+
+        adapter = WebToolAdapter(
+            _web_search_tool(_web_search_payload(web_results=[], hidden_by_policy=1)), "dynamic", "web_search",
+            make_context(),
+        )
+        output = await adapter.execute(query="q")
+        result = ToolResult(tool_call_id="c1", name="dynamic__web_search", content=output.data, sources=output.sources)
+        assert adapter.summarize_result({"query": "q"}, result).endswith(
+            "1 result hidden by your organization's web policy."
+        )
+
+    async def test_nothing_hidden_leaves_the_usual_summary(self) -> None:
+        from app.agent_loop_lib.core.types import ToolResult
+
+        adapter = WebToolAdapter(_web_search_tool(_web_search_payload()), "dynamic", "web_search", make_context())
+        output = await adapter.execute(query="q")
+        result = ToolResult(tool_call_id="c1", name="dynamic__web_search", content=output.data, sources=output.sources)
+        assert adapter.summarize_result({"query": "q"}, result) is None

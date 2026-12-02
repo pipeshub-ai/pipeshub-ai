@@ -270,12 +270,12 @@ class PriorityClass(
 
 
 class ToolErrorCode(
-    RootModel[Literal['unavailable', 'timeout', 'rate_limited', 'auth', 'not_found', 'invalid_call', 'failed']]
+    RootModel[Literal['unavailable', 'timeout', 'rate_limited', 'auth', 'not_found', 'invalid_call', 'policy_blocked', 'failed']]
 ):
     root: Annotated[
-        Literal['unavailable', 'timeout', 'rate_limited', 'auth', 'not_found', 'invalid_call', 'failed'],
+        Literal['unavailable', 'timeout', 'rate_limited', 'auth', 'not_found', 'invalid_call', 'policy_blocked', 'failed'],
         Field(
-            description="Why a tool call failed, as the person reads it (ERR-UX): the code beside the redacted detail the model reads (the tool outcome's result document `errorCode`). unavailable: the tool's service could not be reached or is down; timeout: it did not answer in time; rate_limited: it is limiting requests; auth: it refused the connection's credentials; not_found: what the call named does not exist; invalid_call: the model called the tool wrongly; failed: anything else."
+            description="Why a tool call failed, as the person reads it (ERR-UX): the code beside the redacted detail the model reads (the tool outcome's result document `errorCode`). unavailable: the tool's service could not be reached or is down; timeout: it did not answer in time; rate_limited: it is limiting requests; auth: it refused the connection's credentials; not_found: what the call named does not exist; invalid_call: the model called the tool wrongly; policy_blocked: a policy an admin set refuses it (such as which websites may be opened); failed: anything else."
         ),
     ]
 

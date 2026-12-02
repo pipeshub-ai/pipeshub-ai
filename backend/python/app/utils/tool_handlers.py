@@ -187,6 +187,8 @@ class WebSearchHandler(ToolResultHandler):
                 generate_text_fragment_url(link, snippet, SourceFormat.PLAIN) if snippet else link
             )
             lines = [f"title: {defuse(title)}", f"site: {result.get('domain') or display_domain(link)}"]
+            if result.get("approved") is True:
+                lines.append("approved: yes (one of your organization's approved sites)")
             if result.get("published"):
                 lines.append(f"published: {defuse(str(result['published']))}")
             lines += [*_citation_lines(link, citation_url, context), f"content: {defuse(snippet)}"]
@@ -216,6 +218,7 @@ class WebSearchHandler(ToolResultHandler):
                 "content": snippet or title or "Search result",
                 "source_type": "web",
                 "org_id": org_id,
+                **({"approved": True} if result.get("approved") is True else {}),
             })
 
         return records
@@ -260,6 +263,7 @@ class UrlContentHandler(ToolResultHandler):
     def extract_records(self, tool_result: dict[str, Any], org_id: str | None=None) -> list[dict[str, Any]]:
         """Extract URL blocks as records for citation tracking."""
         url = tool_result.get("url", "")
+        approved = {"approved": True} if tool_result.get("approved") is True else {}
         return [
             {
                 "url": _block_citation_url(url, block),
@@ -267,6 +271,7 @@ class UrlContentHandler(ToolResultHandler):
                 "content": _block_attr(block, "content", ""),
                 "source_type": "web",
                 "org_id": org_id,
+                **approved,
             }
             for block in _text_blocks(tool_result)
         ]

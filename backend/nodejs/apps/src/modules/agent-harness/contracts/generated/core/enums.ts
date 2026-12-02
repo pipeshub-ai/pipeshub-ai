@@ -124,8 +124,8 @@ export type SuspendReason = (typeof SUSPEND_REASONS)[number];
 export const TOOL_DISCLOSURE_MODES = Object.freeze(["eager", "lazy", "filesystem"] as const);
 export type ToolDisclosureMode = (typeof TOOL_DISCLOSURE_MODES)[number];
 
-/** Why a tool call failed, as the person reads it (ERR-UX): the code beside the redacted detail the model reads (the tool outcome's result document `errorCode`). unavailable: the tool's service could not be reached or is down; timeout: it did not answer in time; rate_limited: it is limiting requests; auth: it refused the connection's credentials; not_found: what the call named does not exist; invalid_call: the model called the tool wrongly; failed: anything else. */
-export const TOOL_ERROR_CODES = Object.freeze(["unavailable", "timeout", "rate_limited", "auth", "not_found", "invalid_call", "failed"] as const);
+/** Why a tool call failed, as the person reads it (ERR-UX): the code beside the redacted detail the model reads (the tool outcome's result document `errorCode`). unavailable: the tool's service could not be reached or is down; timeout: it did not answer in time; rate_limited: it is limiting requests; auth: it refused the connection's credentials; not_found: what the call named does not exist; invalid_call: the model called the tool wrongly; policy_blocked: a policy an admin set refuses it (such as which websites may be opened); failed: anything else. */
+export const TOOL_ERROR_CODES = Object.freeze(["unavailable", "timeout", "rate_limited", "auth", "not_found", "invalid_call", "policy_blocked", "failed"] as const);
 export type ToolErrorCode = (typeof TOOL_ERROR_CODES)[number];
 
 /** Who may read a journal event: the run's owner, every participant, or audit only. */

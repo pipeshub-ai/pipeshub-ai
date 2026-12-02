@@ -925,6 +925,8 @@ def _try_append_web_citation(
             "connector": "REPOSITORY" if repository else "WEB",
             "recordType": "WEBPAGE",
             **({"sourceKind": "web"} if repository else {}),
+            # On the org's approved list (web search settings): the answer shows it as org-approved.
+            **({"approvedSource": True} if web_rec.get("approved") is True and not repository else {}),
         },
         "citationType": "web|repository" if repository else "web|url",
     })

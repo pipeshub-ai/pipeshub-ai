@@ -132,6 +132,41 @@ default) to members as well as admins.
   isn't a public website"), from the `error_type`. A `refN.xyz` alias in a step title is shown as
   "Reading a page from the results".
 
+## Access gate hooks
+
+Every search, result, page, redirect hop and image goes through the access gate
+(`WebAccessGate` in `app/web/ports.py`). The OSS gate allows any search and any public http(s)
+address. Editions plug in their own through `get_web_access_gate(selection)` in
+`app/edition_services.py`, where `selection` is the org's web search configuration (providers and
+`settings`); the OSS default ignores it. `web_settings` (`app/web/config.py`) passes every stored
+setting through beside the image settings, so a gate can read rules an admin saved there.
+
+A gate may also define these members, read through helpers in `app/web/ports.py`. A gate without
+them gets the defaults, which change nothing.
+
+- `search_scope() -> SearchScope` (`app/web/site_rules.py`): `excluded` sites are asked of the
+  provider to leave out (its exclude-domains option, or `-site:` operators); `within` sites are
+  searched alongside the general search and ranked first, or alone when `only`. Both are hints:
+  the gate still checks every result.
+- `is_approved(url) -> bool`: marks a result or page as from a site the organization marked
+  approved. The citation carries `approvedSource` and the chat shows a badge.
+- `agent_note() -> str`: added to the `web_search` and `fetch_url` descriptions, so the agent does
+  not reach for a site it will be refused.
+- `request_rule() -> RequestRule | None`: which requests a rendered page's browser may make
+  (`(url, is_document) -> bool`).
+
+**`AccessDecision.policy`.** A refusal with `policy=True` means a policy an admin set refused it,
+not the address check. The tool payload carries `"policy": true`, `WebToolAdapter` gives the call
+the step code `policy_blocked` ("Fetch URL was blocked by your organization's web policy."), and a
+redirect refused this way is reported as that refusal rather than as the fetch failing. A search
+counts the results refused this way (`hidden_by_policy`) and the step says "N results hidden by
+your organization's web policy."
+
+**Frontend.** `WebSearchSettingsExtras({ disabled })` from `frontend/config.ts` is rendered on
+Workspace → Web search after the image settings. The OSS default renders nothing. The Node API
+keeps any settings stored beside the image settings when those are saved, and returns them to
+admins only.
+
 ## Fetch
 
 - `fetch_url` has 20 seconds in total, whatever the site does (slow drip, retries, redirects).

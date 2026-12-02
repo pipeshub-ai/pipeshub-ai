@@ -669,6 +669,89 @@ describe('Configuration manager stored settings', () => {
       });
     });
 
+    describe('settings an extension stores alongside the image settings', () => {
+      const extra = { mode: 'strict', sites: [{ host: 'example.com' }] };
+      const signedIn = { user: { userId: 'u1', orgId: 'o1' } };
+
+      it('keeps them when the image settings are saved', async () => {
+        kv.values.set(
+          configPaths.webSearch,
+          seal({ providers: [serper], settings: { includeImages: false, maxImages: 3, extra } }),
+        );
+
+        const { res, error } = await run(updateWebSearchSettings(store()), {
+          body: { includeImages: true, maxImages: 7 },
+        });
+
+        expect(error).to.be.undefined;
+        expect(stored()).to.deep.equal({
+          providers: [serper],
+          settings: { includeImages: true, maxImages: 7, extra },
+        });
+        expect(res.body?.settings).to.deep.equal({ includeImages: true, maxImages: 7, extra });
+      });
+
+      it('takes none from the request body: only what is already stored is kept', async () => {
+        kv.values.set(
+          configPaths.webSearch,
+          seal({ providers: [serper], settings: { includeImages: false, maxImages: 3, extra } }),
+        );
+
+        const { error } = await run(updateWebSearchSettings(store()), {
+          body: { includeImages: true, maxImages: 4, extra: { mode: 'off' }, injected: true },
+        });
+
+        expect(error).to.be.undefined;
+        expect(stored().settings).to.deep.equal({ includeImages: true, maxImages: 4, extra });
+      });
+
+      it('adds none when nothing else was stored', async () => {
+        kv.values.set(configPaths.webSearch, seal({ providers: [serper] }));
+
+        await run(updateWebSearchSettings(store()), {
+          body: { includeImages: false, injected: true },
+        });
+
+        expect(stored().settings).to.deep.equal({ includeImages: false, maxImages: 3 });
+      });
+
+      it('are returned to admins', async () => {
+        sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(true);
+        kv.values.set(
+          configPaths.webSearch,
+          seal({ providers: [serper], settings: { includeImages: true, maxImages: 2, extra } }),
+        );
+
+        const { res } = await run(getWebSearchProviders(store()), signedIn);
+
+        expect(res.body?.settings).to.deep.equal({ includeImages: true, maxImages: 2, extra });
+      });
+
+      it('are not returned to members, who get only the image settings', async () => {
+        sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(false);
+        kv.values.set(
+          configPaths.webSearch,
+          seal({ providers: [serper], settings: { includeImages: true, maxImages: 2, extra } }),
+        );
+
+        const { res } = await run(getWebSearchProviders(store()), signedIn);
+
+        expect(res.body?.settings).to.deep.equal({ includeImages: true, maxImages: 2 });
+        expect(JSON.stringify(res.body)).to.not.include('example.com');
+      });
+
+      it('are not returned to a request with no signed-in user', async () => {
+        kv.values.set(
+          configPaths.webSearch,
+          seal({ providers: [serper], settings: { includeImages: true, maxImages: 2, extra } }),
+        );
+
+        const { res } = await run(getWebSearchProviders(store()));
+
+        expect(res.body?.settings).to.deep.equal({ includeImages: true, maxImages: 2 });
+      });
+    });
+
     it('masks stored API keys in the list any signed-in member can read, when secrets are hidden', async () => {
       process.env.HIDE_SECRET_CONFIG = 'true';
       kv.values.set(configPaths.webSearch, seal({ providers: [serper, tavily] }));

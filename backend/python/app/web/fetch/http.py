@@ -96,13 +96,16 @@ async def check_public(url: str) -> None:
 
 def _public_hops(allow_hop: HopCheck | None) -> HopCheck:
     async def allowed(url: str) -> bool:
+        # The caller's rules first: a hop they refuse is never even looked up.
+        if allow_hop is not None and not await allow_hop(url):
+            return False
         try:
             await check_public(url)
         except (UnsafeUrl, InvalidUrl):
             return False
         except Unreachable:
             pass  # the request itself fails and says so
-        return allow_hop is None or await allow_hop(url)
+        return True
 
     return allowed
 

@@ -22,6 +22,7 @@ payload.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
@@ -39,6 +40,7 @@ from app.agent_loop_lib.tools.tags import (
 from app.agents.actions.util.tool_summaries import parse_json_maybe
 from app.agents.agent_loop.image_parts import admitted_image_parts
 from app.agents.agent_loop.tool_adapter import PipesHubStructuredToolAdapter
+from app.agents.agent_loop.tool_summarizer import web_search_summary
 from app.utils.citations import WEB_CITATION_STYLE, WebCitationStyle
 from app.utils.tool_handlers import ToolHandlerRegistry
 from app.web.addresses import web_addresses
@@ -113,6 +115,29 @@ _WEB_TOOL_SHORT_DESCRIPTIONS: dict[str, str] = {
 ImageLoader = Callable[[list[str]], Awaitable[list[str | None]]]
 
 
+def hidden_line(count: int) -> str:
+    """A search's results a policy left out (``AccessDecision.policy``), as the step card and the model read it."""
+    return f"{count} result{'s' if count != 1 else ''} hidden by your organization's web policy."
+
+
+def _result_key(result: "ToolResult") -> str | None:
+    """The text a result was stored under: the content, or a page sent with its images' text part."""
+    content = result.content
+    if isinstance(content, list):
+        content = next((part.text for part in content if isinstance(part, TextPart)), None)
+    return content if isinstance(content, str) else None
+
+
+def _named_refusal(output: ToolOutput) -> ToolOutput:
+    """A call a policy refused (``AccessDecision.policy``), with the code the step card names it by
+    (``policy_blocked``): the person sees a policy refused the site, where any other failure reads as the
+    tool failing."""
+    payload = parse_json_maybe(output.error)
+    if isinstance(payload, dict) and payload.get("policy") is True:
+        return dataclasses.replace(output, error_code="policy_blocked")
+    return output
+
+
 class WebToolAdapter(PipesHubStructuredToolAdapter):
     """Wraps the dynamic `web_search`/`fetch_url` `StructuredTool`s so their
     output is rendered through `ToolHandlerRegistry.format_message` before
@@ -149,13 +174,27 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
         # The card's view of each call, by the text the call returned: by the time the loop asks
         # for a view, the result holds the text sent to the model, not the tool's payload.
         self._views: dict[str, dict[str, Any]] = {}
+        # Results a policy hid from each search, keyed the same way, for the card's summary.
+        self._hidden: dict[str, int] = {}
 
     def result_view(self, args: dict[str, Any], result: "ToolResult") -> dict[str, Any] | None:
-        content = result.content
-        if isinstance(content, list):
-            # A page sent with its images: the view is keyed by the page's text.
-            content = next((part.text for part in content if isinstance(part, TextPart)), None)
-        return self._views.pop(content, None) if isinstance(content, str) else None
+        key = _result_key(result)
+        return self._views.pop(key, None) if key is not None else None
+
+    def _note_hidden(self, payload: dict[str, Any], key: str) -> None:
+        hidden = payload.get("hidden_by_policy")
+        if isinstance(hidden, int) and hidden > 0:
+            self._hidden[key] = hidden
+
+    def summarize_result(self, args: dict[str, Any], result: "ToolResult") -> str | None:
+        """The step card's summary: the shared summarizer's, with a count of the results a policy hid
+        when a search hid any (``None`` otherwise, so the summarizer's own stands)."""
+        key = _result_key(result)
+        hidden = self._hidden.pop(key, 0) if key is not None else 0
+        if not hidden:
+            return None
+        found = web_search_summary(args, result)
+        return f"{found}\n{hidden_line(hidden)}" if found else hidden_line(hidden)
 
     @property
     def tags(self) -> list[Tag]:
@@ -176,7 +215,7 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
     async def execute(self, **kwargs: Any) -> ToolOutput:  # noqa: ANN401
         output = await super().execute(**kwargs)
         if not output.success:
-            return output
+            return _named_refusal(output)
 
         payload = parse_json_maybe(output.data)
         if not is_web_payload(payload):
@@ -207,6 +246,9 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
             if isinstance(block, dict) and block.get("type") == "text" and block.get("text")
         ]
         if not text_parts:
+            # A search whose every result was hidden still says how many were.
+            if isinstance(output.data, str):
+                self._note_hidden(payload, output.data)
             return output
 
         sources = [Source(url=rec.get("url"), title=rec.get("title")) for rec in records if rec.get("url")]
@@ -217,6 +259,7 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
         else:
             # Every image refused (or none sent): one string, with the reasons.
             data = "\n".join([text, *(part.text for part in images if isinstance(part, TextPart))])
+        self._note_hidden(payload, data if isinstance(data, str) else text)
         view = web_view(payload)
         if view is not None:
             # `result_view` finds the card by the returned string, or a list's first text part.
@@ -251,6 +294,13 @@ def _footer(payload: dict[str, Any], tool_state: dict[str, Any]) -> list[str]:
     truncated = payload.get("truncated")
     if isinstance(truncated, str) and truncated:
         lines.append(f"[{truncated}]")
+    # How the gate's approved sites shaped a search, and an approved-only search that found nothing:
+    # the blocks alone cannot say either.
+    if isinstance(payload.get("search_scope"), dict):
+        lines += [f"[{payload[key]}]" for key in ("hint", "note") if isinstance(payload.get(key), str) and payload[key]]
+    hidden = payload.get("hidden_by_policy")
+    if isinstance(hidden, int) and hidden > 0:
+        lines.append(f"[{hidden_line(hidden)} Don't look for their pages elsewhere.]")
     budget = tool_state.get(WEB_BUDGET_KEY)
     allowance = budget.allowance_line() if isinstance(budget, WebBudget) else None
     if allowance is not None:

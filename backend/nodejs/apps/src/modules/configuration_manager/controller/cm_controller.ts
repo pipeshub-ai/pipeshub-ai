@@ -125,7 +125,7 @@ import {
   ensureAiModelBuckets,
   findModelEntry,
 } from '../services/aiModelsConfig.repository';
-import { WebSearchConfig } from '../types/web-search.types';
+import { WebSearchConfig, WebSearchSettings } from '../types/web-search.types';
 import {
   WebSearchProviderConfiguration,
   canSearch,
@@ -243,9 +243,17 @@ const isWebSearchConfigured = (
   providers: WebSearchProviderConfiguration[],
 ): boolean => providers.some((p) => p.isDefault && canSearch(p.provider));
 
-const normalizeWebSearchSettings = (
+const WEB_SEARCH_IMAGE_SETTING_KEYS: ReadonlySet<string> = new Set([
+  'includeImages',
+  'maxImages',
+]);
+
+// Image settings plus whatever an extension stores alongside them in `settings`.
+type StoredWebSearchSettings = WebSearchSettings & Record<string, unknown>;
+
+const normalizeWebSearchImageSettings = (
   settings?: Partial<{ includeImages: unknown; maxImages: unknown }>,
-) => {
+): WebSearchSettings => {
   const includeImages =
     typeof settings?.includeImages === 'boolean'
       ? settings.includeImages
@@ -264,6 +272,27 @@ const normalizeWebSearchSettings = (
   };
 };
 
+// Settings an extension stores alongside the image settings. This module does not own them, so
+// it keeps them exactly as stored: a save here must never drop them.
+const webSearchExtensionSettings = (
+  settings: unknown,
+): Record<string, unknown> => {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(settings).filter(
+      ([key]) => !WEB_SEARCH_IMAGE_SETTING_KEYS.has(key),
+    ),
+  );
+};
+
+const normalizeWebSearchSettings = (
+  settings?: WebSearchSettings,
+): StoredWebSearchSettings => ({
+  ...webSearchExtensionSettings(settings),
+  ...normalizeWebSearchImageSettings(settings),
+});
 
 const normalizeUrl = (url: unknown): string => {
   if (!url || typeof url !== 'string') return '';
@@ -5031,7 +5060,11 @@ export const getWebSearchProviders =
           ? { ...p, configuration: mask(p.configuration) }
           : p,
       );
-      const settings = normalizeWebSearchSettings(webSearchConfig.settings);
+      // Members see only the image settings: what an extension stores alongside them is
+      // admin configuration.
+      const settings = isAdmin
+        ? normalizeWebSearchSettings(webSearchConfig.settings)
+        : normalizeWebSearchImageSettings(webSearchConfig.settings);
 
       res.status(200).json({
         status: 'success',
@@ -5077,16 +5110,20 @@ export const updateWebSearchSettings =
           webSearchConfig.providers = [];
         }
 
-        const existingSettings = normalizeWebSearchSettings(
+        const existingSettings = normalizeWebSearchImageSettings(
           webSearchConfig.settings,
         );
-        normalizedSettings = normalizeWebSearchSettings({
-          includeImages,
-          maxImages:
-            typeof maxImages === 'number'
-              ? maxImages
-              : existingSettings.maxImages,
-        });
+        // Extension settings come only from what is stored, never from this request's body.
+        normalizedSettings = {
+          ...webSearchExtensionSettings(webSearchConfig.settings),
+          ...normalizeWebSearchImageSettings({
+            includeImages,
+            maxImages:
+              typeof maxImages === 'number'
+                ? maxImages
+                : existingSettings.maxImages,
+          }),
+        };
 
         webSearchConfig.settings = normalizedSettings;
 

@@ -14,6 +14,7 @@ import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { WebSearchApi } from './api';
 import { WebSearchProviderRow, ConfigurePanel, SendImagesRow } from './components';
+import { WebSearchSettingsExtras } from '@/config';
 import {
   DUCKDUCKGO_PROVIDER_ID,
   WEB_SEARCH_PROVIDER_META,
@@ -469,6 +470,7 @@ export default function WebSearchPage() {
           </Box>
         </Flex>
 
+        <WebSearchSettingsExtras disabled={isLoading || inherited || !imageSettings.hasLoaded} />
       </SettingsPageContainer>
 
       {/* ── Configure side panel ── */}

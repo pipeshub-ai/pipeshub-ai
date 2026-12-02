@@ -214,6 +214,10 @@ class WebLab:
         self.engines = engines
 
     def agent(self, provider: str = "duckduckgo", configuration: dict[str, Any] | None = None, *,
-              others: list[dict[str, Any]] | None = None, deep_research: bool = False) -> Agent:
-        config = {"provider": provider, "configuration": configuration or {}, "providers": others or []}
+              others: list[dict[str, Any]] | None = None, deep_research: bool = False,
+              settings: dict[str, Any] | None = None) -> Agent:
+        """``settings``: the org's stored web search settings, as the access gate reads them."""
+        config: dict[str, Any] = {"provider": provider, "configuration": configuration or {}, "providers": others or []}
+        if settings is not None:
+            config["settings"] = settings
         return Agent(config, deep_research=deep_research)

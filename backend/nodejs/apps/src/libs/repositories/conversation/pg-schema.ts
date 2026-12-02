@@ -187,6 +187,7 @@ const CITATION_METADATA = [
   'webUrl',
   'previewRenderable',
   'hideWeburl',
+  'approvedSource',
   'updatedAt',
 ] as const;
 

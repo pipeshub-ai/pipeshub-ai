@@ -266,6 +266,7 @@
       "notFound": "{{tool}} nenašel, o co agent žádal.",
       "invalidCall": "Agent zavolal {{tool}} nesprávně; může to zkusit znovu.",
       "recovered": "Agent zavolal {{tool}} nesprávně, pak znovu a úspěšně.",
+      "policyBlocked": "{{tool}} bylo zablokováno webovými zásadami vaší organizace.",
       "failed": "{{tool}} selhal.",
       "nothingSent": "Nic nebylo odesláno."
     },
@@ -2409,7 +2410,9 @@
       "remove": "Odebrat nástroje vybrané z {{name}}",
       "unknown": "Nástroje"
     },
-    "copyFailed": "Kopírování se nezdařilo. Vyberte text a zkopírujte ho ručně."
+    "copyFailed": "Kopírování se nezdařilo. Vyberte text a zkopírujte ho ručně.",
+    "orgApproved": "Schváleno organizací",
+    "orgApprovedTooltip": "Tato stránka patří k jedné ze schválených domén vaší organizace."
   },
   "workspaceMenu": {
     "appearance": "Vzhled",

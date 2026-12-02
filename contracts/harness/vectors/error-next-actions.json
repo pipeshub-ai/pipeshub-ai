@@ -189,6 +189,10 @@
       "kind": "none",
       "text": "Nothing to do: the agent is told it called the tool wrongly and can try again."
     },
+    "policy_blocked": {
+      "kind": "none",
+      "text": "Nothing to do: the agent is told a policy your organization set refuses it, and carries on without it."
+    },
     "failed": {
       "kind": "none",
       "text": "Nothing to do: the agent carries on without this result and says what failed."

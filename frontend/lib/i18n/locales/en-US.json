@@ -240,6 +240,7 @@
       "notFound": "{{tool}} could not find what the agent asked for.",
       "invalidCall": "The agent called {{tool}} incorrectly; it can try again.",
       "recovered": "The agent called {{tool}} incorrectly, then again with success.",
+      "policyBlocked": "{{tool}} was blocked by your organization's web policy.",
       "failed": "{{tool}} failed.",
       "nothingSent": "Nothing was sent."
     },
@@ -2305,7 +2306,9 @@
       "remove": "Remove the tools picked from {{name}}",
       "unknown": "Tools"
     },
-    "copyFailed": "Couldn't copy. Select the text and copy it manually."
+    "copyFailed": "Couldn't copy. Select the text and copy it manually.",
+    "orgApproved": "Org-approved",
+    "orgApprovedTooltip": "This page is on one of your organization's approved sites."
   },
   "workspaceMenu": {
     "appearance": "Appearance",

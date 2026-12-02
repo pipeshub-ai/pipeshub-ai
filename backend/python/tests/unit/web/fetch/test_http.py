@@ -92,6 +92,16 @@ class TestAddressPolicy:
             assert await fetch.call_args.kwargs["allow_hop"]("https://other.example.org/") is False
         refuse.assert_awaited_once_with("https://other.example.org/")
 
+    async def test_a_hop_the_caller_refuses_is_never_looked_up(self) -> None:
+        """A redirect to a site the caller refuses must not even resolve that site's name."""
+        refuse = AsyncMock(return_value=False)
+        with _resolves_publicly(), _fallback(_response()) as fetch:
+            await fetch_public(PUBLIC, Deadline.after(5), allow_hop=refuse)
+        allow_hop = fetch.call_args.kwargs["allow_hop"]
+        with patch("app.web.fetch.http.resolve_public_http_target") as lookup:
+            assert await allow_hop("https://www.blocked.example/") is False
+        lookup.assert_not_called()
+
 
 class TestFetch:
     async def test_success(self) -> None:

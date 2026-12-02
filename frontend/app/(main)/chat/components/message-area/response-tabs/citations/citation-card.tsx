@@ -14,6 +14,7 @@ import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useTranslation } from 'react-i18next';
 import type { ResponseTab } from '@/chat/types';
 import type { CitationData, CitationCallbacks } from './types';
+import { ApprovedSourceBadge } from './approved-source-badge';
 
 // ---------------------------------------------------------------------------
 // ReferenceCard — single card used in both Sources and Citations tabs.
@@ -136,6 +137,7 @@ export function ReferenceCard({
               {config.sourceLabel}
             </Text>
             <DemoSourceBadge connectorId={citation.connectorId} />
+            <ApprovedSourceBadge approved={citation.approvedSource} />
           </Flex>
 
           {/* Right: sync badge + action buttons (desktop).

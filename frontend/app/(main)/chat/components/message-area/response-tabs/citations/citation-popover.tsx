@@ -11,6 +11,7 @@ import { getConnectorConfig } from './utils';
 import { FileIcon } from '@/app/components/ui/file-icon';
 import { renderInlineMarkdown } from '@/app/components/ui/inline-markdown';
 import type { CitationData } from './types';
+import { ApprovedSourceBadge } from './approved-source-badge';
 
 interface CitationPopoverContentProps {
   citation: CitationData;
@@ -76,6 +77,7 @@ function CitationPopoverContentInner({
           >
             {config.sourceLabel}
           </Text>
+          <ApprovedSourceBadge approved={citation.approvedSource} />
         </Flex>
 
         <Flex align="center" gap="2" style={{ flexShrink: 0 }}>

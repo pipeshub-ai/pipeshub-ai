@@ -240,6 +240,7 @@
       "notFound": "{{tool}} 找不到智能体请求的内容。",
       "invalidCall": "智能体调用 {{tool}} 的方式不正确，它可以重试。",
       "recovered": "智能体调用 {{tool}} 的方式不正确，随后重新调用并成功。",
+      "policyBlocked": "{{tool}} 已被你所在组织的网络策略阻止。",
       "failed": "{{tool}} 失败。",
       "nothingSent": "未发送任何内容。"
     },
@@ -2289,7 +2290,9 @@
       "remove": "移除从 {{name}} 选择的工具",
       "unknown": "工具"
     },
-    "copyFailed": "无法复制。请选中文本后手动复制。"
+    "copyFailed": "无法复制。请选中文本后手动复制。",
+    "orgApproved": "组织已批准",
+    "orgApprovedTooltip": "此页面属于贵组织已批准的域名之一。"
   },
   "workspaceMenu": {
     "appearance": "外观",

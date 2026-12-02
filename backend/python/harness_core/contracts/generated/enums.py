@@ -127,9 +127,9 @@ SUSPEND_REASONS: Final[tuple[SuspendReason, ...]] = ("approval", "input", "timer
 ToolDisclosureMode = Literal["eager", "lazy", "filesystem"]
 TOOL_DISCLOSURE_MODES: Final[tuple[ToolDisclosureMode, ...]] = ("eager", "lazy", "filesystem")
 
-# Why a tool call failed, as the person reads it (ERR-UX): the code beside the redacted detail the model reads (the tool outcome's result document `errorCode`). unavailable: the tool's service could not be reached or is down; timeout: it did not answer in time; rate_limited: it is limiting requests; auth: it refused the connection's credentials; not_found: what the call named does not exist; invalid_call: the model called the tool wrongly; failed: anything else.
-ToolErrorCode = Literal["unavailable", "timeout", "rate_limited", "auth", "not_found", "invalid_call", "failed"]
-TOOL_ERROR_CODES: Final[tuple[ToolErrorCode, ...]] = ("unavailable", "timeout", "rate_limited", "auth", "not_found", "invalid_call", "failed")
+# Why a tool call failed, as the person reads it (ERR-UX): the code beside the redacted detail the model reads (the tool outcome's result document `errorCode`). unavailable: the tool's service could not be reached or is down; timeout: it did not answer in time; rate_limited: it is limiting requests; auth: it refused the connection's credentials; not_found: what the call named does not exist; invalid_call: the model called the tool wrongly; policy_blocked: a policy an admin set refuses it (such as which websites may be opened); failed: anything else.
+ToolErrorCode = Literal["unavailable", "timeout", "rate_limited", "auth", "not_found", "invalid_call", "policy_blocked", "failed"]
+TOOL_ERROR_CODES: Final[tuple[ToolErrorCode, ...]] = ("unavailable", "timeout", "rate_limited", "auth", "not_found", "invalid_call", "policy_blocked", "failed")
 
 # Who may read a journal event: the run's owner, every participant, or audit only.
 Visibility = Literal["owner", "shared", "audit"]
