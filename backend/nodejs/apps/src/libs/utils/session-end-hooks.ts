@@ -125,7 +125,7 @@ export function attachMembershipEndHooks(schema: object): void {
     // findOneAndUpdate hands back the row it wrote: that one, rather than the earlier lookup; none when nothing matched.
     if (this.op === 'findOneAndUpdate') {
       rows =
-        doc === null || doc === undefined || doc._id === undefined
+        doc === null || doc._id === undefined
           ? []
           : [{ orgId: doc.orgId ?? rows[0]?.orgId, userId: doc._id }];
     }

@@ -99,7 +99,10 @@ import {
   wantsCookieDelivery,
 } from '../session-cookie';
 import { SessionReuseDetected, SessionRotation } from '../session-rotation';
-import { ensureSessionClock, sessionNow } from '../../../libs/utils/session-clock';
+import {
+  ensureSessionClock,
+  sessionNow,
+} from '../../../libs/utils/session-clock';
 import {
   chainSessionReplayAudit,
   type SessionReplayAudit,

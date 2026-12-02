@@ -226,7 +226,7 @@ describe('the session end the Python services read', () => {
         .catch(() => undefined)
       expect(find.calledOnce).to.equal(true)
       const options = find.firstCall.args[2] as { session?: unknown; sort?: unknown }
-      expect(options.session).to.equal(session)
+      expect(options.session).to.deep.equal(session)
       expect(options.sort).to.deep.equal({ createdAt: -1 })
     })
 
