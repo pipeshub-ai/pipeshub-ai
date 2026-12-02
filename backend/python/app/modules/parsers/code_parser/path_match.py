@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Final
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-__all__ = ["PathMatcher", "compile_spec", "refusal", "spec_refusal", "spec_selects", "spec_viable", "tokens_select", "tokens_viable"]
+__all__ = ["PathMatcher", "compile_all", "compile_spec", "refusal", "spec_refusal", "spec_selects", "spec_viable", "tokens_select", "tokens_viable"]
 
 # Inside a class these mean something to one reader and not to the other: refused.
 _BAD_IN_CLASS: Final = frozenset("][\\:/!^-")

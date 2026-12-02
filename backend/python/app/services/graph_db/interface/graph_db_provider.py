@@ -64,6 +64,11 @@ UNSUPPORTED_PAGE_FIELDS = (
 # has to follow inheritance at least this far, or deeper records drop out unseen.
 ACCESS_WALK_MAX_DEPTH = 50
 
+# Seconds each statement of an access check behind a read may run (`check_access(timeout=)`):
+# someone is waiting for the page, and a check that runs out fails as unavailable, so the page
+# hides what it could not confirm. A check of 500 ids takes tens of milliseconds to a few hundred.
+ACCESS_CHECK_READ_TIMEOUT_SECONDS = 2.0
+
 FOLDER_CHANGED_DURING_DELETE_MESSAGE = (
     "Records were moved into this folder while it was being deleted, so nothing was deleted. "
     "Try the delete again."
@@ -115,6 +120,8 @@ class AccessCheck:
     #: Asked nodes that are placeholder stubs. They are in ``node_ids`` so a
     #: browse can open them, and never in ``records_by_vrid``.
     placeholder_ids: frozenset[str] = frozenset()
+    #: Each accessible asked node's current name, read by the same query.
+    names: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -2492,6 +2499,27 @@ class IGraphDBProvider(ABC):
 
         Returns:
             The matching MessageRecord, or None if not found.
+        """
+        pass
+
+    @abstractmethod
+    async def get_slack_message_records_in_span(
+        self,
+        connector_id: str,
+        external_group_id: str,
+        start_ms: int,
+        end_ms: int,
+        transaction: Optional[str] = None,
+    ) -> list['Record']:
+        """The live MESSAGE records of one Slack channel or thread group whose span
+        lies inside ``[start_ms, end_ms]``: ``sourceCreatedAtTimestamp >= start_ms``
+        and ``sourceLastModifiedTimestamp <= end_ms``. A record missing either time
+        does not state its span and is not returned. Base records, oldest first.
+
+        Raises:
+            GraphQueryError: The records could not be read. The Slack connector
+                deletes what this returns and a later read no longer holds, so a
+                failed read must not answer "none".
         """
         pass
 
@@ -5948,6 +5976,20 @@ class IGraphDBProvider(ABC):
         """Remove the authenticated-as link for a connector instance. True if one existed."""
         pass
 
+    async def remove_listed_authenticator_links(self, app_types: list[str]) -> tuple[list[dict], list[str]]:
+        """Remove, in every org (external ones too), the authenticated-as link of each connector instance whose app type is in
+        ``app_types`` and whose link is wrong: the user it hangs off is listed by the connector as one of the source's own users
+        (a source-user relation to the app with a source id, not an external collaborator), or the link points at that user
+        itself. A link of a user the connector does not list stays. Needs a system context. Answers the links removed,
+        ``{"connectorId", "org", "user", "selfLink"}`` each (``user``: the key of the user the link hung off; ``selfLink``: it
+        pointed at that user, which does not show the source lists them), and the ids of the orgs whose removal failed (the links removed in the other orgs stay
+        removed, so the caller still drops their caches).
+
+        A store whose reads are not bound to an org makes one pass over the link collection, so the cost grows with the number
+        of links and not with orgs times apps; a store whose statements are bound to one org makes one statement per org.
+        """
+        raise NotImplementedError
+
     @abstractmethod
     async def ensure_all_team_with_users(self, org_id: str) -> None:
         """
@@ -6840,9 +6882,12 @@ class IGraphDBProvider(ABC):
         team_scope: str,
         personal_scope: str,
         transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> list[dict]:
         """
         Get all connector instances accessible to a user (personal + team).
+        A failed read is ``[]`` unless ``raise_on_error``, which raises the store's error.
 
         Args:
             collection: Collection name (e.g., "apps")
@@ -6879,9 +6924,11 @@ class IGraphDBProvider(ABC):
         is_agent_active: bool | None = None,
         allowed_connector_types: list[str] | None = None,
         transaction: str | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
         Get filtered connector instances with pagination.
+        A failed read is ``([], 0)`` unless ``raise_on_error``, which raises the store's error.
 
         Args:
             collection: Collection name (e.g., "apps")
@@ -7229,10 +7276,13 @@ class IGraphDBProvider(ABC):
         self,
         user_key: str,
         org_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, list[dict[str, Any]]]:
         """
         Get available filter options (KBs and Apps) for a user.
+        A failed read is ``{"apps": []}`` unless ``raise_on_error``, which raises the store's error.
 
         Args:
             user_key: User's internal key
@@ -8038,6 +8088,7 @@ class IGraphDBProvider(ABC):
         scopes: Iterable[RowScope] = (),
         access: dict[str, Any] | None = None,
         transaction: str | None = None,
+        timeout: float | None = None,
     ) -> AccessCheck:
         """The batch access check: which of these nodes and virtual record ids
         the user may access. Every permission decision goes through it.
@@ -8072,6 +8123,11 @@ class IGraphDBProvider(ABC):
             access: ``get_knowledge_hub_access_v3`` for this user, when the caller
                 already holds it; computed otherwise.
             transaction: Optional transaction ID.
+            timeout: Seconds each statement of the check (the user's grants
+                and the rows) may run, on the server and in the client's wait
+                for it; ``ACCESS_CHECK_READ_TIMEOUT_SECONDS`` behind a read.
+                None keeps the backend's own limits. Inside an explicit
+                transaction the transaction's own limit applies.
 
         Raises:
             PermissionVerificationUnavailableError: the graph could not answer.
@@ -8091,6 +8147,8 @@ class IGraphDBProvider(ABC):
             rows = await self._kh_v3_accessible_rows(
                 user_key, org_id, list(asked_nodes), list(asked_vrids),
                 access=access, transaction=transaction,
+                # Passed only when set, so a backend written before the limit still answers the rest.
+                **({"timeout": timeout} if timeout is not None else {}),
             )
         except NotImplementedError:
             raise
@@ -8127,6 +8185,7 @@ class IGraphDBProvider(ABC):
             placeholder_ids=frozenset(
                 row["id"] for row in accessible_nodes if row.get("isPlaceholder")
             ),
+            names={row["id"]: row.get("name") or "" for row in accessible_nodes},
         )
 
     async def _ref_link_rows(self, doc_ids: list[str]) -> list[dict[str, Any]]:
@@ -8158,7 +8217,7 @@ class IGraphDBProvider(ABC):
         if not ids:
             return RefAccess()
         try:
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True)
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             user_key = (user or {}).get("id") or (user or {}).get("_key") or ""
             rows = await self._ref_link_rows(ids)
         except NotImplementedError:
@@ -8227,12 +8286,15 @@ class IGraphDBProvider(ABC):
         *,
         access: dict[str, Any] | None,
         transaction: str | None,
+        timeout: float | None = None,
     ) -> list[dict[str, Any]]:
         """The rows ``check_access`` decides from: one per accessible node among
         the asked ids and the records carrying the asked virtual record ids, as
-        ``{id, vrid, connectorId, indexingStatus, isInternal, isPlaceholder, groupIds}``
+        ``{id, name, vrid, connectorId, indexingStatus, isInternal, isPlaceholder, groupIds}``
         (``groupIds``: the record groups a record belongs to). ``isPlaceholder``
-        is true only for a stub the walk admitted because its id was asked."""
+        is true only for a stub the walk admitted because its id was asked.
+        ``timeout`` is ``check_access``'s limit per statement, the grants read
+        included when ``access`` is not given."""
         raise NotImplementedError
 
     async def get_selection_nodes(
@@ -8854,12 +8916,14 @@ class IGraphDBProvider(ABC):
         org_id: str,
         *,
         transaction: str | None = None,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
         """Who the user is for the batch check and the v3 listing, resolved once per
         request: ``grantee_ids`` (the user, the groups, roles and teams it holds a
         USER permission on, its organization), ``gated_app_ids`` (the one connector
         gate) and ``by_connector`` (records and groups granted directly,
-        bucketed by connector)."""
+        bucketed by connector). ``timeout``: seconds each statement may run, as
+        ``check_access``'s; None keeps the backend's own limits."""
         raise NotImplementedError
 
     async def count_active_apps_by_type(self) -> dict[str, int]:
@@ -8926,7 +8990,7 @@ class IGraphDBProvider(ABC):
         if not asked:
             return set()
         try:
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True)
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
         except Exception as exc:
             raise PermissionVerificationUnavailableError() from exc
         user_key = (user or {}).get("id") or (user or {}).get("_key")
@@ -8982,7 +9046,7 @@ class IGraphDBProvider(ABC):
         if not asked:
             return {}
         try:
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True)
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
         except Exception as exc:
             raise PermissionVerificationUnavailableError() from exc
         user_key = (user or {}).get("id") or (user or {}).get("_key")

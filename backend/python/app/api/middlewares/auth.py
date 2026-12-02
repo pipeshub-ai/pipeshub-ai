@@ -23,9 +23,9 @@ from app.api.middlewares.principal_kind import (
     oauth_principal_kind,
 )
 from app.api.middlewares.token_policy import (
-    ACCEPTED_SERVICE_SCOPES,
     AuthTokenType,
     ScopeLike,
+    accepted_service_scopes,
     has_service_scope,
     is_service_token,
     scope_value,
@@ -37,6 +37,7 @@ from app.core.org_context import OrgContext, set_request_context
 from app.utils.logging_fields import log_once
 from app.utils.request_context import get_context as get_request_context
 from app.utils.request_context import set_context_org
+from app.utils.user_lookup import raise_if_unavailable
 
 # Marks the dependency that states which token classes a route accepts; the route
 # inventory test requires one on every route so no route admits service tokens by omission.
@@ -241,7 +242,7 @@ async def isJwtTokenValid(request: Request) -> dict:
 
     Regular tokens (``jwtSecret``) are user sessions and OAuth/PAT access tokens.
     Service tokens (``scopedJwtSecret``) are accepted only when they carry one of
-    ``ACCEPTED_SERVICE_SCOPES``; see ``token_policy`` for why the signature alone
+    ``accepted_service_scopes()``; see ``token_policy`` for why the signature alone
     is not enough.
 
     Args:
@@ -255,14 +256,20 @@ async def isJwtTokenValid(request: Request) -> dict:
 
     Raises:
         HTTPException: 401 if the token is invalid or its class is not accepted,
-            500 if the secrets are not configured
+            500 if the secrets are not configured or cannot be read,
+            503 (with Retry-After) if the store could not answer just now
     """
     logger = request.app.container.logger()
     try:
         config_service = await get_config_service(request)
-        secret_keys = await config_service.get_config(
-            config_node_constants.SECRET_KEYS.value, use_cache=True,
-        )
+        try:
+            secret_keys = await config_service.get_config(
+                config_node_constants.SECRET_KEYS.value, use_cache=True, raise_on_error=True,
+            )
+        except Exception as e:
+            # An outage is retried; any other failed read is a config fault, never the token's.
+            raise_if_unavailable(e)
+            raise ValueError("Secret keys configuration could not be read") from e
 
         if not secret_keys:
             raise ValueError("Secret keys configuration not found")
@@ -303,7 +310,7 @@ async def isJwtTokenValid(request: Request) -> dict:
             raise _invalid_credentials(regular_reason) from None
 
         scopes = token_scopes(payload)
-        if not scopes & ACCEPTED_SERVICE_SCOPES:
+        if not scopes & accepted_service_scopes():
             logger.warning(
                 "Rejected service token: scopes %s are not accepted by this service",
                 sorted(scopes),
@@ -356,6 +363,7 @@ async def authMiddleware(request: Request) -> Request:
         # Re-raise HTTP exceptions as-is to preserve status codes and details
         raise e
     except Exception as e:
+        raise_if_unavailable(e)
         logger.error(f"Unexpected error in authentication middleware: {e}", exc_info=True)
         raise AuthRejected(status.HTTP_401_UNAUTHORIZED, "Not authenticated", reason="auth_error", headers=_BEARER) from e
 

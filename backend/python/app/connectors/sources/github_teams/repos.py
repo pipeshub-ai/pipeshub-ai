@@ -42,7 +42,9 @@ or a record's identity. Source timestamps live in ``timestamps.py``.
 from __future__ import annotations
 
 import base64
+import difflib
 import hashlib
+import os
 import uuid
 from collections import deque
 from typing import TYPE_CHECKING, Any
@@ -57,6 +59,8 @@ from app.config.constants.arangodb import (
     get_mime_type_for_extension,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.content_cache.content_fetch import BlobTooLarge
+from app.connectors.core.base.content_cache.types import storable_path
 from app.connectors.core.base.error.stream_errors import (
     not_downloadable,
     raise_for_stream_fetch,
@@ -101,7 +105,6 @@ from app.modules.parsers.code_parser.path_policy import (
     exclude_meaning_stale,
 )
 from app.services.graph_db.common.record_visibility import RecordVisibility
-from app.sources.external.github.github_async import GhObject
 
 from .constants import (
     CODE_FILE_MAX_SIZE_BYTES,
@@ -110,6 +113,7 @@ from .constants import (
     GIT_TREE_TRUNCATION_ENTRY_HINT,
     PREVIEW_RENDERABLE_EXTENSIONS,
 )
+from .git_sync import STOPPED, GitSync
 from .models import (
     GitHubLiterals,
     blob_external_id,
@@ -120,6 +124,48 @@ from .timestamps import TimestampBackfill
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
+    from app.sources.external.github.github_async import GhObject
+
+
+# Name comparisons the rename gate may make per deleted or added path before it stops comparing and asks Compare.
+_RENAME_COMPARISONS_PER_PATH = 4
+
+
+def _could_be_edited_renames(deletes: dict[str, str], adds: dict[str, str]) -> bool:
+    """Whether a deleted and an added path look like one file moved and edited: the same file name in another directory, or in
+    the same directory a similar name with the same extension (``b.py`` to ``b2.py``). Compare is asked only then, so a sync
+    whose deletes and adds are unrelated costs no extra call (a file moved and renamed and edited at once is not paired)."""
+    if not deletes or not adds:
+        return False
+    # Deleted paths bucketed by file name and by (directory, extension), so each added path is compared only with the deleted paths
+    # it could pair with. Within one bucket the names are compared pair by pair, which is deletes times adds on a large change that
+    # sits in one directory: the comparisons have a budget proportional to the paths, and a gate that spends it answers yes, which
+    # costs one Compare call and is never wrong (a wrong yes pairs nothing).
+    names: set[str] = set()
+    stems: dict[tuple[str, str], list[str]] = {}
+    for d in deletes:
+        d_dir, d_name = d.rpartition("/")[0], d.rsplit("/", 1)[-1]
+        d_stem, d_ext = os.path.splitext(d_name)
+        names.add(d_name)
+        stems.setdefault((d_dir, d_ext), []).append(d_stem)
+    budget = _RENAME_COMPARISONS_PER_PATH * (len(deletes) + len(adds))
+    for added in adds:
+        a_dir, a_name = added.rpartition("/")[0], added.rsplit("/", 1)[-1]
+        if a_name in names:
+            return True
+        a_stem, a_ext = os.path.splitext(a_name)
+        for d_stem in stems.get((a_dir, a_ext), ()):
+            if budget <= 0:
+                return True
+            budget -= 1
+            if difflib.SequenceMatcher(None, a_stem, d_stem).ratio() >= 0.6:
+                return True
+    return False
+
+
+def _storable(path: str) -> bool:
+    """Whether a path the API gave has a stored form (``types.storable_path``): the one rule of git mode and the REST full walk."""
+    return storable_path(path.encode("utf-8", "surrogatepass")) is not None
 
 
 def _git_tree_entries(prefix: str, tree: Any) -> list[tuple[str, str, str, int | None]]:
@@ -171,6 +217,8 @@ class ReposSync:
         self.c = connector
         self.logger = connector.logger
         self.timestamps = TimestampBackfill(connector)
+        # Git smart HTTP as the listing and content source; every entry point answers None when it is not available.
+        self.git = GitSync(self)
         # Per repo, loaded at the start of each run.
         self._policy = PathPolicy()
         self.pins = PinResolver(connector)
@@ -477,9 +525,10 @@ class ReposSync:
     def _kept_entries(
         self, entries: list[tuple[str, str, str, int | None]]
     ) -> list[tuple[str, str, str, int | None]]:
+        # A path the API degraded (it holds U+FFFD, so its bytes are lost) is never created from lossy text.
         return [
             e for e in entries
-            if (self._keeps_folder(e[0]) if e[1] == "tree" else self._keeps_file(e[0]))
+            if "\ufffd" not in e[0] and (self._keeps_folder(e[0]) if e[1] == "tree" else self._keeps_file(e[0]))
         ]
 
     def _is_excluded_path(self, path: str) -> bool:
@@ -501,15 +550,15 @@ class ReposSync:
         deletes.update({p: "" for p in modifies if is_sensitive_path(p)})
         kept_renames: list[tuple[str, str, str]] = []
         for old_path, new_path, sha in renames:
-            if not self._keeps_file(new_path):
-                deletes[old_path] = ""
+            if not _storable(new_path) or not self._keeps_file(new_path):
+                deletes[old_path] = ""  # a name with no stored form (the API degraded it) is never created, here as on a full walk
             elif not self._keeps_file(old_path):
                 deletes[old_path] = ""
                 adds = {**adds, new_path: sha}
             else:
                 kept_renames.append((old_path, new_path, sha))
-        adds = {p: sha for p, sha in adds.items() if self._keeps_file(p)}
-        modifies = {p: sha for p, sha in modifies.items() if self._keeps_file(p)}
+        adds = {p: sha for p, sha in adds.items() if _storable(p) and self._keeps_file(p)}
+        modifies = {p: sha for p, sha in modifies.items() if _storable(p) and self._keeps_file(p)}
         return deletes, adds, modifies, kept_renames
 
     def _checkpoint_key(self, repo_id: int) -> str:
@@ -554,6 +603,9 @@ class ReposSync:
     async def _full_sync(self, repo: GhObject, head_sha: str) -> bool:
         """Full sync via a single recursive Git Tree call; falls back to a
         per-subtree walk when GitHub truncates the response."""
+        git_done = await self.git.full_sync(repo, head_sha)
+        if git_done is not None:
+            return git_done
         c = self.c
         owner, name = repo.owner.login, repo.name
         tree_res = await c.runtime.ds_call(c.data_source.get_git_tree, owner, name, head_sha, True)
@@ -749,7 +801,6 @@ class ReposSync:
         which left the files of a force push or a default-branch switch to a small
         branch in PipesHub for good, with the checkpoint already advanced.
         """
-        c = self.c
         external_group_id = f"{repo.id}-code-repository"
         try:
             existing = await self._list_code_records_by_path(external_group_id)
@@ -762,8 +813,8 @@ class ReposSync:
             self.logger.error("Could not list code records for pruning in %s: %s", repo.full_name, e, exc_info=True)
             return False
 
-        stale = {path: rec_id for path, rec_id in existing.items() if path not in walked_paths}
-        stale_trashed = {path: rec_id for path, rec_id in trashed.items() if path not in walked_paths}
+        stale = {p: i for p, i in existing.items() if p not in walked_paths}
+        stale_trashed = {p: i for p, i in trashed.items() if p not in walked_paths}
         if not stale and not stale_trashed:
             return True
         # Records the rules now exclude (a node_modules ingested before them)
@@ -785,6 +836,12 @@ class ReposSync:
         # children — the same bottom-up order _cleanup_emptied_folders uses.
         pruned = [*stale.items(), *stale_trashed.items()]
         ordered_ids = [rec_id for _, rec_id in sorted(pruned, key=lambda item: item[0].count("/"), reverse=True)]
+        return await self._cascade_delete(repo, ordered_ids, set(stale_trashed.values()))
+
+    async def _cascade_delete(self, repo: GhObject, ordered_ids: list[str], trashed_ids: set[str]) -> bool:
+        """Delete records (children first) through the processor's cascade; False when any could not be removed.
+        ``trashed_ids``: ids that were already in the trash, which a soft delete leaves there for the purge."""
+        c = self.c
         try:
             result = await c.data_entities_processor.on_records_deleted_cascade(
                 ordered_ids, c.connector_id, include_trashed_roots=True
@@ -793,7 +850,7 @@ class ReposSync:
             self.logger.error("Failed to prune deleted code records in %s: %s", repo.full_name, e, exc_info=True)
             return False
         # With the trash on, a record already in it stays there for the purge.
-        already_trashed = set(stale_trashed.values()) if (result or {}).get("softDeleted") else set()
+        already_trashed = set(trashed_ids) if (result or {}).get("softDeleted") else set()
         failed = [
             f.get("record_id") for f in (result or {}).get("failed_records") or []
             if f.get("record_id") not in already_trashed
@@ -852,27 +909,36 @@ class ReposSync:
         when neither gives a delta or an API call fails."""
         c = self.c
         owner, name = repo.owner.login, repo.name
-        cmp_res = await c.runtime.ds_call(c.data_source.compare_commits, owner, name, from_sha, to_sha)
-        if not cmp_res.success or cmp_res.data is None:
-            self.logger.warning("compare_commits failed for %s: %s", repo.full_name, cmp_res.error)
-            return False
-
-        comparison = cmp_res.data
-        untrusted = self._untrusted_compare_reason(comparison)
-        if untrusted:
-            # Two tree calls give the exact delta between the snapshots, whatever
-            # happened between them; only a truncated tree needs the full walk (SC-11).
-            delta = await self._tree_delta(repo, from_sha, to_sha)
-            if delta is None:
-                self.logger.warning("%s for %s and no tree diff; falling back to full sync",
-                                    untrusted, repo.full_name)
-                return False
-            self.logger.info("%s for %s; using the tree diff", untrusted, repo.full_name)
-            deletes, adds, modifies = delta
-            renames: list[tuple[str, str, str]] = []
+        # Git first: a shallow tree-only fetch of the new commit and ``git diff-tree`` against the synced one give the
+        # exact delta (gitlinks, mode-only and type changes mapped) without Compare's caps. None: the Compare path.
+        git_delta = await self.git.delta(repo, from_sha, to_sha)
+        if git_delta is STOPPED:
+            return False  # told to stop: not a license to use Compare, and nothing is written; the checkpoint stays
+        renames: list[tuple[str, str, str]] = []
+        if git_delta is not None:
+            deletes, adds, modifies = git_delta
+            self.logger.info("Using the git tree diff for %s", repo.full_name)
         else:
-            deletes, adds, modifies, renames = self._classify_compare_files(
-                list(getattr(comparison, "files", None) or []))
+            cmp_res = await c.runtime.ds_call(c.data_source.compare_commits, owner, name, from_sha, to_sha)
+            if not cmp_res.success or cmp_res.data is None:
+                self.logger.warning("compare_commits failed for %s: %s", repo.full_name, cmp_res.error)
+                return False
+
+            comparison = cmp_res.data
+            untrusted = self._untrusted_compare_reason(comparison)
+            if untrusted:
+                # Two tree calls give the exact delta between the snapshots, whatever
+                # happened between them; only a truncated tree needs the full walk (SC-11).
+                delta = await self._tree_delta(repo, from_sha, to_sha)
+                if delta is None:
+                    self.logger.warning("%s for %s and no tree diff; falling back to full sync",
+                                        untrusted, repo.full_name)
+                    return False
+                self.logger.info("%s for %s; using the tree diff", untrusted, repo.full_name)
+                deletes, adds, modifies = delta
+            else:
+                deletes, adds, modifies, renames = self._classify_compare_files(
+                    list(getattr(comparison, "files", None) or []))
         self.logger.info(
             "Incremental code sync for %s: %s deletes, %s adds, %s modifies, %s renames (before SHA reconcile)",
             repo.full_name, len(deletes), len(adds), len(modifies), len(renames),
@@ -880,6 +946,15 @@ class ReposSync:
 
         deletes, adds, extra_renames = await self._reconcile_sha_moves(repo, deletes, adds)
         renames = renames + extra_renames
+        if git_delta is not None and _could_be_edited_renames(deletes, adds):
+            # The listing holds no blobs, so git sees an exact move (the same blob, paired above) but not a move with an edit:
+            # that is a delete and an add. The remaining pairs are asked of Compare, which detects renames from the content, so
+            # the record keeps its id (and its links and citations) as it does on the Compare path.
+            edited = await self._renames_from_compare(repo, from_sha, to_sha, deletes, adds)
+            for old_path, new_path, _sha in edited:
+                deletes.pop(old_path, None)
+                adds.pop(new_path, None)
+            renames = renames + edited
         if extra_renames:
             self.logger.info(
                 "SHA reconcile promoted %s delete+add pair(s) to rename for %s", len(extra_renames), repo.full_name
@@ -895,7 +970,11 @@ class ReposSync:
             all_ok = await self._apply_code_renames(repo, renames, to_sha) and all_ok
         upserts: dict[str, str] = {**adds, **modifies}
         if upserts:
-            all_ok = await self._upsert_code_files(repo, upserts, to_sha) and all_ok
+            # Delta content as blob wants when the source choice says git is cheaper; the sizes it measured go on the records.
+            sizes = await self.git.delta_content(repo, upserts, to_sha) if git_delta is not None else None
+            if sizes is STOPPED:
+                return False  # stopped between the listing and the content: the upserts are not applied
+            all_ok = await self._upsert_code_files(repo, upserts, to_sha, sizes=sizes) and all_ok
 
         removed_paths = list(deletes.keys()) + [old for old, _new, _sha in renames]
         if removed_paths:
@@ -947,6 +1026,23 @@ class ReposSync:
         if not res.success or res.data is None or getattr(res.data, "truncated", False):
             return None
         return {el.path: el.sha for el in (res.data.tree or []) if el.path and el.type == "blob"}
+
+    async def _renames_from_compare(
+        self, repo: GhObject, from_sha: str, to_sha: str, deletes: dict[str, str], adds: dict[str, str]
+    ) -> list[tuple[str, str, str]]:
+        """The renames Compare reports between the two commits whose old path is one of ``deletes`` and whose new path is one
+        of ``adds`` (a git tree diff cannot tell a move with an edit from a delete and an add). Nothing when Compare fails or
+        its answer is not the full delta: the pair then stays a delete and an add, which is correct, only not id-preserving."""
+        c = self.c
+        try:
+            res = await c.runtime.ds_call(c.data_source.compare_commits, repo.owner.login, repo.name, from_sha, to_sha)
+        except Exception as exc:
+            self.logger.warning("compare for renames failed for %s: %s", repo.full_name, type(exc).__name__)
+            return []
+        if not getattr(res, "success", False) or res.data is None or self._untrusted_compare_reason(res.data):
+            return []
+        renames = self._classify_compare_files(list(getattr(res.data, "files", None) or []))[3]
+        return [(old, new, sha or adds[new]) for old, new, sha in renames if old in deletes and new in adds]
 
     def _classify_compare_files(
         self, files: list[Any]
@@ -1074,7 +1170,7 @@ class ReposSync:
         return folders_ok
 
     async def _upsert_code_files(self, repo: GhObject, path_to_sha: dict[str, str],
-                                 commit_sha: str | None = None) -> bool:
+                                 commit_sha: str | None = None, *, sizes: dict[str, int] | None = None) -> bool:
         """Upsert (add/modify) code file records for the given repo-relative paths."""
         if not path_to_sha:
             return True
@@ -1093,6 +1189,7 @@ class ReposSync:
         for path, sha in path_to_sha.items():
             record = self._build_code_file_record(
                 repo, path, sha, code_files_enabled, test_files_enabled, commit_sha=commit_sha,
+                size=(sizes or {}).get(path),
             )
             created_ms, updated_ms = dates.get(path, (None, None))
             if created_ms is not None or updated_ms is not None:
@@ -1304,6 +1401,17 @@ class ReposSync:
         # over 1 MB; it stays for incremental records, whose size is unknown and
         # whose content must not be downloaded before the size guard below.
         size = getattr(record, "size_in_bytes", None)
+        if record.file_hash and size is not None and size > CODE_FILE_MAX_SIZE_BYTES:
+            raise _oversized(file_path, repo.full_name, size)
+        if record.file_hash:
+            # The blob fetched at sync time, hashed against its sha; a miss (never fetched, evicted, a server that
+            # died) is the per-file REST path below.
+            try:
+                cached = await self.git.read_blob(repo_id, record.file_hash, max_bytes=CODE_FILE_MAX_SIZE_BYTES)
+            except BlobTooLarge as large:  # refused from its header: a 100 MiB blob is never read into memory to be refused
+                raise _oversized(file_path, repo.full_name, large.size) from None
+            if cached is not None:
+                return cached
         if record.file_hash and size is not None:
             if size > CODE_FILE_MAX_SIZE_BYTES:
                 raise _oversized(file_path, repo.full_name, size)

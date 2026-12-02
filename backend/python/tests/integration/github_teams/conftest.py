@@ -6,13 +6,14 @@ delete) off and on.
 
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 import pytest
 
 from tests.integration.github_teams.harness import World, acme
 from tests.integration.github_teams.sim.model import Behaviour
+from tests.support.no_outbound import Violations, git_guard, refuse_public
 
 logging.getLogger("neo4j").setLevel(logging.ERROR)
 logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
@@ -21,6 +22,7 @@ os.environ.setdefault("SECRET_KEY", "07097f3587e6f0bfab231be974c129371ea4ceda317
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "behaviour(**fields): simulator behaviour switches for this test")
+    config.addinivalue_line("markers", "git_mode: the connector reads code from a git smart-HTTP host serving the simulator's repositories")
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
@@ -33,13 +35,27 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
                              ids=["trash-off", "trash-on"] if both else ["trash-off"])
 
 
+@pytest.fixture(autouse=True)
+def public_connections(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Violations]:
+    """The stack tests reach the simulator and loopback servers only, in this process and in the connector's git
+    children. Whatever product code caught on the way, a violation fails the test."""
+    violations = refuse_public(monkeypatch)
+    violations.git_dir = tmp_path_factory.mktemp("git-guard")  # type: ignore[attr-defined]
+    git_guard(violations.git_dir, violations)  # type: ignore[attr-defined]
+    yield violations
+    assert not violations.all(), "a test reached a public address:\n  " + "\n  ".join(violations.all())
+
+
 @pytest.fixture
 async def world(
-    request: pytest.FixtureRequest, backend: str, trash: bool, monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest, backend: str, trash: bool, monkeypatch: pytest.MonkeyPatch, public_connections: Violations,
 ) -> AsyncIterator[World]:
     marker = request.node.get_closest_marker("behaviour")
     behaviour = Behaviour(**marker.kwargs) if marker else Behaviour()
-    w = await World.create(backend, monkeypatch, behaviour=behaviour, soft_delete=trash)
+    w = await World.create(
+        backend, monkeypatch, behaviour=behaviour, soft_delete=trash, git_mode=request.node.get_closest_marker("git_mode") is not None
+    )
+    w.guard_git = str(public_connections.git_dir / "git")  # type: ignore[attr-defined]
     try:
         yield w
         gaps = list(dict.fromkeys(w.gh.gaps))

@@ -49,6 +49,11 @@ on:
       - 'backend/python/app/services/messaging/**'
       - 'backend/python/app/services/vector_db/**'
       - 'backend/python/app/services/graph_db/**'
+      # The startup removal of the creator-to-admin link, and the connectors whose credentials act as an admin account: their real-store tests.
+      - 'backend/python/app/migrations/workspace_admin_link_migration.py'
+      - 'backend/python/app/connectors/sources/google/gmail/team/**'
+      - 'backend/python/app/connectors/sources/google/drive/team/**'
+      - 'backend/python/app/connectors/sources/dropbox/**'
       # The record schema and the validator Neo4j and PostgreSQL write through.
       - 'backend/python/app/schema/**'
       # Skills: the graph_db skill-candidate tests drive the skill store and its routes.
@@ -162,6 +167,13 @@ on:
       - 'backend/python/app/connectors/sources/github/**'
       - 'backend/python/app/sources/external/github/**'
       - 'backend/python/app/sources/client/github/**'
+      # Its git mode (content_cache, the spawn chain, the stored-row read shared with the processor) and the stored-row equality
+      # test on every graph store (tests/integration/graph_db/test_stored_row_equality.py).
+      - 'backend/python/app/connectors/core/base/content_cache/**'
+      - 'backend/python/app/connectors/core/base/data_processor/data_source_entities_processor.py'
+      - 'backend/python/app/connectors/services/event_service.py'
+      - 'backend/python/app/connectors/sources/local_repo/store.py'
+      - 'backend/python/harness_core/repos/**'
       # The GitLab connector end to end against a simulated GitLab
       # (tests/integration/gitlab_simulated): any change to the connector or its clients.
       - 'backend/python/tests/integration/gitlab_simulated/**'
@@ -172,6 +184,11 @@ on:
       - 'backend/python/app/modules/parsers/code_parser/**'
       - 'backend/python/app/connectors/core/base/sync_point/**'
       - 'backend/python/app/connectors/core/registry/filters.py'
+      # The base connector decides the creator's token view and link the GitLab suite checks
+      # (test_gitlab_sim_authenticator.py).
+      - 'backend/python/app/connectors/core/base/connector/connector_service.py'
+      - 'backend/python/app/connectors/core/base/connector/source_user_listing.py'
+      - 'backend/python/app/connectors/core/base/connector/listed_authenticators.py'
       # Helpers outside tests/integration that the suites import.
       - 'backend/python/tests/conftest.py'
       - 'backend/python/tests/support/**'
@@ -206,6 +223,7 @@ on:
       - 'backend/python/tests/permissions/rewrite_kit.py'
       - 'backend/python/tests/permissions/kh_layer.py'
       - 'backend/python/tests/permissions/kh_worlds.py'
+      - 'backend/python/tests/permissions/kh_stub_worlds.py'
       - 'backend/python/tests/permissions/scenarios/**'
       - 'backend/python/tests/harness_replay/search.py'
       - 'backend/python/tests/harness_replay/world.py'
