@@ -2885,9 +2885,12 @@ describe('the reader check: who may see an answer', () => {
     it("an answer to a card read with no id reaches others only as answered; its sender gets it whole", async () => {
       type Row = ReaderRow & Record<string, unknown>
       const PICKS = 'User selections:\n1. "Which code word?" → CANARY-PICK-1'
-      const { _id: _a, ...dana } = question(PICKS)
+      const dana: Row = { ...question(PICKS) }
+      delete dana._id
       // A collaborator's turn as the harness stores it: by `senderId` alone.
-      const { _id: _b, authorUserId: _c, ...carol } = { ...question(PICKS), senderId: CAROL }
+      const carol: Row = { ...question(PICKS), senderId: CAROL }
+      delete carol._id
+      delete carol.authorUserId
       const rows: Row[] = [dana, carol]
       const w = world([])
       const perRecordView = async <M extends object>(list: M[]): Promise<M[]> => list

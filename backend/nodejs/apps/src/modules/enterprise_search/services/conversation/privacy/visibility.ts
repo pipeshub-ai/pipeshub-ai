@@ -6124,8 +6124,7 @@ const othersWithoutRunIds = <M extends object>(
   ownerId: string | undefined,
 ): M =>
   // A row that names nobody is its sender's turn, as the per-record view reads it.
-  rowAuthorOf(row as ReaderRow, turnOwnerOf(row as ReaderRow, ownerId)) ===
-  viewerId
+  rowAuthorOf(row, turnOwnerOf(row, ownerId)) === viewerId
     ? view
     : (withoutRunIds(view as unknown as Plain) as unknown as M);
 
