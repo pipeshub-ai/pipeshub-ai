@@ -565,13 +565,26 @@ def test_a_chunk_is_not_priced_by_what_a_listing_taught() -> None:
 
 
 def test_a_finished_chunk_teaches_its_per_want_wait() -> None:
-    """A host three times slower than the prior: one finished chunk (9,333 wants, first byte at 11.5 s) prices a 50,000-want
-    chunk at what it showed per want, not at the prior."""
+    """A host three times slower than the prior: after the sync's listing (first byte 0.4 s), one finished chunk (9,333 wants,
+    first byte at 11.5 s) prices a 50,000-want chunk at what it showed per want beyond that latency, not at the prior."""
     rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch(kind="listing", first_progress_s=0.4, elapsed_s=1.6, units=23_662, bytes_received=800_000))
     observe_fetch(rates, chunk_fetch(first_progress_s=11.5, elapsed_s=20.0, units=9_333))
-    per_want = 11.5 / 9_333
+    per_want = (11.5 - 0.4) / 9_333
     assert first_byte_limit_s(rates, 50_000, kind="chunk") >= SLACK * per_want * 50_000
-    assert "first_byte_per_unit_s" not in rates.to_dict(), "a chunk taught the listing's per-entry wait"
+    assert first_byte_limit_s(rates, 50_000, kind="chunk") > first_byte_limit_s(ObservedRates(), 50_000, kind="chunk")
+    assert len(rates.to_dict()["first_byte_per_unit_s"]) == 1, "a chunk taught the listing's per-entry wait"
+
+
+def test_small_finished_chunks_teach_latency_not_a_per_want_wait() -> None:
+    """Three 1-want chunks whose first byte (0.13 s) is round trip, not pack build: divided by one want it would have priced a
+    silent 9,333-want chunk at about 2,400 s a kill. The wait beyond the fastest first byte is zero, so the prior prices it."""
+    rates = ObservedRates()
+    for _ in range(3):
+        observe_fetch(rates, chunk_fetch(first_progress_s=0.13, elapsed_s=0.2, units=1))
+    assert first_byte_limit_s(rates, 9_333, kind="chunk") == pytest.approx(SLACK * 12.5)
+    grown = fetch_limits(rates, units=9_333, expected_bytes=9_333 * 2**20, key="run_bps", factor=4.0, kind="chunk").first_byte_s
+    assert grown <= 4 * SLACK * 12.5, grown
 
 
 def test_rates_saved_before_the_per_want_key_price_listings_as_before_and_chunks_at_the_prior() -> None:

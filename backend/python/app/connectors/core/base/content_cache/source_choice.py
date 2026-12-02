@@ -345,14 +345,13 @@ def observe_fetch(observed: ObservedRates, fetch: FetchObservation) -> None:
     if fetch.first_progress_s is not None:
         fastest = observed.estimate("connect_s", fetch.first_progress_s, 0.0)
         observed.observe("connect_s", fetch.first_progress_s)
+        if fetch.units > 0:
+            # the wait beyond the fastest first byte seen before (a full sync's listing, so a first chunk teaches its pack build):
+            # a small chunk's first byte is latency, and divided by a handful of wants it would price every later chunk
+            per_unit = max(0.0, fetch.first_progress_s - fastest) / fetch.units
+            observed.observe("first_byte_per_want_s" if fetch.kind == "chunk" else "first_byte_per_unit_s", per_unit)
         if fetch.kind == "chunk":
             observed.observe("build_s", 0.0)
-            if fetch.units > 0:
-                # the pack build is proportional to the wants: the whole first byte over them, nothing subtracted (the first
-                # chunk would otherwise teach zero)
-                observed.observe("first_byte_per_want_s", fetch.first_progress_s / fetch.units)
-        elif fetch.units > 0:
-            observed.observe("first_byte_per_unit_s", max(0.0, fetch.first_progress_s - fastest) / fetch.units)
     fixed_work_s = observed.estimate("after_first_byte_s", 0.0, 0.0)  # the fastest seen before this fetch
     if fetch.first_progress_s is not None:
         observed.observe("after_first_byte_s", max(0.0, fetch.elapsed_s - fetch.first_progress_s))

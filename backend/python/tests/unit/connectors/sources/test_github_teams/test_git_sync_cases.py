@@ -452,6 +452,54 @@ async def test_a_silent_host_costs_bounded_seconds_across_syncs_then_its_files_a
     assert repos.git.key_of(rig.source.repo().id) not in repos.git._stalled_syncs
 
 
+async def test_a_sync_whose_chunks_stalled_is_recovered_by_git_at_the_next_sync_with_no_rest(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.connectors.core.base.content_cache.content_fetch import (
+        ChunkResult,
+        ContentCache,
+    )
+    from harness_core.repos import git_cli
+
+    repos, _ = rig.repos()
+    real = ContentCache.fetch_chunk
+
+    async def silent(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
+
+    monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
+    assert await repos._full_sync(rig.source.repo(), rig.source.head()) is False
+    assert repos.git.stats.deferred == 150 and repos.git.stats.persisted == 0
+    monkeypatch.setattr(ContentCache, "fetch_chunk", real)
+    assert await repos._full_sync(rig.source.repo(), rig.source.head()) is True
+    assert repos.git.stats.source == "git" and repos.git.stats.rest == 0 and repos.git.stats.persisted == 150
+    assert not repos.git._stalled_syncs
+
+
+async def test_a_silent_delta_fetch_leaves_the_next_plan_at_its_own_price(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The delta path defers a stalled chunk too (REST reads its files at index time); its kills must not leave the next full
+    sync's chunks starting at four times their price."""
+    from app.connectors.core.base.content_cache.content_fetch import (
+        ChunkResult,
+        ContentCache,
+    )
+    from harness_core.repos import git_cli
+
+    repos, _ = rig.repos()
+    g = repos.git
+
+    async def git_is_cheaper(*_a: object, **_k: object) -> object:
+        return SimpleNamespace(source=SimpleNamespace(value="git"))
+
+    async def silent(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
+
+    monkeypatch.setattr(g, "_price", git_is_cheaper)
+    monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
+    assert await g.delta_content(rig.source.repo(), {"a.py": "a" * 40, "b.py": "b" * 40}, rig.source.head()) == {}
+    assert g._stall_factor.get("chunk", 1.0) == 1.0
+
+
 @pytest.mark.parametrize("failure", ["admission:", "stopped:", "not_our_ref:again"])
 async def test_memory_or_stop_deferrals_never_switch_a_repository_to_rest(
     rig: SyncRig, monkeypatch: pytest.MonkeyPatch, failure: str,

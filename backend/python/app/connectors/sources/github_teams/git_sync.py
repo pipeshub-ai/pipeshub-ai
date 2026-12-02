@@ -1320,6 +1320,8 @@ class GitSync:
             async with contextlib.aclosing(steps):
                 async for step in steps:
                     await self._gate(run, watchdog)
+                    if step.kind is StepKind.DEFERRED and step.failure.startswith("stalled:"):
+                        self._stall_factor.pop("chunk", None)  # as in a full sync: the next plan starts at its own price
                     for sha, size in step.sizes.items():
                         for path in by_sha[sha]:
                             sizes[path] = size
