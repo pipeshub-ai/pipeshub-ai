@@ -34,7 +34,7 @@ for rnd in range(3):
     c, s = login(email, base=NODE); T = s['accessToken']
     lo = req(NODE2, 'POST', '/api/v1/userAccount/logout/manual', {}, T)[0]
     c, s2 = login(email, base=NODE)
-    ok = lo == 200 and c == 200 and state(s2['accessToken'], s2['refreshToken'])[:3] == (200, 200, 200)
+    ok = lo == 200 and c == 200 and tuple(state(s2['accessToken'], s2['refreshToken'])) == (200, 200, 200, 200)
     bad += 0 if ok else 1
     log(f'(B{rnd}) signed in on instance 1, logout on instance 2 -> {lo}; immediate re-sign-in {c}: works on both instances and Python: {ok}')
     time.sleep(1)
