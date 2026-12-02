@@ -64,6 +64,8 @@ export const SkillsApi = {
     }
     const { data } = await apiClient.put(`${BASE_URL}/${encodeURIComponent(name)}`, payload, {
       headers,
+      // The editor shows its own conflict warning with a Reload action.
+      suppressErrorToast: isSkillConflictError,
     });
     return data;
   },
@@ -229,7 +231,10 @@ export const SkillsApi = {
 /** PUT /skills/:name 409 whose body carries `currentUpdatedAt` — a concurrent edit, not a name clash. */
 export function isSkillConflictError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
-  const response = (error as { response?: { status?: number; data?: { detail?: unknown } } }).response;
+  type Response = { status?: number; data?: { detail?: unknown } };
+  const loose = error as { response?: Response; originalError?: { response?: Response } };
+  // apiClient rejects with a ProcessedError, which keeps the HTTP response on `originalError`.
+  const response = loose.originalError?.response ?? loose.response;
   if (response?.status !== 409) return false;
   const detail = response.data?.detail;
   return Boolean(detail && typeof detail === 'object' && detail !== null && 'currentUpdatedAt' in detail);
