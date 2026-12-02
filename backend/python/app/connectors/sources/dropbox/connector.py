@@ -1,6 +1,7 @@
 import asyncio
 import mimetypes
 import re
+import time
 import uuid
 
 # from datetime import datetime
@@ -136,6 +137,8 @@ from app.utils.streaming import create_stream_record_response, stream_content
 # How many members a delete's existence check asks: it runs only when the reporting
 # member no longer sees the item, so it stays a handful of calls.
 _MAX_MEMBERS_TO_ASK = 5
+# How long a limited connector keeps its read of the limit, and of a creator who is not a team member, before reading again.
+_LOOKUP_TTL_S = 300.0
 # Members tried in turn for a stream; each costs one temporary-link call on a user-facing request.
 _MAX_STREAM_CANDIDATES = 25
 # Sync point holding the nested shared folders the last complete run planned.
@@ -755,13 +758,19 @@ class DropboxConnector(BaseConnector):
 
     async def _limited(self) -> bool:
         """Whether this connector is limited to its creator (``accessLimit``): it then stores no grants or app users
-        while unlicensed, so the graph names nobody to read a file as. A failed read answers no: the file is then not
-        read as anyone, as before."""
+        while unlicensed, so the graph names nobody to read a file as. Read at most once per ``_LOOKUP_TTL_S``, not on
+        every download. A failed read answers no: the file is then not read as anyone, as before."""
+        now = time.monotonic()
+        cached = self.__dict__.get("_limited_read")
+        if cached and now - cached[0] < _LOOKUP_TTL_S:
+            return cached[1]
         try:
-            return bool(await self.data_entities_processor.get_access_limit(self.connector_id))
+            limited = bool(await self.data_entities_processor.get_access_limit(self.connector_id))
         except Exception as e:
             self.logger.warning(f"Could not read whether connector {self.connector_id} is limited: {e}")
             return False
+        self.__dict__["_limited_read"] = (now, limited)
+        return limited
 
     async def _members_for_limited(self, record: Record) -> list[str]:
         """Whom a limited connector reads a file as: in a member's own folder, that member (the one the sync read it
@@ -773,15 +782,19 @@ class DropboxConnector(BaseConnector):
         return [creator] if creator else []
 
     async def _creator_member_id(self) -> str | None:
-        """The active team member whose email is the connector creator's, or None. Found once per connector object;
-        a miss is looked up again next time, since the creator may join the team or be reactivated."""
+        """The active team member whose email is the connector creator's (in this org), or None. A hit is kept for the
+        connector object; a miss for ``_LOOKUP_TTL_S``, then it is looked up again, since the creator may join the
+        team or be reactivated. A failed read of the creator or of Dropbox raises."""
         if "_creator_member" in self.__dict__:
             return self.__dict__["_creator_member"]
+        missed = self.__dict__.get("_creator_missed_at")
+        if missed is not None and time.monotonic() - missed < _LOOKUP_TTL_S:
+            return None
         from dropbox.team import UserSelectorArg
 
         member_id: str | None = None
-        creator = await self.data_entities_processor.get_app_creator_user(self.connector_id)
-        email = getattr(creator, "email", None)
+        creator = await self.data_entities_processor.get_connector_creator(self.connector_id)
+        email = (creator or {}).get("email")
         if email:
             response = await self.data_source.team_members_get_info([UserSelectorArg.email(email)])
             if not response.success:
@@ -794,6 +807,8 @@ class DropboxConnector(BaseConnector):
                     member_id = profile.team_member_id
         if member_id:
             self.__dict__["_creator_member"] = member_id
+        else:
+            self.__dict__["_creator_missed_at"] = time.monotonic()
         return member_id
 
     async def _process_dropbox_items_generator(

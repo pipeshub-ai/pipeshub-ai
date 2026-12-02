@@ -202,10 +202,13 @@ async def test_a_subclass_that_replaces_initialize_still_reads_the_licence() -> 
 
 
 @pytest.mark.asyncio
-async def test_a_licensed_install_reads_no_connector() -> None:
-    proc, _ = _gate_processor(LICENSED)
+@pytest.mark.parametrize("app", [_app("S3"), _app("JIRA", "personal")])
+async def test_an_exempt_connector_writes_without_reading_the_licence(app: dict) -> None:
+    # A licence store outage must not stop a connector the gate never limits.
+    proc, _ = _gate_processor(UNLICENSED, app)
+    proc.config_service.get_config = AsyncMock(side_effect=ConnectionError("config store down"))
     assert await proc.skips_permission_writes(CONNECTOR) is False
-    proc.data_store_provider.graph_provider.get_document.assert_not_awaited()
+    proc.config_service.get_config.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -390,7 +393,7 @@ async def test_a_stored_record_group_keeps_its_access_rule() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_permission_update_moves_the_record_but_leaves_its_access() -> None:
+async def test_a_permission_update_leaves_the_records_access() -> None:
     proc, tx_store = _gate_processor(UNLICENSED)
     tx_store.get_edges_from_node.return_value = [{"_to": "recordGroups/g1"}]
     tx_store.replace_record_permissions = AsyncMock()
@@ -476,6 +479,67 @@ async def test_an_issue_keeps_its_stored_access_group_and_rule() -> None:
     proc._keep_access_group.assert_awaited_once()
     proc._apply_access_group.assert_not_awaited()
     assert written == [AccessRule.RESTRICTED]
+
+
+@pytest.mark.asyncio
+async def test_a_record_that_moves_while_unlicensed_stops_inheriting_its_old_parent() -> None:
+    """A later licensed sync sees the new parent as stored and would never remove the edge to the old one; no edge
+    to the new parent is written while unlicensed."""
+    proc, tx_store = _gate_processor(UNLICENSED)
+    old_parent, new_parent = _make_record(external_record_id="p-old"), _make_record(external_record_id="p-new")
+    old_parent.id, new_parent.id = "rec-old", "rec-new"
+    tx_store.get_record_by_external_id = AsyncMock(
+        side_effect=lambda connector_id, external_id: {"p-old": old_parent, "p-new": new_parent}[external_id])
+    existing = _make_record(parent_external_record_id="p-old")
+    existing.id = "rec-1"
+    record = _make_record(parent_external_record_id="p-new")
+    record.id = "rec-1"
+
+    await proc._handle_parent_record(record, tx_store, existing)
+
+    tx_store.delete_inherit_permissions_relation_record.assert_awaited_once_with("rec-1", "rec-old")
+    tx_store.create_inherit_permissions_relation_record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_issue_moved_while_unlicensed_keeps_its_held_level_seen() -> None:
+    """Filed in another project now, it names no level, and the level group it still inherits counts as seen, so the
+    unlink after a full sync does not drop that level's grants."""
+    from app.models.entities import TicketRecord
+
+    proc, tx_store = _gate_processor(UNLICENSED)
+    assert await proc.skips_permission_writes(CONNECTOR) is True
+    stored = _make_record()
+    stored.id, stored.record_group_id = "rec-1", "project-old"
+    tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
+    tx_store.get_edges_from_node = AsyncMock(return_value=[{"_to": "recordGroups/level-1"}, {"_to": "recordGroups/project-old"}])
+    tx_store.get_record_group_by_external_id = AsyncMock(return_value=MagicMock(id="project-new"))
+    proc._note_full_sync_seen = MagicMock()
+    issue = TicketRecord(
+        org_id="org-1", external_record_id="ext-1", record_name="JIRA-1", origin="CONNECTOR",
+        connector_name=Connectors.JIRA, connector_id=CONNECTOR, record_type="TICKET", version=1,
+        mime_type="text/plain", external_record_group_id="PROJ-NEW",
+    )
+
+    await proc._keep_access_group(issue, tx_store)
+
+    assert issue.access_group_external_id == ""
+    proc._note_full_sync_seen.assert_called_once_with(CONNECTOR, CollectionNames.RECORD_GROUPS.value, "level-1")
+
+
+@pytest.mark.asyncio
+async def test_memberships_are_not_replaced_after_a_run_that_skipped_one() -> None:
+    """Licensed again before the full sync ended: a membership skipped earlier in the run is missing from the list,
+    so the stored members stay."""
+    proc, tx_store = _gate_processor(LICENSED)
+    proc._permissions_skipped = {CONNECTOR}
+    run = MagicMock(group_memberships={"g1": {"u1": ("s1", "a@x.com")}}, groups_members_unsure=set(),
+                    groups_written_without_members=set())
+
+    await proc.finish_full_sync_memberships(CONNECTOR, run)
+
+    tx_store.replace_edges_to.assert_not_awaited()
+    tx_store.get_nodes_by_filters.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -727,7 +791,10 @@ def _registry(licence: object, documents: list[dict]) -> tuple[ConnectorRegistry
 
 
 @pytest.mark.asyncio
-async def test_the_startup_sweep_limits_every_unlicensed_company_wide_connector(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_startup_sweep_limits_every_unlicensed_company_wide_connector(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger=_LOG.name)
     written: list[tuple[str, AccessLimit]] = []
 
     async def record(self: DataSourceEntitiesProcessor, connector_id: str, limit: AccessLimit) -> None:
@@ -751,6 +818,7 @@ async def test_the_startup_sweep_limits_every_unlicensed_company_wide_connector(
     await registry._limit_unlicensed_connectors("org-1", docs)
 
     assert written == [("jira", AccessLimit.CREATOR), ("conf", AccessLimit.CREATOR)]
+    assert "3 company-wide connector(s) limited (accessLimit), 1 failed" in caplog.text
     graph = (await container.data_store()).graph_provider
     graph.kh_scope_mark_changed.assert_awaited_once_with("done")  # limited already: refreshed, not written
 
