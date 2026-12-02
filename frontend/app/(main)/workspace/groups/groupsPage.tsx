@@ -6,6 +6,8 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import { Flex, Text, Badge } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { useNewestRequest } from '@/lib/hooks/use-newest-request';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { formatDate } from '@/lib/utils/formatters';
@@ -105,7 +107,7 @@ function GroupsPageContent() {
       setGroups(result.groups, result.totalCount);
     } catch (err: unknown) {
       if (isStale()) return;
-      const message = err instanceof Error ? err.message : 'Failed to load groups';
+      const message = getUserFacingErrorMessage(err, 'Failed to load groups');
       setError(message);
     } finally {
       if (!isStale()) setLoading(false);
@@ -393,12 +395,8 @@ function GroupsPageContent() {
                 duration: 3000,
               });
               fetchGroups();
-            } catch {
-              addToast({
-                variant: 'error',
-                title: t('workspace.groups.actions.deleteError', 'Failed to delete group'),
-                duration: 5000,
-              });
+            } catch (error) {
+              toastApiFailure(error, t('workspace.groups.actions.deleteError', 'Failed to delete group'));
             }
           },
         },

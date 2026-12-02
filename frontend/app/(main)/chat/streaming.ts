@@ -738,8 +738,8 @@ function applyAskUserQuestionSse(
  */
 /** What a turn's failure before its first frame is to a card's send (CARDFAIL): by its HTTP status and code. */
 export function sendFailureOfError(error: unknown): SendFailure {
-  if (error instanceof DurableAdmissionError) return sendFailureOf(error.status, error.code);
-  if (error instanceof StreamError) return sendFailureOf(error.status, error.code ?? null);
+  if (error instanceof DurableAdmissionError) return sendFailureOf(error.status, error.code, error.serverMessage);
+  if (error instanceof StreamError) return sendFailureOf(error.status, error.code ?? null, error.serverText ? error.message : null);
   return sendFailureOf(undefined, null);
 }
 
