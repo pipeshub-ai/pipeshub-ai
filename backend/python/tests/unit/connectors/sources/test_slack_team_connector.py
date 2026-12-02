@@ -82,6 +82,10 @@ def _make_connector():
     c._channel_list_failed = False
     c._resilience_loaded = True
     c._resilience = None
+    # Read by the authenticator removal pass at the start of run_sync.
+    c.scope = "team"
+    c.created_by = None
+    c._authenticator_permission = None
 
     return c
 
@@ -2211,6 +2215,48 @@ class TestSyncUsersAndCachesBasic:
         c.data_entities_processor.on_new_app_users.assert_awaited()
         assert c.user_id_to_email_cache.get("U10") == "amy@corp.test"
         assert c.user_id_to_name_cache.get("U10") == "Amy"
+
+    @pytest.mark.asyncio
+    async def test_an_empty_page_that_points_further_is_read_past(self) -> None:
+        # Slack can answer a page with no members and still point further; the users after it are read.
+        from app.connectors.core.base.connector.source_user_listing import Presence
+        from app.connectors.sources.slack.team.connector import SlackConnector
+
+        c = _connector_pipeline_ready()
+        c._full_sync_read_failed = False
+        member = {"id": "U10", "name": "amy", "is_bot": False, "profile": {"email": "amy@corp.test", "real_name": "Amy"}}
+        ds = MagicMock()
+        ds.users_list = AsyncMock(side_effect=[
+            MagicMock(success=True, data={"members": [], "response_metadata": {"next_cursor": "c1"}}),
+            MagicMock(success=True, data={"members": [member], "response_metadata": {"next_cursor": ""}}),
+        ])
+        with patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds):
+            await c._sync_users()
+
+        assert [call.kwargs.get("cursor") for call in ds.users_list.await_args_list] == [None, "c1"]
+        assert c.user_id_to_email_cache.get("U10") == "amy@corp.test"
+        assert c._users_read_failed is False and c._full_sync_read_failed is False
+        assert c._user_listing.presence("amy@corp.test") is Presence.PRESENT
+        assert c._user_listing.is_cut is False
+
+    @pytest.mark.asyncio
+    async def test_empty_pages_that_point_back_to_themselves_are_a_failed_read(self) -> None:
+        # Otherwise the workspace_member role would be written, or unlinked as unseen, from a short read.
+        from app.connectors.sources.slack.team.connector import SlackConnector
+
+        c = _connector_pipeline_ready()
+        c._full_sync_read_failed = False
+        ds = MagicMock()
+        ds.users_list = AsyncMock(side_effect=[
+            MagicMock(success=True, data={"members": [], "response_metadata": {"next_cursor": "c1"}}),
+            MagicMock(success=True, data={"members": [], "response_metadata": {"next_cursor": "c1"}}),
+        ])
+        with patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds):
+            await c._sync_users()
+
+        assert ds.users_list.await_count == 2
+        assert c._users_read_failed is True and c._full_sync_read_failed is True
+        assert c._user_listing.is_cut is True
 
     @pytest.mark.asyncio
     async def test_sync_users_list_failure_stops_quietly(self):

@@ -722,8 +722,8 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def get_template(self, template_id: str, user_id: str, transaction: str | None=None) -> dict | None:
-        """Get a template by ID with user permissions"""
+    async def get_template(self, template_id: str, user_id: str, transaction: str | None=None, *, raise_on_error: bool = False) -> dict | None:
+        """The template with the user's access, or None (not there, deleted, no grant). A failed read answers the same unless ``raise_on_error``, which raises the store's error."""
         pass
 
     @abstractmethod
@@ -732,8 +732,8 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def get_all_agent_templates(self, user_id: str, transaction: str | None=None) -> list[dict]:
-        """The live templates the user reaches by their own grant or a team's, with their access."""
+    async def get_all_agent_templates(self, user_id: str, transaction: str | None=None, *, raise_on_error: bool = False) -> list[dict]:
+        """The live templates the user reaches by their own grant or a team's, with their access. A failed read answers ``[]`` unless ``raise_on_error``, which raises the store's error."""
         pass
 
     @abstractmethod
@@ -749,8 +749,8 @@ class IGraphDBProvider(ABC):
     @abstractmethod
     async def get_all_agents(self, user_id: str, org_id: str, page: int | None=None, limit: int | None=None, search: str | None=None,
                              sort_by: str | None=None, sort_order: str | None=None, is_deleted: bool=False,  # noqa: FBT001, FBT002 - positional, as the stores take it
-                             transaction: str | None=None) -> list[dict] | dict[str, Any]:
-        """The agents the user reaches (own grant or the org's share), searched, sorted and paged (``{agents, totalItems}`` with ``page`` and ``limit``)."""
+                             transaction: str | None=None, *, raise_on_error: bool = False) -> list[dict] | dict[str, Any]:
+        """The agents the user reaches (own grant or the org's share), searched, sorted and paged (``{agents, totalItems}`` with ``page`` and ``limit``). A failed read answers ``[]`` unless ``raise_on_error``, which raises the store's error."""
         pass
 
     @abstractmethod
@@ -5979,6 +5979,20 @@ class IGraphDBProvider(ABC):
         """Remove the authenticated-as link for a connector instance. True if one existed."""
         pass
 
+    async def remove_listed_authenticator_links(self, app_types: list[str]) -> tuple[list[dict], list[str]]:
+        """Remove, in every org (external ones too), the authenticated-as link of each connector instance whose app type is in
+        ``app_types`` and whose link is wrong: the user it hangs off is listed by the connector as one of the source's own users
+        (a source-user relation to the app with a source id, not an external collaborator), or the link points at that user
+        itself. A link of a user the connector does not list stays. Needs a system context. Answers the links removed,
+        ``{"connectorId", "org", "user", "selfLink"}`` each (``user``: the key of the user the link hung off; ``selfLink``: it
+        pointed at that user, which does not show the source lists them), and the ids of the orgs whose removal failed (the links removed in the other orgs stay
+        removed, so the caller still drops their caches).
+
+        A store whose reads are not bound to an org makes one pass over the link collection, so the cost grows with the number
+        of links and not with orgs times apps; a store whose statements are bound to one org makes one statement per org.
+        """
+        raise NotImplementedError
+
     @abstractmethod
     async def ensure_all_team_with_users(self, org_id: str) -> None:
         """
@@ -7795,7 +7809,7 @@ class IGraphDBProvider(ABC):
 
     @abstractmethod
     async def get_agent(
-        self, agent_id: str, org_id: str | None = None, transaction: str | None = None
+        self, agent_id: str, org_id: str | None = None, transaction: str | None = None, *, raise_on_error: bool = False
     ) -> dict | None:
         """
         Fetch the complete agent document with linked graph data.
@@ -7812,6 +7826,8 @@ class IGraphDBProvider(ABC):
                          agent, ensuring the flag is never incorrectly ``False``
                          when the caller does not carry an org scope token.
             transaction: Optional transaction ID.
+            raise_on_error: Raise the store's error when the read fails, instead
+                         of answering ``None`` (pass it when ``None`` becomes a 404).
 
         Returns:
             Dict containing the agent document merged with ``toolsets``,
@@ -7822,7 +7838,7 @@ class IGraphDBProvider(ABC):
 
     @abstractmethod
     async def check_agent_permission(
-        self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None
+        self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None, *, raise_on_error: bool = False
     ) -> dict | None:
         """
         Lightweight permission check: returns the caller's access rights on an
@@ -7841,6 +7857,8 @@ class IGraphDBProvider(ABC):
             org_id:   The organisation key.
             transaction: Optional transaction ID; a check before a write in a
                          transaction reads the grants as that transaction sees them.
+            raise_on_error: Raise the store's error when the read fails, instead
+                         of answering ``None`` ("no access").
 
         Returns:
             Dict with keys ``{user_role, can_edit, can_delete, can_share,
@@ -8206,7 +8224,7 @@ class IGraphDBProvider(ABC):
         if not ids:
             return RefAccess()
         try:
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True)
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             user_key = (user or {}).get("id") or (user or {}).get("_key") or ""
             rows = await self._ref_link_rows(ids)
         except NotImplementedError:
@@ -8979,7 +8997,7 @@ class IGraphDBProvider(ABC):
         if not asked:
             return set()
         try:
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True)
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
         except Exception as exc:
             raise PermissionVerificationUnavailableError() from exc
         user_key = (user or {}).get("id") or (user or {}).get("_key")
@@ -9035,7 +9053,7 @@ class IGraphDBProvider(ABC):
         if not asked:
             return {}
         try:
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True)
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
         except Exception as exc:
             raise PermissionVerificationUnavailableError() from exc
         user_key = (user or {}).get("id") or (user or {}).get("_key")
