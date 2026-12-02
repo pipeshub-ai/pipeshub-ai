@@ -5519,6 +5519,7 @@
         "toggleError": "Nepodařilo se aktualizovat dostupnost dovednosti",
         "deleted": "Dovednost \"{{name}}\" byla smazána",
         "deleteError": "Nepodařilo se smazat dovednost",
+        "deleteInUse": "Je přiřazen k: {{names}}. Smažte ho znovu, aby se od nich odebral, nebo ho místo toho označte jako zastaralý.",
         "imported": "Dovednost \"{{name}}\" byla importována",
         "importError": "Nepodařilo se importovat dovednost",
         "resourceAdded": "Zdrojový soubor byl přidán",

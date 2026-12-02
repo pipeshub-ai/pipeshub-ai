@@ -5853,6 +5853,7 @@
         "toggleError": "Skill की उपलब्धता अपडेट नहीं हो सकी",
         "deleted": "Skill \"{{name}}\" हटाई गई",
         "deleteError": "Skill हटाई नहीं जा सकी",
+        "deleteInUse": "यह इन्हें सौंपी गई है: {{names}}. उनसे हटाने के लिए इसे फिर से डिलीट करें, या इसके बजाय इसे deprecate करें।",
         "imported": "Skill \"{{name}}\" आयात की गई",
         "importError": "Skill आयात नहीं की जा सकी",
         "resourceAdded": "संसाधन जोड़ा गया",
