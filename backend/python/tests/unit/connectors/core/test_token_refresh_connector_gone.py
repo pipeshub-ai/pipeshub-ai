@@ -9,6 +9,7 @@ import pytest
 from app.connectors.core.base.token_service.oauth_service import OAuthToken
 from app.connectors.core.base.token_service.token_refresh_service import (
     ConnectorGoneError,
+    CredentialRemovedError,
     TokenRefreshService,
 )
 
@@ -36,8 +37,8 @@ class TestGuardedPersist:
     async def test_persist_refuses_when_config_missing(self) -> None:
         svc = _service(saved=None)
 
-        with pytest.raises(ConnectorGoneError):
-            await svc._persist_refreshed_credentials("c1", KEY, _token())
+        with pytest.raises(CredentialRemovedError):
+            await svc._persist_refreshed_credentials("c1", KEY, _token(), SAVED["credentials"])
 
         svc.configuration_service.set_config.assert_not_awaited()
         svc.configuration_service.get_config.assert_awaited_with(KEY, use_cache=False, raise_on_error=True)
@@ -48,7 +49,7 @@ class TestGuardedPersist:
         svc = _service(saved=dict(SAVED), apps=[app])
 
         with pytest.raises(ConnectorGoneError):
-            await svc._persist_refreshed_credentials("c1", KEY, _token())
+            await svc._persist_refreshed_credentials("c1", KEY, _token(), SAVED["credentials"])
 
         svc.configuration_service.set_config.assert_not_awaited()
 
@@ -57,7 +58,7 @@ class TestGuardedPersist:
         svc = _service(saved=dict(SAVED), apps=[{"id": "c1"}, None, None])
 
         with pytest.raises(ConnectorGoneError):
-            await svc._persist_refreshed_credentials("c1", KEY, _token())
+            await svc._persist_refreshed_credentials("c1", KEY, _token(), SAVED["credentials"])
 
         svc.configuration_service.set_config.assert_awaited_once()
         svc.configuration_service.delete_config.assert_awaited_once_with(KEY)
@@ -69,7 +70,7 @@ class TestGuardedPersist:
         svc = _service(saved=dict(SAVED), apps=[{"id": "c1"}, deleting, deleting])
 
         with pytest.raises(ConnectorGoneError):
-            await svc._persist_refreshed_credentials("c1", KEY, _token())
+            await svc._persist_refreshed_credentials("c1", KEY, _token(), SAVED["credentials"])
 
         stored = svc.configuration_service.set_config.await_args.args[1]
         assert stored["auth"] == SAVED["auth"] and stored["credentials"]["refresh_token"] == "rt-new"
@@ -79,7 +80,7 @@ class TestGuardedPersist:
     async def test_persist_saves_into_a_live_connector(self) -> None:
         svc = _service(saved=dict(SAVED))
 
-        await svc._persist_refreshed_credentials("c1", KEY, _token())
+        await svc._persist_refreshed_credentials("c1", KEY, _token(), SAVED["credentials"])
 
         stored = svc.configuration_service.set_config.await_args.args[1]
         assert stored["auth"] == SAVED["auth"]
@@ -92,7 +93,7 @@ class TestGuardedPersist:
         svc.configuration_service.get_config = AsyncMock(side_effect=[ConnectionError("kv down"), dict(SAVED)])
 
         with patch(f"{MODULE}.asyncio.sleep", new=AsyncMock()):
-            await svc._persist_refreshed_credentials("c1", KEY, _token())
+            await svc._persist_refreshed_credentials("c1", KEY, _token(), SAVED["credentials"])
 
         svc.configuration_service.set_config.assert_awaited_once()
 
@@ -101,7 +102,7 @@ class TestGuardedPersist:
         svc = _service(saved=dict(SAVED), apps=[ConnectionError("graph down"), {"id": "c1"}, {"id": "c1"}])
 
         with patch(f"{MODULE}.asyncio.sleep", new=AsyncMock()):
-            await svc._persist_refreshed_credentials("c1", KEY, _token())
+            await svc._persist_refreshed_credentials("c1", KEY, _token(), SAVED["credentials"])
 
         svc.configuration_service.set_config.assert_awaited_once()
         svc.configuration_service.delete_config.assert_not_awaited()
@@ -119,7 +120,9 @@ class TestRefreshWritesOnlyThroughTheGuard:
         with patch(f"{MODULE}.carry_oauth_url_settings"), patch(f"{MODULE}.pin_oauth_urls"), \
              patch(f"{MODULE}.get_oauth_config", return_value=MagicMock()), \
              patch("app.connectors.core.base.token_service.oauth_service.OAuthProvider", return_value=provider):
-            token = await svc._perform_token_refresh_locked("c1", "Jira", "rt-old", MagicMock())
+            lock = MagicMock()
+            lock.ensure_held = AsyncMock()
+            token = await svc._perform_token_refresh_locked("c1", "Jira", "rt-old", MagicMock(), lock)
 
         assert token.access_token == "at-new"
         provider.refresh_access_token.assert_awaited_once_with("rt-old", persist=False)
