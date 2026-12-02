@@ -52,7 +52,11 @@ import {
   ForbiddenError,
   ServiceUnavailableError,
 } from '../../../../src/libs/errors/http.errors';
-import { serverFailureMessage } from '../../../../src/libs/errors/reader-friendly';
+import { isClientSafeError, serverFailureMessage } from '../../../../src/libs/errors/reader-friendly';
+import express from 'express';
+import type { AddressInfo } from 'net';
+import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware';
+import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context';
 import { useCommunitySignInLists } from '../../../helpers/sign-in-lists';
 import { stubGoogleIdTokenCheck } from '../../../helpers/google-id-token';
 
@@ -1570,22 +1574,66 @@ describe('UserAccountController', () => {
       );
     });
 
-    it('should return 500 when iamService.createOrg fails', async () => {
-      const req: any = {
-        body: {
-          contactEmail: 'admin@test.com',
-          registeredName: 'Test',
-          adminFullName: 'Admin',
-        },
-        user: {},
-      };
+    const CREATE_ORG_FAILED =
+      'Something went wrong while PipesHub tried to create the organisation. Please try again in a moment; if it keeps happening, ask your admin to check the services page.';
 
+    for (const [what, created] of [
+      ['no result', null],
+      ['a 2xx without the org', { statusCode: 200, data: undefined }],
+    ] as const) {
+      it(`throws a 502 in our words, and writes nothing itself, when IAM answers ${what}`, async () => {
+        const req: any = {
+          body: { contactEmail: 'admin@test.com', registeredName: 'Test', adminFullName: 'Admin' },
+          user: {},
+        };
+        sinon.stub(OrgAuthConfig, 'countDocuments').resolves(0);
+        mockIamService.createOrg.resolves(created);
+
+        const error = await controller.setUpAuthConfig(req, res).then(
+          () => expect.fail('should have thrown'),
+          (e: unknown) => e,
+        );
+
+        expect(error).to.be.instanceOf(BadGatewayError);
+        expect((error as BadGatewayError).message).to.equal(CREATE_ORG_FAILED);
+        expect(isClientSafeError(error as Error), 'marked as written for the reader').to.be.true;
+        expect(res.status.called).to.be.false;
+        expect(res.json.called).to.be.false;
+      });
+    }
+
+    it('reaches the client as the error envelope with a requestId, not a raw 500', async () => {
       sinon.stub(OrgAuthConfig, 'countDocuments').resolves(0);
-      mockIamService.createOrg.resolves(null);
+      sinon.stub(ErrorMiddleware as unknown as { logger: unknown }, 'logger').value(mockLogger);
+      mockIamService.createOrg.resolves({ statusCode: 200, data: undefined });
+      const app = express();
+      app.use(express.json(), requestContextMiddleware);
+      app.post('/api/v1/orgAuthConfig', (req: any, response, nextFn) => {
+        req.user = {};
+        controller.setUpAuthConfig(req, response).catch(nextFn);
+      });
+      app.use(ErrorMiddleware.handleError());
+      const server = app.listen(0, '127.0.0.1');
+      try {
+        await new Promise((resolve) => server.once('listening', resolve));
+        const reply = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/orgAuthConfig`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ contactEmail: 'admin@test.com', registeredName: 'Test', adminFullName: 'Admin' }),
+        });
+        const body = (await reply.json()) as { error?: { message?: string; requestId?: string }; message?: string };
 
-      await controller.setUpAuthConfig(req, res);
-
-      expect(res.status.calledWith(500)).to.be.true;
+        expect(reply.status).to.equal(502);
+        expect(body.error?.message).to.equal(CREATE_ORG_FAILED);
+        expect(body.error?.requestId).to.be.a('string').and.not.empty;
+        expect(body).to.not.have.property('message');
+        const lines = [...mockLogger.error.args, ...mockLogger.warn.args].filter(
+          (args: unknown[]) => args[0] === 'http.request.error',
+        );
+        expect(lines, 'one http.request.error line').to.have.length(1);
+      } finally {
+        server.close();
+      }
     });
   });
 

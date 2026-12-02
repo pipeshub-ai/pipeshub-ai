@@ -61,6 +61,7 @@ import { IamService } from '../services/iam.service';
 import { MailService } from '../services/mail.service';
 
 import {
+  BadGatewayError,
   BadRequestError,
   ConflictError,
   ForbiddenError,
@@ -969,8 +970,9 @@ export class UserAccountController {
       const result = await this.iamService.createOrg(orgData, '');
 
       if (!result?.data) {
-        res.status(500).json({ message: 'Internal server error' });
-        return;
+        throw markClientSafe(
+          new BadGatewayError(serverFailureMessage('create the organisation')),
+        );
       }
 
       const { _id: orgId, domain } = result.data;
