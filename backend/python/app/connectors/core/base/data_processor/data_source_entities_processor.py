@@ -6030,7 +6030,9 @@ class DataSourceEntitiesProcessor:
                                 "createdAtTimestamp": record_group.created_at,
                                 "updatedAtTimestamp": record_group.updated_at,
                             }
-                            if record_group.inherit_permissions:
+                            if id(record_group) in gated_groups:
+                                pass  # unlicensed: its inherit edge stays as stored
+                            elif record_group.inherit_permissions:
                                 await tx_store.batch_create_edges(
                                     [inherit_app_relation],
                                     collection=CollectionNames.INHERIT_PERMISSIONS.value,
@@ -6095,7 +6097,9 @@ class DataSourceEntitiesProcessor:
                             record_group.id, CollectionNames.RECORD_GROUPS.value,
                         )
 
-                        if record_group.inherit_permissions:
+                        if id(record_group) in gated_groups:
+                            pass  # unlicensed: its inherit edge stays as stored
+                        elif record_group.inherit_permissions:
                             inherit_relation = parent_relation.copy()
                             inherit_relation.pop("entityType", None)
 

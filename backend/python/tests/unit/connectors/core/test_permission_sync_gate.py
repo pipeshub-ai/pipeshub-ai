@@ -377,6 +377,32 @@ async def test_a_record_group_keeps_its_stored_grants_and_is_written() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("inherits", [True, False])
+async def test_a_record_group_keeps_its_stored_inherit_edges(inherits: bool) -> None:
+    """Neither an edge to its App (top level) nor to its parent group is written or removed while unlicensed."""
+    proc, tx_store = _gate_processor(UNLICENSED)
+    tx_store.get_record_group_by_external_id = AsyncMock(
+        side_effect=lambda **k: RecordGroup(id="rg-parent", external_group_id="parent", name="P", group_type="CONFLUENCE_SPACES",
+                                            connector_name=Connectors.CONFLUENCE, connector_id=CONNECTOR)
+        if k.get("external_id") == "parent" else None)
+    top = RecordGroup(external_group_id="g1", name="Space", group_type="CONFLUENCE_SPACES",
+                      connector_name=Connectors.CONFLUENCE, connector_id=CONNECTOR, inherit_permissions=inherits)
+    child = RecordGroup(external_group_id="g2", name="Sub", group_type="CONFLUENCE_SPACES", parent_external_group_id="parent",
+                        connector_name=Connectors.CONFLUENCE, connector_id=CONNECTOR, inherit_permissions=inherits)
+
+    await proc.on_new_record_groups([(top, None), (child, None)])
+
+    inherit = CollectionNames.INHERIT_PERMISSIONS.value
+    assert not [c for c in tx_store.batch_create_edges.await_args_list if c.kwargs.get("collection") == inherit]
+    assert not [c for c in tx_store.delete_edge.await_args_list
+                if inherit in (*c.args, *c.kwargs.values()) and CollectionNames.APPS.value not in (*c.args, *c.kwargs.values())]
+    assert not [c for c in tx_store.delete_edge.await_args_list
+                if c.kwargs.get("collection") == inherit]
+    assert [c for c in tx_store.batch_create_edges.await_args_list
+            if c.kwargs.get("collection") == CollectionNames.BELONGS_TO.value], "placement is still written"
+
+
+@pytest.mark.asyncio
 async def test_a_stored_record_group_keeps_its_access_rule() -> None:
     proc, tx_store = _gate_processor(UNLICENSED)
     tx_store.replace_edges_to = AsyncMock()
