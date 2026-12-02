@@ -1,4 +1,5 @@
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
+import { ConflictError } from '../../../libs/errors/http.errors';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { loadConfigurationManagerConfig } from '../config/config';
 import { configPaths } from '../paths/paths';
@@ -23,13 +24,17 @@ export type AiModelsCommit = (
   config: AIModelsConfig,
 ) => Promise<boolean>;
 
-/** Thrown when every compare-and-set attempt lost to a concurrent writer. */
-export class AiModelsConfigConflictError extends Error {
+export const AI_MODELS_SETTINGS_CHANGED =
+  'Someone else changed the AI model settings at the same time, so your change was not saved. Reload the page and save again.';
+
+/**
+ * Thrown when every compare-and-set attempt lost to a concurrent writer. The
+ * caller's change was not applied and saving again will apply it, so it is a
+ * 409, not a plain Error that the error middleware would answer as a 500.
+ */
+export class AiModelsConfigConflictError extends ConflictError {
   constructor() {
-    super(
-      'Failed to update AI models configuration due to persistent concurrent modification. Please try again.',
-    );
-    this.name = 'AiModelsConfigConflictError';
+    super(AI_MODELS_SETTINGS_CHANGED);
   }
 }
 

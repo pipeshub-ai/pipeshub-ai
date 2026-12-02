@@ -176,7 +176,9 @@ export default tseslint.config(
       'no-restricted-syntax': [
         'error',
         {
-          selector: "ThrowStatement > NewExpression[callee.name='Error']",
+          // `throw Error('...')` without `new` builds the same plain Error.
+          selector:
+            "ThrowStatement > :matches(NewExpression, CallExpression)[callee.name='Error']",
           message:
             'A plain Error becomes a 500 with the infrastructure sentence. Throw the HttpError subclass for the status (libs/errors/http.errors.ts), or disable this line with the reason when it is a server fault.',
         },

@@ -7,10 +7,12 @@ import {
   createSlackBotConfig,
   setCustomSystemPrompt,
   updateWebSearchSettings,
+  updateModelRoles,
   SLACK_BOT_SETTINGS_CHANGED,
   SYSTEM_PROMPTS_CHANGED,
   WEB_SEARCH_SETTINGS_CHANGED,
 } from '../../../../src/modules/configuration_manager/controller/cm_controller'
+import { AI_MODELS_SETTINGS_CHANGED } from '../../../../src/modules/configuration_manager/services/aiModelsConfig.repository'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context'
 import type { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service'
@@ -54,6 +56,7 @@ describe('Configuration manager: a save that keeps losing to another save is a 4
     app.post('/api/v1/configurationManager/slack-bot', createSlackBotConfig(store) as express.RequestHandler)
     app.put('/api/v1/configurationManager/prompts/system', setCustomSystemPrompt(store) as express.RequestHandler)
     app.patch('/api/v1/configurationManager/web-search/settings', updateWebSearchSettings(store) as express.RequestHandler)
+    app.put('/api/v1/configurationManager/ai-models/roles', updateModelRoles(store) as express.RequestHandler)
     app.use(ErrorMiddleware.handleError())
     server = http.createServer((req, res) => void app(req, res))
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -99,6 +102,13 @@ describe('Configuration manager: a save that keeps losing to another save is a 4
       path: '/api/v1/configurationManager/web-search/settings',
       body: { includeImages: true, maxImages: 3 },
       message: WEB_SEARCH_SETTINGS_CHANGED,
+    },
+    {
+      what: 'saving the AI model settings',
+      method: 'PUT',
+      path: '/api/v1/configurationManager/ai-models/roles',
+      body: { roles: {} },
+      message: AI_MODELS_SETTINGS_CHANGED,
     },
   ]
 
