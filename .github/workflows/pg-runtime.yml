@@ -46,6 +46,8 @@ on:
       # The page-limit un-index routine runs against the PostgreSQL graph in graph_db/postgres/test_unindex_record_pg.py.
       - 'backend/python/app/modules/indexing/unindex.py'
       - 'backend/python/app/modules/indexing/taxonomy_cleanup.py'
+      # The read-time connector-off filter runs against the PostgreSQL graph in graph_db/postgres/test_connector_off_filter_pg.py.
+      - 'backend/python/app/modules/indexing/connector_off_events.py'
       - 'backend/python/app/modules/transformers/graphdb.py'
       - 'backend/python/tests/support/unindex_world.py'
       - 'backend/python/app/models/entities.py'
