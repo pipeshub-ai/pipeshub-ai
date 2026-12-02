@@ -6,14 +6,17 @@ Handles automatic token refresh for OAuth connectors
 import asyncio
 import hashlib
 import logging
-import time
 import os
+import time
 import weakref
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
 from typing import Optional
 
-from app.config.configuration_service import ConfigurationService, delete_config_confirmed
+from app.config.configuration_service import (
+    ConfigurationService,
+    delete_config_confirmed,
+)
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthToken,

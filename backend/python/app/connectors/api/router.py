@@ -171,9 +171,9 @@ from app.connectors.core.sync.sync_runner import (
     sync_progress_is_stale,
     write_app_status,
 )
+from app.connectors.services.connector_delete_request import request_connector_delete
 from app.connectors.services.event_service import evict_cached_connector
 from app.connectors.services.kafka_service import KafkaService
-from app.connectors.services.connector_delete_request import request_connector_delete
 from app.connectors.services.reindex_events import build_reindex_event
 from app.connectors.services.vector_cleanup_events import (
     build_soft_delete_events,
