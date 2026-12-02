@@ -4,8 +4,9 @@
   repo; its pack files then move into ``content.git``. Presence and sizes are read only in ``content.git``
   (``show-index`` of the chunk's index, ``cat-file --batch-check``), never in a promisor repository.
 - ``fetch_plan`` resolves a plan: a disk breach or a refused want list halves the chunk, a sha the host calls "not our
-  ref" is dropped to REST and the rest retried once, and a blob absent after a good fetch goes to REST by sha. It
-  never calls a blob oversized: sizes are measured here and judged by the caller.
+  ref" is dropped to REST and the rest retried once, and a blob absent after a good fetch goes to REST by sha. A chunk
+  killed for time is retried once, then halved while its first byte is late; what still stalls is deferred to the next
+  sync, never sent to REST. It never calls a blob oversized: sizes are measured here and judged by the caller.
 - Every pack has a ``pack-*.members`` manifest (sha to record ids) so a later run can evict it without its own index.
 - One ``cat-file --batch`` server per ``content.git``, restarted after an eviction because an unlinked pack stays
   mapped until its reader closes it.
@@ -62,6 +63,9 @@ _PACK_PARTS: Final = (".pack", ".rev", ".idx")  # a pack is visible to git only 
 MEMBERS_SUFFIX: Final = ".members"
 # A refused want list: the host's limit on the request body.
 _REFUSED_WANTS: Final = frozenset({"400", "413"})
+# First-byte kills in a row (no fetch finished between them) after which a plan stops: the same-size retry and one halving of
+# it, so a silent host costs a bounded number of waits per sync.
+MAX_FIRST_BYTE_KILLS: Final = 4
 
 
 class BlobTooLarge(Exception):
@@ -114,7 +118,8 @@ class Resolved:
     shas: tuple[str, ...]
     sizes: Mapping[str, int]
     plan: ChunkPlan
-    reason: str  # "ok", "below_floor", "absent_after_fetch", "not_our_ref", "disk_singleton", "failed", "not_our_ref_again"
+    # "ok", "below_floor", "absent_after_fetch", "not_our_ref", "disk_singleton", "failed", "not_our_ref_again", "stalled"
+    reason: str
     failure: GitFailure | None = None
     want_ceiling: int | None = None
 
@@ -230,7 +235,7 @@ class ContentCache:
                 self._observer(
                     FetchObservation.of(
                         "chunk", outcome.run, received=outcome.result.bytes_received,
-                        blob_bytes=sum(outcome.result.sizes.values()), objects=len(remaining),
+                        blob_bytes=sum(outcome.result.sizes.values()), objects=len(remaining), units=len(remaining),
                         largest=max(outcome.result.sizes.values(), default=0),
                         blob_p99=_p99(list(outcome.result.sizes.values())),
                     )
@@ -390,17 +395,26 @@ class ContentCache:
         queue = [plan]
         retried: set[tuple[str, ...]] = set()
         ceiling: int | None = None
+        kills = 0  # first-byte kills in a row with no finished fetch between them, over the whole plan
+
+        def count(result: ChunkResult) -> None:
+            nonlocal kills
+            first_byte = result.failure is not None and result.failure.kind == "stalled" and result.failure.detail == "first_byte"
+            kills = kills + 1 if first_byte else 0
+
         while queue:
             part = queue.pop(0)
             result = await self.fetch_chunk(key, part, stop=stop, budget=budget, members=members, limits=limits)
-            if result.failure is not None and result.failure.kind == "stalled" and part.shas not in retried:
+            count(result)
+            if result.failure is not None and result.failure.kind == "stalled" and part.shas not in retried and kills < MAX_FIRST_BYTE_KILLS:
                 # A fetch killed at its first-byte limit or its deadline is fetched again once, with the limits
-                # that kill taught (``on_stall``), before its members go to REST.
+                # that kill taught (``on_stall``).
                 retried.add(part.shas)
                 if self._on_stall is not None:
                     self._on_stall(part)
                     limits = None  # re-derived by the liveness callback with what the kill taught
                 result = await self.fetch_chunk(key, part, stop=stop, budget=budget, members=members, limits=limits)
+                count(result)
                 if self._on_retry_end is not None:
                     self._on_retry_end(part)  # the retry ended, finished or killed: what the kill taught is spent
             if result.not_our_ref:
@@ -439,6 +453,19 @@ class ContentCache:
             if failure.kind == "admission":
                 # A memory squeeze is not a reason to send blobs to per-file REST: the caller waits or defers.
                 yield Resolved("admission", retry.shas, {}, retry, "not_admitted", failure)
+                continue
+            if failure.kind == "stalled":
+                # A late first byte is the server building a pack in time proportional to its wants: half the wants, half the
+                # wait. A host silent MAX_FIRST_BYTE_KILLS times running, a single blob, or a fetch killed at its deadline is
+                # left to the next sync: a stall says nothing about any one file, so nothing goes to per-file REST for it.
+                if failure.detail == "first_byte" and kills < MAX_FIRST_BYTE_KILLS and (halves := halve(retry)) is not None:
+                    queue[:0] = list(halves)
+                    continue
+                yield Resolved("deferred", retry.shas, {}, retry, "stalled", failure)
+                if kills >= MAX_FIRST_BYTE_KILLS:
+                    for rest_of in queue:
+                        yield Resolved("deferred", rest_of.shas, {}, rest_of, "stalled", failure)
+                    return
                 continue
             yield Resolved("rest", retry.shas, {}, retry, "failed", failure)
 

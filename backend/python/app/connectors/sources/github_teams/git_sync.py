@@ -151,6 +151,8 @@ _TERMINAL_UNKNOWN_TOTAL: Final = 100_000
 # 0.28, linux 0.52, flask 1.15 B per KB; a prior like the others, replaced by what the account's listings show.
 _PRIOR_LISTING_BYTES_PER_KB: Final = 2.0
 _PRIOR_LISTING_BYTES_PER_UNIT: Final = 64.0  # a tree-only listing is about 35 bytes a path (linux, chromium); until one is seen
+# Syncs running in which the host stalled a chunk until it was deferred, after which that repository's held files go per file.
+STALLED_SYNCS_TO_REST: Final = 3
 _MAX_STALL_FACTOR: Final = float(2**20)  # overflow guard only: fetch_limits bounds the effect
 class _Stalled:
     """A listing fetch was killed for silence; the limit has been raised: the same sync tries git once more."""
@@ -282,6 +284,7 @@ class GitSync:
         self._owed_mine: dict[RepoKey, int] = {}
         self._top_folders: dict[RepoKey, int] = {}
         self._deferrals: dict[RepoKey, int] = {}
+        self._stalled_syncs: dict[RepoKey, int] = {}  # syncs running whose chunks were deferred for a stall (not memory, not a stop)
         self._kill_bps: dict[str, float] = {}  # per fetch kind: the rate of the last kill, until its stall is learned
         self._retry_bps: dict[str, float] = {}  # per fetch kind: the rate its retry is priced at, until a fetch finishes
         self._held_listing: dict[RepoKey, FetchObservation] = {}
@@ -516,10 +519,14 @@ class GitSync:
     def _chunk_limits(self, plan: ChunkPlan) -> Limits:
         blob_bytes = chunk_expected_bytes(self.rates, plan.known, plan.unknown, BOOTSTRAP_P99)
         expected = blob_bytes * git_rates(self.rates).want_factor
-        return fetch_limits(
+        limits = fetch_limits(
             self.rates, units=len(plan.shas), expected_bytes=expected, key="run_bps", factor=self._stall_factor.get("chunk", 1.0),
-            kill_bps=self._retry_bps.get("chunk"),
+            kill_bps=self._retry_bps.get("chunk"), kind="chunk",
         )
+        # kills grow the first-byte wait, never past SLACK squared times what this chunk is priced at: a silent host costs a
+        # bounded wait per kill (the listing's cap is the same pattern)
+        cap = SLACK * SLACK * first_byte_limit_s(self.rates, len(plan.shas), kind="chunk")
+        return limits._replace(first_byte_s=min(limits.first_byte_s, cap))
 
     def _learn_from_stall(self, kind: str) -> None:
         """A fetch of ``kind`` was killed for waiting too long for its first byte: the limit was too early for this host or
@@ -967,7 +974,7 @@ class GitSync:
         started = time.monotonic()
         oversize_bytes = 0
         call_blobs: set[str] = set()
-        deferred_any = False
+        deferred_any = stalled_any = False
         steps = content_steps(
             self.content, key, index.held(), measure=lambda: self._measure(sample=True),
             blob_cap=chunk_floor(None, all_measured=False), oversize_above=CODE_FILE_MAX_SIZE_BYTES, stop=run,
@@ -983,6 +990,9 @@ class GitSync:
                     self.stats.deferred += len(step.shas)
                     complete = False
                     deferred_any = True
+                    if step.failure.startswith("stalled:"):
+                        stalled_any = True
+                        self._stall_factor.pop("chunk", None)  # the plan gave up on the host: the next one starts at its own price
                     continue
                 if step.kind is StepKind.REST:
                     self.stats.rest += len(step.shas)
@@ -1006,6 +1016,10 @@ class GitSync:
         self.rates.observe("sync_s", elapsed)
         if call_blobs:  # the distinct blobs of this call, not the records persisted over every call so far
             self.rates.observe("oversize_per_blob_bytes", oversize_bytes / len(call_blobs))
+        if stalled_any:
+            self._stalled_syncs[key] = self._stalled_syncs.get(key, 0) + 1
+        else:
+            self._stalled_syncs.pop(key, None)  # a sync with no stall ends the run
         if complete:
             self._deferrals.pop(key, None)
         elif deferred_any:
@@ -1029,6 +1043,12 @@ class GitSync:
         return choose_source(inputs, self._mode())
 
     async def _choose(self, repo: GhObject, key: RepoKey, index: RepoIndex, n_need: int, n_known: int, known: int) -> str:
+        if self._stalled_syncs.get(key, 0) >= STALLED_SYNCS_TO_REST:
+            # the host stalled every chunk of this repository so many syncs running: its files are read per file this once
+            # (persisted, they leave the held set; a file that changes later tries git again)
+            logger.warning("github.git_sync.decision source=api reason=stalled_syncs syncs=%d", self._stalled_syncs.pop(key))
+            await self._owed(repo, key, n_need, persisted=False)
+            return "api"
         decision = await self._price(n_need, n_known, known)
         logger.info(
             "github.git_sync.decision source=%s reason=%s t_git_s=%.1f t_api_s=%.1f chunks=%d",

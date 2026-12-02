@@ -392,7 +392,8 @@ async def test_a_listing_that_stalls_twice_falls_back_and_the_delta_path_learns_
 
 
 async def test_a_chunk_killed_for_silence_is_learned_from(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
-    """K3: a chunk that stalled raises the limit of the next chunk (not the listing's)."""
+    """K3: a chunk that stalled raises the limit of the chunk fetches after it in the same plan (not the listing's); a plan that
+    ends deferred leaves the next one at its own price."""
     from app.connectors.core.base.content_cache.content_fetch import (
         ChunkResult,
         ContentCache,
@@ -400,14 +401,74 @@ async def test_a_chunk_killed_for_silence_is_learned_from(rig: SyncRig, monkeypa
     from harness_core.repos import git_cli
 
     repos, _ = rig.repos()
+    factors: list[float] = []
 
     async def stalled(self: object, key: object, plan: object, **kw: object) -> ChunkResult:
+        factors.append(repos.git._stall_factor.get("chunk", 1.0))
         return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
 
     monkeypatch.setattr(ContentCache, "fetch_chunk", stalled)
     await repos._full_sync(rig.source.repo(), rig.source.head())
-    assert repos.git._stall_factor.get("chunk", 1.0) >= 2.0
+    assert factors == [1.0, 2.0, 2.0, 4.0], factors
+    assert repos.git._stall_factor.get("chunk", 1.0) == 1.0, "a plan that ended deferred kept its grown limit"
     assert repos.git._stall_factor.get("listing", 1.0) == 1.0, "a chunk's stall raised the listing's limit"
+
+
+async def test_a_silent_host_costs_bounded_seconds_across_syncs_then_its_files_are_read_per_file(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each sync gives a silent host four first-byte waits that grow to at most four times the chunk's price; after three such
+    syncs running the repository's held files are read per file (persisted, so they leave the held set)."""
+    from app.connectors.core.base.content_cache.content_fetch import (
+        ChunkResult,
+        ContentCache,
+    )
+    from app.connectors.core.base.content_cache.source_choice import (
+        SLACK,
+        first_byte_limit_s,
+    )
+    from harness_core.repos import git_cli
+
+    repos, _ = rig.repos()
+    waits: list[list[float]] = []
+
+    async def silent(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        waits[-1].append(repos.git._chunk_limits(plan).first_byte_s)
+        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
+
+    monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
+    for _ in range(git_sync.STALLED_SYNCS_TO_REST):
+        waits.append([])
+        assert await repos._full_sync(rig.source.repo(), rig.source.head()) is False
+        assert repos.git.stats.source == "git" and repos.git.stats.rest == 0
+    price = first_byte_limit_s(repos.git.rates, 150, kind="chunk")
+    for sync in waits:
+        assert len(sync) == 4 and max(sync) <= SLACK * SLACK * price, waits
+        assert sum(sync) <= (1 + 2 + 2 + 4) * price, waits
+    assert waits[0] == waits[-1], "a later sync waited longer than the first"
+    waits.append([])
+    await repos._full_sync(rig.source.repo(), rig.source.head())
+    assert waits[-1] == [] and repos.git.stats.source == "api", "the fourth sync still fetched by git"
+    assert repos.git.key_of(rig.source.repo().id) not in repos.git._stalled_syncs
+
+
+@pytest.mark.parametrize("failure", ["admission:", "stopped:", "not_our_ref:again"])
+async def test_memory_or_stop_deferrals_never_switch_a_repository_to_rest(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    from app.connectors.sources.github_teams.git_source import ContentStep, StepKind
+
+    repos, _ = rig.repos()
+
+    async def deferring(_cache: object, _key: object, held: object, **_kw: object):  # noqa: ANN202
+        shas = tuple(h.sha for h in held)  # type: ignore[attr-defined]
+        yield ContentStep(StepKind.DEFERRED, shas, {}, ChunkPlan(0, shas, 0), "x", failure)
+
+    monkeypatch.setattr(git_sync, "content_steps", deferring)
+    for _ in range(git_sync.STALLED_SYNCS_TO_REST + 1):
+        assert await repos._full_sync(rig.source.repo(), rig.source.head()) is False
+        assert repos.git.stats.source == "git"
+    assert not repos.git._stalled_syncs
 
 
 async def test_a_finished_fetch_eases_a_raised_limit_back_through_the_observer(rig: SyncRig) -> None:

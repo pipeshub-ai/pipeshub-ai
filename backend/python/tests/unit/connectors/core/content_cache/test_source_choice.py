@@ -554,6 +554,34 @@ def test_the_first_byte_wait_grows_with_the_size_of_the_work_and_never_with_anyt
     assert first_byte_limit_s(ObservedRates(), 0) == 2 * 12.5, "the prior until something has been seen"
 
 
+def test_a_chunk_is_not_priced_by_what_a_listing_taught() -> None:
+    """A listing's first byte (0.4 s for 23,662 tree entries) taught nothing about building a pack of 9,333 blobs, which the
+    host took 3.84 s to start sending: the chunk's wait is per want, at least the prior, and never below the floor."""
+    rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch(kind="listing", first_progress_s=0.4, elapsed_s=1.6, units=23_662, bytes_received=800_000))
+    first = fetch_limits(rates, units=9_333, expected_bytes=9_333 * 2**20, key="run_bps", kind="chunk").first_byte_s
+    assert first >= SLACK * 3.84, first
+    assert first >= SLACK * 12.5, "a chunk is never given less than the slowest honest first byte the priors measure"
+
+
+def test_a_finished_chunk_teaches_its_per_want_wait() -> None:
+    """A host three times slower than the prior: one finished chunk (9,333 wants, first byte at 11.5 s) prices a 50,000-want
+    chunk at what it showed per want, not at the prior."""
+    rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch(first_progress_s=11.5, elapsed_s=20.0, units=9_333))
+    per_want = 11.5 / 9_333
+    assert first_byte_limit_s(rates, 50_000, kind="chunk") >= SLACK * per_want * 50_000
+    assert "first_byte_per_unit_s" not in rates.to_dict(), "a chunk taught the listing's per-entry wait"
+
+
+def test_rates_saved_before_the_per_want_key_price_listings_as_before_and_chunks_at_the_prior() -> None:
+    rates = ObservedRates.from_dict({"connect_s": [0.4], "first_byte_per_unit_s": [1e-5]})
+    assert first_byte_limit_s(rates, 97_000) == pytest.approx(SLACK * (0.4 + 97_000 * 1e-5))
+    assert first_byte_limit_s(rates, 9_333, kind="chunk") == pytest.approx(max(SLACK * (0.4 + 9_333 * 0.5e-3), SLACK * 12.5))
+    observe_fetch(rates, chunk_fetch(kind="listing", first_progress_s=0.5, elapsed_s=2.0, units=1_000, bytes_received=35_000))
+    assert "first_byte_per_want_s" not in rates.to_dict(), "a listing taught the chunk's per-want wait"
+
+
 def test_the_data_deadline_is_the_expected_bytes_over_a_low_percentile_of_the_observed_rate() -> None:
     rates = ObservedRates()
     assert data_deadline_s(rates, 1_100_000_000, "run_bps") >= 2_000, "prior: the slowest gate measured (1.1 GB in about 1,000 s)"
