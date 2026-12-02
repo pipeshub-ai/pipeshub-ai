@@ -14,6 +14,7 @@ from app.connectors.services.kafka_service import KafkaService
 from app.containers.container import BaseAppContainer
 from app.containers.utils.utils import ContainerUtils
 from app.core.celery_app import CeleryApp
+from app.core.org_context import spawn_detached
 from app.core.org_jobs import for_each_org
 from app.core.signed_url import SignedUrlConfig, SignedUrlHandler
 from app.edition_services import bootstrap_guard
@@ -522,8 +523,8 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                     publish_membership=functools.partial(container.kafka_service().publish_events, Topic.RECORD_EVENTS.value))))
             _kh_scope_tasks.add(asyncio.get_running_loop().create_task(
                 _kh_plan_keeper(data_store.graph_provider, config_service, logger)))
-            _kh_scope_tasks.add(asyncio.get_running_loop().create_task(
-                _departments_background(data_store.graph_provider, config_service, logger)))
+            _kh_scope_tasks.add(spawn_detached(
+                _departments_background(data_store.graph_provider, config_service, logger), name="departments"))
 
             return True
 

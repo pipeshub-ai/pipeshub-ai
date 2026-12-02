@@ -19,8 +19,7 @@ def _graph(*, departments: list[dict], relinked: int | Exception = 0, orgs: list
     graph.get_all_orgs = AsyncMock(return_value=[{"_key": o} for o in orgs])
     graph.get_nodes_by_filters = AsyncMock(return_value=departments)
     graph.batch_upsert_nodes = AsyncMock()
-    graph.batch_create_edges = AsyncMock()
-    graph.get_edges_from_node = AsyncMock(return_value=[])
+    graph.create_edges_if_absent = AsyncMock()
     graph.update_node = AsyncMock()
     graph.relink_classified_departments = AsyncMock(
         side_effect=relinked if isinstance(relinked, Exception) else None, return_value={"linked": relinked},
@@ -59,20 +58,9 @@ async def test_once_relinked_a_start_only_ensures_the_departments_and_reruns_not
     graph.batch_upsert_nodes.assert_not_awaited()
     graph.relink_classified_departments.assert_not_awaited()
     graph.update_node.assert_not_awaited()
-    assert graph.batch_create_edges.await_args.args[1] == CollectionNames.ORG_DEPARTMENT_RELATION.value
+    # written if absent: a link the org has keeps its timestamp
+    assert graph.create_edges_if_absent.await_args.args[1] == CollectionNames.ORG_DEPARTMENT_RELATION.value
     config.set_config.assert_not_awaited()
-
-
-async def test_links_the_org_has_are_not_written_again() -> None:
-    present = [{"id": global_department_key(d.value), "departmentName": d.value} for d in DepartmentNames]
-    graph, config = _graph(departments=present), _config({"done": True})
-    graph.get_edges_from_node = AsyncMock(return_value=[{"_to": f"departments/{d['id']}"} for d in present[1:]])
-
-    await run_departments_migration(graph, config, _LOG)
-
-    graph.get_edges_from_node.assert_awaited_once_with(
-        "organizations/org-1", CollectionNames.ORG_DEPARTMENT_RELATION.value, raise_on_error=True)
-    assert [e["to_id"] for e in graph.batch_create_edges.await_args.args[0]] == [present[0]["id"]]
 
 
 async def test_a_store_that_never_lacked_departments_skips_the_relink_and_is_done() -> None:

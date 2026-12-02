@@ -38,14 +38,8 @@ async def seed_departments(graph_provider: IGraphDBProvider) -> int:
 
 
 async def link_org_departments(graph_provider: IGraphDBProvider, org_id: str) -> int:
-    """Link the org's node to every global department it has no link to (``orgDepartmentRelation``); how many links were written.
-    A link that exists is left alone, its timestamp too; every store merges an edge by its two ends, so a racing writer adds none."""
-    linked = {
-        (e.get("_to") or "").rpartition("/")[2] or e.get("to_id")
-        for e in await graph_provider.get_edges_from_node(
-            f"{CollectionNames.ORGS.value}/{org_id}", CollectionNames.ORG_DEPARTMENT_RELATION.value, raise_on_error=True,
-        ) or []
-    }
+    """Link the org's node to every global department (``orgDepartmentRelation``); how many departments it is linked to.
+    A link that exists is left as it is, its timestamp too."""
     edges = [
         {
             "from_id": org_id,
@@ -55,10 +49,10 @@ async def link_org_departments(graph_provider: IGraphDBProvider, org_id: str) ->
             "createdAtTimestamp": get_epoch_timestamp_in_ms(),
         }
         for department in await _global_departments(graph_provider)
-        if (dept_id := department.get("id") or department.get("_key")) and dept_id not in linked
+        if (dept_id := department.get("id") or department.get("_key"))
     ]
     if edges:
-        await graph_provider.batch_create_edges(edges, CollectionNames.ORG_DEPARTMENT_RELATION.value)
+        await graph_provider.create_edges_if_absent(edges, CollectionNames.ORG_DEPARTMENT_RELATION.value)
     return len(edges)
 
 

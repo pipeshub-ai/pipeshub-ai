@@ -152,7 +152,7 @@ class TestOrgCreated:
 
         graph_provider.batch_upsert_nodes = AsyncMock(side_effect=upsert)
         graph_provider.get_nodes_by_filters = AsyncMock(side_effect=read)
-        graph_provider.batch_create_edges = AsyncMock(side_effect=edges)
+        graph_provider.create_edges_if_absent = AsyncMock(side_effect=edges)
         return graph_provider, calls
 
     @pytest.mark.asyncio
@@ -289,7 +289,7 @@ class TestOrgCreated:
                 {"_key": "dept-2", "departmentName": "Sales"},
             ]
         )
-        graph_provider.batch_create_edges = AsyncMock()
+        graph_provider.create_edges_if_absent = AsyncMock()
         svc = _make_entity_service(graph_provider=graph_provider)
         svc._create_kb_connector_app_instance = AsyncMock()
 
@@ -302,7 +302,7 @@ class TestOrgCreated:
         assert result is True
 
         # Should create department edges
-        graph_provider.batch_create_edges.assert_awaited()
+        graph_provider.create_edges_if_absent.assert_awaited()
 
     @pytest.mark.asyncio
     async def test_no_departments_no_edge_creation(self):
@@ -310,7 +310,7 @@ class TestOrgCreated:
         graph_provider = AsyncMock()
         graph_provider.batch_upsert_nodes = AsyncMock()
         graph_provider.get_nodes_by_filters = AsyncMock(return_value=[])
-        graph_provider.batch_create_edges = AsyncMock()
+        graph_provider.create_edges_if_absent = AsyncMock()
         svc = _make_entity_service(graph_provider=graph_provider)
         svc._create_kb_connector_app_instance = AsyncMock()
 
@@ -322,7 +322,7 @@ class TestOrgCreated:
         result = await svc.process_event("orgCreated", payload)
         assert result is True
 
-        graph_provider.batch_create_edges.assert_not_awaited()
+        graph_provider.create_edges_if_absent.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_missing_registered_name_uses_default(self):
