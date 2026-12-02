@@ -514,9 +514,19 @@ function messageOf(error: unknown): string {
   return typeof loose === 'string' ? loose : '';
 }
 
+const NO_ANSWER_TYPES = new Set<ErrorType | undefined>([ErrorType.NETWORK_ERROR, ErrorType.TIMEOUT_ERROR]);
+
+function errorTypeOf(error: unknown): ErrorType | undefined {
+  if (isAxiosError(error)) return processError(error).type;
+  return isProcessedError(error) ? error.type : undefined;
+}
+
 export function getUserFacingErrorMessage(error: unknown, fallback: string): string {
   // A caught value can be anything, including `{ message: null }`; this is the
   // worst place to throw, so nothing here assumes a string.
+  // No answer came, so there are no server words: the caller's (translated)
+  // sentence beats processError's fixed English one.
+  if (fallback && NO_ANSWER_TYPES.has(errorTypeOf(error))) return fallback;
   const text = withoutIds(messageOf(error).trim());
   if (!text || looksTechnical(text)) return fallback;
   return text;

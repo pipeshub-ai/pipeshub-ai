@@ -265,3 +265,33 @@ describe('a list in a readable sentence', () => {
     expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(FALLBACK);
   });
 });
+
+describe('a request that got no answer', () => {
+  const TRANSLATED = 'Prüfen Sie Ihre Internetverbindung und versuchen Sie es erneut.';
+
+  function noAnswer(code?: string, message = 'Network Error') {
+    return new AxiosError(message, code);
+  }
+
+  it("shows the caller's fallback, not the fixed English sentence, for a network failure", () => {
+    expect(getUserFacingErrorMessage(noAnswer(), TRANSLATED)).toBe(TRANSLATED);
+    expect(getUserFacingErrorMessage(processError(noAnswer()), TRANSLATED)).toBe(TRANSLATED);
+  });
+
+  it("shows the caller's fallback for a timeout", () => {
+    const timeout = noAnswer('ECONNABORTED', 'timeout of 1000ms exceeded');
+    expect(processError(timeout).type).toBe(ErrorType.TIMEOUT_ERROR);
+    expect(getUserFacingErrorMessage(timeout, TRANSLATED)).toBe(TRANSLATED);
+    expect(getUserFacingErrorMessage(processError(timeout), TRANSLATED)).toBe(TRANSLATED);
+  });
+
+  it('keeps the English sentence when the caller passes no fallback', () => {
+    expect(getUserFacingErrorMessage(noAnswer(), '')).toBe('Network error. Please check your connection.');
+  });
+
+  it("keeps the server's words on an answer", () => {
+    expect(getUserFacingErrorMessage(httpError(409, { message: 'Name already taken.' }), TRANSLATED)).toBe(
+      'Name already taken.',
+    );
+  });
+});
