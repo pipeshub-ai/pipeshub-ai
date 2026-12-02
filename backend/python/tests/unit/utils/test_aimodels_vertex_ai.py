@@ -9,6 +9,7 @@ from app.utils.aimodels import (
     MAX_OUTPUT_TOKENS,
     EmbeddingProvider,
     LLMProvider,
+    ModelSettingsError,
     _create_vertex_credentials,
     get_embedding_model,
     get_generator_model,
@@ -47,13 +48,15 @@ class TestCreateVertexCredentials:
         assert out is mock_creds
 
     def test_invalid_json_raises(self):
-        with pytest.raises(json.JSONDecodeError):
+        with pytest.raises(ModelSettingsError, match="isn't a valid service account key") as exc_info:
             _create_vertex_credentials("not json {")
+        assert isinstance(exc_info.value.__cause__, json.JSONDecodeError)
 
     def test_incomplete_service_account_raises(self):
         bad = json.dumps({"type": "service_account", "project_id": "x"})
-        with pytest.raises((ValueError, KeyError)):
+        with pytest.raises(ModelSettingsError, match="isn't a valid service account key") as exc_info:
             _create_vertex_credentials(bad)
+        assert "client_email" not in str(exc_info.value)
 
 
 class TestGetEmbeddingModelVertexAI:

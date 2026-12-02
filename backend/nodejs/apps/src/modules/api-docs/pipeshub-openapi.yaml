@@ -58783,6 +58783,26 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SpeechProxyError'
+        '422':
+          description: |
+            The speech-to-text provider couldn't read the recording: it
+            answered `400`, `413`, `415` or `422`, or `ffmpeg` could not
+            decode the audio for the `wispr` provider. The message asks the
+            person to record again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpeechProxyError'
+        '424':
+          description: |
+            The speech-to-text provider rejected PipesHub's API key for it
+            (`401` or `403`, or Gemini's `400` "API key not valid"). The
+            message asks the person to have an admin check the key in
+            Workspace > AI Models.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpeechProxyError'
         '500':
           description: |
             Runtime error — for example the optional `faster-whisper`
