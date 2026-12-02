@@ -7981,7 +7981,7 @@
       },
       "people": {
         "title": "Lidé",
-        "description": "Ukázkoví zaměstnanci. Jejich jména jsou uvedena jako autoři záznamů; přihlásit se mohou jen dva z nich.",
+        "description": "Ukázkoví zaměstnanci. Jejich jména jsou uvedena jako autoři záznamů; přihlásit se mohou jen někteří z nich.",
         "canSignIn": "Může se přihlásit"
       },
       "restricted": {

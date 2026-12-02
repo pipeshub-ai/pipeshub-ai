@@ -7777,7 +7777,7 @@
       },
       "people": {
         "title": "Personen",
-        "description": "Beispielmitarbeitende. Ihre Namen stehen als Autoren an den Datensätzen; nur zwei von ihnen können sich anmelden.",
+        "description": "Beispielmitarbeitende. Ihre Namen stehen als Autoren an den Datensätzen; nur einige von ihnen können sich anmelden.",
         "canSignIn": "Kann sich anmelden"
       },
       "restricted": {

@@ -7517,14 +7517,14 @@
       },
       "people": {
         "title": "People",
-        "description": "Sample employees. Their names appear as the authors of the records; only two of them can sign in.",
+        "description": "Sample employees. Their names appear as the authors of the records; only some of them can sign in.",
         "canSignIn": "Can sign in"
       },
       "restricted": {
         "title": "Who can see what",
         "description": "The person who added the Demo connector can read most of it, and each sample account can read what its team can. Nobody else in your organization can read any of it; showing the demo in your answers doesn't give access. Each record below is readable only by members of its group, so the same question gets a different answer depending on who asks.",
         "readers": "Can open these: {{names}}",
-        "noReaders": "Neither sample account can open these."
+        "noReaders": "None of the sample accounts can open these."
       },
       "questions": {
         "title": "Try asking"

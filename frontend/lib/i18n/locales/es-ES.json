@@ -7879,7 +7879,7 @@
       },
       "people": {
         "title": "Personas",
-        "description": "Empleados de ejemplo. Sus nombres figuran como autores de los registros; solo dos pueden iniciar sesión.",
+        "description": "Empleados de ejemplo. Sus nombres figuran como autores de los registros; solo algunos pueden iniciar sesión.",
         "canSignIn": "Puede iniciar sesión"
       },
       "restricted": {

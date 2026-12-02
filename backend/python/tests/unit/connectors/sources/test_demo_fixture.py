@@ -238,6 +238,54 @@ def test_the_first_run_script_creates_every_sign_in_persona_and_asks_the_restric
     assert asked.group(1) == next(q for q in default_fx["questions"] if q.get("restricted"))["ask"]
 
 
+# What each fixture system is called in the connector's name: the agent picks sources by name.
+SYSTEM_NAMES = {
+    "GITHUB": "GitHub", "JIRA": "Jira", "SLACK": "Slack", "DRIVE": "Google Drive", "SERVICENOW": "ServiceNow",
+    "ZENDESK": "Zendesk", "CONFLUENCE": "Confluence", "GMAIL": "Gmail", "SALESFORCE": "Salesforce",
+}
+# Knowledge-base uploads are files in PipesHub itself, not a source to pick.
+UNNAMED_SYSTEMS = {"KB"}
+
+
+@pytest.mark.parametrize("volume", [False, True], ids=["default", "full_company"])
+def test_the_first_run_script_names_every_system_the_demo_imitates(volume: bool) -> None:
+    fx = load_fixture(volume=volume)
+    systems = {c["system"] for c in fx["containers"]}
+    assert systems - UNNAMED_SYSTEMS <= set(SYSTEM_NAMES), f"name the new system(s): {sorted(systems - set(SYSTEM_NAMES))}"
+    root = _repo_root()
+    assert root is not None, "the repository root is not above the fixture"
+    script = (root / "deployment/docker-compose/bootstrap-first-run.sh").read_text(encoding="utf-8")
+    created = re.search(r'"connectorType":"Demo","instanceName":"([^"]+)"', script)
+    assert created, "bootstrap-first-run.sh no longer names the Demo connector it creates"
+    missing = sorted(name for system, name in SYSTEM_NAMES.items() if system in systems and name not in created.group(1))
+    assert missing == [], f"the connector's instance name leaves out {missing}"
+
+
+# Words that count the sample accounts: the default company has three that sign in and the full company more,
+# so a count in the text goes stale.
+STALE_COUNTS = {
+    "en-US": ("two", "neither", "both"), "en-IN": ("two", "neither", "both"),
+    "zh-CN": ("两", "二"), "zh-SG": ("两", "二"), "zh-TW": ("兩", "二"),
+    "de-DE": ("zwei", "beide"), "es-ES": ("dos", "ambas", "ambos"), "cs-CZ": ("dva", "oba", "obě"),
+    "hi-IN": ("दो", "दोनों"), "ko-KR": ("두", "둘"),
+}
+
+
+@pytest.mark.parametrize("locale", sorted(STALE_COUNTS))
+def test_no_demo_text_counts_the_sample_accounts(locale: str) -> None:
+    root = _repo_root()
+    assert root is not None, "the repository root is not above the fixture"
+    about = json.loads((root / "frontend/lib/i18n/locales" / f"{locale}.json").read_text(encoding="utf-8"))["demoData"]["about"]
+    texts = {
+        "people.description": about["people"]["description"],
+        "restricted.description": about["restricted"]["description"],
+        "restricted.noReaders": about["restricted"]["noReaders"],
+        "accounts.description": about["accounts"]["description"],
+    }
+    counted = {key: word for key, text in texts.items() for word in STALE_COUNTS[locale] if re.search(rf"\b{word}\b" if word.isascii() else word, text.lower())}
+    assert counted == {}, counted
+
+
 def test_record_text_carries_no_links(fx: dict) -> None:
     # The model quotes what it reads; a made-up address in the text ends up in answers.
     bodies = demo_connector.render_bodies(fx)
