@@ -399,6 +399,31 @@ class TestStreamDiscovery:
         assert client.scans[0].get("count", 0) >= 1000 and client.scans[0].get("_type") == "stream"
 
     @pytest.mark.asyncio
+    async def test_an_unrelated_key_that_is_not_utf8_does_not_fail_the_check(self) -> None:
+        """Key names are arbitrary bytes. On a client that decodes replies (how the services connect), an unrelated stream
+        named with invalid UTF-8 must not fail every check: only the keys a group matches are decoded."""
+        import fakeredis
+
+        redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+        for stream in (b"\xff", b"other.\xfe", b"record-events.1", b"record-events"):
+            await redis.xadd(stream, {"k": "v"})
+
+        assert await m.redis_group_streams(redis, {"records": ["record-events"]}) == {
+            "records": ["record-events", "record-events.1"],
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_lane_of_a_group_that_is_not_utf8_fails_the_check(self) -> None:
+        """A stream a group matches whose name cannot be read is not skipped: the check fails and nothing is published."""
+        import fakeredis
+
+        redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+        await redis.xadd(b"record-events.\xff", {"k": "v"})
+
+        with pytest.raises(UnicodeDecodeError):
+            await m.redis_group_streams(redis, {"records": ["record-events"]})
+
+    @pytest.mark.asyncio
     async def test_a_server_that_refuses_the_type_filter_publishes_nothing(self) -> None:
         """Redis before 6.0 has no ``SCAN ... TYPE``: the check fails, nothing is written, and readers stay stale."""
         from redis.exceptions import ResponseError

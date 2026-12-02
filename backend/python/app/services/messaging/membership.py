@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from redis.client import NEVER_DECODE
+
 from app.services.messaging.storage_protocol import is_tagged
 
 if TYPE_CHECKING:
@@ -207,13 +209,17 @@ async def kafka_untagged(admin_factory: Callable[[], Any], groups: list[str]) ->
 async def redis_group_streams(redis: Any, groups: dict[str, list[str]]) -> dict[str, list[str]]:  # noqa: ANN401
     """Each group's streams: its topics, and every ``<topic>.<n>`` lane stream of any lane count (an older pod may run
     another), found by one scan over the stream keys. Matched by prefix, so a topic's own characters are never read as a
-    pattern. ``SCAN ... TYPE`` needs Redis 6.0: an older server refuses it, the check fails and nothing is published."""
+    pattern. ``SCAN ... TYPE`` needs Redis 6.0: an older server refuses it, the check fails and nothing is published.
+
+    The names come back undecoded, whatever the client does: a key name may be any bytes, and an unrelated one that is not
+    UTF-8 must not fail every check. Only a name a group matches is decoded (strictly, so an unreadable lane fails it)."""
     found = {group: set(topics) for group, topics in groups.items()}
-    async for raw in redis.scan_iter(count=STREAM_SCAN_COUNT, _type="stream"):
-        key = raw.decode() if isinstance(raw, bytes) else str(raw)
-        for group, topics in groups.items():
-            if any(key == topic or key.startswith(f"{topic}.") for topic in topics):
-                found[group].add(key)
+    prefixes = {group: [(topic.encode(), f"{topic}.".encode()) for topic in topics] for group, topics in groups.items()}
+    async for raw in redis.scan_iter(count=STREAM_SCAN_COUNT, _type="stream", **{NEVER_DECODE: True}):
+        key = raw if isinstance(raw, bytes) else str(raw).encode()
+        for group, names in prefixes.items():
+            if any(key == topic or key.startswith(lane) for topic, lane in names):
+                found[group].add(key.decode())
     return {group: sorted(keys) for group, keys in found.items()}
 
 
