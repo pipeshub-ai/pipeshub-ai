@@ -470,3 +470,55 @@ def test_untrimmed_never_names_a_live_item_by_its_bare_id() -> None:
     child: dict[str, Any] = {"finalResults": [_live(i, _MIB) for i in range(6)]}
     bound_delta(child, log=MagicMock())
     assert not [k for k in untrimmed(child).get("knownRecordIds", []) if k.startswith("live:")]
+
+
+def test_a_stub_goes_for_a_bare_id_only_when_the_id_names_the_same_source() -> None:
+    """Past the stubs: a published, generated or attached record keeps its stub, since its bare id would read as a
+    plain indexed record."""
+    import copy
+
+    from app.harness.citations import bound_delta
+    from app.harness.labels import citation_sources
+
+    meta = {f"k{j}": "m" * 900 for j in range(4)}
+    whole: dict[str, Any] = {
+        "finalResults": [
+            *[_block(f"b{i}", 10, **meta) for i in range(400)],
+            *[_block(f"p{i}", 10, publicationId=f"pub{i}", **meta) for i in range(250)],
+            *[_block(f"g{i}", 10, "IMAGE_GENERATION", **meta) for i in range(250)],
+            *[_block(f"a{i}", 10, "ATTACHMENTS", **meta) for i in range(250)],
+        ]
+    }
+    trimmed = copy.deepcopy(whole)
+    bound_delta(trimmed, log=MagicMock())
+    assert len(trimmed["finalResults"]) < len(whole["finalResults"]), "some stubs went"
+    assert citation_sources(trimmed) == citation_sources(whole)
+
+
+def test_a_run_that_adopted_or_restored_stubs_still_names_them_in_what_it_hands_its_parent() -> None:
+    import asyncio
+
+    from app.harness.assembly.deep import CITATIONS_KEY, DeepCitations, SubAgentResult
+    from app.harness.citations import EVENT, TRIMMED_KEY, bound_delta
+    from app.harness.knowledge.provenance import untrusted_in
+    from app.harness.labels import citation_sources
+
+    for name, grandchild in _child_cases().items():
+        bound_delta(grandchild, log=MagicMock())
+        middle = _context([], {})
+        middle.tool_state.pop("citation_ref_mapper")
+        DeepCitations(CitationJournal(middle), middle, MagicMock()).adopt(grandchild, "answer", "call-1")
+        shaped = asyncio.run(SubAgentResult(context=middle).shape({"output": "x"}, "answered"))
+        exported = shaped[CITATIONS_KEY]
+        assert isinstance(exported, dict), name
+        assert citation_sources(exported) == citation_sources(grandchild), name
+        assert untrusted_in(exported) == untrusted_in(grandchild), name
+        assert not any(isinstance(b, dict) and b.get(TRIMMED_KEY) for b in middle.tool_state.get("final_results") or [])
+
+        resumed = _context([], {})
+        resumed.tool_state.pop("citation_ref_mapper")
+        journal = CitationJournal(resumed)
+        asyncio.run(journal.restore([MagicMock(type=EVENT, data=grandchild)]))
+        assert journal.delta("next") is None, "what was restored is not journaled again"
+        fresh = CitationJournal(resumed).delta()
+        assert fresh is not None and citation_sources(fresh) == citation_sources(grandchild), name

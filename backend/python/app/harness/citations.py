@@ -67,6 +67,9 @@ _LABEL_KEYS = frozenset({
 })
 # Marks an entry the trim cut down: labels read it, ``restore`` leaves it out of the tools' state.
 TRIMMED_KEY = "trimmed"
+# The tool-state key that holds the trimmed entries a run restored or adopted, apart from the content the tools read,
+# so the run's later citation data (a child's export to its parent among it) names them too.
+STUBS_STATE_KEY = "citation_stubs"
 
 
 def _stub(entry: dict[str, Any], *, mark: bool = True) -> dict[str, Any]:
@@ -110,9 +113,11 @@ def _named_id(entry: object) -> str | None:
     metadata = entry.get("metadata")
     record = cast("dict[str, Any]", metadata) if isinstance(metadata, dict) else entry
     source = classify_record(record)
-    if source is None or source == "web" or source.kind == "live":
+    if source is None or source == "web":
         return None
-    return next((v for k in ("recordId", "record_id", "id", "_key") if isinstance(v := record.get(k), str) and v), None)
+    record_id = next((v for k in ("recordId", "record_id", "id", "_key") if isinstance(v := record.get(k), str) and v), None)
+    # Only where the bare id names the same source: a publication, attributes or another kind would be lost.
+    return record_id if record_id is not None and classify_record({"id": record_id}) == source else None
 
 
 def _first_outsiders(data: dict[str, Any]) -> set[int]:
@@ -243,6 +248,19 @@ def trimmed_only(data: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def keep_stubs(state: dict[str, Any], data: Mapping[str, Any]) -> None:
+    """The trimmed entries of ``data`` into ``state``'s citation-only store (``STUBS_STATE_KEY``)."""
+    stubs = trimmed_only(data)
+    if not stubs:
+        return
+    kept = state.setdefault(STUBS_STATE_KEY, {})
+    for field, entries in stubs.items():
+        if isinstance(entries, dict):
+            kept[field] = {**kept.get(field, {}), **entries}
+        else:
+            kept[field] = [*kept.get(field, []), *entries]
+
+
 def _any_id(entry: dict[str, Any]) -> str | None:
     metadata = entry.get("metadata")
     record = cast("dict[str, Any]", metadata) if isinstance(metadata, dict) else entry
@@ -294,6 +312,7 @@ class CitationJournal:
         self._usage = 0
         self._sign_in: list[dict[str, Any]] = []
         self._skill_labels = 0
+        self._stubs: dict[str, int] = {}
 
     @property
     def _ledger(self) -> Any:  # noqa: ANN401 - a UsageLedger
@@ -338,7 +357,10 @@ class CitationJournal:
             if len(entries) > self._shorts:
                 data["shortIds"] = [{"full": f, "short": s} for f, s in entries[self._shorts :]]
                 self._shorts = len(entries)
+        stubs = state.get(STUBS_STATE_KEY) if isinstance(state.get(STUBS_STATE_KEY), dict) else {}
         records = state.get("virtual_record_id_to_result")
+        if isinstance(stubs.get("records"), dict):
+            records = {**stubs["records"], **(records if isinstance(records, dict) else {})}
         if isinstance(records, dict) and records:
             changed: dict[str, Any] = {}
             for vrid, record in records.items():
@@ -359,6 +381,13 @@ class CitationJournal:
             if isinstance(items, list) and len(items) > seen:
                 data[field] = [_plain(item) for item in items[seen:]]
                 setattr(self, attr, len(items))
+        for field in ("finalResults", "toolRecords", "webRecords"):
+            items = stubs.get(field)
+            seen = self._stubs.get(field, 0)
+            if isinstance(items, list) and len(items) > seen:
+                have = data.get(field)
+                data[field] = [*(have if isinstance(have, list) else []), *items[seen:]]
+                self._stubs[field] = len(items)
         given = state.get(WEB_ADDRESSES_KEY)
         if isinstance(given, WebAddresses) and len(given.recorded) > self._web_links:
             data["webLinks"] = [_plain(entry) for entry in given.recorded[self._web_links :]]
@@ -465,6 +494,7 @@ class CitationJournal:
                 if shortener is not None:
                     shortener.restore([(s["full"], s["short"]) for s in data["shortIds"]])
                     counts["shortIds"] += len(data["shortIds"])
+            keep_stubs(state, data)
             data = untrimmed(data)
             if data.get("records"):
                 existing = state.get("virtual_record_id_to_result")

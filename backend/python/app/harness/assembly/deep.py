@@ -794,7 +794,7 @@ class DeepCitations:
     def adopt(
         self, sources: dict[str, Any], output: JsonValue, call_id: str
     ) -> tuple[JsonValue, tuple[NewEvent, ...]]:
-        from app.harness.citations import EVENT, bound_delta, trimmed_only
+        from app.harness.citations import EVENT
         from app.utils.chat_helpers import CitationRefMapper
 
         state = self._context.tool_state
@@ -812,17 +812,6 @@ class DeepCitations:
         if isinstance(output, str) and renumbered:
             output = _REF.sub(lambda m: renumbered.get(m.group(0), m.group(0)), output)
         delta = self._journal.delta(call_id)
-        # The tool state leaves the child's trimmed entries out; the call's label and integrity still read them.
-        stubs = trimmed_only(sources)
-        if stubs:
-            delta = dict(delta) if delta else {"callId": call_id}
-            for field, entries in stubs.items():
-                have = delta.get(field)
-                if isinstance(entries, dict):
-                    delta[field] = {**entries, **(have if isinstance(have, dict) else {})}
-                else:
-                    delta[field] = [*(have if isinstance(have, list) else []), *entries]
-            bound_delta(cast("dict[str, Any]", delta), log=self._log, call_id=call_id)
         self._log.info(
             "deep.citations_adopted",
             callId=call_id,
@@ -840,8 +829,9 @@ def _merge(state: dict[str, Any], sources: Mapping[str, Any]) -> None:
     from app.agents.actions.knowledge_graph.ops.results import (
         dedupe_append_final_results,
     )
-    from app.harness.citations import untrimmed
+    from app.harness.citations import keep_stubs, untrimmed
 
+    keep_stubs(state, sources)
     sources = untrimmed(sources)
     records = sources.get("records")
     if isinstance(records, dict) and records:
