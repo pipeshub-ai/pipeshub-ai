@@ -13,6 +13,7 @@ from app.containers import indexing
 from app.core import org_context
 from app.scripts import (
     content_document_dates,
+    kg_named_entities,
     kg_record_people,
     kg_taxonomy,
     named_entity_reextract,
@@ -28,6 +29,7 @@ class _Stop(ValueError):
     (named_entity_reextract, "queue_reextractions", ["--org", "org-7"]),
     (kg_record_people, "backfill", ["backfill", "--org", "org-7"]),
     (kg_taxonomy, "run", ["duplicates", "--org", "org-7"]),
+    (kg_named_entities, "run", ["candidates", "--org", "org-7"]),
 ])
 async def test_the_work_runs_under_the_org_given(monkeypatch: pytest.MonkeyPatch, module, work: str, argv: list[str]) -> None:
     container = MagicMock()

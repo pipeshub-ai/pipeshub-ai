@@ -2,23 +2,40 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import (
     EDGE_COLLECTION_TO_RELATIONSHIP,
     Neo4jLabel,
     Neo4jRelationshipType,
+    collection_to_label,
 )
 from app.modules.named_entities.domain.kinds import VALUE_KINDS, EntityKind
 from app.modules.named_entities.keys import alias_partition, value_mention_key
 from app.schema.node_validator import NodeSchemaValidator
+from app.services.graph_db.common.record_visibility import (
+    aql_live_record,
+    cypher_live_record,
+)
 from app.services.graph_db.taxonomy import MAX_MERGE_REDIRECT_HOPS, MERGED_INTO_FIELD
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Collection
+
+    from app.services.graph_db.arango.arango_http_client import ArangoHTTPClient
+
+_T = TypeVar("_T")
 
 _COLLECTION = CollectionNames.NAMED_ENTITIES.value
 _EDGE = CollectionNames.MENTIONS_ENTITY.value
+_SAME_AS = CollectionNames.SAME_AS.value
+_ORGS = CollectionNames.ORGS.value
 _RECORDS = CollectionNames.RECORDS.value
 _VALUES = CollectionNames.VALUE_MENTIONS.value
 _LABEL = Neo4jLabel.NAMED_ENTITIES.value
@@ -26,6 +43,8 @@ _VALUE_LABEL = Neo4jLabel.VALUE_MENTIONS.value
 _RETRIES = CollectionNames.NAMED_ENTITY_PERSIST_RETRIES.value
 _RETRY_LABEL = Neo4jLabel.NAMED_ENTITY_PERSIST_RETRIES.value
 _REL = Neo4jRelationshipType.MENTIONS_ENTITY.value
+_SAME_AS_REL = EDGE_COLLECTION_TO_RELATIONSHIP[CollectionNames.SAME_AS.value]
+_ORG_LABEL = collection_to_label(CollectionNames.ORGS.value)
 _RECORD_LABEL = "Record"
 _CAP = 5000
 # The most a caller may list by asking for more than _CAP: the agent's value
@@ -35,6 +54,7 @@ _SCAN_CAP = 20_000
 # Record ids bound per restricted lookup.
 _WITHIN_CHUNK = 5000
 _ALIAS_CAP = 20
+_EDGE_MOVE_BATCH = 200
 
 _NODE_FILTERS_AQL = """\
   FILTER LENGTH(@kinds) == 0 OR n.kind IN @kinds
@@ -106,12 +126,65 @@ RETURN n
 ALIAS_AQL = f"""
 FOR n IN {_COLLECTION}
   FILTER n._key == @key AND n.orgId == @orgId AND n.kind == @kind
-  FILTER LENGTH(MINUS(@normalized, NOT_NULL(n.normalizedAliases, []))) > 0
+  LET rawDisplays = NOT_NULL(n.aliases, [])
+  LET rawNorms = NOT_NULL(n.normalizedAliases, [])
+  LET storedPairs = IS_ARRAY(n.aliasPairs) ? n.aliasPairs : (
+    LENGTH(rawDisplays) == 0 OR LENGTH(rawNorms) == 0 ? [] : (
+      FOR idx IN 0..(MIN([LENGTH(rawDisplays), LENGTH(rawNorms)]) - 1)
+        RETURN {{ alias: rawDisplays[idx], normalized: rawNorms[idx] }}
+    )
+  )
+  LET storedNorms = UNION_DISTINCT(
+    (FOR p IN storedPairs RETURN p.normalized),
+    rawNorms
+  )
+  LET freshPairs = (
+    FOR p IN @pairs
+      FILTER p.normalized NOT IN storedNorms
+      RETURN p
+  )
+  LET freshNorms = (
+    FOR norm IN @normalized
+      FILTER norm NOT IN storedNorms
+      RETURN norm
+  )
+  FILTER LENGTH(freshPairs) > 0
+    OR LENGTH(freshNorms) > 0
+    OR !IS_ARRAY(n.aliasPairs)
+    OR LENGTH(rawDisplays) != LENGTH(storedPairs)
+  LET nextPairs = SLICE(APPEND(storedPairs, freshPairs), 0, @maxAliases)
+  LET nextNorms = SLICE(UNION_DISTINCT(storedNorms, freshNorms), 0, @maxAliases)
   UPDATE n WITH {{
-    aliases: SLICE(UNION_DISTINCT(NOT_NULL(n.aliases, []), @aliases), 0, @maxAliases),
-    normalizedAliases: SLICE(UNION_DISTINCT(NOT_NULL(n.normalizedAliases, []), @normalized), 0, @maxAliases),
+    aliasPairs: nextPairs,
+    aliases: (FOR p IN nextPairs RETURN p.alias),
+    normalizedAliases: nextNorms,
     updatedAtTimestamp: @now
   }} IN {_COLLECTION}
+"""
+
+FIND_UNPAIRED_ALIASES_AQL = f"""
+FOR n IN {_COLLECTION}
+  FILTER !IS_ARRAY(n.aliasPairs)
+    AND (LENGTH(NOT_NULL(n.aliases, [])) > 0 OR LENGTH(NOT_NULL(n.normalizedAliases, [])) > 0)
+  LIMIT @batch
+  RETURN {{
+    _key: n._key,
+    kind: n.kind,
+    aliases: NOT_NULL(n.aliases, []),
+    normalizedAliases: NOT_NULL(n.normalizedAliases, [])
+  }}
+"""
+
+REPAIR_ALIAS_PAIRS_AQL = f"""
+FOR row IN @rows
+  LET n = DOCUMENT("{_COLLECTION}", row._key)
+  FILTER n != null AND !IS_ARRAY(n.aliasPairs)
+  UPDATE n WITH {{
+    aliasPairs: row.aliasPairs,
+    aliases: row.aliases,
+    normalizedAliases: row.normalizedAliases
+  }} IN {_COLLECTION}
+  RETURN 1
 """
 
 ALIAS_CYPHER = f"""
@@ -122,7 +195,7 @@ SET n._aliasLock = true
 WITH n, coalesce(n.aliases, []) AS displays, coalesce(n.normalizedAliases, []) AS normals
 WITH n, displays, normals,
     [i IN range(0, size($normalized) - 1) WHERE NOT $normalized[i] IN normals] AS fresh
-SET n.aliases = (displays + [i IN fresh | $aliases[i]])[0..$maxAliases],
+SET n.aliases = (displays + [i IN fresh WHERE i < size($aliases) AND $aliases[i] <> "" | $aliases[i]])[0..$maxAliases],
     n.normalizedAliases = (normals + [i IN fresh | $normalized[i]])[0..$maxAliases],
     n.updatedAtTimestamp = $now
 REMOVE n._aliasLock
@@ -131,6 +204,76 @@ UNWIND [normalized IN $normalized WHERE normalized IN n.normalizedAliases] AS no
 MERGE (a:TaxonomyAlias {{orgId: n.orgId, collection: $partition, normalized: normalized}})
 MERGE (a)-[:ALIAS_OF]->(n)
 RETURN count(a) AS aliases
+"""
+
+REMOVE_ALIAS_AQL = f"""
+FOR n IN {_COLLECTION}
+  FILTER n._key == @key AND n.orgId == @orgId AND n.kind == @kind
+  LET curAliases = NOT_NULL(n.aliases, [])
+  LET curNorms = NOT_NULL(n.normalizedAliases, [])
+  FILTER LENGTH(INTERSECTION(curNorms, @normalized)) > 0 OR LENGTH(INTERSECTION(curAliases, @aliases)) > 0
+  LET curPairs = IS_ARRAY(n.aliasPairs) ? n.aliasPairs : (
+    LENGTH(curAliases) == 0 OR LENGTH(curNorms) == 0 ? [] : (
+      FOR idx IN 0..(MIN([LENGTH(curAliases), LENGTH(curNorms)]) - 1)
+        RETURN {{ alias: curAliases[idx], normalized: curNorms[idx] }}
+    )
+  )
+  LET dropPairKeys = (FOR p IN @pairs RETURN CONCAT(p.alias, "\u001f", p.normalized))
+  LET storedPairNorms = (FOR p IN curPairs RETURN p.normalized)
+  LET keptPairs = (
+    FOR p IN curPairs
+      LET pairKey = CONCAT(p.alias, "\u001f", p.normalized)
+      FILTER (LENGTH(@normalized) == 0 OR p.normalized NOT IN @normalized)
+        AND (LENGTH(dropPairKeys) > 0
+          ? pairKey NOT IN dropPairKeys
+          : (LENGTH(@aliases) == 0 OR p.alias NOT IN @aliases))
+      RETURN p
+  )
+  LET keptNorms = UNION_DISTINCT(
+    (FOR p IN keptPairs RETURN p.normalized),
+    (
+      FOR norm IN curNorms
+        FILTER norm NOT IN storedPairNorms
+          AND (LENGTH(@normalized) == 0 OR norm NOT IN @normalized)
+        RETURN norm
+    )
+  )
+  UPDATE n WITH {{
+    aliasPairs: keptPairs,
+    aliases: (FOR p IN keptPairs RETURN p.alias),
+    normalizedAliases: keptNorms,
+    updatedAtTimestamp: @now
+  }} IN {_COLLECTION}
+"""
+
+REMOVE_ALIAS_CYPHER = f"""
+MATCH (n:{_LABEL} {{id: $key, orgId: $orgId, kind: $kind}})
+WHERE any(norm IN coalesce(n.normalizedAliases, []) WHERE norm IN $normalized)
+   OR any(alias IN coalesce(n.aliases, []) WHERE alias IN $aliases)
+SET n._aliasLock = true
+WITH n, coalesce(n.aliases, []) AS curAliases, coalesce(n.normalizedAliases, []) AS curNorms
+WITH n, curAliases, curNorms,
+     range(0, CASE WHEN size(curAliases) >= size(curNorms) THEN size(curAliases) ELSE size(curNorms) END - 1) AS idxs
+WITH n, curAliases, curNorms,
+     [i IN idxs WHERE (i >= size(curAliases) OR NOT curAliases[i] IN $aliases)
+                   AND (i >= size(curNorms) OR NOT curNorms[i] IN $normalized)] AS keepIdxs,
+     [i IN idxs WHERE i < size(curNorms)
+                   AND ((i < size(curAliases) AND curAliases[i] IN $aliases) OR curNorms[i] IN $normalized) | curNorms[i]] + $normalized AS dropNorms
+SET n.aliases = [i IN keepIdxs WHERE i < size(curAliases) | curAliases[i]],
+    n.normalizedAliases = [i IN keepIdxs WHERE i < size(curNorms) | curNorms[i]],
+    n.updatedAtTimestamp = $now
+REMOVE n._aliasLock
+WITH n, dropNorms
+OPTIONAL MATCH (a:TaxonomyAlias {{orgId: n.orgId, collection: $partition}})-[link:ALIAS_OF]->(n)
+WHERE a.normalized IN dropNorms
+WITH collect(link) AS links, collect(a) AS aliases
+FOREACH (link IN links | DELETE link)
+WITH aliases
+UNWIND aliases AS alias
+WITH DISTINCT alias
+WHERE alias IS NOT NULL AND NOT (alias)-[:ALIAS_OF]->()
+DETACH DELETE alias
+RETURN count(alias) AS removed
 """
 
 QUERY_AQL = f"""
@@ -229,9 +372,16 @@ FOR recordId IN @recordIds
     FILTER e._from == CONCAT("{_RECORDS}/", recordId) AND e.orgId == @orgId
     LET entityId = PARSE_IDENTIFIER(e._to).key
     FILTER entityId IN @entityIds
+    LET names = LENGTH(
+      FOR x IN NOT_NULL(e.extractedNames, [])
+        FILTER IS_STRING(x) AND TRIM(x) != ""
+        RETURN 1
+    ) > 0
+      ? e.extractedNames
+      : (IS_STRING(e.extractedName) AND TRIM(e.extractedName) != "" ? [e.extractedName] : e.extractedNames)
     RETURN {{
       recordId: recordId, entityId: entityId, blockIndexes: e.blockIndexes,
-      extractedNames: e.extractedNames, mentionCount: e.mentionCount
+      extractedNames: names, mentionCount: e.mentionCount
     }}
 """
 
@@ -239,7 +389,12 @@ MENTIONS_IN_RECORDS_CYPHER = f"""
 MATCH (r:{_RECORD_LABEL})-[e:{_REL}]->(n:{_LABEL})
 WHERE r.id IN $recordIds AND n.id IN $entityIds AND e.orgId = $orgId
 RETURN r.id AS recordId, n.id AS entityId, e.blockIndexes AS blockIndexes,
-       e.extractedNames AS extractedNames, e.mentionCount AS mentionCount
+       CASE
+         WHEN any(x IN coalesce(e.extractedNames, []) WHERE x IS NOT NULL AND trim(toString(x)) <> '') THEN e.extractedNames
+         WHEN e.extractedName IS NOT NULL AND trim(toString(e.extractedName)) <> '' THEN [e.extractedName]
+         ELSE e.extractedNames
+       END AS extractedNames,
+       e.mentionCount AS mentionCount
 """
 
 # Every named entity the given records mention, walked from the records' side of the
@@ -250,13 +405,25 @@ FOR recordId IN @recordIds
     FILTER e._from == CONCAT("{_RECORDS}/", recordId) AND e.orgId == @orgId
     LET node = DOCUMENT(e._to)
     FILTER node != null AND node.mergedInto == null
-    RETURN {{recordId: recordId, entityId: node._key, kind: node.kind, extractedNames: e.extractedNames}}
+    LET names = LENGTH(
+      FOR x IN NOT_NULL(e.extractedNames, [])
+        FILTER IS_STRING(x) AND TRIM(x) != ""
+        RETURN 1
+    ) > 0
+      ? e.extractedNames
+      : (IS_STRING(e.extractedName) AND TRIM(e.extractedName) != "" ? [e.extractedName] : e.extractedNames)
+    RETURN {{recordId: recordId, entityId: node._key, kind: node.kind, extractedNames: names}}
 """
 
 MENTIONS_FROM_RECORDS_CYPHER = f"""
 MATCH (r:{_RECORD_LABEL})-[e:{_REL}]->(n:{_LABEL})
 WHERE r.id IN $recordIds AND e.orgId = $orgId AND n.mergedInto IS NULL
-RETURN r.id AS recordId, n.id AS entityId, n.kind AS kind, e.extractedNames AS extractedNames
+RETURN r.id AS recordId, n.id AS entityId, n.kind AS kind,
+       CASE
+         WHEN any(x IN coalesce(e.extractedNames, []) WHERE x IS NOT NULL AND trim(toString(x)) <> '') THEN e.extractedNames
+         WHEN e.extractedName IS NOT NULL AND trim(toString(e.extractedName)) <> '' THEN [e.extractedName]
+         ELSE e.extractedNames
+       END AS extractedNames
 """
 
 # ``e._to IN`` is served by the edge index; a key computed from ``_to`` would scan
@@ -583,6 +750,23 @@ FOR e IN {_EDGE}
   RETURN 1
 """
 
+DANGLING_SAME_AS_AQL = f"""
+FOR e IN {_SAME_AS}
+  FILTER e._from IN @sources AND e.orgId == @orgId
+  FILTER DOCUMENT(e._from) == null
+  REMOVE e IN {_SAME_AS}
+  RETURN 1
+"""
+
+SCAN_DANGLING_SAME_AS_AQL = f"""
+FOR e IN {_SAME_AS}
+  FILTER e.orgId == @orgId
+  FILTER DOCUMENT(e._from) == null
+  LIMIT @batch
+  REMOVE e IN {_SAME_AS}
+  RETURN 1
+"""
+
 DEDUPE_MENTIONS_AQL = f"""
 FOR e IN {_EDGE}
   COLLECT source = e._from, target = e._to INTO group = e
@@ -591,6 +775,16 @@ FOR e IN {_EDGE}
   FOR g IN group
     FILTER g._key != keep
     REMOVE g IN {_EDGE}
+"""
+
+DEDUPE_SAME_AS_AQL = f"""
+FOR e IN {_SAME_AS}
+  COLLECT source = e._from, target = e._to INTO group = e
+  FILTER LENGTH(group) > 1
+  LET keep = FIRST(FOR g IN group SORT g.updatedAtTimestamp DESC, g._key DESC LIMIT 1 RETURN g._key)
+  FOR g IN group
+    FILTER g._key != keep
+    REMOVE g IN {_SAME_AS}
 """
 
 # A persist that failed is retried with exponential backoff: each failure doubles
@@ -729,6 +923,772 @@ RETURN n.id AS id
 LIMIT $limit
 """
 
+PAGE_CONSOLIDATION_AQL = f"""
+FOR n IN {_COLLECTION}
+  FILTER n.orgId == @orgId AND n.{MERGED_INTO_FIELD} == null
+  FILTER LENGTH(@kinds) == 0 OR n.kind IN @kinds
+  FILTER @afterKey == "" OR n._key > @afterKey
+  SORT n._key
+  LIMIT @limit
+  RETURN {{
+    id: n._key, kind: n.kind, name: n.name, normKey: n.normKey,
+    aliases: NOT_NULL(n.aliases, []),
+    normalizedAliases: NOT_NULL(n.normalizedAliases, []),
+    createdAtTimestamp: NOT_NULL(n.createdAtTimestamp, 0)
+  }}
+"""
+
+PAGE_CONSOLIDATION_CYPHER = f"""
+MATCH (n:{_LABEL} {{orgId: $orgId}})
+WHERE n.{MERGED_INTO_FIELD} IS NULL
+  AND (size($kinds) = 0 OR n.kind IN $kinds)
+  AND ($afterKey = "" OR n.id > $afterKey)
+RETURN n.id AS id, n.kind AS kind, n.name AS name, n.normKey AS normKey,
+       coalesce(n.aliases, []) AS aliases,
+       coalesce(n.normalizedAliases, []) AS normalizedAliases,
+       coalesce(n.createdAtTimestamp, 0) AS createdAtTimestamp
+ORDER BY n.id
+LIMIT $limit
+"""
+
+SHARED_RECORDS_AQL = f"""
+FOR p IN @pairs
+  LET leftNode = DOCUMENT("{_COLLECTION}", p.left)
+  LET rightNode = DOCUMENT("{_COLLECTION}", p.right)
+  LET rows = (
+    leftNode != null AND rightNode != null
+    AND leftNode.orgId == @orgId AND rightNode.orgId == @orgId
+    AND leftNode.{MERGED_INTO_FIELD} == null AND rightNode.{MERGED_INTO_FIELD} == null
+  ) ? (
+    FOR e1 IN {_EDGE}
+      FILTER e1._to == CONCAT("{_COLLECTION}/", p.left) AND e1.orgId == @orgId
+      FOR e2 IN {_EDGE}
+        FILTER e2._from == e1._from AND e2._to == CONCAT("{_COLLECTION}/", p.right) AND e2.orgId == @orgId
+        LET r = DOCUMENT(e1._from)
+        FILTER r != null AND r.orgId == @orgId AND {aql_live_record("r")}
+        SORT NOT_NULL(r.sourceLastModifiedTimestamp, r.updatedAtTimestamp, 0) DESC, r._key ASC
+        LIMIT @limit
+        RETURN {{
+          recordId: r._key,
+          recordName: NOT_NULL(r.recordName, ""),
+          leftNames: NOT_NULL(e1.extractedNames, []),
+          rightNames: NOT_NULL(e2.extractedNames, [])
+        }}
+  ) : []
+  FOR row IN rows
+    RETURN MERGE(row, {{ leftId: p.left, rightId: p.right }})
+"""
+
+SHARED_RECORDS_CYPHER = f"""
+UNWIND $pairs AS p
+CALL {{
+  WITH p
+  MATCH (r:{_RECORD_LABEL})-[e1:{_REL}]->(n1:{_LABEL} {{id: p.left, orgId: $orgId}})
+  MATCH (r)-[e2:{_REL}]->(n2:{_LABEL} {{id: p.right, orgId: $orgId}})
+  WHERE r.orgId = $orgId AND {cypher_live_record("r")}
+    AND e1.orgId = $orgId AND e2.orgId = $orgId
+    AND n1.{MERGED_INTO_FIELD} IS NULL AND n2.{MERGED_INTO_FIELD} IS NULL
+  WITH r, e1, e2
+  ORDER BY coalesce(r.sourceLastModifiedTimestamp, r.updatedAtTimestamp, 0) DESC, r.id ASC
+  LIMIT $limit
+  RETURN r.id AS recordId, coalesce(r.recordName, "") AS recordName,
+         coalesce(e1.extractedNames, []) AS leftNames, coalesce(e2.extractedNames, []) AS rightNames
+}}
+RETURN p.left AS leftId, p.right AS rightId, recordId, recordName, leftNames, rightNames
+"""
+
+SAMPLE_RECORDS_AQL = f"""
+FOR eid IN @entityIds
+  LET entity = DOCUMENT("{_COLLECTION}", eid)
+  FILTER entity != null AND entity.orgId == @orgId AND entity.{MERGED_INTO_FIELD} == null
+  LET rows = (
+    FOR e IN {_EDGE}
+      FILTER e._to == CONCAT("{_COLLECTION}/", eid) AND e.orgId == @orgId
+      LET r = DOCUMENT(e._from)
+      FILTER r != null AND r.orgId == @orgId AND {aql_live_record("r")}
+      SORT NOT_NULL(r.sourceLastModifiedTimestamp, r.updatedAtTimestamp, 0) DESC, r._key ASC
+      LIMIT @limit
+      RETURN {{
+        entityId: eid,
+        recordId: r._key,
+        recordName: NOT_NULL(r.recordName, ""),
+        names: NOT_NULL(e.extractedNames, [])
+      }}
+  )
+  FOR row IN rows
+    RETURN row
+"""
+
+SAMPLE_RECORDS_CYPHER = f"""
+UNWIND $entityIds AS eid
+CALL {{
+  WITH eid
+  MATCH (r:{_RECORD_LABEL})-[e:{_REL}]->(n:{_LABEL} {{id: eid, orgId: $orgId}})
+  WHERE r.orgId = $orgId AND e.orgId = $orgId AND {cypher_live_record("r")} AND n.{MERGED_INTO_FIELD} IS NULL
+  WITH r, e
+  ORDER BY coalesce(r.sourceLastModifiedTimestamp, r.updatedAtTimestamp, 0) DESC, r.id ASC
+  LIMIT $limit
+  RETURN r.id AS recordId, coalesce(r.recordName, "") AS recordName,
+         coalesce(e.extractedNames, []) AS names
+}}
+RETURN eid AS entityId, recordId, recordName, names
+"""
+
+RECORD_COMENTIONS_AQL = f"""
+FOR rid IN @recordIds
+  LET rec = DOCUMENT(CONCAT("{_RECORDS}/", rid))
+  FILTER rec != null AND rec.orgId == @orgId AND {aql_live_record("rec")}
+  LET checkedKeys = (
+    FOR se IN {_EDGE}
+      FILTER se._from == rec._id AND se.orgId == @orgId
+      LET sn = DOCUMENT(se._to)
+      FILTER sn != null AND sn.orgId == @orgId AND sn.{MERGED_INTO_FIELD} == null AND sn._key IN @sampleKeys
+      RETURN DISTINCT sn._key
+  )
+  FOR e IN {_EDGE}
+    FILTER e._from == CONCAT("{_RECORDS}/", rid) AND e.orgId == @orgId
+    LET c = DOCUMENT(e._to)
+    FILTER c != null AND c.orgId == @orgId AND c.{MERGED_INTO_FIELD} == null
+    FILTER LENGTH(
+      FOR deg IN {_EDGE}
+        FILTER deg._to == c._id AND deg.orgId == @orgId
+        LIMIT @bridgeLimit
+        RETURN 1
+    ) <= @maxBridgeDegree
+    RETURN {{ recordId: rid, id: c._key, kind: c.kind, name: c.name, checkedKeys: checkedKeys }}
+"""
+
+RECORD_COMENTIONS_CYPHER = f"""
+UNWIND $recordIds AS rid
+MATCH (r:{_RECORD_LABEL} {{id: rid, orgId: $orgId}})-[e:{_REL}]->(c:{_LABEL})
+WHERE r.orgId = $orgId AND {cypher_live_record("r")} AND e.orgId = $orgId AND c.orgId = $orgId AND c.{MERGED_INTO_FIELD} IS NULL
+CALL {{
+  WITH c
+  MATCH (:{_RECORD_LABEL})-[deg:{_REL}]->(c)
+  WHERE deg.orgId = $orgId
+  WITH deg LIMIT $bridgeLimit
+  RETURN count(deg) AS degCount
+}}
+WITH r, rid, c, degCount
+WHERE degCount <= $maxBridgeDegree
+CALL {{
+  WITH r
+  MATCH (r)-[se:{_REL}]->(sn:{_LABEL})
+  WHERE se.orgId = $orgId AND sn.orgId = $orgId AND sn.{MERGED_INTO_FIELD} IS NULL AND sn.id IN $sampleKeys
+  RETURN collect(DISTINCT sn.id) AS checkedKeys
+}}
+RETURN rid AS recordId, c.id AS id, c.kind AS kind, c.name AS name, checkedKeys AS checkedKeys
+"""
+
+FLATTEN_REDIRECTS_AQL = f"""
+FOR n IN {_COLLECTION}
+  FILTER n.orgId == @orgId AND n.{MERGED_INTO_FIELD} == @loserKey AND n._key != @winnerKey
+  UPDATE n WITH {{ {MERGED_INTO_FIELD}: @winnerKey, updatedAtTimestamp: @now }} IN {_COLLECTION}
+  RETURN 1
+"""
+
+FLATTEN_REDIRECTS_CYPHER = f"""
+MATCH (n:{_LABEL} {{orgId: $orgId}})
+WHERE n.{MERGED_INTO_FIELD} = $loserKey AND n.id <> $winnerKey
+SET n.{MERGED_INTO_FIELD} = $winnerKey, n.updatedAtTimestamp = $now
+RETURN count(n) AS updated
+"""
+
+MEMBERSHIP_AQL = f"""
+FOR eid IN @entityIds
+  LET recs = (
+    FOR e IN {_EDGE}
+      FILTER e._to == CONCAT("{_COLLECTION}/", eid) AND e.orgId == @orgId
+      LET r = DOCUMENT(e._from)
+      FILTER r != null AND r.orgId == @orgId AND {aql_live_record("r")}
+      RETURN r
+  )
+  RETURN {{
+    id: eid,
+    connectorIds: UNIQUE(FOR r IN recs FILTER r.connectorId != null AND r.connectorId != "" SORT r.connectorId RETURN r.connectorId),
+    recordGroupIds: UNIQUE(FOR r IN recs FILTER r.recordGroupId != null AND r.recordGroupId != "" SORT r.recordGroupId RETURN r.recordGroupId)
+  }}
+"""
+
+MEMBERSHIP_CYPHER = f"""
+UNWIND $entityIds AS eid
+CALL {{
+  WITH eid
+  OPTIONAL MATCH (r:{_RECORD_LABEL})-[e:{_REL}]->(n:{_LABEL} {{id: eid, orgId: $orgId}})
+  WHERE e.orgId = $orgId AND r.orgId = $orgId AND {cypher_live_record("r")}
+  RETURN collect(DISTINCT CASE WHEN r.connectorId IS NOT NULL AND r.connectorId <> "" THEN r.connectorId END) AS connectorIds,
+         collect(DISTINCT CASE WHEN r.recordGroupId IS NOT NULL AND r.recordGroupId <> "" THEN r.recordGroupId END) AS recordGroupIds
+}}
+RETURN eid AS id, connectorIds, recordGroupIds
+"""
+
+SYNC_SAME_AS_AQL = f"""
+FOR link IN @links
+  LET ne = DOCUMENT("{_COLLECTION}", link.entityId)
+  LET org = DOCUMENT("{_ORGS}", link.organizationId)
+  FILTER ne != null AND ne.orgId == @orgId AND ne.{MERGED_INTO_FIELD} == null
+  FILTER org != null AND org.isExternal == true AND org.parentOrgId == @orgId
+  UPSERT {{ _from: ne._id, _to: org._id }}
+  INSERT {{
+    _from: ne._id, _to: org._id, orgId: @orgId,
+    normalizedName: link.normalizedName, linkSource: link.linkSource,
+    createdAtTimestamp: @now, updatedAtTimestamp: @now
+  }}
+  UPDATE {{ normalizedName: link.normalizedName, linkSource: link.linkSource, updatedAtTimestamp: @now }}
+  IN {_SAME_AS}
+  RETURN CONCAT(ne._key, "\x1f", org._key)
+"""
+
+PRUNE_SAME_AS_AQL = f"""
+FOR e IN {_SAME_AS}
+  FILTER e._from IN @sources AND e.orgId == @orgId
+  LET eid = PARSE_IDENTIFIER(e._from).key
+  LET oid = PARSE_IDENTIFIER(e._to).key
+  FILTER CONCAT(eid, "\x1f", oid) NOT IN @keepPairs
+  REMOVE e IN {_SAME_AS}
+  RETURN 1
+"""
+
+SYNC_SAME_AS_CYPHER = f"""
+UNWIND $links AS link
+MATCH (ne:{_LABEL} {{id: link.entityId, orgId: $orgId}})
+MATCH (org:{_ORG_LABEL} {{id: link.organizationId}})
+WHERE ne.{MERGED_INTO_FIELD} IS NULL AND org.isExternal = true AND org.parentOrgId = $orgId
+MERGE (ne)-[r:{_SAME_AS_REL}]->(org)
+ON CREATE SET r.orgId = $orgId, r.normalizedName = link.normalizedName,
+              r.linkSource = link.linkSource, r.createdAtTimestamp = $now, r.updatedAtTimestamp = $now
+ON MATCH SET r.normalizedName = link.normalizedName, r.linkSource = link.linkSource, r.updatedAtTimestamp = $now
+RETURN collect(DISTINCT ne.id + "\x1f" + org.id) AS keepPairs
+"""
+
+PRUNE_SAME_AS_CYPHER = f"""
+UNWIND $pruneIds AS eid
+MATCH (ne:{_LABEL} {{id: eid, orgId: $orgId}})-[r:{_SAME_AS_REL}]->(org:{_ORG_LABEL})
+WHERE r.orgId = $orgId AND NOT (ne.id + "\x1f" + org.id) IN $keepPairs
+DELETE r
+RETURN count(r) AS pruned
+"""
+
+LINKED_ORGS_AQL = f"""
+FOR eid IN @entityIds
+  LET ne = DOCUMENT("{_COLLECTION}", eid)
+  FILTER ne != null AND ne.orgId == @orgId AND ne.{MERGED_INTO_FIELD} == null
+  FOR org, e IN 1..1 OUTBOUND ne {_SAME_AS}
+    FILTER e.orgId == @orgId AND org != null AND org.isExternal == true AND org.parentOrgId == @orgId
+    SORT eid ASC, org._key ASC
+    RETURN {{
+      entityId: eid,
+      organizationId: org._key,
+      name: org.name,
+      normalizedName: org.normalizedName
+    }}
+"""
+
+LINKED_ORGS_CYPHER = f"""
+UNWIND $entityIds AS eid
+MATCH (ne:{_LABEL} {{id: eid, orgId: $orgId}})-[e:{_SAME_AS_REL}]->(org:{_ORG_LABEL})
+WHERE ne.{MERGED_INTO_FIELD} IS NULL AND e.orgId = $orgId
+  AND org.isExternal = true AND org.parentOrgId = $orgId
+RETURN eid AS entityId, org.id AS organizationId, org.name AS name, org.normalizedName AS normalizedName
+ORDER BY entityId, organizationId
+"""
+
+LINKED_NAMED_ENTITIES_AQL = f"""
+FOR oid IN @orgIds
+  LET org = DOCUMENT("{_ORGS}", oid)
+  FILTER org != null AND org.isExternal == true AND org.parentOrgId == @orgId
+  FOR ne, e IN 1..1 INBOUND org {_SAME_AS}
+    FILTER e.orgId == @orgId AND ne != null AND ne.orgId == @orgId AND ne.{MERGED_INTO_FIELD} == null
+    SORT oid ASC, ne._key ASC
+    RETURN {{
+      organizationId: oid,
+      entityId: ne._key,
+      kind: ne.kind,
+      name: ne.name,
+      normKey: ne.normKey
+    }}
+"""
+
+LINKED_NAMED_ENTITIES_CYPHER = f"""
+UNWIND $orgIds AS oid
+MATCH (ne:{_LABEL})-[e:{_SAME_AS_REL}]->(org:{_ORG_LABEL} {{id: oid}})
+WHERE org.isExternal = true AND org.parentOrgId = $orgId
+  AND e.orgId = $orgId AND ne.orgId = $orgId AND ne.{MERGED_INTO_FIELD} IS NULL
+RETURN oid AS organizationId, ne.id AS entityId, ne.kind AS kind, ne.name AS name, ne.normKey AS normKey
+ORDER BY organizationId, entityId
+"""
+
+MOVE_MENTIONS_COUNT_AQL = f"""
+FOR e IN {_EDGE}
+  FILTER e._to == @fromId AND e.orgId == @orgId
+  FILTER @onlyMergedFrom == null OR e.mergedFrom == @onlyMergedFrom
+  LET rec = DOCUMENT(e._from)
+  FILTER rec != null AND rec.orgId == @orgId
+  COLLECT WITH COUNT INTO n
+  RETURN n
+"""
+
+MOVE_MENTIONS_COUNT_CYPHER = f"""
+MATCH (r:{_RECORD_LABEL} {{orgId: $orgId}})-[e:{_REL} {{orgId: $orgId}}]->(:{_LABEL} {{id: $fromKey, orgId: $orgId}})
+WHERE $onlyMergedFrom IS NULL OR e.mergedFrom = $onlyMergedFrom
+RETURN count(e) AS moved
+"""
+
+MOVE_MENTIONS_TARGET_AQL = "LET t = DOCUMENT(@toId) RETURN t == null ? null : { orgId: t.orgId, mergedInto: t.mergedInto }"
+
+MOVE_MENTIONS_TARGET_CYPHER = f"""
+MATCH (t:{_LABEL} {{id: $toKey}})
+RETURN count(t) AS n, head(collect(t.orgId)) AS orgId, head(collect(t.{MERGED_INTO_FIELD})) AS mergedInto
+"""
+
+MOVE_MENTIONS_FIND_AQL = f"""
+FOR e IN {_EDGE}
+  FILTER e._to == @fromId AND e.orgId == @orgId
+  FILTER @onlyMergedFrom == null OR e.mergedFrom == @onlyMergedFrom
+  LET rec = DOCUMENT(e._from)
+  FILTER rec != null AND rec.orgId == @orgId
+  LIMIT @batch
+  RETURN e._key
+"""
+
+MOVE_MENTIONS_FIND_CYPHER = f"""
+MATCH (r:{_RECORD_LABEL} {{orgId: $orgId}})-[e:{_REL} {{orgId: $orgId}}]->(:{_LABEL} {{id: $fromKey, orgId: $orgId}})
+WHERE $onlyMergedFrom IS NULL OR e.mergedFrom = $onlyMergedFrom
+RETURN elementId(e) AS id
+LIMIT $batch
+"""
+
+# AQL runtime arithmetic yields a double, which strict mentionsEntity schema validation
+# rejects on integer mentionCount. Compute pair sums inside the stream transaction first
+# and bind Python ints to the fold update.
+MOVE_MENTIONS_FOLD_COUNTS_AQL = f"""
+FOR e IN {_EDGE}
+  FILTER e._key IN @keys AND e._to == @fromId AND e.orgId == @orgId
+  FILTER @onlyMergedFrom == null OR e.mergedFrom == @onlyMergedFrom
+  LET existing = FIRST(FOR d IN {_EDGE} FILTER d._from == e._from AND d._to == @toId LIMIT 1 RETURN d)
+  FILTER existing != null
+  RETURN {{
+    key: e._key,
+    mentionCount: TO_NUMBER(NOT_NULL(existing.mentionCount, 0)) + TO_NUMBER(NOT_NULL(e.mentionCount, 0))
+  }}
+"""
+
+MOVE_MENTIONS_FOLD_AQL = f"""
+FOR e IN {_EDGE}
+  FILTER e._key IN @keys AND e._to == @fromId AND e.orgId == @orgId
+  FILTER @onlyMergedFrom == null OR e.mergedFrom == @onlyMergedFrom
+  LET existing = FIRST(FOR d IN {_EDGE} FILTER d._from == e._from AND d._to == @toId LIMIT 1 RETURN d)
+  FILTER existing != null
+  LET updated = MERGE(
+    {{
+      mentionCount: HAS(@mentionCounts, e._key)
+        ? @mentionCounts[e._key]
+        : TO_NUMBER(NOT_NULL(existing.mentionCount, 0)) + TO_NUMBER(NOT_NULL(e.mentionCount, 0)),
+      extractors: UNION_DISTINCT(NOT_NULL(existing.extractors, []), NOT_NULL(e.extractors, [])),
+      extractedNames: UNION_DISTINCT(NOT_NULL(existing.extractedNames, []), NOT_NULL(e.extractedNames, [])),
+      blockIndexes: (
+        FOR idx IN UNION_DISTINCT(NOT_NULL(existing.blockIndexes, []), NOT_NULL(e.blockIndexes, []))
+          SORT idx
+          RETURN idx
+      ),
+      blockIds: UNION_DISTINCT(NOT_NULL(existing.blockIds, []), NOT_NULL(e.blockIds, [])),
+      updatedAtTimestamp: MAX([NOT_NULL(existing.updatedAtTimestamp, 0), NOT_NULL(e.updatedAtTimestamp, 0)])
+    }},
+    existing.maxEvidence != null OR e.maxEvidence != null
+      ? {{ maxEvidence: MAX([NOT_NULL(existing.maxEvidence, 0), NOT_NULL(e.maxEvidence, 0)]) }}
+      : {{}}
+  )
+  UPDATE existing WITH updated IN {_EDGE}
+  RETURN e._key
+"""
+
+MOVE_MENTIONS_FOLD_REMOVE_AQL = f"""
+FOR e IN {_EDGE}
+  FILTER e._key IN @foldedKeys AND e._to == @fromId AND e.orgId == @orgId
+  FILTER @onlyMergedFrom == null OR e.mergedFrom == @onlyMergedFrom
+  REMOVE e IN {_EDGE}
+  RETURN 1
+"""
+
+MOVE_MENTIONS_REPOINT_AQL = f"""
+FOR e IN {_EDGE}
+  FILTER e._key IN @keys AND e._to == @fromId AND e.orgId == @orgId
+  FILTER @onlyMergedFrom == null OR e.mergedFrom == @onlyMergedFrom
+  LET nextFrom = @onlyMergedFrom == null ? NOT_NULL(e.mergedFrom, @setMergedFrom) : @setMergedFrom
+  UPDATE e WITH MERGE(
+    {{ _to: @toId }},
+    nextFrom == null ? {{ mergedFrom: null }} : {{ mergedFrom: nextFrom }}
+  ) IN {_EDGE}
+  RETURN 1
+"""
+
+MOVE_MENTIONS_CYPHER = f"""
+MATCH ()-[e:{_REL}]->() WHERE elementId(e) IN $ids
+WITH e, startNode(e) AS r, endNode(e) AS from
+WHERE r:{_RECORD_LABEL} AND from:{_LABEL} AND from.id = $fromKey AND r.orgId = $orgId AND e.orgId = $orgId
+  AND ($onlyMergedFrom IS NULL OR e.mergedFrom = $onlyMergedFrom)
+MATCH (target:{_LABEL} {{id: $toKey, orgId: $orgId}})
+OPTIONAL MATCH (r)-[ex:{_REL}]->(target)
+WITH e, r, target, head(collect(ex)) AS existing
+FOREACH (_ IN CASE WHEN existing IS NULL THEN [1] ELSE [] END |
+  CREATE (r)-[n:{_REL}]->(target)
+  SET n = properties(e),
+      n.mergedFrom = CASE WHEN $onlyMergedFrom IS NULL
+                          THEN coalesce(e.mergedFrom, $setMergedFrom)
+                          ELSE $setMergedFrom END
+)
+FOREACH (_ IN CASE WHEN existing IS NOT NULL THEN [1] ELSE [] END |
+  SET existing.mentionCount = toInteger(coalesce(existing.mentionCount, 0)) + toInteger(coalesce(e.mentionCount, 0)),
+      existing.extractors = reduce(acc = coalesce(existing.extractors, []), x IN coalesce(e.extractors, []) |
+                                   CASE WHEN x IN acc THEN acc ELSE acc + x END),
+      existing.extractedNames = reduce(acc = coalesce(existing.extractedNames, []), x IN coalesce(e.extractedNames, []) |
+                                       CASE WHEN x IN acc THEN acc ELSE acc + x END),
+      existing.blockIndexes = reduce(acc = coalesce(existing.blockIndexes, []), x IN coalesce(e.blockIndexes, []) |
+                                     CASE WHEN x IN acc THEN acc ELSE acc + x END),
+      existing.blockIds = reduce(acc = coalesce(existing.blockIds, []), x IN coalesce(e.blockIds, []) |
+                                 CASE WHEN x IN acc THEN acc ELSE acc + x END),
+      existing.updatedAtTimestamp = CASE
+        WHEN coalesce(existing.updatedAtTimestamp, 0) >= coalesce(e.updatedAtTimestamp, 0)
+        THEN coalesce(existing.updatedAtTimestamp, 0) ELSE e.updatedAtTimestamp END,
+      existing.maxEvidence = CASE
+        WHEN existing.maxEvidence IS NULL AND e.maxEvidence IS NULL THEN null
+        WHEN existing.maxEvidence IS NULL THEN e.maxEvidence
+        WHEN e.maxEvidence IS NULL THEN existing.maxEvidence
+        WHEN existing.maxEvidence >= e.maxEvidence THEN existing.maxEvidence
+        ELSE e.maxEvidence END
+)
+DELETE e
+RETURN count(*) AS moved
+"""
+
+RESTORE_MENTIONS_AQL = f"""
+FOR row IN @edges
+  LET rec = DOCUMENT(row._from)
+  LET ent = DOCUMENT(row._to)
+  FILTER rec != null AND ent != null
+    AND rec.orgId == @orgId AND ent.orgId == @orgId
+  LET doc = MERGE(row.props, {{ _from: row._from, _to: row._to }})
+  UPSERT {{ _from: row._from, _to: row._to }}
+  INSERT doc
+  REPLACE UNSET(doc, "_key")
+  IN {_EDGE}
+  RETURN 1
+"""
+
+RESTORE_MENTIONS_CYPHER = f"""
+UNWIND $edges AS row
+MATCH (r:{_RECORD_LABEL} {{id: row.recordId, orgId: $orgId}})
+MATCH (n:{_LABEL} {{id: row.entityId, orgId: $orgId}})
+MERGE (r)-[e:{_REL}]->(n)
+SET e = row.props
+RETURN count(e) AS restored
+"""
+
+_RESTORE_META_KEYS = frozenset({
+    "from_id",
+    "from_collection",
+    "to_id",
+    "to_collection",
+    "_from",
+    "_to",
+    "_key",
+    "_id",
+    "_rev",
+    "recordId",
+    "entityId",
+})
+
+
+def _restore_endpoint(
+    edge: dict[str, Any],
+    key_fields: tuple[str, ...],
+    arango_field: str,
+    expected_collection: str,
+) -> str:
+    for field in key_fields:
+        val = edge.get(field)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    raw_ref = edge.get(arango_field)
+    if isinstance(raw_ref, str) and "/" in raw_ref:
+        coll, ident = raw_ref.split("/", 1)
+        if coll != expected_collection or not ident.strip():
+            raise ValueError(
+                f"restore_named_entity_mentions {arango_field} must target {expected_collection}",
+            )
+        return ident.strip()
+    raise ValueError(
+        f"restore_named_entity_mentions requires {' or '.join(key_fields)} ({expected_collection})",
+    )
+
+
+def mention_edge_props(edge: dict[str, Any], org_id: str) -> dict[str, Any]:
+    """Normalize a stored ``mentionsEntity`` document to schema payload fields."""
+    props = {k: v for k, v in edge.items() if k not in _RESTORE_META_KEYS and v is not None}
+    props.setdefault("orgId", org_id)
+    return props
+
+
+_MENTION_EXACT_SCALAR_KEYS = ("orgId", "mergedFrom", "migratedFrom", "extractorVersion")
+_MENTION_INT_KEYS = ("mentionCount", "createdAtTimestamp", "updatedAtTimestamp")
+_MENTION_STR_SET_KEYS = ("extractors", "extractedNames", "blockIds")
+_MENTION_COMPARED_KEYS = frozenset({
+    *_MENTION_EXACT_SCALAR_KEYS,
+    *_MENTION_INT_KEYS,
+    *_MENTION_STR_SET_KEYS,
+    "blockIndexes",
+    "maxEvidence",
+})
+
+
+def mention_edges_match(actual: dict[str, Any], expected: dict[str, Any], org_id: str) -> bool:
+    """Compare stored ``mentionsEntity`` fields ignoring driver array order differences."""
+    left = mention_edge_props(actual, org_id)
+    right = mention_edge_props(expected, org_id)
+    for key in _MENTION_EXACT_SCALAR_KEYS:
+        if left.get(key) != right.get(key):
+            return False
+    for key in _MENTION_INT_KEYS:
+        if int(left.get(key) or 0) != int(right.get(key) or 0):
+            return False
+    for set_key in _MENTION_STR_SET_KEYS:
+        if {str(x) for x in left.get(set_key) or ()} != {str(x) for x in right.get(set_key) or ()}:
+            return False
+    if {int(x) for x in left.get("blockIndexes") or ()} != {int(x) for x in right.get("blockIndexes") or ()}:
+        return False
+    left_max = left.get("maxEvidence")
+    right_max = right.get("maxEvidence")
+    if (left_max is None) != (right_max is None):
+        return False
+    if left_max is not None and abs(float(left_max) - float(right_max)) > 1e-9:
+        return False
+    return all(left.get(key) == right.get(key) for key in (set(left) | set(right)) - _MENTION_COMPARED_KEYS)
+
+
+def prepare_restore_mention_edges(
+    org_id: str,
+    edges: list[dict[str, Any]],
+    *,
+    validator: NodeSchemaValidator | None = None,
+    validate_schema: bool = True,
+    allow_absent: bool = False,
+) -> list[tuple[str, str, dict[str, Any] | None]]:
+    """Validate and deduplicate ``mentionsEntity`` snapshots for full edge replacement."""
+    if not org_id:
+        raise ValueError("restoring named-entity mentions requires org_id")
+    check = validator or _validator
+    dedup: dict[tuple[str, str], dict[str, Any] | None] = {}
+    for raw in edges or ():
+        if not isinstance(raw, dict):
+            raise ValueError("restore_named_entity_mentions expects edge dicts")
+        from_coll = raw.get("from_collection")
+        if from_coll is not None and from_coll != _RECORDS:
+            raise ValueError(f"restore_named_entity_mentions from_collection must be {_RECORDS}")
+        to_coll = raw.get("to_collection")
+        if to_coll is not None and to_coll != _COLLECTION:
+            raise ValueError(f"restore_named_entity_mentions to_collection must be {_COLLECTION}")
+        record_id = _restore_endpoint(raw, ("from_id", "recordId"), "_from", _RECORDS)
+        entity_id = _restore_endpoint(raw, ("to_id", "entityId"), "_to", _COLLECTION)
+        if allow_absent and not validate_schema and bool(raw.get("expectedAbsent")):
+            raw_org = raw.get("orgId")
+            if raw_org is not None and raw_org != org_id:
+                raise ValueError("edge document orgId does not match target org_id")
+            dedup[(record_id, entity_id)] = None
+            continue
+        props = {k: v for k, v in raw.items() if k not in _RESTORE_META_KEYS and v is not None}
+        prop_org = props.get("orgId")
+        if prop_org is not None and prop_org != org_id:
+            raise ValueError("edge document orgId does not match target org_id")
+        props.setdefault("orgId", org_id)
+        if validate_schema:
+            check.validate_edge(
+                _EDGE,
+                {"_from": f"{_RECORDS}/{record_id}", "_to": f"{_COLLECTION}/{entity_id}", **props},
+            )
+        dedup[(record_id, entity_id)] = props
+    return [(rid, eid, props) for (rid, eid), props in sorted(dedup.items())]
+
+
+def verify_expected_mention_edges(
+    org_id: str,
+    expected: list[tuple[str, str, dict[str, Any] | None]],
+    live_by_pair: dict[tuple[str, str], dict[str, Any]],
+) -> None:
+    """Fail closed when any expected pre-restore mention edge changed, vanished, or unexpectedly exists."""
+    for rid, eid, want in expected:
+        actual = live_by_pair.get((rid, eid))
+        if want is None:
+            if actual is not None:
+                raise ValueError(f"cannot safely reconstruct mention edge for record {rid!r}")
+            continue
+        if actual is None or not mention_edges_match(actual, want, org_id):
+            raise ValueError(f"cannot safely reconstruct mention edge for record {rid!r}")
+
+DEDUPE_MOVE_SAME_AS_AQL = f"""
+FOR e IN {_SAME_AS}
+  FILTER e._from == @fromId AND e.orgId == @orgId
+  FILTER LENGTH(FOR d IN {_SAME_AS} FILTER d._from == @toId AND d._to == e._to LIMIT 1 RETURN 1) > 0
+  REMOVE e IN {_SAME_AS}
+"""
+
+REPOINT_MOVE_SAME_AS_AQL = f"""
+FOR e IN {_SAME_AS}
+  FILTER e._from == @fromId AND e.orgId == @orgId
+  UPDATE e WITH {{ _from: @toId, updatedAtTimestamp: @now }} IN {_SAME_AS}
+"""
+
+MOVE_SAME_AS_CYPHER = f"""
+MATCH (from:{_LABEL} {{id: $fromKey, orgId: $orgId}})-[e:{_SAME_AS_REL} {{orgId: $orgId}}]->(org:{_ORG_LABEL})
+MATCH (target:{_LABEL} {{id: $toKey, orgId: $orgId}})
+MERGE (target)-[n:{_SAME_AS_REL}]->(org)
+ON CREATE SET n = properties(e), n.updatedAtTimestamp = $now
+DELETE e
+RETURN count(e) AS moved
+"""
+
+
+def check_named_entity_move(
+    org_id: str,
+    from_key: str,
+    to_key: str,
+    set_merged_from: str | None,
+    only_merged_from: str | None,
+) -> None:
+    if not org_id or not from_key or not to_key:
+        raise ValueError("moving named-entity mentions requires org_id, from_key and to_key")
+    if from_key == to_key:
+        raise ValueError(f"cannot move named-entity mentions from {from_key!r} to itself")
+    if only_merged_from is None and not set_merged_from:
+        raise ValueError("forward move requires set_merged_from")
+
+
+def check_named_entity_move_target(
+    to_key: str,
+    org_id: str,
+    *,
+    found: bool,
+    target_org: str | None,
+    target_merged_into: str | None,
+    only_merged_from: str | None,
+) -> None:
+    if not found or target_org != org_id:
+        raise ValueError(f"target named entity {to_key!r} does not exist in org {org_id!r}")
+    if only_merged_from is None and target_merged_into:
+        raise ValueError(f"target named entity {to_key!r} is already merged into {target_merged_into!r}")
+
+
+def assemble_pair_evidence(
+    pairs: list[tuple[str, str]],
+    shared_rows: list[dict[str, Any]],
+    sample_rows: list[dict[str, Any]],
+    comention_rows: list[dict[str, Any]],
+    max_shared_records: int,
+    max_shared_comentions: int,
+    *,
+    valid_entity_ids: Collection[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Combine direct shared-record hits and sampled co-mentions per candidate pair."""
+    samples_by_entity: dict[str, list[dict[str, Any]]] = {}
+    for row in sample_rows or []:
+        eid = str(row.get("entityId") or "")
+        if eid:
+            samples_by_entity.setdefault(eid, []).append({
+                "recordId": str(row.get("recordId") or ""),
+                "recordName": str(row.get("recordName") or ""),
+                "names": [str(n) for n in row.get("names") or [] if n],
+            })
+
+    valid_ids = set(valid_entity_ids) if valid_entity_ids is not None else set(samples_by_entity)
+
+    shared_by_pair: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in shared_rows or []:
+        left_id = str(row.get("leftId") or "")
+        right_id = str(row.get("rightId") or "")
+        if left_id not in valid_ids or right_id not in valid_ids:
+            continue
+        pair_key = (left_id, right_id)
+        bucket = shared_by_pair.setdefault(pair_key, [])
+        if len(bucket) < max_shared_records:
+            bucket.append({
+                "recordId": str(row.get("recordId") or ""),
+                "recordName": str(row.get("recordName") or ""),
+                "leftNames": [str(n) for n in row.get("leftNames") or [] if n],
+                "rightNames": [str(n) for n in row.get("rightNames") or [] if n],
+            })
+
+    comentions_by_record: dict[str, list[dict[str, Any]]] = {}
+    verified_by_record: dict[str, set[str]] = {}
+    for row in comention_rows or []:
+        rid = str(row.get("recordId") or "")
+        cid = str(row.get("id") or "")
+        if rid and cid:
+            if "checkedKeys" in row:
+                raw_checked = row.get("checkedKeys") or ()
+                verified_by_record.setdefault(rid, set()).update(str(k) for k in raw_checked if k)
+            comentions_by_record.setdefault(rid, []).append({
+                "id": cid,
+                "kind": str(row.get("kind") or ""),
+                "name": str(row.get("name") or ""),
+            })
+
+    out: list[dict[str, Any]] = []
+    for left_id, right_id in dict.fromkeys(pairs):
+        if not left_id or not right_id or left_id == right_id:
+            continue
+        if left_id not in valid_ids or right_id not in valid_ids:
+            continue
+        shared = shared_by_pair.get((left_id, right_id), [])
+        left_recs = samples_by_entity.get(left_id, [])
+        right_recs = samples_by_entity.get(right_id, [])
+
+        left_counts: dict[str, tuple[dict[str, Any], int]] = {}
+        for rec in left_recs:
+            rid = rec["recordId"]
+            checked = verified_by_record.get(rid)
+            if checked is not None and left_id not in checked:
+                continue
+            for item in comentions_by_record.get(rid, []):
+                cid = item["id"]
+                if cid in (left_id, right_id):
+                    continue
+                prev = left_counts.get(cid)
+                left_counts[cid] = (item, (prev[1] if prev else 0) + 1)
+
+        right_counts: dict[str, tuple[dict[str, Any], int]] = {}
+        for rec in right_recs:
+            rid = rec["recordId"]
+            checked = verified_by_record.get(rid)
+            if checked is not None and right_id not in checked:
+                continue
+            for item in comentions_by_record.get(rid, []):
+                cid = item["id"]
+                if cid in (left_id, right_id):
+                    continue
+                prev = right_counts.get(cid)
+                right_counts[cid] = (item, (prev[1] if prev else 0) + 1)
+
+        common_ids = sorted(
+            left_counts.keys() & right_counts.keys(),
+            key=lambda cid: (
+                -min(left_counts[cid][1], right_counts[cid][1]),
+                -(left_counts[cid][1] + right_counts[cid][1]),
+                left_counts[cid][0]["name"].casefold(),
+                cid,
+            ),
+        )[:max_shared_comentions]
+        shared_comentions = [left_counts[cid][0] for cid in common_ids]
+        if not shared and not shared_comentions:
+            continue
+        out.append({
+            "leftId": left_id,
+            "rightId": right_id,
+            "sharedRecords": shared,
+            "sharedCoMentions": shared_comentions,
+            "leftRecords": left_recs[:max_shared_records],
+            "rightRecords": right_recs[:max_shared_records],
+        })
+    return out
+
 
 def named_entity_neo4j_indexes() -> list[str]:
     label = _LABEL
@@ -737,6 +1697,7 @@ def named_entity_neo4j_indexes() -> list[str]:
         f"CREATE INDEX named_entity_org_kind_norm IF NOT EXISTS FOR (n:{label}) ON (n.orgId, n.kind, n.normKey)",
         f"CREATE INDEX named_entity_org_orphaned IF NOT EXISTS FOR (n:{label}) ON (n.orgId, n.orphanedAt)",
         f"CREATE INDEX mentions_entity_org IF NOT EXISTS FOR ()-[r:{rel}]-() ON (r.orgId)",
+        f"CREATE INDEX same_as_org IF NOT EXISTS FOR ()-[r:{_SAME_AS_REL}]-() ON (r.orgId)",
         f"CREATE INDEX value_mention_record IF NOT EXISTS FOR (v:{_VALUE_LABEL}) ON (v.recordId)",
         # Kind-only lookups and the dangling sweep filter on orgId alone: a composite
         # range index needs every property predicated, and `size($kinds) = 0 OR ...`
@@ -750,7 +1711,7 @@ def named_entity_neo4j_indexes() -> list[str]:
     ]
 
 
-async def ensure_named_entity_indexes(http_client) -> None:
+async def ensure_named_entity_indexes(http_client) -> bool:
     col = _COLLECTION
     await http_client.ensure_persistent_index(col, ["orgId", "kind", "normKey"])
     await http_client.ensure_persistent_index(col, ["orgId", "kind", "normalizedAliases[*]"])
@@ -764,7 +1725,84 @@ async def ensure_named_entity_indexes(http_client) -> None:
     await http_client.ensure_persistent_index(_VALUES, ["orgId", "dimension", "siValue"], sparse=True)
     await http_client.ensure_persistent_index(_VALUES, ["orgId", "kind", "numericValue"], sparse=True)
     await http_client.ensure_persistent_index(_RETRIES, ["dueAt"])
-    await ensure_unique_mentions(http_client)
+    await http_client.ensure_persistent_index(_SAME_AS, ["orgId", "_to"])
+    mentions_ok = bool(await ensure_unique_mentions(http_client))
+    same_as_ok = bool(await ensure_unique_same_as(http_client))
+    return mentions_ok and same_as_ok
+
+
+def _pair_legacy_aliases(kind_raw: str, raw_aliases: object, raw_norms: object) -> tuple[list[dict[str, str]], list[str], list[str]]:
+    from app.modules.named_entities.normalizers.names import norm_key_for
+
+    displays = [str(a) for a in (raw_aliases if isinstance(raw_aliases, list) else ()) if isinstance(a, str) and a]
+    norms = [str(n) for n in (raw_norms if isinstance(raw_norms, list) else ()) if isinstance(n, str) and n]
+    try:
+        kind = EntityKind(kind_raw)
+    except ValueError:
+        kind = None
+
+    remaining_norms = list(norms)
+    pairs: list[dict[str, str]] = []
+    unmatched_displays: list[str] = []
+    seen_norms: set[str] = set()
+    for disp in displays:
+        expected_norm = norm_key_for(kind, disp, None) if kind is not None else disp.casefold()
+        if expected_norm in remaining_norms:
+            remaining_norms.remove(expected_norm)
+            if expected_norm not in seen_norms:
+                seen_norms.add(expected_norm)
+                pairs.append({"alias": disp, "normalized": expected_norm})
+        else:
+            unmatched_displays.append(disp)
+    paired_unmatched = 0
+    for disp, norm in zip(unmatched_displays, remaining_norms, strict=False):
+        paired_unmatched += 1
+        if norm not in seen_norms:
+            seen_norms.add(norm)
+            pairs.append({"alias": disp, "normalized": norm})
+    extra_norms: list[str] = []
+    for norm in remaining_norms[paired_unmatched:]:
+        if norm not in seen_norms:
+            seen_norms.add(norm)
+            extra_norms.append(norm)
+    capped = pairs[:_ALIAS_CAP]
+    aliases_out = [p["alias"] for p in capped]
+    norms_out = [p["normalized"] for p in capped]
+    if len(norms_out) < _ALIAS_CAP and extra_norms:
+        norms_out.extend(extra_norms[: _ALIAS_CAP - len(norms_out)])
+    return capped, aliases_out, norms_out
+
+
+async def repair_diverged_named_entity_aliases(http_client) -> int:
+    """Repair existing ArangoDB named-entity rows whose alias arrays lack pair metadata."""
+    execute_aql = getattr(http_client, "execute_aql", None)
+    if not callable(execute_aql):
+        return 0
+    total = 0
+    while True:
+        rows = await execute_aql(FIND_UNPAIRED_ALIASES_AQL, {"batch": _EDGE_MOVE_BATCH})
+        if not isinstance(rows, list) or not rows:
+            break
+        updates: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict) or not row.get("_key"):
+                continue
+            alias_pairs, aliases, norms = _pair_legacy_aliases(
+                str(row.get("kind") or ""), row.get("aliases"), row.get("normalizedAliases"),
+            )
+            updates.append({
+                "_key": str(row["_key"]),
+                "aliasPairs": alias_pairs,
+                "aliases": aliases,
+                "normalizedAliases": norms,
+            })
+        if not updates:
+            break
+        repaired = await execute_aql(REPAIR_ALIAS_PAIRS_AQL, {"rows": updates})
+        total += len(repaired) if isinstance(repaired, list) else len(updates)
+        if len(rows) < _EDGE_MOVE_BATCH:
+            break
+    return total
 
 
 async def ensure_unique_mentions(http_client) -> bool:
@@ -777,6 +1815,15 @@ async def ensure_unique_mentions(http_client) -> bool:
         return True
     await http_client.execute_aql(DEDUPE_MENTIONS_AQL)
     return bool(await http_client.ensure_persistent_index(_EDGE, fields, True))
+
+
+async def ensure_unique_same_as(http_client: ArangoHTTPClient) -> bool:
+    """One edge per (named entity, organization)."""
+    fields = ["_from", "_to"]
+    if await http_client.ensure_persistent_index(_SAME_AS, fields, True):
+        return True
+    await http_client.execute_aql(DEDUPE_SAME_AS_AQL)
+    return bool(await http_client.ensure_persistent_index(_SAME_AS, fields, True))
 
 
 def _bind(query: NamedEntityQueryLike, *, skip: int, limit: int) -> dict[str, Any]:
@@ -840,12 +1887,141 @@ _NODE_GONE = re.compile(r"Neo\.ClientError\.Statement\.EntityNotFound")
 _AQL_BIND = re.compile(r"@(\w+)")
 
 
+class NamedEntityStateChangedError(ValueError):
+    """Raised when a target named entity's identity or merge state changed concurrently."""
+
+
+def prepare_sync_org_links(
+    org_id: str,
+    links: list[dict[str, Any]],
+    *,
+    validator: NodeSchemaValidator | None = None,
+    now: int,
+    expected_entity_states: dict[str, dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, str]], dict[str, tuple[str, tuple[str, ...]]]]:
+    """Validate/deduplicate ``sameAs`` link payloads and collect expected entity ``(name, aliases)`` snapshots."""
+    check = validator or _validator
+    clean_links: list[dict[str, str]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    expected_by_id: dict[str, tuple[str, tuple[str, ...]]] = {}
+
+    if expected_entity_states:
+        for eid, state in expected_entity_states.items():
+            clean_id = str(eid or "").strip()
+            if not clean_id or not isinstance(state, dict):
+                continue
+            exp_name = str(state.get("name") or "")
+            exp_aliases = tuple(str(a) for a in state.get("aliases") or () if a)
+            expected_by_id[clean_id] = (exp_name, exp_aliases)
+
+    for link in links or []:
+        entity_id = str(link.get("entityId") or "").strip()
+        organization_id = str(link.get("organizationId") or "").strip()
+        if not entity_id or not organization_id:
+            continue
+        if "expectedName" in link or "expectedAliases" in link:
+            raw_exp_name = link.get("expectedName")
+            raw_exp_aliases = link.get("expectedAliases")
+            if raw_exp_name is not None and not isinstance(raw_exp_name, str):
+                raise ValueError("expectedName must be a string")
+            if raw_exp_aliases is not None and not isinstance(raw_exp_aliases, list | tuple):
+                raise ValueError("expectedAliases must be a sequence")
+            link_state = (
+                str(raw_exp_name or ""),
+                tuple(str(a) for a in (raw_exp_aliases or ()) if a),
+            )
+            prev_state = expected_by_id.get(entity_id)
+            if prev_state is not None and prev_state != link_state:
+                raise NamedEntityStateChangedError(
+                    f"conflicting expected state for named entity {entity_id!r}",
+                )
+            expected_by_id[entity_id] = link_state
+        if (entity_id, organization_id) in seen_pairs:
+            continue
+        seen_pairs.add((entity_id, organization_id))
+        raw_normalized = link.get("normalizedName")
+        raw_source = link.get("linkSource")
+        edge_doc = {
+            "_from": f"{_COLLECTION}/{entity_id}",
+            "_to": f"{_ORGS}/{organization_id}",
+            "orgId": org_id,
+            "normalizedName": "" if raw_normalized is None else raw_normalized,
+            "linkSource": "normalized_name" if raw_source in (None, "") else raw_source,
+            "createdAtTimestamp": now,
+            "updatedAtTimestamp": now,
+        }
+        check.validate_edge(_SAME_AS, edge_doc)
+        clean_links.append({
+            "entityId": entity_id,
+            "organizationId": organization_id,
+            "normalizedName": str(edge_doc["normalizedName"]),
+            "linkSource": str(edge_doc["linkSource"]),
+        })
+    return clean_links, expected_by_id
+
+
 class NamedEntityGraph:
-    def __init__(self, execute, dialect: str, retry=None) -> None:
+    def __init__(
+        self,
+        execute,  # noqa: ANN001
+        dialect: str,
+        retry=None,  # noqa: ANN001
+        *,
+        begin_txn: Callable[[list[str], list[str]], Awaitable[str]] | None = None,
+        commit_txn: Callable[[str], Awaitable[None]] | None = None,
+        rollback_txn: Callable[[str], Awaitable[None]] | None = None,
+        opens_txn: Callable[[bool | None], bool] | None = None,
+    ) -> None:
         self._raw_execute = execute
         self._dialect = dialect
         # ArangoDB fails concurrent writes to one key with errorNum 1200 instead of waiting.
         self._retry = retry or _no_retry
+        self._begin_txn = begin_txn
+        self._commit_txn = commit_txn
+        self._rollback_txn = rollback_txn
+        self._opens_txn = opens_txn
+
+    async def _in_txn(
+        self,
+        read: list[str],
+        write: list[str],
+        fn: Callable[[str | None], Awaitable[_T]],
+        transaction: str | None = None,
+    ) -> _T:
+        if transaction is not None or self._begin_txn is None:
+            return await fn(transaction)
+        if self._dialect == "neo4j" and self._opens_txn is not None and not self._opens_txn(True):
+            return await fn(None)
+
+        async def _attempt() -> _T:
+            if self._dialect == "neo4j":
+                txn = await self._begin_txn(read, write, explicit=True)  # type: ignore[call-arg]
+            else:
+                txn = await self._begin_txn(read, write)
+            committed = False
+            try:
+                result = await fn(txn)
+                if self._commit_txn is not None:
+                    await self._commit_txn(txn)
+                committed = True
+                return result
+            finally:
+                if not committed and self._rollback_txn is not None:
+                    with contextlib.suppress(Exception):
+                        await asyncio.shield(self._rollback_txn(txn))
+
+        return await self._retry(_attempt)
+
+    async def _in_arango_txn(
+        self,
+        read: list[str],
+        write: list[str],
+        fn: Callable[[str | None], Awaitable[_T]],
+        transaction: str | None = None,
+    ) -> _T:
+        if self._dialect != "arango":
+            return await fn(transaction)
+        return await self._in_txn(read, write, fn, transaction)
 
     async def _execute(self, statement: str, binds: dict[str, Any], transaction: str | None = None):
         if self._dialect == "arango":
@@ -967,18 +2143,32 @@ class NamedEntityGraph:
     async def add_aliases(
         self, org_id: str, kind: str, key: str, aliases: list[str], normalized: list[str], now: int
     ) -> None:
-        if not aliases:
+        trimmed_aliases = list(aliases[:_ALIAS_CAP]) if aliases else []
+        trimmed_normalized = list(normalized[:_ALIAS_CAP]) if normalized else []
+        if not trimmed_aliases and not trimmed_normalized:
             return
         # Partial: only these fields of an existing node change.
         _validator.validate_node_update(_COLLECTION, {
-            "aliases": aliases[:_ALIAS_CAP], "normalizedAliases": normalized[:_ALIAS_CAP], "updatedAtTimestamp": now,
+            "aliases": trimmed_aliases, "normalizedAliases": trimmed_normalized, "updatedAtTimestamp": now,
         })
+        pairs = [
+            {"alias": str(a), "normalized": str(norm)}
+            for a, norm in zip(trimmed_aliases, trimmed_normalized, strict=False)
+            if a and norm
+        ]
+        norm_values = list(dict.fromkeys([
+            *(p["normalized"] for p in pairs),
+            *(str(norm) for norm in trimmed_normalized if norm),
+        ]))[:_ALIAS_CAP]
+        if not pairs and not norm_values:
+            return
         binds = {
             "orgId": org_id,
             "kind": kind,
             "key": key,
-            "aliases": aliases[:_ALIAS_CAP],
-            "normalized": normalized[:_ALIAS_CAP],
+            "aliases": [p["alias"] for p in pairs],
+            "normalized": norm_values,
+            "pairs": pairs,
             "maxAliases": _ALIAS_CAP,
             "now": now,
             "partition": alias_partition(kind),
@@ -986,11 +2176,53 @@ class NamedEntityGraph:
         query = ALIAS_AQL if self._dialect == "arango" else ALIAS_CYPHER
         await self._write(query, binds)
 
+    async def remove_aliases(
+        self, org_id: str, kind: str, key: str, aliases: list[str], normalized: list[str], now: int
+    ) -> None:
+        raw_aliases = list(aliases or ())
+        raw_norm = list(normalized or ())
+        if raw_aliases or raw_norm:
+            for start in range(0, max(len(raw_aliases), len(raw_norm)), _ALIAS_CAP):
+                _validator.validate_node_update(
+                    _COLLECTION,
+                    {
+                        "aliases": raw_aliases[start : start + _ALIAS_CAP],
+                        "normalizedAliases": raw_norm[start : start + _ALIAS_CAP],
+                        "updatedAtTimestamp": now,
+                    },
+                )
+        else:
+            _validator.validate_node_update(_COLLECTION, {"aliases": [], "normalizedAliases": [], "updatedAtTimestamp": now})
+        clean_aliases = [str(a) for a in raw_aliases if a]
+        clean_norm = [str(n) for n in raw_norm if n]
+        if not clean_aliases and not clean_norm:
+            return
+        pairs = (
+            [
+                {"alias": a, "normalized": n}
+                for a, n in zip(clean_aliases, clean_norm, strict=False)
+                if a and n
+            ]
+            if len(clean_aliases) == len(clean_norm) and clean_aliases
+            else []
+        )
+        binds = {
+            "orgId": org_id,
+            "kind": kind,
+            "key": key,
+            "aliases": clean_aliases,
+            "normalized": clean_norm,
+            "pairs": pairs,
+            "now": now,
+            "partition": alias_partition(kind),
+        }
+        query = REMOVE_ALIAS_AQL if self._dialect == "arango" else REMOVE_ALIAS_CYPHER
+        await self._write(query, binds)
+
     async def query(self, org_id: str, query: NamedEntityQueryLike) -> dict[str, Any]:
         skip = int(query.cursor or 0)
         limit = max(1, min(int(query.limit or 50), 200))
-        binds = _bind(query, skip=skip, limit=limit)
-        binds["orgId"] = org_id
+        binds = {**_bind(query, skip=skip, limit=limit), "orgId": org_id}
         statement = QUERY_AQL if self._dialect == "arango" else QUERY_CYPHER
         rows = await self._execute(statement, binds) or []
         entities = rows if self._dialect == "arango" else _unwrap(rows)
@@ -1079,6 +2311,524 @@ class NamedEntityGraph:
         final.update(current)
         return final
 
+    async def page_consolidation_entities(
+        self,
+        org_id: str,
+        kinds: list[str],
+        limit: int,
+        after_key: str | None = None,
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if not org_id:
+            return []
+        binds = {
+            "orgId": org_id,
+            "kinds": list(dict.fromkeys(kinds or [])),
+            "afterKey": after_key or "",
+            "limit": max(1, min(int(limit or 200), 1000)),
+        }
+        statement = PAGE_CONSOLIDATION_AQL if self._dialect == "arango" else PAGE_CONSOLIDATION_CYPHER
+        rows = await self._execute(statement, binds, transaction) or []
+        return [
+            {
+                "id": str(row.get("id") or row.get("_key") or ""),
+                "kind": str(row.get("kind") or ""),
+                "name": str(row.get("name") or ""),
+                "normKey": str(row.get("normKey") or ""),
+                "aliases": [str(a) for a in row.get("aliases") or [] if a],
+                "normalizedAliases": [str(a) for a in row.get("normalizedAliases") or [] if a],
+                "createdAtTimestamp": int(row.get("createdAtTimestamp") or 0),
+            }
+            for row in rows
+            if row.get("id") or row.get("_key")
+        ]
+
+    async def pair_evidence(
+        self,
+        org_id: str,
+        pairs: list[tuple[str, str]],
+        max_shared_records: int = 5,
+        max_shared_comentions: int = 5,
+        max_record_sample: int = 100,
+        max_bridge_degree: int = 500,
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clean = [(str(left), str(right)) for left, right in dict.fromkeys(pairs) if left and right and left != right]
+        if not org_id or not clean:
+            return []
+        entity_ids = sorted({eid for pair in clean for eid in pair})
+        shared_stmt = SHARED_RECORDS_AQL if self._dialect == "arango" else SHARED_RECORDS_CYPHER
+        sample_stmt = SAMPLE_RECORDS_AQL if self._dialect == "arango" else SAMPLE_RECORDS_CYPHER
+        comention_stmt = RECORD_COMENTIONS_AQL if self._dialect == "arango" else RECORD_COMENTIONS_CYPHER
+        pair_binds = [{"left": left, "right": right} for left, right in clean]
+
+        async def _read_all(txn: str | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+            shared_rows = await self._execute(
+                shared_stmt,
+                {"orgId": org_id, "pairs": pair_binds, "limit": max(1, int(max_shared_records))},
+                txn,
+            ) or []
+            sample_rows = await self._execute(
+                sample_stmt,
+                {"orgId": org_id, "entityIds": entity_ids, "limit": max(1, int(max_record_sample))},
+                txn,
+            ) or []
+            sample_record_ids = sorted({str(row.get("recordId") or "") for row in sample_rows if row.get("recordId")})
+            comention_rows = (
+                await self._execute(
+                    comention_stmt,
+                    {
+                        "orgId": org_id,
+                        "recordIds": sample_record_ids,
+                        "sampleKeys": entity_ids,
+                        "maxBridgeDegree": max(1, int(max_bridge_degree)),
+                        "bridgeLimit": max(1, int(max_bridge_degree)) + 1,
+                    },
+                    txn,
+                ) or []
+                if sample_record_ids else []
+            )
+            return shared_rows, sample_rows, comention_rows
+
+        shared_rows, sample_rows, comention_rows = await self._in_txn(
+            [_RECORDS, _COLLECTION, _EDGE], [], _read_all, transaction,
+        )
+        return assemble_pair_evidence(
+            clean,
+            shared_rows,
+            sample_rows,
+            comention_rows,
+            max(1, int(max_shared_records)),
+            max(1, int(max_shared_comentions)),
+            valid_entity_ids=entity_ids,
+        )
+
+    async def move_mentions(
+        self,
+        org_id: str,
+        from_key: str,
+        to_key: str,
+        *,
+        set_merged_from: str | None = None,
+        only_merged_from: str | None = None,
+        dry_run: bool = False,
+        transaction: str | None = None,
+    ) -> int:
+        check_named_entity_move(org_id, from_key, to_key, set_merged_from, only_merged_from)
+        from_id = f"{_COLLECTION}/{from_key}" if self._dialect == "arango" else from_key
+        to_id = f"{_COLLECTION}/{to_key}" if self._dialect == "arango" else to_key
+        base_binds: dict[str, Any] = {
+            "orgId": org_id,
+            "fromId": from_id,
+            "toId": to_id,
+            "fromKey": from_key,
+            "toKey": to_key,
+            "setMergedFrom": set_merged_from,
+            "onlyMergedFrom": only_merged_from,
+        }
+        if dry_run:
+            stmt = MOVE_MENTIONS_COUNT_AQL if self._dialect == "arango" else MOVE_MENTIONS_COUNT_CYPHER
+            rows = await self._execute(stmt, base_binds, transaction) or []
+            if self._dialect == "arango":
+                return int(rows[0] or 0) if rows else 0
+            return int(rows[0].get("moved") or 0) if rows else 0
+
+        if self._dialect == "arango":
+            found = await self._execute(MOVE_MENTIONS_TARGET_AQL, {"toId": to_id}, transaction) or []
+            target = found[0] if found else None
+            check_named_entity_move_target(
+                to_key,
+                org_id,
+                found=target is not None,
+                target_org=(target or {}).get("orgId"),
+                target_merged_into=(target or {}).get(MERGED_INTO_FIELD),
+                only_merged_from=only_merged_from,
+            )
+            total = 0
+
+            async def apply_batch(txn: str | None) -> int:
+                keys = await self._execute(
+                    MOVE_MENTIONS_FIND_AQL, {**base_binds, "batch": _EDGE_MOVE_BATCH}, txn,
+                ) or []
+                batch = [str(k) for k in keys if k]
+                if not batch:
+                    return 0
+                fold_rows = await self._execute(
+                    MOVE_MENTIONS_FOLD_COUNTS_AQL, {**base_binds, "keys": batch}, txn,
+                ) or []
+                fold_counts = {
+                    str(row["key"]): int(row.get("mentionCount") or 0)
+                    for row in fold_rows
+                    if isinstance(row, dict) and row.get("key")
+                }
+                folded_keys = (
+                    await self._write(
+                        MOVE_MENTIONS_FOLD_AQL,
+                        {**base_binds, "keys": list(fold_counts), "mentionCounts": fold_counts},
+                        txn,
+                    ) or []
+                    if fold_counts
+                    else []
+                )
+                clean_folded = [str(k) for k in folded_keys if k]
+                if clean_folded:
+                    await self._write(
+                        MOVE_MENTIONS_FOLD_REMOVE_AQL,
+                        {**base_binds, "foldedKeys": clean_folded},
+                        txn,
+                    )
+                folded_set = set(clean_folded)
+                remaining = [k for k in batch if k not in folded_set]
+                repointed = (
+                    await self._write(
+                        MOVE_MENTIONS_REPOINT_AQL, {**base_binds, "keys": remaining}, txn,
+                    ) or []
+                    if remaining
+                    else []
+                )
+                return len(clean_folded) + len(repointed)
+
+            while True:
+                moved = await self._in_arango_txn(
+                    [_COLLECTION, _RECORDS], [_EDGE], apply_batch, transaction,
+                )
+                total += moved
+                if not moved:
+                    break
+            if only_merged_from is None:
+                now = get_epoch_timestamp_in_ms()
+
+                async def move_same_as(txn: str | None) -> None:
+                    await self._write(DEDUPE_MOVE_SAME_AS_AQL, {**base_binds, "now": now}, txn)
+                    await self._write(REPOINT_MOVE_SAME_AS_AQL, {**base_binds, "now": now}, txn)
+
+                await self._in_arango_txn([], [_SAME_AS], move_same_as, transaction)
+            return total
+
+        found = await self._execute(MOVE_MENTIONS_TARGET_CYPHER, {"toKey": to_key}, transaction) or []
+        target = found[0] if found else {}
+        check_named_entity_move_target(
+            to_key,
+            org_id,
+            found=bool(target.get("n")),
+            target_org=target.get("orgId"),
+            target_merged_into=target.get("mergedInto"),
+            only_merged_from=only_merged_from,
+        )
+        total = 0
+        while True:
+            rows = await self._execute(
+                MOVE_MENTIONS_FIND_CYPHER, {**base_binds, "batch": _EDGE_MOVE_BATCH}, transaction,
+            ) or []
+            ids = [row["id"] for row in rows if row.get("id")]
+            if not ids:
+                break
+            res = await self._write(MOVE_MENTIONS_CYPHER, {**base_binds, "ids": ids}, transaction) or []
+            moved = int((res[0] or {}).get("moved") or 0) if res else 0
+            total += moved
+            if not moved:
+                break
+        if only_merged_from is None:
+            now = get_epoch_timestamp_in_ms()
+            await self._write(MOVE_SAME_AS_CYPHER, {**base_binds, "now": now}, transaction)
+        return total
+
+    async def _verify_restore_expected(
+        self,
+        org_id: str,
+        expected: list[tuple[str, str, dict[str, Any] | None]],
+        txn: str | None,
+    ) -> None:
+        if not expected:
+            return
+        if self._dialect == "arango":
+            pair_binds = [
+                {"_from": f"{_RECORDS}/{rid}", "_to": f"{_COLLECTION}/{eid}"}
+                for rid, eid, _ in expected
+            ]
+            if txn is not None:
+                stmt = f"""FOR p IN @pairs
+                      LET e = FIRST(FOR x IN {_EDGE} FILTER x._from == p._from AND x._to == p._to LIMIT 1 RETURN x)
+                      FILTER e != null
+                      UPDATE e WITH {{}} IN {_EDGE}
+                      RETURN NEW"""
+                live_rows = await self._write(stmt, {"pairs": pair_binds}, txn) or []
+            else:
+                stmt = f"""FOR p IN @pairs
+                      LET e = FIRST(FOR x IN {_EDGE} FILTER x._from == p._from AND x._to == p._to LIMIT 1 RETURN x)
+                      FILTER e != null
+                      RETURN e"""
+                live_rows = await self._execute(stmt, {"pairs": pair_binds}, txn) or []
+            live_by_pair = {
+                (
+                    str(r.get("_from") or "").split("/", 1)[-1],
+                    str(r.get("_to") or "").split("/", 1)[-1],
+                ): r
+                for r in live_rows
+                if isinstance(r, dict)
+            }
+            verify_expected_mention_edges(org_id, expected, live_by_pair)
+            return
+
+        pair_binds = [{"recordId": rid, "entityId": eid} for rid, eid, _ in expected]
+        absent_record_ids = sorted({rid for rid, _, want in expected if want is None})
+        live_rows = await self._write(
+            f"""UNWIND $pairs AS p
+                OPTIONAL MATCH (r:{_RECORD_LABEL} {{id: p.recordId, orgId: $orgId}})
+                FOREACH (_ IN CASE WHEN p.recordId IN $absentRecordIds AND r IS NOT NULL THEN [1] ELSE [] END | SET r.orgId = r.orgId)
+                WITH p, r
+                MATCH (r)-[e:{_REL}]->(n:{_LABEL} {{id: p.entityId, orgId: $orgId}})
+                SET e.orgId = e.orgId
+                WITH p, e
+                MATCH (:{_RECORD_LABEL} {{id: p.recordId, orgId: $orgId}})-[cur:{_REL}]->(:{_LABEL} {{id: p.entityId, orgId: $orgId}})
+                RETURN p.recordId AS recordId, p.entityId AS entityId, properties(cur) AS props""",
+            {"orgId": org_id, "pairs": pair_binds, "absentRecordIds": absent_record_ids},
+            txn,
+        ) or []
+        live_by_pair = {
+            (str(r["recordId"]), str(r["entityId"])): dict(r.get("props") or {})
+            for r in live_rows
+            if isinstance(r, dict) and r.get("recordId") and r.get("entityId")
+        }
+        verify_expected_mention_edges(org_id, expected, live_by_pair)
+
+    async def restore_mentions(
+        self,
+        org_id: str,
+        edges: list[dict[str, Any]],
+        transaction: str | None = None,
+        *,
+        expected_edges: list[dict[str, Any]] | None = None,
+    ) -> int:
+        prepared = prepare_restore_mention_edges(org_id, edges)
+        raw_expected = (
+            prepare_restore_mention_edges(
+                org_id, expected_edges, validate_schema=False, allow_absent=True,
+            )
+            if expected_edges
+            else []
+        )
+        expected_map = {(rid, eid): want for rid, eid, want in raw_expected}
+        if raw_expected:
+            for rid, eid, _ in prepared:
+                if (rid, eid) not in expected_map:
+                    expected_map[(rid, eid)] = None
+        expected = [(rid, eid, expected_map[(rid, eid)]) for (rid, eid) in sorted(expected_map)]
+        if not prepared:
+            return 0
+
+        uses_single_txn = transaction is not None or (
+            self._begin_txn is not None
+            and (self._dialect != "neo4j" or self._opens_txn is None or self._opens_txn(True))
+        )
+
+        async def _apply_all(txn: str | None) -> int:
+            total = 0
+            if uses_single_txn:
+                await self._verify_restore_expected(org_id, expected, txn)
+            prepared_pairs = {(rid, eid) for rid, eid, _ in prepared}
+            unpaired_expected = [item for item in expected if (item[0], item[1]) not in prepared_pairs]
+            expected_by_pair = {(rid, eid): props for rid, eid, props in expected}
+
+            for idx in range(0, len(prepared), _EDGE_MOVE_BATCH):
+                chunk = prepared[idx : idx + _EDGE_MOVE_BATCH]
+                if not uses_single_txn and expected:
+                    chunk_expected = [
+                        (rid, eid, expected_by_pair[(rid, eid)])
+                        for rid, eid, _ in chunk
+                        if (rid, eid) in expected_by_pair
+                    ]
+                    if idx == 0 and unpaired_expected:
+                        chunk_expected = [*unpaired_expected, *chunk_expected]
+                    await self._verify_restore_expected(org_id, chunk_expected, txn)
+
+                if self._dialect == "arango":
+                    payload = [
+                        {"_from": f"{_RECORDS}/{rid}", "_to": f"{_COLLECTION}/{eid}", "props": props}
+                        for rid, eid, props in chunk
+                    ]
+                    rows = await self._write(
+                        RESTORE_MENTIONS_AQL,
+                        {"orgId": org_id, "edges": payload},
+                        txn,
+                    )
+                    total += len(rows or [])
+                else:
+                    payload = [
+                        {"recordId": rid, "entityId": eid, "props": props}
+                        for rid, eid, props in chunk
+                    ]
+                    rows = await self._write(
+                        RESTORE_MENTIONS_CYPHER,
+                        {"orgId": org_id, "edges": payload},
+                        txn,
+                    ) or []
+                    total += int((rows[0] or {}).get("restored") or 0) if rows else 0
+            return total
+
+        return await self._in_txn([_RECORDS, _COLLECTION], [_EDGE], _apply_all, transaction)
+
+    async def flatten_redirects(
+        self,
+        org_id: str,
+        loser_key: str,
+        winner_key: str,
+        transaction: str | None = None,
+    ) -> int:
+        if not org_id or not loser_key or not winner_key or loser_key == winner_key:
+            return 0
+        now = get_epoch_timestamp_in_ms()
+        _validator.validate_node_update(_COLLECTION, {MERGED_INTO_FIELD: winner_key, "updatedAtTimestamp": now})
+        binds = {"orgId": org_id, "loserKey": loser_key, "winnerKey": winner_key, "now": now}
+        if self._dialect == "arango":
+            return len(await self._write(FLATTEN_REDIRECTS_AQL, binds, transaction) or [])
+        rows = await self._write(FLATTEN_REDIRECTS_CYPHER, binds, transaction) or []
+        return int((rows[0] or {}).get("updated") or 0) if rows else 0
+
+    async def membership(
+        self,
+        org_id: str,
+        entity_ids: list[str],
+        transaction: str | None = None,
+    ) -> dict[str, dict[str, list[str]]]:
+        ids = list(dict.fromkeys(str(i) for i in entity_ids or [] if i))
+        if not org_id or not ids:
+            return {}
+        out: dict[str, dict[str, list[str]]] = {
+            eid: {"connectorIds": [], "recordGroupIds": []} for eid in ids
+        }
+        statement = MEMBERSHIP_AQL if self._dialect == "arango" else MEMBERSHIP_CYPHER
+        rows = await self._execute(statement, {"orgId": org_id, "entityIds": ids}, transaction) or []
+        for row in rows:
+            eid = str(row.get("id") or "")
+            if eid in out:
+                out[eid] = {
+                    "connectorIds": sorted({str(c) for c in row.get("connectorIds") or [] if c}),
+                    "recordGroupIds": sorted({str(g) for g in row.get("recordGroupIds") or [] if g}),
+                }
+        return out
+
+    async def sync_org_links(
+        self,
+        org_id: str,
+        links: list[dict[str, Any]],
+        prune_entity_ids: list[str] | None = None,
+        transaction: str | None = None,
+        *,
+        expected_entity_states: dict[str, dict[str, Any]] | None = None,
+    ) -> int:
+        if not org_id:
+            return 0
+        now = get_epoch_timestamp_in_ms()
+        clean_links, expected_by_id = prepare_sync_org_links(
+            org_id, links, validator=_validator, now=now, expected_entity_states=expected_entity_states,
+        )
+        prune_ids = list(dict.fromkeys(str(i) for i in prune_entity_ids or [] if i))
+        if not clean_links and not prune_ids and not expected_by_id:
+            return 0
+
+        async def _apply(txn: str | None) -> int:
+            if expected_by_id:
+                lock_ids = sorted({*expected_by_id, *prune_ids})
+                if self._dialect == "arango":
+                    if txn is not None:
+                        stmt = f"""FOR n IN {_COLLECTION}
+                            FILTER n._key IN @ids AND n.orgId == @orgId
+                            UPDATE n WITH {{}} IN {_COLLECTION}
+                            RETURN {{ id: NEW._key, name: NEW.name, aliases: NOT_NULL(NEW.aliases, []), mergedInto: NEW.{MERGED_INTO_FIELD} }}"""
+                        rows = await self._write(stmt, {"orgId": org_id, "ids": lock_ids}, txn) or []
+                    else:
+                        stmt = f"""FOR n IN {_COLLECTION}
+                            FILTER n._key IN @ids AND n.orgId == @orgId
+                            RETURN {{ id: n._key, name: n.name, aliases: NOT_NULL(n.aliases, []), mergedInto: n.{MERGED_INTO_FIELD} }}"""
+                        rows = await self._execute(stmt, {"orgId": org_id, "ids": lock_ids}, txn) or []
+                else:
+                    stmt = f"""MATCH (n:{_LABEL})
+                        WHERE n.orgId = $orgId AND n.id IN $ids
+                        SET n.orgId = n.orgId
+                        WITH n
+                        MATCH (cur:{_LABEL} {{id: n.id, orgId: $orgId}})
+                        RETURN cur.id AS id, cur.name AS name, coalesce(cur.aliases, []) AS aliases, cur.{MERGED_INTO_FIELD} AS mergedInto"""
+                    rows = await self._write(stmt, {"orgId": org_id, "ids": lock_ids}, txn) or []
+                live_by_id = {
+                    str(r["id"]): (
+                        str(r.get("name") or ""),
+                        tuple(str(a) for a in r.get("aliases") or () if a),
+                        r.get(MERGED_INTO_FIELD),
+                    )
+                    for r in rows
+                    if isinstance(r, dict) and r.get("id")
+                }
+                for eid, expected_state in expected_by_id.items():
+                    live = live_by_id.get(eid)
+                    if live is None or live[2] is not None or (live[0], live[1]) != expected_state:
+                        raise NamedEntityStateChangedError(f"named entity {eid!r} changed concurrently")
+
+            keep_pairs: list[str] = []
+            written = 0
+            if clean_links:
+                if self._dialect == "arango":
+                    rows = await self._write(
+                        SYNC_SAME_AS_AQL, {"orgId": org_id, "links": clean_links, "now": now}, txn,
+                    ) or []
+                    keep_pairs = [str(row) for row in rows if isinstance(row, str) and "\x1f" in row]
+                    written = len(keep_pairs) if keep_pairs else len(rows)
+                else:
+                    rows = await self._write(
+                        SYNC_SAME_AS_CYPHER, {"orgId": org_id, "links": clean_links, "now": now}, txn,
+                    ) or []
+                    first = rows[0] if rows else {}
+                    if isinstance(first, dict) and isinstance(first.get("keepPairs"), list):
+                        keep_pairs = [str(pair) for pair in first["keepPairs"] if pair]
+                        written = len(keep_pairs)
+                    else:
+                        written = int((first or {}).get("linked") or 0) if isinstance(first, dict) else 0
+
+            if prune_ids:
+                if self._dialect == "arango":
+                    sources = [f"{_COLLECTION}/{eid}" for eid in prune_ids]
+                    await self._write(
+                        PRUNE_SAME_AS_AQL,
+                        {"orgId": org_id, "sources": sources, "keepPairs": keep_pairs},
+                        txn,
+                    )
+                else:
+                    await self._write(
+                        PRUNE_SAME_AS_CYPHER,
+                        {"orgId": org_id, "pruneIds": prune_ids, "keepPairs": keep_pairs},
+                        txn,
+                    )
+            return written
+
+        write_colls = [_COLLECTION, _SAME_AS] if expected_by_id else [_SAME_AS]
+        return await self._in_txn([_ORGS, _COLLECTION], write_colls, _apply, transaction)
+
+    async def linked_orgs(
+        self,
+        org_id: str,
+        entity_ids: list[str],
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        ids = list(dict.fromkeys(str(i) for i in entity_ids or [] if i))
+        if not org_id or not ids:
+            return []
+        stmt = LINKED_ORGS_AQL if self._dialect == "arango" else LINKED_ORGS_CYPHER
+        rows = await self._execute(stmt, {"orgId": org_id, "entityIds": ids}, transaction) or []
+        return [dict(row) for row in rows if row.get("entityId") and row.get("organizationId")]
+
+    async def linked_named_entities(
+        self,
+        org_id: str,
+        organization_ids: list[str],
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        ids = list(dict.fromkeys(str(i) for i in organization_ids or [] if i))
+        if not org_id or not ids:
+            return []
+        stmt = LINKED_NAMED_ENTITIES_AQL if self._dialect == "arango" else LINKED_NAMED_ENTITIES_CYPHER
+        rows = await self._execute(stmt, {"orgId": org_id, "orgIds": ids}, transaction) or []
+        return [dict(row) for row in rows if row.get("organizationId") and row.get("entityId")]
+
     async def _records_within(
         self, org_id: str, predicates: list[list[_Part]], within: list[str], cap: int
     ) -> dict[str, Any]:
@@ -1162,6 +2912,8 @@ class NamedEntityGraph:
         # Before the stale rows are deleted. Full: each row is replaced whole.
         for doc in docs:
             _validator.validate_node(_VALUES, doc)
+        if any(doc.get("recordId") != record_id for doc in docs):
+            raise ValueError("a value row names a record other than the one being replaced")
         if self._dialect == "arango":
             await self._write(DELETE_STALE_VALUES_AQL, {"recordId": record_id, "keys": keys}, transaction)
             if docs:
@@ -1179,7 +2931,7 @@ class NamedEntityGraph:
             edges = await self._execute(COPY_CYPHER, {"source": source_key, "target": target_key}) or []
             copied = int(edges[0].get("copied") or 0) if edges and isinstance(edges[0], dict) else len(edges)
             rows = [row.get("entity", row) for row in await self._execute(RECORD_VALUES_CYPHER, {"recordId": source_key}) or []]
-        org_id = next((row.get("orgId") for row in rows if row.get("orgId")), None)
+        org_id = next((row_org for row in rows if (row_org := row.get("orgId"))), None)
         if not org_id:
             return copied
         statement = RECORD_HITS_AQL if self._dialect == "arango" else RECORD_HITS_CYPHER
@@ -1283,8 +3035,20 @@ class NamedEntityGraph:
             return []
         binds = self._orphan_binds(org_id, batch_size, marked_before_ms, entity_ids)
         if self._dialect == "arango":
-            rows = await self._write(ORPHAN_AQL, binds) or []
-            return [row if isinstance(row, str) else str(row) for row in rows]
+            async def _delete_arango(txn: str | None) -> list[str]:
+                rows = await self._write(ORPHAN_AQL, binds, txn) or []
+                removed = [row if isinstance(row, str) else str(row) for row in rows]
+                if removed:
+                    sources = [f"{_COLLECTION}/{key}" for key in removed]
+                    await self._write(DANGLING_SAME_AS_AQL, {"orgId": org_id, "sources": sources}, txn)
+                await self._write(
+                    SCAN_DANGLING_SAME_AS_AQL,
+                    {"orgId": org_id, "batch": max(1, batch_size)},
+                    txn,
+                )
+                return removed
+
+            return await self._in_arango_txn([], [_COLLECTION, _SAME_AS], _delete_arango)
         rows = await self._write(ORPHAN_CYPHER, binds) or []
         return [row if isinstance(row, str) else str(row.get("id") or "") for row in rows]
 
@@ -1321,7 +3085,15 @@ class NamedEntityGraphMixin:
         execute = self.execute_query  # type: ignore[attr-defined]
         retry_conflicts = getattr(self, "_retry_write_conflicts", None)
         retry = (lambda write: retry_conflicts(write, None)) if retry_conflicts else None
-        return NamedEntityGraph(execute, self._ner_dialect, retry)
+        return NamedEntityGraph(
+            execute,
+            self._ner_dialect,
+            retry,
+            begin_txn=getattr(self, "begin_transaction", None),
+            commit_txn=getattr(self, "commit_transaction", None),
+            rollback_txn=getattr(self, "rollback_transaction", None),
+            opens_txn=getattr(self, "opens_explicit_transaction", None),
+        )
 
     def is_named_entity_write_retryable(self, error: BaseException) -> bool:
         """A deadlock, lock timeout or write conflict; on ArangoDB a unique-index
@@ -1379,6 +3151,15 @@ class NamedEntityGraphMixin:
             org_id, kind, key, aliases, normalized, get_epoch_timestamp_in_ms()
         )
 
+    async def remove_named_entity_aliases(
+        self, org_id: str, kind: str, key: str, aliases: list[str], normalized: list[str]
+    ) -> None:
+        from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+        await self._named_entity_graph().remove_aliases(
+            org_id, kind, key, aliases, normalized, get_epoch_timestamp_in_ms()
+        )
+
     async def query_named_entities(self, org_id: str, query) -> dict:
         return await self._named_entity_graph().query(org_id, query)
 
@@ -1400,6 +3181,123 @@ class NamedEntityGraphMixin:
 
     async def resolve_named_entity_redirects(self, org_id: str, ids: list[str]) -> dict[str, str]:
         return await self._named_entity_graph().resolve_redirects(org_id, ids)
+
+    async def page_named_entities_for_consolidation(
+        self,
+        org_id: str,
+        kinds: list[str],
+        limit: int,
+        after_key: str | None = None,
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return await self._named_entity_graph().page_consolidation_entities(
+            org_id, kinds, limit, after_key, transaction,
+        )
+
+    async def get_named_entity_pair_evidence(
+        self,
+        org_id: str,
+        pairs: list[tuple[str, str]],
+        max_shared_records: int = 5,
+        max_shared_comentions: int = 5,
+        max_record_sample: int = 100,
+        max_bridge_degree: int = 500,
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return await self._named_entity_graph().pair_evidence(
+            org_id,
+            pairs,
+            max_shared_records=max_shared_records,
+            max_shared_comentions=max_shared_comentions,
+            max_record_sample=max_record_sample,
+            max_bridge_degree=max_bridge_degree,
+            transaction=transaction,
+        )
+
+    async def move_named_entity_mentions(
+        self,
+        org_id: str,
+        from_key: str,
+        to_key: str,
+        *,
+        set_merged_from: str | None = None,
+        only_merged_from: str | None = None,
+        dry_run: bool = False,
+        transaction: str | None = None,
+    ) -> int:
+        return await self._named_entity_graph().move_mentions(
+            org_id,
+            from_key,
+            to_key,
+            set_merged_from=set_merged_from,
+            only_merged_from=only_merged_from,
+            dry_run=dry_run,
+            transaction=transaction,
+        )
+
+    async def restore_named_entity_mentions(
+        self,
+        org_id: str,
+        edges: list[dict[str, Any]],
+        transaction: str | None = None,
+        *,
+        expected_edges: list[dict[str, Any]] | None = None,
+    ) -> int:
+        return await self._named_entity_graph().restore_mentions(
+            org_id, edges, transaction, expected_edges=expected_edges,
+        )
+
+    async def flatten_named_entity_redirects(
+        self,
+        org_id: str,
+        loser_key: str,
+        winner_key: str,
+        transaction: str | None = None,
+    ) -> int:
+        return await self._named_entity_graph().flatten_redirects(
+            org_id, loser_key, winner_key, transaction,
+        )
+
+    async def get_named_entity_membership(
+        self,
+        org_id: str,
+        entity_ids: list[str],
+        transaction: str | None = None,
+    ) -> dict[str, dict[str, list[str]]]:
+        return await self._named_entity_graph().membership(org_id, entity_ids, transaction)
+
+    async def sync_named_entity_org_links(
+        self,
+        org_id: str,
+        links: list[dict[str, Any]],
+        prune_entity_ids: list[str] | None = None,
+        transaction: str | None = None,
+        *,
+        expected_entity_states: dict[str, dict[str, Any]] | None = None,
+    ) -> int:
+        return await self._named_entity_graph().sync_org_links(
+            org_id,
+            links,
+            prune_entity_ids=prune_entity_ids,
+            transaction=transaction,
+            expected_entity_states=expected_entity_states,
+        )
+
+    async def get_linked_organizations_for_named_entities(
+        self,
+        org_id: str,
+        entity_ids: list[str],
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return await self._named_entity_graph().linked_orgs(org_id, entity_ids, transaction)
+
+    async def get_named_entities_for_organizations(
+        self,
+        org_id: str,
+        organization_ids: list[str],
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return await self._named_entity_graph().linked_named_entities(org_id, organization_ids, transaction)
 
     async def schedule_named_entity_persist_retry(
         self, org_id: str, record_id: str, error: str, attempts_so_far: int = 0,

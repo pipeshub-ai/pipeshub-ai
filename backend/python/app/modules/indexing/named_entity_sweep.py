@@ -22,11 +22,33 @@ from app.modules.indexing.entity_index_rebuild import resolve_entity_store
 from app.modules.indexing.vector_membership_backfill import (
     VectorMembershipBackfillLeaderLock,
 )
+from app.modules.named_entities.consolidation import NamedEntityConsolidator
+from app.modules.named_entities.domain.kinds import EntityKind
+from app.modules.named_entities.extractor import indexing_llm_or_none
 from app.modules.named_entities.sweep import DEFAULT_GRACE_MS, NamedEntitySweeper
 from app.services.messaging.utils import MessagingUtils
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+
+async def _resolve_consolidation_llm(config_service: object, org_id: str, logger: object) -> object | None:
+    if config_service is None:
+        return None
+    try:
+        llm, *_ = await indexing_llm_or_none(
+            config_service,  # type: ignore[arg-type]
+            frozenset({EntityKind.ORGANIZATION}),
+            org_id=org_id,
+            shard_key="named_entity_consolidation",
+        )
+        return llm
+    except Exception as exc:
+        logger.warning(  # type: ignore[attr-defined]
+            "named_entity_sweep: consolidation llm unavailable org=%s error=%s",
+            org_id, type(exc).__name__,
+        )
+        return None
 
 STARTUP_GRACE_SECONDS = 300.0
 DEFAULT_INTERVAL_SECONDS = 6 * 60 * 60.0
@@ -71,7 +93,23 @@ async def run_named_entity_sweep_loop(
                     )
                 if await lock.try_acquire():
                     store = await resolve_entity_store(app_container)
-                    await NamedEntitySweeper(graph_provider, store, grace_ms=grace_ms, logger_=logger).sweep_all()
+                    config_fn = getattr(app_container, "config_service", None)
+                    config_service = config_fn() if callable(config_fn) else None
+                    consolidator = NamedEntityConsolidator(
+                        graph_provider=graph_provider,
+                        entity_store=store,
+                        config_service=config_service,
+                        llm_factory=lambda oid, cfg=config_service: _resolve_consolidation_llm(cfg, oid, logger),
+                        logger_=logger,
+                    )
+                    await NamedEntitySweeper(
+                        graph_provider,
+                        store,
+                        grace_ms=grace_ms,
+                        logger_=logger,
+                        consolidator=consolidator,
+                        link_orgs=True,
+                    ).sweep_all(should_continue=lock.refresh)
                 else:
                     logger.debug("named_entity_sweep: another replica holds the lease")
             except asyncio.CancelledError:

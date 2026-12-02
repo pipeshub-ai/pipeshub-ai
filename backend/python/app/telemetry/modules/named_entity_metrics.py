@@ -117,7 +117,7 @@ def observe_extract(strategy: str, seconds: float) -> None:
 
 SWEEP = METRICS_BACKEND.counter(
     "pipeshub_named_entity_sweep_total",
-    "Orphan sweep results: marked, cleared, deleted, relinked, dangling_removed, dangling_failed, values_removed, vector_failed",
+    "Orphan, consolidation and org-link sweep outcomes",
     ["outcome"],
 )
 

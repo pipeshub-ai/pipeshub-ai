@@ -112,6 +112,7 @@ class Neo4jRelationshipType(Enum):
     BELONGS_TO_LANGUAGE = "BELONGS_TO_LANGUAGE"
     BELONGS_TO_TOPIC = "BELONGS_TO_TOPIC"
     MENTIONS_ENTITY = "MENTIONS_ENTITY"
+    SAME_AS = "SAME_AS"
 
     # Agent Builder relationships
     AGENT_HAS_KNOWLEDGE = "AGENT_HAS_KNOWLEDGE"
@@ -216,6 +217,7 @@ EDGE_COLLECTION_TO_RELATIONSHIP: dict[str, str] = {
     CollectionNames.BELONGS_TO_LANGUAGE.value: Neo4jRelationshipType.BELONGS_TO_LANGUAGE.value,
     CollectionNames.BELONGS_TO_TOPIC.value: Neo4jRelationshipType.BELONGS_TO_TOPIC.value,
     CollectionNames.MENTIONS_ENTITY.value: Neo4jRelationshipType.MENTIONS_ENTITY.value,
+    CollectionNames.SAME_AS.value: Neo4jRelationshipType.SAME_AS.value,
     # Agent Builder relationships
     CollectionNames.AGENT_HAS_KNOWLEDGE.value: Neo4jRelationshipType.AGENT_HAS_KNOWLEDGE.value,
     CollectionNames.AGENT_HAS_TOOLSET.value: Neo4jRelationshipType.AGENT_HAS_TOOLSET.value,

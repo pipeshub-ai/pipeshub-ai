@@ -9,6 +9,7 @@ only shapes the result for the model and remembers the returned ids for
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import time
@@ -26,6 +27,7 @@ from app.agents.actions.knowledge_graph.views import (
     _trunc,
     unnamed_sources_note,
 )
+from app.core.org_context import spawn_in_request
 from app.models.source_dates import RecordDates
 from app.modules.agents.context.named_sources import nameable_source_ids
 from app.modules.agents.privacy.ledger import note_shown
@@ -49,6 +51,8 @@ from app.modules.retrieval.entity_permissions import (
     EntityHit,
     EntitySearchHits,
     EntitySearchTimedOut,
+    readable_linked_named_entities,
+    readable_linked_organizations,
     search_entities_for_user,
 )
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
@@ -310,25 +314,103 @@ async def _no_other_types() -> _OtherTypes:
     return _OtherTypes()
 
 
+async def _same_as_links(
+    graph_provider: "IGraphDBProvider",
+    context: EntityAccessContext,
+    hits: list[EntityHit],
+    *,
+    enabled: bool,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+    if not enabled or not hits:
+        return {}, {}
+    ne_ids = [
+        h.entity_id
+        for h in hits
+        if h.entity_type == NAMED_ENTITY_TYPE and (not h.kind or h.kind == ORGANIZATION_ENTITY_TYPE)
+    ]
+    org_ids = [h.entity_id for h in hits if h.entity_type == ORGANIZATION_ENTITY_TYPE]
+
+    want_orgs = bool(
+        ne_ids
+        and inspect.iscoroutinefunction(getattr(graph_provider, "get_linked_organizations_for_named_entities", None))
+    )
+    want_nes = bool(
+        org_ids
+        and inspect.iscoroutinefunction(getattr(graph_provider, "get_named_entities_for_organizations", None))
+    )
+    if not want_orgs and not want_nes:
+        return {}, {}
+
+    orgs_task = (
+        spawn_in_request(readable_linked_organizations(graph_provider, context, ne_ids, verify_sources=False))
+        if want_orgs else None
+    )
+    nes_task = (
+        spawn_in_request(readable_linked_named_entities(graph_provider, context, org_ids, verify_sources=False))
+        if want_nes else None
+    )
+    running = [task for task in (orgs_task, nes_task) if task is not None]
+    try:
+        results = await asyncio.gather(*running)
+    except BaseException:
+        for task in running:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
+        raise
+    linked_orgs = results[0] if orgs_task is not None else {}
+    linked_nes = results[-1] if nes_task is not None else {}
+    return linked_orgs, linked_nes
+
+
 def _show(
-    state: "ChatState", context: EntityAccessContext, hits: list[EntityHit], *, with_kind: bool,
+    state: "ChatState",
+    context: EntityAccessContext,
+    hits: list[EntityHit],
+    *,
+    with_kind: bool,
     count_unnamed: bool = False,
+    linked_orgs: dict[str, list[dict[str, Any]]] | None = None,
+    linked_nes: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Render ``hits`` for the agent and remember what it was shown, so later
     calls can resolve the entity ids and the record ids it may cite."""
-    remember_entities(
-        state,
-        [
-            {
-                "entityId": h.entity_id, "entityType": h.entity_type, "name": h.name,
-                "filterName": h.graph_filter_name,
-            }
-            for h in hits
-        ],
-    )
+    to_remember = [
+        {
+            "entityId": h.entity_id, "entityType": h.entity_type, "name": h.name,
+            "filterName": h.graph_filter_name,
+        }
+        for h in hits
+    ]
+    for h in hits:
+        if h.entity_type == NAMED_ENTITY_TYPE and linked_orgs:
+            to_remember.extend(
+                {
+                    "entityId": item["entityId"],
+                    "entityType": ORGANIZATION_ENTITY_TYPE,
+                    "name": item["name"],
+                }
+                for item in linked_orgs.get(h.entity_id, ())
+            )
+        if h.entity_type == ORGANIZATION_ENTITY_TYPE and linked_nes:
+            to_remember.extend(
+                {
+                    "entityId": item["entityId"],
+                    "entityType": NAMED_ENTITY_TYPE,
+                    "name": item["name"],
+                }
+                for item in linked_nes.get(h.entity_id, ())
+            )
+    remember_entities(state, to_remember)
     shortener = get_record_id_shortener_if_enabled(state)
     results, shown_record_ids, apps_named_alone = _render_hits(
-        hits, context, shortener, with_kind=with_kind, count_unnamed=count_unnamed,
+        hits,
+        context,
+        shortener,
+        with_kind=with_kind,
+        count_unnamed=count_unnamed,
+        linked_orgs=linked_orgs,
+        linked_nes=linked_nes,
     )
     names = {h.entity_id: h.name for h in hits}
     names.update(
@@ -472,10 +554,39 @@ async def execute_search_entities(
     # Matches of other types are listed by the same rule as the hits.
     other_hits, other_unlisted = _listable_hits(others.hits, nameable)
     unlisted += other_unlisted
+    try:
+        linked_orgs, linked_nes = await asyncio.wait_for(
+            _same_as_links(graph_provider, context, [*hits, *other_hits], enabled=enabled),
+            timeout=SEARCH_DEADLINE_SECONDS,
+        )
+    except (EntitySearchTimedOut, TimeoutError):
+        logger.warning(
+            "search_entities linked lookup timed out",
+            extra={"error_type": "TimeoutError"},
+        )
+        return False, _error(
+            "Entity search timed out before it could confirm which matches you can access — "
+            "this is not an empty result. Try again, or use knowledgegraph__search.",
+            retryable=True,
+        )
+    except EntityAccessError as exc:
+        logger.warning(
+            "search_entities linked lookup failed",
+            extra={"error_type": type(exc).__name__, "cause_type": innermost_type(exc)},
+        )
+        return False, _error("Entity search failed — try again.", retryable=True)
 
     payload: dict[str, Any] = {"status": "success"}
     if hits:
-        payload["results"] = _show(state, context, hits, with_kind=entity_search_offered, count_unnamed=nameable is not None)
+        payload["results"] = _show(
+            state,
+            context,
+            hits,
+            with_kind=entity_search_offered,
+            count_unnamed=nameable is not None,
+            linked_orgs=linked_orgs,
+            linked_nes=linked_nes,
+        )
     else:
         payload["results"] = []
         # Entities left out as unnamed sources are not "no match": the note below says so instead.
@@ -488,7 +599,13 @@ async def execute_search_entities(
             payload["scopeNote"] = note
     if other_hits:
         payload["otherTypeMatches"] = _show(
-            state, context, other_hits, with_kind=entity_search_offered, count_unnamed=nameable is not None,
+            state,
+            context,
+            other_hits,
+            with_kind=entity_search_offered,
+            count_unnamed=nameable is not None,
+            linked_orgs=linked_orgs,
+            linked_nes=linked_nes,
         )
         payload["otherTypeNote"] = _other_types_note(query, valid_types)
     elif others.failed:
@@ -603,6 +720,8 @@ def _render_hits(
     *,
     with_kind: bool = False,
     count_unnamed: bool = False,
+    linked_orgs: dict[str, list[dict[str, Any]]] | None = None,
+    linked_nes: dict[str, list[dict[str, Any]]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], list[str]]:
     """The rendered hits, the records they show, and the apps they name for records they don't show: those apps
     reach the model by name alone, so the label must list them. `count_unnamed`: the context names only the run's
@@ -620,6 +739,16 @@ def _render_hits(
         }
         if with_kind and hit.kind:
             item["kind"] = hit.kind
+        if hit.entity_type == NAMED_ENTITY_TYPE and linked_orgs and (links := linked_orgs.get(hit.entity_id)):
+            item["linkedOrganizations"] = [
+                {"entityId": link["entityId"], "name": _trunc(link["name"])}
+                for link in links
+            ]
+        if hit.entity_type == ORGANIZATION_ENTITY_TYPE and linked_nes and (ne_links := linked_nes.get(hit.entity_id)):
+            item["linkedNamedEntities"] = [
+                {"entityId": link["entityId"], "kind": link["kind"], "name": _trunc(link["name"])}
+                for link in ne_links
+            ]
         apps = sorted({
             context.app_names[r["connectorId"]]
             for r in hit.records

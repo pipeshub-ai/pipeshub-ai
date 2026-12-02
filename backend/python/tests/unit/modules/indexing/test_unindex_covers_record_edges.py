@@ -80,3 +80,58 @@ def test_each_covered_edge_is_cleared_by_the_routine() -> None:
 
 def test_a_new_edge_collection_would_fail_the_guard() -> None:
     assert {"reconcile:CollectionNames.BELONGS_TO_NEW.value"} - COVERED.keys() - EXCLUDED.keys()
+
+
+async def test_unindex_record_clears_seeded_mentions_entity_edge() -> None:
+    """Seeding a mentionsEntity edge and running unindex_record removes it behaviorally."""
+    import logging
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from app.config.constants.arangodb import CollectionNames
+    from app.modules.indexing.unindex import unindex_record
+
+    mentions: dict[tuple[str, str], dict[str, object]] = {
+        ("rec-1", "ne-1"): {
+            "_from": "records/rec-1",
+            "_to": f"{CollectionNames.NAMED_ENTITIES.value}/ne-1",
+            "target_name": "Acme",
+        },
+    }
+    graph = MagicMock()
+    graph.get_record_taxonomy_links = AsyncMock(return_value={})
+    graph.update_node = AsyncMock(return_value=True)
+    graph.begin_transaction = AsyncMock(return_value="txn-unindex")
+    graph.commit_transaction = AsyncMock()
+    graph.rollback_transaction = AsyncMock()
+    graph.clear_named_entity_persist_retry = AsyncMock(return_value=True)
+    graph.replace_named_entity_values = AsyncMock()
+    graph.get_edges_from_node_with_target_name = AsyncMock(
+        side_effect=lambda node_ref, coll, **_kw: (
+            [dict(v) for (rid, _eid), v in mentions.items() if f"records/{rid}" == node_ref]
+            if coll == CollectionNames.MENTIONS_ENTITY.value
+            else []
+        ),
+    )
+
+    async def _delete_edges(edges: list[dict[str, str]], collection: str, **_kw: object) -> int:
+        deleted = 0
+        if collection == CollectionNames.MENTIONS_ENTITY.value:
+            for e in edges:
+                if mentions.pop((e["from_id"], e["to_id"]), None) is not None:
+                    deleted += 1
+        return deleted
+
+    graph.batch_delete_edges = AsyncMock(side_effect=_delete_edges)
+    processor = SimpleNamespace(
+        graph_provider=graph,
+        sink_orchestrator=SimpleNamespace(entity_vector_store=None),
+        _release_skipped_content=AsyncMock(),
+    )
+
+    with patch("app.modules.indexing.unindex.GraphDBTransformer") as transformer_cls:
+        transformer_cls.return_value.clear_classification = AsyncMock()
+        await unindex_record({"id": "rec-1"}, "org-1", processor=processor, logger=logging.getLogger("test"))
+
+    assert mentions == {}
+    graph.batch_delete_edges.assert_awaited_once()

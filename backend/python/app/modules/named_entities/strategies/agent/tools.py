@@ -349,7 +349,11 @@ def stage_wire_entity(session: ExtractionSession, index: int, item: WireEntity, 
         hint = f" nearest: {nearest!r}" if nearest else ""
         return {"index": index, "status": "rejected", "error": f"{item.text!r} not in B{item.block}.{hint}"}
     start, end, surface, grounding = aligned
-    if spec is not None and spec.source is EntitySource.SEMANTIC and (reason := name_rejection(kind, surface)):
+    if (
+        spec is not None
+        and spec.source is EntitySource.SEMANTIC
+        and (reason := name_rejection(kind, surface))
+    ):
         session.staging.drop(f"not_a_name:{reason}")
         return {
             "index": index,

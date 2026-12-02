@@ -26,6 +26,7 @@ from app.modules.named_entities.graph_writer import (
 )
 from app.modules.named_entities.merge import anchor_year_less_dates
 from app.modules.named_entities.normalizers.dates import NormalizationContext
+from app.modules.named_entities.org_linking import link_resolved_organizations
 from app.modules.named_entities.resolution import NamedEntityResolver
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.telemetry.modules.named_entity_metrics import observe_stage, record_run
@@ -187,6 +188,7 @@ async def persist_named_entities(
                 )
         resolved = await resolver.resolve(record.org_id, entities)
         embeddable = await writer.write(record.org_id, record.id, resolved, retry_due=retry_due)
+        await link_resolved_organizations(graph_provider, record.org_id, resolved, logger_=logger)
         if entity_vector_store and embeddable:
             from app.modules.transformers.entity_vectorstore import EntityWriteOutcome
 

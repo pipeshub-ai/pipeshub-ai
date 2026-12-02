@@ -283,6 +283,7 @@ class CollectionNames(Enum):
     BELONGS_TO_TOPIC = "belongsToTopic"
     NAMED_ENTITIES = "namedEntities"
     MENTIONS_ENTITY = "mentionsEntity"
+    SAME_AS = "sameAs"
     VALUE_MENTIONS = "valueMentions"
     NAMED_ENTITY_PERSIST_RETRIES = "namedEntityPersistRetries"
     SUBCATEGORIES1 = "subcategories1"

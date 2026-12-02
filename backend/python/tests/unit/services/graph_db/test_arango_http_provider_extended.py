@@ -88,10 +88,16 @@ class TestEnsureSchemaExtended:
     @pytest.mark.asyncio
     async def test_ensure_schema_existing_collections_and_graph(self, connected_provider):
         """All collections and graph already exist."""
+        from app.schema.arango.graph import EDGE_DEFINITIONS
+
         client = connected_provider.http_client
         client.has_collection = AsyncMock(return_value=True)
         client.create_collection = AsyncMock(return_value=True)
         client.has_graph = AsyncMock(return_value=True)
+        client.get_graph = AsyncMock(return_value={"graph": {"edgeDefinitions": [
+            {"collection": ed["edge_collection"], "from": ed["from_vertex_collections"], "to": ed["to_vertex_collections"]}
+            for ed in EDGE_DEFINITIONS
+        ]}})
         connected_provider.execute_query = AsyncMock(return_value=[])
         connected_provider.batch_upsert_nodes = AsyncMock(return_value=True)
 

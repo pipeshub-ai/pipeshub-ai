@@ -32,6 +32,21 @@ K = EntityKind
         (K.LOCATION, "training room", "description"),
         (K.PERSON, "our account manager", "description"),
         (K.ORGANIZATION, "PA-2404", "identifier"),
+        (K.ORGANIZATION, "ABC-16", "identifier"),
+        (K.ORGANIZATION, " JIRA-1 ", "identifier"),
+        (K.ORGANIZATION, "A1-9", "identifier"),
+        (K.PERSON, "ABC-16", "identifier"),
+        (K.LOCATION, "ABC-16", "identifier"),
+        (K.LOCATION, "PA-2404", "identifier"),
+        (K.LOCATION, "US-101", "identifier"),
+        (K.LOCATION, "IH-35", "identifier"),
+        (K.LOCATION, "I-95", "identifier"),
+        (K.CITY, "ABC-16", "identifier"),
+        (K.STATE, "ABC-16", "identifier"),
+        (K.COUNTRY_REGION, "ABC-16", "identifier"),
+        (K.ADDRESS, "ABC-16", "identifier"),
+        (K.ADDRESS, "I-95", "identifier"),
+        (K.ORGANIZATION, "I-95", "identifier"),
         (K.ORGANIZATION, "LMS-MSA-2025-006", "identifier"),
         (K.PERSON, "INC-2025-001", "identifier"),
         (K.PRODUCT, "a130f2ea-6a53-4d11-8fd8-7e9acbf813f6", "identifier"),
@@ -95,6 +110,41 @@ def test_real_names_are_kept(kind: EntityKind, text: str) -> None:
     assert name_rejection(kind, text) is None
 
 
+@pytest.mark.parametrize(
+    ("kind", "text"),
+    [
+        (K.LOCATION, "IH-35"),
+        (K.LOCATION, "I-95"),
+        (K.LOCATION, "US-101"),
+        (K.LOCATION, "SR-9"),
+        (K.LOCATION, "TX-71"),
+        (K.LOCATION, "HWY-1"),
+        (K.LOCATION, "ABC-16"),
+        (K.ADDRESS, "IH-35"),
+    ],
+)
+def test_location_ticket_key_shapes_always_rejected(kind: EntityKind, text: str) -> None:
+    assert name_rejection(kind, text) == "identifier"
+
+
+def test_stage_wire_entity_rejects_ticket_key_shapes_for_location() -> None:
+    session = _session(
+        "Close Jira ticket US-101 before shipping. Deliver along IH-35 and I-95 to Austin.",
+        K.LOCATION,
+    )
+    ticket = stage_wire_entity(session, 0, WireEntity(text="US-101", block=0, kind="location", normalized=""))
+    highway = stage_wire_entity(session, 1, WireEntity(text="IH-35", block=0, kind="location", normalized=""))
+    interstate = stage_wire_entity(session, 2, WireEntity(text="I-95", block=0, kind="location", normalized=""))
+    city = stage_wire_entity(session, 3, WireEntity(text="Austin", block=0, kind="location", normalized=""))
+
+    assert ticket["status"] == "dropped"
+    assert highway["status"] == "dropped"
+    assert interstate["status"] == "dropped"
+    assert session.staging.rejected_reasons == {"not_a_name:identifier": 3}
+    assert city["status"] == "accepted"
+    assert [m.surface for m in session.staging.mentions()] == ["Austin"]
+
+
 def _session(text: str, *kinds: EntityKind) -> ExtractionSession:
     return ExtractionSession(
         [TextUnit(0, "b", text)], enabled=frozenset(kinds), norm_ctx=NormalizationContext(), seed_count=0,
@@ -122,6 +172,20 @@ def test_pattern_kinds_are_not_judged_as_names() -> None:
     url = stage_wire_entity(session, 1, WireEntity(text="https://acme.com/status", block=0, kind="url", normalized=""))
 
     assert email["status"] == "accepted" and url["status"] == "accepted"
+
+
+def test_short_ticket_key_is_dropped_for_org_while_product_codes_stay_accepted() -> None:
+    session = _session("Track ABC-16 alongside F-35 and GPT-4.", K.ORGANIZATION, K.PRODUCT)
+
+    ticket = stage_wire_entity(session, 0, WireEntity(text="ABC-16", block=0, kind="organization", normalized=""))
+    aircraft = stage_wire_entity(session, 1, WireEntity(text="F-35", block=0, kind="product", normalized=""))
+    model = stage_wire_entity(session, 2, WireEntity(text="GPT-4", block=0, kind="product", normalized=""))
+
+    assert ticket["status"] == "dropped"
+    assert aircraft["status"] == "accepted"
+    assert model["status"] == "accepted"
+    assert session.staging.rejected_reasons == {"not_a_name:identifier": 1}
+    assert len(session.staging) == 2
 
 
 def test_every_semantic_kind_has_a_guide_and_the_prompt_carries_it() -> None:

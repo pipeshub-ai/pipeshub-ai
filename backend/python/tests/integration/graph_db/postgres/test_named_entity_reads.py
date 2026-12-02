@@ -14,6 +14,14 @@ import pytest
 
 from app.core import org_context
 from app.modules.named_entities.graph_ops import NamedEntityQuery
+from app.modules.retrieval.entity_permissions import (
+    NAMED_ENTITY_TYPE,
+    EntityAccessContext,
+    EntityProbe,
+    PermittedEntity,
+    readable_linked_named_entities,
+    readable_spellings,
+)
 
 from .test_grants import failing, in_org
 from .test_named_entity_writes import orgs as _orgs  # noqa: F401
@@ -371,3 +379,82 @@ async def test_no_org_is_an_error_not_an_empty_answer(pg_provider) -> None:
                 await call
     finally:
         org_context.pop(token)
+
+
+async def test_mentions_fallback_to_legacy_extracted_name_and_readable_spellings(w: Org) -> None:
+    await put(w, "A", "S")
+    await w.record("r1")
+    await w.record("r2")
+    ext_org_id = f"{w.org}-crm-legacy"
+    await w.p.batch_upsert_nodes(
+        [
+            {
+                "id": ext_org_id,
+                "name": "Acme Inc.",
+                "accountType": "enterprise",
+                "isActive": True,
+                "isExternal": True,
+                "parentOrgId": w.org,
+                "normalizedName": "a",
+                "createdAtTimestamp": 1,
+                "updatedAtTimestamp": 1,
+            },
+        ],
+        "organizations",
+    )
+    await w.mention("r1", "A", extractedName="Legacy Acme", createdAtTimestamp=1, updatedAtTimestamp=1)
+    await w.mention("r2", "S", extractedName="Hidden Legacy", createdAtTimestamp=1, updatedAtTimestamp=1)
+    assert await w.p.sync_named_entity_org_links(
+        w.org,
+        [
+            {"entityId": "A", "organizationId": ext_org_id, "normalizedName": "a", "linkSource": "normalized_name"},
+            {"entityId": "S", "organizationId": ext_org_id, "normalizedName": "a", "linkSource": "normalized_name"},
+        ],
+    ) == 2
+
+    assert await w.p.get_named_entity_mentions_in_records(w.org, ["A"], ["r1"]) == [
+        {
+            "recordId": "r1",
+            "entityId": "A",
+            "blockIndexes": None,
+            "extractedNames": ["Legacy Acme"],
+            "mentionCount": 1,
+        },
+    ]
+    assert await w.p.get_named_entity_mentions_from_records(w.org, ["r1"]) == [
+        {
+            "recordId": "r1",
+            "entityId": "A",
+            "kind": "org",
+            "extractedNames": ["Legacy Acme"],
+        },
+    ]
+    assert await readable_spellings(w.p, w.org, ["A", "S"], ["r1"]) == {"A": "Legacy Acme"}
+
+    async def probe_readable(_gp: object, _ctx: object, targets: list[tuple[str, str]]) -> EntityProbe:
+        return EntityProbe(
+            permitted={
+                eid: PermittedEntity(
+                    entity_id=eid,
+                    entity_type=NAMED_ENTITY_TYPE,
+                    records=[{"_key": "r1"}],
+                    more_records=False,
+                )
+                for eid, _etype in targets
+                if eid == "A"
+            },
+            timed_out=False,
+        )
+
+    ctx = EntityAccessContext(
+        org_id=w.org,
+        user_key="u-1",
+        app_level_app_ids=frozenset({"c1"}),
+        record_level_app_ids=frozenset(),
+        record_group_ids=frozenset(),
+        app_names={"c1": "Drive"},
+    )
+    linked = await readable_linked_named_entities(
+        w.p, ctx, [ext_org_id], verify_sources=False, probe=probe_readable,
+    )
+    assert [item["name"] for item in linked.get(ext_org_id, [])] == ["Legacy Acme"]

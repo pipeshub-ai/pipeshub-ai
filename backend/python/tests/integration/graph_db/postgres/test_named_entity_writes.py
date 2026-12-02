@@ -7,6 +7,8 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_P
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import uuid
 from typing import TYPE_CHECKING
 
@@ -21,13 +23,17 @@ from app.core.db.errors import (
     SerializationConflict,
 )
 from app.core.org_context import OrgContext, OrgMismatch, bind
+from app.modules.named_entities.consolidation import (
+    MERGE_PROVENANCE_FIELD,
+    NamedEntityConsolidator,
+)
 from app.modules.named_entities.keys import value_mention_key
 from app.schema.node_validator import SchemaValidationError
 
 from .test_grants import failing, in_org
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
     from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
@@ -629,7 +635,11 @@ async def test_no_org_is_an_error_not_an_empty_answer(pg_provider) -> None:
     token = org_context.push(None)
     try:
         for call in (pg_provider.create_named_entities_if_absent([{"id": "x"}]), pg_provider.find_orphan_named_entities("o"), pg_provider.mark_orphan_named_entities("o", 1),
-                     pg_provider.resolve_named_entity_redirects("o", ["a"]), pg_provider.schedule_named_entity_reproject("o", "r"), pg_provider.copy_named_entity_mentions("a", "b")):
+                     pg_provider.resolve_named_entity_redirects("o", ["a"]), pg_provider.schedule_named_entity_reproject("o", "r"), pg_provider.copy_named_entity_mentions("a", "b"),
+                     pg_provider.page_named_entities_for_consolidation("o", [], 10), pg_provider.get_named_entity_pair_evidence("o", []),
+                     pg_provider.move_named_entity_mentions("o", "a", "b", set_merged_from="a"), pg_provider.flatten_named_entity_redirects("o", "a", "b"),
+                     pg_provider.get_named_entity_membership("o", ["a"]), pg_provider.sync_named_entity_org_links("o", []),
+                     pg_provider.get_linked_organizations_for_named_entities("o", ["a"]), pg_provider.get_named_entities_for_organizations("o", ["o1"])):
             with pytest.raises(org_context.MissingOrgContext):
                 await call
     finally:
@@ -654,3 +664,548 @@ async def test_the_stale_values_are_found_and_deleted_in_one_statement(w: Org, m
     await w.p.replace_named_entity_values("src", [w.vm("src", "a")])
     assert "replace_named_entity_values_stale_vetted" in sent and "value_mentions_by_records" not in sent, sent
     assert await w.values("src") == {w.vm("src", "a")["id"]}
+
+
+async def test_consolidation_page_evidence_move_flatten_and_same_as_links(w: Org, orgs: tuple[Org, Org]) -> None:
+    await w.record("r1")
+    await w.record("r2")
+    await w.record("r3")
+    await w.p.update_node("r3", "records", {"isDeleted": True})
+    await w.p.create_named_entities_if_absent([
+        w.ne("a", name="Acme", normKey="acme", aliases=["Acme", "Acme Traders"], normalizedAliases=["acme", "acme traders"]),
+        w.ne("b", name="Acme Traders", normKey="acme traders", aliases=["Acme Traders"], normalizedAliases=["acme traders"]),
+        w.ne("c", name="Beta Corp", normKey="beta corp", aliases=["Beta Corp"], normalizedAliases=["beta corp"]),
+        w.ne("legacy", name="Acme Legacy", normKey="acme legacy", mergedInto="b"),
+        w.ne("orphan", name="Orphan Org", normKey="orphan org"),
+    ])
+    def mention_edge(names: list[str], cnt: int = 1) -> dict:
+        return {
+            "orgId": w.org,
+            "mentionCount": cnt,
+            "extractors": ["llm"],
+            "extractedNames": names,
+            "blockIndexes": [0],
+            "blockIds": ["blk-0"],
+            "maxEvidence": 0.9,
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1,
+        }
+
+    await w.p.batch_create_edges([
+        {"_from": "records/r1", "_to": "namedEntities/a", **mention_edge(["Acme"])},
+        {"_from": "records/r1", "_to": "namedEntities/b", **mention_edge(["Acme Traders"], cnt=2)},
+        {"_from": "records/r1", "_to": "namedEntities/c", **mention_edge(["Beta Corp"])},
+        {"_from": "records/r2", "_to": "namedEntities/b", **mention_edge(["Acme Traders"])},
+        {"_from": "records/r3", "_to": "namedEntities/a", **mention_edge(["Acme"])},
+        {"_from": "records/r3", "_to": "namedEntities/b", **mention_edge(["Acme Traders"])},
+    ], "mentionsEntity")
+
+    paged = await w.p.page_named_entities_for_consolidation(w.org, [], 10)
+    assert [r["id"] for r in paged] == ["a", "b", "c", "orphan"]
+    evidence = await w.p.get_named_entity_pair_evidence(w.org, [("a", "b")])
+    assert [r["recordId"] for r in evidence[0]["sharedRecords"]] == ["r1"]
+    assert [c["id"] for c in evidence[0]["sharedCoMentions"]] == ["c"]
+
+    assert await w.p.move_named_entity_mentions(w.org, "b", "a", set_merged_from="b", dry_run=True) == 3
+    assert await w.p.move_named_entity_mentions(w.org, "b", "a", set_merged_from="b") == 3
+    await w.p.update_node("b", "namedEntities", {"mergedInto": "a"})
+    assert await w.p.flatten_named_entity_redirects(w.org, "b", "a") == 1
+    assert await w.p.resolve_named_entity_redirects(w.org, ["legacy"]) == {"legacy": "a"}
+    r1_edge = await w.p.get_edge("r1", "records", "a", "namedEntities", "mentionsEntity")
+    assert r1_edge is not None and r1_edge["mentionCount"] == 3
+    assert set(r1_edge["extractedNames"]) == {"Acme", "Acme Traders"}
+
+    # Reversible unmerge repoints non-colliding records back without touching r1 collision fold.
+    assert await w.p.move_named_entity_mentions(w.org, "a", "b", set_merged_from=None, only_merged_from="b") == 1
+    assert await w.p.get_edge("r2", "records", "b", "namedEntities", "mentionsEntity") is not None
+
+    # Membership + sameAs org links + orphan cleanup + cross-org guard.
+    await w.p.batch_upsert_nodes([
+        {
+            "id": "crm-acme",
+            "name": "Acme Inc",
+            "accountType": "enterprise",
+            "isActive": True,
+            "isExternal": True,
+            "parentOrgId": w.org,
+            "normalizedName": "acme",
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1,
+        },
+        {
+            "id": "crm-other",
+            "name": "Other Acme",
+            "accountType": "enterprise",
+            "isActive": True,
+            "isExternal": True,
+            "parentOrgId": orgs[1].org,
+            "normalizedName": "acme",
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1,
+        },
+    ], "organizations")
+    await w.p.update_node("b", "namedEntities", {"mergedInto": None})
+    assert await w.p.sync_named_entity_org_links(w.org, [
+        {"entityId": "b", "organizationId": "crm-acme", "normalizedName": "acme", "linkSource": "normalized_name"},
+        {"entityId": "a", "organizationId": "crm-other", "normalizedName": "acme", "linkSource": "normalized_name"},
+        {"entityId": "orphan", "organizationId": "crm-acme", "normalizedName": "orphan", "linkSource": "normalized_name"},
+    ]) == 2
+    assert await w.p.get_edge("orphan", "namedEntities", "crm-acme", "organizations", "sameAs") is not None
+    await w.p.delete_orphan_named_entities(w.org, entity_ids=["orphan"])
+    assert await w.p.get_edge("orphan", "namedEntities", "crm-acme", "organizations", "sameAs") is None
+    await w.p.move_named_entity_mentions(w.org, "b", "a", set_merged_from="b")
+    await w.p.update_node("b", "namedEntities", {"mergedInto": "a"})
+    assert [r["organizationId"] for r in await w.p.get_linked_organizations_for_named_entities(w.org, ["a", "orphan"])] == ["crm-acme"]
+    assert [r["entityId"] for r in await w.p.get_named_entities_for_organizations(w.org, ["crm-acme"])] == ["a"]
+    await w.p.sync_named_entity_org_links(w.org, [], prune_entity_ids=["a"])
+    assert await w.p.get_linked_organizations_for_named_entities(w.org, ["a"]) == []
+
+    # Remove aliases preserves non-target aliases cleanly.
+    await w.p.remove_named_entity_aliases(w.org, "org", "a", ["Acme Traders"], ["acme traders"])
+    node_a = await w.node("namedEntities", "a")
+    assert node_a is not None
+    assert "Acme Traders" not in (node_a.get("aliases") or [])
+    assert "acme traders" not in (node_a.get("normalizedAliases") or [])
+    assert node_a.get("aliases") == ["Acme"]
+    assert node_a.get("normalizedAliases") == ["acme"]
+
+    with in_org(orgs[1].org), pytest.raises(OrgMismatch):
+        await w.p.sync_named_entity_org_links(w.org, [])
+
+
+async def test_sync_same_as_and_orphan_sweep_lock_orders(w: Org) -> None:
+    await w.p.create_named_entities_if_absent([
+        w.ne("orph1", name="Orph1", normKey="orph1"),
+        w.ne("orph2", name="Orph2", normKey="orph2"),
+    ])
+    await w.p.update_node("orph1", "namedEntities", {"orphanedAt": 100})
+    await w.p.update_node("orph2", "namedEntities", {"orphanedAt": 100})
+    assert "orph1" in await w.p.find_orphan_named_entities(w.org, 10, marked_before_ms=500)
+    await w.p.batch_upsert_nodes([
+        {
+            "id": "crm-orph",
+            "name": "Orph Inc",
+            "accountType": "enterprise",
+            "isActive": True,
+            "isExternal": True,
+            "parentOrgId": w.org,
+            "normalizedName": "orph",
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1,
+        },
+    ], "organizations")
+
+    # Lock order 1: sync holds FOR UPDATE on entity -> orphan sweep (FOR UPDATE SKIP LOCKED) skips it.
+    tid_sync = await w.p.begin_transaction([], [])
+    try:
+        written = await w.p.sync_named_entity_org_links(
+            w.org,
+            [{"entityId": "orph1", "organizationId": "crm-orph", "normalizedName": "orph", "linkSource": "normalized_name"}],
+            transaction=tid_sync,
+        )
+        assert written == 1
+        assert await asyncio.wait_for(
+            w.p.delete_orphan_named_entities(w.org, 10, marked_before_ms=500, entity_ids=["orph1"]),
+            5,
+        ) == []
+        assert await w.node("namedEntities", "orph1") is not None
+    except BaseException:
+        await w.p.rollback_transaction(tid_sync)
+        raise
+    await w.p.commit_transaction(tid_sync)
+
+    # Lock order 2: concurrent deletion holds exclusive lock -> waiting sync inserts no edge after delete commits.
+    tid_del = await w.p.begin_transaction([], [])
+    sync_task: asyncio.Task[int] | None = None
+    real_q = w.p._q
+    try:
+        await w.p.update_node("orph2", "namedEntities", {"updatedAtTimestamp": 2}, transaction=tid_del)
+        holder_pid = await real_q(
+            lambda tx: tx.fetchval(
+                "/* pipeshub:graph.lock_node */ SELECT pg_backend_pid() FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3 FOR UPDATE",
+                w.org,
+                "namedEntities",
+                "orph2",
+            ),
+            tid_del,
+            write=True,
+        )
+        sync_started = asyncio.Event()
+
+        async def track_sync_lock(
+            fn: Callable[[object], Awaitable[object]],
+            transaction: str | None = None,
+            **kwargs: object,
+        ) -> object:
+            if transaction is None:
+                async def tracked_fn(tx: object) -> object:
+                    sync_started.set()
+                    return await fn(tx)
+                return await real_q(tracked_fn, transaction, **kwargs)
+            return await real_q(fn, transaction, **kwargs)
+
+        w.p._q = track_sync_lock
+        sync_task = asyncio.create_task(
+            w.p.sync_named_entity_org_links(
+                w.org,
+                [{"entityId": "orph2", "organizationId": "crm-orph", "normalizedName": "orph", "linkSource": "normalized_name"}],
+            ),
+        )
+        await asyncio.wait_for(sync_started.wait(), 5)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5.0
+        while True:
+            blocked = await real_q(
+                lambda tx: tx.fetchval(
+                    "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+                    holder_pid,
+                ),
+                None,
+            )
+            if int(blocked or 0) >= 1:
+                break
+            if loop.time() >= deadline:
+                raise AssertionError("sync_task did not block on delete transaction's DB lock within timeout")
+            await asyncio.sleep(0.01)
+        assert not sync_task.done()
+        await w.p.delete_nodes(["orph2"], "namedEntities", transaction=tid_del)
+        await w.p.commit_transaction(tid_del)
+    except BaseException:
+        await w.p.rollback_transaction(tid_del)
+        if sync_task is not None:
+            if not sync_task.done():
+                sync_task.cancel()
+            with contextlib.suppress(BaseException):
+                await sync_task
+        raise
+    finally:
+        w.p._q = real_q
+
+    assert await asyncio.wait_for(sync_task, 5) == 0
+    assert await w.node("namedEntities", "orph2") is None
+    assert [r["entityId"] for r in await w.p.get_named_entities_for_organizations(w.org, ["crm-orph"])] == ["orph1"]
+
+
+async def test_restore_rejects_concurrent_extractor_version_change_and_serializes_with_writer(w: Org) -> None:
+    await w.record("r1")
+    await w.record("r2")
+    await w.p.create_named_entities_if_absent([
+        w.ne("win", kind="organization", name="Acme Main", normKey="name:organization:acme main"),
+        w.ne("lose", kind="organization", name="Acme Sub", normKey="name:organization:acme sub"),
+    ])
+    await w.p.batch_create_edges([
+        {
+            "from_collection": "records",
+            "from_id": "r1",
+            "to_collection": "namedEntities",
+            "to_id": "win",
+            "orgId": w.org,
+            "mentionCount": 1,
+            "extractors": ["llm"],
+            "extractedNames": ["Acme Main"],
+            "blockIndexes": [0],
+            "blockIds": ["b0"],
+            "extractorVersion": "1",
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1,
+        },
+        {
+            "from_collection": "records",
+            "from_id": "r1",
+            "to_collection": "namedEntities",
+            "to_id": "lose",
+            "orgId": w.org,
+            "mentionCount": 1,
+            "extractors": ["llm"],
+            "extractedNames": ["Acme Sub"],
+            "blockIndexes": [1],
+            "blockIds": ["b1"],
+            "extractorVersion": "1",
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1,
+        },
+        {
+            "from_collection": "records",
+            "from_id": "r2",
+            "to_collection": "namedEntities",
+            "to_id": "win",
+            "orgId": w.org,
+            "mentionCount": 2,
+            "extractors": ["llm"],
+            "extractedNames": ["Acme Main"],
+            "blockIndexes": [0],
+            "blockIds": ["b0"],
+            "extractorVersion": "1",
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1,
+        },
+    ], "mentionsEntity")
+
+    consolidator = NamedEntityConsolidator(graph_provider=w.p, llm=None)
+    await consolidator.merge(w.org, "win", "lose", dry_run=False)
+    folded_r1 = await w.p.get_edge("r1", "records", "win", "namedEntities", "mentionsEntity")
+    assert folded_r1 is not None and folded_r1["extractorVersion"] == "1"
+
+    # Case 1: Concurrent indexing updates ONLY extractorVersion (timestamps/count/names unchanged) before restore.
+    real_restore = w.p.restore_named_entity_mentions
+
+    async def bump_extractor_version_before_restore(
+        org_id: str,
+        edges: list[dict],
+        transaction: str | None = None,
+        *,
+        expected_edges: list[dict] | None = None,
+    ) -> int:
+        await w.p._q(
+            lambda tx: tx.execute(
+                """/* pipeshub:graph.test_bump_extractor_version */
+                UPDATE graph.edges
+                SET doc = doc || '{"extractorVersion":"2"}'::jsonb
+                WHERE org_id = $1 AND coll = 'mentionsEntity' AND from_id = 'r1' AND to_id = 'win'""",
+                w.org,
+            ),
+            None,
+            write=True,
+        )
+        return await real_restore(org_id, edges, transaction=transaction, expected_edges=expected_edges)
+
+    w.p.restore_named_entity_mentions = bump_extractor_version_before_restore  # type: ignore[method-assign]
+    try:
+        with pytest.raises(ValueError, match="cannot safely reconstruct"):
+            await consolidator.unmerge(w.org, "lose", dry_run=False)
+    finally:
+        w.p.restore_named_entity_mentions = real_restore  # type: ignore[method-assign]
+
+    after_fail = await w.p.get_edge("r1", "records", "win", "namedEntities", "mentionsEntity")
+    assert after_fail is not None and after_fail["extractorVersion"] == "2"
+
+    # Case 2: Live advisory-lock serialization — writer holds record lock, updates extractorVersion, and commits;
+    # waiting restore_named_entity_mentions blocks until commit and then rejects instead of overwriting.
+    r2_edge = await w.p.get_edge("r2", "records", "win", "namedEntities", "mentionsEntity")
+    assert r2_edge is not None
+    r2_expected = dict(r2_edge)
+    r2_stale_write = {**r2_expected, "mentionCount": 99}
+
+    tid_writer = await w.p.begin_transaction([], [])
+    restore_task: asyncio.Task[int] | None = None
+    real_q = w.p._q
+    try:
+        await real_q(
+            lambda tx: tx.execute(
+                "/* pipeshub:graph.test_hold_mention_lock */ SELECT pg_advisory_xact_lock(hashtextextended('mentions:' || $1 || ':r2', 0))",
+                w.org,
+            ),
+            tid_writer,
+            write=True,
+        )
+        holder_pid = await real_q(
+            lambda tx: tx.fetchval("/* pipeshub:graph.test_backend_pid */ SELECT pg_backend_pid()"),
+            tid_writer,
+        )
+        restore_started = asyncio.Event()
+
+        async def track_restore(
+            fn: Callable[[object], Awaitable[object]],
+            transaction: str | None = None,
+            **kwargs: object,
+        ) -> object:
+            if transaction is None:
+                async def tracked_fn(tx: object) -> object:
+                    restore_started.set()
+                    return await fn(tx)
+                return await real_q(tracked_fn, transaction, **kwargs)
+            return await real_q(fn, transaction, **kwargs)
+
+        w.p._q = track_restore
+        restore_task = asyncio.create_task(
+            w.p.restore_named_entity_mentions(w.org, [r2_stale_write], expected_edges=[r2_expected]),
+        )
+        await asyncio.wait_for(restore_started.wait(), 5)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5.0
+        while True:
+            blocked = await real_q(
+                lambda tx: tx.fetchval(
+                    "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+                    holder_pid,
+                ),
+                None,
+            )
+            if int(blocked or 0) >= 1:
+                break
+            if loop.time() >= deadline:
+                raise AssertionError("restore_task did not block on writer advisory lock within timeout")
+            await asyncio.sleep(0.01)
+        assert not restore_task.done()
+        await real_q(
+            lambda tx: tx.execute(
+                """/* pipeshub:graph.test_writer_update_extractor_version */
+                UPDATE graph.edges
+                SET doc = doc || '{"extractorVersion":"2"}'::jsonb
+                WHERE org_id = $1 AND coll = 'mentionsEntity' AND from_id = 'r2' AND to_id = 'win'""",
+                w.org,
+            ),
+            tid_writer,
+            write=True,
+        )
+        await w.p.commit_transaction(tid_writer)
+    except BaseException:
+        await w.p.rollback_transaction(tid_writer)
+        if restore_task is not None:
+            if not restore_task.done():
+                restore_task.cancel()
+            with contextlib.suppress(BaseException):
+                await restore_task
+        raise
+    finally:
+        w.p._q = real_q
+
+    with pytest.raises(ValueError, match="cannot safely reconstruct"):
+        await asyncio.wait_for(restore_task, 5)
+    after_race = await w.p.get_edge("r2", "records", "win", "namedEntities", "mentionsEntity")
+    assert after_race is not None
+    assert after_race["extractorVersion"] == "2"
+    assert after_race["mentionCount"] == 2
+    assert json.loads((await w.node("namedEntities", "lose") or {}).get(MERGE_PROVENANCE_FIELD) or "{}").get("collisions")
+
+
+async def test_concurrent_winner_edge_insert_during_merge_captured_by_fold_provenance_and_unmerged(w: Org) -> None:
+    await w.record("r_race")
+    await w.p.create_named_entities_if_absent([
+        w.ne("win_p", kind="organization", name="Acme Main", normKey="name:organization:acme main"),
+        w.ne("lose_p", kind="organization", name="Acme Branch", normKey="name:organization:acme branch"),
+    ])
+    # Initial edge read sees ONLY r_race -> lose_p (no r_race -> win_p collision planned yet).
+    await w.p.batch_create_edges([{
+        "from_collection": "records",
+        "from_id": "r_race",
+        "to_collection": "namedEntities",
+        "to_id": "lose_p",
+        "orgId": w.org,
+        "mentionCount": 2,
+        "extractors": ["llm"],
+        "extractedNames": ["Acme Branch"],
+        "blockIndexes": [2],
+        "blockIds": ["b2"],
+        "extractorVersion": "1",
+        "createdAtTimestamp": 10,
+        "updatedAtTimestamp": 10,
+    }], "mentionsEntity")
+
+    consolidator = NamedEntityConsolidator(graph_provider=w.p, llm=None)
+    real_move = w.p.move_named_entity_mentions
+
+    async def insert_winner_edge_before_move(
+        org_id: str,
+        from_key: str,
+        to_key: str,
+        *,
+        set_merged_from: str | None = None,
+        only_merged_from: str | None = None,
+        dry_run: bool = False,
+        transaction: str | None = None,
+    ) -> int:
+        if not dry_run and from_key == "lose_p" and to_key == "win_p":
+            await w.p.batch_create_edges([{
+                "from_collection": "records",
+                "from_id": "r_race",
+                "to_collection": "namedEntities",
+                "to_id": "win_p",
+                "orgId": w.org,
+                "mentionCount": 5,
+                "extractors": ["llm"],
+                "extractedNames": ["Acme Main"],
+                "blockIndexes": [0],
+                "blockIds": ["b0"],
+                "extractorVersion": "2",
+                "createdAtTimestamp": 20,
+                "updatedAtTimestamp": 20,
+            }], "mentionsEntity")
+        return await real_move(
+            org_id,
+            from_key,
+            to_key,
+            set_merged_from=set_merged_from,
+            only_merged_from=only_merged_from,
+            dry_run=dry_run,
+            transaction=transaction,
+        )
+
+    w.p.move_named_entity_mentions = insert_winner_edge_before_move  # type: ignore[method-assign]
+    try:
+        await consolidator.merge(w.org, "win_p", "lose_p", dry_run=False)
+    finally:
+        w.p.move_named_entity_mentions = real_move  # type: ignore[method-assign]
+
+    lose_node = await w.node("namedEntities", "lose_p")
+    assert lose_node is not None and lose_node.get("mergedInto") == "win_p"
+    prov = json.loads(lose_node[MERGE_PROVENANCE_FIELD])
+    assert [c["recordId"] for c in prov.get("collisions") or []] == ["r_race"]
+    folded = await w.p.get_edge("r_race", "records", "win_p", "namedEntities", "mentionsEntity")
+    assert folded is not None and folded["mentionCount"] == 7
+
+    await consolidator.unmerge(w.org, "lose_p", dry_run=False)
+    restored_win = await w.p.get_edge("r_race", "records", "win_p", "namedEntities", "mentionsEntity")
+    restored_lose = await w.p.get_edge("r_race", "records", "lose_p", "namedEntities", "mentionsEntity")
+    assert restored_win is not None
+    assert restored_win["mentionCount"] == 5
+    assert restored_win["extractedNames"] == ["Acme Main"]
+    assert restored_win["extractorVersion"] == "2"
+    assert restored_lose is not None
+    assert restored_lose["mentionCount"] == 2
+    assert restored_lose["extractedNames"] == ["Acme Branch"]
+    assert restored_lose["extractorVersion"] == "1"
+    assert restored_lose.get("mergedFrom") is None
+
+
+async def test_restore_rejects_unexpected_loser_remove_aliases_beyond_20_and_batch_delete_mentions(
+    w: Org, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await w.record("r_ext")
+    await w.p.create_named_entities_if_absent([
+        w.ne("win_r", kind="organization", name="Acme Root", normKey="name:organization:acme root"),
+        w.ne("lose_r", kind="organization", name="Acme Wing", normKey="name:organization:acme wing"),
+    ])
+    edge_win = {
+        "from_collection": "records",
+        "from_id": "r_ext",
+        "to_collection": "namedEntities",
+        "to_id": "win_r",
+        "orgId": w.org,
+        "mentionCount": 1,
+        "extractors": ["llm"],
+        "extractedNames": ["Acme Root"],
+        "blockIndexes": [0],
+        "blockIds": ["b0"],
+        "createdAtTimestamp": 1,
+        "updatedAtTimestamp": 1,
+    }
+    edge_lose = {**edge_win, "to_id": "lose_r", "extractedNames": ["Acme Wing"]}
+    await w.p.batch_create_edges([edge_win, edge_lose], "mentionsEntity")
+
+    # 1. Restore fails closed when expectedAbsent loser edge already exists on live DB.
+    with pytest.raises(ValueError, match="cannot safely reconstruct"):
+        await w.p.restore_named_entity_mentions(
+            w.org,
+            [{**edge_win, "mentionCount": 42}],
+            expected_edges=[edge_win, {**edge_lose, "expectedAbsent": True}],
+        )
+    live_win = await w.p.get_edge("r_ext", "records", "win_r", "namedEntities", "mentionsEntity")
+    assert live_win is not None and live_win["mentionCount"] == 1
+
+    # 2. batch_delete_edges deletes under separate mention lock statement cleanly.
+    assert await w.p.batch_delete_edges([edge_lose], "mentionsEntity") == 1
+    assert await w.p.get_edge("r_ext", "records", "lose_r", "namedEntities", "mentionsEntity") is None
+
+    # 3. remove_named_entity_aliases validates >20 inputs and still removes valid matches past index 20.
+    await w.p.add_named_entity_aliases(w.org, "organization", "win_r", ["Target Keep", "Target Drop"], ["target keep", "target drop"])
+    many_displays = [f"Nope {i}" for i in range(21)] + ["Target Drop"]
+    many_norms = [f"nope {i}" for i in range(21)] + ["target drop"]
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
+    with pytest.raises(SchemaValidationError):
+        await w.p.remove_named_entity_aliases(w.org, "organization", "win_r", ["Valid"] * 21 + [123], ["valid"] * 22)  # type: ignore[list-item]
+    await w.p.remove_named_entity_aliases(w.org, "organization", "win_r", many_displays, many_norms)
+    node = await w.node("namedEntities", "win_r")
+    assert node is not None
+    assert "target drop" not in (node.get("normalizedAliases") or [])
+    assert "target keep" in (node.get("normalizedAliases") or [])

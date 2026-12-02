@@ -182,6 +182,7 @@ from app.schema.arango.edges import (
     permissions_schema,
     prospect_schema,
     record_links_schema,
+    same_as_schema,
     sold_in_schema,
     taxonomy_edge_schema,
     toolset_has_tool_schema,
@@ -509,6 +510,7 @@ EDGE_COLLECTIONS = [
     (CollectionNames.BELONGS_TO_LANGUAGE.value, taxonomy_edge_schema),
     (CollectionNames.BELONGS_TO_TOPIC.value, taxonomy_edge_schema),
     (CollectionNames.MENTIONS_ENTITY.value, mentions_entity_schema),
+    (CollectionNames.SAME_AS.value, same_as_schema),
     (CollectionNames.BELONGS_TO_RECORD_GROUP.value, basic_edge_schema),
     (CollectionNames.INTER_CATEGORY_RELATIONS.value, basic_edge_schema),
     (CollectionNames.PERMISSION.value, permissions_schema),
@@ -1527,7 +1529,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # Reported to the caller when not applied (it retries): an older schema refuses every write of the
             # fields a newer one adds, and nothing else applies these later.
             reported = {
-                CollectionNames.APPS.value, CollectionNames.AGENT_SKILLS.value, CollectionNames.AGENT_SKILL_VERSIONS.value,
+                CollectionNames.APPS.value,
+                CollectionNames.AGENT_SKILLS.value,
+                CollectionNames.AGENT_SKILL_VERSIONS.value,
+                CollectionNames.SAME_AS.value,
             }
             edge_collection_names = {ed["edge_collection"] for ed in EDGE_DEFINITIONS}
             for name in [*(col.value for col in CollectionNames), *extra_node_collections()]:
@@ -1574,10 +1579,20 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     self.logger.warning("No edge collections found for graph creation")
             else:
                 self.logger.info("Knowledge graph already exists, ensuring edge definitions are up to date")
-                await self._ensure_edge_definitions_up_to_date(GraphNames.KNOWLEDGE_GRAPH.value)
+                if not await self._ensure_edge_definitions_up_to_date(
+                    GraphNames.KNOWLEDGE_GRAPH.value,
+                    reported=reported,
+                ):
+                    required_schemas_applied = False
 
             # 3. Ensure persistent indexes for frequent query patterns
-            await self._ensure_indexes()
+            if await self._ensure_indexes() is False:
+                required_schemas_applied = False
+            from app.modules.named_entities.graph_ops import (
+                repair_diverged_named_entity_aliases,
+            )
+
+            await repair_diverged_named_entity_aliases(self.http_client)
 
             # 4. Seed departments collection with predefined department types
             await self._ensure_departments_seed()
@@ -1613,7 +1628,11 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         ):
             raise RuntimeError(f"could not ensure the index {_STAGE_STATE_PAGE_FIELDS} on '{stages}'")
 
-    async def _ensure_edge_definitions_up_to_date(self, graph_name: str) -> None:
+    async def _ensure_edge_definitions_up_to_date(
+        self,
+        graph_name: str,
+        reported: Collection[str] | None = None,
+    ) -> bool:
         """Ensure existing graph edge definitions include all declared vertex collections.
 
         For each edge definition in EDGE_DEFINITIONS, compare the declared
@@ -1630,11 +1649,16 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         through the graph, so an unregistered one keeps its edges after their
         record is gone.
         """
+        reported_edges = set(reported) if reported is not None else {CollectionNames.SAME_AS.value}
+        required_applied = True
         try:
             graph_info = await self.http_client.get_graph(graph_name)
-            if not graph_info:
-                return
-            existing_defs = graph_info.get("graph", {}).get("edgeDefinitions", [])
+            if not graph_info or not isinstance(graph_info, dict):
+                return False
+            graph_body = graph_info.get("graph")
+            existing_defs = graph_body.get("edgeDefinitions") if isinstance(graph_body, dict) else None
+            if not isinstance(existing_defs, list):
+                return False
             existing_by_collection = {
                 ed["collection"]: ed for ed in existing_defs
             }
@@ -1644,7 +1668,11 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 existing = existing_by_collection.get(edge_col)
                 if not existing:
                     if await self.http_client.has_collection(edge_col):
-                        await self._add_edge_definition(graph_name, desired)
+                        added = await self._add_edge_definition(graph_name, desired)
+                        if not added and edge_col in reported_edges:
+                            required_applied = False
+                    elif edge_col in reported_edges:
+                        required_applied = False
                     continue
                 desired_to = set(desired.get("to_vertex_collections", []))
                 existing_to = set(existing.get("to", []))
@@ -1668,16 +1696,19 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                             edge_col, merged_from, merged_to,
                         )
                     else:
-                        body = await resp.text()
                         self.logger.warning(
-                            "Failed to update edge definition '%s' (%d): %s",
-                            edge_col, resp.status, body,
+                            "Failed to update edge definition '%s' (status=%d)",
+                            edge_col, resp.status,
                         )
+                        if edge_col in reported_edges:
+                            required_applied = False
+            return required_applied
         except Exception as e:
-            error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
-                                    op="_ensure_edge_definitions_up_to_date", step="edge_definition_migration")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="_ensure_edge_definitions_up_to_date")
+            return False
 
-    async def _add_edge_definition(self, graph_name: str, desired: dict) -> None:
+    async def _add_edge_definition(self, graph_name: str, desired: dict) -> bool:
         edge_col = desired["edge_collection"]
         url = (
             f"{self.http_client.base_url}/_db/{self.http_client.database}"
@@ -1695,13 +1726,14 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 # Deletes find edge collections through this cache;
                 # a stale list keeps the new one's edges.
                 self._edge_collections_by_graph.pop(graph_name, None)
-            else:
-                self.logger.warning(
-                    "Failed to add edge definition '%s' (%d): %s",
-                    edge_col, resp.status, await resp.text(),
-                )
+                return True
+            self.logger.warning(
+                "Failed to add edge definition '%s' (status=%d)",
+                edge_col, resp.status,
+            )
+            return False
 
-    async def _ensure_indexes(self) -> None:
+    async def _ensure_indexes(self) -> bool:
         """Create persistent indexes for frequent query patterns.
 
         Indexes are built here: each call to ensure_persistent_index() creates (or ensures)
@@ -2212,7 +2244,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
         from app.modules.named_entities.graph_ops import ensure_named_entity_indexes
 
-        await ensure_named_entity_indexes(self.http_client)
+        return bool(await ensure_named_entity_indexes(self.http_client))
 
     async def _ensure_departments_seed(self) -> None:
         """Initialize departments collection with predefined department types if missing."""

@@ -104,8 +104,13 @@ WRITERS: dict[str, tuple[str, str]] = {
     # entities.py
     "create_named_entities_if_absent": (NO_PROJECTION, _ENTITY),
     "add_named_entity_aliases": (NO_PROJECTION, _ENTITY),
+    "remove_named_entity_aliases": (NO_PROJECTION, _ENTITY),
     "replace_named_entity_values": (NO_PROJECTION, _ENTITY),
     "copy_named_entity_mentions": (NO_PROJECTION, _ENTITY),
+    "move_named_entity_mentions": (NO_PROJECTION, _ENTITY),
+    "restore_named_entity_mentions": (NO_PROJECTION, _ENTITY),
+    "flatten_named_entity_redirects": (NO_PROJECTION, _ENTITY),
+    "sync_named_entity_org_links": (NO_PROJECTION, _ENTITY),
     "delete_dangling_named_entity_mentions": (NO_PROJECTION, _ENTITY),
     "delete_dangling_named_entity_values": (NO_PROJECTION, _ENTITY),
     "delete_orphan_named_entities": (NO_PROJECTION, _ENTITY),

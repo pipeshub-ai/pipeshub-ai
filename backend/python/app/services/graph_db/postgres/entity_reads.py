@@ -8,9 +8,10 @@ Every statement is a literal with bound parameters. A number is read only from a
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import current_org_id
+from app.modules.named_entities import graph_ops as _ne_graph_ops
 from app.modules.named_entities.graph_ops import (
     _MIN_DATE_SPAN_MS,
     _SCAN_CAP,
@@ -24,10 +25,22 @@ from app.services.graph_db.postgres.base import (
     PgBase,
     _doc,
 )
+from app.services.graph_db.taxonomy import edge_spellings
+
+if TYPE_CHECKING:
+    from app.core.db import Tx
 
 
 def _uniq(ids: list[str]) -> list[str]:
     return list(dict.fromkeys(ids))
+
+
+def _mention_extracted_names(doc: dict) -> Any:  # noqa: ANN401
+    names = doc.get("extractedNames")
+    if isinstance(names, list) and any(isinstance(v, str) and v.strip() for v in names):
+        return names
+    legacy = edge_spellings(doc.get("extractedName"), names)
+    return legacy if legacy else names
 
 
 def _node(doc: dict, *fields: str) -> dict:
@@ -162,7 +175,16 @@ class EntityReadsMixin(PgBase):
             JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = 'namedEntities' AND n.id = e.to_id
             WHERE e.org_id = $1 AND e.coll = 'mentionsEntity' AND e.from_coll = 'records' AND e.from_id = ANY($3::text[]) AND e.to_coll = 'namedEntities'
               AND e.to_id = ANY($4::text[]) AND e.doc->>'orgId' = $2 ORDER BY e.from_id, e.to_id""", org, org_id, _uniq(record_ids), _uniq(entity_ids)), None)
-        return [{"recordId": r["from_id"], "entityId": r["to_id"], **_node(_doc(r["doc"]), "blockIndexes", "extractedNames", "mentionCount")} for r in rows]
+        return [
+            {
+                "recordId": r["from_id"],
+                "entityId": r["to_id"],
+                **_node(doc, "blockIndexes", "mentionCount"),
+                "extractedNames": _mention_extracted_names(doc),
+            }
+            for r in rows
+            for doc in (_doc(r["doc"]),)
+        ]
 
     async def get_named_entity_mentions_from_records(self, org_id: str, record_ids: list[str]) -> list[dict]:
         """Every mention edge of the records (records the caller can read); a merged node is left out: its mentions moved to the node it merged into."""
@@ -174,7 +196,7 @@ class EntityReadsMixin(PgBase):
             JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = 'namedEntities' AND n.id = e.to_id AND n.doc->>'mergedInto' IS NULL
             WHERE e.org_id = $1 AND e.coll = 'mentionsEntity' AND e.from_coll = 'records' AND e.from_id = ANY($3::text[]) AND e.to_coll = 'namedEntities'
               AND e.doc->>'orgId' = $2 ORDER BY e.from_id, e.to_id""", org, org_id, _uniq(record_ids)), None)
-        return [{"recordId": r["from_id"], "entityId": r["to_id"], "kind": r["kind"], "extractedNames": _doc(r["doc"]).get("extractedNames")} for r in rows]
+        return [{"recordId": r["from_id"], "entityId": r["to_id"], "kind": r["kind"], "extractedNames": _mention_extracted_names(_doc(r["doc"]))} for r in rows]
 
     # ---- value mentions ----------------------------------------------------------------------------------------
     async def get_named_entity_date_spans(self, org_id: str, record_ids: list[str], start_ms: int, end_ms: int) -> dict[str, tuple[bool, int]]:
@@ -399,3 +421,371 @@ class EntityReadsMixin(PgBase):
             hits.append({"recordId": r["id"], "virtualRecordId": d.get("virtualRecordId"), "connectorId": d.get("connectorId"), "recordType": d.get("recordType"),
                          "sortTs": stamp if stamp != 0 else (d.get("updatedAtTimestamp") or 0)})
         return hits
+
+    async def page_named_entities_for_consolidation(
+        self,
+        org_id: str,
+        kinds: list[str],
+        limit: int,
+        after_key: str | None = None,
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Page live unmerged named entities of ``org_id`` in byte key order."""
+        org = current_org_id()
+        if not org_id:
+            return []
+        clean_kinds = _uniq([str(k) for k in kinds or [] if k])
+        lim = max(1, min(int(limit or 200), 1000))
+        rows = await self._q(
+            lambda tx: tx.fetch(
+                """/* pipeshub:graph.page_named_entities_for_consolidation */
+                SELECT n.id, jsonb_build_object(
+                    'kind', n.doc->'kind',
+                    'name', n.doc->'name',
+                    'normKey', n.doc->'normKey',
+                    'aliases', n.doc->'aliases',
+                    'normalizedAliases', n.doc->'normalizedAliases',
+                    'createdAtTimestamp', n.doc->'createdAtTimestamp'
+                ) AS v
+                FROM graph.nodes n
+                WHERE n.org_id = $1 AND n.coll = 'namedEntities'
+                  AND n.doc->>'orgId' = $2 AND n.doc->>'mergedInto' IS NULL
+                  AND (cardinality($3::text[]) = 0 OR n.doc->>'kind' = ANY($3::text[]))
+                  AND ($4::text = '' OR n.id COLLATE "C" > $4::text COLLATE "C")
+                ORDER BY n.id COLLATE "C"
+                LIMIT $5""",
+                org, org_id, clean_kinds, after_key or "", lim,
+            ),
+            transaction,
+        )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            v = _doc(r["v"])
+            aliases = v.get("aliases") if isinstance(v.get("aliases"), list) else []
+            norm_aliases = v.get("normalizedAliases") if isinstance(v.get("normalizedAliases"), list) else []
+            out.append({
+                "id": str(r["id"]),
+                "kind": str(v.get("kind") or ""),
+                "name": str(v.get("name") or ""),
+                "normKey": str(v.get("normKey") or ""),
+                "aliases": [str(a) for a in aliases if a],
+                "normalizedAliases": [str(a) for a in norm_aliases if a],
+                "createdAtTimestamp": int(v.get("createdAtTimestamp") or 0),
+            })
+        return out
+
+    async def get_named_entity_pair_evidence(
+        self,
+        org_id: str,
+        pairs: list[tuple[str, str]],
+        max_shared_records: int = 5,
+        max_shared_comentions: int = 5,
+        max_record_sample: int = 100,
+        max_bridge_degree: int = 500,
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Shared live records and bounded shared co-mentions connecting candidate ``(left_id, right_id)`` entity pairs.
+
+        ``max_bridge_degree`` caps total stored incoming ``mentionsEntity`` edges on each
+        co-mentioned entity (a fast index-only degree cutoff matching ArangoDB and Neo4j),
+        while shared-record and sampled record lookups apply the live ``isDeleted`` filter.
+        """
+        org = current_org_id()
+        clean = [(str(left), str(right)) for left, right in dict.fromkeys(pairs) if left and right and left != right]
+        if not org_id or not clean:
+            return []
+        shared_lim = max(1, int(max_shared_records))
+        comention_lim = max(1, int(max_shared_comentions))
+        sample_lim = max(1, int(max_record_sample))
+        bridge_cap = max(1, int(max_bridge_degree))
+        entity_ids = sorted({eid for pair in clean for eid in pair})
+        lefts = [left for left, _ in clean]
+        rights = [right for _, right in clean]
+
+        async def _read(tx: Tx) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+            shared_rows_raw = await tx.fetch(
+                """/* pipeshub:graph.get_named_entity_pair_evidence_shared */
+                SELECT p.l AS left_id, p.r AS right_id, hit.record_id, hit.v
+                FROM unnest($3::text[], $4::text[]) AS p(l, r)
+                CROSS JOIN LATERAL (
+                    SELECT r.id AS record_id,
+                           jsonb_build_object(
+                               'recordName', coalesce(r.doc->>'recordName', ''),
+                               'leftNames', coalesce(e1.doc->'extractedNames', '[]'::jsonb),
+                               'rightNames', coalesce(e2.doc->'extractedNames', '[]'::jsonb)
+                           ) AS v
+                    FROM graph.edges e1
+                    JOIN graph.edges e2
+                      ON e2.org_id = e1.org_id AND e2.coll = 'mentionsEntity'
+                     AND e2.from_coll = 'records' AND e2.from_id = e1.from_id
+                     AND e2.to_coll = 'namedEntities' AND e2.to_id = p.r AND e2.doc->>'orgId' = $2
+                    JOIN graph.nodes n1
+                      ON n1.org_id = e1.org_id AND n1.coll = 'namedEntities' AND n1.id = p.l
+                     AND n1.doc->>'orgId' = $2 AND n1.doc->>'mergedInto' IS NULL
+                    JOIN graph.nodes n2
+                      ON n2.org_id = e2.org_id AND n2.coll = 'namedEntities' AND n2.id = p.r
+                     AND n2.doc->>'orgId' = $2 AND n2.doc->>'mergedInto' IS NULL
+                    JOIN graph.nodes r
+                      ON r.org_id = e1.org_id AND r.coll = 'records' AND r.id = e1.from_id
+                     AND r.doc->>'orgId' = $2 AND r.doc->>'isDeleted' IS DISTINCT FROM 'true'
+                    WHERE e1.org_id = $1 AND e1.coll = 'mentionsEntity'
+                      AND e1.from_coll = 'records' AND e1.to_coll = 'namedEntities' AND e1.to_id = p.l
+                      AND e1.doc->>'orgId' = $2
+                    ORDER BY coalesce(
+                        CASE WHEN jsonb_typeof(r.doc->'sourceLastModifiedTimestamp') = 'number'
+                             THEN (r.doc->>'sourceLastModifiedTimestamp')::numeric END,
+                        CASE WHEN jsonb_typeof(r.doc->'updatedAtTimestamp') = 'number'
+                             THEN (r.doc->>'updatedAtTimestamp')::numeric END,
+                        0
+                    ) DESC, r.id COLLATE "C" ASC
+                    LIMIT $5
+                ) AS hit""",
+                org, org_id, lefts, rights, shared_lim,
+            )
+            shared = [
+                {
+                    "leftId": r["left_id"],
+                    "rightId": r["right_id"],
+                    "recordId": r["record_id"],
+                    "recordName": v.get("recordName") or "",
+                    "leftNames": v.get("leftNames") if isinstance(v.get("leftNames"), list) else [],
+                    "rightNames": v.get("rightNames") if isinstance(v.get("rightNames"), list) else [],
+                }
+                for r in shared_rows_raw
+                for v in (_doc(r["v"]),)
+            ]
+
+            sample_rows_raw = await tx.fetch(
+                """/* pipeshub:graph.get_named_entity_pair_evidence_sample */
+                SELECT eid.id AS entity_id, hit.record_id, hit.v
+                FROM unnest($3::text[]) AS eid(id)
+                JOIN graph.nodes n
+                  ON n.org_id = $1 AND n.coll = 'namedEntities' AND n.id = eid.id
+                 AND n.doc->>'orgId' = $2 AND n.doc->>'mergedInto' IS NULL
+                CROSS JOIN LATERAL (
+                    SELECT r.id AS record_id,
+                           jsonb_build_object(
+                               'recordName', coalesce(r.doc->>'recordName', ''),
+                               'names', coalesce(e.doc->'extractedNames', '[]'::jsonb)
+                           ) AS v
+                    FROM graph.edges e
+                    JOIN graph.nodes r
+                      ON r.org_id = e.org_id AND r.coll = 'records' AND r.id = e.from_id
+                     AND r.doc->>'orgId' = $2 AND r.doc->>'isDeleted' IS DISTINCT FROM 'true'
+                    WHERE e.org_id = $1 AND e.coll = 'mentionsEntity'
+                      AND e.from_coll = 'records' AND e.to_coll = 'namedEntities' AND e.to_id = eid.id
+                      AND e.doc->>'orgId' = $2
+                    ORDER BY coalesce(
+                        CASE WHEN jsonb_typeof(r.doc->'sourceLastModifiedTimestamp') = 'number'
+                             THEN (r.doc->>'sourceLastModifiedTimestamp')::numeric END,
+                        CASE WHEN jsonb_typeof(r.doc->'updatedAtTimestamp') = 'number'
+                             THEN (r.doc->>'updatedAtTimestamp')::numeric END,
+                        0
+                    ) DESC, r.id COLLATE "C" ASC
+                    LIMIT $4
+                ) AS hit""",
+                org, org_id, entity_ids, sample_lim,
+            )
+            samples = [
+                {
+                    "entityId": r["entity_id"],
+                    "recordId": r["record_id"],
+                    "recordName": v.get("recordName") or "",
+                    "names": v.get("names") if isinstance(v.get("names"), list) else [],
+                }
+                for r in sample_rows_raw
+                for v in (_doc(r["v"]),)
+            ]
+
+            sample_record_ids = sorted({str(row["recordId"]) for row in samples if row.get("recordId")})
+            coment_rows: list[dict[str, Any]] = []
+            if sample_record_ids:
+                comention_rows_raw = await tx.fetch(
+                    """/* pipeshub:graph.get_named_entity_pair_evidence_comentions */
+                    SELECT e.from_id AS record_id, c.id,
+                           jsonb_build_object('kind', c.doc->'kind', 'name', c.doc->'name') AS v
+                    FROM graph.edges e
+                    JOIN graph.nodes r
+                      ON r.org_id = e.org_id AND r.coll = 'records' AND r.id = e.from_id
+                     AND r.doc->>'orgId' = $2 AND r.doc->>'isDeleted' IS DISTINCT FROM 'true'
+                    JOIN graph.nodes c
+                      ON c.org_id = e.org_id AND c.coll = 'namedEntities' AND c.id = e.to_id
+                     AND c.doc->>'orgId' = $2 AND c.doc->>'mergedInto' IS NULL
+                    WHERE e.org_id = $1 AND e.coll = 'mentionsEntity'
+                      AND e.from_coll = 'records' AND e.from_id = ANY($3::text[])
+                      AND e.to_coll = 'namedEntities' AND e.doc->>'orgId' = $2
+                      AND (
+                          SELECT count(*) FROM (
+                              SELECT 1 FROM graph.edges deg
+                              WHERE deg.org_id = $1 AND deg.coll = 'mentionsEntity'
+                                AND deg.from_coll = 'records' AND deg.to_coll = 'namedEntities'
+                                AND deg.to_id = c.id AND deg.doc->>'orgId' = $2
+                              LIMIT $4
+                          ) d
+                      ) <= $5""",
+                    org, org_id, sample_record_ids, bridge_cap + 1, bridge_cap,
+                )
+                coment_rows = [
+                    {
+                        "recordId": r["record_id"],
+                        "id": r["id"],
+                        "kind": v.get("kind") or "",
+                        "name": v.get("name") or "",
+                    }
+                    for r in comention_rows_raw
+                    for v in (_doc(r["v"]),)
+                ]
+            return shared, samples, coment_rows
+
+        shared_rows, sample_rows, comention_rows = await self._q(
+            _read, transaction, isolation="repeatable_read",
+        )
+
+        return _ne_graph_ops.assemble_pair_evidence(
+            clean, shared_rows, sample_rows, comention_rows, shared_lim, comention_lim,
+            valid_entity_ids=entity_ids,
+        )
+
+    async def get_named_entity_membership(
+        self,
+        org_id: str,
+        entity_ids: list[str],
+        transaction: str | None = None,
+    ) -> dict[str, dict[str, list[str]]]:
+        """Connector and record-group ids of live ``org_id`` records mentioning each entity in ``entity_ids``."""
+        org = current_org_id()
+        ids = _uniq([str(i) for i in entity_ids or [] if i])
+        if not org_id or not ids:
+            return {}
+        out: dict[str, dict[str, list[str]]] = {
+            eid: {"connectorIds": [], "recordGroupIds": []} for eid in ids
+        }
+        rows = await self._q(
+            lambda tx: tx.fetch(
+                """/* pipeshub:graph.get_named_entity_membership */
+                SELECT e.to_id AS id,
+                       jsonb_build_object(
+                           'connectorIds', coalesce(
+                               jsonb_agg(DISTINCT NULLIF(r.doc->>'connectorId', ''))
+                               FILTER (WHERE NULLIF(r.doc->>'connectorId', '') IS NOT NULL),
+                               '[]'::jsonb
+                           ),
+                           'recordGroupIds', coalesce(
+                               jsonb_agg(DISTINCT NULLIF(r.doc->>'recordGroupId', ''))
+                               FILTER (WHERE NULLIF(r.doc->>'recordGroupId', '') IS NOT NULL),
+                               '[]'::jsonb
+                           )
+                       ) AS v
+                FROM graph.edges e
+                JOIN graph.nodes n
+                  ON n.org_id = e.org_id AND n.coll = 'namedEntities' AND n.id = e.to_id
+                 AND n.doc->>'orgId' = $2
+                JOIN graph.nodes r
+                  ON r.org_id = e.org_id AND r.coll = 'records' AND r.id = e.from_id
+                 AND r.doc->>'orgId' = $2 AND r.doc->>'isDeleted' IS DISTINCT FROM 'true'
+                WHERE e.org_id = $1 AND e.coll = 'mentionsEntity'
+                  AND e.from_coll = 'records' AND e.to_coll = 'namedEntities'
+                  AND e.to_id = ANY($3::text[]) AND e.doc->>'orgId' = $2
+                GROUP BY e.to_id""",
+                org, org_id, ids,
+            ),
+            transaction,
+        )
+        for r in rows:
+            eid = str(r["id"])
+            if eid in out:
+                v = _doc(r["v"])
+                conns = v.get("connectorIds") if isinstance(v.get("connectorIds"), list) else []
+                groups = v.get("recordGroupIds") if isinstance(v.get("recordGroupIds"), list) else []
+                out[eid] = {
+                    "connectorIds": sorted({str(c) for c in conns if c}),
+                    "recordGroupIds": sorted({str(g) for g in groups if g}),
+                }
+        return out
+
+    async def get_linked_organizations_for_named_entities(
+        self,
+        org_id: str,
+        entity_ids: list[str],
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """External organisations linked by ``sameAs`` from live named entities in ``entity_ids`` (not access-checked)."""
+        org = current_org_id()
+        ids = _uniq([str(i) for i in entity_ids or [] if i])
+        if not org_id or not ids:
+            return []
+        rows = await self._q(
+            lambda tx: tx.fetch(
+                """/* pipeshub:graph.get_linked_organizations_for_named_entities */
+                SELECT DISTINCT ON (ne.id COLLATE "C", o.id COLLATE "C")
+                       ne.id AS entity_id, o.id AS organization_id,
+                       jsonb_build_object('name', o.doc->'name', 'normalizedName', o.doc->'normalizedName') AS v
+                FROM graph.nodes ne
+                JOIN graph.edges e
+                  ON e.org_id = ne.org_id AND e.coll = 'sameAs'
+                 AND e.from_coll = 'namedEntities' AND e.from_id = ne.id
+                 AND e.to_coll = 'organizations' AND e.doc->>'orgId' = $2
+                JOIN graph.nodes o
+                  ON o.org_id = e.org_id AND o.coll = 'organizations' AND o.id = e.to_id
+                 AND o.doc->'isExternal' = 'true'::jsonb AND o.doc->>'parentOrgId' = $2
+                WHERE ne.org_id = $1 AND ne.coll = 'namedEntities'
+                  AND ne.id = ANY($3::text[]) AND ne.doc->>'orgId' = $2 AND ne.doc->>'mergedInto' IS NULL
+                ORDER BY ne.id COLLATE "C", o.id COLLATE "C" """,
+                org, org_id, ids,
+            ),
+            transaction,
+        )
+        return [
+            {
+                "entityId": r["entity_id"],
+                "organizationId": r["organization_id"],
+                "name": v.get("name"),
+                "normalizedName": v.get("normalizedName"),
+            }
+            for r in rows
+            for v in (_doc(r["v"]),)
+        ]
+
+    async def get_named_entities_for_organizations(
+        self,
+        org_id: str,
+        organization_ids: list[str],
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Live named entities linked by ``sameAs`` to external organisations in ``organization_ids`` (not access-checked)."""
+        org = current_org_id()
+        ids = _uniq([str(i) for i in organization_ids or [] if i])
+        if not org_id or not ids:
+            return []
+        rows = await self._q(
+            lambda tx: tx.fetch(
+                """/* pipeshub:graph.get_named_entities_for_organizations */
+                SELECT DISTINCT ON (o.id COLLATE "C", ne.id COLLATE "C")
+                       o.id AS organization_id, ne.id AS entity_id,
+                       jsonb_build_object('kind', ne.doc->'kind', 'name', ne.doc->'name', 'normKey', ne.doc->'normKey') AS v
+                FROM graph.nodes o
+                JOIN graph.edges e
+                  ON e.org_id = o.org_id AND e.coll = 'sameAs'
+                 AND e.from_coll = 'namedEntities' AND e.to_coll = 'organizations' AND e.to_id = o.id
+                 AND e.doc->>'orgId' = $2
+                JOIN graph.nodes ne
+                  ON ne.org_id = e.org_id AND ne.coll = 'namedEntities' AND ne.id = e.from_id
+                 AND ne.doc->>'orgId' = $2 AND ne.doc->>'mergedInto' IS NULL
+                WHERE o.org_id = $1 AND o.coll = 'organizations'
+                  AND o.id = ANY($3::text[]) AND o.doc->'isExternal' = 'true'::jsonb AND o.doc->>'parentOrgId' = $2
+                ORDER BY o.id COLLATE "C", ne.id COLLATE "C" """,
+                org, org_id, ids,
+            ),
+            transaction,
+        )
+        return [
+            {
+                "organizationId": r["organization_id"],
+                "entityId": r["entity_id"],
+                "kind": v.get("kind"),
+                "name": v.get("name"),
+                "normKey": v.get("normKey"),
+            }
+            for r in rows
+            for v in (_doc(r["v"]),)
+        ]

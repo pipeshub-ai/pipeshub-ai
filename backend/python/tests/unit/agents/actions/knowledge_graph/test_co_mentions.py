@@ -510,3 +510,24 @@ async def test_an_id_whose_type_is_not_found_leaves_the_count_a_sample(
     # One id, or every id typed: nothing undecided, so the count stays whole.
     ok, body = await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME])
     assert ok and "counted over all 2 readable records" in body
+
+
+async def test_linked_subject_ids_skips_org_without_first_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    called: list[list[str]] = []
+
+    async def fake_linked(graph: object, ctx: object, org_ids: list[str], **_kw: object) -> dict[str, list[dict[str, Any]]]:
+        called.append(list(org_ids))
+        return {"org-with-rec": [{"entityId": "ne-with-rec"}]}
+
+    monkeypatch.setattr(co_mentions, "readable_linked_named_entities", fake_linked)
+    graph = MagicMock()
+    graph.get_named_entities_for_organizations = AsyncMock(return_value=[])
+    readable = co_mentions._Readable(
+        types={"org-with-rec": "organization", "org-no-rec": "organization"},
+        first_record={"org-with-rec": "r1"},
+    )
+    linked = await co_mentions._linked_subject_ids(
+        graph, MagicMock(org_id="org"), ["org-no-rec", "org-with-rec"], readable, deadline=1e18,
+    )
+    assert called == [["org-with-rec"]]
+    assert linked == {"ne-with-rec"}

@@ -1186,3 +1186,38 @@ async def test_a_failed_query_embedding_is_logged_by_type_without_the_provider_t
         logging.WARNING, "EntityAccessError", "RateLimitError", None,
     )
     assert_text_free(caplog.records, *SENTINELS)
+
+
+@pytest.mark.asyncio
+async def test_same_as_links_cancels_pending_sibling_task_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    cancelled = asyncio.Event()
+    started = asyncio.Event()
+
+    async def fail_orgs(*_args: object, **_kwargs: object) -> dict[str, list[dict]]:
+        await started.wait()
+        raise EntityAccessError("orgs lookup down")
+
+    async def slow_nes(*_args: object, **_kwargs: object) -> dict[str, list[dict]]:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return {}
+
+    monkeypatch.setattr(entity_discovery, "readable_linked_organizations", fail_orgs)
+    monkeypatch.setattr(entity_discovery, "readable_linked_named_entities", slow_nes)
+
+    graph = MagicMock()
+    graph.get_linked_organizations_for_named_entities = AsyncMock(return_value=[])
+    graph.get_named_entities_for_organizations = AsyncMock(return_value=[])
+    hits = [
+        _hit("ne-1", "named_entity"),
+        _hit("org-1", "organization"),
+    ]
+    with pytest.raises(EntityAccessError, match="orgs lookup down"):
+        await entity_discovery._same_as_links(graph, CONTEXT, hits, enabled=True)
+    assert cancelled.is_set()

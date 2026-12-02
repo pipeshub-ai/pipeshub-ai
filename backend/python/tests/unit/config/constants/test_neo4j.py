@@ -132,6 +132,8 @@ class TestNeo4jRelationshipType:
         assert Neo4jRelationshipType.BELONGS_TO_CATEGORY.value == "BELONGS_TO_CATEGORY"
         assert Neo4jRelationshipType.BELONGS_TO_LANGUAGE.value == "BELONGS_TO_LANGUAGE"
         assert Neo4jRelationshipType.BELONGS_TO_TOPIC.value == "BELONGS_TO_TOPIC"
+        assert Neo4jRelationshipType.MENTIONS_ENTITY.value == "MENTIONS_ENTITY"
+        assert Neo4jRelationshipType.SAME_AS.value == "SAME_AS"
 
     def test_agent_relationships(self) -> None:
         assert Neo4jRelationshipType.AGENT_HAS_KNOWLEDGE.value == "AGENT_HAS_KNOWLEDGE"
@@ -149,7 +151,7 @@ class TestNeo4jRelationshipType:
         assert Neo4jRelationshipType.RECORD_LINK.value == "RECORD_LINK"
 
     def test_total_member_count(self) -> None:
-        assert len(Neo4jRelationshipType) == 32
+        assert len(Neo4jRelationshipType) == 33
 
 
 # ---------------------------------------------------------------------------
@@ -244,6 +246,8 @@ class TestEdgeCollectionToRelationshipMapping:
             (CollectionNames.BELONGS_TO_CATEGORY.value, Neo4jRelationshipType.BELONGS_TO_CATEGORY.value),
             (CollectionNames.BELONGS_TO_LANGUAGE.value, Neo4jRelationshipType.BELONGS_TO_LANGUAGE.value),
             (CollectionNames.BELONGS_TO_TOPIC.value, Neo4jRelationshipType.BELONGS_TO_TOPIC.value),
+            (CollectionNames.MENTIONS_ENTITY.value, Neo4jRelationshipType.MENTIONS_ENTITY.value),
+            (CollectionNames.SAME_AS.value, Neo4jRelationshipType.SAME_AS.value),
             (CollectionNames.AGENT_HAS_KNOWLEDGE.value, Neo4jRelationshipType.AGENT_HAS_KNOWLEDGE.value),
             (CollectionNames.AGENT_HAS_TOOLSET.value, Neo4jRelationshipType.AGENT_HAS_TOOLSET.value),
             (CollectionNames.TOOLSET_HAS_TOOL.value, Neo4jRelationshipType.TOOLSET_HAS_TOOL.value),
@@ -264,7 +268,7 @@ class TestEdgeCollectionToRelationshipMapping:
             assert EDGE_COLLECTION_TO_RELATIONSHIP[arango_key] == neo4j_rel
 
     def test_mapping_size(self) -> None:
-        assert len(EDGE_COLLECTION_TO_RELATIONSHIP) == 31
+        assert len(EDGE_COLLECTION_TO_RELATIONSHIP) == 32
 
     def test_all_values_are_strings(self) -> None:
         for k, v in EDGE_COLLECTION_TO_RELATIONSHIP.items():

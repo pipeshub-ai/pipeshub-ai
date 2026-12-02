@@ -588,17 +588,31 @@ class TestEnsureSchema:
 
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
+        from app.schema.arango.graph import EDGE_DEFINITIONS
+
+        valid_graph = {"graph": {"edgeDefinitions": [
+            {"collection": ed["edge_collection"], "from": ed["from_vertex_collections"], "to": ed["to_vertex_collections"]}
+            for ed in EDGE_DEFINITIONS
+        ]}}
         connected_provider.http_client.has_collection = AsyncMock(return_value=True)
         connected_provider.http_client.has_graph = AsyncMock(return_value=True)
+        connected_provider.http_client.get_graph = AsyncMock(return_value=valid_graph)
         connected_provider._ensure_departments_seed = AsyncMock()
         result = await connected_provider.ensure_schema()
         assert result is True
 
     @pytest.mark.asyncio
     async def test_creates_missing_collections(self, connected_provider):
+        from app.schema.arango.graph import EDGE_DEFINITIONS
+
+        valid_graph = {"graph": {"edgeDefinitions": [
+            {"collection": ed["edge_collection"], "from": ed["from_vertex_collections"], "to": ed["to_vertex_collections"]}
+            for ed in EDGE_DEFINITIONS
+        ]}}
         connected_provider.http_client.has_collection = AsyncMock(return_value=False)
         connected_provider.http_client.create_collection = AsyncMock(return_value=True)
         connected_provider.http_client.has_graph = AsyncMock(return_value=True)
+        connected_provider.http_client.get_graph = AsyncMock(return_value=valid_graph)
         connected_provider._ensure_departments_seed = AsyncMock()
         result = await connected_provider.ensure_schema()
         assert result is True
