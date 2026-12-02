@@ -147,7 +147,7 @@ async def test_a_truncated_page_is_never_stored_for_any_provider(
                 await _strategy_one_page(model)._preprocess_document()
 
     assert store.results(ORG, REC) == []
-    # Each run paid for its page again: nothing was reused. (This fake image cannot be split, so a cut-off page is sent once.)
+    # Each run sent its page again: nothing was reused. (This fake image cannot be split, so a cut-off page is sent once.)
     assert model.total == 2
 
 

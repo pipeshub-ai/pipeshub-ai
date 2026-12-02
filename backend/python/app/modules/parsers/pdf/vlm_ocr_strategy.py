@@ -581,7 +581,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                 markdown_content = markdown_content[:-3].strip()
 
         if is_truncated(response):
-            # A cut-off answer is never stored (the paid cache sees the raise), but its text may still be indexed.
+            # A cut-off answer is never stored (the result cache sees the raise), but its text may still be indexed.
             raise VlmOutputTruncated(
                 f"VLM OCR output was truncated for page {page_number}", partial=markdown_content,
             )
