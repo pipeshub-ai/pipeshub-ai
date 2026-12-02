@@ -225,14 +225,20 @@ class TestOrgCreated:
 
         graph_provider, calls = self._recording_graph([])
         written = graph_provider.batch_upsert_nodes.side_effect
-        graph_provider.batch_upsert_nodes = AsyncMock(
-            side_effect=lambda nodes, coll, *a, **k: False if coll == CollectionNames.DEPARTMENTS.value else written(nodes, coll, *a, **k))
+
+        async def refuse_departments(nodes, coll, *a, **k) -> bool | None:
+            if coll == CollectionNames.DEPARTMENTS.value:
+                return False
+            return await written(nodes, coll, *a, **k)
+
+        graph_provider.batch_upsert_nodes = AsyncMock(side_effect=refuse_departments)
         svc = _make_entity_service(graph_provider=graph_provider)
         svc._create_all_team_for_org = AsyncMock()
 
         with pytest.raises(GraphWriteError):
             await svc._handle_org_created({"orgId": "org-1", "accountType": AccountType.ENTERPRISE.value})
 
+        assert ("upsert", CollectionNames.ORGS.value, ["org-1"]) in calls, "the org was written before the refused seed"
         assert [c for c in calls if c[0] == "edges"] == []
         svc._create_all_team_for_org.assert_not_awaited()
 
