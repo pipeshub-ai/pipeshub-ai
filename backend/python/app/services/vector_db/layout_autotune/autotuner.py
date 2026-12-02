@@ -62,8 +62,8 @@ class LayoutAutotuner:
         if settings.mode == Mode.OFF or not isinstance(provider, LayoutTunable):
             return None
         try:
-            planning = self._low_water(report)
-            decision = await self._decide(planning, provider, settings)
+            planning, swing = self._low_water(report)
+            decision = await self._decide(planning, provider, settings, swing)
             applied = decision.acts and settings.mode == Mode.AUTO
             # Another pod may have planned the same step a moment ago; only the claim's winner rebuilds.
             # A move to a lighter tier is not rate-limited; only moves that add memory take the interval's claim.
@@ -73,23 +73,26 @@ class LayoutAutotuner:
                 applied = False
             if applied:
                 await self._apply(decision, provider)
-            self._log(decision, report, settings, applied=applied, planning_base_bytes=planning.base_bytes)
+            self._log(decision, report, settings, applied=applied, planning_base_bytes=planning.base_bytes,
+                      base_swing_bytes=swing)
             return decision
         except Exception as exc:
             log_failure(self._logger, EVENT, exc, level=logging.WARNING, include_error_text=False)
             return None
 
-    def _low_water(self, report: VectorDBMemoryReport) -> VectorDBMemoryReport:
-        """``report`` with the lowest base seen over ``BASE_WINDOW_S``; the first report seeds it."""
+    def _low_water(self, report: VectorDBMemoryReport) -> tuple[VectorDBMemoryReport, int]:
+        """``report`` with the lowest base seen over ``BASE_WINDOW_S`` (the first report seeds it), and how far the
+        base swung above that low over the window."""
         now = self._clock()
         self._bases.append((now, report.base_bytes))
         while self._bases[0][0] < now - BASE_WINDOW_S:
             self._bases.popleft()
         low = min(base for _, base in self._bases)
-        return report if low == report.base_bytes else replace(report, base_bytes=low)
+        swing = max(base for _, base in self._bases) - low
+        return (report if low == report.base_bytes else replace(report, base_bytes=low)), swing
 
     async def _decide(
-        self, report: VectorDBMemoryReport, provider: LayoutTunable, settings: AutotuneSettings
+        self, report: VectorDBMemoryReport, provider: LayoutTunable, settings: AutotuneSettings, base_swing_bytes: int
     ) -> Decision:
         snapshots: list[LayoutSnapshot] = []
         running: dict[str, bool | None] = {}
@@ -105,7 +108,8 @@ class LayoutAutotuner:
             running[name] = await provider.layout_rebuild_running(name)
         since = await self._gate.seconds_since_last_rebuild() if observe else None
         return plan_next_step(report=report, snapshots=snapshots, settings=settings,
-                              rebuild_running=running, seconds_since_last_rebuild=since)
+                              rebuild_running=running, seconds_since_last_rebuild=since,
+                              base_swing_bytes=base_swing_bytes)
 
     async def _apply(self, decision: Decision, provider: LayoutTunable) -> None:
         spec, collection = decision.rung, decision.collection
@@ -128,6 +132,7 @@ class LayoutAutotuner:
     def _log(
         self, decision: Decision, report: VectorDBMemoryReport, settings: AutotuneSettings, *, applied: bool,
         planning_base_bytes: int,
+        base_swing_bytes: int,
     ) -> None:
         changed = decision.reason != self._last_reason
         self._last_reason = decision.reason
@@ -152,5 +157,6 @@ class LayoutAutotuner:
             available_bytes=report.available_bytes,
             base_bytes=report.base_bytes,
             planning_base_bytes=planning_base_bytes,
+            base_swing_bytes=base_swing_bytes,
             skipped=",".join(decision.skipped) or None,
         )

@@ -142,6 +142,8 @@ an int8 or unquantized collection included.
   comes and goes with ingest (256 to 672 MiB within minutes on a 500k-point store), so tiers are planned from the
   lowest base of the last 24 h of reports, seeded by the first. Without that, a busy hour moved the layout down and
   an idle one back up: two full rewrites at a flat point count.
+  Pinned memory cannot be given back, so choosing or keeping tier 1 also counts how far the base rose above that
+  low in the window, up to one segment's worth: the optimizer's memory is really in use at its peaks.
 - **A lighter tier never waits:** a step that moves the copy to a lighter tier skips both, and does not count
   toward the interval. Pinned memory keeps growing with the points, so holding it back for hours could end in
   an out-of-memory kill; a rewrite already queued on the collection is re-targeted by Qdrant to the newest config.

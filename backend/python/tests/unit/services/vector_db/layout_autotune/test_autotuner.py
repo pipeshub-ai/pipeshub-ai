@@ -284,11 +284,11 @@ QA_CHURN_BASES = [(60, 301), (242, 391), (364, 526), (486, 594), (546, 623), (75
                   (1607, 307), (2029, 256)]
 
 
-def _qa_report(base_mib: int) -> VectorDBMemoryReport:
+def _qa_report(base_mib: int, budget_mib: int = 800) -> VectorDBMemoryReport:
     fp = replace(footprint("records", 500_000, bytes_per_code=384, segments=8, write_indexes=3, search_indexes=4),
                  sparse_index_bytes=0)
     return VectorDBMemoryReport(status="ok", needed_bytes=0, index_bytes=fp.index_bytes, base_bytes=base_mib << 20,
-                                available_bytes=800 << 20, available_source="configured", points=500_000, nodes=1,
+                                available_bytes=budget_mib << 20, available_source="configured", points=500_000, nodes=1,
                                 collections=[fp])
 
 
@@ -316,3 +316,30 @@ async def test_the_low_water_base_ages_out_of_its_window() -> None:
     decision = await t(_qa_report(700), store)
     # Past the window only the new, higher base counts, and pinned no longer fits it.
     assert decision.acts and decision.tier != Tier.PINNED
+
+
+async def _replay_qa_churn(budget_mib: int) -> list[tuple[int, Tier]]:
+    store, clock = FakeTunable(records=pinned()), Clock()
+    start = clock.now
+    t = tuner(AutotuneSettings(min_interval_s=0, quantization_owned=True), clock)
+    moves = []
+    for at, base in QA_CHURN_BASES:
+        clock.now = start + at
+        decision = await t(_qa_report(base, budget_mib), store)
+        store.running["records"] = False
+        if decision.acts:
+            moves.append((at, decision.tier))
+    return moves
+
+
+async def test_pinned_is_refused_when_the_bases_swing_does_not_fit() -> None:
+    """The low-water base leaves out optimizer memory really in use: QA saw anon peak at 857 MiB against an 800 MiB
+    budget. Here the low-water base alone fits pinned in 715 MiB, but not with the swing the window has seen, capped at
+    one segment (43 MB): once churn lifts the base, pinned is given up, and not taken back while the swing lasts."""
+    moves = await _replay_qa_churn(715)
+    assert moves and moves[0] == (242, Tier.CACHED)
+    assert all(tier != Tier.PINNED for _, tier in moves)
+
+
+async def test_pinned_stays_when_the_swing_fits_too() -> None:
+    assert await _replay_qa_churn(800) == []

@@ -162,10 +162,12 @@ def _project(
     report: VectorDBMemoryReport,
     snapshots: Sequence[LayoutSnapshot],
     settings: AutotuneSettings,
+    base_swing_bytes: int = 0,
 ) -> _Projection | None:
     footprints = {fp.name: fp for fp in report.collections}
     held = 0
     temp_segment = 0
+    segment = 0
     points = 0
     targets: dict[str, DenseQuantization] = {}
     for snapshot in snapshots:
@@ -184,18 +186,24 @@ def _project(
         size = must_fit(fp, candidate.tier, _codes_bytes(fp, snapshot, target))
         held += size
         points += fp.points
+        segment = max(segment, size // max(fp.segments, 1))
         if not _dense_done(snapshot, candidate.tier, target):
             # While a segment is rewritten its old and new copies both exist.
             temp_segment = max(temp_segment, size // max(fp.segments, 1))
     if candidate.lossy and not targets:
         return None
     need = int(held * HEADROOM) + report.base_bytes + temp_segment
+    if candidate.tier == Tier.PINNED:
+        # The low-water base leaves out optimizer memory that is really in use at times. Pinned memory cannot be given
+        # back, so keeping it pinned also needs the base's recent swing, up to one segment's worth.
+        need += min(base_swing_bytes, segment)
     per_million = int(held * HEADROOM * 1_000_000 / points) if points else 0
     return _Projection(need=need, per_million=per_million, targets=targets)
 
 
 def choose_tier(
-    report: VectorDBMemoryReport, snapshots: Sequence[LayoutSnapshot], settings: AutotuneSettings, budget: int
+    report: VectorDBMemoryReport, snapshots: Sequence[LayoutSnapshot], settings: AutotuneSettings, budget: int,
+    base_swing_bytes: int = 0,
 ) -> tuple[_Candidate, _Projection, bool]:
     """The heaviest tier that fits ``budget`` (and whether none did: then the lightest)."""
     candidates = [_Candidate(Tier.PINNED)]
@@ -205,7 +213,7 @@ def choose_tier(
     now = max((_rank(current_tier(s)) for s in snapshots), default=len(TIERS) - 1)
     projection = None
     for candidate in candidates:
-        projection = _project(candidate, report, snapshots, settings)
+        projection = _project(candidate, report, snapshots, settings, base_swing_bytes)
         if projection is None:
             continue
         margin = UPGRADE_MARGIN if _rank(candidate.tier) < now else 1.0
@@ -221,8 +229,11 @@ def plan_next_step(
     settings: AutotuneSettings,
     rebuild_running: Mapping[str, bool | None],
     seconds_since_last_rebuild: float | None,
+    base_swing_bytes: int = 0,
 ) -> Decision:
     """The one step to take now, or why none.
+
+    ``report.base_bytes`` is the low-water base; ``base_swing_bytes`` is how far the measured base rose above it.
 
     ``snapshots`` are the collections largest first. The in-place step runs on every collection before the first
     rebuild, and rebuilds are serialised across collections, since they share the disk.
@@ -236,7 +247,7 @@ def plan_next_step(
         # as its own figure when it runs without a container limit.
         return Decision("no_budget")
 
-    candidate, projection, over = choose_tier(report, snapshots, settings, report.available_bytes)
+    candidate, projection, over = choose_tier(report, snapshots, settings, report.available_bytes, base_swing_bytes)
     tier = candidate.tier
     unplaceable = any(s.quantization is not None and s.quantization.kind in (QuantizationType.SCALAR, QuantizationType.NONE)
                       for s in snapshots)
