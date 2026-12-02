@@ -232,6 +232,22 @@ describe('CARDFAIL-1: an approval decided while PipesHub restarts', () => {
     ]);
   });
 
+  it("E3: a refusal's reason is cleared when the choice is sent again and taken", async () => {
+    const post = vi.spyOn(apiClient, 'post').mockRejectedValueOnce(refusal(403, 'HTTP_AGENT_HARNESS_SOMETHING_NEW', 'Only the agent owner can approve this action.'));
+    await decideApproval(SLOT, card()!, 'approved');
+    expect(card()?.errorMessage).toBe('Only the agent owner can approve this action.');
+    post.mockResolvedValueOnce({ data: {} } as never);
+    await decideApproval(SLOT, card()!, 'approved');
+    expect([card()?.status, card()?.errorCode, card()?.errorMessage]).toEqual(['approved', null, null]);
+  });
+
+  it("E3: a refusal's reason is cleared when the ask is decided elsewhere", async () => {
+    vi.spyOn(apiClient, 'post').mockRejectedValueOnce(refusal(403, 'HTTP_AGENT_HARNESS_SOMETHING_NEW', 'Only the agent owner can approve this action.'));
+    await decideApproval(SLOT, card()!, 'approved');
+    approvalStreamCallbacks(SLOT).onApprovalResolved?.({ interactionId: 'ix.approve.t1.0', decision: 'denied' } as never);
+    expect([card()?.status, card()?.errorCode, card()?.errorMessage]).toEqual(['denied', null, null]);
+  });
+
   it('E3: technical text in a refusal never reaches the card', async () => {
     vi.spyOn(apiClient, 'post').mockRejectedValue(refusal(400, 'HTTP_AGENT_HARNESS_SOMETHING_NEW', "KeyError: 'interactionId'"));
     await decideApproval(SLOT, card()!, 'approved');

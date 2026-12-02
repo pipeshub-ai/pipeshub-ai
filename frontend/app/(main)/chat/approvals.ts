@@ -50,7 +50,7 @@ export function withApprovalResolved(
     a.kind === 'connect' && data.decision === 'expired' ? 'expired' : status;
   return approvals.map((a) =>
     sameInteraction(a, data)
-      ? { ...a, status: ended(a), errorCode: null, ...(data.scope === 'conversation' ? { scope: 'conversation' as const } : {}) }
+      ? { ...a, status: ended(a), errorCode: null, errorMessage: null, ...(data.scope === 'conversation' ? { scope: 'conversation' as const } : {}) }
       : a,
   );
 }
@@ -163,7 +163,7 @@ export async function decideApproval(
   if ((asked && asked.status !== 'pending') || cardSendRunning(key)) return;
   decidedRuns.add(card.runId ?? root.runId);
   updateApprovals(slotId, (list) =>
-    list.map((a) => (isThis(a) ? { ...a, status: 'sending', errorCode: null } : a)),
+    list.map((a) => (isThis(a) ? { ...a, status: 'sending', errorCode: null, errorMessage: null } : a)),
   );
   const conversation = scope === 'conversation' && decision === 'approved';
   const remember = scope === 'tool' && decision !== 'answered';
@@ -187,15 +187,16 @@ export async function decideApproval(
   updateApprovals(slotId, (list) =>
     list.map((a) => {
       if (!isThis(a) || a.status !== 'sending') return a;
-      if ('stopped' in outcome) return { ...a, status: 'pending', errorCode: null };
+      if ('stopped' in outcome) return { ...a, status: 'pending', errorCode: null, errorMessage: null };
       if ('refused' in outcome) return { ...a, status: 'pending', errorCode: outcome.refused ?? 'HTTP_AGENT_HARNESS_DECISION_FAILED', errorMessage: outcome.message ?? null };
       if (counted !== undefined) {
-        return { ...a, status: 'pending', errorCode: null, approvedByYou: true, approvals: counted };
+        return { ...a, status: 'pending', errorCode: null, errorMessage: null, approvedByYou: true, approvals: counted };
       }
       return {
         ...a,
         status: decision,
         errorCode: null,
+        errorMessage: null,
         ...(conversation ? { scope: 'conversation' as const } : {}),
         ...(denyReason ? { denyReason } : {}),
         ...(edited ? { editedArgs: JSON.stringify(edited) } : {}),
@@ -232,7 +233,7 @@ export async function decideApprovals(
   const isOne = (a: PendingApproval) => undecided.some((card) => sameInteraction(a, card));
   decidedRuns.add(first.runId ?? root.runId);
   updateApprovals(slotId, (list) =>
-    list.map((a) => (isOne(a) ? { ...a, status: 'sending', errorCode: null } : a)),
+    list.map((a) => (isOne(a) ? { ...a, status: 'sending', errorCode: null, errorMessage: null } : a)),
   );
   const conversation = scope === 'conversation' && decision === 'approved';
   const ids = undecided.map((card) => card.interactionId);
@@ -256,7 +257,7 @@ export async function decideApprovals(
   updateApprovals(slotId, (list) =>
     list.map((a) => {
       if (!isOne(a) || a.status !== 'sending') return a;
-      if ('stopped' in outcome) return { ...a, status: 'pending', errorCode: null };
+      if ('stopped' in outcome) return { ...a, status: 'pending', errorCode: null, errorMessage: null };
       if ('refused' in outcome) return { ...a, status: 'pending', errorCode: outcome.refused ?? 'HTTP_AGENT_HARNESS_DECISION_FAILED', errorMessage: outcome.message ?? null };
       const stands = outcome.sent.decided[a.interactionId] ?? decision;
       const status: PendingApproval['status'] = DECIDED.has(stands) ? (stands as ApprovalDecision) : 'closed';
@@ -264,6 +265,7 @@ export async function decideApprovals(
         ...a,
         status,
         errorCode: null,
+        errorMessage: null,
         ...(conversation && stands === decision ? { scope: 'conversation' as const } : {}),
         ...(denyReason && stands === 'denied' ? { denyReason } : {}),
       };

@@ -237,7 +237,11 @@ export interface ChatExtension {
     resumeFailedMessage(error: unknown): string | null;
     /** Whether a refused card answer closes the card instead of leaving it to send again. */
     resumeClosesCard(error: unknown): boolean;
-    /** A refusal code whose server text stays on a failed row even when it does not read as a sentence. */
+    /**
+     * A guard for a refusal code whose server text stays on a failed row even when it does not read as a sentence.
+     * The shared refusal path (`streamHttpError`) marks only readable text as the server's, so this decides nothing
+     * there; it matters for a `StreamError` built elsewhere (an extension) with technical `serverText`.
+     */
     knowsErrorCode(code: string | undefined): boolean;
     /**
      * The words for a refusal the extension knows better than the shared text, on a failed row and in the toast of a
