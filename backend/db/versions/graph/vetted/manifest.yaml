@@ -593,6 +593,22 @@ functions:
         UNION ALL (SELECT n.id, n.doc FROM graph.nodes n WHERE p_coll = 'roles' AND n.org_id = v_org AND n.coll = 'roles'
           AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'externalRoleId' = p_external_id LIMIT 1);
 
+  # Every record group of a connector with one external id, up to 100 (index nodes_group_external). Two writes of one group that race can store it
+  # twice, so a caller that acts on everything a group holds (the grants on an owner's drive) reads every copy, which node_by_external does not.
+  - name: graph.record_groups_by_external
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_external_id, type: text, length: [1, 2000]}
+    returns: "TABLE (node_id text)"
+    reads: [graph.nodes]
+    custom_plan: true
+    body: |
+      RETURN QUERY SELECT n.id FROM graph.nodes n WHERE n.org_id = v_org AND n.coll = 'recordGroups'
+        AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'externalGroupId' = p_external_id LIMIT 100;
+
   # One page of a connector's stage states of one stage and status, by id after the given one (index nodes_stage_page).
   - name: graph.stage_states_page
     class: read

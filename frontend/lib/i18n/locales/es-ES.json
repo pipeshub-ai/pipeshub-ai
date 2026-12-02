@@ -996,6 +996,10 @@
     "askAnything": "Pregunta lo que quieras...",
     "askOrSearchWorkspace": "Pregunta o busca lo que quieras en {{workspace}}...",
     "askAboutPaste": "Pregunta sobre el contenido pegado...",
+    "hints": {
+      "sources": "Escribe @ para buscar en una colección o app",
+      "commands": "Escribe / para ver los comandos"
+    },
     "sendMessage": "Enviar mensaje",
     "quick": "Rápido",
     "listening": "Escuchando...",
@@ -2793,6 +2797,8 @@
         "deleting": "Eliminando...",
         "edit": "Editar equipo",
         "remove": "Eliminar",
+        "removeAria": "Quitar a {{name}}",
+        "undoRemoveAria": "Deshacer la eliminación de {{name}}",
         "save": "Guardar cambios",
         "saveError": "Error al actualizar el equipo",
         "saveSuccess": "¡Equipo actualizado!",
@@ -4522,7 +4528,7 @@
       },
       "teamVisibilityDialog": {
         "title": "Todos en tu organización verán estos datos",
-        "noPermissions": "En la Community Edition, el conector {{name}} no aplica permisos. Todo lo que sincroniza un conector de equipo lo puede buscar cualquier persona de tu organización.",
+        "noPermissions": "El conector {{name}} no aplica permisos. Todo lo que sincroniza un conector de equipo lo puede buscar cualquier persona de tu organización.",
         "usePersonal": "Si solo necesitas estos datos para ti, configúralo como conector personal. Usa un conector de equipo solo para datos que toda la organización pueda leer.",
         "teamOnly": "{{name}} solo está disponible como conector de equipo. Conéctalo solo a datos que toda la organización pueda leer y dale credenciales que no puedan leer nada más.",
         "cancel": "Cancelar",

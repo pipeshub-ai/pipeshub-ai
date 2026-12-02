@@ -1125,6 +1125,10 @@
     "askAnything": "Zeptejte se na cokoli...",
     "askOrSearchWorkspace": "Zeptejte se nebo vyhledejte cokoli v {{workspace}}...",
     "askAboutPaste": "Zeptejte se na vložený obsah...",
+    "hints": {
+      "sources": "Napište @ a prohledejte kolekci nebo aplikaci",
+      "commands": "Napište / a zobrazte příkazy"
+    },
     "quick": "Rychlý",
     "listening": "Poslouchám...",
     "voiceInputNotSupported": "Hlasový vstup není v tomto prohlížeči podporován",
@@ -2949,6 +2953,8 @@
         "addUsersLabel": "Přidat členy",
         "addUsersPlaceholder": "Vyhledejte nebo vyberte uživatele, které chcete do tohoto týmu přidat",
         "remove": "Odebrat",
+        "removeAria": "Odebrat {{name}}",
+        "undoRemoveAria": "Vrátit odebrání {{name}}",
         "undo": "Vrátit zpět",
         "saveSuccess": "Tým aktualizován!",
         "saveSuccessDescription": "Změny týmu '{{name}}' byly úspěšně uloženy",
@@ -4797,7 +4803,7 @@
       },
       "teamVisibilityDialog": {
         "title": "Tato data uvidí všichni ve vaší organizaci",
-        "noPermissions": "V Community Edition konektor {{name}} neuplatňuje oprávnění. Vše, co týmový konektor synchronizuje, může prohledávat kdokoli ve vaší organizaci.",
+        "noPermissions": "Konektor {{name}} neuplatňuje oprávnění. Vše, co týmový konektor synchronizuje, může prohledávat kdokoli ve vaší organizaci.",
         "usePersonal": "Pokud tato data potřebujete jen pro sebe, nastavte místo toho osobní konektor. Týmový konektor používejte jen pro data, která smí číst celá organizace.",
         "teamOnly": "{{name}} je k dispozici pouze jako týmový konektor. Připojte ho jen k datům, která smí číst celá organizace, a dejte mu přihlašovací údaje, které nemohou číst nic jiného.",
         "cancel": "Zrušit",

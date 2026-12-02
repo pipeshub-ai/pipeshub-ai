@@ -1065,6 +1065,10 @@
     "askAnything": "무엇이든 물어보세요...",
     "askOrSearchWorkspace": "{{workspace}}에서 무엇이든 묻거나 검색하세요...",
     "askAboutPaste": "붙여넣은 내용에 대해 물어보세요...",
+    "hints": {
+      "sources": "@를 입력해 컬렉션이나 앱을 검색하세요",
+      "commands": "/를 입력해 명령을 확인하세요"
+    },
     "sendMessage": "메시지 보내기",
     "quick": "빠른 모드",
     "listening": "듣는 중...",
@@ -2793,6 +2797,8 @@
         "addUsersLabel": "멤버 추가",
         "addUsersPlaceholder": "이 팀에 추가할 사용자를 검색하거나 선택하세요",
         "remove": "제거",
+        "removeAria": "{{name}} 제거",
+        "undoRemoveAria": "{{name}} 제거 취소",
         "undo": "실행 취소",
         "saveSuccess": "팀이 업데이트되었습니다!",
         "saveSuccessDescription": "'{{name}}'의 변경 사항이 성공적으로 저장되었습니다",
@@ -4625,7 +4631,7 @@
       },
       "teamVisibilityDialog": {
         "title": "조직의 모든 사람이 이 데이터를 보게 됩니다",
-        "noPermissions": "Community Edition에서는 {{name}} 커넥터가 권한을 적용하지 않습니다. 팀 커넥터가 동기화하는 모든 항목은 조직의 모든 사람이 검색할 수 있습니다.",
+        "noPermissions": "{{name}} 커넥터는 권한을 적용하지 않습니다. 팀 커넥터가 동기화하는 모든 항목은 조직의 모든 사람이 검색할 수 있습니다.",
         "usePersonal": "이 데이터가 본인에게만 필요하다면 개인 커넥터로 설정하세요. 팀 커넥터는 조직 전체가 읽어도 되는 데이터에만 사용하세요.",
         "teamOnly": "{{name}}은(는) 팀 커넥터로만 사용할 수 있습니다. 조직 전체가 읽어도 되는 데이터에만 연결하고, 다른 것은 읽을 수 없는 자격 증명을 사용하세요.",
         "cancel": "취소",
