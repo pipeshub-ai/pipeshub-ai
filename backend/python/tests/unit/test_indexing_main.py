@@ -19,6 +19,7 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.messaging.config import MessageBrokerType
 from app.services.messaging.worker_loop import WorkerLoop
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.settle import settle
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -49,6 +50,9 @@ def _no_fleet_redis(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import AsyncMock, MagicMock
 
     monkeypatch.setattr("app.indexing_main._bind_fleet_state", AsyncMock(return_value=MagicMock()))
+    # With no fleet bound, the hold leader that start_kafka_consumers spawns would fail on FleetBreaker(None). That
+    # task is detached, so its error was logged by whichever later test the garbage collector ran in.
+    monkeypatch.setattr("app.indexing_main._run_provider_hold_leader", AsyncMock())
 
 
 
@@ -1862,16 +1866,19 @@ class TestLifespan:
         directory.chmod(0o777)
         cells._warned.clear()
         app = MagicMock()
+        mock_container = _make_container()
         with (
-            patch("app.indexing_main.container", _make_container()),
+            patch("app.indexing_main.container", mock_container),
             patch("app.indexing_main._indexing_worker_count", return_value=2),
             patch("app.indexing_main.cells_directory", return_value=directory),
             patch("app.indexing_main.asyncio.sleep", new=AsyncMock()) as sleep,
             caplog.at_level(logging.WARNING),
         ):
             await _start_cell(app, MagicMock())
-        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        # Only the cell code's own records: caplog also holds whatever the process logs meanwhile (a collected task).
+        warnings = [r.getMessage() for r in caplog.records if r.name == cells._log.name and r.levelno >= logging.WARNING]
         assert len(warnings) == 1 and "writable by others" in warnings[0], warnings
+        assert mock_container.logger().warning.call_count == 0
         assert sleep.await_count == 0
         assert app.state.cell_claim is None and app.state.cell_task is None
 
@@ -2271,6 +2278,7 @@ class TestIndexingHealthCheck:
         assert all(isinstance(v, (int, float)) for v in body.pop("indexing_llm").values())
         assert set(body.pop("llm_gateway")) == {"limit", "in_use", "waiting", "providers"}
         assert set(body.pop("llm_wire_hooks")) == {"unhooked", "warning"}
+        assert "SENTINEL" not in json.dumps(body.pop("spool"))
         assert body == {
             "status": "healthy",
             "timestamp": 1234567890,
@@ -4696,6 +4704,53 @@ class TestSharedConsumerResourcesCloseLast:
         )
 
         shared.cleanup.assert_awaited_once()
+
+    async def test_the_consumers_drain_together_and_the_shared_resources_close_after_the_last(self) -> None:
+        """Each consumer drains for up to SHUTDOWN_TASK_TIMEOUT: one after another, four of them outlast the
+        process monitor's wait and the records still running are killed and counted as crashes."""
+        from app.indexing_main import _stop_consumers_then_shared_resources
+
+        order: list[str] = []
+        stage_draining = asyncio.Event()
+        tracker = MagicMock()
+        tracker.cleanup = AsyncMock(side_effect=lambda: order.append("tracker"))
+
+        async def record_stop() -> None:
+            await settle(stage_draining.wait())  # returns only once the stage consumer drains alongside it
+            order.append("record")
+
+        async def stage_stop() -> None:
+            stage_draining.set()
+            order.append("stage")
+
+        record = MagicMock(concurrency_manager=None, retry_manager=tracker, stop=record_stop)
+        stage = MagicMock(concurrency_manager=None, retry_manager=tracker, stop=stage_stop)
+
+        await _stop_consumers_then_shared_resources([("record", record), ("pipeline.classify", stage)], MagicMock())
+
+        assert order == ["stage", "record", "tracker"]  # "record" only once "stage" had started, while it waited
+
+    async def test_a_consumer_that_fails_to_stop_does_not_keep_the_others_running(self) -> None:
+        from app.indexing_main import _stop_consumers_then_shared_resources
+
+        logger = MagicMock()
+        broken = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock(side_effect=RuntimeError("x")))
+        healthy = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock())
+
+        await _stop_consumers_then_shared_resources([("record", broken), ("priority", healthy)], logger)
+
+        healthy.stop.assert_awaited_once()
+        assert logger.error.call_args.args[1] == "record"
+
+    async def test_a_cancel_from_one_consumers_stop_still_propagates_once_the_others_stopped(self) -> None:
+        from app.indexing_main import _stop_consumers_then_shared_resources
+
+        cancelled = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock(side_effect=asyncio.CancelledError))
+        healthy = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock())
+
+        with pytest.raises(asyncio.CancelledError):
+            await _stop_consumers_then_shared_resources([("record", cancelled), ("priority", healthy)], MagicMock())
+        healthy.stop.assert_awaited_once()
 
 
 class TestWorkerLoopClosesAfterItsClients:

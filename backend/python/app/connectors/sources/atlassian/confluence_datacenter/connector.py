@@ -29,6 +29,7 @@ from app.config.constants.arangodb import (
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.connector_service import BaseConnector
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -383,6 +384,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
         self.external_client: Optional[ExternalConfluenceClient] = None
         self.data_source: Optional[ConfluenceDataSource] = None
         self.connector_id: str = connector_id
+        # This run's user listing, for the authenticator's link; None until _sync_users builds one.
+        self._user_listing: SourceUserListing | None = None
 
         # Initialize sync points for incremental sync
         def _create_sync_point(sync_data_point_type: SyncDataPointType) -> SyncPoint:
@@ -487,6 +490,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
     async def _register_authenticated_identity(self) -> None:
         """Record which source account this connector is authenticated as, so a creator whose
         PipesHub email differs still resolves that account's permissions for this connector."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self._user_listing)
         if not self.data_source:
             return
         email, source_user_id = "", None
@@ -509,7 +514,10 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             return
         # Confluence has just let this account in ("Can use" is what lets a user log in).
         self._authenticated_source_user_id = source_user_id
-        await self.register_authenticated_source_user(email or None, source_user_id)
+        await self.register_authenticated_source_user(
+            email or None, source_user_id,
+            listing=self._user_listing,
+        )
 
     async def run_sync(self) -> None:
         """
@@ -537,7 +545,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             if not self.external_client or not self.data_source:
                 raise Exception("Confluence client not initialized. Call init() first.")
 
-            await self._register_authenticated_identity()
+            # Reset so a value left by an earlier run never counts as this run's listing.
+            self._user_listing = None
+            await self.drop_authenticator_link_if_listed()
 
             # Load sync and indexing filters
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -545,7 +555,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             )
 
             # Step 1: Sync users
-            await self._sync_users()
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self._sync_users()
+            await self._register_authenticated_identity()
 
             # Step 2: Sync groups and memberships
             await self._sync_user_groups()
@@ -713,6 +725,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             total_skipped = 0
             listed: set[str] = set()      # source ids of the active users listed, for the withdrawal below
             read_complete = True
+            # Whether /user/list names deactivated users is not documented, so the listing proves the
+            # authenticator present but never absent. A user without an email is an unidentified row.
+            listing = self._user_listing = SourceUserListing(includes_inactive=False)
 
             # Paginate through all users
             while True:
@@ -740,6 +755,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                     self.logger.error(f"❌ Failed to fetch users: {response.status if response else 'No response'}")
                     self._sync_read_incomplete = True
                     read_complete = False
+                    listing.cut("a user page could not be read")
                     break
 
                 response_data = response.json()
@@ -750,15 +766,18 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                     self.logger.error("Failed to fetch users: the user listing is not a page of results read in full")
                     self._sync_read_incomplete = True
                     read_complete = False
+                    listing.cut("a user page was not read in full")
                     break
                 users_data = page.results
                 if repeats(users_data, lambda u: user_key(u) or u.get("accountId"), listed_users):
                     self.logger.error("Failed to fetch users: the user listing repeated a page")
                     self._sync_read_incomplete = True
                     read_complete = False
+                    listing.cut("the user listing repeated a page")
                     break
 
-                if not users_data:
+                if not users_data:  # read_page refuses an empty page that links onward
+                    listing.finish()
                     break
 
                 # Transform users (skip users without email)
@@ -784,6 +803,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
 
                     # Skip if no email
                     email = user_data.get("email", "").strip()
+                    listing.add_row(email or None, user_data.get("userKey") or user_data.get("accountId"))
                     if not email:
                         self.logger.warning(f"Skipping user creation with name : {user_data.get('displayName')}, Reason: No email found for the user")
                         total_skipped += 1
@@ -819,6 +839,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                 # The active list documents no maximum page size, so a page shorter than asked for may not be the last.
                 next_start = v1_next_start(response_data, start, len(users_data), batch_size, use_link_offset=False)
                 if next_start is None:
+                    listing.finish()
                     break
                 start = next_start
 

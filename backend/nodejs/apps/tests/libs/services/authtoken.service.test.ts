@@ -149,6 +149,35 @@ describe('AuthTokenService', () => {
     });
   });
 
+  describe('verifyUserActionToken', () => {
+    const scope = 'limited:only';
+
+    it('accepts a token signed with the user-action key that holds the scope', async () => {
+      const token = jwt.sign({ userId: 'user1', scopes: [scope] }, deriveUserActionSecret(scopedJwtSecret));
+      expect((await service.verifyUserActionToken(token, scope)).userId).to.equal('user1');
+    });
+
+    it('refuses one signed with the scoped secret, which a service holds, whatever its scope', async () => {
+      const token = service.generateScopedToken({ userId: 'user1', scopes: [scope] });
+      try {
+        await service.verifyUserActionToken(token, scope);
+        expect.fail('Should have thrown');
+      } catch (error) {
+        expect(error).to.be.instanceOf(UnauthorizedError);
+      }
+    });
+
+    it('refuses a genuine token without the scope', async () => {
+      const token = jwt.sign({ userId: 'user1', scopes: ['other:scope'] }, deriveUserActionSecret(scopedJwtSecret));
+      try {
+        await service.verifyUserActionToken(token, scope);
+        expect.fail('Should have thrown');
+      } catch (error) {
+        expect((error as UnauthorizedError).message).to.equal('Invalid scope');
+      }
+    });
+  });
+
   describe('verifyScopedToken', () => {
     it('should verify a valid scoped token with matching scope', async () => {
       const payload = { userId: 'user1', scopes: ['token:refresh', 'send:mail'] };
@@ -210,6 +239,51 @@ describe('AuthTokenService', () => {
         expect.fail('Should have thrown');
       } catch (error) {
         expect(error).to.be.instanceOf(UnauthorizedError);
+      }
+    });
+
+    it('requires the configured audience when one is supplied', async () => {
+      const token = service.generateScopedToken({
+        scopes: ['agent-run:claim'],
+        aud: 'pipeshub-agent-harness',
+      });
+      const decoded = await service.verifyScopedToken(
+        token,
+        'agent-run:claim',
+        'pipeshub-agent-harness',
+      );
+      expect(decoded.aud).to.equal('pipeshub-agent-harness');
+
+      try {
+        await service.verifyScopedToken(token, 'agent-run:claim', 'another-service');
+        expect.fail('Should have thrown');
+      } catch (error) {
+        expect(error).to.be.instanceOf(UnauthorizedError);
+      }
+    });
+
+    // The internal conversation routes (the Slack bot's) take only a scoped
+    // service token. A service account's OAuth token never passes them: not
+    // when signed as the OAuth service signs it, and not even signed with the
+    // scoped secret, because its grant is a `scope` string, not `scopes`.
+    it("refuses a service account's OAuth token on the internal conversation routes", async () => {
+      const claims = {
+        userId: 'the-service-account',
+        orgId: 'org1',
+        client_id: 'svc-system:org1',
+        tokenType: 'oauth',
+        scope: 'conversation:chat conversation:create',
+      };
+      for (const secret of [jwtSecret, scopedJwtSecret]) {
+        try {
+          await service.verifyScopedToken(
+            jwt.sign(claims, secret),
+            TokenScopes.CONVERSATION_CREATE,
+          );
+          expect.fail('Should have thrown');
+        } catch (error) {
+          expect(error).to.be.instanceOf(UnauthorizedError);
+        }
       }
     });
   });

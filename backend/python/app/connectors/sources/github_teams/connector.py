@@ -33,6 +33,12 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
 )
+from app.connectors.core.base.connector.failure_notices import (
+    SyncIncompleteError,
+    SyncRunState,
+    notify_init_failed,
+    reports_failed_sync,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -252,6 +258,8 @@ class GitHubTeamsConnector(BaseConnector):
             data_entities_processor, self.record_remover, self.record_sync_point, connector_id, logger,
         )
 
+        self.run_state = SyncRunState()
+
         # Helper modules — instantiated once, hold a reference back to self
         self.runtime = RuntimeHelper(self)
         self.issue_reconciler = IssueReconciler(
@@ -286,6 +294,9 @@ class GitHubTeamsConnector(BaseConnector):
         except Exception as e:
             self.logger.error("Failed to initialize GitHub Teams client: %s", e, exc_info=True)
             return False
+
+    async def on_background_init_failed(self, error: Exception | None) -> None:
+        await notify_init_failed(self, "GitHub", error)
 
     async def _resolve_creator_identity(self) -> None:
         """Cache the configuring user's GitHub login (best-effort).
@@ -373,6 +384,8 @@ class GitHubTeamsConnector(BaseConnector):
         Runs after user sync: the email that sync bound the account to is the one its grants
         carry. ``GET /user`` gives only the public profile email, which is empty for most
         accounts and may be a personal address that holds no grant."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self.users.listing)
         if not self.data_source:
             return
         email, source_user_id = None, None
@@ -389,11 +402,16 @@ class GitHubTeamsConnector(BaseConnector):
         await self.register_authenticated_source_user(
             email.strip() if isinstance(email, str) else None,
             str(source_user_id) if source_user_id is not None else None,
+            listing=self.users.listing,
         )
 
+    @reports_failed_sync("GitHub")
     async def run_sync(self) -> None:
         """Run a full GitHub sync (users -> repos -> issues/PRs/code)."""
         try:
+            # First, with no source call, so a sync that fails early still removes a link
+            # the creator should not hold.
+            await self.drop_authenticator_link_if_listed()
             self.record_sync_point.org_id = self.data_entities_processor.org_id
             await self.repos.timestamps.cancel()
             await self.runtime.refresh_token_if_needed()
@@ -409,7 +427,7 @@ class GitHubTeamsConnector(BaseConnector):
             await self.projects.sync_all_repos()
             self.repos.timestamps.schedule()
             if self.projects.failures:
-                raise RuntimeError(
+                raise SyncIncompleteError(
                     "GitHub Teams sync did not complete: " + "; ".join(self.projects.failures[:10])
                 )
         except Exception as e:
@@ -495,6 +513,10 @@ class GitHubTeamsConnector(BaseConnector):
         """Release connector resources (background tasks, data source)."""
         self.logger.info("Cleaning up GitHub Teams connector resources.")
         await self.repos.timestamps.cancel()
+        try:
+            await self.repos.git.close()
+        except Exception as e:
+            self.logger.warning("Failed to close the git content cache: %s", e)
         if self.data_source is not None:
             try:
                 await self.data_source.aclose()

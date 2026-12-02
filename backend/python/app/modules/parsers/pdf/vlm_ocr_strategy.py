@@ -33,13 +33,17 @@ from app.utils.aimodels import (
     INDEXING_SDK_RETRIES,
     LLMProvider,
     coerce_message_content_to_text,
-    get_generator_model,
     is_multimodal_llm,
 )
 from app.utils.env_config import env_int
 from app.utils.error_class import log_failure
 from app.utils.is_truncated import is_truncated
-from app.utils.llm import LLMUnavailableError, get_llm_for_role, load_ai_models
+from app.utils.llm import (
+    LLMUnavailableError,
+    build_chat_model,
+    get_llm_for_role,
+    load_ai_models,
+)
 from app.utils.opik import get_llm_invoke_config
 
 if TYPE_CHECKING:
@@ -191,8 +195,8 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         self._pdf_path = None
         self._page_images: Dict[int, str] = {}
 
-    def _create_llm_from_config(self, config: Dict[str, Any]) -> BaseChatModel:
-        """Helper to create an LLM instance from a configuration dictionary."""
+    async def _create_llm_from_config(self, config: Dict[str, Any]) -> BaseChatModel:
+        """Helper to create an LLM instance from a configuration dictionary, inside the org's region pin."""
         self.llm_config = config
         provider = config["provider"]
         model_string = config.get("configuration", {}).get("model")
@@ -202,7 +206,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         else:
             model_name = None
         # The gateway is the one retry layer of a page's paid call: the SDK client repeats nothing.
-        return get_generator_model(provider, config, model_name, sdk_retries=INDEXING_SDK_RETRIES)
+        return await build_chat_model(self.config, provider, config, model_name, sdk_retries=INDEXING_SDK_RETRIES)
 
     async def _get_multimodal_llm(self) -> BaseChatModel:
         """
@@ -232,7 +236,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                     self.logger.info(
                         f"✅ Using indexing-role LLM for VLM OCR: {role_config.get('provider')}"
                     )
-                    return self._create_llm_from_config(role_config)
+                    return await self._create_llm_from_config(role_config)
             except Exception:
                 pass
 
@@ -270,7 +274,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
 
                 if is_default and is_multimodal:
                     self.logger.info(f"✅ Using default multimodal LLM: {config.get('provider')}")
-                    return self._create_llm_from_config(config)
+                    return await self._create_llm_from_config(config)
 
                 if is_default:
                     default_config = config
@@ -288,7 +292,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                 )
 
             if first_multimodal_config:
-                return self._create_llm_from_config(first_multimodal_config)
+                return await self._create_llm_from_config(first_multimodal_config)
 
             error_msg = (
                 "❌ No multimodal LLM found in configuration. "
@@ -386,6 +390,24 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                 }
         return invoke_kwargs
 
+    def _note_page_sent(self) -> None:
+        """A request of this attempt reached the provider (a stored page result is not one)."""
+        self._attempt_sent = True
+
+    async def _send_page(self, image_base64: str, page_number: int) -> str:
+        """One paid model call for a page, noting that it went out unless the provider refused it before sending."""
+        try:
+            markdown = await self._ocr_page_with_model(image_base64, page_number)
+        except LLMUnavailableError as error:
+            if error.sent is not False:
+                self._note_page_sent()
+            raise
+        except Exception:
+            self._note_page_sent()
+            raise
+        self._note_page_sent()
+        return markdown
+
     async def _call_llm_for_markdown(self, image_base64: str, page_number: int) -> str:
         """The page's markdown: the record's stored result for this page render, or one paid model call.
 
@@ -402,10 +424,10 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             params={**self._invoke_kwargs(), "dpi": self.RENDER_DPI},
         )
         if key is None:
-            return await self._ocr_page_with_model(image_base64, page_number)
+            return await self._send_page(image_base64, page_number)
 
         async def compute() -> "str | NotCached[str]":
-            markdown = await self._ocr_page_with_model(image_base64, page_number)
+            markdown = await self._send_page(image_base64, page_number)
             return markdown if markdown else NotCached(markdown)
 
         return await paid_cache_for(self.config, self.logger).get_or_compute(key, compute)
@@ -503,17 +525,20 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             Dict containing pages with markdown and metadata
         """
         pages = self.doc.pages
+        self._attempt_sent = False
         self.logger.info(f"🚀 Processing {len(pages)} pages with VLM OCR (concurrency: {self.CONCURRENCY_LIMIT})")
 
         semaphore = asyncio.Semaphore(self.CONCURRENCY_LIMIT)
         # Pages that failed after every retry were indexed empty. Only a count and the
         # last error, without its frames, are kept, so failed pages keep no images.
         unreadable_count = 0
+        # A page's failed attempt that is not a provider refusal was answered or timed out on the wire: a request went out.
+        retried_after_send = False
         last_unreadable: Exception | None = None
 
         async def process_page_with_retry(page: object, page_number: int) -> Dict[str, Any]:
             """Process page with retry logic (3 total attempts)"""
-            nonlocal unreadable_count, last_unreadable
+            nonlocal unreadable_count, last_unreadable, retried_after_send
             async with semaphore:
                 truncated_seen = False
                 for attempt in range(self.MAX_RETRY_ATTEMPTS + 1):
@@ -529,6 +554,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                     except Exception as e:
                         # A cut-off page is paid for each time it is sent and usually comes back cut again: it
                         # gets one more send (two in all), not the full retry allowance.
+                        retried_after_send = True
                         truncated_seen = truncated_seen or isinstance(e, VlmOutputTruncated)
                         retries = 1 if truncated_seen else self.MAX_RETRY_ATTEMPTS
                         if attempt < retries:
@@ -603,9 +629,21 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                     task.cancel()
             # Each stopped worker keeps its error, and that error's frames hold the
             # image of the page it was reading.
-            for outcome in await asyncio.gather(*tasks, return_exceptions=True):
+            outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+            for outcome in outcomes:
                 if isinstance(outcome, BaseException):
                     _without_frames(outcome)
+            # A provider's refusal before anything was sent says the record is not at fault, but only when no page sent: a page
+            # that went out (answered, failed or unreadable) may be what opened the circuit, so the attempt counts.
+            refusals = [o for o in outcomes if isinstance(o, LLMUnavailableError) and o.sent is False]
+            any_sent = getattr(self, "_attempt_sent", False) or unreadable_count > 0 or retried_after_send or any(
+                isinstance(o, LLMUnavailableError) and o.sent is not False for o in outcomes
+            )
+            if any_sent:
+                # Every refusal: the one that ends the run is whichever settled first, not the first in task order.
+                for refusal in refusals:
+                    refusal.sent = True
+                    refusal.requests = max(refusal.requests, 1)
             raise
         finally:
             del tasks

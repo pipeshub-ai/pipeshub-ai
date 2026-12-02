@@ -5,7 +5,7 @@ full-sync prep in ``EventService._start_sync_with_lease``, ``run_sync_task`` and
 the real ``DataSourceEntitiesProcessor``. Only the connector is scripted.
 
 Requires the graph stack from
-deployment/docker-compose/docker-compose.integration.graph-db.yml (NEO4J_IT_URI,
+deployment/docker-compose/integration/docker-compose.integration.graph-db.yml (NEO4J_IT_URI,
 NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD; the defaults match it).
 
 The prep used to delete every link of the connector before the sync re-read
@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import secrets
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
@@ -991,7 +992,7 @@ async def _full_sync_owed(sync: _Sync) -> bool:
 
 
 async def _with_a_cursor(sync: _Sync, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("SECRET_KEY", "full-sync-unlink-it-secret")
+    monkeypatch.setenv("SECRET_KEY", secrets.token_hex(32))  # the key ring refuses a key under 32 characters
     await _first_sync(sync)
     await sync.processor.on_new_records([sync.message("gone", readers=(sync.alice, sync.bob))])
     await _cursor(sync).update_sync_point(_CURSOR_KEY, {"cursor": sync.now - DAY_MS})

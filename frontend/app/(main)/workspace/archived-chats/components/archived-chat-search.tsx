@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next';
 import { useThemeAppearance } from '@/app/components/theme-provider';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { groupConversationsByTime, getNonEmptyGroups } from '@/chat/sidebar/time-group';
+import { useLocalDay } from '@/lib/hooks/use-local-day';
 import type { TimeGroupKey } from '@/lib/utils/group-by-time';
 import { TimeGroupedSkeleton } from '@/chat/components/search/skeleton';
 import { ChatRow } from '@/chat/components/search/chat-row';
@@ -61,10 +62,11 @@ export function ArchivedChatSearch({
   // Ref to track in-flight request for cancellation
   const abortControllerRef = useRef<AbortController | null>(null);
 
+  const today = useLocalDay();
   const timeGroups = useMemo(() => {
-    const grouped = groupConversationsByTime(conversations);
+    const grouped = groupConversationsByTime(conversations, today);
     return getNonEmptyGroups(grouped);
-  }, [conversations]);
+  }, [conversations, today]);
 
   // Measure main content area offset
   useEffect(() => {
@@ -264,7 +266,7 @@ export function ArchivedChatSearch({
                 </Flex>
               ) : (
                 <Flex align="center" justify="center" style={{ padding: 'var(--space-6)' }}>
-                  <Text size="2" style={{ color: 'var(--slate-a9)' }}>
+                  <Text size="2" style={{ color: 'var(--slate-a11)' }}>
                     {t('message.noResults')}
                   </Text>
                 </Flex>
@@ -287,7 +289,7 @@ export function ArchivedChatSearch({
                         <Text
                           size="1"
                           style={{
-                            color: 'var(--slate-a9)',
+                            color: 'var(--slate-a11)',
                             fontWeight: 400,
                           }}
                         >
@@ -309,7 +311,7 @@ export function ArchivedChatSearch({
 
                   {timeGroups.length === 0 && !isLoading && (
                     <Flex align="center" justify="center" style={{ padding: 'var(--space-6)' }}>
-                      <Text size="2" style={{ color: 'var(--slate-a9)' }}>
+                      <Text size="2" style={{ color: 'var(--slate-a11)' }}>
                         {t('workspace.archivedChats.emptyList')}
                       </Text>
                     </Flex>

@@ -1,6 +1,7 @@
 import eslint from '@eslint/js';
 import tseslint from 'typescript-eslint';
 import eslintPluginPrettier from 'eslint-plugin-prettier/recommended';
+import { domainBoundaryConfig } from './eslint.boundaries.mjs';
 
 export default tseslint.config(
   // Base recommended rules
@@ -165,8 +166,19 @@ export default tseslint.config(
     },
   },
 
+  // Domain folders must not import the HTTP layer, schemas or controllers
+  domainBoundaryConfig,
+
   // Ignore patterns
   {
-    ignores: ['dist/**', 'node_modules/**', '**/*.js', '**/*.mjs'],
+    ignores: [
+      'dist/**',
+      'node_modules/**',
+      '**/*.js',
+      '**/*.mjs',
+      'src/modules/agent-harness/contracts/generated/**',
+      'src/modules/agent-harness/contracts/vectors/**',
+      'src/modules/control-plane/**/*.generated.ts',
+    ],
   },
 );

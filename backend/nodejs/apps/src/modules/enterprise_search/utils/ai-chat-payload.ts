@@ -1,3 +1,4 @@
+import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { ProjectDto } from '../../projects/types/project.interfaces';
 import { applyProjectScope } from './project-context';
 
@@ -28,8 +29,7 @@ export const assignToolsToPayload = (
 };
 
 /** Forward Slack / internal caller display name and email to the AI backend for LLM user context.
- * Does not change retrieval ACL — the Python agent still keys permissions on the service-account
- * agent creator's userId/orgId.
+ * Never an identity: a run answers as the authenticated caller, whatever these say.
  */
 export const assignCallerContextToAiPayload = (
   payload: Record<string, unknown>,
@@ -103,9 +103,15 @@ export type ChatTarget =
 export interface AiChatTurnContext {
   conversationId?: string;
   previousConversations: unknown[];
+  /** What `previousConversations` read (FG2): today's loop decides its flow guard from it; absent is unknown. */
+  historyLabel?: TurnLabel;
   /** Set on the turn that creates the conversation; follow-ups drop `recordIds`. */
   isNewConversation: boolean;
   project?: ProjectDto;
+  /** Fields the turn extension adds to the payload. */
+  extraPayload?: Record<string, unknown>;
+  /** Another agent answers this turn: the caller's assistant-side `tools` and capabilities are not its settings and are not forwarded. */
+  guestAgent?: boolean;
 }
 
 export interface AiChatRequest {
@@ -115,6 +121,18 @@ export interface AiChatRequest {
 }
 
 const nullable = (value: unknown): unknown => value || null;
+
+/** The card a follow-up answers; the AI backend ignores it until it reads it. */
+const resumeOf = (
+  body: Record<string, unknown>,
+  context: AiChatTurnContext,
+): { resume?: { toolCallMessageId: string } } => {
+  const id = (body.resume as { toolCallMessageId?: unknown } | undefined)
+    ?.toolCallMessageId;
+  return !context.isNewConversation && typeof id === 'string'
+    ? { resume: { toolCallMessageId: id } }
+    : {};
+};
 
 /**
  * The AI-backend request for one chat turn, shared by the streaming and
@@ -143,6 +161,9 @@ export const buildAiChatRequest = (
   const payload: Record<string, unknown> = {
     query: body.query,
     previousConversations: context.previousConversations,
+    ...(context.historyLabel !== undefined
+      ? { historyLabel: context.historyLabel }
+      : {}),
     ...(context.isNewConversation ? { recordIds: body.recordIds || [] } : {}),
     filters: body.filters || {},
     attachments: body.attachments || [],
@@ -154,6 +175,8 @@ export const buildAiChatRequest = (
     currentTime: nullable(body.currentTime),
     conversationId: nullable(context.conversationId),
     runId: nullable(body.runId),
+    ...context.extraPayload,
+    ...resumeOf(body, context),
   };
   assignRetrievalContextToPayload(payload, body);
   assignKeywordSearchBudgetToPayload(payload, body);
@@ -161,11 +184,15 @@ export const buildAiChatRequest = (
   let path: string;
   if (target.kind === 'agent') {
     path = `/api/v1/agent/${encodeURIComponent(target.agentKey)}/chat`;
-    payload.chatMode = body.chatMode || 'quick';
+    payload.chatMode = context.guestAgent
+      ? parseChatMode(body.chatMode as string | undefined).chatMode
+      : body.chatMode || 'quick';
     if (context.isNewConversation) payload.quickMode = body.quickMode || false;
-    assignToolsToPayload(payload, body.tools);
-    assignCallerContextToAiPayload(payload, body);
-    assignAgentCapabilitiesToPayload(payload, body);
+    if (!context.guestAgent) {
+      assignToolsToPayload(payload, body.tools);
+      assignCallerContextToAiPayload(payload, body);
+      assignAgentCapabilitiesToPayload(payload, body);
+    }
     assignToolApprovalToPayload(payload, body);
   } else {
     const { chatMode, agentMode } = parseChatMode(

@@ -3,7 +3,7 @@ to its member sender and recipients through the real typed-record read and
 entity-relation write, on Neo4j 5.26 and ArangoDB 3.12, and a second run
 leaves the same edges.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_record_people_real_backends.py -m integration
 """
@@ -25,6 +25,7 @@ from tests.integration.graph_db.test_record_graph_write_concurrency import (
     _open_arango,
     _open_neo4j,
 )
+from tests.support import it_backends
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -36,12 +37,18 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 logger = logging.getLogger("record-people-it")
 
 
+_ENDPOINTS = {"arango": "ARANGO_IT_URL", "neo4j": "NEO4J_IT_URI"}
+
+
 @pytest.fixture(params=["arango", "neo4j"])
 async def backend(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, str]]:
     try:
         provider = await (_open_arango() if request.param == "arango" else _open_neo4j(monkeypatch, explicit=False))
+    except pytest.skip.Exception:
+        raise
     except Exception as exc:
-        pytest.skip(f"{request.param} not available: {exc}")
+        # Unset skips (in the opener); set but unreachable fails, so backend-matrix never passes on a skip.
+        it_backends.unavailable(_ENDPOINTS[request.param], exc)
     org = f"org-it-{uuid.uuid4().hex[:10]}"
     try:
         yield provider, org

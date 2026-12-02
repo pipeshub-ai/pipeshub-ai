@@ -76,6 +76,9 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "find_next_queued_duplicate": (Rule.LIVE, "dedup never hands work to a trashed record"),
     "update_queued_duplicates_status": (Rule.LIVE, "dedup never copies status onto a trashed record"),
     "get_failed_records_by_org": (Rule.LIVE, "retrying a trashed record would re-index it"),
+    "get_slack_message_records_in_span": (
+        Rule.LIVE, "the Slack reconcile deletes what it returns; a trashed record is already gone",
+    ),
     "get_records_by_record_group": (Rule.LIVE, "reindex keyset walk"),
     "get_records_by_parent_record": (Rule.LIVE, "reindex keyset walk"),
     "get_record_by_weburl": (Rule.LIVE, "resolves links and agent references"),
@@ -104,6 +107,10 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     # Returned whatever their state.
     "get_record_by_id": (Rule.ALL, _BY_KEY + "; content access is gated by TieredRecordAuthorizer"),
     "get_typed_records_batch": (Rule.ALL, _BY_KEY),
+    "get_records_by_external_ids": (
+        Rule.ALL,
+        "a live item's indexed copies; TieredRecordAuthorizer reads each and never admits one in the trash",
+    ),
     "get_user_granted_records": (
         Rule.ALL,
         "per-user sync drops grants a user lost and deletes records nobody holds; a trashed record's grant goes too",

@@ -38,6 +38,7 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
 )
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -316,6 +317,10 @@ class _DatabaseGone(Exception):
     """Notion returned a definitive 404/trash for a database container."""
 
 
+class _DatabaseArchived(_DatabaseGone):
+    """The database reads, and Notion says it is archived or in the trash."""
+
+
 class _DatabaseUnavailable(RuntimeError):
     """Notion could not answer for a database right now (429, 5xx, unusable payload)."""
 
@@ -520,6 +525,8 @@ class NotionConnector(BaseConnector):
         self.workspace_id: Optional[str] = None
         self._bot_user_ids: set[str] = set()  # from the user sync; marks a page's untyped partial users
         self._bot_ids_complete = False  # every page of the user listing was read
+        # This run's user listing, for the authenticator's link; None until the user sync builds one.
+        self._user_listing: SourceUserListing | None = None
         self.workspace_name: Optional[str] = None
         # Set during a sync when part of the source was not read (a walk cut short, a page
         # whose attachments or comments failed, a user read that stopped early). Read by
@@ -712,6 +719,8 @@ class NotionConnector(BaseConnector):
         PipesHub email differs still resolves that account's permissions for this connector.
         Only an OAuth bot is owned by a person; an integration secret's bot belongs to the
         workspace, so there is no account to link."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self._user_listing)
         client = self.notion_client.get_client() if self.notion_client else None
         if not isinstance(client, NotionRESTClientViaOAuth):
             return
@@ -727,7 +736,8 @@ class NotionConnector(BaseConnector):
             return
         email = (owner.get("person") or {}).get("email")
         await self.register_authenticated_source_user(
-            email.strip() if isinstance(email, str) else None, owner.get("id")
+            email.strip() if isinstance(email, str) else None, owner.get("id"),
+            listing=self._user_listing,
         )
 
     async def run_sync(self) -> None:
@@ -832,6 +842,8 @@ class NotionConnector(BaseConnector):
             self.logger.info(f"🚀 Starting Notion sync for org: {org_id}")
             self._sync_incomplete = False
             self._failed_pages = set()
+            self._user_listing = None
+            await self.drop_authenticator_link_if_listed()
 
             if await self._load_access_mode():
                 await self._run_per_user_sync()
@@ -839,7 +851,6 @@ class NotionConnector(BaseConnector):
 
             datasource = await self._get_fresh_datasource()
             await self._assert_required_capabilities(datasource)
-            await self._register_authenticated_identity(datasource)
             # The token's own workspace, every run: a token swapped for one from another
             # workspace must not keep writing under the old workspace group.
             await self._ensure_workspace_from_bot(refresh=True)
@@ -852,7 +863,9 @@ class NotionConnector(BaseConnector):
             )
 
             # Step 1: Sync users
-            await self._sync_users()
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self._sync_users()
+            await self._register_authenticated_identity(datasource)
 
             # Step 2: Sync all data sources (Search API returns all, regardless of hierarchy)
             await self._sync_objects_by_type("data_source")
@@ -1928,6 +1941,8 @@ class NotionConnector(BaseConnector):
             self.logger.error(
                 "Could not load leftover Notion database containers: %s", e, exc_info=True
             )
+            # The stored containers are unknown, so they cannot be noted kept.
+            self._sync_incomplete = True
             return
 
         if not leftovers:
@@ -1943,6 +1958,7 @@ class NotionConnector(BaseConnector):
                     "Leaving Notion database container %s for the next sync: %s",
                     record.external_record_id, e,
                 )
+                self.data_entities_processor.note_kept_records(self.connector_id, [record.id])
         self.logger.info(
             "Leftover database pass: retired %d of %d container(s)",
             retired, len(leftovers),
@@ -2739,13 +2755,17 @@ class NotionConnector(BaseConnector):
         try:
             self.logger.info("🔄 Starting user synchronization...")
 
+            # "Guests are not included in the response" (developers.notion.com/reference/get-users), and Notion
+            # has no lookup by email: the listing proves the authenticator present but never absent.
+            listing = self._user_listing = SourceUserListing(includes_inactive=False)
+
             # Pagination variables
             page_size = self._SYNC_PAGE_SIZE
             cursor = None
             total_synced = 0
             total_skipped = 0
             user_details_complete = True
-            listing_complete = True
+            all_pages_read = True
             workspace_emails: List[str] = []
             persons_seen = 0
             persons_without_email = 0
@@ -2765,9 +2785,19 @@ class NotionConnector(BaseConnector):
                     raise Exception(f"Notion API error while fetching users: {error_msg}")
 
                 response_data = response.data.json() if response.data else {}
-                users_data = response_data.get("results", [])
-                has_more = response_data.get("has_more", False)
-                next_cursor = response_data.get("next_cursor")
+                page = response_data if isinstance(response_data, dict) else {}
+                users_data = page.get("results")
+                has_more = page.get("has_more")
+                if not isinstance(users_data, list) or not isinstance(has_more, bool):
+                    # Not a page of users, or one that does not say whether more follow.
+                    self.logger.warning("Notion users page has no results list or no has_more")
+                    listing.cut("a user page had no results list or did not say whether more follow")
+                    user_details_complete = False
+                    all_pages_read = False
+                    if not isinstance(users_data, list):
+                        break
+                    has_more = False
+                next_cursor = page.get("next_cursor")
                 if next_cursor is not None and next_cursor == cursor:
                     self.logger.warning(
                         "Notion users pagination cursor did not advance "
@@ -2777,10 +2807,18 @@ class NotionConnector(BaseConnector):
                         has_more,
                     )
                     user_details_complete = False
-                    listing_complete = False
+                    all_pages_read = False
+                    listing.cut("the user cursor did not advance")
 
                 if not users_data:
                     self.logger.info("No more users to process")
+                    if has_more:
+                        # An empty page that says more follows is a listing that stopped early.
+                        user_details_complete = False
+                        all_pages_read = False
+                        listing.cut("an empty user page said more follows")
+                    else:
+                        listing.finish()
                     break
 
                 # First pass: Identify bot user and extract workspace info
@@ -2810,6 +2848,8 @@ class NotionConnector(BaseConnector):
                             f"(type: {user_type}, id: {user.get('id', 'N/A')})"
                         )
                         total_skipped += 1
+                        # A partial user object, or a person without an id, may be anyone.
+                        listing.row_failed(f"user {user.get('id')} of type {user_type} could not be read")
 
                 # Extract workspace info from bot user (only on first page if not already set)
                 if bot_user and not self.workspace_id:
@@ -2859,6 +2899,7 @@ class NotionConnector(BaseConnector):
                         details.pop(user_id, None)
                         total_skipped += 1
                         user_details_complete = False
+                        listing.row_failed(f"the details of user {user_id} could not be read")
 
                     app_users = []
                     for user_id in person_user_ids:
@@ -2866,6 +2907,8 @@ class NotionConnector(BaseConnector):
                             continue
                         user_detail = details[user_id]
                         persons_seen += 1
+                        # A hidden email is an unidentified row: that member may be the authenticator.
+                        listing.add_row(_user_email(user_detail) or None, user_id)
                         if isinstance(user_detail, dict) and not _user_email(user_detail):
                             # A hidden email is not an absence: this member may still be one, so
                             # only their own access is left as it is.
@@ -2888,11 +2931,18 @@ class NotionConnector(BaseConnector):
                         self.logger.info(f"✅ Synced {len(app_users)} users in this batch")
 
                 if not has_more or not next_cursor:
+                    if has_more:
+                        user_details_complete = False
+                        all_pages_read = False
+                        listing.cut("a user page said more follows without a cursor")
+                    else:
+                        listing.finish()
                     break
                 if next_cursor == cursor:
                     self.logger.warning("Notion users pagination stopping: next_cursor equals start_cursor (%s)", cursor)
                     user_details_complete = False
-                    listing_complete = False
+                    all_pages_read = False
+                    listing.cut("the user cursor did not advance")
                     break
                 cursor = next_cursor
 
@@ -2905,7 +2955,7 @@ class NotionConnector(BaseConnector):
                     "\"Read user information including email addresses\" on the integration, "
                     "then sync again."
                 )
-            self._bot_ids_complete = listing_complete
+            self._bot_ids_complete = all_pages_read
             if self.workspace_id and workspace_emails:
                 await self._add_users_to_workspace_permissions(workspace_emails)
             if user_details_complete:
@@ -3273,11 +3323,12 @@ class NotionConnector(BaseConnector):
         attachment and comment-attachment files.
 
         None: nothing to sync (its database is gone, or a rechecked page whose comments did not
-        change). ``[]``: it failed this run (transform, its
-        database, attachments or comments) and is not saved, so its stored revision stays old and
-        the next sync reads it again. A page whose last_edited_time is unchanged keeps its stored
-        revision and skips the block walk, unless ``recheck_comments``. ``rows_changed``: a data
-        source whose rows changed gets a new revision, so its table is indexed again.
+        change); a data source whose database answers 404 is noted kept. ``[]``: it failed this
+        run (transform, its database, attachments or comments) and is not saved, so its stored
+        revision stays old and the next sync reads it again. A page whose last_edited_time is
+        unchanged keeps its stored revision and skips the block walk, unless ``recheck_comments``.
+        ``rows_changed``: a data source whose rows changed gets a new revision, so its table is
+        indexed again.
         """
         obj_id = obj_data.get("id")
         database_parent_id = None
@@ -3291,10 +3342,14 @@ class NotionConnector(BaseConnector):
                         await self._get_database_parent_ref(database_id)
                     )
                     # None is valid when database parent is workspace
-                except _DatabaseGone:
+                except _DatabaseGone as e:
                     self.logger.info(
                         "Skipping data source %s: parent database %s is gone", obj_id, database_id,
                     )
+                    # Notion also answers 404 for a database not shared with the integration, so
+                    # it is unreadable, not known deleted; archived/trashed is a deletion.
+                    if not isinstance(e, _DatabaseArchived):
+                        await self._note_stored_record_kept(obj_id)
                     return None
                 except Exception as e:
                     if self._is_unauthorized(e):
@@ -3431,6 +3486,16 @@ class NotionConnector(BaseConnector):
         if existing is not None:
             await self._prune_removed_files(obj_id, {f.external_record_id for f in files})
         return out
+
+    async def _note_stored_record_kept(self, external_id: Optional[str]) -> None:
+        """During a full sync, note a stored record this run leaves unwritten as kept."""
+        if not external_id or not self.data_entities_processor.full_sync_running(self.connector_id):
+            return
+        stored = await self.data_entities_processor.get_record_by_external_id(
+            self.connector_id, external_id,
+        )
+        if stored is not None:
+            self.data_entities_processor.note_kept_records(self.connector_id, [stored.id])
 
     async def _note_stored_files_kept(self, page_id: str) -> None:
         """During a full sync, note a page's stored file records as kept: a page whose blocks are
@@ -5531,7 +5596,7 @@ class NotionConnector(BaseConnector):
                 f"Invalid database payload for {database_id}: expected object"
             )
         if database_data.get("archived") or database_data.get("in_trash"):
-            raise _DatabaseGone(f"database {database_id} is archived")
+            raise _DatabaseArchived(f"database {database_id} is archived")
         return database_data
 
     async def _parent_ref_from_database_payload(

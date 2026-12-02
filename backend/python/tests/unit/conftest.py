@@ -1,17 +1,25 @@
+"""Unit-test defaults for the whole tree."""
+
+from __future__ import annotations
+
 import contextlib
 import gc
 import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 import pytest
 
+from app.sandbox.roots import SANDBOX_ROOT_ENV
 from tests.support.edition_defaults import unit_test_fixtures
 from tests.support.mock_config_epoch import (
     _epoch_of_a_collection_whose_config_is_a_mock,  # noqa: F401  (autouse)
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 @pytest.fixture(autouse=True)
@@ -63,6 +71,52 @@ def _no_registered_caller_node_ensurer() -> None:
     user_lookup = sys.modules.get("app.utils.user_lookup")
     if user_lookup is not None:
         user_lookup._ensurer.clear()
+
+
+@pytest.fixture(autouse=True)
+def _toolset_registry_as_found() -> Iterator[None]:
+    """The toolset registry is one per process. A test that discovered toolsets into it (a service's lifespan, a
+    token refresh reading the real registry) left them all there, and an agent built later in the worker then held
+    every toolset: past the lazy-tools threshold, so the tools it showed depended on which files ran before it. What a
+    test adds or swaps is put back; what was registered while the suite was collected stays."""
+    module = sys.modules.get("app.agents.registry.toolset_registry")
+    registry = module.ToolsetRegistry._instance if module is not None else None
+    toolsets = dict(registry._toolsets) if registry is not None else None
+    yield
+    module = sys.modules.get("app.agents.registry.toolset_registry")
+    if module is None:
+        return
+    module.ToolsetRegistry._instance = registry
+    if registry is not None:
+        registry._toolsets.clear()
+        registry._toolsets.update(toolsets)
+
+
+@pytest.fixture(autouse=True)
+def _connector_classes_as_found() -> Iterator[None]:
+    """The connector classes are one registry per process. A test that ran the connector service's registry setup
+    applied the build's overrides to it (a subclass swapped in, or a connector removed), and a later test then looked
+    a connector up and found another class or none. It is put back after each test."""
+    module = sys.modules.get("app.connectors.core.factory.connector_factory")
+    classes = dict(module.ConnectorFactory._connector_registry) if module is not None else None
+    yield
+    module = sys.modules.get("app.connectors.core.factory.connector_factory")
+    if module is not None and classes is not None:
+        module.ConnectorFactory._connector_registry.clear()
+        module.ConnectorFactory._connector_registry.update(classes)
+
+
+@pytest.fixture(autouse=True)
+def _scope_generation_as_found() -> Iterator[None]:
+    """The scope generation is resolved once per process, as a service starts. A test that ran a service's lifespan
+    against a mocked config resolved it as unavailable (-2), and every stamp written later in the worker was then
+    untrusted. It is put back after each test."""
+    module = sys.modules.get("app.services.permissions.scope_fields")
+    previous = module._resolved["generation"] if module is not None else None
+    yield
+    module = sys.modules.get("app.services.permissions.scope_fields")
+    if module is not None:
+        module.set_resolved_generation(previous)
 
 
 @pytest.fixture(autouse=True)
@@ -122,9 +176,16 @@ def _private_temp_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]
     # AF_UNIX socket paths that tests build below it keep their headroom (107 chars).
     private = tempfile.mkdtemp(prefix="pt")
     tempfile.tempdir = private
+    # run_code's executors keep a lasting ``pipeshub_sandbox*`` root under the temp folder by design (R13-ROOT);
+    # an operator root keeps those out of the leak check without hiding what a run leaves in them.
+    sandbox_root_set = SANDBOX_ROOT_ENV in os.environ
+    if not sandbox_root_set:
+        os.environ[SANDBOX_ROOT_ENV] = os.path.join(private, "sandbox-roots")
     try:
         yield private
     finally:
+        if not sandbox_root_set:
+            os.environ.pop(SANDBOX_ROOT_ENV, None)
         tempfile.tempdir = previous
         shutil.rmtree(private, ignore_errors=True)
 

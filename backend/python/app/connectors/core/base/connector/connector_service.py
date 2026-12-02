@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 import asyncio
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 import copy
 import json
 from logging import Logger
@@ -14,8 +14,12 @@ from pydantic import BaseModel, Field
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    AuthenticatorLink,
+    AuthenticatorLinkResult,
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.connector.listed_authenticators import read_listed_authenticators
+from app.connectors.core.base.connector.source_user_listing import Presence, SourceUserListing
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.constants import INTERNAL_CONNECTOR_GROUP_NAME
 from app.connectors.core.interfaces.connector.apps import App, AppGroup
@@ -32,6 +36,8 @@ from app.services.cache.invalidation_hooks import notify_principals_changed
 from app.services.notification.types import NotificationSeverity, NotificationType, NotificationOrigin, NotificationRecipientRole, NotificationOutcome
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.services.notification.notification_service import NotificationService
+from app.services.rate_budget import AccountBudget, account_budget, family_for_connector
+from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.resilience import ResiliencePolicy
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -241,6 +247,8 @@ class BaseConnector(ABC):
         self._background_tasks: set[asyncio.Task] = set()
         self._resilience: Optional[ResiliencePolicy] = None
         self._resilience_loaded = False
+        self._rate_budget: AccountBudget | None = None
+        self._rate_budget_loaded = False
         self._thread_pool_lease: ThreadPoolLease | None = None
         self.instance_name: Optional[str] = None
 
@@ -263,8 +271,37 @@ class BaseConnector(ABC):
                 name=str(self.connector_name),
                 logger=self.logger,
             )
+            if self._resilience is not None:
+                self._resilience.shared = self.rate_budget
             self._resilience_loaded = True
         return self._resilience
+
+    @property
+    def rate_budget(self) -> AccountBudget | None:
+        """The org's budget for this connector's vendor, which its agent toolsets spend too (G-31); None when the
+        vendor has none. Cached for the same reason as ``resilience``."""
+        # Read with defaults: Slack reads this in its own __init__, which a subclass may run without this one's.
+        if not getattr(self, "_rate_budget_loaded", False):
+            org_id = getattr(getattr(self, "data_entities_processor", None), "org_id", None)
+            self._rate_budget = account_budget(
+                org_id if isinstance(org_id, str) else None,
+                family_for_connector(getattr(self, "connector_name", None)),
+            )
+            self._rate_budget_loaded = True
+        return self._rate_budget
+
+    def pace_http_client(self, http_client: object) -> None:
+        """Put ``resilience`` under an ``HTTPClient`` a builder shared with the agent toolsets made without one,
+        so this sync is paced by the vendor's shared budget (G-31). Before the client's first request."""
+        if not isinstance(http_client, HTTPClient) or self.resilience is None:
+            return
+        own = getattr(http_client, "resilience", None)
+        if own is None:
+            http_client.use_resilience(self.resilience)
+        elif own.shared is None:
+            # The builder gave the client its own policy (Confluence's quota-aware retries, main #4553): keep it,
+            # and let it spend the same shared budget.
+            own.shared = self.resilience.shared
 
     def _thread_lease(self, max_concurrency: int) -> ThreadPoolLease:
         """This connector's capped share of the shared connector thread pool.
@@ -500,8 +537,13 @@ class BaseConnector(ABC):
         # linking other source users would hand them the creator's records.
         if self.scope == ConnectorScope.PERSONAL.value:
             return
-        for step in self.user_link_steps:
-            await getattr(self, step)()
+        if not self.user_link_steps:
+            return
+        async with self.removing_listed_authenticator_link_on_failure():
+            for step in self.user_link_steps:
+                await getattr(self, step)()
+        # As a full sync does once its users are read: an authenticator these steps listed loses their link.
+        await self.drop_authenticator_link_if_listed(getattr(self, "_user_listing", None))
 
     @contextmanager
     def _keep_sync_state(self, *names: str) -> Iterator[None]:
@@ -592,21 +634,26 @@ class BaseConnector(ABC):
     def get_connector_id(self) -> str:
         return self.connector_id
 
-    async def _load_creator_email(self) -> None:
+    async def _load_creator_email(self, *, raise_on_error: bool = False) -> None:
         """
         Load and cache the creator's email for personal scope connectors.
 
         This is useful for connectors that need to create permissions for the creator.
         Call this in init() if needed (typically for personal scope connectors).
+
+        ``raise_on_error`` raises a failed lookup instead of logging it, so a caller
+        can tell a creator it could not read from one who is gone.
         """
         if self.scope == ConnectorScope.PERSONAL.value and self.created_by:
             try:
                 async with self.data_store_provider.transaction() as tx_store:
-                    user = await tx_store.get_user_by_user_id(self.created_by)
+                    user = await tx_store.get_user_by_user_id(self.created_by, raise_on_error=raise_on_error)
                     if user and user.get("email"):
                         self.creator_email = user.get("email")
                         self.logger.debug(f"Cached creator email: {self.creator_email}")
             except Exception as e:
+                if raise_on_error:
+                    raise
                 self.logger.warning(f"Could not get user for created_by {self.created_by}: {e}")
 
     def _connector_group_external_id(self) -> str:
@@ -816,15 +863,19 @@ class BaseConnector(ABC):
         return self._connector_group_permission
 
     async def register_authenticated_source_user(
-        self, email: str | None, source_user_id: str | None
+        self,
+        email: str | None,
+        source_user_id: str | None,
+        *,
+        listing: SourceUserListing | None = None,
     ) -> None:
         """Record which source account this connector is authenticated as, so the user who
         authenticated it resolves that account's permissions for this connector instance.
-        Connectors call this at the start of ``run_sync`` with the email and id of the
-        source "me" account; the id must be the one their user sync stores as sourceUserId.
+        Connectors call this after their user sync with the email and id of the source "me"
+        account (the id their user sync stores as sourceUserId) and the ``listing`` that sync
+        built. The link is removed when the listing shows the authenticator PRESENT and made
+        otherwise. A personal connector's account is its user's own, so it needs no listing.
         Never aborts the sync."""
-        if not self.created_by:
-            return
         if not email or not source_user_id:
             self.logger.warning(
                 "Connector %s: the authenticated source account's email or id could not be read "
@@ -832,21 +883,115 @@ class BaseConnector(ABC):
                 "email is granted",
                 self.connector_id, email, source_user_id,
             )
+        result = await self._link_authenticator(
+            email, source_user_id, presence=await self._authenticator_presence(listing), listing=listing,
+        )
+        if result is None or result.outcome is not AuthenticatorLink.LINKED:
             return
+        await self.notify(
+            type=NotificationType.CONNECTOR_INFO,
+            severity=NotificationSeverity.INFO,
+            title=self._notification_title("You see what the connector's account sees"),
+            message=(
+                f"You can see what {result.source_email} can see in this connector, "
+                "because it signs in as that account."
+            ),
+            recipient_user_ids=[result.authenticator_user_id],
+        )
+
+    async def authenticator_gets_token_view(self, listing: SourceUserListing | None) -> bool:
+        """Whether the user who authenticated this connector is given the connector account's view
+        (a grant on what the token reads) this sync: unless ``listing`` shows them PRESENT in the
+        source or the listed-authenticators marker holds them. A sync that built no listing, or a
+        marker that cannot be read, gives nothing. A grant given on an earlier sync is not taken back
+        here: a group rewritten from its members drops it, one whose members cannot be read keeps it."""
+        if listing is None:
+            return False
+        email = await self.authenticator_email()
+        if not email or listing.presence(email) is Presence.PRESENT:
+            return False
+        return await self._marker_holds(email) is False
+
+    async def _marker_holds(self, email: str) -> bool | None:
+        """Whether the listed-authenticators marker holds this authenticator; None when it cannot be checked."""
+        try:
+            keys = await read_listed_authenticators(self.config_service, self.connector_id)
+            if not keys:
+                return False
+            user = await self.data_entities_processor.get_app_authenticator_user(self.connector_id, self.created_by)
+        except Exception as e:
+            self.logger.warning(
+                "Connector %s: could not check the listed-authenticators marker; granting nothing new: %s",
+                self.connector_id, e,
+            )
+            return None
+        if (user.get("email") or "").strip().lower() != email.strip().lower():
+            # Authenticated again between the two reads: the marker was not checked for this user.
+            return None
+        return (user.get("_key") or user.get("id")) in keys
+
+    async def drop_authenticator_link_if_listed(self, listing: SourceUserListing | None = None) -> None:
+        """Remove the authenticator's link when the listed-authenticators marker holds them, or
+        when ``listing`` shows them PRESENT. Runs before a sync reads anything, so a sync that
+        fails early cannot leave a stale link, and lets a sync that cannot read its own account
+        still remove it. Never links and never aborts the sync."""
+        if self.scope == ConnectorScope.PERSONAL.value:
+            return
+        presence = await self._authenticator_presence(listing)
+        await self._link_authenticator(
+            None, None, presence=Presence.PRESENT if presence is Presence.PRESENT else Presence.UNKNOWN,
+            listing=listing,
+        )
+
+    @asynccontextmanager
+    async def removing_listed_authenticator_link_on_failure(self) -> AsyncIterator[None]:
+        """Around a sync's user step: when the step raises, apply what its listing showed so far before the
+        error goes on. A page read before the failure may have shown the authenticator, and only a later,
+        successful sync would otherwise remove their link. Never links."""
+        try:
+            yield
+        except Exception:
+            await self.drop_authenticator_link_if_listed(getattr(self, "_user_listing", None))
+            raise
+
+    async def _authenticator_presence(self, listing: SourceUserListing | None) -> Presence:
+        """What ``listing`` proves about the user who authenticated this connector."""
+        if self.scope == ConnectorScope.PERSONAL.value:
+            return Presence.ABSENT
+        if listing is None:
+            return Presence.UNKNOWN
+        return listing.presence(await self.authenticator_email())
+
+    async def _link_authenticator(
+        self,
+        email: str | None,
+        source_user_id: str | None,
+        *,
+        presence: Presence,
+        listing: SourceUserListing | None = None,
+    ) -> AuthenticatorLinkResult | None:
+        if not self.created_by:
+            return None
+        if self.scope == ConnectorScope.PERSONAL.value:
+            listing = None
         try:
             app_name = (
-                self.connector_name
+                None
+                if email is None and source_user_id is None
+                else self.connector_name
                 if isinstance(self.connector_name, Connectors)
                 else Connectors(self.connector_name)
             )
-            await self.data_entities_processor.link_authenticator_to_source_user(
-                self.connector_id, self.created_by, email, source_user_id, app_name
+            kwargs: dict[str, Any] = {"listing": listing} if listing is not None else {}
+            return await self.data_entities_processor.link_authenticator_to_source_user(
+                self.connector_id, self.created_by, email, source_user_id, app_name, presence=presence, **kwargs,
             )
         except Exception as e:
             self.logger.warning(
-                "Could not link the user who authenticated connector %s to source account %s: %s",
-                self.connector_id, email, e,
+                "Could not update the link from the user who authenticated connector %s to its source account: %s",
+                self.connector_id, e,
             )
+            return None
 
     async def authenticator_email(self) -> str | None:
         """Email of the PipesHub user whose credentials this connector runs with: the app's

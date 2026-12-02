@@ -1,10 +1,13 @@
 import 'reflect-metadata';
+import { InMemorySlackUserLinks } from '../../../support/slack/in-memory-slack-links'
+import { setSlackUserLinkRepository } from '../../../../src/libs/repositories/slack-user-link'
+import { NoAdminForHandoverError } from '../../../../src/modules/user_management/services/principal-deletion.service';
 import bcrypt from 'bcryptjs';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import mongoose from 'mongoose';
 import { UserController, USER_DELETE_NOT_RECORDED, USER_PROMOTED_DURING_DELETE, isValidEmail } from '../../../../src/modules/user_management/controller/users.controller';
-import { BadRequestError, ConflictError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors';
+import { BadRequestError, ConflictError, NotFoundError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema';
@@ -28,8 +31,12 @@ import type { UserRepository } from '../../../../src/libs/repositories/user';
 import { setGroupRepository } from '../../../../src/libs/repositories/group';
 import * as auditService from '../../../../src/libs/services/audit';
 import { setOAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
+import { setActivityRepository } from '../../../../src/libs/repositories/activity';
+import type { ActivityRepository } from '../../../../src/libs/repositories/activity';
 import type { OAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
+import { principalErasers } from '../support/principal-erasers';
+import { threadCpuMs, threadCpuMsAsync } from '../../../support/cpu-budget';
 
 /** Query chain stub for OAuthApp.find(...).select().lean().exec() used in handOverOAuthOfDeletedUser */
 function stubOAuthAppsForDeletedUser(appsLeResult: unknown[] = []) {
@@ -67,6 +74,19 @@ function stubUndoRemoval(removed: unknown = { _id: 'saved' }, deleted: unknown =
   } as any);
 }
 
+/**
+ * The conditional removal `deleteUser` ends with (main #6297), marking `user` deleted as the store would, so a test
+ * that reads `user.isDeleted` sees when the removal ran.
+ */
+function stubRemovalOf(user: { isDeleted: boolean }) {
+  return sinon.stub(Users, 'findOneAndUpdate').callsFake((() => ({
+    exec: async () => {
+      user.isDeleted = true;
+      return user;
+    },
+  })) as any);
+}
+
 /** isUserOrgAdmin uses Users.findOne().select('role').lean() when invite has groupIds or role=admin. */
 function stubActorAsOrgAdmin() {
   sinon.stub(Users, 'findOne').returns({
@@ -93,6 +113,9 @@ function stubUserMemberships(memberships: Array<{ _id: unknown; orgId: unknown }
 }
 
 describe('UserController', () => {
+  // User deletion removes the person's Slack links (ADR-SLACKID-01); in memory here.
+  before(() => setSlackUserLinkRepository(new InMemorySlackUserLinks()))
+  after(() => setSlackUserLinkRepository())
   let controller: UserController;
   let mockConfig: any;
   let mockMailService: any;
@@ -384,6 +407,25 @@ describe('UserController', () => {
       expect(filter.kind).to.deep.equal({ $ne: 'service' });
     });
 
+    it('DEACT-13 (SEC-AZ-08): marks a deactivated account, which is never active', async () => {
+      stubUserEnrichment();
+      stubUsersFind([
+        { _id: new mongoose.Types.ObjectId(), orgId: new mongoose.Types.ObjectId(), fullName: 'Dee', hasLoggedIn: true, isDisabled: true },
+        { _id: new mongoose.Types.ObjectId(), orgId: new mongoose.Types.ObjectId(), fullName: 'Max', hasLoggedIn: true },
+      ]);
+      stubUsersCount(2);
+
+      await controller.getAllUsers(req, res);
+
+      const body = res.json.firstCall.args[0] as {
+        users: { name?: string; isDisabled?: boolean; isActive?: boolean }[];
+      };
+      expect(body.users.map((u) => [u.name, u.isDisabled, u.isActive])).to.deep.equal([
+        ['Dee', true, false],
+        ['Max', false, true],
+      ]);
+    });
+
     it('sends each returned record its kind, so a picker can mark a machine', async () => {
       // Filtering them in is only half of it. Without `kind` on the way out,
       // the picker offers a service account with nothing to distinguish it,
@@ -476,8 +518,8 @@ describe('UserController', () => {
 
       await controller.getAllUsers(req, res);
 
-      expect(Users.find.calledOnce).to.be.true;
-      const filter = Users.find.firstCall.args[0];
+      expect((Users.find as unknown as sinon.SinonStub).calledOnce).to.be.true;
+      const filter = (Users.find as unknown as sinon.SinonStub).firstCall.args[0];
       expect(filter.hasLoggedIn).to.equal(true);
       expect(filter._id.$nin).to.be.an('array').with.length(2);
       expect(filter._id.$nin[0].toString()).to.equal('507f1f77bcf86cd799439021');
@@ -517,8 +559,8 @@ describe('UserController', () => {
 
       await controller.getAllUsers(req, res);
 
-      expect(Users.find.calledOnce).to.be.true;
-      const filter = Users.find.firstCall.args[0];
+      expect((Users.find as unknown as sinon.SinonStub).calledOnce).to.be.true;
+      const filter = (Users.find as unknown as sinon.SinonStub).firstCall.args[0];
       expect(filter.hasLoggedIn).to.equal(false);
       expect(filter._id.$nin).to.be.an('array').with.length(1);
       expect(filter._id.$nin[0].toString()).to.equal('507f1f77bcf86cd799439023');
@@ -559,8 +601,8 @@ describe('UserController', () => {
 
       await controller.getAllUsers(req, res);
 
-      expect(Users.find.calledOnce).to.be.true;
-      const filter = Users.find.firstCall.args[0];
+      expect((Users.find as unknown as sinon.SinonStub).calledOnce).to.be.true;
+      const filter = (Users.find as unknown as sinon.SinonStub).firstCall.args[0];
       expect(filter.$or).to.be.an('array').with.length(1);
       expect(filter.$or[0]._id.$in).to.be.an('array').with.length(0);
       expect(res.status.calledWith(200)).to.be.true;
@@ -599,7 +641,7 @@ describe('UserController', () => {
 
       await controller.getAllUsers(req, res);
 
-      const filter = Users.find.firstCall.args[0];
+      const filter = (Users.find as unknown as sinon.SinonStub).firstCall.args[0];
       expect(filter.$or).to.be.an('array').with.length(1);
       expect(filter.$or[0]._id.$in).to.be.an('array').with.length(2);
       expect(filter.$or[0]._id.$in[0].toString()).to.equal('507f1f77bcf86cd799439031');
@@ -636,7 +678,7 @@ describe('UserController', () => {
 
       await controller.getAllUsers(req, res);
 
-      const filter = Users.find.firstCall.args[0];
+      const filter = (Users.find as unknown as sinon.SinonStub).firstCall.args[0];
       expect(filter.$and).to.be.an('array').with.length(2);
       expect(filter.$or).to.be.undefined;
       expect(filter.$and[0].$or).to.be.an('array').with.length(2); // search(fullName/email)
@@ -661,7 +703,7 @@ describe('UserController', () => {
 
       await controller.getAllUsers(req, res);
 
-      const filter = Users.find.firstCall.args[0];
+      const filter = (Users.find as unknown as sinon.SinonStub).firstCall.args[0];
       const rx = filter.$or[0].fullName.$regex;
       // Metacharacters are escaped, so search is matched literally (no 500, no match-all).
       expect(rx).to.equal('a\\(b\\)\\.\\*');
@@ -705,7 +747,7 @@ describe('UserController', () => {
 
       await controller.getAllUsers(req, res);
 
-      const filter = Users.find.firstCall.args[0];
+      const filter = (Users.find as unknown as sinon.SinonStub).firstCall.args[0];
       expect(filter._id.$in).to.be.an('array').with.length(2);
       expect(filter._id.$in[0].toString()).to.equal(u1);
       expect(filter._id.$in[1].toString()).to.equal(u2);
@@ -728,6 +770,7 @@ describe('UserController', () => {
                     fullName: 'John Admin',
                     email: 'john@acme.com',
                     hasLoggedIn: true,
+                    isDisabled: true,
                     role: 'admin',
                     createdAt: new Date('2025-01-01T00:00:00.000Z'),
                     updatedAt: new Date('2025-01-02T00:00:00.000Z'),
@@ -790,6 +833,7 @@ describe('UserController', () => {
       expect(payload.users[0].profilePicture).to.equal('data:image/png;base64,abc123');
       expect(payload.users[0].isBlocked).to.equal(true);
       expect(payload.users[0].isActive).to.equal(false);
+      expect(payload.users[0].isDisabled).to.equal(true);
       expect(payload.users[0].role).to.equal('Admin');
       expect(payload.users[0].groupCount).to.equal(1);
       expect(payload.users[0].userGroups).to.have.length(2);
@@ -980,6 +1024,76 @@ describe('UserController', () => {
       expect(returnedUser.email).to.be.undefined;
 
       process.env.HIDE_EMAIL = originalEnv;
+    });
+  });
+
+  describe('deactivateUser / reactivateUser: the permission graph learns of it', () => {
+    const memberId = '507f1f77bcf86cd799439099';
+    const member = (isDisabled: boolean) => ({
+      _id: memberId,
+      orgId: '507f1f77bcf86cd799439012',
+      email: 'dee@acme.test',
+      fullName: 'Dee Member',
+      firstName: 'Dee',
+      lastName: 'Member',
+      role: 'member',
+      isDisabled,
+    });
+    const published = () =>
+      mockEventService.publishEvent.getCalls().map((call: sinon.SinonSpyCall) => call.args[0]);
+
+    beforeEach(() => {
+      setActivityRepository({ record: sinon.stub().resolves() } as unknown as ActivityRepository);
+      sinon.stub(Users, 'updateOne').resolves({ modifiedCount: 1 } as any);
+      req.params.id = memberId;
+    });
+    afterEach(() => setActivityRepository());
+
+    it('a deactivated person is sent to the graph as disabled, with their profile', async () => {
+      sinon.stub(getUserRepository(), 'getLive').resolves(member(false) as any);
+
+      await controller.deactivateUser(req, res, next);
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      expect(res.status.calledWith(200)).to.be.true;
+      expect(published()).to.have.length(1);
+      expect(published()[0].eventType).to.equal('userUpdated');
+      expect(published()[0].payload).to.deep.equal({
+        orgId: '507f1f77bcf86cd799439012',
+        userId: memberId,
+        fullName: 'Dee Member',
+        firstName: 'Dee',
+        lastName: 'Member',
+        email: 'dee@acme.test',
+        isDisabled: true,
+      });
+    });
+
+    it('a retry of a deactivation sends it again, so a lost event is not final', async () => {
+      sinon.stub(getUserRepository(), 'getLive').resolves(member(true) as any);
+
+      await controller.deactivateUser(req, res, next);
+
+      expect(published().map((e: { payload: { isDisabled?: boolean } }) => e.payload.isDisabled)).to.deep.equal([true]);
+    });
+
+    it('a deactivation the graph was not told of answers 503 to retry', async () => {
+      sinon.stub(getUserRepository(), 'getLive').resolves(member(false) as any);
+      mockEventService.publishEvent.rejects(new Error('broker down'));
+
+      await controller.deactivateUser(req, res, next);
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(ServiceUnavailableError);
+    });
+
+    it('a reactivated person is sent to the graph as enabled', async () => {
+      sinon.stub(getUserRepository(), 'getLive').resolves(member(true) as any);
+
+      await controller.reactivateUser(req, res, next);
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      expect(published()).to.have.length(1);
+      expect(published()[0].payload).to.include({ userId: memberId, isDisabled: false });
     });
   });
 
@@ -1988,6 +2102,104 @@ describe('UserController', () => {
       expect(emitForceLogout.calledWith(otherUserId, 'role_changed')).to.be.true;
     });
 
+    // A token is refused admin at the route; taking it away shows only here, once the
+    // target's current role is known.
+    const tokenRoleCase = (
+      targetRole: 'admin' | 'member',
+      sentRole: string,
+    ) => {
+      const targetId = '507f1f77bcf86cd799439013';
+      req.params.id = targetId;
+      req.body = { role: sentRole, fullName: 'Kept Name' };
+      req.user.isOAuth = true;
+      const mockUser = {
+        _id: targetId,
+        orgId: new mongoose.Types.ObjectId(req.user.orgId),
+        fullName: 'Admin Two',
+        email: 'admin2@test.com',
+        role: targetRole,
+        save: sinon.stub().resolves(),
+        toObject() {
+          const { ...rest } = this as any;
+          delete rest.save;
+          delete rest.toObject;
+          return { ...rest };
+        },
+      };
+      const findOneStub = sinon.stub(Users, 'findOne');
+      findOneStub.onFirstCall().returns({
+        select: sinon.stub().returnsThis(),
+        lean: sinon.stub().resolves({ role: 'admin' }),
+      } as any);
+      findOneStub.resolves(mockUser as any);
+      return mockUser;
+    };
+
+    it('refuses a token that takes admin away from someone, and saves nothing', async () => {
+      const mockUser = tokenRoleCase('admin', 'member');
+      mockConfig.rsAvailable = 'true';
+      // Everything a demotion needs, so without the refusal it would go through.
+      const withTransaction = sinon
+        .stub()
+        .callsFake(async (fn: () => Promise<void>) => {
+          await fn();
+        });
+      sinon.stub(mongoose, 'startSession').resolves({
+        withTransaction,
+        endSession: sinon.stub().resolves(),
+      } as any);
+      sinon.stub(Org, 'updateOne').resolves({} as any);
+      sinon.stub(Users, 'countDocuments').returns({
+        session: sinon.stub().callsFake(() => Promise.resolve(2)),
+      } as any);
+      stubUserMemberships([{ _id: mockUser._id, orgId: mockUser.orgId }]);
+      sinon.stub(UserActivities, 'insertMany').resolves([] as any);
+      sinon
+        .stub(NotificationContainer, 'getNotificationService')
+        .returns({ emitForceLogout: sinon.stub().returns(true) } as any);
+
+      await controller.updateUser(req, res, next);
+
+      expect(next.calledOnce).to.be.true;
+      const error = next.firstCall.args[0];
+      expect(error.statusCode).to.equal(403);
+      expect(error.message).to.contain('requires an interactive user session');
+      expect(mockUser.role).to.equal('admin');
+      expect(mockUser.save.called).to.be.false;
+      expect(withTransaction.called).to.be.false;
+      expect(res.json.called).to.be.false;
+    });
+
+    it("still lets a token send someone's current role along with a profile change", async () => {
+      const readUser = tokenRoleCase('member', 'member');
+      // An admin promotes the target between the controller's read and its write.
+      const promoted = { ...readUser, role: 'admin', save: sinon.stub().resolves() };
+      (Users.findOne as sinon.SinonStub).onThirdCall().resolves(promoted as any);
+
+      await controller.updateUser(req, res, next);
+
+      expect(next.called, next.firstCall?.args[0]?.message).to.be.false;
+      expect(res.json.calledOnce).to.be.true;
+      expect(promoted.save.calledOnce).to.be.true;
+      expect(promoted.fullName).to.equal('Kept Name');
+      expect(promoted.role).to.equal('admin');
+    });
+
+    it('refuses a token that sends member for an admin whose stored role is unset', async () => {
+      const mockUser = tokenRoleCase('member', 'member');
+      delete (mockUser as any).role;
+      // The legacy row reads as member; the fresh admin check says otherwise.
+      (Users.findOne as sinon.SinonStub).onThirdCall().returns({
+        select: sinon.stub().returnsThis(),
+        lean: sinon.stub().resolves({ role: 'admin' }),
+      } as any);
+
+      await controller.updateUser(req, res, next);
+
+      expect(next.firstCall?.args[0]?.statusCode).to.equal(403);
+      expect(mockUser.save.called).to.be.false;
+    });
+
     it('should reject duplicate email when updating email', async () => {
       req.params.id = '507f1f77bcf86cd799439011';
       req.body = { email: 'new@test.com' };
@@ -2226,7 +2438,7 @@ describe('UserController', () => {
 
       await controller.updateEmail(req, res, next);
 
-      expect(findOneStub.secondCall.args[0].email).to.equal('taken@test.com');
+      expect(findOneStub.secondCall.args[0]!.email).to.equal('taken@test.com');
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0].message).to.include('already exists');
       expect(emailChangeStub.called).to.be.false;
@@ -2396,6 +2608,182 @@ describe('UserController', () => {
       expect((UserCredentials.updateOne as sinon.SinonStub).called).to.be.false;
       expect(mockEventService.publishEvent.called).to.be.false;
       expect(res.json.called).to.be.false;
+    });
+
+    for (const fails of [false, true]) {
+      it(`ER-1: erases the user's model accounts before the user is marked deleted${fails ? ' (a failure leaves the user undeleted)' : ''}`, async () => {
+        req.params.id = '507f1f77bcf86cd799439011';
+        const mockUser = {
+          _id: new mongoose.Types.ObjectId('507f1f77bcf86cd799439011'),
+          orgId: new mongoose.Types.ObjectId(req.user.orgId),
+          email: 'test@test.com',
+          isDeleted: false,
+          hasLoggedIn: true,
+          role: 'member',
+        };
+        sinon.stub(Users, 'findOne').resolves(mockUser as any);
+        sinon.stub(UserActivities, 'create').resolves({} as any);
+        sinon.stub(UserGroups, 'updateMany').resolves({} as any);
+        stubOAuthAppsForDeletedUser([]);
+        sinon.stub(UserCredentials, 'updateOne').resolves({} as any);
+        const removal = stubRemovalOf(mockUser);
+        const eraser = {
+          eraseOrg: sinon.stub(),
+          eraseUser: fails
+            ? sinon.stub().rejects(new Error('kv down'))
+            : sinon.stub().callsFake(async () => {
+                expect(mockUser.isDeleted).to.be.false;
+                return 2;
+              }),
+        };
+        const erasing = new UserController(
+          mockConfig,
+          mockMailService,
+          mockAuthService,
+          mockLogger,
+          mockEventService,
+          mockNotificationProducer,
+          eraser,
+        );
+
+        await erasing.deleteUser(req, res, next);
+
+        expect(eraser.eraseUser.calledOnceWith(req.user.orgId, '507f1f77bcf86cd799439011')).to.be.true;
+        expect(mockUser.isDeleted).to.equal(!fails);
+        expect(removal.called).to.equal(!fails);
+      });
+    }
+
+    for (const failing of [undefined, 'agentMemories', 'personalInstances']) {
+      it(`QA15-10: every principal store listed for deleteUser is erased before the user is marked deleted${failing ? ' (a failing one leaves the user undeleted)' : ''}`, async () => {
+        req.params.id = '507f1f77bcf86cd799439011';
+        const mockUser = {
+          _id: new mongoose.Types.ObjectId('507f1f77bcf86cd799439011'),
+          orgId: new mongoose.Types.ObjectId(req.user.orgId),
+          email: 'test@test.com',
+          isDeleted: false,
+          hasLoggedIn: true,
+          role: 'member',
+        };
+        sinon.stub(Users, 'findOne').resolves(mockUser as any);
+        sinon.stub(UserActivities, 'create').resolves({} as any);
+        sinon.stub(UserGroups, 'updateMany').resolves({} as any);
+        stubOAuthAppsForDeletedUser([]);
+        sinon.stub(UserCredentials, 'updateOne').resolves({} as any);
+        const removal = stubRemovalOf(mockUser);
+        const erasers = principalErasers(
+          'modules/user_management/controller/users.controller.ts#deleteUser',
+          () => mockUser.isDeleted,
+          failing ? { failing } : {},
+        );
+        expect(erasers.stores).to.deep.equal(['modelAccounts', 'agentSchedules', 'agentMemories', 'engineSignIns', 'inbox', 'personalInstances']);
+        const { modelAccounts, schedules, memories, engineSignIns, inbox, personalInstances } = erasers.byField as Record<string, any>;
+        const erasing = new UserController(
+          mockConfig,
+          mockMailService,
+          mockAuthService,
+          mockLogger,
+          mockEventService,
+          mockNotificationProducer,
+          modelAccounts,
+          schedules,
+          memories,
+          engineSignIns,
+          null,
+          personalInstances,
+          null,
+          null,
+          null,
+          inbox,
+        );
+
+        await erasing.deleteUser(req, res, next);
+
+        // A failing store stops the deletion there: the stores after it are reached by the retry.
+        const reached = failing ? erasers.stores.slice(0, erasers.stores.indexOf(failing) + 1) : erasers.stores;
+        expect(erasers.calls.map((c) => c.store)).to.deep.equal(reached);
+        for (const call of erasers.calls) {
+          expect(call, call.store).to.deep.include({ hook: 'eraseUser', principalDeleted: false });
+          expect(call.args).to.deep.equal([req.user.orgId, '507f1f77bcf86cd799439011']);
+        }
+        expect(mockUser.isDeleted).to.equal(failing === undefined);
+        expect(removal.called).to.equal(failing === undefined);
+      });
+    }
+
+    for (const refused of [false, true]) {
+      it(`CLEANUP-G2: the user's conversations are handed over before anything is erased${refused ? '; with no admin to take the shared ones nothing is deleted' : ''}`, async () => {
+        req.params.id = '507f1f77bcf86cd799439011';
+        const mockUser = {
+          _id: new mongoose.Types.ObjectId('507f1f77bcf86cd799439011'),
+          orgId: new mongoose.Types.ObjectId(req.user.orgId),
+          email: 'test@test.com',
+          isDeleted: false,
+          role: 'member',
+        };
+        sinon.stub(Users, 'findOne').resolves(mockUser as any);
+        sinon.stub(UserActivities, 'create').resolves({} as any);
+        sinon.stub(UserGroups, 'updateMany').resolves({} as any);
+        stubOAuthAppsForDeletedUser([]);
+        sinon.stub(UserCredentials, 'updateOne').resolves({} as any);
+        const removal = stubRemovalOf(mockUser);
+        const erasers = principalErasers('modules/user_management/controller/users.controller.ts#deleteUser', () => mockUser.isDeleted);
+        const { modelAccounts, schedules, memories, engineSignIns, personalInstances } = erasers.byField as Record<string, any>;
+        const handOverUser = refused
+          ? sinon.stub().rejects(new NoAdminForHandoverError())
+          : sinon.stub().callsFake(async () => {
+              expect(erasers.calls, 'nothing erased before the hand-over').to.deep.equal([]);
+              return { erased: 1, transferred: 1 };
+            });
+        const deleting = new UserController(
+          mockConfig, mockMailService, mockAuthService, mockLogger, mockEventService, mockNotificationProducer,
+          modelAccounts, schedules, memories, engineSignIns, { handOverUser } as any, personalInstances,
+        );
+
+        await deleting.deleteUser(req, res, next);
+
+        expect(handOverUser.calledOnceWith(req.user.orgId, '507f1f77bcf86cd799439011')).to.be.true;
+        expect(mockUser.isDeleted).to.equal(!refused);
+        expect(removal.called).to.equal(!refused);
+        expect(erasers.calls).to.have.length(refused ? 0 : 5);
+        if (refused) expect(next.firstCall.args[0]).to.be.instanceOf(NoAdminForHandoverError);
+      });
+    }
+
+    it('R51-COMPAT: with the harness off on the compatibility profile the conversations stay, and no admin is needed', async () => {
+      const saved = { h: process.env.PIPESHUB_HARDENED, w: process.env.AGENT_HARNESS_WORKER_ENABLED };
+      delete process.env.PIPESHUB_HARDENED;
+      process.env.AGENT_HARNESS_WORKER_ENABLED = 'false';
+      try {
+        req.params.id = '507f1f77bcf86cd799439011';
+        const mockUser = {
+          _id: new mongoose.Types.ObjectId('507f1f77bcf86cd799439011'),
+          orgId: new mongoose.Types.ObjectId(req.user.orgId),
+          email: 'test@test.com',
+          isDeleted: false,
+          role: 'member',
+        };
+        sinon.stub(Users, 'findOne').resolves(mockUser as any);
+        sinon.stub(UserActivities, 'create').resolves({} as any);
+        sinon.stub(UserGroups, 'updateMany').resolves({} as any);
+        stubOAuthAppsForDeletedUser([]);
+        sinon.stub(UserCredentials, 'updateOne').resolves({} as any);
+        const removal = stubRemovalOf(mockUser);
+        const handOverUser = sinon.stub().rejects(new NoAdminForHandoverError());
+        const deleting = new UserController(
+          mockConfig, mockMailService, mockAuthService, mockLogger, mockEventService, mockNotificationProducer,
+          null, null, null, null, { handOverUser } as any, null,
+        );
+        await deleting.deleteUser(req, res, next);
+        expect(handOverUser.called).to.equal(false);
+        expect(mockUser.isDeleted).to.equal(true);
+        expect(removal.calledOnce).to.equal(true);
+      } finally {
+        if (saved.h === undefined) delete process.env.PIPESHUB_HARDENED;
+        else process.env.PIPESHUB_HARDENED = saved.h;
+        if (saved.w === undefined) delete process.env.AGENT_HARNESS_WORKER_ENABLED;
+        else process.env.AGENT_HARNESS_WORKER_ENABLED = saved.w;
+      }
     });
   });
 
@@ -2842,7 +3230,7 @@ describe('UserController', () => {
   });
 
   describe('resendInvite (additional)', () => {
-    it('should call next with UnauthorizedError when user not found in DB', async () => {
+    it('should call next with NotFoundError when the target user is not in the org', async () => {
       req.params.id = '507f1f77bcf86cd799439011';
 
       sinon.stub(Org, 'findOne').resolves({ _id: req.user.orgId, registeredName: 'Test Org' } as any);
@@ -2852,7 +3240,8 @@ describe('UserController', () => {
 
       expect(next.calledOnce).to.be.true;
       const error = next.firstCall.args[0];
-      expect(error.message).to.equal('Error getting the user');
+      expect(error).to.be.instanceOf(NotFoundError);
+      expect(error.message).to.equal('User not found');
     });
 
     it('should send invite with password reset link when password auth is enabled', async () => {
@@ -4500,7 +4889,7 @@ describe('UserController', () => {
       expect(userDelete.calledOnce).to.be.true;
       const pull = groupUpdate.getCalls().find((call) => '$pull' in call.args[1]);
       expect(pull, 'the user is taken back out of the everyone group').to.exist;
-      expect(String(pull!.args[1].$pull.users)).to.equal(String(userDelete.firstCall.args[0]._id));
+      expect(String(pull!.args[1].$pull.users)).to.equal(String(userDelete.firstCall.args[0]!._id));
       expect(mockEventService.stop.calledOnce).to.be.true;
       expect(res.status.called).to.be.false;
     });
@@ -6844,9 +7233,7 @@ describe('UserController', () => {
       const nasty = 'a'.repeat(50000) + '@' + 'a'.repeat(50000);
       req.body = { emails: [nasty] };
 
-      const startedAt = Date.now();
-      await controller.addManyUsers(req, res, next);
-      expect(Date.now() - startedAt).to.be.lessThan(1000);
+      expect(await threadCpuMsAsync(() => controller.addManyUsers(req, res, next))).to.be.lessThan(1000);
 
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0].message).to.equal('Invalid emails are found');
@@ -6892,9 +7279,10 @@ describe('isValidEmail', () => {
   });
 
   it('answers quickly for a long near-miss (no catastrophic backtracking)', () => {
-    const started = Date.now();
-    isValidEmail(`a@${'b.'.repeat(5000)}`);
-    isValidEmail(`a@${'b'.repeat(50000)}!`);
-    expect(Date.now() - started).to.be.lessThan(100);
+    const cpuMs = threadCpuMs(() => {
+      isValidEmail(`a@${'b.'.repeat(5000)}`);
+      isValidEmail(`a@${'b'.repeat(50000)}!`);
+    });
+    expect(cpuMs).to.be.lessThan(100);
   });
 });

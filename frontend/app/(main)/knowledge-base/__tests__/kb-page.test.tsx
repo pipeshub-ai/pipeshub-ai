@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import '@/lib/__tests__/test-i18n';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useUploadStore } from '@/lib/store/upload-store';
-import { useAuthStore } from '@/lib/store/auth-store';
+import { useAuthStore } from '@/config';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { clearSessionCache } from '@/lib/api/session-cache';
@@ -132,6 +132,16 @@ const slots = vi.hoisted(() => ({
   },
   selection: { props: null as null | { selectedItems: Array<{ id: string }>; onChanged?: () => void } },
 }));
+// Hooks the page renders outside its own api (speech capabilities, web search and
+// connector lookups) import the live client from @/lib/api. With no server it fails,
+// the client toasts "Connection error", and the tests that forbid an error toast
+// fail whenever that lands first. Their requests stay pending here, as on a slow network.
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>();
+  const pending = () => new Promise<never>(() => {});
+  const offline = { get: pending, post: pending, put: pending, patch: pending, delete: pending, request: pending };
+  return { ...actual, apiClient: offline, apiClientDefault: offline };
+});
 vi.mock('@/config', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/config')>();
   return {
@@ -164,6 +174,14 @@ vi.mock('@/config', async (importOriginal) => {
     }),
   };
 });
+
+// The chat composer at the foot of the page reads the org's models and whether web search is set up when it
+// mounts. No case here answers those reads, and a failed one shows an error toast of its own.
+vi.mock('@/chat/hooks/use-web-search-configured', () => ({ useWebSearchConfigured: () => null }));
+vi.mock('@/chat/utils/fetch-models-for-context', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/chat/utils/fetch-models-for-context')>()),
+  fetchModelsForContext: async () => [],
+}));
 
 vi.mock('@/app/components/ui/lottie-loader', () => ({
   LottieLoader: ({ label }: { label?: string }) => <div role="status">{label ?? 'Loading'}</div>,
@@ -200,6 +218,11 @@ vi.mock('@/app/components/share', () => ({
     <button onClick={onShareClick}>Share</button>
   ),
   ShareSidebar: ({ open }: { open: boolean }) => (open ? <aside aria-label="Share collection" /> : null),
+}));
+
+vi.mock('../publications/publications-panel', () => ({
+  PublicationsPanel: ({ open, kbId }: { open: boolean; kbId: string }) =>
+    open ? <aside aria-label={`Publications of ${kbId}`} /> : null,
 }));
 
 const share = vi.hoisted(() => ({ getSharedMembers: vi.fn() }));
@@ -434,6 +457,22 @@ describe('Knowledge base page — collections list', () => {
     await waitFor(() =>
       expect(toastTexts()).toContain('Failed to load Collections — Could not load collections. Please refresh the page.'),
     );
+  });
+});
+
+describe('Knowledge base page — the list to assistive tech (QAFINAL-FU-AXE)', () => {
+  it('KBAXE-1: is a table of rows of cells under named column headers, with every control named', async () => {
+    await openEngineering();
+    const table = screen.getByRole('table');
+    expect(within(table).getAllByRole('columnheader').length).toBeGreaterThan(1);
+    expect(within(row('spec.pdf')).getAllByRole('cell').length).toBeGreaterThan(1);
+    expect(within(row('spec.pdf')).getByRole('checkbox', { name: 'Select spec.pdf' })).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Select all' })).toBeTruthy();
+    // The rules the UX captures' axe pass found broken here; colour contrast needs a browser, so the captures keep it.
+    const result = await axe.run(document.body, {
+      runOnly: { type: 'rule', values: ['aria-required-children', 'aria-required-parent', 'button-name', 'label', 'nested-interactive'] },
+    });
+    expect(result.violations.map((v) => `${v.id}: ${v.nodes.map((n) => `${n.html.slice(0, 120)} ${n.failureSummary}`).join(' | ')}`)).toEqual([]);
   });
 });
 
@@ -754,6 +793,50 @@ describe('Knowledge base page — inside a collection', () => {
       ),
     );
     expect(await screen.findByText('Search results')).toBeTruthy();
+  });
+
+  describe('Analytics', () => {
+    const analytics = () => screen.queryByRole('button', { name: /Analytics/ });
+    const panel = () => useKnowledgeBaseStore.getState().collectionStatsPanel;
+    const CONNECTOR = { id: 'conn-1', name: 'my-repo [4eacf7e0e4]', nodeType: 'app', subType: 'Local Repository' };
+    const GROUP = hubNode({ id: 'rg-1', name: 'my-repo', nodeType: 'recordGroup', parentId: 'conn-1', origin: 'CONNECTOR', hasChildren: true });
+
+    it('opens the stats of a collection from its root', async () => {
+      await openEngineering();
+      fireEvent.click(analytics()!);
+      expect(panel()).toEqual({ open: true, collectionId: 'kb-eng', collectionName: 'Engineering' });
+    });
+
+    it('is offered at the root of a connector, and reports on the connector', async () => {
+      withCollections([ENGINEERING, hubNode({ ...CONNECTOR, origin: 'CONNECTOR', connector: 'Local Repository', hasChildren: true })]);
+      api.hub.loadFolderData.mockResolvedValue(folderResponse(CONNECTOR, [CONNECTOR], [GROUP]));
+      openAt('/knowledge-base?nodeType=app&nodeId=conn-1');
+      await screen.findByRole('row', { name: GROUP.name });
+      fireEvent.click(analytics()!);
+      expect(panel()).toEqual({ open: true, collectionId: 'conn-1', collectionName: CONNECTOR.name });
+    });
+
+    it('inside a connector reports on the connector, not on the record group under it', async () => {
+      const folder = { id: 'f-1', name: 'base', nodeType: 'folder' };
+      withCollections([ENGINEERING, hubNode({ ...CONNECTOR, origin: 'CONNECTOR', connector: 'Local Repository', hasChildren: true })]);
+      api.hub.loadFolderData.mockResolvedValue(
+        folderResponse(folder, [CONNECTOR, { id: 'rg-1', name: 'my-repo', nodeType: 'recordGroup' }, folder], [
+          hubNode({ id: 'rec-a', name: 'a.cc', parentId: 'f-1', origin: 'CONNECTOR' }),
+        ]),
+      );
+      openAt('/knowledge-base?nodeType=folder&nodeId=f-1');
+      await screen.findByRole('row', { name: 'a.cc' });
+      fireEvent.click(analytics()!);
+      expect(panel().collectionId).toBe('conn-1');
+    });
+
+    it('is offered at a collection root before the sidebar has listed the collections', async () => {
+      api.hub.getNavigationNodes.mockImplementation(() => new Promise(() => {}));
+      api.hub.loadFolderData.mockResolvedValue(engineeringContents([SPEC]));
+      openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+      await screen.findByRole('row', { name: SPEC.name });
+      expect(analytics()).toBeTruthy();
+    });
   });
 
   it('offers its Recently deleted page only while the trash is on', async () => {
@@ -1891,6 +1974,24 @@ describe('Knowledge base page — folders and sharing', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Share' }));
 
     expect(await screen.findByRole('complementary', { name: 'Share collection' })).toBeTruthy();
+  });
+
+  it('U4 KP-1: with the Labs flag off, an owner sees no Publish', async () => {
+    useFeatureFlagsStore.setState({ flags: {}, agentHarness: null });
+    await openEngineering();
+    useKnowledgeBaseStore.getState().setNodes([ENGINEERING]);
+    await screen.findByRole('button', { name: 'Share' });
+    expect(screen.queryByRole('button', { name: 'Publish' })).toBeNull();
+  });
+
+  it('U4 KP-1: with the Labs flag on, the owner opens the publications panel', async () => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_KNOWLEDGE_PUBLICATIONS: true }, agentHarness: null });
+    await openEngineering();
+    useKnowledgeBaseStore.getState().setNodes([ENGINEERING]);
+    await screen.findByRole('button', { name: 'Share' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Publish' }));
+    expect(await screen.findByRole('complementary', { name: 'Publications of kb-eng' })).toBeTruthy();
+    useFeatureFlagsStore.setState({ flags: {}, agentHarness: null });
   });
 
   it('shows sharing as locked for an owner without sharing permission', async () => {

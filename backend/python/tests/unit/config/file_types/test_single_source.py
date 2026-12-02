@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from app.config import file_types
+from tests.support.app_tree import sources as app_sources
 
 _APP = Path(__file__).resolve().parents[4] / "app"
 _REGISTRY = _APP / "config" / "file_types.py"
@@ -64,7 +65,6 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "modules/transformers/document_extraction.py": (1, _IMAGES),
     "parsing_main.py": (1, _PINNED),
     "sandbox/artifact_upload.py": (2, _IMAGES),
-    "sandbox/models.py": (1, _IMAGES),
     "services/artifact_registry/registry.py": (1, _IMAGES),
     "services/storage_documents.py": (1, _IMAGES),
     "sources/external/microsoft/sharepoint/sharepoint.py": (1, _SOURCE),
@@ -109,10 +109,10 @@ def hand_kept_lists(source: str) -> list[tuple[int, list[str]]]:
 
 def _scan() -> Counter[str]:
     counts: Counter[str] = Counter()
-    for path in sorted(_APP.rglob("*.py")):
+    for path, source in app_sources(_APP):
         if path == _REGISTRY:
             continue
-        hits = hand_kept_lists(path.read_text(encoding="utf-8-sig"))
+        hits = hand_kept_lists(source)
         if hits:
             counts[path.relative_to(_APP).as_posix()] = len(hits)
     return counts

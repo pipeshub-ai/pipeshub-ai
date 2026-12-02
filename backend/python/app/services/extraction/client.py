@@ -23,6 +23,7 @@ from app.config.constants.service import TokenScopes, config_node_constants
 from app.models.blocks import BlocksContainer, SemanticMetadata
 from app.modules.transformers.document_extraction import (
     DEFAULT_CONTEXT_LENGTH,
+    ExtractionContentFilteredError,
     _classifies_as_code,
     classify_request_blocks,
 )
@@ -34,13 +35,21 @@ from app.services.base_client import (
 from app.services.llm_gateway import remote_usage
 from app.services.llm_gateway.gateway import current_job_trace
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
-from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
+from app.utils.llm import (
+    LLMNotConfiguredError,
+    LLMUnavailableError,
+    ModelNotAllowedError,
+)
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
     from app.services.messaging.backpressure import BackpressureCoordinator
 
 logger = logging.getLogger(__name__)
+
+
+# The code the extraction service answers a model call refused for budget with.
+BUDGET_REFUSED_CODE = "EXTRACTION_BUDGET_REFUSED"
 
 
 class ExtractionClientError(Exception):
@@ -50,6 +59,14 @@ class ExtractionClientError(Exception):
         super().__init__(message)
         self.message = message
         self.details: dict[str, Any] = details or {}
+
+
+class ExtractionBudgetRefusedError(ExtractionClientError):
+    """The service's model call was refused by the gateway for budget (``error_code`` ``EXTRACTION_BUDGET_REFUSED``).
+
+    The refusal itself stayed in the service; this says so for the caller, which parks the job (``is_budget_refusal``)."""
+
+    budget_refusal = True
 
 
 class ExtractionClient(BaseServiceClient):
@@ -124,10 +141,16 @@ class ExtractionClient(BaseServiceClient):
 
         if not body.get("success"):
             error_msg = body.get("error") or "Classification failed"
+            if body.get("error_code") == ModelNotAllowedError.code:
+                raise ModelNotAllowedError(error_msg)
             if body.get("error_code") == LLMNotConfiguredError.code:
                 raise LLMNotConfiguredError(error_msg)
             if body.get("error_code") == LLMUnavailableError.code:
                 raise _unavailable_error(error_msg, body, response)
+            if body.get("error_code") == ExtractionContentFilteredError.code:
+                raise ExtractionContentFilteredError
+            if body.get("error_code") == BUDGET_REFUSED_CODE:
+                raise ExtractionBudgetRefusedError(message=error_msg)
             raise ExtractionClientError(message=error_msg)
 
         classification_dict = body.get("classification")

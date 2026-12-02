@@ -39,6 +39,14 @@ _MAX_RESPONSE_BYTES = 25_000
 _MAX_READ_HINT_IDS = 8
 _TRUNCATION_LINE = "... (output truncated — use page= to continue)"
 PREPARING = "This source is still being prepared, so nothing can be listed yet. Try again in a moment."
+
+
+def unnamed_sources_note(count: int) -> str:
+    """What a listing says in place of the sources the run may not name (`nameable_source_ids`)."""
+    return (
+        f"{count} other source{'s' if count != 1 else ''} not listed: other people read this answer. "
+        "A search without source_ids covers them."
+    )
 # Kept out of the system prompt: only a turn that lists records needs it. A real
 # id from the listing as the example is what gets a small model to cite at all.
 CITE_NOTE = (
@@ -223,7 +231,7 @@ def render_navigation_view_with_ids(
                 if cur.id in cite_refs:
                     lines.append(f"Citation ID: {cite_refs[cur.id]}")
                 if is_not_indexed(view.indexing_status):
-                    lines.extend(not_indexed_note(view.indexing_status).split("\n"))
+                    lines.extend(not_indexed_note(view.indexing_status, name=cur.name).split("\n"))
             else:
                 lines.append(f"Node: {_trunc(cur.name)}")
                 type_str = f"{cur.node_type}/{cur.sub_type}" if cur.sub_type else cur.node_type
@@ -245,7 +253,7 @@ def render_navigation_view_with_ids(
                 if unindexed:
                     # Same note as with a context block: the read hint is
                     # withheld below, so this is what explains why.
-                    lines.extend(not_indexed_note(view.indexing_status).split("\n"))
+                    lines.extend(not_indexed_note(view.indexing_status, name=cur.name).split("\n"))
 
     # Children listing
     pag = view.pagination
@@ -365,7 +373,7 @@ def _render_match(
         # The record exists; only its content is missing. Pointing at a read
         # that cannot succeed sends the model to search instead, which cannot
         # find it either, and "not found" then reads as "does not exist".
-        lines.append(not_indexed_note(m.indexing_status))
+        lines.append(not_indexed_note(m.indexing_status, name=m.name))
         lines.append(next_hint)
     else:
         lines.append(f"{next_hint} | {_read_hint([m.id], shortener)}")
