@@ -3805,6 +3805,8 @@ class DataSourceEntitiesProcessor:
             record.indexing_status = saved.status
             if not record.weburl:
                 record.weburl = existing_record.weburl
+                # The stored link keeps its stored visibility: a record sent without a link must not show a hidden one.
+                record.hide_weburl = record.hide_weburl or existing_record.hide_weburl
             # Same fall-back rule for source timestamps: connectors whose source
             # exposes no cheap per-item dates (e.g. git blobs) send None and
             # backfill them later out-of-band. The Neo4j upsert is `SET n +=`,
