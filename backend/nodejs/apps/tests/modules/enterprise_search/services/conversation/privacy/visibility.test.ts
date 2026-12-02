@@ -1595,7 +1595,7 @@ describe('the reader check: who may see an answer', () => {
       const after = await read(stopped)
       expect(JSON.stringify(after)).to.not.include(CANARY)
       // Not his answer: he is told it used what he can't open, as anyone it is not shared with.
-      expect(after).to.deep.include({ content: "You can't see this answer. It used sources you can't open." })
+      expect(after).to.deep.include({ content: "You can't see this answer. It used content you don't have access to." })
     })
 
     it("a chat audience epoch that cannot be read stores and serves nothing", async () => {
@@ -2243,7 +2243,7 @@ describe('the reader check: who may see an answer', () => {
       const row = failed()
       const thread: ReaderSession = { ...session, _id: 'cccccccccccccccccccccccc', agentRoomId: ROOM, agentKey: 'sales' }
       const bob = (await read(BOB, { ...row, sessionId: thread._id }, world([{ ...row, sessionId: thread._id }]), thread)).row
-      expect(bob).to.include({ messageType: 'bot_response', content: "You can't see this answer. It used sources you can't open." })
+      expect(bob).to.include({ messageType: 'bot_response', content: "You can't see this answer. It used content you don't have access to." })
       expect(bob).to.have.property('answerHidden')
       expect(bob).to.not.have.property('reasonWithheld')
       expect(JSON.stringify(bob)).to.not.include(CANARY)
@@ -2251,7 +2251,7 @@ describe('the reader check: who may see an answer', () => {
   })
 
   describe("what a reader is told of someone else's hidden answer: one class, never which source, tool or answer", () => {
-    const U3 = "You can't see this answer. It used sources you can't open."
+    const U3 = "You can't see this answer. It used content you don't have access to."
     const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
     const told = async (who: string, row: ReaderRow, w: World, at: ReaderSession = session) => {
       const view = (await readerView(reader(who), at, [row], { deps: w.deps, member: true, perRecordView })).rows[0] as Record<string, unknown>
@@ -2368,7 +2368,7 @@ describe('the reader check: who may see an answer', () => {
       const a = answer('No label.', {}, null)
       const w = world([a])
       expect(await viewOf(BOB, a, w)).to.deep.include({
-        content: "You can't see this answer. It used sources you can't open.",
+        content: "You can't see this answer. It used content you don't have access to.",
         answerHidden: { redacted: true, reason: 'no_access' },
       })
     })
@@ -2391,7 +2391,7 @@ describe('the reader check: who may see an answer', () => {
       const w = world([q, a])
       const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
       const bob = await readerView(reader(BOB), session, [q, a], { deps: w.deps, member: true, perRecordView })
-      expect(bob.rows[1]).to.deep.include({ content: "You can't see this answer. It used sources you can't open.", answerHidden: { redacted: true, reason: 'no_access' } })
+      expect(bob.rows[1]).to.deep.include({ content: "You can't see this answer. It used content you don't have access to.", answerHidden: { redacted: true, reason: 'no_access' } })
       expect(JSON.stringify(bob.rows[1])).to.not.include('R-step')
       const carol = await readerView(reader(CAROL), session, [q, a], { deps: w.deps, member: true, perRecordView })
       expect(JSON.stringify(carol.rows[1])).to.include('R says.')

@@ -5924,7 +5924,8 @@ const HIDDEN_UNCHECKED = "We couldn't confirm your access. Try again.";
  * earlier answer it was. Every reason with no words of its own here reads as `no_access`.
  */
 const NOT_THEIRS = {
-  no_access: "You can't see this answer. It used sources you can't open.",
+  no_access:
+    "You can't see this answer. It used content you don't have access to.",
   // Read with the asker's own sign-in, tools or skills, or by a service agent on them: whose access, never what.
   personal:
     "You can't see this answer. It was made with the access of the person who asked.",
