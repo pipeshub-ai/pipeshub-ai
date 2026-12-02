@@ -12,6 +12,7 @@ from app.edition_services import (
     EntityEventService,
     EventService,
 )
+from app.connectors.core.base.content_cache.tombstone import Tombstones, default_cache_root
 from app.connectors.services.code_graph_event_service import CodeGraphEventService
 from app.containers.connector import ConnectorAppContainer
 from app.containers.indexing import IndexingAppContainer
@@ -293,6 +294,7 @@ class KafkaUtils:
                 logger=logger,
                 graph_provider=graph_provider,
                 app_container=app_container,
+                cache_marks=Tombstones(default_cache_root()),
             )
             return await event_service.process_event(event_type, payload)
 
