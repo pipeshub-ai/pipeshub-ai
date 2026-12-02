@@ -777,7 +777,7 @@ class TestPrecisionVerdictIsPlain:
     """The Node health route reads the precision verdict without decrypting it."""
 
     @pytest.mark.asyncio
-    async def test_the_verdict_is_handed_to_the_store_as_the_dict(self):
+    async def test_the_verdict_is_handed_to_the_store_as_the_dict(self) -> None:
         from app.config.providers.encrypted_store import is_unencrypted_key
         from app.services.messaging.precision_check import VERDICT_KEY
 
