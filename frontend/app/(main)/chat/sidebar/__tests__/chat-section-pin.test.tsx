@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import '@/lib/__tests__/test-i18n';
 import { installMemoryStorage } from '@/lib/api/__tests__/sse-response';
 import { useToastStore } from '@/lib/store/toast-store';
+import { nodeError, serverRefusal } from '@/lib/api/__tests__/server-refusal';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import type { Conversation } from '@/chat/types';
 
@@ -139,6 +140,21 @@ describe('pinning a chat from the sidebar', () => {
     await waitFor(() => expect(toastLines()).toEqual(['error:Could not pin the chat']));
     expect(pinnedInStore()).toBeUndefined();
     expect(version()).toBe(0);
+  });
+
+  it("says why a pin was refused, in the server's words", async () => {
+    api.setConversationPinned.mockRejectedValue(
+      serverRefusal(409, nodeError('HTTP_CONFLICT', 'You can pin at most 10 chats', 'req-pin-1')),
+    );
+    renderInTheme(<StoreRow />);
+
+    await choose('Pin');
+
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.map((t) => [t.title, t.description])).toEqual([
+        ['Could not pin the chat', 'You can pin at most 10 chats. Reference: req-pin-1'],
+      ]),
+    );
   });
 
   it('puts a chat whose pin failed back in its place, not at the top where the pin had moved it', async () => {
