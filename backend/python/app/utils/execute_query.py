@@ -911,6 +911,21 @@ def create_execute_query_tool(
         try:
             if not await _connector_is_accessible(graph_provider, connector_id, user_id or "", org_id or ""):
                 return {"ok": False, "error": f"Connector {connector_id!r} is not available to you."}
+            from app.utils.sql_table_guard import refuse_unlisted_tables
+
+            # The installed guard may limit which tables this person's queries read (the default allows all).
+            refusal = await refuse_unlisted_tables(
+                query=query,
+                source_type=_detect_source_type(source_name),
+                graph_provider=graph_provider,
+                org_id=org_id or "",
+                user_id=user_id or "",
+                connector_id=connector_id,
+            )
+            if refusal:
+                logger.warning("🔍 [execute_sql_query_tool] Query refused by the table check for connector=%s", connector_id)
+                return {"ok": False, "error": refusal}
+
             from app.modules.agents.privacy.ledger import note_shown
 
             # Live rows read with the connector's own credentials: whoever may reach the connector may see them.
