@@ -486,6 +486,9 @@ class EventReconciler:
         c = self.c
         processor = c.data_entities_processor
         kind = revocation.principal_type
+        if await c._copies_no_source_access():
+            # Unlicensed: stored access stays as it is, and the full sync a licence owes reads Box's state.
+            return APPLIED
         try:
             if kind == 'GROUP':
                 group = await processor.get_user_group_by_external_id(
@@ -638,8 +641,10 @@ class EventReconciler:
 
     async def _apply_group(self, mark: Mark) -> None:
         """Read the group's members again and store them; a group Box answers 404 for is deleted with its members'
-        links."""
+        links. Unlicensed, no member is read: the stored members stay as they are."""
         c = self.c
+        if await c._copies_no_source_access():
+            return
         processor = c.data_entities_processor
         memberships: list[dict] = []
         offset, limit = 0, 1000
