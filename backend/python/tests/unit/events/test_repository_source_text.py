@@ -306,3 +306,41 @@ async def test_a_generated_repository_file_is_still_skipped_not_indexed_as_lines
     ext = name.rsplit(".", 1)[-1]
     routed = await _routed_as("CODE_FILE", ext, "text/plain", connector, content, name=name)
     assert "process_plain_text_document" not in routed
+
+
+@pytest.mark.parametrize(("connector", "record_type", "ext", "mime"), [
+    ("LOCAL REPOSITORY", "FILE", "json", "application/json"), ("GITHUB", "CODE_FILE", "yaml", "text/plain"),
+    ("GITLAB", "CODE_FILE", "txt", "text/plain"),
+])
+async def test_a_repository_lines_file_is_indexed_while_the_parsing_circuit_is_open(
+    monkeypatch: pytest.MonkeyPatch, connector: str, record_type: str, ext: str, mime: str,
+) -> None:
+    """The lines route never calls the parsing service, so its outage must not fail the record; a document still fails fast."""
+    import os
+
+    from app.services.base_client import ServiceUnavailableError
+
+    for name, expect_fail in ((f"a.{ext}", False), ("a.md", True)):
+        ep, _, processor, gp = _make_event_processor()
+        ep.parsing_client = MagicMock(circuit_open=True)
+        ep.extraction_client = MagicMock()
+        ep.sink_orchestrator = MagicMock()
+        gp.get_document.return_value = {"_key": "rec-1", "recordType": record_type, "connectorName": connector, "mimeType": mime}
+        for method in _PROCESSORS:
+            setattr(processor, method, MagicMock(side_effect=_mock_processor_gen))
+        processor.process_plain_text_document = MagicMock(side_effect=_mock_processor_gen)
+        processor._mark_record = AsyncMock()
+        md = name.endswith(".md")
+        with patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"}), \
+             patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+                          return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
+            events = ep.on_event(_make_event_payload(
+                extension="md" if md else ext, mime_type="text/markdown" if md else mime, buffer=b"# a\n" if md else b"a: 1\n",
+                record_name=name, connector_name=connector,
+            ))
+            if expect_fail:
+                with pytest.raises(ServiceUnavailableError):
+                    await _drain(events)
+            else:
+                await _drain(events)
+                processor.process_plain_text_document.assert_called_once()

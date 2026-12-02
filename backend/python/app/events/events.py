@@ -392,6 +392,17 @@ class EventProcessor:
             parser_identity.PIPELINE_SERVICE if self._use_service_pipeline() else parser_identity.PIPELINE_IN_PROCESS
         )
 
+    @classmethod
+    def _reads_as_lines(
+        cls, connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
+        event_data: Mapping[str, Any], content: object,
+    ) -> bool:
+        """Whether a repository file is indexed as its own lines: no reader of the parsing service is involved."""
+        return bool(content) and (
+            reads_as_source_text(connector, route, record_name)
+            or cls._repository_code_file_as_lines(connector, route, record_name, code_ext, extension, event_data, content)
+        )
+
     @staticmethod
     def _repository_code_file_as_lines(
         connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
@@ -2770,7 +2781,12 @@ class EventProcessor:
             # stops every incoming record from being written to IN_PROGRESS
             # and burning a parsing-semaphore slot on a service we already
             # know is down.
-            if self._use_service_pipeline() and self.parsing_client.circuit_open:
+            # A repository file indexed as its own lines never calls the parsing service, so its outage does not stop it.
+            lines_route = self._reads_as_lines(
+                connector or doc.get("connectorName"), dispatch.route if dispatch is not None else None, record_name,
+                code_ext, extension, event_data, file_content,
+            )
+            if self._use_service_pipeline() and not lines_route and self.parsing_client.circuit_open:
                 raise ServiceUnavailableError(
                     "Parsing service circuit breaker is open; failing fast",
                     status_code=503,
@@ -3112,10 +3128,7 @@ class EventProcessor:
                 # and so on reaches its own parser with its own bytes; the hard limit bounds it.
                 file_content, _truncated = await bound_text(file_content)
 
-            if file_content and (
-                reads_as_source_text(connector or doc.get("connectorName"), route, record_name)
-                or self._repository_code_file_as_lines(connector or doc.get("connectorName"), route, record_name, code_ext, extension, event_data, file_content)
-            ):
+            if self._reads_as_lines(connector or doc.get("connectorName"), route, record_name, code_ext, extension, event_data, file_content):
                 # A repository's file is source: its lines are kept as they are, whichever reader its type names.
                 # Like any repository text file, it is held to the code size limit and refused when binary.
                 lines_bytes = file_content.encode("utf-8") if isinstance(file_content, str) else bytes(file_content)
