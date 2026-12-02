@@ -77,7 +77,8 @@ export class StreamDroppedError extends StreamError {
 
 // Server text that is a raw error rather than a sentence for the user: an exception's class name (`KeyError`,
 // `TypeError: …`), a stack or traceback, a JS failure about `undefined`/`null`, a socket or axios status line, raw
-// JSON, a bare status number, or a quoted key at the end (`KeyError: 'orgId'`). A sentence that merely contains a
+// JSON, an HTTP status line (`500`, `404 Not Found`, `HTTP/1.1 502 Bad Gateway`), or a quoted key on its own (`'orgId'`,
+// what Python's KeyError says). A sentence that merely contains a
 // word such as "error" or "undefined" ("Error saving your settings", "The model is undefined for this agent") is
 // written for a person and stays.
 const TECHNICAL_TEXT: readonly RegExp[] = [
@@ -85,7 +86,10 @@ const TECHNICAL_TEXT: readonly RegExp[] = [
   /\b[A-Z][A-Za-z0-9]*(?:Error|Exception)\b/,
   /\b(?:cannot|can't) read propert(?:y|ies) of (?:undefined|null)\b|\bis not (?:a function|defined)\b|^\s*(?:undefined|null)\s*$/i,
   /\bE(?:CONN\w+|TIMEDOUT|NOTFOUND|PIPE|AI_AGAIN)\b|socket hang up|status code \d{3}/i,
-  /^\s*\d{3}\b|\{\s*"|'\w+'$/,
+  // A sentence may open with a number or end on a quoted word ("200 messages per day are allowed.", "Choose a model
+  // other than 'default'"); only a status line or a lone key is technical.
+  /^\s*(?:HTTP\/\d(?:\.\d)?\s+)?\d{3}(?:\s*(?:[:-]|$)|\s+(?:bad request|unauthorized|forbidden|not found|method not allowed|conflict|unprocessable entity|too many requests|internal server error|bad gateway|service unavailable|gateway timeout)\b)/i,
+  /\{\s*"|^\s*'\w+'\s*$/,
   // A provider's or a library's error echoed whole: a Python dict (`Error code: 401 - {'error': …}`), a JSON parse
   // failure, an axios timeout, a Mongo/Mongoose failure, or a pasted API key.
   /\{\s*'\w+'\s*:|\bError code: \d{3}\b|\bUnexpected token\b|\bJSON at position \d+|\btimeout of \d+ms exceeded\b/i,

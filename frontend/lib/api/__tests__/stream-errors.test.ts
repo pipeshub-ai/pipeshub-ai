@@ -192,6 +192,13 @@ describe('E3: a refusal keeps the server\'s readable reason', () => {
     ).toBe(CHAT_STREAM_ERROR_MESSAGES.unavailable);
   });
 
+  it('a 403 whose instruction ends on a quoted word keeps its words', async () => {
+    const message = "Choose a model other than 'default'";
+    const err = await streamHttpError(jsonResponse(403, { error: { code: 'FORBIDDEN', message } }), CHAT_STREAM_ERROR_MESSAGES);
+    expect(err.message).toBe(message);
+    expect(err.serverText).toBe(true);
+  });
+
   it('a 403 that says why keeps its words', async () => {
     const err = await streamHttpError(jsonResponse(403, { error: { code: 'FORBIDDEN', message: 'This agent is not shared with you.' } }), CHAT_STREAM_ERROR_MESSAGES);
     expect(err.message).toBe('This agent is not shared with you.');
@@ -205,6 +212,8 @@ describe('E3: isReadableServerText', () => {
     'Errors in your agent configuration must be fixed first.',
     'This WebSocket connection is not allowed for your workspace.',
     'Null values are not allowed in the prompt.',
+    "Choose a model other than 'default'",
+    '200 messages per day are allowed. Upgrade your plan to send more.',
   ])('keeps a sentence that merely contains a technical word: %s', (text) => {
     expect(isReadableServerText(text)).toBe(true);
   });
@@ -224,6 +233,10 @@ describe('E3: isReadableServerText', () => {
     '{"detail": "boom"}',
     "'NoneType' object has no attribute 'get'",
     '500 Internal Server Error',
+    '404',
+    '502: Bad Gateway',
+    'HTTP/1.1 503 Service Unavailable',
+    "'orgId'",
     '   ',
   ])('drops technical text: %s', (text) => {
     expect(isReadableServerText(text)).toBe(false);
