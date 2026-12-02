@@ -439,20 +439,19 @@ class CSVParser:
         Returns:
             List of deduplicated headers with numeric suffixes
         """
-        seen = {}
+        # One name per column: a suffix that is itself a header ("Name", "Name", "Name_2") takes the next free one,
+        # or two columns share a key and the row loses one of them.
+        seen: dict[str, int] = {}
+        used: set[str] = set()
         deduplicated = []
         for header in headers:
-            # Get base name (use Column_N for empty headers)
-            base_name = header
-
-            # Handle duplicates by adding numeric suffix
-            if base_name in seen:
-                seen[base_name] += 1
-                unique_name = f"{base_name}_{seen[base_name]}"
-            else:
-                seen[base_name] = 1
-                unique_name = base_name
-
+            count = seen.get(header, 0) + 1
+            unique_name = header if count == 1 else f"{header}_{count}"
+            while unique_name in used:
+                count += 1
+                unique_name = f"{header}_{count}"
+            seen[header] = count
+            used.add(unique_name)
             deduplicated.append(unique_name)
 
         return deduplicated
@@ -989,7 +988,7 @@ class CSVParser:
             # of text-only columns under a header of their own: such a block may be another table whose first row is
             # its header, so it is judged afresh unless the cap leaves nothing else to do.
             kinds_decide = same_place and (
-                decided["typed"] or decided["header_row"] is None or tables_for_llm >= MAX_TABLES_FOR_LLM
+                decided["typed"] or decided["header_rows"] == 0 or tables_for_llm >= MAX_TABLES_FOR_LLM
             )
             reused = repeated_header or (
                 kinds_decide and _same_kinds(_column_kinds(raw_rows[:MAX_HEADER_DETECTION_ROWS], width), decided["kinds"])
@@ -1025,12 +1024,13 @@ class CSVParser:
                     decided = {
                         "index": table_idx,
                         "shape": shape,
+                        "header_rows": header_rows,
                         "header_row": raw_rows[0] if header_rows == 1 else None,
                         "headers": list(csv_result[0].keys()),
                         "kinds": kinds,
                         "typed": any(k in ("number", "bool", "date") for k in kinds),
                         "summary": None,
-                        "summary_by_model": by_model,
+                        "summary_by_model": False,
                     }
 
             if not csv_result:
@@ -1050,11 +1050,11 @@ class CSVParser:
                     else fallback_table_summary(list(csv_result[0].keys()), table_row_count)
                 )
             else:
-                table_summary = (
-                    await self.get_table_summary(llm, csv_result) if by_model
-                    else fallback_table_summary(list(csv_result[0].keys()), table_row_count)
-                )
+                plain = fallback_table_summary(list(csv_result[0].keys()), table_row_count)
+                table_summary = await self.get_table_summary(llm, csv_result) if by_model else plain
                 decided["summary"] = table_summary
+                # The model's own summary is reused as written; the plain one (also its answer on a failure) is not.
+                decided["summary_by_model"] = table_summary != plain
 
             # Create table BlockGroup
             table_group_index = len(block_groups)

@@ -162,3 +162,56 @@ async def test_a_reused_plain_summary_states_its_own_row_count() -> None:
     last = container.block_groups[-1]
     assert last.data["column_headers"] == ["c0", "c1"]
     assert last.data["table_summary"] == fallback_table_summary(["c0", "c1"], 3)
+
+
+TWO_HEADER_ROWS = CSVHeaderDetection(has_headers=True, num_header_rows=2, confidence="high", reasoning="two header rows")
+
+
+@pytest.mark.asyncio
+async def test_text_tables_under_two_header_rows_each_stay_two_tables() -> None:
+    parser = CSVParser(config_service=AsyncMock())
+    rows = [
+        ["Staff", "Staff"], ["Name", "Team"], ["Ann", "Ops"], ["Bo", "Dev"],
+        ["", ""],
+        ["Stock", "Stock"], ["Product", "Vendor"], ["Lamp", "Acme"], ["Desk", "Ikea"],
+    ]
+    container, detect, summary = await _blocks_of(parser, rows, TWO_HEADER_ROWS)
+
+    assert detect.await_count == 2 and summary.await_count == 2
+    assert [b.data["row_number"] for b in container.blocks] == [3, 4, 8, 9], "no header row is data"
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_header_whose_names_collide_keeps_every_column() -> None:
+    parser = CSVParser(config_service=AsyncMock())
+    rows = [
+        ["Name", "Name", "Name_2"], ["a", "b", "c"],
+        ["", "", ""],
+        ["Name", "Name", "Name_2"], ["d", "e", "f"],
+    ]
+    container, _, _ = await _blocks_of(parser, rows, HEADERS)
+
+    assert [len(g.data["column_headers"]) for g in container.block_groups] == [3, 3]
+    assert len(set(container.block_groups[0].data["column_headers"])) == 3
+
+
+def test_header_names_made_unique_never_collide() -> None:
+    headers = CSVParser(config_service=AsyncMock())._deduplicate_headers(["Name", "Name", "Name_2"])
+    assert len(headers) == 3 and len(set(headers)) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_summary_the_model_could_not_write_states_each_blocks_row_count() -> None:
+    parser = CSVParser(config_service=AsyncMock())
+    rows = [["1", "2"], ["3", "4"], ["5", "6"], ["", ""], ["7", "8"]]  # headerless numbers, then a 1-row continuation
+    detect = AsyncMock(return_value=HEADERLESS)
+    with patch.object(parser, "detect_headers_with_llm", detect), \
+         patch.object(parser, "generate_headers_with_llm", AsyncMock(side_effect=lambda s, n, llm: ["a", "b"])), \
+         patch.object(parser, "_call_llm", AsyncMock(side_effect=RuntimeError("model down"))), \
+         patch.object(parser, "get_rows_text", AsyncMock(side_effect=lambda llm, rows, *a, **k: ["t"] * len(rows))):
+        container = await parser.get_blocks_from_csv_with_multiple_tables(find_tables(rows), AsyncMock())
+
+    assert detect.await_count == 1
+    assert [g.data["table_summary"] for g in container.block_groups] == [
+        fallback_table_summary(["a", "b"], 3), fallback_table_summary(["a", "b"], 1),
+    ]
