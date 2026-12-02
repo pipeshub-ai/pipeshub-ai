@@ -26,6 +26,10 @@ from app.services.vector_db.models import (
     QuantizationType,
     TurboBits,
 )
+from app.services.vector_db.qdrant.memory_sizing import (
+    assess_memory,
+    collection_footprint,
+)
 
 from .fakes import GIB, INT8, TURBO_2BIT, report, snapshot
 
@@ -257,8 +261,6 @@ def _bench_collection(points: int) -> dict:
 def test_a_small_install_with_a_measured_base_stays_pinned(points: int) -> None:
     """With the 2 GiB constant base, a 2400 MiB Qdrant left the pinned layout at 450k points while it still had
     room (bench: p99 0.63 s against 0.11 s pinned at 750k). Measured, Qdrant held about 150 MiB beyond its heap."""
-    from app.services.vector_db.qdrant.memory_sizing import assess_memory, collection_footprint
-
     info = _bench_collection(points)
     fp = collection_footprint("records", info)
     rep = assess_memory({"records": info}, configured_limit_bytes=2400 << 20, host_ram_bytes=None,
@@ -268,8 +270,6 @@ def test_a_small_install_with_a_measured_base_stays_pinned(points: int) -> None:
 
 
 def test_a_measured_base_still_leaves_pinned_before_the_cap() -> None:
-    from app.services.vector_db.qdrant.memory_sizing import assess_memory, collection_footprint
-
     info = _bench_collection(3_000_000)
     fp = collection_footprint("records", info)
     rep = assess_memory({"records": info}, configured_limit_bytes=2400 << 20, host_ram_bytes=None,
