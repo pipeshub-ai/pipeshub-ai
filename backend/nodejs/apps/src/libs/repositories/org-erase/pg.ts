@@ -47,7 +47,7 @@ const erased = (schema: string, tables: string): Array<[string, 'erase']> =>
  */
 export const ORG_TABLES: Readonly<Record<string, 'erase' | { keep: string }>> =
   Object.fromEntries<'erase' | { keep: string }>([
-    ...erased('content', 'documents project_members projects'),
+    ...erased('content', 'documents project_members projects prompts'),
     ...erased(
       'conversation',
       'chat_messages chat_session_members chat_sessions citations semantic_search_members semantic_searches',
