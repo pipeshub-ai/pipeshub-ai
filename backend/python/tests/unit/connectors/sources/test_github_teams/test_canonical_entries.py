@@ -97,6 +97,37 @@ class TestCanonicalisation:
         with pytest.raises(CanonicalisationError, match=message):
             await canonicalise_entries(_values(pins=[entry]), c)
 
+    @pytest.mark.parametrize("failing", ["heads/both", "tags/both", "heads/main"])
+    @pytest.mark.parametrize("status", [403, 429, 500, 502])
+    async def test_a_failed_ref_lookup_is_never_read_as_the_ref_being_absent(self, failing: str, status: int) -> None:
+        """A rate limit on ``heads/<name>`` made a branch look absent, so a same-named tag was stored with no ambiguity check."""
+        c, git = _connector()
+        real = git.get_git_ref
+
+        async def flaky(owner: str, repo: str, ref: str) -> MagicMock:
+            if ref == failing:
+                res = MagicMock()
+                res.success, res.data, res.error, res.status_code = False, None, "boom", status
+                return res
+            return await real(owner, repo, ref)
+
+        c.data_source.get_git_ref = flaky
+        name = failing.split("/", 1)[1]
+        with pytest.raises(CanonicalisationError, match=rf"could not look up refs/{failing}.*status {status}"):
+            await canonicalise_entries(_values(pins=[f"acme/widgets@{SHA}~{name}"]), c)
+
+    async def test_a_failed_lookup_of_a_qualified_ref_is_not_reported_as_missing(self) -> None:
+        c, git = _connector()
+
+        async def flaky(owner: str, repo: str, ref: str) -> MagicMock:
+            res = MagicMock()
+            res.success, res.data, res.error, res.status_code = False, None, "boom", 500
+            return res
+
+        c.data_source.get_git_ref = flaky
+        with pytest.raises(CanonicalisationError, match="could not look up"):
+            await canonicalise_entries(_values(pins=[f"acme/widgets@{SHA}~refs/heads/main"]), c)
+
     async def test_a_typed_id_that_matches_is_kept(self) -> None:
         c, _ = _connector()
         values = _values(includes=["acme/widgets#42:src/"])

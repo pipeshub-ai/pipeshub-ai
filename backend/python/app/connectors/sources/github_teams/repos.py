@@ -123,6 +123,8 @@ from .models import (
 from .timestamps import TimestampBackfill
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
     from app.sources.external.github.github_async import GhObject
 
@@ -203,11 +205,12 @@ _EXCLUDE_MEANING_KEY = "exclude_meaning"
 class _Walk:
     """What a subtree walk reports back: whether every node was listed, and how many tree calls it made."""
 
-    __slots__ = ("ok", "tree_calls")
+    __slots__ = ("ok", "on_skipped", "tree_calls")
 
-    def __init__(self) -> None:
+    def __init__(self, on_skipped: Callable[[str], None] | None = None) -> None:
         self.ok = True
         self.tree_calls = 0
+        self.on_skipped = on_skipped  # told of each folder the walk does not enter because the filters drop it
 
 
 class ReposSync:
@@ -255,13 +258,16 @@ class ReposSync:
             # GitHub serves any commit of the fork network by id, so the id alone is no proof it belongs to this repository: only one a run proved
             # (the stored containment proof) is read. Without it (a refused pin, or the proof deleted by a full sync's prep) the caller fails closed.
             proof = await self._read_point(repo.id, "pin-check")
-            if not proof or proof.get("sha") != entry.revision:
-                raise PinError(f"{repo.full_name} has no proof that commit {entry.revision[:10]} belongs to it yet")
-            return entry.revision
+            if proof and proof.get("sha") == entry.revision:
+                return entry.revision
+            # No proof: the id may still be a TAG whose name is 40 hex characters (``PinResolver.resolve`` accepts one and writes no proof), so the
+            # tag lookup below decides. An unproven commit id fails closed there too.
         key = (repo.id, entry.revision)
         if key not in self._tag_commits:
             sha = await self.pins.tag_commit(repo.owner.login, repo.name, entry.revision)
             if sha is None:
+                if is_sha40(entry.revision):
+                    raise PinError(f"{repo.full_name} has no proof that commit {entry.revision[:10]} belongs to it yet")
                 raise PinError(f"{repo.full_name} has no tag {entry.revision!r}")
             self._tag_commits[key] = sha
         return self._tag_commits[key]
@@ -691,7 +697,13 @@ class ReposSync:
                     walk.ok = False
                     continue
                 entries = _git_tree_entries(prefix, res.data)
-                children = [(p, sha_) for p, t, sha_, _sz in entries if t == "tree" and self._keeps_folder(p)]
+                for p, t, sha_, _sz in entries:
+                    if t != "tree":
+                        continue
+                    if self._keeps_folder(p):
+                        children.append((p, sha_))
+                    elif walk.on_skipped is not None:
+                        walk.on_skipped(p)
 
             yield entries
             for child_path, child_sha in children:
@@ -708,7 +720,7 @@ class ReposSync:
         processor, upgraded in place when the real folder record arrives.
         """
         tally = FilterTally(self._policy)
-        walk = _Walk()
+        walk = _Walk(tally.skipped_folder if tally.active else None)
         all_ok = True
         walked_paths: set[str] = set()
         folders_walked = blobs_walked = 0

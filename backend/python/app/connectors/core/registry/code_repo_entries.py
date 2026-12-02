@@ -66,11 +66,11 @@ class IncludeEntry:
 
 
 def is_sha40(text: str) -> bool:
-    return bool(_SHA40.match(text))
+    return bool(_SHA40.fullmatch(text))
 
 
 def looks_abbreviated(text: str) -> bool:
-    return bool(_ABBREVIATED.match(text))
+    return bool(_ABBREVIATED.fullmatch(text))
 
 
 def tag_name_refusal(name: str) -> str | None:

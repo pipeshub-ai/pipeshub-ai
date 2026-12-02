@@ -85,6 +85,11 @@ class PathPolicy:
         """Whether include spec number ``index`` selects the path."""
         return tokens_select(self.include_tokens[index], path)
 
+    def may_select_under(self, index: int, folder: str) -> bool:
+        """Whether include spec number ``index`` selects the folder or could select something under it."""
+        tokens = self.include_tokens[index]
+        return tokens_select(tokens, folder) or tokens_viable(tokens, folder)
+
     def included(self, path: str) -> bool:
         """Whether the include entries select this file (always true with none)."""
         return not self.include_specs or any(tokens_select(tokens, path) for tokens in self.include_tokens)

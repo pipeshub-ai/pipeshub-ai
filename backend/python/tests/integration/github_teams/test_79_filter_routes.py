@@ -56,7 +56,11 @@ async def _save(world, route, body: dict[str, Any], *, existing: dict[str, Any] 
          patch(f"{_ROUTER}.get_epoch_timestamp_in_ms", return_value=1), patch(f"{_ROUTER}._trim_connector_config", side_effect=lambda x: x):
         await route(world.connector_id, request, graph_provider=world.graph)
     stored = config_service.set_config.await_args.args[1]
-    return stored, registry.update_connector_instance.call_args.kwargs["updates"]
+    # The owed full sync is written first and the configuration metadata last: every write of the save counts, not only the last one.
+    updates: dict[str, Any] = {}
+    for call in registry.update_connector_instance.call_args_list:
+        updates.update(call.kwargs["updates"])
+    return stored, updates
 
 
 @pytest.mark.parametrize("route", [update_connector_instance_filters_sync_config, update_connector_instance_config], ids=["filters-sync", "put-config"])
@@ -68,7 +72,7 @@ async def test_entries_are_canonicalised_and_applied_on_the_next_sync(world, org
     stored, updates = await _save(world, route, _sync_values(repo, pinned_revisions=[f"{repo.full_name.upper()}@{v1}"], include_paths=[f"{repo.full_name}:src/"]))
 
     values = stored["filters"]["sync"]["values"]
-    assert values["pinned_revisions"]["value"] == [f"{repo.full_name}#{repo.id}@{v1}~refs/heads/main"]
+    assert values["pinned_revisions"]["value"] == [f"{repo.full_name}#{repo.id}@{v1}"]  # no `~ref` typed: stored without one, the default branch is read at run time
     assert values["include_paths"]["value"] == [f"{repo.full_name}#{repo.id}:src/"]
     assert updates[ConnectorStateKeys.PENDING_FULL_SYNC] is True  # an include was added: the same rule on both routes
 

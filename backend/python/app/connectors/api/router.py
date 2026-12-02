@@ -1632,7 +1632,7 @@ async def _canonicalise_code_entries(
     try:
         await canonicalise_entries(values, connector, stored_sync_values)
     except CanonicalisationError as why:
-        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(why)) from why
+        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(why)) from why  # user-written message
 
 
 async def _validate_sync_custom_fields(

@@ -79,6 +79,12 @@ class TestPinEntries:
             parse_pin_entry(text)
         assert text.split("@")[0] in str(raised.value) or text in str(raised.value)
 
+    def test_a_commit_id_followed_by_a_newline_is_not_a_commit_id(self) -> None:
+        """``$`` accepts a final newline: ``<sha>\n~main`` parsed as a commit pin whose revision held the newline."""
+        for text in (f"o/r@{SHA}\n~main", f"o/r@{SHA}\n~refs/heads/main"):
+            with pytest.raises(EntryError):
+                parse_pin_entry(text)
+
     def test_hex_only_tag_names_are_tags(self) -> None:
         assert parse_pin_entry("o/r@20231101").revision == "20231101"
         assert parse_pin_entry("o/r@deadbeef").revision == "deadbeef"

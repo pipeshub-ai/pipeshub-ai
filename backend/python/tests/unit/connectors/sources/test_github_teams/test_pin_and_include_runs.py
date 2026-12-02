@@ -289,6 +289,64 @@ class TestATruncatedListingIsWalkedOnceAndJudgedBeforeThePrune:
         assert c.runtime.ds_call.await_count == 2  # the root and src; lib is not walked at all
 
 
+class TestATruncatedWalkJudgesTheSameTreeAsAFullListing:
+    """Folders the filters drop are not entered by a truncated walk; the prune guard must still see that they hold files."""
+
+    @staticmethod
+    def _walk(c: MagicMock, folders: dict[str, list[str]], root_files: tuple[str, ...] = ()) -> ReposSync:
+        sync = ReposSync(c)
+        sync._persist_tree_entries = AsyncMock(return_value=(True, 0, 1))
+        sync._prune_deleted_paths = AsyncMock(return_value=True)
+        sync._policy = PathPolicy(include_specs=getattr(c, "_include", ()), exclude_globs=getattr(c, "_exclude", ()))
+        root = SimpleNamespace(truncated=False, tree=[
+            *(SimpleNamespace(path=d, type="tree", sha=f"t-{d}", size=None) for d in folders),
+            *(SimpleNamespace(path=f, type="blob", sha="s", size=1) for f in root_files),
+        ])
+
+        async def dispatch(_fn: object, _owner: str, _name: str, sha: str, recursive: bool) -> MagicMock:
+            if sha == A:
+                return ok_response(root)
+            d = sha[2:]
+            return ok_response(SimpleNamespace(truncated=False, tree=[SimpleNamespace(path=f"{d}/{p}", type="blob", sha="s", size=1) for p in folders[d]]))
+
+        c.runtime.ds_call = AsyncMock(side_effect=dispatch)
+        c.record_sync_point.update_sync_point = AsyncMock()
+        return sync
+
+    async def test_excluding_every_folder_does_not_make_the_repository_look_empty_so_nothing_is_pruned(self) -> None:
+        # src/app.py and docs/guide.md, both directories excluded: a full listing refuses (the filters leave no file); the walk used to prune everything.
+        c = make_mock_connector()
+        c._exclude = ("src/", "docs/")
+        sync = self._walk(c, {"src": ["app.py"], "docs": ["guide.md"]})
+        assert await sync._full_sync_untruncated(make_repo(), A) is False
+        sync._prune_deleted_paths.assert_not_awaited()
+
+    async def test_an_include_that_an_exclude_hides_does_not_refuse_a_sync_whose_other_includes_are_met(self) -> None:
+        # Include docs/ and src/, Exclude docs/: a full listing prunes the docs records (kept > 0); the walk used to refuse on every run.
+        c = make_mock_connector()
+        c._include = ("docs/", "src/")
+        c._exclude = ("docs/",)
+        sync = self._walk(c, {"src": ["app.py"], "docs": ["guide.md"]})
+        assert await sync._full_sync_untruncated(make_repo(), A) is True
+        sync._prune_deleted_paths.assert_awaited_once()
+
+    async def test_a_misspelt_include_is_still_refused_next_to_a_hidden_folder(self) -> None:
+        c = make_mock_connector()
+        c._include = ("src/", "contnet/")
+        c._exclude = ("docs/",)
+        sync = self._walk(c, {"src": ["app.py"], "docs": ["guide.md"]})
+        assert await sync._full_sync_untruncated(make_repo(), A) is False
+        sync._prune_deleted_paths.assert_not_awaited()
+        assert "contnet/" in str(c.logger.error.call_args)
+
+    async def test_a_folder_the_builtin_rules_drop_is_no_evidence(self) -> None:
+        c = make_mock_connector()
+        c._exclude = ("node_modules/",)
+        sync = self._walk(c, {"node_modules": ["x/index.js"]})
+        assert await sync._full_sync_untruncated(make_repo(), A) is True  # built-in rules alone leave nothing: the prune runs
+        sync._prune_deleted_paths.assert_awaited_once()
+
+
 class TestPruneGuards:
     async def test_one_misspelt_include_among_good_ones_refuses_before_anything_is_written(self) -> None:
         c = make_mock_connector()
@@ -340,6 +398,14 @@ class TestRefOutsideARun:
         c.record_sync_point.read_sync_point = AsyncMock(return_value=proof)
         with pytest.raises(PinError):
             await ReposSync(c).ref_of(make_repo())
+
+    async def test_a_tag_whose_name_is_forty_hex_characters_is_read_after_a_restart_with_no_proof(self) -> None:
+        # ``resolve`` accepts such a tag and writes no containment proof (only a commit id has one); the read outside a run must reach the tag lookup.
+        git = _git()
+        git.refs[f"tags/{C}"] = ("commit", A)
+        c = _connector(git, _filters(pins=[f"acme/widgets@{C}"]))
+        c.record_sync_point.read_sync_point = AsyncMock(return_value=None)
+        assert await ReposSync(c).ref_of(make_repo()) == A
 
     async def test_a_commit_proved_once_and_then_force_pushed_off_its_branch_is_no_longer_read(self) -> None:
         git = _git()

@@ -8,6 +8,12 @@ credentials, ``.gitattributes``) keep with no admin filter; ``kept`` is what is 
 * ``builtin_kept > 0`` and ``kept == 0``: the filters removed everything; refused;
 * ``builtin_kept == 0``: the built-in rules alone leave nothing, which is not the admin's doing; no refusal, the prune
   runs (a repository that now holds only lock files must not fail on every run).
+
+A walk of a truncated tree does not enter the folders the filters drop, so it never sees their files. Each such folder
+the built-in rules would keep is reported (``skipped_folder``): it is evidence that the built-in rules may keep files
+(so a repository whose every folder an Exclude hides is not read as empty), and an Include entry that selects it, or could
+select something in it, is not reported as selecting nothing. Without that, the guard judged a different tree than a
+full listing does.
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ class FilterTally:
         self._builtin = PathPolicy(linguist=policy.linguist)
         self.builtin_kept = 0
         self.kept = 0
+        self.unseen = 0  # folders the built-in rules keep that the walk did not enter because the filters drop them
         self._missing = set(range(len(policy.include_specs)))  # indexes of the specs that have selected nothing yet
 
     @property
@@ -42,9 +49,17 @@ class FilterTally:
             if self._missing:
                 self._missing = {i for i in self._missing if not self._policy.selects_with(i, path)}
 
+    def skipped_folder(self, path: str) -> None:
+        """A folder of a truncated walk the filters drop and so the walk did not enter: what it may hold is unknown, not absent."""
+        if not self._builtin.keeps_folder(path):
+            return
+        self.unseen += 1
+        if self._missing:
+            self._missing = {i for i in self._missing if not self._policy.may_select_under(i, path)}
+
     def refusal(self, repo_name: str, sha: str) -> str | None:
         """The error to log and keep records for, or None when the prune may run."""
-        if not self.active or self.builtin_kept == 0:
+        if not self.active or (self.builtin_kept == 0 and not self.unseen):
             return None
         if self._missing:
             specs = ", ".join(repr(self._policy.include_specs[i]) for i in sorted(self._missing))

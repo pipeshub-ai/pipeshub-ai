@@ -149,6 +149,18 @@ async def test_a_commit_on_another_branch_needs_that_branch_named(world, org) ->
     assert (await world.checkpoint(f"{repo.id}-pin-check"))["ref"] == "refs/heads/release/1"
 
 
+async def test_a_branch_whose_name_starts_with_two_underscores_is_a_branch(world, org) -> None:
+    """The simulated ``git/ref`` endpoint hid every ``heads/__*`` branch; only the scratch branch of ``orphan_commit`` is hidden (it removes it itself)."""
+    gh, repo = world.gh, org["repo"]
+    _history(gh, repo)
+    repo.branches["__release"] = repo.branches["main"]
+    release = gh.commit(repo, {"src/rel.py": "rel = 1\n"}, branch="__release").sha
+    world.set_pins([f"{repo.full_name}@{release}~__release"])
+    await world.sync()
+    assert "src/rel.py" in {k.split("/blob/")[1] for k in await _code_ids(world)}
+    assert (await world.checkpoint(f"{repo.id}-pin-check"))["ref"] == "refs/heads/__release"
+
+
 async def test_an_interrupted_difference_sync_is_repaired_when_the_pin_goes_back(world, org, monkeypatch) -> None:
     """TC-16: the run toward B writes some records and dies; the pin is put back to A, the commit the checkpoint still says.
     Without the marker that run would say "unchanged" and leave a mixed index."""

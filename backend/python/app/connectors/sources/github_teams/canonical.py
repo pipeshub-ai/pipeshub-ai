@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.registry.code_repo_entries import (
     EntryError,
     PinEntry,
@@ -78,17 +79,25 @@ async def canonicalise_entries(values: dict[str, Any], connector: Any, stored: d
             raise CanonicalisationError(f"{text!r}: #{typed_id} is not the id of {owner}/{name} (it is #{repo.id}); remove the `#id`, it is added for you")
         return repo
 
+    async def ref_exists(owner: str, name: str, path: str, text: str) -> bool:
+        """Whether ``refs/<path>`` exists. Only a 404 is absence: a rate limit or a server error says nothing, and is never read as "no such ref"."""
+        res = await connector.runtime.ds_call(connector.data_source.get_git_ref, owner, name, path)
+        if res.success and res.data:
+            return True
+        status = getattr(res, "status_code", None)
+        if status == HttpStatusCode.NOT_FOUND.value:
+            return False
+        raise CanonicalisationError(f"{text!r}: could not look up refs/{path} in {owner}/{name} (status {status}); try again")
+
     async def qualified(repo: Any, typed: str, text: str) -> str:  # noqa: ANN401
         owner, name = repo.owner.login, repo.name
         if typed.startswith("refs/"):
-            path = typed[len("refs/"):]
-            res = await connector.runtime.ds_call(connector.data_source.get_git_ref, owner, name, path)
-            if not res.success or not res.data:
+            if not await ref_exists(owner, name, typed[len("refs/"):], text):
                 raise CanonicalisationError(f"{text!r}: {typed} does not exist in {owner}/{name}")
             return typed
-        heads = await connector.runtime.ds_call(connector.data_source.get_git_ref, owner, name, f"heads/{typed}")
-        tags = await connector.runtime.ds_call(connector.data_source.get_git_ref, owner, name, f"tags/{typed}")
-        in_heads, in_tags = bool(heads.success and heads.data), bool(tags.success and tags.data)
+        # Both lookups are made before either answer is used: one failed read must not decide the other's ambiguity check.
+        in_heads = await ref_exists(owner, name, f"heads/{typed}", text)
+        in_tags = await ref_exists(owner, name, f"tags/{typed}", text)
         if in_heads and in_tags:
             raise CanonicalisationError(f"{text!r}: {typed!r} is both a branch and a tag; write refs/heads/{typed} or refs/tags/{typed}")
         if not in_heads and not in_tags:

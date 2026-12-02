@@ -878,7 +878,7 @@ def get_git_ref(s, viewer, p, q) -> Response:
     """Exact, singular: ``heads/<branch>`` or ``tags/<tag>``; the qualified ``refs/..`` form is a 404 (live)."""
     repo = _repo(s, viewer, p)
     ref = p["ref"]
-    if ref.startswith("heads/") and ref[len("heads/"):] in repo.branches and not ref.startswith("heads/__"):
+    if ref.startswith("heads/") and ref[len("heads/"):] in repo.branches:
         obj = {"type": "commit", "sha": repo.branches[ref[len("heads/"):]], "url": ""}
     elif ref.startswith("tags/") and ref[len("tags/"):] in repo.tags:
         obj = _git_ref_object(repo, ref[len("tags/"):])
