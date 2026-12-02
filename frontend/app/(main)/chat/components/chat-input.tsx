@@ -63,6 +63,7 @@ import { PromptLibraryDialog } from '@/chat/components/prompt-library/prompt-lib
 import { touchTarget, TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
 import { FILL_COMPOSER_COMMAND, useCommandStore } from '@/lib/store/command-store';
 import { toast } from '@/lib/store/toast-store';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { canSteerSlot, steerRunningTask, untilSlotIdle } from '@/chat/steering';
 import { slotWaitingCount } from '@/chat/interactions';
 import { composerCommandState, useCommandCatalog, type MenuEntry } from '@/chat/commands';
@@ -545,11 +546,20 @@ export function ChatInput({
     unavailableReason: speechUnavailableReason,
   } = useChatSpeechRecognition({
     lang: i18n.language,
-    onError: (error, refusal) => {
+    onError: (error, refusal, cause) => {
       if (refusal) {
         toast.error(refusal);
-      } else if (error === 'not-allowed') {
+      } else if (error === 'not-allowed' || error === 'audio-capture') {
         toast.error(t('chat.voiceError'));
+      } else if (error === 'not-supported') {
+        toast.error(t('chat.voiceInputNotSupported'));
+      } else if (error === 'audio-too-large') {
+        toast.error(t('chat.voiceTooLong'));
+      } else if (error === 'transcription-failed') {
+        // The server's reason when it wrote one for a reader; otherwise our own line.
+        toast.error(getUserFacingErrorMessage(cause, t('chat.voiceTranscriptionFailed')));
+      } else {
+        toast.error(t('chat.voiceFailed'));
       }
     },
   });
