@@ -13,20 +13,22 @@ export function AgentSignIns() {
   const { t, i18n } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
   const [items, setItems] = useState<AgentSignIn[]>([]);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  // The caught error, worded at render: depending on `t` in `load` would ask
+  // again on every language switch. Boxed, as a caught value can itself be falsy.
+  const [loadFailure, setLoadFailure] = useState<{ error: unknown } | null>(null);
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       setItems(await AgentSignInApi.list());
-      setLoadError(null);
+      setLoadFailure(null);
     } catch (err: unknown) {
-      setLoadError(loadFailureText(t('workspace.agentSignIns.loadError'), err));
+      setLoadFailure({ error: err });
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     void load();
@@ -42,11 +44,11 @@ export function AgentSignIns() {
     }
   };
 
-  if (loadError) {
+  if (loadFailure) {
     return (
       <Flex align="center" gap="3" style={{ paddingBottom: 'var(--space-5)' }}>
         <Text size="2" style={{ color: 'var(--slate-11)' }}>
-          {loadError}
+          {loadFailureText(t('workspace.agentSignIns.loadError'), loadFailure.error)}
         </Text>
         <Button
           type="button"

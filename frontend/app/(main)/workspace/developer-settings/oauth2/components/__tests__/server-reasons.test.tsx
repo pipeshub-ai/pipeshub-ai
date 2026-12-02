@@ -30,6 +30,7 @@ const { useToastStore } = await import('@/lib/store/toast-store');
 const { installBrowserShims, renderInTheme } = await import('@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness');
 const { ManageOAuthApplicationPanel } = await import('../manage-oauth-application-panel');
 const { CreateOAuthApplicationPanel } = await import('../create-oauth-application-panel');
+const { default: Oauth2Page } = await import('../../page');
 
 const ME = '507f1f77bcf86cd799439011';
 const text = en.workspace.oauth2;
@@ -82,7 +83,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  useUserStore.setState({ profile: null });
+  useUserStore.setState({ profile: null, isInitialized: false });
 });
 
 describe('Manage OAuth application', () => {
@@ -149,5 +150,21 @@ describe('Create OAuth application', () => {
         },
       ])
     );
+  });
+});
+
+describe('OAuth applications page', () => {
+  it('a refused list says why, next to Retry', async () => {
+    fakeApi({ 'GET /api/v1/oauth-clients': refusal(403, 'Only an administrator can see OAuth applications') });
+    // The page waits for the signed-in profile before it asks for the list.
+    useUserStore.setState({ isInitialized: true });
+    renderInTheme(<Oauth2Page />);
+
+    expect(
+      await screen.findByText(
+        `${text.errorGeneric}. Only an administrator can see OAuth applications. Reference: req-3`
+      )
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: text.retry })).toBeTruthy();
   });
 });

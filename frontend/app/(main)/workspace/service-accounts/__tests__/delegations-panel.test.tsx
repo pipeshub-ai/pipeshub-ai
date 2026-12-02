@@ -32,11 +32,15 @@ Object.defineProperty(window, 'matchMedia', {
   }),
 });
 
+const toastError = vi.fn(() => 'toast-1');
 vi.mock('@/lib/store/toast-store', () => {
   const addToast = vi.fn();
   const state = { addToast };
   return {
     useToastStore: (selector: (s: typeof state) => unknown) => selector(state),
+    // What `toastApiFailure` raises a failed load's toast through.
+    toast: { error: toastError, update: vi.fn() },
+    isToastActive: () => false,
   };
 });
 
@@ -253,6 +257,13 @@ describe('ServiceAccountDelegationsPanel', () => {
     renderPanel();
 
     await waitFor(() => expect(screen.getByText('A Person')).toBeTruthy());
+    // The log's failure is still said, under the panel's own title.
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        en.workspace.serviceAccounts.delegations.loadErrorTitle,
+        expect.objectContaining({ description: 'Log unavailable.' })
+      )
+    );
   });
 
   it('ignores a slower load that would undo a grant just made', async () => {

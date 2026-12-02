@@ -7,8 +7,9 @@
  * rejects with.
  */
 import React from 'react';
+import de from '@/lib/i18n/locales/de-DE.json';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { installMemoryStorage, jwtExpiringIn } from '@/lib/api/__tests__/sse-response';
 
 installMemoryStorage();
@@ -23,6 +24,8 @@ vi.mock('@/chat/components/chat-panel/expansion-panels/connectors-collections', 
 }));
 
 const { en } = await import('@/lib/__tests__/test-i18n');
+// The instance `useTranslation` reads, whichever module set it up last.
+const { getI18n } = await import('react-i18next');
 const { useAuthStore } = await import('@/lib/store/auth-store');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
 const { useToastStore } = await import('@/lib/store/toast-store');
@@ -135,14 +138,71 @@ describe('Create token: a refused create', () => {
   });
 });
 
+describe('Create token: a language switch while the panel is open', () => {
+  afterEach(async () => {
+    await act(async () => {
+      await getI18n().changeLanguage('en-US');
+    });
+  });
+
+  it('does not ask for the permissions again, which would reset the picks', async () => {
+    const api = fakeApi({
+      'GET /api/v1/personal-access-tokens/scopes': {
+        status: 200,
+        data: { scopes: [{ name: 'kb:read', description: 'Read', category: 'Knowledge Base' }] },
+      },
+    });
+    renderInTheme(<CreatePatPanel open onOpenChange={() => {}} />);
+    await screen.findByText('kb:read');
+
+    await act(async () => {
+      await getI18n().changeLanguage('de-DE');
+    });
+
+    expect(api.count('GET /api/v1/personal-access-tokens/scopes')).toBe(1);
+  });
+
+  it('keeps the reason the permissions did not load, in the new language', async () => {
+    const api = fakeApi({ 'GET /api/v1/personal-access-tokens/scopes': refusal(403, 'Personal access tokens are turned off') });
+    renderInTheme(<CreatePatPanel open onOpenChange={() => {}} />);
+    await screen.findByText(`${text.create.scopesLoadError} Personal access tokens are turned off. Reference: req-9`);
+
+    await act(async () => {
+      await getI18n().changeLanguage('de-DE');
+    });
+
+    expect(api.count('GET /api/v1/personal-access-tokens/scopes')).toBe(1);
+    expect(
+      await screen.findByText(
+        `${de.workspace.personalAccessTokens.create.scopesLoadError} Personal access tokens are turned off. Reference: req-9`
+      )
+    ).toBeTruthy();
+  });
+});
+
 describe('Agent sign-ins', () => {
+  it('does not ask for the list again on a language switch', async () => {
+    const api = fakeApi({ 'GET /api/v1/agent/registrations': refusal(403, 'Agent sign-in is turned off for this organization') });
+    renderInTheme(<AgentSignIns />);
+    await screen.findByText(/Agent sign-in is turned off for this organization/);
+
+    await act(async () => {
+      await getI18n().changeLanguage('de-DE');
+    });
+    await act(async () => {
+      await getI18n().changeLanguage('en-US');
+    });
+
+    expect(api.count('GET /api/v1/agent/registrations')).toBe(1);
+  });
+
   it('says why the list did not load', async () => {
     fakeApi({ 'GET /api/v1/agent/registrations': refusal(403, 'Agent sign-in is turned off for this organization') });
     renderInTheme(<AgentSignIns />);
 
     expect(
       await screen.findByText(
-        `${en.workspace.agentSignIns.loadError} Agent sign-in is turned off for this organization. Reference: req-9`
+        `${en.workspace.agentSignIns.loadError}. Agent sign-in is turned off for this organization. Reference: req-9`
       )
     ).toBeTruthy();
   });

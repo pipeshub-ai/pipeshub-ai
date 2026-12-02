@@ -83,11 +83,11 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
 
   const [scopes, setScopes] = useState<PatScopeItem[] | null>(null);
   const [scopesLoading, setScopesLoading] = useState(false);
-  // Stored as a translation key, not the translated string — `t`'s
-  // identity changes on a language switch, and depending on `t` in
-  // loadScopes below would re-run it while the panel is open, resetting
-  // selectedScopes to every scope and discarding the user's picks.
-  const [scopesError, setScopesError] = useState<string | null>(null);
+  // The caught error, worded at render — `t`'s identity changes on a language
+  // switch, and depending on `t` in loadScopes below would re-run it while the
+  // panel is open, resetting selectedScopes to every scope and discarding the
+  // user's picks. Boxed, as a caught value can itself be falsy.
+  const [scopesFailure, setScopesFailure] = useState<{ error: unknown } | null>(null);
   const [selectedScopes, setSelectedScopes] = useState<Set<string>>(() => new Set());
 
   const [isCreating, setIsCreating] = useState(false);
@@ -121,17 +121,17 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
 
   const loadScopes = useCallback(async () => {
     setScopesLoading(true);
-    setScopesError(null);
+    setScopesFailure(null);
     try {
       const data = await PatApi.getScopes();
       setScopes(data.scopes ?? []);
       setSelectedScopes(defaultPatScopes((data.scopes ?? []).map((s) => s.name)));
     } catch (err: unknown) {
-      setScopesError(loadFailureText(t('workspace.personalAccessTokens.create.scopesLoadError'), err));
+      setScopesFailure({ error: err });
     } finally {
       setScopesLoading(false);
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     if (!open) {
@@ -140,7 +140,7 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
       setExpiryDays(DEFAULT_EXPIRY_DAYS);
       setKnowledgeLimit(null);
       setScopes(null);
-      setScopesError(null);
+      setScopesFailure(null);
       setSelectedScopes(new Set());
       setIsCreating(false);
       setShowToken(false);
@@ -472,10 +472,10 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
             </Text>
           )}
 
-          {scopesError && !scopesLoading && (
+          {scopesFailure && !scopesLoading && (
             <Flex direction="column" gap="2" align="start">
               <Text size="2" style={{ color: 'var(--red-11)' }}>
-                {scopesError}
+                {loadFailureText(t('workspace.personalAccessTokens.create.scopesLoadError'), scopesFailure.error)}
               </Text>
               <Button size="2" variant="soft" onClick={() => void loadScopes()}>
                 {t('workspace.personalAccessTokens.create.scopesRetry')}
@@ -484,7 +484,7 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
           )}
 
           {!scopesLoading &&
-            !scopesError &&
+            !scopesFailure &&
             sortedScopesByCategory.map(([category, items]) => {
               const selectedInCat = items.filter((i) => selectedScopes.has(i.name)).length;
               const totalInCat = items.length;
