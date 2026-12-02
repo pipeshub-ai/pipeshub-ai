@@ -286,7 +286,7 @@ class TestRunDefinitionRoute:
              patch("app.agents.mcp.service.is_mcp_enabled", new_callable=AsyncMock, return_value=False):
             response = await get_agent_run_definition(_request(), "agent-1")
 
-        services["graph_provider"].check_agent_permission.assert_awaited_once_with("agent-1", "uk1", "org-1")
+        services["graph_provider"].check_agent_permission.assert_awaited_once_with("agent-1", "uk1", "org-1", raise_on_error=True)
         body = json.loads(response.body)["definition"]
         assert body["agentKey"] == "agent-1"
         assert body["webSearch"] == "tavily"

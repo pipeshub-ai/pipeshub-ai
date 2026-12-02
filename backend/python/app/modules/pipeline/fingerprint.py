@@ -28,6 +28,14 @@ def content_revision(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()[:16]
 
 
+def content_revision_of_file(path: str) -> str:
+    """``content_revision`` of the file at *path*, read in pieces: the same value as of its bytes, with no
+    whole-file buffer. Blocking: call it in a thread from the loop."""
+    from app.utils.spool import hash_path
+
+    return hash_path(path, hashlib.sha256)[:16]
+
+
 def _digest(parts: Iterable[str]) -> str:
     sha = hashlib.sha256()
     for part in parts:

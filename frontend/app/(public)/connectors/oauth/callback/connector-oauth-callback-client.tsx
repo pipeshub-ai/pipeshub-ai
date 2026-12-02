@@ -7,7 +7,7 @@ import { Box, Button, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { ConnectorsApi } from '@/app/(main)/workspace/connectors/api';
-import { isProcessedError } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { failOnSessionEnd } from '@/lib/api/session-cache';
 import { integrationHandoffLink } from '@/lib/auth/desktop-oauth';
 import DesktopHandoffNotice from '@/app/(public)/auth/desktop-handoff-notice';
@@ -19,12 +19,6 @@ import { parseConnectorOAuthCallbackPayload } from '@/app/(main)/connectors/oaut
 import {
   OAUTH_CALLBACK_SUCCESS_DISPLAY_MS,
 } from '@/app/(main)/workspace/connectors/components/authenticate-tab/use-connector-oauth-popup';
-
-function userFacingCallbackError(e: unknown, fallback: string): string {
-  if (isProcessedError(e)) return e.message;
-  if (e instanceof Error && e.message.trim()) return e.message;
-  return fallback;
-}
 
 function closePopup() {
   try {
@@ -121,8 +115,8 @@ export function ConnectorOAuthCallbackClient() {
                 ? { error: null, name: result.connectorName }
                 : { error: result.error_message || t('workspace.connectors.userAccess.link.error') }
             );
-          } catch {
-            setLinkResult({ error: t('workspace.connectors.userAccess.link.error') });
+          } catch (e) {
+            setLinkResult({ error: getUserFacingErrorMessage(e, t('workspace.connectors.userAccess.link.error')) });
           }
           return;
         }
@@ -157,7 +151,7 @@ export function ConnectorOAuthCallbackClient() {
           closeWindow();
         }, OAUTH_CALLBACK_SUCCESS_DISPLAY_MS);
       } catch (e) {
-        const detail = userFacingCallbackError(e, 'OAuth authentication failed.');
+        const detail = getUserFacingErrorMessage(e, 'OAuth authentication failed.');
         setStatus('error');
         setError(detail);
         postConnectorOAuthErrorToOpener(detail);

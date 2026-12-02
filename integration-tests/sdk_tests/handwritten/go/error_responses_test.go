@@ -125,7 +125,7 @@ func TestHandwritten_SessionErrorResponses(t *testing.T) {
 		CurrentPassword: "sdk-test-wrong-current-password",
 		NewPassword:     "Sdk-test-unused-password-1",
 	})
-	requireStatus(t, 401, err)
+	requireStatus(t, 400, err)
 
 	_, err = session.UserAccount.InitAuth(ctx, &components.InitAuthRequest{Email: pipeshub.Pointer("sdk-test-not-an-email")})
 	requireStatus(t, 400, err)

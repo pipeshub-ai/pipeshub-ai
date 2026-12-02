@@ -742,9 +742,12 @@ class KnowledgeHubService:
         return bool(doc) and doc.get("connectorId") in app_ids
 
     async def _resolve_user(self, user_id: str, org_id: str) -> Any | None:
-        """Resolve graph user node from external userId. EE overrides for org-scoped lookup."""
+        """Resolve the graph user node from the external userId, in the request's org: a person in two orgs has one
+        in each, and the browse's access context is built from it. An edition may override."""
+        from app.edition_config import user_lookup_scope
+
         # A lookup that failed is not a missing user: the error reaches get_nodes, which answers busy or failed.
-        return await get_caller_user(self.graph_provider, user_id, raise_on_error=True)
+        return await get_caller_user(self.graph_provider, user_id, raise_on_error=True, **user_lookup_scope(org_id))
 
     async def _get_user_app_ids(
         self, user_key: str, org_id: str

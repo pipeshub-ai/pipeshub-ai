@@ -22,8 +22,6 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
-from app.sources.external.github.github_async import GhObject
-
 from app.config.constants.arangodb import MimeTypes, OriginTypes, ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.data_processor.record_links import mentions_in
@@ -37,7 +35,6 @@ from app.models.blocks import (
     GroupType,
     wire_block_group_parent_children,
 )
-from app.utils.time_conversion import datetime_to_epoch_ms
 from app.models.entities import (
     PullRequestRecord,
     Record,
@@ -45,13 +42,15 @@ from app.models.entities import (
     RecordType,
     Status,
 )
+from app.sources.external.github.github_async import GhObject
+from app.utils.time_conversion import datetime_to_epoch_ms
 
 from .common.utils import (
     STALE_RESUME_STATUSES,
     epoch_ms_or_now,
     listing_payload,
-    milestone_title,
     listing_since,
+    milestone_title,
     relative_window,
     resume_fields_to_clear,
     resume_point,

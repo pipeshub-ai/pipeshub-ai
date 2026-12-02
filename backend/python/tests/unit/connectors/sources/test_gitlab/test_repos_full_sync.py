@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.modules.parsers.code_parser.path_policy import EXCLUDE_MEANING_VERSION
 from app.connectors.sources.gitlab import repos as repos_module
 from app.connectors.sources.gitlab.repos import ReposSync
 
@@ -170,7 +171,9 @@ class TestCodeRepoCheckpoints:
 
         c.record_sync_point.update_sync_point.assert_called_once()
         _key, data = c.record_sync_point.update_sync_point.call_args.args
-        assert data == {"last_commit_sha": "new-sha", "project_path": "acme/project", "branch": "release/2.x"}
+        assert data == {
+            "last_commit_sha": "new-sha", "project_path": "acme/project", "branch": "release/2.x", "exclude_meaning": EXCLUDE_MEANING_VERSION,
+        }
 
 
 # ===========================================================================

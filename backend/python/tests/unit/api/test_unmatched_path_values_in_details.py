@@ -214,7 +214,8 @@ async def test_an_unknown_oauth_config_is_not_named(monkeypatch: pytest.MonkeyPa
 
     assert (refused.status_code, refused.detail) == (404, "OAuth config not found or access denied")
     assert EMAIL not in _logged(logger)
-    logger.error.assert_any_call("OAuth config not found or access denied")
+    # Expected for an unknown id, so not an error.
+    logger.info.assert_any_call("OAuth config not found or access denied")
 
 
 async def test_an_unknown_filter_field_is_not_named(monkeypatch: pytest.MonkeyPatch) -> None:

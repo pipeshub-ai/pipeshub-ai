@@ -8,6 +8,7 @@ import {
   getSlackBotConfigs,
   updateSlackBotConfig,
   SLACK_BOT_SETTINGS_UNREADABLE,
+  SLACK_BOT_SETTINGS_CHANGED,
   addWebSearchProvider,
   deleteAIModelProvider,
   deleteWebSearchProvider,
@@ -20,7 +21,7 @@ import { loadConfigurationManagerConfig } from '../../../../src/modules/configur
 import { configPaths } from '../../../../src/modules/configuration_manager/paths/paths';
 import { EncryptionService } from '../../../../src/libs/encryptor/encryptor';
 import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets';
-import { InternalServerError } from '../../../../src/libs/errors/http.errors';
+import { ConflictError, InternalServerError } from '../../../../src/libs/errors/http.errors';
 import { Logger } from '../../../../src/libs/services/logger.service';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 import type { NextFunction, Response } from 'express';
@@ -267,7 +268,8 @@ describe('Configuration manager stored settings', () => {
       await clock.runAllAsync();
       const { error } = await pending;
 
-      expect(error.message).to.match(/concurrent modification. Please try again/);
+      expect(error).to.be.instanceOf(ConflictError);
+      expect(error.message).to.equal(SLACK_BOT_SETTINGS_CHANGED);
       expect(kv.writes).to.deep.equal([]);
     });
 

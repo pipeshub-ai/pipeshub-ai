@@ -76,7 +76,7 @@ async def build_chat_environment(
     policy = run.chat.policy()
 
     user_doc, org_doc, user_context_flag, system_prompts, entity_store = await asyncio.gather(
-        get_user_or_503(graph, run.actor_id),
+        get_user_or_503(graph, run.actor_id, org_id=run.org_id),
         _load_org_doc(graph, run.org_id),
         is_user_context_enabled(config_service),
         load_system_prompts(config_service, logger),

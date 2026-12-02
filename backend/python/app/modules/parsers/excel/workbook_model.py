@@ -31,7 +31,7 @@ import zipfile
 import zlib
 from array import array
 from bisect import bisect_left
-from typing import TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any
 from xml.parsers import expat
 
 from openpyxl import load_workbook
@@ -608,7 +608,18 @@ class _StopScan(Exception):
     pass
 
 
-def _precheck(file_binary: bytes, max_xml_bytes: int, max_merged: int | None = None) -> None:
+def _opened(source: bytes | str) -> IO[bytes]:
+    """The workbook as a binary file object: *source* is its bytes, or (a ``str``) the path of a file on disk, which is
+    opened read-only and read as the loader asks, never loaded whole."""
+    return open(source, "rb") if isinstance(source, str) else io.BytesIO(source)
+
+
+def _precheck(file_binary: bytes | str, max_xml_bytes: int, max_merged: int | None = None) -> None:
+    with _opened(file_binary) as stream:
+        _precheck_stream(stream, max_xml_bytes, max_merged)
+
+
+def _precheck_stream(file_binary: IO[bytes], max_xml_bytes: int, max_merged: int | None = None) -> None:
     """The exact, cheap refusals: a DOCTYPE or entity declaration anywhere (in any encoding), a
     total of decompressed bytes over the cap, and declared merged ranges that add up to more than
     *max_merged* positions. Streams every entry in 1 MB chunks (constant memory), skips an entry it cannot read
@@ -619,7 +630,7 @@ def _precheck(file_binary: bytes, max_xml_bytes: int, max_merged: int | None = N
     if declared is not None and declared > MAX_ZIP_ENTRIES:
         raise WorkbookRefused("too_large", f"{declared} zip entries")
     try:
-        archive = zipfile.ZipFile(io.BytesIO(file_binary))
+        archive = zipfile.ZipFile(file_binary)
         entries = [info for info in archive.infolist() if not info.is_dir()]
     except (zipfile.BadZipFile, OSError, ValueError):
         return  # not a zip: the loader reports it
@@ -721,8 +732,13 @@ def _sheet_text_bytes(sheet: SheetModel) -> int:
     return total + first_row * max(0, rows - 1) + _utf8_len(sheet.title) * (2 + rows)
 
 
-def _extract(file_binary: bytes) -> WorkbookModel:
-    workbook = load_workbook(io.BytesIO(file_binary), data_only=True)
+def _extract(file_binary: bytes | str) -> WorkbookModel:
+    with _opened(file_binary) as stream:
+        return _extract_stream(stream)
+
+
+def _extract_stream(file_binary: IO[bytes]) -> WorkbookModel:
+    workbook = load_workbook(file_binary, data_only=True)
     try:
         table: list[tuple] = []
         index: dict[tuple, int] = {}
@@ -796,13 +812,16 @@ def _cpu_limited(max_seconds: float | None) -> Iterator[None]:
 
 
 def load_workbook_model(
-    file_binary: bytes,
+    file_binary: bytes | str,
     limit_bytes: int,
     max_xml_bytes: int,
     max_text_bytes: int | None = None,
     max_seconds: float | None = None,
 ) -> WorkbookModel:
     """Load a workbook and return its compact model, growing by at most *limit_bytes*.
+
+    *file_binary* is the workbook's bytes, or the path of a file on disk (a record's spool file): the job then
+    carries the path and the worker reads the file as the loader asks.
 
     Runs in a worker process (``parse_pool``). Raises ``WorkbookRefused``
     (``too_large`` when the load needed more than the allowance, the decompressed

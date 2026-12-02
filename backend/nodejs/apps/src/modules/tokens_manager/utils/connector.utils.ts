@@ -26,6 +26,7 @@ import {
   NotFoundError,
 } from '../../../libs/errors/http.errors';
 import {
+  BackendCallOptions,
   handleBackendError as mapBackendError,
   retryAfterToSeconds,
   SERVICE_UNAVAILABLE_MESSAGE,
@@ -41,8 +42,11 @@ export { retryAfterToSeconds, SERVICE_UNAVAILABLE_MESSAGE };
  * to a getter, and the suites for the modules that call this replace the
  * property with a stub.
  */
-export const handleBackendError = (error: unknown, operation: string): Error =>
-  mapBackendError(error, operation);
+export const handleBackendError = (
+  error: unknown,
+  operation: string,
+  options?: BackendCallOptions,
+): Error => mapBackendError(error, operation, options);
 
 /**
  * Names the connector (and record) a request is about on every line it writes: the service call

@@ -7,7 +7,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import mongoose from 'mongoose';
 import { UserController, USER_DELETE_NOT_RECORDED, USER_PROMOTED_DURING_DELETE, isValidEmail } from '../../../../src/modules/user_management/controller/users.controller';
-import { BadRequestError, ConflictError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors';
+import { BadRequestError, ConflictError, NotFoundError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema';
@@ -3230,7 +3230,7 @@ describe('UserController', () => {
   });
 
   describe('resendInvite (additional)', () => {
-    it('should call next with UnauthorizedError when user not found in DB', async () => {
+    it('should call next with NotFoundError when the target user is not in the org', async () => {
       req.params.id = '507f1f77bcf86cd799439011';
 
       sinon.stub(Org, 'findOne').resolves({ _id: req.user.orgId, registeredName: 'Test Org' } as any);
@@ -3240,7 +3240,8 @@ describe('UserController', () => {
 
       expect(next.calledOnce).to.be.true;
       const error = next.firstCall.args[0];
-      expect(error.message).to.equal('Error getting the user');
+      expect(error).to.be.instanceOf(NotFoundError);
+      expect(error.message).to.equal('User not found');
     });
 
     it('should send invite with password reset link when password auth is enabled', async () => {

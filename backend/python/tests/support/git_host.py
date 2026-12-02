@@ -8,6 +8,7 @@ is the host's own ``git``): enough for the proxy and the git rule, not an isolat
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import subprocess
 from dataclasses import dataclass, field
@@ -33,7 +34,9 @@ GIT_ENV = {
 }
 
 
-def git(*args: str, cwd: Path | None = None, env: Mapping[str, str] | None = None, check: bool = True) -> str:
+def git(*args: str, cwd: Path | None = None, env: Mapping[str, str] | None = None, check: bool = True, timeout: float | None = None) -> str:
+    """One git command. No fixed time limit (pushing a 1.1 GB seed takes minutes on a loaded host): the test's own
+    timeout bounds it; ``timeout`` sets one for a call that wants it."""
     result = subprocess.run(
         ["git", *args],
         cwd=cwd,
@@ -41,7 +44,7 @@ def git(*args: str, cwd: Path | None = None, env: Mapping[str, str] | None = Non
         capture_output=True,
         text=True,
         check=False,
-        timeout=60,
+        timeout=timeout,
     )
     if check and result.returncode != 0:
         raise AssertionError(f"git {' '.join(args)} failed: {result.stderr}")
@@ -90,11 +93,18 @@ class GitHttpHost:
     root: Path
     authorizations: list[str | None] = field(default_factory=list)
     paths: list[str] = field(default_factory=list)
+    # The (inflated) body of every POST, in order: what a fetch asked for (``want`` lines, ``filter``, ``deepen``).
+    bodies: list[bytes] = field(default_factory=list)
     port: int = 0
     # A path prefix -> where a request under it is redirected (302), as a hostile host would send git elsewhere.
     redirects: dict[str, str] = field(default_factory=dict[str, str])
     # Seconds each request waits before it is answered (a host that hangs).
     delay_s: float = 0.0
+    # A path prefix -> the status and body every request under it is answered with (a host that refuses: 401, 403, 404,
+    # 429, 500). ``fail_after`` lets that many requests under the prefix through first (a host that fails mid-run).
+    faults: dict[str, tuple[int, bytes]] = field(default_factory=dict[str, tuple[int, bytes]])
+    fail_after: int = 0
+    _fault_seen: int = 0
     _runner: web.AppRunner | None = None
 
     async def start(self, host: str = "127.0.0.1", *, tls: ssl.SSLContext | None = None) -> str:
@@ -117,10 +127,17 @@ class GitHttpHost:
         self.paths.append(request.path_qs)
         if self.delay_s:
             await asyncio.sleep(self.delay_s)
+        for prefix, (status, text) in self.faults.items():
+            if request.path.startswith(prefix):
+                self._fault_seen += 1
+                if self._fault_seen > self.fail_after:
+                    return web.Response(status=status, body=text)
         for prefix, location in self.redirects.items():
             if request.path.startswith(prefix):
                 return web.Response(status=302, headers={"Location": location})
         body = await request.read()
+        if request.method == "POST":
+            self.bodies.append(body)
         env = {
             "PATH": os.environ["PATH"],
             "GIT_PROJECT_ROOT": str(self.root),
@@ -134,26 +151,55 @@ class GitHttpHost:
             "CONTENT_TYPE": request.headers.get("Content-Type", ""),
             "CONTENT_LENGTH": str(len(body)),
         }
-        if "Content-Encoding" in request.headers:
-            env["HTTP_CONTENT_ENCODING"] = request.headers["Content-Encoding"]
+        # aiohttp has already inflated a gzip request body (git gzips a POST over its buffer, as a fetch of many wants
+        # is): passing the header on would make http-backend inflate it a second time ("incorrect header check").
         if "Git-Protocol" in request.headers:
             env["GIT_PROTOCOL"] = request.headers["Git-Protocol"]
         process = await asyncio.create_subprocess_exec(
             "git", "http-backend", env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE
         )
-        out, _ = await process.communicate(body)
-        head, _, payload = out.partition(b"\r\n\r\n")
-        if not _ and b"\n\n" in out:
-            head, _, payload = out.partition(b"\n\n")
-        status = 200
-        headers: dict[str, str] = {}
-        for line in head.decode("latin-1").splitlines():
-            key, _, value = line.partition(":")
-            if key.lower() == "status":
-                status = int(value.strip().split(" ", 1)[0])
-            elif key:
-                headers[key.strip()] = value.strip()
-        return web.Response(status=status, body=payload, headers=headers)
+        try:
+            assert process.stdin is not None and process.stdout is not None
+            process.stdin.write(body)
+            process.stdin.close()
+            # The CGI answer is streamed as http-backend produces it, like a real host: a client then sees the server's
+            # progress and the pack as they come, and not nothing for the whole build of a large pack.
+            buffered = b""
+            while b"\r\n\r\n" not in buffered and b"\n\n" not in buffered:
+                chunk = await process.stdout.read(65536)
+                if not chunk:
+                    break
+                buffered += chunk
+            sep = b"\r\n\r\n" if b"\r\n\r\n" in buffered else b"\n\n"
+            head, _, payload = buffered.partition(sep)
+            status = 200
+            headers: dict[str, str] = {}
+            for line in head.decode("latin-1").splitlines():
+                key, _, value = line.partition(":")
+                if key.lower() == "status":
+                    status = int(value.strip().split(" ", 1)[0])
+                elif key:
+                    headers[key.strip()] = value.strip()
+            response = web.StreamResponse(status=status, headers=headers)
+            await response.prepare(request)
+            if payload:
+                await response.write(payload)
+            while chunk := await process.stdout.read(1 << 20):
+                await response.write(chunk)
+            await process.wait()
+            await response.write_eof()
+            return response
+        finally:
+            # a client that went away (killed for silence, stopped) must not leave http-backend and its pipes behind
+            # Closed first and unconditionally: a handler that is cancelled (the host stops, the client went away) raises out of
+            # the next await and anything after it is skipped. ``close`` also kills a process still running.
+            with contextlib.suppress(Exception):
+                process._transport.close()  # type: ignore[attr-defined]
+            if process.returncode is None:
+                process.kill()
+            with contextlib.suppress(BaseException):  # the reap may be cancelled too: the process is already ended
+                await asyncio.shield(process.wait())
+
 
 
 class _Process:

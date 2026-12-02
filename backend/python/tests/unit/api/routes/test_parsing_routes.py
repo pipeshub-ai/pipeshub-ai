@@ -21,6 +21,7 @@ from app.api.routes.parsing import router as parsing_router
 from app.models.blocks import BlocksContainer
 from app.services.base_client import ServiceCallError
 from app.services.docling.client import DoclingNotServing, DoclingUnavailableError
+from app.services.llm_gateway.gateway import ProviderUnavailableError
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
@@ -39,6 +40,7 @@ from app.services.parsing.registry import ParserRegistry
 from app.services.resource_governor import Pool, ResourceGovernor
 from app.services.resource_governor.models import ResourceSnapshot
 from app.utils.error_class import log_failure
+from app.utils.llm import LLMUnavailableError
 from tests.support.log_capture import assert_text_free, failure_line
 from tests.support.provider_errors import SENTINELS, openai_error
 from tests.support.settle import settle
@@ -942,6 +944,32 @@ def test_an_older_indexer_reads_the_docling_outage_answer_as_a_transient_failure
     )
 
     assert MessageErrorClassifier.classify_by_exception(older) == MessageErrorType.TRANSIENT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outage",
+    [ProviderUnavailableError("p could not serve the call", provider="p"), LLMUnavailableError("could not serve")],
+    ids=["gateway_outage", "base_outage_type"],
+)
+async def test_a_model_outage_during_ocr_is_answered_once_and_not_charged_to_the_parsing_breaker(
+    outage: LLMUnavailableError,
+) -> None:
+    """VLM OCR in the parsing service meets a provider that could not serve. As a 500 the client re-sent the whole parse
+    (its model calls too) and charged the parsing breaker, which, open, fails every parse of every file type."""
+    parser = MagicMock()
+    parser.parse = AsyncMock(side_effect=outage)
+    statuses: list[int] = []
+    client = _indexer_client(parser, statuses)
+
+    for _ in range(client.circuit_breaker.failure_threshold + 1):
+        _, raised = await _indexer_parses(parser, client)
+        assert isinstance(raised, ParsingClientError) and raised.code == ParseErrorCode.PARSE_BACKPRESSURE
+        assert not isinstance(raised, RequeueWithoutAttempt)  # counted against its attempts, unlike a Docling wait
+        assert MessageErrorClassifier.classify_by_exception(raised) == MessageErrorType.TRANSIENT
+
+    assert statuses == [424] * (client.circuit_breaker.failure_threshold + 1)
+    assert not client.circuit_breaker.is_open
 
 
 def _parsing_answers(*answers: Response) -> ParsingClient:

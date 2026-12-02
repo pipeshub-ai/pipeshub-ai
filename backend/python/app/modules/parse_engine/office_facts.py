@@ -43,9 +43,16 @@ def _area(match: re.Match[bytes]) -> int:
     return min(_MAX_CELLS, cols * rows)
 
 
-def _entry_count(content: bytes) -> int | None:
-    """The entry count in the end-of-central-directory record, read before the directory itself is parsed."""
-    tail = content[-(65535 + 22):]
+def _entry_count(content: bytes | str) -> int | None:
+    """The entry count in the end-of-central-directory record, read before the directory itself is parsed.
+    A ``str`` is the path of the file: only its last 64 KiB are read."""
+    if isinstance(content, str):
+        with open(content, "rb") as f:
+            size = f.seek(0, io.SEEK_END)
+            f.seek(max(0, size - (65535 + 22)))
+            tail = f.read()
+    else:
+        tail = content[-(65535 + 22):]
     at = tail.rfind(b"PK\x05\x06")
     if at < 0 or len(tail) - at < 22:
         return None
@@ -54,8 +61,9 @@ def _entry_count(content: bytes) -> int | None:
     return int.from_bytes(tail[at + 10:at + 12], "little")
 
 
-def office_facts(content: bytes) -> OfficeFacts:
-    """The facts of a docx, pptx or xlsx package; empty when it cannot be read this way.
+def office_facts(content: bytes | str) -> OfficeFacts:
+    """The facts of a docx, pptx or xlsx package (its bytes, or the path of the file); empty when it cannot be read
+    this way.
 
     Any failure (a bad zip, a damaged member, a stream that does not inflate) is no facts: the size prior stands.
     """
@@ -63,7 +71,7 @@ def office_facts(content: bytes) -> OfficeFacts:
     if count is None or count > _MAX_MEMBERS:
         return OfficeFacts()  # refused before one ZipInfo is built
     try:
-        with zipfile.ZipFile(io.BytesIO(content)) as zf:
+        with zipfile.ZipFile(io.BytesIO(content) if isinstance(content, bytes) else content) as zf:
             names = {i.filename for i in zf.infolist()}
             if "xl/workbook.xml" in names:
                 total = 0

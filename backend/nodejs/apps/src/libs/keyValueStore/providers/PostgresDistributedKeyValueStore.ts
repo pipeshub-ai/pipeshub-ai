@@ -6,7 +6,12 @@ import {
 import { Logger } from '../../services/logger.service';
 import { ensurePgRuntime } from '../../db/runtime-boot';
 import { PgListener, listenUrl } from '../../db/listen';
-import type { Tx } from '../../db/uow';
+import { activeUnit, type Tx, type UowResult } from '../../db/uow';
+import {
+  DeadlockDetected,
+  LockNotAvailable,
+  SerializationFailure,
+} from '../../db/errors';
 import { kvKeyBindsOrg } from '../../../edition';
 
 export const KV_CHANNEL = 'pipeshub_kv_changed';
@@ -36,12 +41,16 @@ export class PostgresDistributedKeyValueStore<
   /**
    * `key` (for a listing, its prefix) decides the org the unit binds: the ambient one when the edition says the key is its, else none.
    * `null` is a unit that touches no entry (notify, health): always unbound, whatever the edition claims.
+   * A unit already open in this async context (a control-plane write applying its effects) is joined instead: a unit cannot
+   * start inside another, and the entry then commits or rolls back with the caller's write.
    */
   private async unit<R>(
     write: boolean,
     key: string | null,
     fn: (tx: Tx) => Promise<R>,
   ): Promise<R> {
+    const open = activeUnit();
+    if (open) return fn(open);
     const opts =
       key !== null && kvKeyBindsOrg(key) ? { write } : { preOrg: true, write };
     return ensurePgRuntime().withUow(opts, async (tx) => {
@@ -49,7 +58,7 @@ export class PostgresDistributedKeyValueStore<
       if (write && Date.now() - this.lastPurge > PURGE_EVERY_MS) {
         this.lastPurge = Date.now();
         await tx.query(
-          '/* pipeshub:kv.purge */ DELETE FROM platform.kv_entries WHERE key IN (SELECT key FROM platform.kv_entries WHERE expires_at <= now() LIMIT 1000)',
+          '/* pipeshub:kv.purge */ DELETE FROM platform.kv_entries WHERE key IN (SELECT key FROM platform.kv_entries WHERE expires_at <= statement_timestamp() LIMIT 1000)',
         );
       }
       return out;
@@ -62,7 +71,7 @@ export class PostgresDistributedKeyValueStore<
         // an expired row counts as absent: only a dead row may be replaced
         `/* pipeshub:kv.setnx */ INSERT INTO platform.kv_entries (key, value, updated_at) VALUES ($1, $2, now())
          ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = NULL, updated_at = now()
-         WHERE platform.kv_entries.expires_at <= now() RETURNING true AS ok`,
+         WHERE platform.kv_entries.expires_at <= statement_timestamp() RETURNING true AS ok`,
         [key, this.serializer(value)],
       ),
     );
@@ -76,7 +85,7 @@ export class PostgresDistributedKeyValueStore<
       tx.query(
         // like SET XX without EX: the new value carries no expiry
         `/* pipeshub:kv.update */ UPDATE platform.kv_entries SET value = $2, expires_at = NULL, updated_at = now()
-         WHERE key = $1 AND (expires_at IS NULL OR expires_at > now()) RETURNING true AS ok`,
+         WHERE key = $1 AND (expires_at IS NULL OR expires_at > statement_timestamp()) RETURNING true AS ok`,
         [key, this.serializer(value)],
       ),
     );
@@ -88,7 +97,7 @@ export class PostgresDistributedKeyValueStore<
   async getKey(key: string): Promise<T | null> {
     const r = await this.unit(false, key, (tx) =>
       tx.query<{ value: Buffer }>(
-        '/* pipeshub:kv.get */ SELECT value FROM platform.kv_entries WHERE key = $1 AND (expires_at IS NULL OR expires_at > now())',
+        '/* pipeshub:kv.get */ SELECT value FROM platform.kv_entries WHERE key = $1 AND (expires_at IS NULL OR expires_at > statement_timestamp())',
         [key],
       ),
     );
@@ -110,7 +119,7 @@ export class PostgresDistributedKeyValueStore<
     const r = await this.unit(false, prefix, (tx) =>
       tx.query<{ key: string }>(
         `/* pipeshub:kv.range */ SELECT key FROM platform.kv_entries
-         WHERE starts_with(key, $1) AND (expires_at IS NULL OR expires_at > now()) ORDER BY key`,
+         WHERE starts_with(key, $1) AND (expires_at IS NULL OR expires_at > statement_timestamp()) ORDER BY key`,
         [prefix],
       ),
     );
@@ -134,6 +143,19 @@ export class PostgresDistributedKeyValueStore<
   }
 
   private notifyWatchers(key: string, value: T | null): void {
+    // a write in the caller's unit is announced only once that unit commits, and outside it
+    const open = activeUnit();
+    if (open) {
+      // the value as written: a caller that changes its object before the commit does not change what watchers see
+      const written = value === null ? null : this.serializer(value);
+      open.afterCommit(() =>
+        this.notifyWatchers(
+          key,
+          written === null ? null : this.deserializer(written),
+        ),
+      );
+      return;
+    }
     for (const cb of this.watchers.get(key) ?? []) {
       try {
         cb(value);
@@ -151,26 +173,40 @@ export class PostgresDistributedKeyValueStore<
     expectedValue: T | null,
     newValue: T,
   ): Promise<boolean> {
+    const joined = activeUnit() !== undefined;
     try {
       const next = this.serializer(newValue);
-      const r = await this.unit(true, key, (tx) =>
-        expectedValue === null
-          ? tx.query(
-              `/* pipeshub:kv.casnew */ INSERT INTO platform.kv_entries (key, value, updated_at) VALUES ($1, $2, now())
+      const r = await this.unit(true, key, (tx) => {
+        const swap = (): Promise<UowResult> =>
+          expectedValue === null
+            ? tx.query(
+                `/* pipeshub:kv.casnew */ INSERT INTO platform.kv_entries (key, value, updated_at) VALUES ($1, $2, now())
                ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = NULL, updated_at = now()
-               WHERE platform.kv_entries.expires_at <= now() RETURNING true AS ok`,
-              [key, next],
-            )
-          : tx.query(
-              `/* pipeshub:kv.cas */ UPDATE platform.kv_entries SET value = $3, updated_at = now()
-               WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > now()) RETURNING true AS ok`,
-              [key, this.serializer(expectedValue), next],
-            ),
-      );
+               WHERE platform.kv_entries.expires_at <= statement_timestamp() RETURNING true AS ok`,
+                [key, next],
+              )
+            : tx.query(
+                `/* pipeshub:kv.cas */ UPDATE platform.kv_entries SET value = $3, updated_at = now()
+               WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > statement_timestamp()) RETURNING true AS ok`,
+                [key, this.serializer(expectedValue), next],
+              );
+        // in the caller's unit a conflict must undo only this statement, so the caller's transaction stays usable
+        return joined ? tx.savepoint('kv_cas', swap) : swap();
+      });
       if (r.rows.length === 0) return false;
       this.notifyWatchers(key, newValue);
       return true;
     } catch (error) {
+      // in the caller's unit only a lost conflict is `false`; anything else is the caller's to retry or fail
+      if (
+        joined &&
+        !(
+          error instanceof LockNotAvailable ||
+          error instanceof SerializationFailure ||
+          error instanceof DeadlockDetected
+        )
+      )
+        throw error;
       Logger.getInstance().error(
         `Error in compareAndSet for key ${key}:`,
         error,

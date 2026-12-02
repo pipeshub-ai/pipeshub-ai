@@ -172,6 +172,7 @@ import { ToolsetsContainer } from './modules/toolsets/container/toolsets.contain
 import { createToolsetsRouter } from './modules/toolsets/routes/toolsets_routes';
 import { SkillsContainer } from './modules/skills/container/skills.container';
 import { createSkillsRouter } from './modules/skills/routes/skills.routes';
+import { createPromptLibraryRouter } from './modules/prompt_library/routes/prompt.routes';
 import { McpServersContainer } from './modules/mcp_servers/container/mcp_servers.container';
 import { ApiToolsetsContainer } from './modules/api_toolsets/container/api_toolsets.container';
 import { createApiToolsetsRouter } from './modules/api_toolsets/routes/api_toolsets.routes';
@@ -1049,6 +1050,12 @@ export class Application {
 
     // skills routes (Personal Settings > Skills -> Python query service)
     this.app.use('/api/v1/skills', createSkillsRouter(this.skillsContainer));
+
+    // prompt library routes; they need only the AuthMiddleware a container holds
+    this.app.use(
+      '/api/v1/prompt-library',
+      createPromptLibraryRouter(this.skillsContainer),
+    );
 
     // oauth-apps routes — thin proxy to Python connector service
     this.app.use(
