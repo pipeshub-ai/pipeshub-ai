@@ -444,7 +444,12 @@ async def _save_org_instances(
                 rows.append(instance)
             else:
                 rows[at] = instance
-        await _save_config(config_service, _get_instances_path(org_id), rows)
+        path = _get_instances_path(org_id)
+        # A False may be a write whose answer was lost (like delete_config_confirmed): a fresh read decides
+        if not await config_service.set_config(path, rows) and await config_service.get_config(
+            path, use_cache=False, keep_in_cache=False, raise_on_error=True
+        ) != rows:
+            raise RuntimeError(f"The config store did not save {path}")
 
 
 def _get_oauth_config_resolver(request: Request) -> Any | None:
@@ -1971,8 +1976,11 @@ async def delete_toolset_instance(
     if personal is not None:
         await _assert_instance_not_in_use(request, personal)
         try:
-            deleted_credentials_count = await toolset_store.delete_personal_instance(config_service, personal)
-        except RuntimeError as e:
+            deleted_credentials_count = await toolset_store.delete_personal_instance(
+                config_service, personal, user_id=user_context["user_id"]
+            )
+        except Exception as e:
+            raise_if_unavailable(e)
             raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to delete toolset instance. Please try again.") from e
         await sync_capabilities(config_service, current_org_id())
         return {
@@ -2000,13 +2008,15 @@ async def delete_toolset_instance(
     updated = [i for i in instances if i.get("_id") != instance_id]
 
     try:
+        # Sign-ins before the list: a delete that can't remove them all keeps the instance listed, so it can be sent again
+        deleted_credentials_count = await toolset_store.delete_instance_credentials(
+            config_service, instance, user_id=user_context["user_id"]
+        )
         await _save_org_instances(org_id, instances, updated, config_service)
     except Exception as e:
         raise_if_unavailable(e)
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to delete toolset instance. Please try again.") from e
 
-    # Sign-ins go after the agent check and after the save, so a refused delete leaves a still-listed instance's users signed in
-    deleted_credentials_count = await toolset_store.delete_instance_credentials(config_service, instance_id)
     await toolset_store.delete_instance_rules(config_service, instance_id)
 
     message = "Toolset instance deleted successfully."
@@ -3493,10 +3503,10 @@ async def _resolve_agent_with_permission(
     try:
         user = await get_user_or_503(graph_provider, user_id)
         if not user:
-            raise HTTPException(status_code=HttpStatusCode.UNAUTHORIZED.value, detail="User not found.")
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="User not found.")
         user_doc_key = user.get("_key") or user.get("id")
         if not user_doc_key:
-            raise HTTPException(status_code=HttpStatusCode.UNAUTHORIZED.value, detail="User record is malformed.")
+            raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="User record is malformed.")
 
         # check_agent_permission(agent_id, user_id, org_id) — correct positional order
         perm = await graph_provider.check_agent_permission(agent_key, user_doc_key, org_id)
