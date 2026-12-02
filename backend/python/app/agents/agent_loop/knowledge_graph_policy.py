@@ -145,10 +145,9 @@ async def decide_knowledge_graph_policy(tool_state: MutableMapping[str, Any]) ->
     decided = tool_state.get(KNOWLEDGE_GRAPH_POLICY_STATE_KEY)
     if isinstance(decided, KnowledgeGraphPolicy):
         return decided
-    org_id = tool_state.get("org_id")
-    flags = await knowledge_graph_flags(
-        tool_state.get("config_service"), org_id=org_id if isinstance(org_id, str) and org_id else _org_for_log(),
-    )
+    # The org whose last good read may answer a failed one: the bound context's,
+    # never a payload's. Unbound, a failed read has nothing to fall back on.
+    flags = await knowledge_graph_flags(tool_state.get("config_service"), org_id=org_context.bound_org_id())
     policy = KnowledgeGraphPolicy.from_flags(
         tools=flags.tools,
         people_and_companies=flags.people_and_companies,

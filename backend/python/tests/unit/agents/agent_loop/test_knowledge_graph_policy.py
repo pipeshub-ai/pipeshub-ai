@@ -155,9 +155,18 @@ class TestDecision:
         # The org turned the tools off: the outage must not bring them back; and an org that had them on keeps them.
         for saved, mode in ((_flags(False, True), KnowledgeGraphMode.OFF), (_flags(True, False), KnowledgeGraphMode.TAXONOMY)):
             platform_settings.reset_last_read_knowledge_graph_flags()
-            await decide_knowledge_graph_policy({"config_service": _Settings(saved), "org_id": "org-1"})
-            down: dict[str, Any] = {"config_service": _Settings(fail=True), "org_id": "org-1"}
-            assert (await decide_knowledge_graph_policy(down)).mode is mode
+            with org_context.for_org("org-1", job="test"):
+                await decide_knowledge_graph_policy({"config_service": _Settings(saved)})
+                down: dict[str, Any] = {"config_service": _Settings(fail=True)}
+                assert (await decide_knowledge_graph_policy(down)).mode is mode
+
+    async def test_a_payload_org_id_never_picks_the_last_read(self) -> None:
+        # Only the bound org may answer a failed read: a payload naming another org gets the closed policy.
+        platform_settings.reset_last_read_knowledge_graph_flags()
+        with org_context.for_org("org-1", job="test"):
+            await decide_knowledge_graph_policy({"config_service": _Settings(_flags(True, True))})
+        down: dict[str, Any] = {"config_service": _Settings(fail=True), "org_id": "org-1"}
+        assert (await decide_knowledge_graph_policy(down)).mode is KnowledgeGraphMode.OFF
 
     async def test_no_config_service_turns_the_tools_off_rather_than_answering_the_release_defaults(self) -> None:
         policy = await decide_knowledge_graph_policy({"org_id": "org-1"})
