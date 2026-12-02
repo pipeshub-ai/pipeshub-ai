@@ -285,7 +285,6 @@ async def _routed_as(
 ])
 @pytest.mark.parametrize(("ext", "content"), [
     ("json", b'{\n  "b": 1,\n  "a": 2\n}\n'), ("yaml", b"b: 1\n# kept\na: 2\n"), ("yml", b"b: 1\n"), ("txt", b"a note\n * star\n"),
-    ("idl", b"interface A {\n * x\n};\n"),
 ])
 async def test_a_repository_data_or_text_file_takes_the_lines_route_whatever_its_stored_mime_and_record_type(
     connector: str, record_type: str, ext: str, content: bytes, service: str,
@@ -344,3 +343,10 @@ async def test_a_repository_lines_file_is_indexed_while_the_parsing_circuit_is_o
             else:
                 await _drain(events)
                 processor.process_plain_text_document.assert_called_once()
+
+
+@pytest.mark.parametrize("connector", ["GITHUB", "GITLAB"])
+async def test_a_repository_line_span_source_is_read_by_the_code_reader_not_the_lines_reader(connector: str) -> None:
+    """An .idl has a line-span language, so it is code with no symbols (as the registry says), not a data or text file."""
+    routed = await _routed_as("CODE_FILE", "idl", "text/plain", connector, b"interface A {\n * x\n};\n")
+    assert routed == ["process_code_document"]
