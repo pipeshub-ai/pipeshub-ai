@@ -41,7 +41,8 @@ class SlackWorkspacePermissionsMixin:
         """
         if await self._copies_no_source_access():
             return
-        if getattr(self, "_users_read_failed", False):
+        listing = getattr(self, "_user_listing", None)
+        if getattr(self, "_users_read_failed", False) or (listing is not None and listing.is_cut):
             # Written from a short user list, the role would drop every member
             # not yet read, and with it their access to every public channel.
             self.logger.warning("User list was not read in full; workspace role left as it is")

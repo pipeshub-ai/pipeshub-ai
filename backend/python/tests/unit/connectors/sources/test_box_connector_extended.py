@@ -17,6 +17,7 @@ from app.connectors.sources.box.connector import (
 )
 from app.models.entities import AppUser, AppUserGroup, RecordGroup, RecordGroupType, RecordType
 from app.models.permission import EntityType, Permission, PermissionType
+from app.sources.client.box.box import BoxResponse
 
 
 # ---------------------------------------------------------------------------
@@ -61,6 +62,8 @@ def _make_connector():
     data_entities_processor.on_user_group_deleted = AsyncMock()
     data_entities_processor.get_all_active_users = AsyncMock(return_value=[])
     data_entities_processor.get_all_app_users = AsyncMock(return_value=[])
+    data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+    data_entities_processor.withdraw_app_user_access = AsyncMock()
     data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
     data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=None)
     data_entities_processor.get_app_user_by_email = AsyncMock(return_value=None)
@@ -264,7 +267,7 @@ class TestGetPermissions:
                 },
             )
         )
-        perms = await connector._get_permissions("f1", "file")
+        perms = await connector._get_permissions("f1", "file", ds=connector.data_source)
         assert len(perms) == 1
         assert perms[0].type == PermissionType.WRITE
 
@@ -285,7 +288,7 @@ class TestGetPermissions:
                 },
             )
         )
-        perms = await connector._get_permissions("d1", "folder")
+        perms = await connector._get_permissions("d1", "folder", ds=connector.data_source)
         assert len(perms) == 1
         assert perms[0].type == PermissionType.OWNER
 
@@ -306,7 +309,7 @@ class TestGetPermissions:
                 },
             )
         )
-        perms = await connector._get_permissions("f1", "file")
+        perms = await connector._get_permissions("f1", "file", ds=connector.data_source)
         assert len(perms) == 1
         assert perms[0].entity_type == EntityType.GROUP
 
@@ -315,9 +318,9 @@ class TestGetPermissions:
         connector = _make_connector()
         connector.data_source = MagicMock()
         connector.data_source.collaborations_get_file_collaborations = AsyncMock(
-            return_value=_make_box_response(success=False, error="404 Not Found")
+            return_value=BoxResponse(success=False, error="404 Not Found", status=404)
         )
-        perms = await connector._get_permissions("f1", "file")
+        perms = await connector._get_permissions("f1", "file", ds=connector.data_source)
         assert perms is None
         assert connector._read_complete is True
 
@@ -338,7 +341,7 @@ class TestGetPermissions:
                 },
             )
         )
-        perms = await connector._get_permissions("f1", "file")
+        perms = await connector._get_permissions("f1", "file", ds=connector.data_source)
         assert perms == []
 
     @pytest.mark.asyncio
@@ -358,7 +361,7 @@ class TestGetPermissions:
                 },
             )
         )
-        perms = await connector._get_permissions("f1", "file")
+        perms = await connector._get_permissions("f1", "file", ds=connector.data_source)
         assert perms[0].type == PermissionType.WRITE
 
 
@@ -378,7 +381,7 @@ class TestProcessBoxEntry:
         connector.indexing_filters = FilterCollection()
 
         entry = _make_box_entry()
-        result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1")
+        result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1", ds=connector.data_source)
         assert result is not None
         assert result.is_new is True
         assert result.record.record_type == RecordType.FILE
@@ -394,7 +397,7 @@ class TestProcessBoxEntry:
         connector.indexing_filters = FilterCollection()
 
         entry = _make_box_entry(entry_type="folder", name="MyFolder")
-        result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1")
+        result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1", ds=connector.data_source)
         assert result is not None
         assert result.record.mime_type == MimeTypes.FOLDER.value
 
@@ -404,7 +407,7 @@ class TestProcessBoxEntry:
         connector.sync_filters = FilterCollection()
         connector.indexing_filters = FilterCollection()
         entry = {"type": "file", "name": "test.pdf"}
-        result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1")
+        result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1", ds=connector.data_source)
         assert result is None
 
     @pytest.mark.asyncio
@@ -413,11 +416,11 @@ class TestProcessBoxEntry:
         connector.sync_filters = FilterCollection()
         connector.indexing_filters = FilterCollection()
         entry = {"type": "file", "id": "f1"}
-        result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1")
+        result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1", ds=connector.data_source)
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_shared_link_company(self):
+    async def test_shared_link_company_grants_no_one(self):
         connector = _make_connector()
         connector.data_source = MagicMock()
         connector.data_source.collaborations_get_file_collaborations = AsyncMock(
@@ -427,9 +430,9 @@ class TestProcessBoxEntry:
         connector.indexing_filters = FilterCollection()
 
         entry = _make_box_entry(shared_link={"access": "company"})
-        result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1")
+        result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1", ds=connector.data_source)
         assert result is not None
-        assert [(p.external_id, p.entity_type) for p in result.new_permissions] == [("org-box-1", EntityType.ORG)]
+        assert result.new_permissions == []
 
     @pytest.mark.asyncio
     async def test_shared_link_open(self):
@@ -442,7 +445,7 @@ class TestProcessBoxEntry:
         connector.indexing_filters = FilterCollection()
 
         entry = _make_box_entry(shared_link={"access": "open"})
-        result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1")
+        result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1", ds=connector.data_source)
         assert result is not None
         assert result.new_permissions == []
 
@@ -462,7 +465,7 @@ class TestProcessBoxEntry:
         connector.indexing_filters = FilterCollection()
 
         entry = _make_box_entry()
-        result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1")
+        result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1", ds=connector.data_source)
         assert result is not None
         assert result.is_new is False
         assert result.is_updated is True
@@ -478,7 +481,7 @@ class TestProcessBoxEntry:
         connector.indexing_filters = FilterCollection()
 
         entry = _make_box_entry(owned_by={"id": "other-user"})
-        result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1")
+        result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1", ds=connector.data_source)
         assert result is not None
         assert result.record.shared_with_me_record_group_ids == ["0S:user@test.com"]
 
@@ -693,7 +696,8 @@ class TestProcessBoxItemsGenerator:
         entries = [_make_box_entry(entry_id="f1"), _make_box_entry(entry_id="f2", name="file2.txt")]
         results = []
         async for file_record, permissions, update in connector._process_box_items_generator(
-            entries, "user1", "user@test.com", "rg-1"
+            entries, "user1", "user@test.com", "rg-1",
+            ds=connector.data_source,
         ):
             results.append((file_record, permissions, update))
         assert len(results) == 2
@@ -702,22 +706,3 @@ class TestProcessBoxItemsGenerator:
 # ---------------------------------------------------------------------------
 # Tests: _remove_user_access_from_folder_recursively
 # ---------------------------------------------------------------------------
-
-class TestRemoveUserAccessRecursively:
-    @pytest.mark.asyncio
-    async def test_removes_access(self):
-        connector = _make_connector()
-        connector.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[])
-
-        await connector._remove_user_access_from_folder_recursively("folder-1", "user-1")
-        connector.data_entities_processor.remove_user_access_to_record.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_handles_children(self):
-        connector = _make_connector()
-        child = MagicMock()
-        child.external_record_id = "child-1"
-        connector.data_entities_processor.get_records_by_parent = AsyncMock(side_effect=[[child], []])
-
-        await connector._remove_user_access_from_folder_recursively("folder-1", "user-1")
-        assert connector.data_entities_processor.remove_user_access_to_record.call_count == 2

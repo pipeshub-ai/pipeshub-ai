@@ -29,18 +29,18 @@ def _connector(*, gated: bool) -> object:
 # Every gated method the free connector calls, and what it gets back when the gate holds.
 ENTRY_POINTS = [
     # The same answer as an item with no collaborators of its own: the record is written, the processor keeps its grants.
-    ("_get_permissions", ("file-1", "file"), []),
-    ("_sync_user_groups", (), None),
-    ("_remove_user_access_from_folder_recursively", ("folder-1", "user-1"), None),
+    ("_get_permissions", ("file-1", "file"), True, []),
+    ("_sync_user_groups", (), False, None),
 ]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("name", "args", "expected"), ENTRY_POINTS, ids=[e[0] for e in ENTRY_POINTS])
-async def test_gated_connector_reads_nothing_from_box(name: str, args: tuple, expected: object) -> None:
+@pytest.mark.parametrize(("name", "args", "with_ds", "expected"), ENTRY_POINTS, ids=[e[0] for e in ENTRY_POINTS])
+async def test_gated_connector_reads_nothing_from_box(name: str, args: tuple, with_ds: bool, expected: object) -> None:
     connector = _connector(gated=True)
+    kwargs = {"ds": connector.data_source} if with_ds else {}
 
-    assert await getattr(connector, name)(*args) == expected
+    assert await getattr(connector, name)(*args, **kwargs) == expected
 
     connector.data_entities_processor.skips_permission_writes.assert_awaited_with("connector-1")
     assert connector.data_source.method_calls == []
@@ -52,13 +52,11 @@ async def test_gated_connector_reads_nothing_from_box(name: str, args: tuple, ex
 @pytest.mark.asyncio
 async def test_licensed_connector_still_reads_collaborators() -> None:
     connector = _connector(gated=False)
-    connector.data_source.collaborations_get_file_collaborations = AsyncMock(
-        return_value=MagicMock(success=False, error="500 down")
-    )
+    connector._read_entry_acl = AsyncMock(return_value=MagicMock(complete=False))
 
-    assert await connector._get_permissions("file-1", "file") is None
+    assert await connector._get_permissions("file-1", "file", ds=connector.data_source) is None
 
-    connector.data_source.collaborations_get_file_collaborations.assert_awaited_once_with(file_id="file-1", marker=None)
+    connector._read_entry_acl.assert_awaited_once_with({"id": "file-1", "type": "file"}, ds=connector.data_source)
 
 
 def test_the_connector_takes_its_permission_reading_from_ee() -> None:

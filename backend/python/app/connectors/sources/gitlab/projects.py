@@ -305,10 +305,11 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                     # Unreadable for now is not gone: the stored group and its grants stay.
                     continue
             if not group_res.success or not group_res.data:
-                creator_permission = c.creator_user_permission()
+                creator_permission = c.creator_token_view_permission()
                 if creator_permission is None:
                     self.logger.error(
-                        "GitLab group %s not found/inaccessible (%s) and no creator identity; "
+                        "GitLab group %s not found/inaccessible (%s) and no creator to grant it to "
+                        "(no creator identity, or a creator with their own GitLab account); "
                         "child projects will be orphaned in the browse view.",
                         group_path, group_res.error,
                     )
@@ -434,11 +435,12 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
         Called when ``list_project_members_all`` fails or returns empty.
         """
         c = self.c
-        creator_permission = c.creator_user_permission()
+        creator_permission = c.creator_token_view_permission()
         if creator_permission is None:
             self.logger.error(
-                "Cannot fall back to creator-only permissions for project %s (%s): "
-                "no creator identity. Downstream records on this project will not be ingested.",
+                "Cannot fall back to creator-only permissions for project %s (%s): no creator to "
+                "grant it to (no creator identity, or a creator with their own GitLab account). "
+                "Downstream records on this project will not be ingested.",
                 project.id, project.path_with_namespace,
             )
             return
