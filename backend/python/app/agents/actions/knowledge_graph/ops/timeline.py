@@ -57,7 +57,10 @@ from app.agent_loop_lib.hooks.middleware.builtin.budget_reduction import (
     DEFAULT_MAX_RESULT_CHARS,
 )
 from app.agents.actions.knowledge_graph.ops import INVALID_CALL
-from app.agents.actions.knowledge_graph.ops.entity_filters import merge_filter_groups, remember_trail_groups
+from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    merge_filter_groups,
+    remember_trail_groups,
+)
 from app.agents.actions.knowledge_graph.ops.entity_records import (
     resolve_entity_virtual_ids,
 )
