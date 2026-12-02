@@ -2335,7 +2335,13 @@ export class PgConversationRepository
       );
     return inUnit(tx, { write: true }, (k) => {
       assertOrg(k, orgId);
-      return this.insertMessages(k, oid, msgs, opts?.sealed);
+      return this.insertMessages(
+        k,
+        oid,
+        msgs,
+        opts?.sealed,
+        opts?.keepActivity !== true,
+      );
     });
   }
 

@@ -305,6 +305,8 @@ export interface SessionDetailDto {
 /** How a row write treats the rows it is given: `sealed` rows already carry their version and label (`sealAnswerForStorage`). */
 export interface RowWriteOptions {
   sealed?: boolean;
+  /** An append leaves the session's activity as it is (rows copied into a session that set its own). */
+  keepActivity?: boolean;
 }
 
 /** A turn's terminal write to its session: only the fields present are written. */

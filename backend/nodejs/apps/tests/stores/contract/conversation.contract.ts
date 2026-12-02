@@ -1212,6 +1212,15 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(edited!.changeRev).to.be.greaterThan(replaced!.changeRev as number);
     });
 
+    it('appendMessages moves the session\'s activity, unless told to keep it', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user, { lastActivityAt: 99 });
+      await repo.appendMessages(s._id, org, [botMsg('kept')], undefined, { keepActivity: true });
+      expect((await repo.findById(s._id))!.lastActivityAt).to.equal(99);
+      await repo.appendMessages(s._id, org, [botMsg('moved')]);
+      expect((await repo.findById(s._id))!.lastActivityAt).to.be.greaterThan(99);
+    });
+
     it('replaceMessage never writes over a retired row', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);

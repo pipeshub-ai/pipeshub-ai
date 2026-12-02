@@ -1695,7 +1695,14 @@ export class MongoConversationRepository implements ConversationRepository {
     tx?: Tx,
     opts?: RowWriteOptions,
   ): Promise<MessageDto[]> {
-    return rows.appendRows(sessionId, orgId, messages, tx, opts?.sealed);
+    return rows.appendRows(
+      sessionId,
+      orgId,
+      messages,
+      tx,
+      opts?.sealed,
+      opts?.keepActivity !== true,
+    );
   }
 
   async replaceMessage(
