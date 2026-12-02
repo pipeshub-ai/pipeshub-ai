@@ -230,3 +230,30 @@ async def test_a_repository_file_the_lines_route_would_take_is_skipped_when_too_
         )))
     assert [cause for cause, _ in skipped] == ["too_large" if why == "too_large" else "binary"]
     processor.process_plain_text_document.assert_not_called()
+
+
+@pytest.mark.parametrize("content", ['{"a": 1}\n' * 400, "\x00\x01\x02" * 100], ids=["too_large", "binary"])
+async def test_a_repository_file_that_arrives_as_text_is_held_to_the_same_limits(monkeypatch: pytest.MonkeyPatch, content: str) -> None:
+    from app.modules.parsers.code_parser import engine
+
+    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 1024)
+    ep, _, processor, gp = _make_event_processor()
+    gp.get_document.return_value = {"_key": "rec-1", "recordType": "FILE", "connectorName": "GITHUB"}
+    skipped: list[str] = []
+
+    async def skip(_n: str, _r: str, _s: int, cause: str, _reason: str | None, **_kw: object):  # noqa: ANN202
+        skipped.append(cause)
+        async for event in _mock_processor_gen():
+            yield event
+
+    for method in _PROCESSORS:
+        setattr(processor, method, MagicMock(side_effect=_mock_processor_gen))
+    processor._skip_code_file = MagicMock(side_effect=skip)
+    processor._mark_record = AsyncMock()
+    with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+                      return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
+        await _drain(ep.on_event(_make_event_payload(
+            extension="json", mime_type="application/json", buffer=content, record_name="a.json", connector_name="GITHUB",
+        )))
+    assert len(skipped) == 1
+    processor.process_plain_text_document.assert_not_called()
