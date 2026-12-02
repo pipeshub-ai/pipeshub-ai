@@ -1583,10 +1583,11 @@ async def _owe_full_sync(
         raise_on_error=True,
     )
     if not owed:
-        logger.error(f"Failed to record the full sync owed to connector {connector_id}")
+        # The registry answers None only when the instance is gone or not the caller's: a store failure raises.
+        logger.info("connector.update.not_found connector_id=%s op=owe_full_sync", connector_id)
         raise HTTPException(
-            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-            detail=action_failed("save this connector's settings"),
+            status_code=HttpStatusCode.NOT_FOUND.value,
+            detail=not_found("This connector"),
         )
 
 
@@ -2266,9 +2267,10 @@ async def convert_buffer_to_pdf_stream(
                 if callable(body_content):
                     body_content = body_content()
                 if not isinstance(body_content, bytes):
+                    logger.error("record_preview_conversion.bad_body record_id=%s body_type=%s", record_id, type(body_content).__name__)
                     raise HTTPException(
                         status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                        detail=f"Response body is not bytes: {type(body_content)}"
+                        detail=action_failed("open this file")
                     )
                 await asyncio.to_thread(f.write, body_content)
             elif hasattr(buffer, 'read'):
@@ -2280,9 +2282,10 @@ async def convert_buffer_to_pdf_stream(
             elif isinstance(buffer, bytes):
                 await asyncio.to_thread(f.write, buffer)
             else:
+                logger.error("record_preview_conversion.bad_buffer record_id=%s buffer_type=%s", record_id, type(buffer).__name__)
                 raise HTTPException(
                     status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                    detail=f"Unsupported buffer type for conversion: {type(buffer)}"
+                    detail=action_failed("open this file")
                 )
 
         # Convert to PDF. One event per converter run: the server-side count of conversions.
@@ -6351,10 +6354,11 @@ async def update_connector_instance_auth_config(
             raise_on_error=True,
         )
         if not updated_instance:
-            logger.error(f"Failed to update {instance.get('name')} connector instance")
+            # Gone or no longer the caller's since the read above: a store failure raises instead.
+            logger.info("connector.update.not_found connector_id=%s op=auth_config", connector_id)
             raise HTTPException(
-                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                detail=f"Failed to update {instance.get('name')} connector instance"
+                status_code=HttpStatusCode.NOT_FOUND.value,
+                detail=not_found("This connector")
             )
 
         return {
@@ -6515,10 +6519,11 @@ async def update_connector_instance_filters_sync_config(
             raise_on_error=True,
         )
         if not updated_instance:
-            logger.error(f"Failed to update {instance.get('name')} connector instance")
+            # Gone or no longer the caller's since the read above: a store failure raises instead.
+            logger.info("connector.update.not_found connector_id=%s op=filters_sync", connector_id)
             raise HTTPException(
-                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                detail=f"Failed to update {instance.get('name')} connector instance"
+                status_code=HttpStatusCode.NOT_FOUND.value,
+                detail=not_found("This connector")
             )
 
         return {
@@ -6960,10 +6965,11 @@ async def update_connector_instance_config(
             raise_on_error=True,
         )
         if not updated_instance:
-            logger.error(f"Failed to update {instance.get('name')} connector instance")
+            # Gone or no longer the caller's since the read above: a store failure raises instead.
+            logger.info("connector.update.not_found connector_id=%s op=config", connector_id)
             raise HTTPException(
-                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                detail=f"Failed to update {instance.get('name')} connector instance"
+                status_code=HttpStatusCode.NOT_FOUND.value,
+                detail=not_found("This connector")
             )
 
         return {
@@ -7091,10 +7097,11 @@ async def update_connector_instance_name(
             ) from e
 
         if not updated:
-            logger.error(f"Failed to update {instance.get('name')} connector instance name")
+            # Gone or no longer the caller's since the read above: a store failure raises instead.
+            logger.info("connector.update.not_found connector_id=%s op=rename", connector_id)
             raise HTTPException(
-                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                detail=f"Failed to update {instance.get('name')} connector instance name"
+                status_code=HttpStatusCode.NOT_FOUND.value,
+                detail=not_found("This connector")
             )
 
         logger.info(f"Updated instance {connector_id} name to '{instance_name}'")
@@ -8998,7 +9005,7 @@ async def _build_and_store_connector(
             logger.error(f"Connector {connector_id} not found in database")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
-                detail=f"Connector {connector_id} not found"
+                detail=not_found("This connector")
             )
         scope = connector_doc.get(ConnectorRequestKeys.SCOPE, ConnectorScope.PERSONAL.value)
         created_by = connector_doc.get("createdBy", "")
@@ -9396,10 +9403,10 @@ async def toggle_connector_instance(
                 raise_on_error=True,
             )
         if not success:
-            logger.error(f"Failed to update {instance.get('name')} connector instance status")
+            logger.info("connector.update.not_found connector_id=%s op=toggle", connector_id)
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
-                detail=f"Failed to update {instance.get('name')} connector instance status"
+                detail=not_found("This connector")
             )
 
         logger.info(f"Successfully toggled connector instance {connector_id} {toggle_type} to {target_status}")

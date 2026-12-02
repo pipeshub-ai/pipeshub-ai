@@ -84,6 +84,7 @@ from app.utils.user_lookup import (
     get_org_or_503,
     get_user_or_503,
 )
+from app.utils.user_messages import action_failed
 
 if TYPE_CHECKING:
     import asyncio
@@ -153,7 +154,8 @@ async def _caller(request: Request, graph_provider: IGraphDBProvider) -> dict[st
     if not user:
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="User not found.")
     if not (user.get("id") or user.get("_key")):
-        raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="User record is malformed.")
+        logger.error("user_access.caller_malformed user_id=%s", user_id)
+        raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("check your access"))
     if not user.get("email"):
         # Grants a per-user sync writes go to the user's email.
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=_NO_EMAIL)

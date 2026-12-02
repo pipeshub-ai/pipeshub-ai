@@ -655,10 +655,8 @@ async def _service_agent_knowledge_user_id(
     bound = bool(binding_user_id)
     identity_key = binding_user_id or agent.get("createdBy")
     if not identity_key:
-        raise HTTPException(
-            status_code=500,
-            detail="Service account agent is missing createdBy; cannot resolve knowledge permissions.",
-        )
+        logger.error("Agent %s has no createdBy, so its knowledge permissions cannot be resolved", agent.get("_key"))
+        raise HTTPException(status_code=500, detail=action_failed("run this agent"))
     # A binding stores the account's `userId`; `createdBy` stores the user node's own key.
     identity_doc = (
         # Scoped to the caller's org: a `userId` can have a row in more than one org.
@@ -690,10 +688,8 @@ async def _service_agent_knowledge_user_id(
         raise HTTPException(status_code=403, detail=_AGENT_IDENTITY_GONE[key])
     identity_user_id = identity_doc.get("userId")
     if not identity_user_id:
-        raise HTTPException(
-            status_code=500,
-            detail="This agent's identity is missing its user id; cannot resolve knowledge permissions.",
-        )
+        logger.error("Agent %s: its identity %s has no userId", agent.get("_key"), identity_key)
+        raise HTTPException(status_code=500, detail=action_failed("run this agent"))
     return str(identity_user_id)
 
 
