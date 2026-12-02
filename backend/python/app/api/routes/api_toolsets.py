@@ -34,10 +34,13 @@ from app.api.middlewares.request_log import path_log_fields
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import DefaultEndpoints, OAuthScopes
 from app.services.featureflag.platform_settings import is_api_toolsets_enabled
+from app.utils.cluster_refresh_lock import RefreshLockTimeoutError
 from app.utils.desktop_state import strip_desktop_state
 from app.utils.user_lookup import await_or_503
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable
+
     from app.config.configuration_service import ConfigurationService
 
 DEFAULT_ENDPOINTS_PATH = "/services/endpoints"
@@ -86,6 +89,18 @@ async def _instance_or_404(store: ApiToolsetStore, org_id: str, instance_id: str
     if instance is None:
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="API action not found.")
     return instance
+
+
+async def _delete_or_503[T](delete: Awaitable[T]) -> T:
+    """``delete``'s result. A credential being renewed right now (its refresh lock stayed taken) is a 503 with Retry-After:
+    the same delete succeeds once the renewal ends. Other failures as ``await_or_503`` answers them."""
+    try:
+        return await await_or_503(delete)
+    except RefreshLockTimeoutError as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, headers={"Retry-After": "5"},
+            detail="This sign-in is being renewed right now. Try again in a few seconds.",
+        ) from e
 
 
 def _bad_request(e: Exception) -> HTTPException:
@@ -238,7 +253,7 @@ async def _save(request: Request, body: InstanceRequest, instance_id: str, exist
             oauth_app = oauth_app.model_copy(update={"client_secret": current.client_secret})
     if existing is not None and not service.credentials_still_apply(existing, instance):
         # Before anything new is saved, so a failed delete changes nothing else.
-        await await_or_503(store.delete_instance_credentials(instance_id))
+        await _delete_or_503(store.delete_instance_credentials(instance_id))
     if uses_oauth_app and oauth_app is not None:
         await store.save_oauth_client(instance_id, oauth_app)
     await store.save_instance(instance)
@@ -268,7 +283,7 @@ async def delete_api_toolset(request: Request, instance_id: str) -> dict[str, An
     store = _store(request)
     instance = await _instance_or_404(store, org_id, instance_id)
     await _assert_not_in_use(request, instance)
-    await await_or_503(store.delete_instance(instance_id))
+    await _delete_or_503(store.delete_instance(instance_id))
     return {"success": True}
 
 
@@ -331,7 +346,7 @@ async def _save_credentials(store: ApiToolsetStore, instance: ApiToolsetInstance
 
 
 async def _delete_credentials(store: ApiToolsetStore, instance: ApiToolsetInstance, user_id: str) -> dict[str, Any]:
-    await await_or_503(store.delete_credentials(instance.id, service.credential_owner(instance, user_id)))
+    await _delete_or_503(store.delete_credentials(instance.id, service.credential_owner(instance, user_id)))
     return {"success": True, "isConnected": instance.auth_scheme.type is AuthType.NONE}
 
 

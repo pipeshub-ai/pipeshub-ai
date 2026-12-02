@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
@@ -22,7 +21,9 @@ from app.config.constants.arangodb import (
     Connectors,
     PermissionModel,
 )
+from app.connectors.core.base.connector.source_user_listing import Presence
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    AuthenticatorLink,
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_processor.permission_sync_gate import (
@@ -473,7 +474,10 @@ async def test_groups_roles_and_links_are_skipped() -> None:
     await proc.batch_upsert_user_groups([group])
     await proc.on_external_app_users(["x@y.com"], CONNECTOR)
     await proc.withdraw_app_user_access(CONNECTOR, [user], drop_grants=True)
-    await proc.link_authenticator_to_source_user(CONNECTOR, "u-creator", "src@x.com", "s9", Connectors.JIRA)
+    linked = await proc.link_authenticator_to_source_user(
+        CONNECTOR, "u-creator", "src@x.com", "s9", Connectors.JIRA, presence=Presence.UNKNOWN,
+    )
+    assert linked.outcome is AuthenticatorLink.UNCHANGED
     await proc.unlink_authenticator(CONNECTOR)
     assert await proc.reap_external_app_users(CONNECTOR) == 0
     await proc.ensure_team_app_edge(CONNECTOR)
@@ -585,7 +589,8 @@ async def test_the_limit_stays_after_a_licensed_incremental_sync_and_lifts_after
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case", ["skipped_during_run", "incomplete", "wrote_nothing", "unlicensed_at_end", "sync_points_not_reset"],
+    "case",
+    ["skipped_during_run", "incomplete", "wrote_nothing", "unlicensed_at_end", "sync_points_not_reset", "access_kept"],
 )
 async def test_a_full_sync_that_may_not_have_rewritten_everything_keeps_the_limit(case: str) -> None:
     app = _app(limit=AccessLimit.CREATOR.value)
@@ -598,22 +603,24 @@ async def test_a_full_sync_that_may_not_have_rewritten_everything_keeps_the_limi
         coverage=FullSyncCoverage(complete=False) if case == "incomplete" else None,
         skip_during_run=case == "skipped_during_run",
     )
-    if case == "unlicensed_at_end":
-        original = connector.run_sync
+    original = connector.run_sync
+    ran: list[bool] = []
 
-        async def then_lapse() -> None:
-            await original()
+    async def run() -> None:
+        await original()
+        ran.append(True)
+        if case == "unlicensed_at_end":
             proc.config_service = _config(UNLICENSED)
+        if case == "access_kept":
+            connector.kept_unread_access = True   # a user whose access read failed kept their stored grants
 
-        connector.run_sync = then_lapse
+    connector.run_sync = run
+    await run_sync_task(
+        connector, CONNECTOR, gp, _LOG, start_status=AppStatus.FULL_SYNCING.value,
+        sync_points_reset=case != "sync_points_not_reset",
+    )
 
-    # An incomplete run may owe its retry; it never lifts either way.
-    with contextlib.suppress(Exception):
-        await run_sync_task(
-            connector, CONNECTOR, gp, _LOG, start_status=AppStatus.FULL_SYNCING.value,
-            sync_points_reset=case != "sync_points_not_reset",
-        )
-
+    assert ran == [True], "the connector's sync ran to its end"
     proc.clear_access_limit.assert_not_awaited()
 
 
