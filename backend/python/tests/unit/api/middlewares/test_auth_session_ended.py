@@ -21,6 +21,7 @@ from starlette.requests import Request
 from app.api.middlewares import auth as auth_module
 from app.api.middlewares.auth import SESSION_ENDED_PREFIX, AuthRejected, authMiddleware
 from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
+from tests.support.settle import settle
 
 JWT_SECRET = "session-secret-for-sign-out-tests"
 SCOPED_SECRET = "scoped-secret-for-sign-out-tests"
@@ -194,9 +195,7 @@ async def test_an_unreadable_store_is_not_read_as_nothing_having_ended_and_answe
 
 async def test_a_store_that_does_not_answer_is_given_up_on_quickly() -> None:
     with patch.object(auth_module, "SESSION_ENDED_READ_TIMEOUT_SECONDS", 0.05):
-        started = time.monotonic()
-        refused = await _refused(_token(), _Store(hang=True))
-    assert time.monotonic() - started < 2
+        refused = await settle(_refused(_token(), _Store(hang=True)))
     assert (refused.status_code, refused.reason) == (503, "unconfirmed")
     assert refused.headers == {"Retry-After": "5"}
 
