@@ -250,12 +250,23 @@ class TestHtmlToBlocksConverterEdgeCases:
         assert items[0].data == "Real"
 
     def test_data_uri_from_srcset(self, converter: HtmlToBlocksConverter) -> None:
-        container = converter.convert(
-            '<img srcset="data:image/png;base64,abc 2x" alt="pic">',
+        """A candidate's URL runs to whitespace: the comma inside a data URI does not end it."""
+        import base64
+        import logging
+
+        from app.modules.transformers.block_container_validator import (
+            BlockContainerValidator,
         )
+
+        payload = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(64))).decode()
+        uri = f"data:image/png;base64,{payload}"
+        container = converter.convert(f'<img srcset="{uri} 2x, data:image/png;base64,QUJD 1x" alt="pic">')
         images = [b for b in container.blocks if b.type == BlockType.IMAGE]
         assert len(images) == 1
-        assert images[0].data["uri"].startswith("data:image")
+        assert images[0].data["uri"] == uri
+        BlockContainerValidator(
+            logger=logging.getLogger("t"), record_id="r", virtual_record_id="v", record_name="p.html"
+        ).validate(container)
 
     def test_caption_map_non_data_uri_ignored(self, converter: HtmlToBlocksConverter) -> None:
         container = converter.convert(

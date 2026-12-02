@@ -11,6 +11,7 @@ import {
 } from '../../../libs/utils/release-on-close';
 import {
   BadRequestError,
+  ConflictError,
   ForbiddenError,
   HttpError,
   InternalServerError,
@@ -25,6 +26,7 @@ import {
   uploadNextVersionToStorage,
   createPlaceholderDocument,
   processUploadsInBackground,
+  uploadErrorMessage,
   logUploadBatchEnd,
   FileUploadMetadata,
   PlaceholderResultWithMetadata,
@@ -834,17 +836,9 @@ export const deleteFolder =
     }
   };
 
-/** Best-effort human-readable message from a placeholder-creation failure. */
-const placeholderErrorMessage = (err: unknown): string => {
-  if (axios.isAxiosError(err)) {
-    return (
-      err.response?.data?.error?.message ||
-      err.response?.data?.message ||
-      err.message
-    );
-  }
-  return err instanceof Error ? err.message : 'Failed to create placeholder document';
-};
+/** What the uploader is told when a file's placeholder could not be created. */
+const placeholderErrorMessage = (err: unknown): string =>
+  uploadErrorMessage(err, 'Failed to create placeholder document');
 
 // SSE headers for the streaming upload response. No global compression is
 // applied (it would buffer SSE), `X-Accel-Buffering: no` disables proxy
@@ -905,6 +899,8 @@ const streamKbUpload = async (opts: {
   keyValueStoreService: KeyValueStoreService;
   appConfig: AppConfig;
   pythonServiceUrl: string;
+  /** The destination folder, when the upload targets one; bound into the upload grant. */
+  folderId?: string;
 }): Promise<void> => {
   const {
     req,
@@ -917,6 +913,7 @@ const streamKbUpload = async (opts: {
     keyValueStoreService,
     appConfig,
     pythonServiceUrl,
+    folderId,
   } = opts;
 
   const userId = req.user?.userId;
@@ -1064,6 +1061,11 @@ const streamKbUpload = async (opts: {
         req.headers as Record<string, string>,
         logger,
         publish,
+        {
+          secret: appConfig.scopedJwtSecret,
+          userId: String(userId ?? ''),
+          folderId,
+        },
       );
       succeeded += counts.succeeded;
       failed += counts.failed;
@@ -1228,6 +1230,7 @@ export const uploadRecords =
         keyValueStoreService,
         appConfig,
         pythonServiceUrl,
+        folderId,
       });
     } catch (error: any) {
       // streamKbUpload handles its own errors after headers are sent, so this
@@ -1239,6 +1242,9 @@ export const uploadRecords =
       next(backendError);
     }
   };
+
+const STORED_FILE_MISSING_MESSAGE =
+  'The stored file for this record is missing. Delete this record and upload the file again.';
 
 export const updateRecord =
   (keyValueStoreService: KeyValueStoreService, appConfig: AppConfig) =>
@@ -1395,22 +1401,25 @@ export const updateRecord =
           });
 
           fileUploaded = true;
-        } catch (storageError: any) {
-          const is404 = storageError?.response?.status === 404;
-
-          if (is404) {
-            throw new InternalServerError(
-              `File storage document not found. The original file may have been deleted` +
-                `Please delete this record and re-upload the file.`,
+        } catch (storageError: unknown) {
+          const status = (
+            storageError as { response?: { status?: unknown } } | null
+          )?.response?.status;
+          if (status === 404) {
+            throw withCause(new ConflictError(STORED_FILE_MISSING_MESSAGE), {
+              status,
+            });
+          }
+          // Storage checked our scoped token, not the person's session: its 401 or 403 is our failure.
+          if (status === 401 || status === 403) {
+            throw withCause(
+              markClientSafe(
+                new InternalServerError(serverFailureMessage('save this file')),
+              ),
+              { status },
             );
           }
-
-          throw withCause(
-            markClientSafe(
-              new InternalServerError(serverFailureMessage('save this file')),
-            ),
-            storageError,
-          );
+          throw handleBackendError(storageError, 'save this file');
         }
       }
 

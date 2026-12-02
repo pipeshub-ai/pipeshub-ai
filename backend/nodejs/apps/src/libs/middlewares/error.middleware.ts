@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
+import multer from 'multer';
 import { Logger } from '../services/logger.service';
-import { BaseError, ErrorMetadata } from '../errors/base.error';
+import { BaseError, ErrorMetadata, withCause } from '../errors/base.error';
 import {
   REASON_CODE_PATTERN,
   unansweredCallError,
@@ -12,8 +13,11 @@ import {
   LargePayloadError,
   UnsupportedMediaTypeError,
 } from '../errors/http.errors';
+import { DomainHttpError } from '../errors/domain-http.error';
+import { publicFieldErrors } from '../utils/field-errors';
 import { isClientSafeError, isReaderWritten } from '../errors/reader-friendly';
 import { jsonResponse } from '../utils/error.middleware.utils';
+import { DROPPED_KEYS } from '../utils/dropped-keys';
 import { classifyRequestError, levelFor } from '../utils/error-class';
 import {
   markRequestError,
@@ -21,6 +25,7 @@ import {
   routeTemplate,
 } from './access-log.middleware';
 import { INVALID_PATH_SEGMENT_MESSAGE } from './safe-path-params.middleware';
+import { isMultipartParseError, isUploadLimit } from '../utils/multer.utils';
 
 /**
  * What a reader is told when the failure is in PipesHub's own plumbing (a
@@ -89,6 +94,29 @@ function malformedPathError(error: Error): HttpError | null {
     : null;
 }
 
+const UPLOAD_TOO_LARGE_MESSAGE =
+  "The upload is too large: a file, or the number of files or fields, is over this route's limit.";
+const UPLOAD_UNREADABLE_MESSAGE =
+  'The upload could not be read. Send it as multipart/form-data with the expected file field.';
+
+/**
+ * Maps a multer or busboy refusal of a multipart body to 413 (past a size or
+ * count limit) or 400 (sent wrong). Their messages can quote a field name or
+ * the Content-Type header, so fixed sentences replace them.
+ */
+function multipartError(error: Error): HttpError | null {
+  if (error instanceof multer.MulterError) {
+    const refusal = isUploadLimit(error.code)
+      ? new LargePayloadError(UPLOAD_TOO_LARGE_MESSAGE)
+      : new BadRequestError(UPLOAD_UNREADABLE_MESSAGE);
+    // multer's code (a fixed enum, never client text) tells the log which limit; the cause is not sent.
+    return withCause(refusal, { code: error.code });
+  }
+  return isMultipartParseError(error)
+    ? new BadRequestError(UPLOAD_UNREADABLE_MESSAGE)
+    : null;
+}
+
 const omitAccessNotices = (
   metadata: ErrorMetadata | undefined,
 ): ErrorMetadata | undefined => {
@@ -96,6 +124,8 @@ const omitAccessNotices = (
   const { accessNotices: _sent, ...rest } = metadata;
   return rest;
 };
+
+const MAX_RELAYED_REASON_CHARS = 300;
 
 export class ErrorMiddleware {
   private static logger = Logger.getInstance({ service: 'ErrorMiddleware' });
@@ -122,7 +152,11 @@ export class ErrorMiddleware {
       const newObj: { [key: string]: any } = {};
       for (const key in obj) {
         if (Object.prototype.hasOwnProperty.call(obj, key)) {
-          if (key !== 'stack' && key !== 'stackTrace') {
+          if (
+            key !== 'stack' &&
+            key !== 'stackTrace' &&
+            !DROPPED_KEYS.has(key)
+          ) {
             newObj[key] = cloneAndSanitize(obj[key], seen);
           }
         }
@@ -153,6 +187,7 @@ export class ErrorMiddleware {
             ? error
             : (bodyParserError(error) ??
               malformedPathError(error) ??
+              multipartError(error) ??
               unansweredCallError(error));
         // Logged even when the response has started (a stream that failed
         // midway): controllers no longer log what they pass on.
@@ -270,6 +305,17 @@ export class ErrorMiddleware {
       REASON_CODE_PATTERN.test(reasonCode)
         ? reasonCode
         : undefined;
+    const fieldErrors = isInternalPlumbing
+      ? undefined
+      : publicFieldErrors(error);
+
+    // The reason another service gave in words (a model check's "budget exceeded: ..."): text written to be read, already
+    // masked where it was made, capped here. Never for a failure whose details describe our internals.
+    const reason: unknown = error.metadata?.reason;
+    const relayedReason =
+      !isInternalPlumbing && typeof reason === 'string' && reason.trim() !== ''
+        ? reason.slice(0, MAX_RELAYED_REASON_CHARS)
+        : undefined;
 
     const errorResponse = {
       error: {
@@ -278,7 +324,14 @@ export class ErrorMiddleware {
           ? INFRASTRUCTURE_FAILURE_MESSAGE
           : error.message,
         ...(relayedCode && { reasonCode: relayedCode }),
+        ...(relayedReason && { reason: relayedReason }),
         ...(requestId && { requestId }),
+        // Which input each problem belongs to, so a form can mark the field
+        // instead of showing the sentence as a toast.
+        ...(fieldErrors && { fieldErrors }),
+        ...(error instanceof DomainHttpError &&
+          error.publicDetails &&
+          !isInternalPlumbing && { details: error.publicDetails }),
         // Only include metadata in development, and never for a failure whose
         // details describe our internals.
         // The access notices are sent at the top level; left out here, the sanitizer would meet the same array twice and

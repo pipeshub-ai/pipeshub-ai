@@ -24,7 +24,11 @@ import weakref
 from collections.abc import Awaitable, Callable, Iterator
 
 from app.services.base_client import ServiceAuthRefusedError
-from app.services.messaging.error_classifier import CONTENT_ERRORS, extract_status_code
+from app.services.messaging.error_classifier import (
+    CONTENT_ERRORS,
+    extract_status_code,
+    is_budget_refusal,
+)
 from app.utils.log_redaction import (
     URL_PATTERN,
     redact_error_for_log,
@@ -117,6 +121,11 @@ def chain_has(exc: BaseException, *types: type[BaseException]) -> bool:
     return chain_link(exc, *types) is not None
 
 
+def chain_or_members_have(exc: BaseException, *types: type[BaseException]) -> bool:
+    """Whether a link of ``exc``'s chain, or of a member's chain through exception groups in it, is one of ``types``."""
+    return any(isinstance(link, types) for link in _links_and_members(exc))
+
+
 def first_leaf(exc: BaseException) -> BaseException:
     """The first exception in ``exc`` that isn't a group: what a task group's failure was."""
     while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
@@ -135,7 +144,7 @@ def quotes_content(exc: BaseException) -> bool:
     # The parsing service's error message quotes the record's name, and its client copies it (ParsingClientError).
     quoting = (*CONTENT_ERRORS, *_types("pydantic", "ValidationError"),
                *_types("app.services.parsing.client", "ParsingClientError"))
-    return any(isinstance(link, quoting) for link in _links_and_members(exc))
+    return chain_or_members_have(exc, *quoting)
 
 
 def _links_and_members(exc: BaseException) -> Iterator[BaseException]:
@@ -173,6 +182,10 @@ def _classify_link(link: BaseException) -> str | None:
         return stamped
     if isinstance(link, (asyncio.CancelledError, concurrent.futures.CancelledError, RunCancelled)):
         return "cancelled"
+    # The model gateway's budget refusal (HTTP 402 by default): a limit being reached, not a malformed request and not
+    # an upstream fault, whatever status this SDK reports it with.
+    if is_budget_refusal(link, this_link_only=True):
+        return "rate_limited"
     if (
         isinstance(link, ServiceAuthRefusedError)
         or getattr(link, "code", None) == _LLM_NOT_CONFIGURED
@@ -259,9 +272,13 @@ def retry_later(exc: BaseException) -> bool:
         return False
 
 
+def first_to_raise(failures: list[Exception]) -> Exception:
+    """Of several failures, the one to raise: the first that is not an outage (a bug of ours stays one), else the first."""
+    return next((e for e in failures if not retry_later(e)), failures[0])
+
+
 async def attempt_each(items: list[str], delete: Callable[[str], Awaitable[None]], what: str) -> None:
-    """Runs ``delete`` on every item, the rest too when one fails; then raises the first failure that is not an outage
-    (a bug of ours stays one), else the first."""
+    """Runs ``delete`` on every item, the rest too when one fails; then raises :func:`first_to_raise` of the failures."""
     failures: list[Exception] = []
     for item in items:
         try:
@@ -269,7 +286,7 @@ async def attempt_each(items: list[str], delete: Callable[[str], Awaitable[None]
         except Exception as e:
             failures.append(e)
     if failures:
-        first = next((e for e in failures if not retry_later(e)), failures[0])
+        first = first_to_raise(failures)
         first.add_note(f"{len(failures)} of {len(items)} {what} failed")
         raise first
 

@@ -105,8 +105,24 @@
     "createPageDescription": "這是專用的建立代理程式頁面。請在此連接您的表單，或重新導向至您的代理程式建立工具。",
     "pageTitle": "代理程式",
     "comingSoon": "即將推出",
-    "missingAgentKey": "缺少代理程式金鑰。請從對話側邊欄開啟代理程式，或使用有效的連結。",
-    "loading": "載入中…"
+    "missingAgentKey": "缺少代理程式金鑰。請從「代理程式」頁面開啟代理程式，或使用有效的連結。",
+    "loading": "載入中…",
+    "index": {
+      "columnAgent": "代理",
+      "columnOwner": "擁有者",
+      "rowActions": "{{name}} 的操作",
+      "loading": "正在載入代理…",
+      "loadFailedTitle": "無法載入代理",
+      "loadFailedDescription": "請檢查網路連線後再試一次。",
+      "emptyTitle": "尚無代理",
+      "emptyDescription": "您建立或可使用的代理會顯示在這裡。",
+      "emptyDescriptionCanCreate": "您建立或可使用的代理會顯示在這裡。若要建立，請選取「新增代理」。",
+      "searchPlaceholder": "搜尋代理…",
+      "searchLabel": "搜尋代理",
+      "closeSearch": "關閉搜尋",
+      "noSearchMatchesTitle": "沒有符合搜尋條件的代理",
+      "noSearchMatchesDescription": "請嘗試其他搜尋字詞。"
+    }
   },
   "projects": {
     "pageTitle": "專案",
@@ -129,7 +145,8 @@
     "noSearchResults": "沒有符合「{{query}}」的專案",
     "noSearchResultsHint": "請嘗試其他名稱，或清除搜尋。",
     "clearSearch": "清除搜尋",
-    "cardActionsLabel": "{{name}} 的操作"
+    "cardActionsLabel": "{{name}} 的操作",
+    "loadingList": "正在載入專案…"
   },
   "timeGroup": {
     "today": "今天",
@@ -159,7 +176,6 @@
       "historyTooLarge": "此對話太長，無法繼續。請開始新的聊天。",
       "engineUnavailable": "此代理的程式設計引擎目前無法在此部署上執行。請聯絡你的管理員。",
       "engineProfileUntrusted": "此代理的程式設計引擎未針對此部署簽署，因此無法在此執行。請聯絡你的管理員。",
-      "engineSandboxMissing": "程式設計引擎需要沙箱附加元件，此部署未安裝。請聯絡你的管理員。",
       "configUnavailable": "暫時無法載入你所屬組織的設定，因此沒有啟動任何操作。請稍後重新傳送訊息。",
       "placement": "此代理程式無法為你的組織在此伺服器上執行。請聯絡管理員。",
       "accountMissing": "此代理的模型帳戶在這裡尚未設定。請讓你的管理員在 AI 模型中為此引擎設定一個模型，然後再傳送。",
@@ -200,7 +216,6 @@
       "sandboxUnavailable": "沒有可用的沙箱來執行此任務，因此未執行任何動作。請幾分鐘後重試；如果問題持續發生，請聯絡管理員。",
       "storeUnavailable": "檔案儲存空間在幾分鐘內都無法連線，因此此任務已停止。請幾分鐘後重試；如果問題持續發生，請聯絡管理員。",
       "eventFlood": "編碼引擎傳送的更新遠超過任務可承受的數量，因此已被停止。請重新傳送訊息；如果問題持續發生，請聯絡管理員。",
-      "gvisorUnavailable": "程式設計引擎需要此伺服器上的 gVisor 沙箱執行環境。請請管理員安裝 — 安裝指南：https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md",
       "engineToolsUnreachable": "程式碼引擎無法連線到 PipesHub 的工具，因此此任務在完成前已停止。請重新傳送你的訊息；如果問題持續發生，請聯絡管理員。",
       "egressVolumeExceeded": "此任務傳輸的資料超過此伺服器上單一任務的上限，因此已停止。請改為較小的任務，或向管理員詢問該上限。",
       "secretBlocked": "此任務的一個請求看起來包含金鑰（API 金鑰或存取權杖），PipesHub 已將其攔截，因此任務已停止。請從訊息或檔案中移除該金鑰後重新傳送。",
@@ -214,7 +229,8 @@
       "operatorStoppedEgress": "你的管理員已關閉程式碼沙箱的網際網路存取，因此此任務已停止。請重新傳送你的訊息；助理將在不使用程式碼引擎的情況下回答。",
       "imageUntrusted": "此代理程式的沙箱映像檔未使用本伺服器信任的金鑰簽署，因此未啟動任何內容。請聯絡管理員。",
       "outOfMemory": "此任務記憶體不足，已停止。請嘗試較小的任務，或向管理員詢問程式碼引擎的記憶體。",
-      "outOfMemoryLimit": "此任務記憶體不足（上限 {{limit}}），已停止。請嘗試較小的任務，或向管理員詢問程式碼引擎的記憶體。"
+      "outOfMemoryLimit": "此任務記憶體不足（上限 {{limit}}），已停止。請嘗試較小的任務，或向管理員詢問程式碼引擎的記憶體。",
+      "engineNotSetUp": "程式設計引擎尚未設定。你的管理員可以在 AI 設定中完成設定。"
     },
     "toolFailure": {
       "unavailable": "無法連線 {{tool}}。",
@@ -251,6 +267,8 @@
     "remoteImageBlocked": "未載入外部圖片",
     "remoteImageFrom": "來自 {{host}}",
     "remoteImageLoad": "載入圖片",
+    "usingTool": "正在使用工具…",
+    "delegatingTo": "正在委派給 {{name}}…",
     "linkDataHint": "會向 {{host}} 傳送額外資料",
     "linkDataTitle": "此連結會傳送額外資料",
     "linkDataBody": "開啟後，網址中的資訊會傳送給 {{host}}。僅在信任其來源時開啟。",
@@ -297,6 +315,7 @@
       "sizeLimitDescription": "每個檔案的限制為 {{maxMb}} MB。請聯絡您的管理員以申請提高上傳限制。",
       "sizeLimitDescriptionAdmin": "每個檔案的限制為 {{maxMb}} MB。您可以在「工作區實驗室」中提高此限制。",
       "unsupportedDescription": "不支援的檔案類型。",
+      "emptyDescription": "此檔案是空的。請新增內容後重新上傳。",
       "duplicateDescription": "此處已存在同名檔案。",
       "trackerHint": "詳細資訊請見下方的上傳面板。",
       "openLabs": "開啟實驗室"
@@ -306,6 +325,8 @@
       "tooLarge_other": "{{count}} 個超過 {{maxMb}} MB",
       "unsupported_one": "{{count}} 個不支援的類型",
       "unsupported_other": "{{count}} 個不支援的類型",
+      "empty_one": "{{count}} 個空檔案",
+      "empty_other": "{{count}} 個空檔案",
       "duplicate_one": "{{count}} 個重複名稱",
       "duplicate_other": "{{count}} 個重複名稱",
       "other_one": "{{count}} 個其他錯誤",
@@ -444,6 +465,12 @@
     "searchChats": "搜尋對話",
     "inbox": "收件匣",
     "notifications": "通知",
+    "searchChatsPlaceholder": "搜尋聊天…",
+    "searchChatsFailed": "無法搜尋你的聊天。請重試。",
+    "loadChatsFailed": "無法載入你的聊天。請重試。",
+    "loadingChats": "正在載入聊天…",
+    "inboxUnread": "收件匣，{{count}} 則未讀",
+    "inboxTooltip": "收件匣：發生了什麼，以及需要你處理的事",
     "home": "首頁",
     "needsYou": "待你處理",
     "jobs": "任務",
@@ -529,7 +556,11 @@
     },
     "loadFailed": "載入通知失敗",
     "updateFailed": "無法更新通知",
-    "removeFailed": "無法移除通知"
+    "removeFailed": "無法移除通知",
+    "loadingList": "正在載入通知…",
+    "emptyBody": "你的聊天的分享、提及和變更會顯示在這裡。",
+    "showMore": "顯示更多",
+    "showLess": "收起"
   },
   "action": {
     "find": "尋找",
@@ -747,8 +778,9 @@
     "moreOptions": "更多選項",
     "docs": "說明文件",
     "enterprise": {
-      "label": "EE 版提供",
-      "tooltip": "屬於 PipesHub 企業版"
+      "label": "企業版提供",
+      "tooltip": "PipesHub 企業版包含此功能",
+      "short": "EE"
     },
     "errorBoundary": {
       "title": "發生了一些問題",
@@ -823,6 +855,10 @@
     "close": "關閉側邊欄",
     "collapse": "收合側邊欄",
     "navigation": "導覽",
+    "hide": "隱藏側邊欄",
+    "show": "顯示側邊欄",
+    "hideWithShortcut": "隱藏側邊欄（{{shortcut}}）",
+    "showWithShortcut": "顯示側邊欄（{{shortcut}}）",
     "dot": {
       "needsYou": "待你處理",
       "working": "進行中",
@@ -994,6 +1030,8 @@
     "heyUser": "嗨，{{name}} 👋",
     "heyUserDefaultName": "您好",
     "askAnything": "隨時提問...",
+    "askOrSearchWorkspace": "在 {{workspace}} 中提問或搜尋任何內容...",
+    "askAboutPaste": "針對貼上的內容提問...",
     "sendMessage": "傳送訊息",
     "quick": "快速",
     "listening": "聆聽中...",
@@ -1007,6 +1045,8 @@
     "connectorsCollectionsTitle": "連接器與集合",
     "connectorsTooltip": "連接器與集合",
     "connectorsDefaultScopeHint": "預設會搜尋所有連接器與集合。若要縮小範圍，請在下方選取特定項目。",
+    "actionsDefaultScopeHint": "預設可以使用所有已連線的動作。若要縮小範圍，請在下方選取特定項目。",
+    "mcpDefaultScopeHint": "預設可以使用所有已連線的 MCP 伺服器。若要縮小範圍，請在下方選取特定項目。",
     "agentResourcesTooltip": "連接器、集合與動作",
     "agentResources": {
       "sheetTitle": "連接器、集合與動作",
@@ -1014,6 +1054,7 @@
       "searchCollections": "搜尋集合",
       "searchActions": "搜尋動作",
       "actionsTab": "動作",
+      "filterTabsLabel": "顯示內容",
       "noConnectors": "此代理尚未設定任何連接器。",
       "noCollections": "此代理尚未設定任何集合。",
       "noCollectionMatches": "沒有符合您搜尋條件的集合。",
@@ -1045,6 +1086,12 @@
       "resetDefaults": "重設為專案預設值"
     },
     "aiModelsTooltip": "AI 模型",
+    "modelChip": {
+      "ariaLabel": "模型：{{name}}，推理強度 {{effort}}。開啟已設定的模型。",
+      "ariaLabelNoEffort": "模型：{{name}}。開啟已設定的模型。",
+      "tooltip": "{{name}} · 由 {{provider}} 提供 · 強度 {{effort}}",
+      "tooltipNoEffort": "{{name}} · 由 {{provider}} 提供"
+    },
     "attachmentTooltip": "附加檔案",
     "micTooltip": "語音輸入",
     "uploadYourFile": "上傳您的檔案",
@@ -1056,11 +1103,11 @@
     "recents": "最近的對話",
     "sharedChats": "共享的對話",
     "sharedBy": "由 {{name}} 分享",
-    "agentChat": "智能體聊天",
     "noSharedChats": "沒有共享的對話",
     "yourChats": "您的對話",
     "noChatsFound": "找不到任何對話",
     "noChatsYet": "尚無對話",
+    "yourChatsEmpty": "您的對話將顯示在這裡",
     "searchCollections": "搜尋連接器與集合",
     "loadingCollections": "正在載入集合…",
     "failedToLoadCollections": "無法載入集合",
@@ -1091,8 +1138,8 @@
     "feedbackCategoryUnclearExplanation": "解釋不清楚",
     "feedbackCategoryPoorCitations": "引用品質不佳",
     "feedbackCategoryOther": "其他...",
-    "like": "有幫助",
-    "dislike": "沒有幫助",
+    "like": "讚",
+    "dislike": "倒讚",
     "copy": "複製",
     "fork": "分叉對話",
     "forkFromHere": "從此處分叉",
@@ -1118,6 +1165,7 @@
     "artifactUnavailable": "您無法存取此檔案",
     "showMoreCitations_one": "顯示另外 {{count}} 則引用",
     "showMoreCitations_other": "顯示另外 {{count}} 則引用",
+    "editNotSaved": "你的編輯未儲存。請再試一次。",
     "markdownWithCitations": "含引用的 Markdown",
     "onlyTextWithoutCitations": "僅純文字（不含引用）",
     "differentModesOfQuery": "不同的查詢模式",
@@ -1126,14 +1174,11 @@
     "generatingTitle": "正在產生對話…",
     "newChat": "新對話",
     "startChat": "開始對話",
-    "searchAgents": "搜尋代理…",
-    "noAgentsFound": "找不到任何代理",
-    "failedToLoadAgents": "無法載入代理",
-    "backToChatHome": "所有對話",
+    "backToAgents": "所有代理程式",
     "agentSidebarLabel": "代理",
     "agentNameLoading": "載入中…",
     "sharedAgentChat": "共享的智能體聊天",
-    "myAgents": "我的代理",
+    "sharedAgentChatNotice": "你分享此聊天的對象可以閱讀聊天內容，但除非你也與他們共享該智能體，否則無法開啟該智能體。",
     "moreAgents": "更多代理",
     "agentHeaderMenuAria": "代理選項",
     "agentMenuNewChat": "新對話",
@@ -1147,14 +1192,15 @@
     "deleteAgentConfirm": "要刪除此代理嗎？",
     "deleteAgentDescription": "名稱為",
     "deleteAgentWarning": "的代理將從 Pipeshub 永久移除。使用此代理的對話可能無法如預期運作。",
-    "agentListRowMenuAria": "代理選項",
     "failedToDeleteAgent": "無法刪除代理",
     "rename": "重新命名",
     "archive": "封存",
     "deleteChat": "刪除",
     "pin": "置頂",
     "unpin": "取消置頂",
-    "pinned": "已置頂",
+    "pinnedRowSuffix": "，已置頂",
+    "sidebarRunning": "背景處理中",
+    "sidebarRunningOpen": "處理中",
     "pinFailed": "無法置頂聊天",
     "unpinFailed": "無法取消置頂聊天",
     "export": {
@@ -1252,6 +1298,8 @@
       "allSignedIn": "已登入。請重試該請求。",
       "retryMessage": "我已重新登入 {{servers}}。請再試一次。"
     },
+    "loadFailedTitle": "無法載入此聊天",
+    "loadFailedDescription": "請檢查網路連線後再試一次。",
     "toasts": {
       "stopStreamTitle": "正在停止…",
       "stopStreamDescription": "回應即將停止，已產生的部分內容將被保留。",
@@ -1289,7 +1337,7 @@
         "auto": {
           "label": "自動",
           "short": "自動",
-          "hint": "系統會為每個步驟挑選最佳做法——兼顧速度與完整性。"
+          "hint": "系統會為每個步驟挑選最佳做法，兼顧速度與完整性。"
         },
         "quick": {
           "label": "快速",
@@ -1304,7 +1352,7 @@
         "deep": {
           "label": "深入",
           "short": "深入",
-          "hint": "以更長的推理進行更徹底的探索——最重視準確度時適用。"
+          "hint": "以更長的推理進行更徹底的探索，最重視準確度時適用。"
         }
       }
     },
@@ -1593,6 +1641,7 @@
     "demoHide": "隱藏示範資料",
     "scrollAttachmentsLeft": "向左捲動附件",
     "scrollAttachmentsRight": "向右捲動附件",
+    "attachmentsGroup": "附件",
     "demoSuggestions": {
       "1": {
         "text": "付款服務的架構為何變更，這項決定是如何做出的？",
@@ -1643,7 +1692,7 @@
       "unsupportedType": "不支援的檔案類型：{{names}}。支援的類型：{{types}}。",
       "fileTooLarge": "檔案過大：{{names}}。每個檔案上限為 {{maxMb}} MB。",
       "tooManyFiles": "每則訊息最多 {{max}} 個附件。",
-      "pasteTruncated": "\n\n[內容已截斷 — 貼上的文字超過附件大小上限。]",
+      "pasteTruncated": "\n\n[內容已截斷：貼上的文字超過附件大小上限。]",
       "uploading": "上傳中…",
       "retry": "重新上傳",
       "pastedText": "貼上的文字",
@@ -1653,10 +1702,13 @@
       "removedTitle": "包含 {{name}} 的另一個對話已被刪除，此附件也隨之刪除。",
       "showInTextField": "在文字欄位中顯示",
       "previewLoadFailed": "載入內容失敗",
-      "copyText": "複製",
+      "copyText": "複製到剪貼簿",
+      "copied": "已複製",
+      "copyFailed": "無法複製文字",
       "closePreview": "關閉",
       "loadingPreview": "載入中…",
-      "pasteMeta_other": "{{chars}} 個字元 · {{count}} 行"
+      "pasteMeta_other": "{{count}} 行 · {{chars}} 個字元",
+      "pasteChipLabel": "{{label}}，{{meta}}。開啟閱讀。"
     },
     "voiceSttNotConfigured": "請在「AI 模型」設定中設定語音轉文字（STT）模型，以啟用語音輸入。",
     "voiceSttLoading": "正在檢查語音功能…",
@@ -1674,8 +1726,12 @@
     "stopListening": "停止聆聽",
     "voiceInput": "語音輸入",
     "regenerateResponse": "重新產生回覆",
-    "quoteSelection": "引用",
-    "quoteSelectionHint": "針對這段提問",
+    "selectionActions": {
+      "label": "所選文字",
+      "reply": "回覆",
+      "ask": "詢問 {{productName}}",
+      "copied": "已複製"
+    },
     "quotedExcerpt": "已引用",
     "quotedExcerptTruncated": "已引用（已截斷）",
     "dismissQuote": "移除引用",
@@ -1684,6 +1740,20 @@
     "models": "模型",
     "manage": "管理",
     "configuredModels": "已設定的模型",
+    "seeMoreModels": "查看更多模型",
+    "loadingModels": "正在載入模型…",
+    "loadingSources": "正在載入來源…",
+    "modelProviderBy": "由 {{provider}} 提供",
+    "modelTags": {
+      "default": "預設",
+      "reasoning": "推理",
+      "multimodal": "多模態"
+    },
+    "noConnectorsYet": "還沒有連接器。你在連接器中連接的應用程式會顯示在這裡。",
+    "expandPanel": "展開面板",
+    "collapsePanel": "收合面板",
+    "cancelEditQuery": "取消編輯",
+    "cancelRegenerate": "取消重新產生",
     "reasoningEffort": {
       "label": "推理強度",
       "overrideHint": "再次點選即可使用預設值。",
@@ -1693,7 +1763,11 @@
       "low": "低",
       "medium": "中",
       "high": "高",
-      "max": "最高"
+      "max": "最高",
+      "effortLabel": "強度",
+      "faster": "更快",
+      "smarter": "更聰明",
+      "noLadder": "此模型一次作答，沒有強度設定。"
     },
     "universalAgent": {
       "toolsLoadError": "載入可用動作失敗。",
@@ -1766,16 +1840,83 @@
       "notice": {
         "expired": "{{server}} 上的 {{tool}} 未執行：請求已過期。如仍需要，請再次提問。",
         "passed": "{{server}} 上的 {{tool}} 未獲核准，因此未執行。",
-        "waiting": "{{server}} 上的 {{tool}} 正在等待對話擁有者核准。"
+        "askedElse": "你問了別的問題，因此 {{server}} 上的 {{tool}} 未執行。",
+        "waiting": "{{server}} 上的 {{tool}} 正在等待對話擁有者核准。",
+        "waitingFor": "{{server}} 上的 {{tool}} 正在等待 {{name}} 核准。",
+        "approvedBy": "{{name}} 已核准，因此它已執行。",
+        "approvedNotRun": "{{name}} 已核准，但它沒有執行。",
+        "declinedBy": "{{name}} 已拒絕。",
+        "requestExpired": "此請求已過期。"
+      },
+      "noticeAlone": {
+        "expired": "{{tool}} 未執行：請求已過期。如仍需要，請再次提問。",
+        "passed": "{{tool}} 未獲核准，因此未執行。",
+        "askedElse": "你問了別的問題，因此 {{tool}} 未執行。",
+        "waiting": "{{tool}} 正在等待對話擁有者核准。",
+        "waitingFor": "{{tool}} 正在等待 {{name}} 核准。"
+      },
+      "builtIn": {
+        "openWebPage": "開啟網頁",
+        "runCode": "執行程式碼",
+        "installPackages": "安裝程式碼套件"
       },
       "receipt": {
         "allowed": "你允許了 {{tool}}",
         "declined": "你拒絕了 {{tool}}",
         "expired": "{{tool}} 未執行：請求已過期",
-        "allowedNotRun": "你允許了 {{tool}}，但它沒有執行"
+        "allowedNotRun": "你允許了 {{tool}}，但它沒有執行",
+        "accessLost": "此操作未執行，因為你已無權存取它使用的某些內容。"
+      },
+      "restricted": {
+        "notice": "其中可能包含並非所有人都能開啟的來源中的內容。能閱讀 {{destination}} 的任何人都會看到它。",
+        "goesTo": "傳送到",
+        "noticeAnywhere": "其中可能包含並非所有人都能開啟的來源中的內容，並且可能會被傳送到 {{productName}} 之外。"
+      },
+      "schedule": {
+        "notice": {
+          "create": {
+            "expired": "排程未設定：請求已過期。如果仍需要，請再次要求。",
+            "passed": "排程未獲核准，因此未設定。",
+            "waiting": "此排程正在等待對話擁有者核准。"
+          },
+          "update": {
+            "expired": "排程未變更：請求已過期。如果仍需要，請再次要求。",
+            "passed": "變更未獲核准，因此排程未變更。",
+            "waiting": "對排程的這項變更正在等待對話擁有者核准。"
+          },
+          "delete": {
+            "expired": "排程未刪除：請求已過期。如果仍需要，請再次要求。",
+            "passed": "刪除排程未獲核准，因此已保留。",
+            "waiting": "刪除此排程正在等待對話擁有者核准。"
+          }
+        },
+        "receipt": {
+          "create": {
+            "allowed": "你允許了此排程",
+            "declined": "你拒絕了此排程",
+            "expired": "排程未設定：請求已過期",
+            "allowedNotRun": "你允許了此排程，但它未設定"
+          },
+          "update": {
+            "allowed": "你允許了對排程的變更",
+            "declined": "你拒絕了對排程的變更",
+            "expired": "排程未變更：請求已過期",
+            "allowedNotRun": "你允許了變更，但排程未變更"
+          },
+          "delete": {
+            "allowed": "你允許了刪除排程",
+            "declined": "你拒絕了刪除排程",
+            "expired": "排程未刪除：請求已過期",
+            "allowedNotRun": "你允許了刪除排程，但它未被刪除"
+          }
+        }
       }
     },
     "selectedAlone": "{{name}}（僅此項目）",
+    "withheldSource": {
+      "label": "私人來源",
+      "tooltip": "你無法開啟此來源。"
+    },
     "noConnectorsFound": "找不到連接器",
     "treeSearching": "正在搜尋…",
     "treeSearchFailed": "搜尋失敗，請重試。",
@@ -1802,7 +1943,10 @@
       "preview": "預覽產物",
       "loadingPreview": "正在載入預覽",
       "download": "下載產物",
-      "downloading": "正在下載產物"
+      "downloading": "正在下載產物",
+      "previewButton": "預覽",
+      "previewFile": "預覽 {{name}}",
+      "downloadFile": "下載 {{name}}"
     },
     "deleteChatArtifactsNote": "助理在此聊天中建立的檔案也會一併刪除。",
     "noResultsFor": "找不到「{{query}}」的結果",
@@ -1818,6 +1962,138 @@
       "internalSearch": "內部搜尋",
       "webSearch": "網路搜尋",
       "internalAndWebSearch": "內部 + 網路搜尋"
+    },
+    "stoppedBeforeAnswer": "在回答開始前已停止",
+    "connectTools": {
+      "blockedTitle": "連接這些工具以使用此代理",
+      "serviceAccountTitle": "此代理的工具尚未連接",
+      "noticeTitle": "此回答無法使用部分工具",
+      "chip": "部分工具尚未連接",
+      "chipAction": "連接",
+      "kindAction": "動作",
+      "showMore": "顯示另外 {{count}} 個",
+      "askAdmin": "請管理員連接",
+      "serviceAccount": "此代理使用自己的連線。請管理員在 Agent Builder 中連接 {{tools}}。",
+      "toolsetUnavailable": "無法在此處開始登入。請在 Workspace → 動作 中連接。",
+      "connectedAskAgain": "已連接。再問一次即可使用。",
+      "couldNotUse": "{{agent}} 無法使用 {{tools}}",
+      "defaultAgent": "代理"
+    },
+    "atMenu": {
+      "label": "提及建議",
+      "sources": "來源",
+      "browseSources": "瀏覽全部來源",
+      "allSources": "全部來源",
+      "showMore": "顯示更多",
+      "nMore": "還有 {{count}} 個",
+      "noMatches": "無相符項目",
+      "keysHint": "↑ ↓ 移動 · Enter 選取 · → 開啟來源 · Esc 關閉",
+      "keysHintTick": "↑ ↓ 移動 · Enter 選取 · Alt+Enter 勾選 · → 開啟來源 · Esc 關閉",
+      "tooManySources": "一則訊息最多可指定 {{max}} 個來源。請移除一些後再傳送。"
+    },
+    "answerFailedTitle": "此回答失敗",
+    "answerFailedRetry": "重試",
+    "answerFailedAskAgain": "重新提問",
+    "cannotOpenSource": "無法開啟此文件。它可能已被刪除，或者您沒有存取權限。",
+    "queue": {
+      "title": "排隊中 · {{count}}",
+      "hint": "每則訊息會在前一個回答完成後送出。",
+      "clearAll": "全部清除",
+      "listLabel": "排隊中的訊息",
+      "edit": "編輯",
+      "editBusy": "請先送出或清除正在輸入的訊息，再編輯這則",
+      "remove": "從佇列中移除",
+      "retry": "重試",
+      "heldAfterRefusal": "未傳送：上一則訊息無法回答。",
+      "files_one": "{{count}} 個檔案",
+      "files_other": "{{count}} 個檔案",
+      "full": "最多可排隊 {{count}} 則訊息。請等待一則送出，或移除一則。",
+      "collapse": "隱藏排隊的訊息",
+      "expand": "顯示排隊的訊息"
+    },
+    "rowActions": "{{title}} 的操作",
+    "archivedDescription": "{{title}} 位於工作區設定的「已封存的對話」中。",
+    "undo": "復原",
+    "renameFailedTitle": "無法重新命名對話",
+    "renameFailedDescription": "它保留原本的名稱。請重試。",
+    "renameFieldLabel": "新名稱",
+    "expandSection": "展開分組",
+    "collapseSection": "收合分組",
+    "addToSection": "新增到{{section}}",
+    "agentNotFound": {
+      "title": "此代理不存在，或你已無權存取",
+      "description": "請檢查連結，或詢問分享給你的人。",
+      "back": "返回聊天"
+    },
+    "latestMessages": "最新訊息",
+    "questionRail": "此聊天中的問題",
+    "sendFeedback": "傳送意見回饋",
+    "question": {
+      "copied": "已複製",
+      "edit": "編輯",
+      "pastedCode": "貼上的程式碼",
+      "showMore": "顯示更多",
+      "showLess": "顯示較少"
+    },
+    "confidenceLevel": "信賴度",
+    "runError": {
+      "stoppedTitle": "你已停止此回覆",
+      "stoppedBody": "已完成的步驟仍保留在上方的過程中。",
+      "stoppedBodyPartial": "停止前已寫好的內容保留在上方。",
+      "stoppedByOtherTitle": "提問的人已停止此回覆",
+      "stoppedByOtherBodyPartial": "停止前已寫好的內容保留在上方。"
+    },
+    "answerPanel": {
+      "label": "關於此回答",
+      "opener": "脈絡",
+      "openerHint": "脈絡：來源、引用和產出",
+      "close": "關閉脈絡",
+      "resize": "調整面板大小",
+      "sources": "來源",
+      "citations": "引用",
+      "context": "脈絡",
+      "outputs": "產出",
+      "pending": "回答完成後將在此顯示。",
+      "noOutputsTitle": "尚未產生任何內容",
+      "noOutputsBody": "請求文件、試算表或摘要後，產生的檔案會保存在這裡。",
+      "anythingYouCanOpen": "可使用您能開啟的任何內容",
+      "sourcesLabel": "來源：{{names}}",
+      "sourcesEmptyTitle": "尚未讀取任何內容",
+      "sourcesEmptyBody": "提出需要用到已連結應用程式的問題，回答所依據的文件會匯集在這裡。",
+      "citationsEmptyTitle": "尚未引用任何內容",
+      "citationsEmptyBody": "回答中的每項陳述都連結到其出處段落。這些連結會顯示在這裡。",
+      "contextCollections": "集合",
+      "contextConnectors": "連接器",
+      "contextFiles": "檔案",
+      "contextFolderInCollection": "集合中的資料夾",
+      "contextEmptyTitle": "尚未附加任何內容",
+      "contextEmptyBody": "您為此聊天指定的集合、已連結應用程式和檔案會列在這裡。",
+      "anythingTheyCanOpen": "可使用 {{name}} 能開啟的任何內容",
+      "anythingOwnerCanOpen": "可使用聊天擁有者能開啟的任何內容"
+    },
+    "trail": {
+      "reasoning": "思考",
+      "subAgent": "子代理",
+      "usedSkills_other": "使用了 {{count}} 個技能",
+      "exploredSearches_other": "進行了 {{count}} 次搜尋",
+      "ranTools_other": "執行了 {{count}} 個工具",
+      "thoughtFor": "思考了 {{duration}}",
+      "thoughtThrough_other": "思考了 {{count}} 個步驟",
+      "steps_other": "{{count}} 個步驟",
+      "stoppedAfter": "{{duration}} 後停止",
+      "stopped": "已停止",
+      "done": "完成",
+      "showAllSteps": "顯示所有步驟",
+      "showFewer": "顯示較少",
+      "durationSeconds": "{{value}} 秒",
+      "durationMinutes": "{{minutes}} 分 {{seconds}} 秒"
+    },
+    "citationPill": {
+      "number": "引用 {{number}}：{{name}}"
+    },
+    "citationPopover": {
+      "page": "第 {{page}} 頁",
+      "paragraph": "第 {{paragraph}} 段"
     },
     "searchDegraded": "結果可能不完整。",
     "compare": {
@@ -1950,11 +2226,28 @@
       "namedFile": "附件 {{name}}",
       "unnamedFile_other": "其中 {{count}} 個附件"
     },
-    "archiveChatTitle": "封存此對話？"
+    "archiveChatTitle": "封存此對話？",
+    "scheduleOrigin": {
+      "startedBy": "由以下排程啟動",
+      "startedByUnnamed": "由一個排程啟動",
+      "manage": "管理排程"
+    },
+    "quickFilters": {
+      "tab": "快速篩選",
+      "title": "快速篩選",
+      "description": "將一組來源、動作和 MCP 工具儲存為一個名稱，在任何對話中使用，並與他人和團隊共用。"
+    },
+    "selectedTools": {
+      "chip": "{{name}} · {{count}}",
+      "show": "查看從 {{name}} 選擇的工具",
+      "remove": "移除從 {{name}} 選擇的工具",
+      "unknown": "工具"
+    }
   },
   "workspaceMenu": {
     "appearance": "外觀",
     "language": "語言",
+    "personalSettings": "個人設定",
     "workspaceSettings": "工作區設定",
     "logOut": "登出",
     "system": "系統",
@@ -1963,7 +2256,9 @@
     "documentation": "說明文件",
     "darkMode": "深色模式",
     "lightMode": "淺色模式",
-    "organisations": "組織"
+    "organisations": "組織",
+    "triggerLabel": "{{name}} 工作區和帳戶選單",
+    "triggerLabelNoName": "工作區和帳戶選單"
   },
   "workspace": {
     "users": {
@@ -2048,7 +2343,12 @@
         "edit": "編輯",
         "resendInviteSuccess": "已重新傳送邀請",
         "resendInviteSuccessDescription": "已將邀請重新傳送至 {{email}}",
-        "resendInviteError": "重新傳送邀請失敗"
+        "resendInviteError": "重新傳送邀請失敗",
+        "changeRoleUndo": "復原",
+        "changeRoleRestored": "角色已還原",
+        "changeRoleRestoredDescription": "{{name}} 又是 {{role}} 了",
+        "changeRoleUndoError": "無法還原角色",
+        "changeRoleUndoErrorDescription": "{{name}} 仍為 {{role}}。請再次變更角色以還原。"
       },
       "profile": {
         "title": "個人檔案",
@@ -2120,7 +2420,10 @@
         "alreadyMembersDescription_other": "所有地址都已屬於使用中的成員。",
         "importUnsupportedType": "只能匯入 .csv、.xlsx 和 .xls 檔案。",
         "importTooLongSkipped_other": "已略過 {{count}} 個超過 254 個字元的項目。",
-        "invalidBlocksSend_other": "{{count}} 個無效地址已標紅。請修正或刪除後再傳送邀請。"
+        "invalidBlocksSend_other": "{{count}} 個無效地址已標紅。請修正或刪除後再傳送邀請。",
+        "warnMember": "{{email}} 已是成員，因此不會向此地址傳送邀請。",
+        "warnInvited": "{{email}} 已被邀請。再次傳送將重新傳送其邀請。",
+        "warnMany": "部分地址已是成員或已被邀請。成員將被略過，待處理的邀請會重新傳送。"
       },
       "bulk": {
         "resendInvite": "重新傳送邀請",
@@ -2142,7 +2445,7 @@
       "title": "群組",
       "subtitle": "建立及管理群組以控制存取權和權限",
       "enterpriseTitle": "群組權限功能僅在企業版中提供",
-      "enterpriseMessage": "升級至企業版即可使用群組權限功能。",
+      "enterpriseMessage": "以群組為基礎的存取控制：一次為整個群組授予存取權。",
       "createGroup": "建立群組",
       "searchPlaceholder": "搜尋...",
       "emptyTitle": "您尚未建立任何群組",
@@ -2226,18 +2529,168 @@
       }
     },
     "enterprise": {
-      "contact": "聯絡銷售",
+      "contact": "聯絡我們",
       "scim": {
         "heading": "SCIM 佈建功能僅在企業版中提供",
-        "message": "讓 Okta 或 Microsoft Entra ID 自動新增、更新和停用工作區中的成員。"
+        "message": "透過 Okta 或 Microsoft Entra ID 自動佈建和取消佈建使用者。",
+        "benefits": {
+          "providers": "透過 SCIM 2.0 支援 Okta 和 Microsoft Entra ID",
+          "offboarding": "取消佈建的使用者會自動失去存取權",
+          "noManualWork": "不再需要手動邀請和移除使用者"
+        }
       },
       "auditLogs": {
         "heading": "稽核記錄功能僅在企業版中提供",
-        "message": "查看工作區中誰在何時做了什麼。"
+        "message": "查看工作區中誰在何時做了什麼。",
+        "benefits": {
+          "everyEvent": "每項操作的執行者、時間、IP 位址、對象和結果",
+          "filters": "依使用者、操作或結果篩選",
+          "alerts": "設定提醒，並匯出記錄用於合規審查"
+        }
       },
       "usage": {
-        "heading": "用量、額度和帳單功能僅在企業版中提供",
-        "message": "依人員、代理程式、連接器和模型查看 AI 成本，管理額度、方案和發票，並在用量設定中設定支出提醒。"
+        "heading": "用量和帳單功能僅在企業版中提供",
+        "message": "查看並控制 AI 支出。依使用者、代理程式、連接器和模型追蹤，設定每位使用者可用的額度，並管理額度和發票。",
+        "benefits": {
+          "breakdown": "依使用者、代理程式、連接器和模型統計 AI 支出",
+          "billing": "額度和發票集中在一處",
+          "alerts": "AI 支出超出上限時提醒你"
+        }
+      },
+      "benefitsTitle": "包含內容",
+      "relatedTitle": "企業版還提供",
+      "tenants": {
+        "heading": "多租戶功能僅在企業版中提供",
+        "message": "在一套部署中，為每個團隊、地區或客戶提供各自的組織。",
+        "benefits": {
+          "separate": "每個租戶都有自己的使用者、群組、連接器、集合和代理程式",
+          "inherit": "選擇租戶繼承哪些設定，例如 AI 模型、電子郵件和登入",
+          "manage": "在一個地方建立和管理所有租戶"
+        }
+      },
+      "groups": {
+        "benefits": {
+          "grantOnce": "一次為整個群組授予存取權",
+          "teams": "把整個團隊或個別使用者加入群組",
+          "builtIn": "從內建的管理員和所有人群組開始"
+        }
+      },
+      "seeWhatsInEnterprise": "查看企業版功能",
+      "sidebarCard": {
+        "title": "企業版",
+        "body": "多租戶、SSO、SCIM 佈建、稽核記錄等。",
+        "action": "查看包含的功能",
+        "dismiss": "隱藏企業版卡片"
+      },
+      "overview": {
+        "currentEdition": "目前版本：社群版",
+        "title": "企業版",
+        "subtitle": "包含社群版的全部功能，另有多租戶、SSO、SCIM 佈建、稽核記錄和成本控管。",
+        "seePreview": "預覽",
+        "seePreviewLabel": "預覽{{name}}",
+        "plans": {
+          "community": {
+            "name": "社群版",
+            "yourPlan": "目前版本",
+            "summary": "免費、開源、自行部署",
+            "lead": "社群版包含",
+            "items": {
+              "search": "在已連接的應用程式中搜尋和聊天",
+              "agents": "AI 代理程式、動作和 MCP 伺服器",
+              "people": "使用者和團隊",
+              "signIn": "密碼、電子郵件一次性驗證碼、Google 和 Microsoft 登入"
+            },
+            "current": "你目前的版本"
+          },
+          "enterprise": {
+            "name": "企業版",
+            "summary": "適合規模較大的組織。價格請洽詢。",
+            "lead": "包含社群版的全部功能，另外還有：",
+            "seeAll": "查看全部功能"
+          }
+        },
+        "compare": {
+          "title": "版本比較",
+          "feature": "功能",
+          "community": "社群版",
+          "enterprise": "企業版",
+          "pricing": "價格請洽詢",
+          "included": "包含",
+          "notIncluded": "不包含",
+          "communityHas": {
+            "scim": "手動管理使用者",
+            "collaborativeChat": "共用聊天供閱讀",
+            "groups": "團隊",
+            "sso": "密碼、電子郵件一次性驗證碼、Google 和 Microsoft"
+          }
+        },
+        "faq": {
+          "title": "常見問題",
+          "free": {
+            "question": "社群版會一直免費嗎？",
+            "answer": "會。它將繼續開源且免費。"
+          },
+          "preview": {
+            "question": "能先預覽某項功能嗎？",
+            "answer": "可以。標有「{{label}}」的功能會開啟它所在的頁面，並顯示介面預覽。"
+          },
+          "get": {
+            "question": "如何取得企業版？",
+            "answer": "{{contact}}。我們會了解你的組織需要什麼，以及如何部署。"
+          }
+        },
+        "groups": {
+          "scale": "規模",
+          "governance": "存取與治理",
+          "security": "安全與法規遵循",
+          "cost": "成本與索引"
+        },
+        "items": {
+          "tenants": {
+            "name": "多租戶",
+            "description": "一套部署中，每個團隊、地區或客戶各有獨立的組織。"
+          },
+          "scim": {
+            "name": "SCIM 佈建",
+            "description": "透過 Okta 或 Microsoft Entra ID 自動佈建和取消佈建使用者。"
+          },
+          "collaborativeChat": {
+            "name": "協作聊天",
+            "description": "在同一個對話中一起聊天，並與團隊和群組共用。"
+          },
+          "groups": {
+            "name": "群組權限",
+            "description": "以群組為基礎的存取控制：一次為整個群組授予存取權。"
+          },
+          "toolApprovals": {
+            "name": "工具核准原則",
+            "description": "為每個代理程式工具設定全組織規則：執行、需要核准或封鎖。"
+          },
+          "actOnBehalf": {
+            "name": "代表他人執行操作",
+            "description": "讓服務帳號以指定使用者的身分操作（委派存取），每次嘗試都有記錄。"
+          },
+          "peoplesOwnApps": {
+            "name": "使用者應用程式治理",
+            "description": "審查並移除使用者連接的 OAuth 應用程式、動作和 MCP 伺服器。"
+          },
+          "sso": {
+            "name": "單一登入 (SSO)",
+            "description": "透過 Okta、OneLogin 或任何 SAML 2.0、OpenID Connect (OIDC) 提供者登入。"
+          },
+          "auditLogs": {
+            "name": "稽核記錄",
+            "description": "依執行者、時間、IP 位址和結果追蹤每項操作。可篩選、提醒和匯出。"
+          },
+          "usage": {
+            "name": "用量和帳單",
+            "description": "AI 支出的可見性與控制：依使用者、代理程式、連接器和模型追蹤，並設定每位使用者可用的額度。"
+          },
+          "indexingPriority": {
+            "name": "索引優先順序",
+            "description": "選擇優先索引的記錄、集合和上傳內容。"
+          }
+        }
       }
     },
     "teams": {
@@ -2811,7 +3264,12 @@
     "common": {
       "loadingUsers": "正在載入使用者…",
       "noUsersAvailable": "沒有可用的使用者",
-      "selected": "已選取 {{count}} 個"
+      "selected": "已選取 {{count}} 個",
+      "validation": {
+        "nameRequired": "請輸入名稱。",
+        "nameTooLong": "名稱不能超過 {{max}} 個字元。",
+        "descriptionTooLong": "描述不能超過 {{max}} 個字元。"
+      }
     },
     "filters": {
       "role": "角色",
@@ -2839,7 +3297,10 @@
       "sections": {
         "overview": "總覽",
         "workspace": "工作區",
-        "usageAndCredits": "用量與額度",
+        "ai": "AI",
+        "integrations": "整合",
+        "system": "系統",
+        "usageAndCredits": "用量和帳單",
         "security": "安全性",
         "personal": "個人",
         "people": "成員",
@@ -2873,17 +3334,19 @@
         "groups": "群組",
         "scim": "SCIM",
         "auditLogs": "稽核記錄",
-        "usage": "用量與額度",
+        "usage": "用量和帳單",
         "teams": "團隊",
         "webSearch": "網頁搜尋",
         "tenants": "租戶",
         "superOrgs": "組織",
         "oauthApps": "連接器 OAuth 應用程式",
         "serviceAccounts": "服務帳戶",
+        "enterprise": "企業版",
         "aiAccounts": "AI 帳戶",
         "schedules": "排程",
         "memories": "記憶",
         "aiSettings": "AI 設定",
+        "agentActivity": "代理程式活動",
         "license": "授權"
       }
     },
@@ -3151,6 +3614,11 @@
         "message": "若捨棄，您的編輯內容將不會被儲存",
         "confirm": "捨棄",
         "cancel": "繼續編輯"
+      },
+      "edition": {
+        "title": "版本",
+        "name": "社群版",
+        "description": "開源、自行部署。企業版另有多租戶、SSO、SCIM 佈建、稽核記錄等功能。"
       }
     },
     "mcpAccess": {
@@ -3333,6 +3801,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "語意快取帶來一致的答案",
+        "description": "重複使用先前相似搜尋的結果，讓答案保持一致，重複搜尋更快。每次重複使用都會依該使用者有權檢視的內容進行檢查。"
+      },
       "title": "平台設定",
       "subtitle": "平台設定的變更會影響所有使用者並立即生效。",
       "manageSubtitle": "管理平台設定",
@@ -3499,7 +3971,14 @@
         "createError": "無法建立連接器",
         "createSuccess": "已成功建立連接器執行個體「{{name}}」",
         "authSaveError": "無法儲存驗證設定",
-        "configSaveError": "無法儲存設定"
+        "configSaveError": "無法儲存設定",
+        "syncTurningOn": "正在為 {{name}} 開啟同步",
+        "syncTurningOnDescription": "正在檢查與 {{source}} 的連線，可能需要幾秒鐘。",
+        "syncTurningOff": "正在為 {{name}} 關閉同步",
+        "syncTurnedOn": "{{name}} 的同步已開啟",
+        "syncTurnedOff": "{{name}} 的同步已關閉",
+        "syncToggleFailed": "無法變更 {{name}} 的同步",
+        "syncToggleFailedDescription": "請再試一次。如果仍然失敗，請檢查連接器的設定。"
       },
       "tabs": {
         "authenticate": "驗證執行個體",
@@ -3756,7 +4235,8 @@
             "time_limit": "已達到時間限制；下次同步將繼續",
             "stalled": "網站停止回應；下次同步將繼續",
             "rate_limited": "網站一再要求減少請求；下次同步將繼續",
-            "start_not_recorded": "同步無法儲存其開始記錄，因此未執行；下次同步將重試"
+            "start_not_recorded": "同步無法儲存其開始記錄，因此未執行；下次同步將重試",
+            "graph_busy": "資料庫過於繁忙，未能儲存所有項目；下次同步將重試"
           },
           "pagesSaved": "已儲存 {{count}} 個頁面",
           "failed": "{{count}} 個頁面失敗",
@@ -3799,7 +4279,9 @@
         "removing": "正在移除此連接器。",
         "configureFirst": "請先完成設定，才能啟用同步。",
         "authenticateFirst": "請先驗證此連接器，才能啟用同步。",
-        "selected": "已選取 {{field}}"
+        "selected": "已選取 {{field}}",
+        "turningOn": "正在開啟…",
+        "turningOff": "正在關閉…"
       },
       "instanceStatus": {
         "setup": {
@@ -4123,8 +4605,12 @@
         "personPlaceholder": "選擇人員",
         "peopleLoading": "正在載入人員...",
         "peopleFailed": "無法載入人員清單。",
-        "recordLabel": "記錄 ID",
-        "recordHint": "開啟記錄並複製其 ID。",
+        "recordLabel": "記錄",
+        "recordHint": "依名稱搜尋，或貼上記錄 ID。搜尋只會顯示您可以開啟的記錄。",
+        "recordSearching": "正在搜尋...",
+        "recordSearchFailed": "搜尋失敗。您仍可以貼上記錄 ID。",
+        "recordNoMatches": "沒有您可以開啟的相符記錄。您仍可以貼上記錄 ID。",
+        "recordMatches": "相符的記錄",
         "check": "檢查",
         "checking": "正在檢查...",
         "close": "關閉",
@@ -4888,6 +5374,7 @@
         "deleteTitle": "要刪除「{{name}}」嗎？",
         "deleteBody": "確定要刪除此技能嗎？此操作無法復原。",
         "cannotDeleteTitle": "無法刪除此技能",
+        "notVisibleCount": "{{count}} 個您無法檢視的項目",
         "requiredBy": "此技能為其他技能所需：{{names}}。請改為棄用，讓相依項目仍可解析。",
         "usedByAgents": "此技能已指派給：{{names}}。刪除後將從這些項目中取消指派。"
       },
@@ -5411,7 +5898,7 @@
     },
     "tenants": {
       "title": "租戶",
-      "subtitle": "在工作區內建立及管理租戶組織",
+      "subtitle": "在此部署中建立和管理租戶組織",
       "createTenant": "建立租戶",
       "searchPlaceholder": "搜尋租戶...",
       "emptyTitle": "尚未建立任何租戶",
@@ -5874,6 +6361,29 @@
         "destructive": "除非代理程式的動作規則允許，否則會被封鎖"
       }
     },
+    "agentActivity": {
+      "title": "代理程式活動",
+      "subtitle": "此工作區中使用個人存取權杖、OAuth 應用程式權杖和服務權杖發出的呼叫，依時間由新到舊排列。成功的讀取呼叫會按分鐘合併。已登入的控制台發出的呼叫不會被記錄，項目保留 30 天。",
+      "filterKind": "權杖類型",
+      "filterStatus": "狀態",
+      "allKinds": "所有權杖類型",
+      "allStatuses": "所有狀態",
+      "kindPat": "個人存取權杖",
+      "kindOauth": "OAuth 應用程式",
+      "kindDelegated": "服務權杖",
+      "columnUser": "使用者",
+      "columnToken": "權杖",
+      "columnRequest": "請求",
+      "columnStatus": "狀態",
+      "columnTime": "時間",
+      "scopeDenied": "缺少權限範圍",
+      "rolledUp": "{{calls}} 次呼叫",
+      "loadMore": "載入更多",
+      "retry": "重試",
+      "loadError": "無法載入代理程式活動。",
+      "emptyTitle": "尚無呼叫",
+      "emptyDescription": "使用存取權杖發出的呼叫會顯示在這裡。"
+    },
     "license": {
       "title": "授權",
       "subtitle": "為此安裝執行個體安裝授權金鑰，並查看其涵蓋的內容。",
@@ -5960,7 +6470,7 @@
     "createdBy": "建立者",
     "agentNamePlaceholder": "例如：客服機器人",
     "serviceAgentBadge": "服務代理",
-    "serviceAgentBadgeTooltip": "此服務代理使用自己的工具組憑證。它以建立者的權限檢索知識，因此所有使用者看到的結果都來自建立者有權閱讀的內容。",
+    "serviceAgentBadgeTooltip": "此服務代理使用自己的工具組憑證。它以所綁定服務帳戶的權限檢索知識，未綁定時則以建立者的權限檢索，因此所有使用者看到的結果都相同。",
     "convertToServiceAgentTooltip": "永久性操作：代理層級的工具組、與整個組織共用，並以建立者的權限檢索知識。無法復原。",
     "convertToServiceAgentTooltipNewAgent": "將此代理建立為服務代理：代理層級的工具組、與整個組織共用，並以您的權限檢索知識。",
     "convertToServiceAgentTooltipNoOrg": "永久性操作：代理層級的工具組，並以建立者的權限檢索知識。請使用「分享」按鈕控制誰可以存取。無法復原。",
@@ -6160,6 +6670,8 @@
     "notAuthenticatedReason": "尚未驗證",
     "manageAgentCredentialsTooltip": "管理此工具組的代理憑證",
     "setAgentCredentialsTooltip": "設定此工具組的代理憑證",
+    "setAgentMcpCredentialsTooltip": "設定此 MCP 伺服器的代理憑證",
+    "manageAgentMcpCredentialsTooltip": "管理此 MCP 伺服器的代理憑證",
     "notConfiguredTooltip": "尚未設定（僅為登錄清單項目）",
     "configureToolsetTooltip": "設定工具組",
     "authenticateToolsetTooltip": "驗證此工具組",
@@ -6352,6 +6864,7 @@
       "connectTooltip": "請在「動作」中連線",
       "serviceAccountBlocked": "服務帳戶代理程式只能使用具有共用憑證或不需登入的 API 動作。"
     },
+    "nameTooLong": "名稱不能超過 {{max}} 個字元。",
     "gates": {
       "title": "安全與檢查",
       "planApproval": "需要核准計畫",
@@ -6818,17 +7331,16 @@
     }
   },
   "askUserQuestion": {
-    "questionsHeadingSingular": "問題：",
-    "questionsHeadingPlural": "問題：",
+    "questionsHeadingSingular": "問題",
+    "questionsHeadingPlural": "問題",
     "answered": "已回答",
     "showLess": "顯示較少",
     "showMore": "顯示更多",
     "noPreference": "[無偏好]",
+    "skipped": "已略過",
     "somethingElse": "其他",
-    "questionAskedSingular": "已提出的問題：",
-    "questionAskedPlural": "已提出的問題：",
-    "quickQuestionSingular": "快速提問：",
-    "quickQuestionPlural": "快速提問：",
+    "quickQuestionSingular": "快速提問",
+    "quickQuestionPlural": "快速提問",
     "stepOf": "第 {{step}} 步，共 {{total}} 步",
     "selectedCount": "已選取 {{count}} 個",
     "describeYourAnswer": "描述您的答案…",
@@ -6842,6 +7354,9 @@
     "skipAll": "全部略過",
     "expired": "此問題已過期。請在聊天中回覆以繼續。",
     "repliedInChat": "你已在聊天中回覆。",
+    "unknownPerson": "前成員",
+    "waitingFor": "正在等待 {{name}} 回答",
+    "waitingForYou": "正在等待你回答",
     "grounding": {
       "header": "找不到",
       "intent": "開始工作前，我在您可存取的內容中查找了「{{subject}}」。",
@@ -6996,6 +7511,41 @@
       "hidden": "這裡有些字元原本不可見或會改變文字順序，因此顯示為 ⟨U+202E⟩ 這樣的代碼。請確認這正是您要傳送的內容。",
       "host": "{{ascii}} 混用了不同文字，看起來像 {{unicode}}。它可能不是看起來的那個網站，因此以真實形式顯示。",
       "markerTitle": "原本不可見或會改變文字順序的字元"
+    },
+    "schedule": {
+      "name": "名稱",
+      "when": "時間",
+      "ask": "每次執行要問的內容",
+      "notify": "通知方式",
+      "where": "每次執行都會開啟獨立的對話。可隨時在「工作區 > 排程」中暫停或刪除。",
+      "manage": "隨時可在「工作區 > 排程」中管理。",
+      "change": {
+        "ask": "要問的內容",
+        "notifyNone": "無",
+        "title": {
+          "change": "變更 {{name}}",
+          "move": "調整 {{name}} 的時間",
+          "pause": "暫停 {{name}}",
+          "resume": "繼續 {{name}}",
+          "skip_next": "略過 {{name}} 的下一次執行",
+          "run_now": "立即執行 {{name}}",
+          "delete": "刪除 {{name}}"
+        },
+        "note": {
+          "edit": "變更從下一次執行開始生效；已在進行的執行不會改變。",
+          "pause": "在你繼續之前它不會執行。",
+          "resume": "它從下一個時間起再次執行；暫停期間錯過的時間會被略過。",
+          "skip_next": "只略過下一次執行；之後照常執行。",
+          "run_now": "現在執行一次；排程保持不變。",
+          "delete": "它將停止執行並刪除其歷史記錄。其執行啟動的對話會保留。"
+        }
+      }
+    },
+    "forgetMemory": {
+      "about": "關於你的一則記憶",
+      "here": "此對話中的一則記憶",
+      "unknown": "你的一則記憶",
+      "note": "除非你保留它，否則它不會再被使用，也不會因再次提及而被重新儲存。"
     }
   },
   "codeTaskCard": {
@@ -7056,6 +7606,9 @@
     "appLimited_other": "{{appName}} 只能查看其建立者選擇的 {{count}} 個項目，且僅限您可見的部分。"
   },
   "errorToast": {
+    "reconnecting": "正在重新連線…",
+    "reconnectingDescription": "目前無法檢查您的工作階段。您仍保持登入狀態。我們會在幾分鐘內重試，之後會在您返回或重新連線時再次嘗試。",
+    "sessionUnavailable": "目前無法檢查您的工作階段。正在重新連線…",
     "accessDenied": "存取遭拒",
     "invalidRequest": "無效的請求",
     "notFound": "找不到",
@@ -7064,8 +7617,21 @@
     "serverError": "伺服器錯誤",
     "timedOut": "請求逾時",
     "somethingWentWrong": "發生錯誤",
-    "tryAgainShortly": "請稍後再試",
-    "connectedServiceProblem": "連線的服務發生問題"
+    "serverBusy": "伺服器忙碌中",
+    "connectedServiceProblem": "連線的服務發生問題",
+    "accessDeniedDescription": "你沒有執行此操作的權限。請向工作區管理員申請存取權限。",
+    "invalidRequestDescription": "部分資訊無效。請檢查後重試。",
+    "notFoundDescription": "它可能已被移動或刪除。請重新整理頁面後重試。",
+    "actionRequiredDescription": "在你開始之後有內容發生了變化。請檢查資訊後重試。",
+    "connectionErrorDescription": "請檢查你的網路連線後重試。",
+    "serverErrorDescription": "伺服器未能完成此操作。請稍後再試。如果問題持續發生，請聯絡你的工作區管理員。",
+    "timedOutDescription": "伺服器回應時間過長。請重試。",
+    "somethingWentWrongDescription": "操作未成功。請重試。如果問題持續發生，請聯絡你的工作區管理員。",
+    "serverBusyDescription": "請稍候片刻，然後重試。"
+  },
+  "loading": {
+    "default": "載入中…",
+    "items": "正在載入項目…"
   },
   "validation": {
     "password": {
@@ -7134,7 +7700,29 @@
     "alreadyRemoved": "已移除",
     "alreadyRemovedDescription": "{{name}} 先前已失去存取權",
     "removeConfirmTitle": "移除存取權？",
-    "removeConfirmDescription": "{{name}} 將立即失去存取權。您之後可以再次分享。"
+    "removeConfirmDescription": "確定要移除 {{name}} 對{{target}}的存取權嗎？您之後可以再次與其分享。",
+    "removeConfirmTeamDescription": "確定要移除 {{name}} 對{{target}}的存取權嗎？只有您直接分享過的成員才會保留存取權。您之後可以再次與該團隊分享。",
+    "removeTargetNamed": "「{{entityName}}」",
+    "removeTarget": {
+      "collection": "此集合",
+      "conversation": "此聊天",
+      "search": "此搜尋",
+      "connector": "此連接器",
+      "agent": "此代理",
+      "project": "此專案",
+      "artifact": "此成品",
+      "default": "此項目"
+    },
+    "removeConfirmCurrentAccess": "目前權限：{{role}}",
+    "checking": "正在檢查存取權…",
+    "checkOk": "可以共用",
+    "checkBlocked": "無法分享",
+    "checkWarning": "可以分享，分享前請確認",
+    "checkFailed": "無法檢查存取權，請再試一次。",
+    "removeSelection": "移除 {{name}}",
+    "roleOf": "{{role}}，{{name}}",
+    "peopleCanSee_other": "{{count}} 人可以查看此對話",
+    "loadingPeople": "正在載入人員…"
   },
   "demoData": {
     "badge": {
@@ -7556,6 +8144,7 @@
       "engine_unavailable": "此部署中未安裝該程式設計引擎。",
       "engine_profile_untrusted": "此引擎的設定檔未針對此部署簽署。",
       "engine_sandbox_missing": "程式設計引擎需要沙箱附加元件，此部署未安裝。",
+      "engine_runs_off": "此伺服器上的程式設計引擎已關閉。",
       "engine_profile_widening": "你的組織不允許這樣做。"
     },
     "agent": {
@@ -7594,11 +8183,15 @@
         "engine_unavailable": "此部署中未安裝",
         "engine_profile_untrusted": "設定檔未針對此部署簽署",
         "engine_sandbox_missing": "程式設計引擎需要沙箱附加元件，此部署未安裝",
+        "engine_runs_off": "此伺服器上的程式設計引擎已關閉",
         "offering_not_permitted": "此安裝類型下，使用你組織的模型時無法使用",
         "engine_profile_widening": "你的組織已不再允許",
         "engine_isolation_unavailable": "此伺服器需要 gVisor 沙箱執行環境",
         "engine_group_required": "您的組織中只有部分群組可以使用"
       },
+      "notInstalledHow": "此伺服器未安裝 {{engine}}，因此暫時無法選擇。這不是一項設定：執行您 PipesHub 伺服器的人員使用 {{command}} 安裝後，即可在此處選擇。",
+      "notInstalledClaudeCode": "{{engine}} 未安裝在此伺服器上，因此暫時無法選擇。需要 Claude Code {{version}}，以你自己的 claude 執行檔建置——請參閱 {{command}}。",
+      "runsOffAdmin": "此伺服器上的程式設計引擎已關閉。在 Docker Compose 上，執行 ./install.sh --enable-engines。否則，設定 HARNESS_ENGINE_RUNS=true（.env）並重新啟動。",
       "isolation": {
         "required": "程式碼引擎需要此伺服器上的 gVisor 沙箱執行環境 —",
         "guide": "安裝指南",
@@ -7606,7 +8199,66 @@
         "noSyscallFilter": "程式碼引擎在 gVisor 上執行，但未啟用其自身的系統呼叫過濾器——少了一層防護。",
         "syscallFilterGuide": "如何開啟"
       },
-      "orgDescription": "成員未選擇其他引擎時，代理模式聊天將程式碼與檔案工作交給的引擎。"
+      "orgDescription": "成員未選擇其他引擎時，代理模式聊天將程式碼與檔案工作交給的引擎。",
+      "setup": {
+        "title": "引擎設定",
+        "count": "{{total}} 項中 {{ok}} 項就緒",
+        "ready": "程式設計引擎已就緒：{{engines}}",
+        "showChecks": "顯示檢查項目",
+        "hideChecks": "隱藏檢查項目",
+        "recheck": "重新檢查",
+        "rechecking": "正在檢查…",
+        "recheckFailed": "暫時無法重新執行檢查。請稍後再試。",
+        "state": {
+          "ok": "通過",
+          "action_needed": "需要處理",
+          "unknown": "無法檢查"
+        },
+        "names": {
+          "engine_sandbox": "引擎沙箱",
+          "engine_runs": "引擎執行",
+          "isolation": "沙箱隔離",
+          "images": "引擎映像檔",
+          "models": "模型存取",
+          "labs": "Labs：Agent harness"
+        },
+        "missing": {
+          "engine_sandbox": "此伺服器沒有引擎沙箱。",
+          "engine_runs": "此伺服器上沒有執行程式設計引擎的 worker。",
+          "isolation": "這些引擎所需的沙箱執行環境未安裝：{{engines}}。",
+          "images": "未安裝，或未針對此伺服器簽署：{{engines}}。",
+          "models": "你的組織的 AI 模型都不能用於：{{engines}}。",
+          "labs": "Labs 中的 Agent harness 已關閉。"
+        },
+        "unknown": "暫時無法檢查。這不是失敗；點擊重新檢查再試一次。",
+        "copyCommand": "複製指令",
+        "copied": "指令已複製",
+        "copyFailed": "無法複製指令。請選取後自行複製。",
+        "addModel": "新增模型",
+        "turnOn": "開啟",
+        "openPage": "開啟頁面",
+        "readGuide": "閱讀指南",
+        "adminNotReady": "程式設計引擎尚未設定。",
+        "finishSetup": "在 AI 設定中完成設定",
+        "notSetUpReason": "尚未設定"
+      },
+      "cards": {
+        "title": "引擎",
+        "ready": "就緒",
+        "needsSetup": "需要設定",
+        "offForOrg": "已為你的組織關閉",
+        "version": "版本 {{version}}",
+        "needs": "需要：{{checks}}",
+        "claudeCodeByo": "Claude Code 使用你自己的 claude 二進位檔執行：其映像檔在你的伺服器上由你提供的二進位檔建置。",
+        "adminGuide": "管理員指南",
+        "unavailableGroup": "此伺服器上無法使用",
+        "unavailableHelp": "這些引擎沒有針對此伺服器簽署的設定檔，因此無法在此執行。"
+      },
+      "banner": {
+        "notReady": "程式設計引擎尚未就緒。",
+        "openChecklist": "開啟設定清單",
+        "dismiss": "關閉"
+      }
     },
     "org": {
       "title": "組織 AI 設定",
@@ -7744,7 +8396,8 @@
       "limit": "同時處理的記憶過多。請稍後再試。",
       "notReviewable": "這則記憶已審核過。",
       "policyInvalid": "請檢查記憶設定。",
-      "replaceUnknown": "此處無法替換該記憶。"
+      "replaceUnknown": "此處無法替換該記憶。",
+      "forgetNotApproved": "這則記憶沒有被忘記：無法確認你對該請求的核准。你可以在這裡刪除它。"
     },
     "notSaving": "持久化代理聊天關閉期間，代理不會儲存新的記憶。你仍可以在此檢視、編輯和刪除已儲存的內容。"
   },
@@ -7825,7 +8478,8 @@
     "status": {
       "active": "啟用中",
       "paused": "已暫停",
-      "disabled": "已關閉"
+      "disabled": "已關閉",
+      "ranOnce": "已執行一次"
     },
     "trigger": {
       "cron": "Cron",
@@ -7837,7 +8491,9 @@
       "resume": "恢復",
       "runNow": "立即執行",
       "history": "歷史記錄",
-      "delete": "刪除"
+      "delete": "刪除",
+      "edit": "編輯",
+      "editNamed": "編輯 {{name}}"
     },
     "delete": {
       "title": "要刪除 {{name}} 嗎？",
@@ -7848,7 +8504,8 @@
         "cron": "依排程",
         "manual": "立即執行",
         "event": "已觸發",
-        "cronCaughtUp": "排程執行（補執行）"
+        "cronCaughtUp": "排程執行（補執行）",
+        "once": "一次性"
       },
       "openConversation": "開啟對話",
       "admitted": "已啟動",
@@ -7858,7 +8515,9 @@
       "skippedQueueFull": "已略過：已有一次執行在等待",
       "waitingForLastRun": "正在等待上一次執行完成",
       "pending": "啟動中…",
-      "none": "尚無執行記錄。"
+      "none": "尚無執行記錄。",
+      "classic": "在經典聊天中執行",
+      "classicCapIgnored": "在經典聊天中執行；費用上限不適用"
     },
     "create": {
       "title": "新增排程",
@@ -7901,7 +8560,17 @@
       "notifyUnknown": "暫時無法使用。",
       "notifyCheckFailed": "無法檢查你可以使用哪些管道，因此只提供 PipesHub。",
       "webhookCantSign": "呼叫端無法簽署。改為在標頭中使用權杖",
-      "webhookCantSignHint": "任何看到權杖的人都能呼叫它。簽署較安全。"
+      "webhookCantSignHint": "任何看到權杖的人都能呼叫它。簽署較安全。",
+      "kindOnce": "一次，在指定日期和時間",
+      "onceAt": "日期和時間",
+      "onceAtHint": "依你的時區（{{timeZone}}）。至少一分鐘後，最多一年內。",
+      "onceNotExisting": "在你的時區，這一天沒有這個時間：時鐘會跳過它。請選擇其他時間。",
+      "onceTooSoon": "請選擇至少一分鐘後的時間。",
+      "onceTooFar": "請選擇一年以內的時間。",
+      "discardTitle": "捨棄此排程？",
+      "discardMessage": "你在這裡輸入的內容尚未儲存，將會遺失。",
+      "discardConfirm": "捨棄",
+      "keepEditing": "繼續編輯"
     },
     "webhook": {
       "title": "您的 webhook",
@@ -7926,8 +8595,13 @@
       "scheduleDisabled": "此排程已被關閉，因為其擁有者已無法執行它。",
       "limit": "您已達到允許的排程數量上限。請先刪除一個。",
       "budgetCeiling": "每次執行的預算過高。",
-      "unavailable": "排程執行需要持久化代理聊天，而你的組織已將其關閉。",
-      "triggerTokenInvalid": "Webhook 的觸發權杖不相符。請從排程中複製目前的權杖後重試。"
+      "unavailable": "目前無法為你的組織設定排程執行。請稍後再試。",
+      "triggerTokenInvalid": "Webhook 的觸發權杖不相符。請從排程中複製目前的權杖後重試。",
+      "ranOnce": "此排程已執行過一次，不會再次執行；你可以刪除它。",
+      "notApproved": "此排程未獲核准，因此沒有建立。",
+      "approvalUsed": "此核准已建立過一個排程，且該排程已被刪除。請重新提出要求以建立新排程。",
+      "changed": "你編輯期間，此排程在其他地方被變更了。現在顯示的是已儲存的內容；請重新進行變更。",
+      "storeUnavailable": "排程執行需要此伺服器沒有的資料庫設定。請管理員以副本集方式執行 MongoDB。"
     },
     "reason": {
       "scheduledRunsDisabled": "組織已關閉排程執行",
@@ -7936,6 +8610,7 @@
       "actorNotPerson": "其擁有者不是真人",
       "orgInactive": "組織未啟用",
       "agentForbidden": "其擁有者已無法使用此代理程式",
+      "agentVersionNotLatest": "它使用其代理程式的較早版本，而未啟用代理程式框架的聊天只會執行最新版本：請將其改為跟隨最新版本",
       "agentDeleted": "其代理程式已被刪除",
       "narrowing": "代理程式的設定已不允許此次執行",
       "rolloutLegacy": "組織已關閉持久化代理程式框架",
@@ -7963,6 +8638,31 @@
       "latest": "一律使用目前版本",
       "latestHint": "每次執行都使用最近發布的版本。",
       "save": "儲存"
+    },
+    "ranOnce": "已執行一次，不會再次執行。",
+    "when": {
+      "cron": "{{cron}}（cron）",
+      "everyMinute": "每分鐘",
+      "everyMinutes": "每 {{count}} 分鐘",
+      "hourly": "每小時的第 {{minute}} 分",
+      "daily": "每天 {{time}}",
+      "weekdays": "每個工作日 {{time}}",
+      "weekly": "每{{day}} {{time}}",
+      "monthly": "每月 {{day}} 日 {{time}}",
+      "onceToday": "一次，今天 {{time}}",
+      "onceTomorrow": "一次，明天 {{time}}",
+      "onceOn": "一次，{{date}}",
+      "withZone": "{{when}}（{{timeZone}}）"
+    },
+    "budgetNotApplied": "其 {{amount}} USD 的費用上限不適用：你的組織的執行使用經典聊天，經典聊天沒有費用上限。",
+    "lastChangedFrom": "上次從聊天中變更",
+    "skippedNext": "已略過下一次執行",
+    "skippedNextAt": "{{date}} 的執行將被略過",
+    "edit": {
+      "title": "編輯排程",
+      "submit": "儲存",
+      "fixedHint": "代理、預算、截止時間以及重疊或錯過的執行的處理方式維持原樣。要變更它們，請建立新排程。",
+      "discardTitle": "捨棄你的變更？"
     }
   },
   "unknownEffectCard": {
@@ -7987,6 +8687,7 @@
   },
   "memoryChip": {
     "saved": "已儲存到你的記憶",
+    "waiting": "等待你審核",
     "review": "檢視"
   },
   "activityPanel": {
@@ -8747,7 +9448,13 @@
       "generic_one": "{{action}}",
       "generic_other": "{{action}}（{{count}} 次調用）",
       "install_packages_one": "安裝套件",
-      "install_packages_other": "安裝套件 {{count}} 次"
+      "install_packages_other": "安裝套件 {{count}} 次",
+      "scheduleCreate_one": "設定排程",
+      "scheduleCreate_other": "設定 {{count}} 個排程",
+      "scheduleUpdate_one": "變更排程",
+      "scheduleUpdate_other": "變更 {{count}} 個排程",
+      "scheduleDelete_one": "刪除排程",
+      "scheduleDelete_other": "刪除 {{count}} 個排程"
     },
     "engineWants": "{{engine}} 想要：",
     "childWants": "代碼任務想要：",
@@ -8815,7 +9522,11 @@
     "waitingForOwner_one": "正在等待對話所有者對一個步驟作出決定",
     "waitingForOwner_other": "正在等待對話所有者對 {{count}} 個步驟作出決定",
     "denyAllLabel": "全部拒絕：{{title}}",
-    "titleSiteUpload": "允許本次執行上傳到 {{destination}}？"
+    "titleSiteUpload": "允許本次執行上傳到 {{destination}}？",
+    "titleSchedule": "設定排程",
+    "titleScheduleUpdate": "變更排程",
+    "titleScheduleDelete": "刪除排程",
+    "titleForgetMemory": "忘記一則記憶"
   },
   "engineSignIn": {
     "title": "程式設計引擎登入",
@@ -9006,6 +9717,10 @@
     "updatePlan": {
       "present": "正在更新計畫",
       "past": "已更新計畫"
+    },
+    "forgetMemory": {
+      "present": "正在忘記一則記憶",
+      "past": "已忘記一則記憶"
     }
   },
   "orgDeletion": {
