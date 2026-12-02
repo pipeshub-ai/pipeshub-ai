@@ -27,6 +27,7 @@ from app.agents.actions.knowledge_graph.views import (
     _trunc,
     unnamed_sources_note,
 )
+from app.core.org_context import spawn_in_request
 from app.models.source_dates import RecordDates
 from app.modules.agents.context.named_sources import nameable_source_ids
 from app.modules.agents.privacy.ledger import note_shown
@@ -329,17 +330,37 @@ async def _same_as_links(
     ]
     org_ids = [h.entity_id for h in hits if h.entity_type == ORGANIZATION_ENTITY_TYPE]
 
+    want_orgs = bool(
+        ne_ids
+        and inspect.iscoroutinefunction(getattr(graph_provider, "get_linked_organizations_for_named_entities", None))
+    )
+    want_nes = bool(
+        org_ids
+        and inspect.iscoroutinefunction(getattr(graph_provider, "get_named_entities_for_organizations", None))
+    )
+    if not want_orgs and not want_nes:
+        return {}, {}
+
     orgs_task = (
-        readable_linked_organizations(graph_provider, context, ne_ids, verify_sources=False)
-        if ne_ids and inspect.iscoroutinefunction(getattr(graph_provider, "get_linked_organizations_for_named_entities", None))
-        else asyncio.sleep(0, result={})
+        spawn_in_request(readable_linked_organizations(graph_provider, context, ne_ids, verify_sources=False))
+        if want_orgs else None
     )
     nes_task = (
-        readable_linked_named_entities(graph_provider, context, org_ids, verify_sources=False)
-        if org_ids and inspect.iscoroutinefunction(getattr(graph_provider, "get_named_entities_for_organizations", None))
-        else asyncio.sleep(0, result={})
+        spawn_in_request(readable_linked_named_entities(graph_provider, context, org_ids, verify_sources=False))
+        if want_nes else None
     )
-    return await asyncio.gather(orgs_task, nes_task)
+    running = [task for task in (orgs_task, nes_task) if task is not None]
+    try:
+        results = await asyncio.gather(*running)
+    except BaseException:
+        for task in running:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
+        raise
+    linked_orgs = results[0] if orgs_task is not None else {}
+    linked_nes = results[-1] if nes_task is not None else {}
+    return linked_orgs, linked_nes
 
 
 def _show(

@@ -9842,7 +9842,7 @@ class IGraphDBProvider(ABC):
 
     @abstractmethod
     async def query_named_entities(self, org_id: str, query) -> dict:
-        """Query named-entity nodes and typed value facets for ``org_id`` matching ``query``.
+        """Query named-entity nodes for ``org_id`` matching ``query``, returning ``{"entities": ..., "cursor": ...}``.
 
         Does not accept ``raise_on_error``: store failures propagate so callers can distinguish
         a failed store query from a successful query with no matches.
@@ -10163,11 +10163,17 @@ class IGraphDBProvider(ABC):
         Neo4j and PostgreSQL so optional attributes (such as ``maxEvidence`` and ``mergedFrom``) absent
         from the restored snapshot are removed rather than retained from pre-unmerge state.
 
+        When ``expected_edges`` is supplied, providers verify the live edge snapshot before replacing
+        and raise ``ValueError`` on drift. On PostgreSQL, validation checks only the supplied edge pairs:
+        a missing or changed supplied pair raises ``ValueError``, while unlisted pairs are not checked for
+        absence. Both ``None`` and ``[]`` disable expected-edge checks.
+
         Does not accept ``raise_on_error``: validation and store failures propagate cleanly.
 
         Raises:
             ValueError: when ``org_id`` is empty, an edge lacks valid ``records``/``namedEntities``
-                endpoints, or an edge specifies a mismatched collection or ``orgId``.
+                endpoints, an edge specifies a mismatched collection or ``orgId``, or live edge state
+                differs from ``expected_edges``.
             SchemaValidationError: when any edge payload fails ``mentionsEntity`` schema validation
                 before any write is issued.
             OrgMismatch: on PostgreSQL when ``org_id`` or an edge's ``orgId`` differs from the ambient org.
@@ -10218,16 +10224,22 @@ class IGraphDBProvider(ABC):
     async def sync_named_entity_org_links(
         self,
         org_id: str,
-        links: list[dict[str, str]],
+        links: list[dict[str, Any]],
         prune_entity_ids: list[str] | None = None,
         transaction: str | None = None,
+        *,
+        expected_entity_states: dict[str, dict[str, Any]] | None = None,
     ) -> int:
         """Upsert ``sameAs`` edges from live named entities to external organisations of ``org_id`` and prune stale ones.
+
+        Optional ``expected_entity_states`` (or ``expectedName``/``expectedAliases`` on individual links)
+        guards the locked write against concurrent entity renames, alias edits, or merges.
 
         Does not accept ``raise_on_error``: validation and store errors propagate cleanly.
 
         Raises:
             SchemaValidationError: when any built ``sameAs`` edge fails schema validation before writing.
+            ValueError: when locked entity state does not match supplied expectations.
             OrgMismatch: on PostgreSQL when ``org_id`` differs from the ambient org context.
             MissingOrgContext: on PostgreSQL when no ambient org context is bound.
             Exception: on store write failure.

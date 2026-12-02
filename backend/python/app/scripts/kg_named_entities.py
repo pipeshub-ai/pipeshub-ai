@@ -129,6 +129,15 @@ async def run(
                 index_refreshed=item.index_refreshed,
                 org_links_reconciled=item.org_links_reconciled,
             )
+        for failed in getattr(summary, "failed_merges", ()) or ():
+            failures += 1
+            emit(
+                action="merge_failed",
+                winner=failed.winner_key,
+                loser=failed.loser_key,
+                error_type=failed.error_type,
+                partial_commit=failed.partial_commit,
+            )
     elif args.command == "merge":
         res = await consolidator.merge(org, args.winner, args.loser, dry_run=dry_run)
         if not res.index_refreshed or not res.org_links_reconciled:

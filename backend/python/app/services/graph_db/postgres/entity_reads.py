@@ -25,6 +25,7 @@ from app.services.graph_db.postgres.base import (
     PgBase,
     _doc,
 )
+from app.services.graph_db.taxonomy import edge_spellings
 
 if TYPE_CHECKING:
     from app.core.db import Tx
@@ -32,6 +33,14 @@ if TYPE_CHECKING:
 
 def _uniq(ids: list[str]) -> list[str]:
     return list(dict.fromkeys(ids))
+
+
+def _mention_extracted_names(doc: dict) -> Any:  # noqa: ANN401
+    names = doc.get("extractedNames")
+    if isinstance(names, list) and any(isinstance(v, str) and v.strip() for v in names):
+        return names
+    legacy = edge_spellings(doc.get("extractedName"), names)
+    return legacy if legacy else names
 
 
 def _node(doc: dict, *fields: str) -> dict:
@@ -166,7 +175,16 @@ class EntityReadsMixin(PgBase):
             JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = 'namedEntities' AND n.id = e.to_id
             WHERE e.org_id = $1 AND e.coll = 'mentionsEntity' AND e.from_coll = 'records' AND e.from_id = ANY($3::text[]) AND e.to_coll = 'namedEntities'
               AND e.to_id = ANY($4::text[]) AND e.doc->>'orgId' = $2 ORDER BY e.from_id, e.to_id""", org, org_id, _uniq(record_ids), _uniq(entity_ids)), None)
-        return [{"recordId": r["from_id"], "entityId": r["to_id"], **_node(_doc(r["doc"]), "blockIndexes", "extractedNames", "mentionCount")} for r in rows]
+        return [
+            {
+                "recordId": r["from_id"],
+                "entityId": r["to_id"],
+                **_node(doc, "blockIndexes", "mentionCount"),
+                "extractedNames": _mention_extracted_names(doc),
+            }
+            for r in rows
+            for doc in (_doc(r["doc"]),)
+        ]
 
     async def get_named_entity_mentions_from_records(self, org_id: str, record_ids: list[str]) -> list[dict]:
         """Every mention edge of the records (records the caller can read); a merged node is left out: its mentions moved to the node it merged into."""
@@ -178,7 +196,7 @@ class EntityReadsMixin(PgBase):
             JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = 'namedEntities' AND n.id = e.to_id AND n.doc->>'mergedInto' IS NULL
             WHERE e.org_id = $1 AND e.coll = 'mentionsEntity' AND e.from_coll = 'records' AND e.from_id = ANY($3::text[]) AND e.to_coll = 'namedEntities'
               AND e.doc->>'orgId' = $2 ORDER BY e.from_id, e.to_id""", org, org_id, _uniq(record_ids)), None)
-        return [{"recordId": r["from_id"], "entityId": r["to_id"], "kind": r["kind"], "extractedNames": _doc(r["doc"]).get("extractedNames")} for r in rows]
+        return [{"recordId": r["from_id"], "entityId": r["to_id"], "kind": r["kind"], "extractedNames": _mention_extracted_names(_doc(r["doc"]))} for r in rows]
 
     # ---- value mentions ----------------------------------------------------------------------------------------
     async def get_named_entity_date_spans(self, org_id: str, record_ids: list[str], start_ms: int, end_ms: int) -> dict[str, tuple[bool, int]]:

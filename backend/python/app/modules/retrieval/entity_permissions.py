@@ -39,7 +39,7 @@ from app.services.graph_db.common.utils import (
     PERSON_ENTITY_TYPE,
     PermittedEntityRows,
 )
-from app.services.graph_db.taxonomy import taxonomy_links
+from app.services.graph_db.taxonomy import edge_spellings, taxonomy_links
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
@@ -747,10 +747,20 @@ def spellings_on(rows: Iterable[dict[str, Any]]) -> dict[str, str]:
     the caller can read); a tie goes to the fuller one, then alphabetically."""
     counts: dict[str, dict[str, int]] = {}
     for row in rows or []:
-        for spelling in row.get("extractedNames") or []:
-            if isinstance(spelling, str) and spelling.strip():
-                per_entity = counts.setdefault(str(row.get("entityId")), {})
-                per_entity[spelling.strip()] = per_entity.get(spelling.strip(), 0) + 1
+        entity_id = str(row.get("entityId"))
+        raw_names = row.get("extractedNames")
+        added = False
+        if isinstance(raw_names, list):
+            for spelling in raw_names:
+                if isinstance(spelling, str) and (cleaned := spelling.strip()):
+                    per_entity = counts.setdefault(entity_id, {})
+                    per_entity[cleaned] = per_entity.get(cleaned, 0) + 1
+                    added = True
+        if not added:
+            for spelling in edge_spellings(row.get("extractedName"), raw_names):
+                if cleaned := spelling.strip():
+                    per_entity = counts.setdefault(entity_id, {})
+                    per_entity[cleaned] = per_entity.get(cleaned, 0) + 1
     return {
         entity_id: min(spellings.items(), key=lambda item: (-item[1], -len(item[0]), item[0]))[0]
         for entity_id, spellings in counts.items()

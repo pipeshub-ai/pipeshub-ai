@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames
 from app.modules.entity_resolution.organizations import organization_key
 from app.modules.named_entities.domain.kinds import EntityKind
+from app.modules.named_entities.graph_ops import NamedEntityStateChangedError
 from app.modules.named_entities.graph_writer import learned_aliases
 from app.modules.named_entities.write_retry import retry_named_entity_write
 
@@ -218,8 +219,9 @@ async def reconcile_org_links_for_entities(
         )
 
     get_nodes = getattr(graph_provider, "get_nodes_by_field_in", None)
-    if inspect.iscoroutinefunction(get_nodes):
-        for attempt in range(3):
+    written = 0
+    for attempt in range(3):
+        if inspect.iscoroutinefunction(get_nodes):
             fresh_rows = await get_nodes(
                 CollectionNames.NAMED_ENTITIES.value,
                 "id",
@@ -228,22 +230,54 @@ async def reconcile_org_links_for_entities(
                 raise_on_error=True,
             )
             live_items, live_ids, live_keys, live_snapshot = _prepare_org_link_batch(org_id, fresh_rows or [])
-            if live_snapshot == snapshot:
-                break
-            if attempt == 2:
-                raise RuntimeError("named entities changed concurrently before org-link pruning")
-            org_items, entity_ids, all_keys, snapshot = live_items, live_ids, live_keys, live_snapshot
+            if live_snapshot != snapshot:
+                if attempt == 2:
+                    raise RuntimeError("named entities changed concurrently before org-link pruning")
+                org_items, entity_ids, all_keys, snapshot = live_items, live_ids, live_keys, live_snapshot
+                if not entity_ids:
+                    return OrgLinkResult(dry_run=False)
+                orgs = await graph_provider.find_organizations(org_id, all_keys) if all_keys else []
+                links = _build_links_for_entities(org_items, orgs or [])
+                continue
+
+        expected_states = {
+            eid: {"name": name, "aliases": list(aliases)}
+            for eid, (name, aliases) in snapshot.items()
+        }
+        sync_links: list[dict[str, Any]] = [
+            {
+                **link,
+                "expectedName": snapshot[link["entityId"]][0],
+                "expectedAliases": list(snapshot[link["entityId"]][1]),
+            }
+            if link["entityId"] in snapshot
+            else dict(link)
+            for link in links
+        ]
+        try:
+            written = await retry_named_entity_write(
+                graph_provider,
+                lambda sl=sync_links, pe=list(entity_ids), es=expected_states: graph_provider.sync_named_entity_org_links(
+                    org_id, sl, prune_entity_ids=pe, expected_entity_states=es,
+                ),
+            )
+            break
+        except NamedEntityStateChangedError:
+            if attempt == 2 or not inspect.iscoroutinefunction(get_nodes):
+                raise RuntimeError("named entities changed concurrently before org-link pruning") from None
+            fresh_rows = await get_nodes(
+                CollectionNames.NAMED_ENTITIES.value,
+                "id",
+                list(entity_ids),
+                return_fields=_NODE_FIELDS,
+                raise_on_error=True,
+            )
+            org_items, entity_ids, all_keys, snapshot = _prepare_org_link_batch(org_id, fresh_rows or [])
             if not entity_ids:
                 return OrgLinkResult(dry_run=False)
             orgs = await graph_provider.find_organizations(org_id, all_keys) if all_keys else []
             links = _build_links_for_entities(org_items, orgs or [])
 
-    written = await retry_named_entity_write(
-        graph_provider,
-        lambda: graph_provider.sync_named_entity_org_links(
-            org_id, links, prune_entity_ids=entity_ids,
-        ),
-    )
     return OrgLinkResult(
         entities_checked=len(entity_ids),
         links_written=int(written or 0),

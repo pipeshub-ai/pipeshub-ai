@@ -8,6 +8,7 @@ Every statement is a literal with bound parameters.
 """
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames
@@ -307,6 +308,30 @@ class EntityMixin(PgBase):
 
             total = 0
             while True:
+                # Match the reconciler's per-record lock order (advisory lock before row locks) so
+                # concurrent record reconciliation and mention moves serialize without deadlock.
+                await tx.fetch(
+                    """/* pipeshub:graph.move_named_entity_mentions_lock */
+                    WITH cand AS (
+                        SELECT e.from_id
+                        FROM graph.edges e
+                        JOIN graph.nodes r ON r.org_id = e.org_id AND r.coll = 'records' AND r.id = e.from_id AND r.doc->>'orgId' = $2
+                        WHERE e.org_id = $1 AND e.coll = 'mentionsEntity'
+                          AND e.from_coll = 'records' AND e.to_coll = 'namedEntities'
+                          AND e.to_id = $3 AND e.doc->>'orgId' = $2
+                          AND ($4::text IS NULL OR e.doc->>'mergedFrom' = $4::text)
+                        ORDER BY e.from_id COLLATE "C", e.ekey COLLATE "C"
+                        LIMIT $5
+                    ),
+                    locked AS (
+                        SELECT DISTINCT c.from_id COLLATE "C" AS fi
+                        FROM cand c
+                        ORDER BY fi
+                    )
+                    SELECT count(pg_advisory_xact_lock(hashtextextended('mentions:' || $1 || ':' || l.fi, 0))) AS n
+                    FROM locked l""",
+                    org, org_id, from_key, only_merged_from, _MOVE_MENTIONS_BATCH,
+                )
                 moved = await tx.fetchval(
                     """/* pipeshub:graph.move_named_entity_mentions */
                     WITH batch AS (
@@ -576,7 +601,7 @@ class EntityMixin(PgBase):
                     """/* pipeshub:graph.restore_named_entity_mentions_verify */
                     WITH held AS (
                         SELECT count(pg_advisory_xact_lock(hashtextextended('mentions:' || $1 || ':' || l.fi, 0))) AS n
-                        FROM (SELECT DISTINCT u.fi FROM unnest($3::text[]) AS u(fi) ORDER BY 1 COLLATE "C") l
+                        FROM (SELECT DISTINCT u.fi COLLATE "C" AS fi FROM unnest($3::text[]) AS u(fi) ORDER BY fi) l
                     )
                     SELECT e.from_id, e.to_id, e.doc
                     FROM unnest($4::text[], $5::text[]) AS p(fi, ti)
@@ -605,9 +630,9 @@ class EntityMixin(PgBase):
                     WITH held AS (
                         SELECT count(pg_advisory_xact_lock(hashtextextended('mentions:' || $1 || ':' || l.fi, 0))) AS n
                         FROM (
-                            SELECT DISTINCT x.fi
+                            SELECT DISTINCT x.fi COLLATE "C" AS fi
                             FROM jsonb_to_recordset($3::jsonb) AS x(fi text)
-                            ORDER BY 1 COLLATE "C"
+                            ORDER BY fi
                         ) l
                     ),
                     r AS (
@@ -668,9 +693,11 @@ class EntityMixin(PgBase):
     async def sync_named_entity_org_links(
         self,
         org_id: str,
-        links: list[dict[str, str]],
+        links: list[dict],
         prune_entity_ids: list[str] | None = None,
         transaction: str | None = None,
+        *,
+        expected_entity_states: dict[str, dict] | None = None,
     ) -> int:
         """Upsert ``sameAs`` edges from live named entities to external organisations of ``org_id`` and prune stale ones."""
         org = current_org_id()
@@ -679,33 +706,13 @@ class EntityMixin(PgBase):
         if org != org_id:
             raise OrgMismatch("cannot sync named-entity org links for another org")
         now = get_epoch_timestamp_in_ms()
-        clean_links: list[dict[str, str]] = []
-        seen_pairs: set[tuple[str, str]] = set()
-        for link in links or []:
-            entity_id = str(link.get("entityId") or "").strip()
-            organization_id = str(link.get("organizationId") or "").strip()
-            if not entity_id or not organization_id or (entity_id, organization_id) in seen_pairs:
-                continue
-            seen_pairs.add((entity_id, organization_id))
-            raw_normalized = link.get("normalizedName")
-            raw_source = link.get("linkSource")
-            edge_doc = {
-                "_from": f"{_NE_COLL}/{entity_id}",
-                "_to": f"{_ORGS_COLL}/{organization_id}",
-                "orgId": org_id,
-                "normalizedName": "" if raw_normalized is None else raw_normalized,
-                "linkSource": "normalized_name" if raw_source in (None, "") else raw_source,
-                "createdAtTimestamp": now,
-                "updatedAtTimestamp": now,
-            }
-            _VALIDATOR.validate_edge(_SAME_AS_COLL, edge_doc)
-            clean_links.append({
-                "entityId": entity_id,
-                "organizationId": organization_id,
-                "normalizedName": str(edge_doc["normalizedName"]),
-                "linkSource": str(edge_doc["linkSource"]),
-            })
-
+        clean_links, expected_by_id = _ne_graph_ops.prepare_sync_org_links(
+            org_id,
+            links,
+            validator=_VALIDATOR,
+            now=now,
+            expected_entity_states=expected_entity_states,
+        )
         prune_ids = list(dict.fromkeys(str(i) for i in prune_entity_ids or [] if i))
         if not clean_links and not prune_ids:
             return 0
@@ -714,11 +721,14 @@ class EntityMixin(PgBase):
             written = 0
             keep_eids: list[str] = []
             keep_oids: list[str] = []
-            lock_ids = sorted({*[link["entityId"] for link in clean_links], *prune_ids})
+            lock_ids = sorted({*[link["entityId"] for link in clean_links], *prune_ids, *expected_by_id})
             if lock_ids:
-                await tx.fetch(
+                locked_rows = await tx.fetch(
                     """/* pipeshub:graph.sync_named_entity_org_links_lock */
-                    SELECT n.id
+                    SELECT n.id,
+                           n.doc->>'name' AS name,
+                           coalesce(n.doc->'aliases', '[]'::jsonb) AS aliases,
+                           n.doc->>'mergedInto' AS merged_into
                     FROM graph.nodes n
                     WHERE n.org_id = $1 AND n.coll = 'namedEntities' AND n.id = ANY($3::text[])
                       AND n.doc->>'orgId' = $2
@@ -726,6 +736,30 @@ class EntityMixin(PgBase):
                     FOR UPDATE OF n""",
                     org, org_id, lock_ids,
                 )
+                if expected_by_id:
+                    locked_by_id: dict[str, tuple[str, tuple[str, ...], str | None]] = {}
+                    for r in locked_rows or ():
+                        raw_val = r["aliases"] if "aliases" in r else []
+                        if isinstance(raw_val, str):
+                            try:
+                                raw_aliases = json.loads(raw_val)
+                            except ValueError:
+                                raw_aliases = []
+                        else:
+                            raw_aliases = raw_val
+                        if not isinstance(raw_aliases, list):
+                            raw_aliases = []
+                        locked_by_id[str(r["id"])] = (
+                            str(r["name"] or ""),
+                            tuple(str(a) for a in raw_aliases if a),
+                            r["merged_into"],
+                        )
+                    for eid, expected_state in expected_by_id.items():
+                        live = locked_by_id.get(eid)
+                        if live is None or live[2] is not None or (live[0], live[1]) != expected_state:
+                            raise _ne_graph_ops.NamedEntityStateChangedError(
+                                f"named entity {eid!r} changed concurrently before org-link sync",
+                            )
             if clean_links:
                 eids = [link["entityId"] for link in clean_links]
                 oids = [link["organizationId"] for link in clean_links]

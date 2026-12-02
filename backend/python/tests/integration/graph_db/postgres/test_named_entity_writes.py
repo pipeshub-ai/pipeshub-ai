@@ -7,6 +7,8 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_P
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import uuid
 from typing import TYPE_CHECKING
 
@@ -21,6 +23,10 @@ from app.core.db.errors import (
     SerializationConflict,
 )
 from app.core.org_context import OrgContext, OrgMismatch, bind
+from app.modules.named_entities.consolidation import (
+    MERGE_PROVENANCE_FIELD,
+    NamedEntityConsolidator,
+)
 from app.modules.named_entities.keys import value_mention_key
 from app.schema.node_validator import SchemaValidationError
 
@@ -705,13 +711,13 @@ async def test_consolidation_page_evidence_move_flatten_and_same_as_links(w: Org
     await w.p.update_node("b", "namedEntities", {"mergedInto": "a"})
     assert await w.p.flatten_named_entity_redirects(w.org, "b", "a") == 1
     assert await w.p.resolve_named_entity_redirects(w.org, ["legacy"]) == {"legacy": "a"}
-    r1_edge = await w.p.get_edge("records/r1", "namedEntities/a", "mentionsEntity")
+    r1_edge = await w.p.get_edge("r1", "records", "a", "namedEntities", "mentionsEntity")
     assert r1_edge is not None and r1_edge["mentionCount"] == 3
     assert set(r1_edge["extractedNames"]) == {"Acme", "Acme Traders"}
 
     # Reversible unmerge repoints non-colliding records back without touching r1 collision fold.
     assert await w.p.move_named_entity_mentions(w.org, "a", "b", set_merged_from=None, only_merged_from="b") == 1
-    assert await w.p.get_edge("records/r2", "namedEntities/b", "mentionsEntity") is not None
+    assert await w.p.get_edge("r2", "records", "b", "namedEntities", "mentionsEntity") is not None
 
     # Membership + sameAs org links + orphan cleanup + cross-org guard.
     await w.p.batch_upsert_nodes([
@@ -744,7 +750,9 @@ async def test_consolidation_page_evidence_move_flatten_and_same_as_links(w: Org
         {"entityId": "a", "organizationId": "crm-other", "normalizedName": "acme", "linkSource": "normalized_name"},
         {"entityId": "orphan", "organizationId": "crm-acme", "normalizedName": "orphan", "linkSource": "normalized_name"},
     ]) == 2
+    assert await w.p.get_edge("orphan", "namedEntities", "crm-acme", "organizations", "sameAs") is not None
     await w.p.delete_orphan_named_entities(w.org, entity_ids=["orphan"])
+    assert await w.p.get_edge("orphan", "namedEntities", "crm-acme", "organizations", "sameAs") is None
     await w.p.move_named_entity_mentions(w.org, "b", "a", set_merged_from="b")
     await w.p.update_node("b", "namedEntities", {"mergedInto": "a"})
     assert [r["organizationId"] for r in await w.p.get_linked_organizations_for_named_entities(w.org, ["a", "orphan"])] == ["crm-acme"]
@@ -864,8 +872,11 @@ async def test_sync_same_as_and_orphan_sweep_lock_orders(w: Org) -> None:
         await w.p.commit_transaction(tid_del)
     except BaseException:
         await w.p.rollback_transaction(tid_del)
-        if sync_task is not None and not sync_task.done():
-            sync_task.cancel()
+        if sync_task is not None:
+            if not sync_task.done():
+                sync_task.cancel()
+            with contextlib.suppress(BaseException):
+                await sync_task
         raise
     finally:
         w.p._q = real_q
@@ -873,3 +884,275 @@ async def test_sync_same_as_and_orphan_sweep_lock_orders(w: Org) -> None:
     assert await asyncio.wait_for(sync_task, 5) == 0
     assert await w.node("namedEntities", "orph2") is None
     assert [r["entityId"] for r in await w.p.get_named_entities_for_organizations(w.org, ["crm-orph"])] == ["orph1"]
+
+
+async def test_restore_rejects_concurrent_extractor_version_change_and_serializes_with_writer(w: Org) -> None:
+    await w.record("r1")
+    await w.record("r2")
+    await w.p.create_named_entities_if_absent([
+        w.ne("win", kind="organization", name="Acme Main", normKey="name:organization:acme main"),
+        w.ne("lose", kind="organization", name="Acme Sub", normKey="name:organization:acme sub"),
+    ])
+    await w.p.batch_create_edges([
+        {
+            "from_collection": "records",
+            "from_id": "r1",
+            "to_collection": "namedEntities",
+            "to_id": "win",
+            "orgId": w.org,
+            "mentionCount": 1,
+            "extractors": ["llm"],
+            "extractedNames": ["Acme Main"],
+            "blockIndexes": [0],
+            "blockIds": ["b0"],
+            "extractorVersion": "1",
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1,
+        },
+        {
+            "from_collection": "records",
+            "from_id": "r1",
+            "to_collection": "namedEntities",
+            "to_id": "lose",
+            "orgId": w.org,
+            "mentionCount": 1,
+            "extractors": ["llm"],
+            "extractedNames": ["Acme Sub"],
+            "blockIndexes": [1],
+            "blockIds": ["b1"],
+            "extractorVersion": "1",
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1,
+        },
+        {
+            "from_collection": "records",
+            "from_id": "r2",
+            "to_collection": "namedEntities",
+            "to_id": "win",
+            "orgId": w.org,
+            "mentionCount": 2,
+            "extractors": ["llm"],
+            "extractedNames": ["Acme Main"],
+            "blockIndexes": [0],
+            "blockIds": ["b0"],
+            "extractorVersion": "1",
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1,
+        },
+    ], "mentionsEntity")
+
+    consolidator = NamedEntityConsolidator(graph_provider=w.p, llm=None)
+    await consolidator.merge(w.org, "win", "lose", dry_run=False)
+    folded_r1 = await w.p.get_edge("r1", "records", "win", "namedEntities", "mentionsEntity")
+    assert folded_r1 is not None and folded_r1["extractorVersion"] == "1"
+
+    # Case 1: Concurrent indexing updates ONLY extractorVersion (timestamps/count/names unchanged) before restore.
+    real_restore = w.p.restore_named_entity_mentions
+
+    async def bump_extractor_version_before_restore(
+        org_id: str,
+        edges: list[dict],
+        transaction: str | None = None,
+        *,
+        expected_edges: list[dict] | None = None,
+    ) -> int:
+        await w.p._q(
+            lambda tx: tx.execute(
+                """/* pipeshub:graph.test_bump_extractor_version */
+                UPDATE graph.edges
+                SET doc = doc || '{"extractorVersion":"2"}'::jsonb
+                WHERE org_id = $1 AND coll = 'mentionsEntity' AND from_id = 'r1' AND to_id = 'win'""",
+                w.org,
+            ),
+            None,
+            write=True,
+        )
+        return await real_restore(org_id, edges, transaction=transaction, expected_edges=expected_edges)
+
+    w.p.restore_named_entity_mentions = bump_extractor_version_before_restore  # type: ignore[method-assign]
+    try:
+        with pytest.raises(ValueError, match="cannot safely reconstruct"):
+            await consolidator.unmerge(w.org, "lose", dry_run=False)
+    finally:
+        w.p.restore_named_entity_mentions = real_restore  # type: ignore[method-assign]
+
+    after_fail = await w.p.get_edge("r1", "records", "win", "namedEntities", "mentionsEntity")
+    assert after_fail is not None and after_fail["extractorVersion"] == "2"
+
+    # Case 2: Live advisory-lock serialization — writer holds record lock, updates extractorVersion, and commits;
+    # waiting restore_named_entity_mentions blocks until commit and then rejects instead of overwriting.
+    r2_edge = await w.p.get_edge("r2", "records", "win", "namedEntities", "mentionsEntity")
+    assert r2_edge is not None
+    r2_expected = dict(r2_edge)
+    r2_stale_write = {**r2_expected, "mentionCount": 99}
+
+    tid_writer = await w.p.begin_transaction([], [])
+    restore_task: asyncio.Task[int] | None = None
+    real_q = w.p._q
+    try:
+        await real_q(
+            lambda tx: tx.execute(
+                "/* pipeshub:graph.test_hold_mention_lock */ SELECT pg_advisory_xact_lock(hashtextextended('mentions:' || $1 || ':r2', 0))",
+                w.org,
+            ),
+            tid_writer,
+            write=True,
+        )
+        holder_pid = await real_q(
+            lambda tx: tx.fetchval("/* pipeshub:graph.test_backend_pid */ SELECT pg_backend_pid()"),
+            tid_writer,
+        )
+        restore_started = asyncio.Event()
+
+        async def track_restore(
+            fn: Callable[[object], Awaitable[object]],
+            transaction: str | None = None,
+            **kwargs: object,
+        ) -> object:
+            if transaction is None:
+                async def tracked_fn(tx: object) -> object:
+                    restore_started.set()
+                    return await fn(tx)
+                return await real_q(tracked_fn, transaction, **kwargs)
+            return await real_q(fn, transaction, **kwargs)
+
+        w.p._q = track_restore
+        restore_task = asyncio.create_task(
+            w.p.restore_named_entity_mentions(w.org, [r2_stale_write], expected_edges=[r2_expected]),
+        )
+        await asyncio.wait_for(restore_started.wait(), 5)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5.0
+        while True:
+            blocked = await real_q(
+                lambda tx: tx.fetchval(
+                    "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+                    holder_pid,
+                ),
+                None,
+            )
+            if int(blocked or 0) >= 1:
+                break
+            if loop.time() >= deadline:
+                raise AssertionError("restore_task did not block on writer advisory lock within timeout")
+            await asyncio.sleep(0.01)
+        assert not restore_task.done()
+        await real_q(
+            lambda tx: tx.execute(
+                """/* pipeshub:graph.test_writer_update_extractor_version */
+                UPDATE graph.edges
+                SET doc = doc || '{"extractorVersion":"2"}'::jsonb
+                WHERE org_id = $1 AND coll = 'mentionsEntity' AND from_id = 'r2' AND to_id = 'win'""",
+                w.org,
+            ),
+            tid_writer,
+            write=True,
+        )
+        await w.p.commit_transaction(tid_writer)
+    except BaseException:
+        await w.p.rollback_transaction(tid_writer)
+        if restore_task is not None:
+            if not restore_task.done():
+                restore_task.cancel()
+            with contextlib.suppress(BaseException):
+                await restore_task
+        raise
+    finally:
+        w.p._q = real_q
+
+    with pytest.raises(ValueError, match="cannot safely reconstruct"):
+        await asyncio.wait_for(restore_task, 5)
+    after_race = await w.p.get_edge("r2", "records", "win", "namedEntities", "mentionsEntity")
+    assert after_race is not None
+    assert after_race["extractorVersion"] == "2"
+    assert after_race["mentionCount"] == 2
+    assert json.loads((await w.node("namedEntities", "lose") or {}).get(MERGE_PROVENANCE_FIELD) or "{}").get("collisions")
+
+
+async def test_concurrent_winner_edge_insert_during_merge_captured_by_fold_provenance_and_unmerged(w: Org) -> None:
+    await w.record("r_race")
+    await w.p.create_named_entities_if_absent([
+        w.ne("win_p", kind="organization", name="Acme Main", normKey="name:organization:acme main"),
+        w.ne("lose_p", kind="organization", name="Acme Branch", normKey="name:organization:acme branch"),
+    ])
+    # Initial edge read sees ONLY r_race -> lose_p (no r_race -> win_p collision planned yet).
+    await w.p.batch_create_edges([{
+        "from_collection": "records",
+        "from_id": "r_race",
+        "to_collection": "namedEntities",
+        "to_id": "lose_p",
+        "orgId": w.org,
+        "mentionCount": 2,
+        "extractors": ["llm"],
+        "extractedNames": ["Acme Branch"],
+        "blockIndexes": [2],
+        "blockIds": ["b2"],
+        "extractorVersion": "1",
+        "createdAtTimestamp": 10,
+        "updatedAtTimestamp": 10,
+    }], "mentionsEntity")
+
+    consolidator = NamedEntityConsolidator(graph_provider=w.p, llm=None)
+    real_move = w.p.move_named_entity_mentions
+
+    async def insert_winner_edge_before_move(
+        org_id: str,
+        from_key: str,
+        to_key: str,
+        *,
+        set_merged_from: str | None = None,
+        only_merged_from: str | None = None,
+        dry_run: bool = False,
+        transaction: str | None = None,
+    ) -> int:
+        if not dry_run and from_key == "lose_p" and to_key == "win_p":
+            await w.p.batch_create_edges([{
+                "from_collection": "records",
+                "from_id": "r_race",
+                "to_collection": "namedEntities",
+                "to_id": "win_p",
+                "orgId": w.org,
+                "mentionCount": 5,
+                "extractors": ["llm"],
+                "extractedNames": ["Acme Main"],
+                "blockIndexes": [0],
+                "blockIds": ["b0"],
+                "extractorVersion": "2",
+                "createdAtTimestamp": 20,
+                "updatedAtTimestamp": 20,
+            }], "mentionsEntity")
+        return await real_move(
+            org_id,
+            from_key,
+            to_key,
+            set_merged_from=set_merged_from,
+            only_merged_from=only_merged_from,
+            dry_run=dry_run,
+            transaction=transaction,
+        )
+
+    w.p.move_named_entity_mentions = insert_winner_edge_before_move  # type: ignore[method-assign]
+    try:
+        await consolidator.merge(w.org, "win_p", "lose_p", dry_run=False)
+    finally:
+        w.p.move_named_entity_mentions = real_move  # type: ignore[method-assign]
+
+    lose_node = await w.node("namedEntities", "lose_p")
+    assert lose_node is not None and lose_node.get("mergedInto") == "win_p"
+    prov = json.loads(lose_node[MERGE_PROVENANCE_FIELD])
+    assert [c["recordId"] for c in prov.get("collisions") or []] == ["r_race"]
+    folded = await w.p.get_edge("r_race", "records", "win_p", "namedEntities", "mentionsEntity")
+    assert folded is not None and folded["mentionCount"] == 7
+
+    await consolidator.unmerge(w.org, "lose_p", dry_run=False)
+    restored_win = await w.p.get_edge("r_race", "records", "win_p", "namedEntities", "mentionsEntity")
+    restored_lose = await w.p.get_edge("r_race", "records", "lose_p", "namedEntities", "mentionsEntity")
+    assert restored_win is not None
+    assert restored_win["mentionCount"] == 5
+    assert restored_win["extractedNames"] == ["Acme Main"]
+    assert restored_win["extractorVersion"] == "2"
+    assert restored_lose is not None
+    assert restored_lose["mentionCount"] == 2
+    assert restored_lose["extractedNames"] == ["Acme Branch"]
+    assert restored_lose["extractorVersion"] == "1"
+    assert restored_lose.get("mergedFrom") is None

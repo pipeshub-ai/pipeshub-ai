@@ -16,9 +16,12 @@ from app.config.constants.neo4j import (
 )
 from app.core.org_context import MissingOrgContext, OrgContext, OrgMismatch, bind
 from app.modules.named_entities.graph_ops import (
+    _EDGE_MOVE_BATCH,
+    ALIAS_AQL,
     DANGLING_SAME_AS_AQL,
     DEDUPE_MOVE_SAME_AS_AQL,
     DEDUPE_SAME_AS_AQL,
+    FIND_UNPAIRED_ALIASES_AQL,
     FLATTEN_REDIRECTS_AQL,
     FLATTEN_REDIRECTS_CYPHER,
     LINKED_NAMED_ENTITIES_AQL,
@@ -27,6 +30,10 @@ from app.modules.named_entities.graph_ops import (
     LINKED_ORGS_CYPHER,
     MEMBERSHIP_AQL,
     MEMBERSHIP_CYPHER,
+    MENTIONS_FROM_RECORDS_AQL,
+    MENTIONS_FROM_RECORDS_CYPHER,
+    MENTIONS_IN_RECORDS_AQL,
+    MENTIONS_IN_RECORDS_CYPHER,
     MOVE_MENTIONS_COUNT_AQL,
     MOVE_MENTIONS_COUNT_CYPHER,
     MOVE_MENTIONS_CYPHER,
@@ -41,8 +48,11 @@ from app.modules.named_entities.graph_ops import (
     PAGE_CONSOLIDATION_CYPHER,
     PRUNE_SAME_AS_AQL,
     PRUNE_SAME_AS_CYPHER,
+    RECORD_COMENTIONS_AQL,
+    RECORD_COMENTIONS_CYPHER,
     REMOVE_ALIAS_AQL,
     REMOVE_ALIAS_CYPHER,
+    REPAIR_ALIAS_PAIRS_AQL,
     REPOINT_MOVE_SAME_AS_AQL,
     RESTORE_MENTIONS_AQL,
     RESTORE_MENTIONS_CYPHER,
@@ -50,9 +60,11 @@ from app.modules.named_entities.graph_ops import (
     SHARED_RECORDS_AQL,
     SYNC_SAME_AS_AQL,
     SYNC_SAME_AS_CYPHER,
+    NamedEntityStateChangedError,
     assemble_pair_evidence,
     ensure_named_entity_indexes,
     ensure_unique_same_as,
+    mention_edges_match,
     named_entity_neo4j_indexes,
 )
 from app.schema.arango.edges import same_as_schema
@@ -82,6 +94,10 @@ ORGS = CollectionNames.ORGS.value
 def _neo4j(rows: list[dict[str, Any]] | None = None) -> Neo4jProvider:
     p = Neo4jProvider(logger=logging.getLogger("test"), config_service=MagicMock())
     p.client = AsyncMock()
+    p.client.opens_explicit_transaction = MagicMock(return_value=True)
+    p.client.begin_transaction = AsyncMock(return_value="neo-txn")
+    p.client.commit_transaction = AsyncMock()
+    p.client.rollback_transaction = AsyncMock()
     p.client.execute_query = AsyncMock(return_value=rows or [])
     p.execute_query = AsyncMock(return_value=rows or [])
     return p
@@ -492,7 +508,10 @@ class TestMoveNamedEntityMentions:
 
             pg_real, tx_real = _pg(one_batch)
             await pg_real.move_named_entity_mentions(ORG, "loser", "winner", set_merged_from="loser")
-        move_sql = tx_real.calls[1][1]
+        lock_sql = tx_real.calls[1][1]
+        assert "move_named_entity_mentions_lock" in lock_sql
+        assert 'SELECT DISTINCT c.from_id COLLATE "C" AS fi' in lock_sql and "ORDER BY fi" in lock_sql
+        move_sql = tx_real.calls[2][1]
         assert "target_locks AS" in move_sql and "FOR UPDATE OF d" in move_sql
         assert 'DISTINCT ON (d.from_coll COLLATE "C", d.from_id COLLATE "C")' in move_sql
         assert 'DISTINCT ON (b.from_coll COLLATE "C", b.from_id COLLATE "C", t.ekey COLLATE "C")' in move_sql
@@ -851,3 +870,156 @@ class TestOrgLinksAndOrphanCleanup:
         assert len(res_pg) == 1
         assert [r["recordId"] for r in res_pg[0]["sharedRecords"]] == ["r1"]
         assert pg._seen_isolations == [(None, "repeatable_read")]  # type: ignore[attr-defined]
+
+    async def test_restore_expected_uses_dollar_pairs_single_txn_and_untransacted_per_batch_checks(self) -> None:
+        def _make_edge(i: int) -> dict[str, Any]:
+            return {
+                "from_id": f"r{i}",
+                "from_collection": "records",
+                "to_id": "e1",
+                "to_collection": "namedEntities",
+                "orgId": ORG,
+                "createdAtTimestamp": 1,
+                "updatedAtTimestamp": 2,
+                "mentionCount": 1,
+                "extractors": ["llm"],
+                "extractedNames": ["Acme"],
+                "blockIndexes": [0],
+                "blockIds": ["b0"],
+            }
+
+        edges = [_make_edge(i) for i in range(_EDGE_MOVE_BATCH + 5)]
+        live_rows = [
+            {"recordId": e["from_id"], "entityId": e["to_id"], "props": {k: v for k, v in e.items() if k not in ("from_id", "from_collection", "to_id", "to_collection")}}
+            for e in edges
+        ]
+        neo_calls: list[tuple[str, str | None]] = []
+
+        async def neo_exec(stmt: str, binds: dict[str, Any], transaction: str | None = None) -> list[dict[str, Any]]:
+            if "UNWIND $pairs AS p" in stmt:
+                assert "@pairs" not in stmt
+                neo_calls.append(("verify", transaction))
+                return [
+                    r for r in live_rows
+                    if {"recordId": r["recordId"], "entityId": r["entityId"]} in binds["pairs"]
+                ]
+            if stmt == RESTORE_MENTIONS_CYPHER:
+                neo_calls.append(("write", transaction))
+                return [{"restored": len(binds["edges"])}]
+            return []
+
+        neo = _neo4j()
+        neo.execute_query = AsyncMock(side_effect=neo_exec)
+        assert await neo.restore_named_entity_mentions(ORG, edges, expected_edges=edges) == _EDGE_MOVE_BATCH + 5
+        assert neo.client.begin_transaction.await_count == 1
+        assert neo.client.commit_transaction.await_count == 1
+        assert neo_calls == [
+            ("verify", "neo-txn"),
+            ("write", "neo-txn"),
+            ("write", "neo-txn"),
+        ]
+
+        # Untransacted Neo4j verifies expected edges immediately before each batch write.
+        untransacted_calls: list[tuple[str, int, str | None]] = []
+
+        async def neo_untransacted_exec(stmt: str, binds: dict[str, Any], transaction: str | None = None) -> list[dict[str, Any]]:
+            if "UNWIND $pairs AS p" in stmt:
+                untransacted_calls.append(("verify", len(binds["pairs"]), transaction))
+                return [
+                    r for r in live_rows
+                    if {"recordId": r["recordId"], "entityId": r["entityId"]} in binds["pairs"]
+                ]
+            if stmt == RESTORE_MENTIONS_CYPHER:
+                untransacted_calls.append(("write", len(binds["edges"]), transaction))
+                return [{"restored": len(binds["edges"])}]
+            return []
+
+        neo_no_txn = _neo4j()
+        neo_no_txn.client.opens_explicit_transaction = MagicMock(return_value=False)
+        neo_no_txn.execute_query = AsyncMock(side_effect=neo_untransacted_exec)
+        assert await neo_no_txn.restore_named_entity_mentions(ORG, edges, expected_edges=edges) == _EDGE_MOVE_BATCH + 5
+        assert untransacted_calls == [
+            ("verify", _EDGE_MOVE_BATCH, None),
+            ("write", _EDGE_MOVE_BATCH, None),
+            ("verify", 5, None),
+            ("write", 5, None),
+        ]
+
+        # Untransacted Arango also verifies expected edges before each chunk write.
+        arango_calls: list[tuple[str, int, str | None]] = []
+
+        async def arango_untransacted_exec(stmt: str, binds: dict[str, Any], transaction: str | None = None) -> list[Any]:
+            if "FOR p IN @pairs" in stmt:
+                arango_calls.append(("verify", len(binds["pairs"]), transaction))
+                return [
+                    {"_from": f"records/{e['from_id']}", "_to": f"namedEntities/{e['to_id']}", **e}
+                    for e in edges
+                    if {"_from": f"records/{e['from_id']}", "_to": f"namedEntities/{e['to_id']}"} in binds["pairs"]
+                ]
+            if stmt == RESTORE_MENTIONS_AQL:
+                arango_calls.append(("write", len(binds["edges"]), transaction))
+                return [1] * len(binds["edges"])
+            return []
+
+        arango_no_txn = _arango()
+        arango_no_txn.begin_transaction = None  # type: ignore[assignment]
+        arango_no_txn.execute_query = AsyncMock(side_effect=arango_untransacted_exec)
+        assert await arango_no_txn.restore_named_entity_mentions(ORG, edges, expected_edges=edges) == _EDGE_MOVE_BATCH + 5
+        assert arango_calls == [
+            ("verify", _EDGE_MOVE_BATCH, None),
+            ("write", _EDGE_MOVE_BATCH, None),
+            ("verify", 5, None),
+            ("write", 5, None),
+        ]
+
+    async def test_alias_pairs_repair_comention_live_records_mentions_fallback_and_edge_created_at(self) -> None:
+        assert "aliasPairs" in ALIAS_AQL and "@pairs" in REMOVE_ALIAS_AQL
+        assert "isDeleted != true" in RECORD_COMENTIONS_AQL
+        assert "isDeleted" in RECORD_COMENTIONS_CYPHER
+        assert "e.extractedName" in MENTIONS_IN_RECORDS_AQL and "e.extractedName" in MENTIONS_IN_RECORDS_CYPHER
+        assert "e.extractedName" in MENTIONS_FROM_RECORDS_AQL and "e.extractedName" in MENTIONS_FROM_RECORDS_CYPHER
+
+        base_edge = {
+            "orgId": ORG,
+            "mentionCount": 2,
+            "extractors": ["llm"],
+            "extractedNames": ["Acme"],
+            "blockIndexes": [0],
+            "blockIds": ["b0"],
+            "extractorVersion": "1",
+            "createdAtTimestamp": 100,
+            "updatedAtTimestamp": 200,
+        }
+        assert mention_edges_match(dict(base_edge), dict(base_edge), ORG) is True
+        assert mention_edges_match({**base_edge, "createdAtTimestamp": 999}, dict(base_edge), ORG) is False
+        assert mention_edges_match({**base_edge, "extractorVersion": "2"}, dict(base_edge), ORG) is False
+        assert mention_edges_match({**base_edge, "migratedFrom": "legacy-1"}, dict(base_edge), ORG) is False
+        assert mention_edges_match({**base_edge, "extraTag": "v2"}, dict(base_edge), ORG) is False
+
+        client = AsyncMock()
+        client.ensure_persistent_index = AsyncMock()
+        client.execute_aql = AsyncMock(side_effect=[
+            [{"_key": "e1", "kind": "organization", "aliases": ["Acme"], "normalizedAliases": ["other"]}],
+            [],
+        ])
+        await ensure_named_entity_indexes(client)
+        aql_calls = client.execute_aql.await_args_list
+        assert aql_calls[0].args[0] == FIND_UNPAIRED_ALIASES_AQL
+        assert aql_calls[1].args[0] == REPAIR_ALIAS_PAIRS_AQL
+
+    async def test_postgres_sync_org_links_rejects_state_drift_before_upsert_or_prune(self) -> None:
+        async def drift_handler(kind: str, sql: str, args: tuple[object, ...]) -> list[dict[str, Any]]:
+            if "sync_named_entity_org_links_lock" in sql:
+                return [{"id": "e1", "name": "Acme", "aliases": ["Acme", "Beta"], "merged_into": None}]
+            raise AssertionError(f"unexpected SQL after state drift: {sql}")
+
+        pg, tx = _pg(drift_handler)
+        with _in_org(), pytest.raises(NamedEntityStateChangedError):
+            await pg.sync_named_entity_org_links(
+                ORG,
+                [{"entityId": "e1", "organizationId": "o1", "normalizedName": "acme", "linkSource": "normalized_name"}],
+                prune_entity_ids=["e1"],
+                expected_entity_states={"e1": {"name": "Acme", "aliases": []}},
+            )
+        assert len(tx.calls) == 1
+        assert "sync_named_entity_org_links_lock" in tx.calls[0][1]

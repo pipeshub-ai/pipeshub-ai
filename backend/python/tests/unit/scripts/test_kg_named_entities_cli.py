@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 from app.modules.named_entities.consolidation import (
+    NamedEntityMergeFailure,
     NamedEntityMergeResult,
     NamedEntityNode,
     OrgConsolidationResult,
@@ -270,3 +271,25 @@ async def test_main_wires_config_service_into_consolidator(monkeypatch: pytest.M
     assert rc == 0
     exec_mock.assert_awaited_once()
     assert created["config_service"] is cfg
+
+
+async def test_consolidate_emits_and_counts_failed_merges() -> None:
+    c = _consolidator()
+    c.consolidate_org = AsyncMock(return_value=OrgConsolidationResult(
+        candidates_checked=1,
+        pairs_confirmed=1,
+        merges_applied=0,
+        edges_moved=0,
+        dry_run=False,
+        merges=(),
+        failed_merges=(NamedEntityMergeFailure("w1", "l1", "RuntimeError", partial_commit=True),),
+    ))
+    code, lines, _ = await _run(["consolidate", "--org", ORG, "--apply"], consolidator=c)
+    assert code == EXIT_PARTIAL
+    assert lines == [{
+        "action": "merge_failed",
+        "winner": "w1",
+        "loser": "l1",
+        "error_type": "RuntimeError",
+        "partial_commit": True,
+    }]

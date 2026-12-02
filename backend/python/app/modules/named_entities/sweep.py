@@ -224,6 +224,8 @@ class NamedEntitySweeper:
             total.consolidated_merges += part.consolidated_merges
             total.consolidated_edges += part.consolidated_edges
             total.org_links_synced += part.org_links_synced
+            total.merge_org_link_failures += part.merge_org_link_failures
+            total.standalone_org_link_failures += part.standalone_org_link_failures
             total.vector_failed = total.vector_failed or part.vector_failed
         self._logger.info(
             "named entity sweep marked=%d cleared=%d deleted=%d dangling=%d relinked=%d merges=%d edges_moved=%d org_links=%d vector_failed=%s",

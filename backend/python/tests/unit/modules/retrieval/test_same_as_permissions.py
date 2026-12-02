@@ -419,3 +419,31 @@ class TestEntityDiscoveryAndCoMentionsWithSameAs:
             "kind": "organization",
             "name": "Acme Traders",
         }]
+
+    async def test_readable_spellings_and_linked_named_entities_support_legacy_extracted_name(self) -> None:
+        assert entity_permissions.spellings_on([
+            {"recordId": "r1", "entityId": "e-legacy", "extractedName": "Legacy Acme"},
+            {"recordId": "r2", "entityId": "e-mixed", "extractedNames": [], "extractedName": "Fallback Co"},
+        ]) == {"e-legacy": "Legacy Acme", "e-mixed": "Fallback Co"}
+
+        ctx = _context()
+        # Legacy edge has singular extractedName instead of extractedNames.
+        graph_permitted = _linked_graph(permitted_records={REC_CRM, REC_SECRET}, secret_spellings=[])
+        graph_permitted.get_named_entity_mentions_in_records = AsyncMock(
+            return_value=[{"recordId": REC_SECRET, "entityId": NE_ACME, "extractedName": "Legacy Traders"}],
+        )
+        assert await readable_linked_named_entities(graph_permitted, ctx, [CRM_ACME]) == {
+            CRM_ACME: [{
+                "entityId": NE_ACME,
+                "entityType": "named_entity",
+                "kind": "organization",
+                "name": "Legacy Traders",
+            }],
+        }
+
+        # Still fails closed when the caller cannot read the mentioning record.
+        graph_denied = _linked_graph(permitted_records={REC_CRM}, secret_spellings=[])
+        graph_denied.get_named_entity_mentions_in_records = AsyncMock(
+            return_value=[{"recordId": REC_SECRET, "entityId": NE_ACME, "extractedName": "Legacy Traders"}],
+        )
+        assert await readable_linked_named_entities(graph_denied, ctx, [CRM_ACME]) == {}

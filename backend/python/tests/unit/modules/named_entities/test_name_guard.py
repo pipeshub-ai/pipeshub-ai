@@ -111,79 +111,38 @@ def test_real_names_are_kept(kind: EntityKind, text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("kind", "text", "context", "expected"),
+    ("kind", "text"),
     [
-        (K.LOCATION, "IH-35", "Take exit 234 off IH-35 northbound toward Austin.", None),
-        (K.LOCATION, "I-95", "The warehouse sits along the I-95 corridor.", None),
-        (K.LOCATION, "US-101", "Drive south on Highway US-101 past San Jose.", None),
-        (K.LOCATION, "SR-9", "Route SR-9 is closed for bridge work.", None),
-        (K.LOCATION, "TX-71", "Head east along TX-71 near the airport.", None),
-        (K.LOCATION, "HWY-1", "Scenic overlook off HWY-1.", None),
-        (K.LOCATION, "IH-35", "Traffic incident on highway IH-35 causes 20-minute delays.", None),
-        (K.LOCATION, "IH-35", "Open a Jira ticket for the detour along IH-35 northbound.", None),
-        (K.LOCATION, "IH-35", "An IH-35 incident near exit 23 slowed traffic.", None),
-        (K.LOCATION, "I-95", "I-95, the interstate highway through town, is open.", None),
-        (K.LOCATION, "I-95", "The interstate highway, I-95, connects Boston and Miami.", None),
-        (K.LOCATION, "US-101", "Take US-101 past exit no. 5 to the highway.", None),
-        (K.LOCATION, "IH-35", "Close ticket no. IH-35 before driving on the highway.", "identifier"),
-        (K.LOCATION, "US-101", "Assign Jira ticket US-101 to the platform sprint.", "identifier"),
-        (K.LOCATION, "IH-35", "Track issue IH-35 before the next release.", "identifier"),
-        (K.LOCATION, "IH-35", "Close ticket IH-35 before Friday.", "identifier"),
-        (K.LOCATION, "US-101", "Route Jira ticket US-101 to highway operations.", "identifier"),
-        (K.LOCATION, "IH-35", "Fix issue: IH-35.", "identifier"),
-        (K.LOCATION, "US-101", "Working on US-101 this afternoon.", "identifier"),
-        (K.LOCATION, "ABC-16", "Take highway ABC-16 to the depot.", "identifier"),
-        (K.ADDRESS, "IH-35", "Drive north on Highway IH-35.", "identifier"),
+        (K.LOCATION, "IH-35"),
+        (K.LOCATION, "I-95"),
+        (K.LOCATION, "US-101"),
+        (K.LOCATION, "SR-9"),
+        (K.LOCATION, "TX-71"),
+        (K.LOCATION, "HWY-1"),
+        (K.LOCATION, "ABC-16"),
+        (K.ADDRESS, "IH-35"),
     ],
 )
-def test_location_routes_require_route_context_and_reject_tickets(
-    kind: EntityKind, text: str, context: str, expected: str | None,
-) -> None:
-    assert name_rejection(kind, text, context=context) == expected
+def test_location_ticket_key_shapes_always_rejected(kind: EntityKind, text: str) -> None:
+    assert name_rejection(kind, text) == "identifier"
 
 
-def test_stage_wire_entity_judges_routes_by_surrounding_context() -> None:
+def test_stage_wire_entity_rejects_ticket_key_shapes_for_location() -> None:
     session = _session(
-        "Close Jira ticket US-101 before shipping. Deliver along IH-35 to the depot.",
+        "Close Jira ticket US-101 before shipping. Deliver along IH-35 and I-95 to Austin.",
         K.LOCATION,
     )
     ticket = stage_wire_entity(session, 0, WireEntity(text="US-101", block=0, kind="location", normalized=""))
     highway = stage_wire_entity(session, 1, WireEntity(text="IH-35", block=0, kind="location", normalized=""))
+    interstate = stage_wire_entity(session, 2, WireEntity(text="I-95", block=0, kind="location", normalized=""))
+    city = stage_wire_entity(session, 3, WireEntity(text="Austin", block=0, kind="location", normalized=""))
 
     assert ticket["status"] == "dropped"
-    assert session.staging.rejected_reasons == {"not_a_name:identifier": 1}
-    assert highway["status"] == "accepted"
-    assert [m.surface for m in session.staging.mentions()] == ["IH-35"]
-
-
-def test_stage_wire_entity_uses_full_clause_and_occurrence_position() -> None:
-    long_highway = (
-        "After the quarterly West Coast supply-chain planning review concluded with every logistics team lead, "
-        "route regional freight along Highway US-101 toward San Jose."
-    )
-    long_ticket = (
-        "After the quarterly platform infrastructure reliability review concluded with every engineering team lead, "
-        "close Jira ticket US-101 before Friday."
-    )
-    mixed = "Close ticket US-101, then deliver along Highway US-101 to the depot."
-
-    s_hw = _session(long_highway, K.LOCATION)
-    assert stage_wire_entity(s_hw, 0, WireEntity(text="US-101", block=0, kind="location", normalized=""))["status"] == "accepted"
-
-    s_tkt = _session(long_ticket, K.LOCATION)
-    assert stage_wire_entity(s_tkt, 0, WireEntity(text="US-101", block=0, kind="location", normalized=""))["status"] == "dropped"
-
-    s_mix = _session(mixed, K.LOCATION)
-    first = stage_wire_entity(s_mix, 0, WireEntity(text="US-101", block=0, kind="location", normalized=""))
-    # First match hits "Close ticket US-101" and is dropped.
-    assert first["status"] == "dropped"
-    # With full clause + occurrence position checked separately, highway clause is accepted when aligned there.
-    from app.modules.named_entities.guardrails import extract_clause_with_position
-
-    hw_start = mixed.rindex("US-101")
-    clause, rel_pos = extract_clause_with_position(mixed, hw_start, hw_start + len("US-101"))
-    assert name_rejection(K.LOCATION, "US-101", context=clause, position=rel_pos) is None
-    assert name_rejection(K.LOCATION, "US-101", context=clause, position=mixed.index("US-101")) == "identifier"
+    assert highway["status"] == "dropped"
+    assert interstate["status"] == "dropped"
+    assert session.staging.rejected_reasons == {"not_a_name:identifier": 3}
+    assert city["status"] == "accepted"
+    assert [m.surface for m in session.staging.mentions()] == ["Austin"]
 
 
 def _session(text: str, *kinds: EntityKind) -> ExtractionSession:

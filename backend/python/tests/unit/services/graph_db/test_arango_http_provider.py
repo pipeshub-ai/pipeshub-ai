@@ -1455,23 +1455,57 @@ class TestEnsureSchema:
     async def test_another_collection_not_created_does_not_fail_the_ensure(self, connected_provider) -> None:
         from app.config.constants.arangodb import CollectionNames
 
-        connected_provider.http_client.has_collection = AsyncMock(return_value=False)
-        connected_provider.http_client.create_collection = AsyncMock(
-            side_effect=lambda name, **_: name != CollectionNames.FILES.value
-        )
-        connected_provider.http_client.has_graph = AsyncMock(return_value=True)
-        with patch.object(connected_provider, "_ensure_departments_seed", new_callable=AsyncMock):
-            assert await connected_provider.ensure_schema() is True
-
-    @pytest.mark.asyncio
-    async def test_another_collection_schema_not_applied_does_not_fail_the_ensure(self, connected_provider) -> None:
-        from app.config.constants.arangodb import CollectionNames
-
         connected_provider.http_client.has_collection = AsyncMock(return_value=True)
         connected_provider.http_client.has_graph = AsyncMock(return_value=True)
         connected_provider.http_client.update_collection_schema = AsyncMock(
             side_effect=lambda name, schema: name != CollectionNames.FILES.value
         )
+        with patch.object(connected_provider, "_ensure_departments_seed", new_callable=AsyncMock):
+            assert await connected_provider.ensure_schema() is True
+
+    @pytest.mark.asyncio
+    async def test_reported_same_as_edge_definition_failure_fails_ensure(self, connected_provider) -> None:
+        from app.config.constants.arangodb import CollectionNames
+
+        connected_provider.http_client.has_collection = AsyncMock(return_value=True)
+        connected_provider.http_client.has_graph = AsyncMock(return_value=True)
+        connected_provider.http_client.get_graph = AsyncMock(return_value={"graph": {"edgeDefinitions": []}})
+        connected_provider.http_client.base_url = "http://arango"
+        connected_provider.http_client.database = "pipeshub"
+
+        async def post_edge_def(url: str, json: dict | None = None, **_kwargs: object) -> MagicMock:
+            resp = MagicMock()
+            collection = (json or {}).get("collection")
+            resp.status = 500 if collection == CollectionNames.SAME_AS.value else 200
+            resp.text = AsyncMock(return_value="boom")
+            return resp
+
+        class _Ctx:
+            def __init__(self, coro) -> None:
+                self._coro = coro
+
+            async def __aenter__(self) -> MagicMock:
+                return await self._coro
+
+            async def __aexit__(self, *args: object) -> None:
+                return None
+
+        session = MagicMock()
+        session.post = lambda url, json=None, **kw: _Ctx(post_edge_def(url, json=json, **kw))
+        connected_provider.http_client._get_session = AsyncMock(return_value=session)
+
+        with patch.object(connected_provider, "_ensure_departments_seed", new_callable=AsyncMock):
+            assert await connected_provider.ensure_schema() is False
+
+        # Control: failure on an unrelated edge definition logs without failing ensure_schema when sameAs succeeds.
+        async def post_other_fail(url: str, json: dict | None = None, **_kwargs: object) -> MagicMock:
+            resp = MagicMock()
+            collection = (json or {}).get("collection")
+            resp.status = 500 if collection == CollectionNames.BELONGS_TO_TOPIC.value else 200
+            resp.text = AsyncMock(return_value="boom")
+            return resp
+
+        session.post = lambda url, json=None, **kw: _Ctx(post_other_fail(url, json=json, **kw))
         with patch.object(connected_provider, "_ensure_departments_seed", new_callable=AsyncMock):
             assert await connected_provider.ensure_schema() is True
 

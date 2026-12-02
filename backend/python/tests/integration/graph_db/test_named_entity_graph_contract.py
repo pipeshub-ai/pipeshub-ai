@@ -1544,7 +1544,13 @@ async def test_same_as_org_links_transfer_prune_and_clean_up_with_orphans(graph)
     assert [(r["entityId"], r["organizationId"]) for r in by_ne] == [(acme.graph_key, ext_org_id)]
 
     # Prune stale link on acme, delete orphan unused (cleaning its sameAs link too).
+    assert await provider.get_edge(
+        unused.graph_key, NODES, ext_org_id, CollectionNames.ORGS.value, CollectionNames.SAME_AS.value,
+    ) is not None
     await provider.delete_orphan_named_entities(org_id, entity_ids=[unused.graph_key])
+    assert await provider.get_edge(
+        unused.graph_key, NODES, ext_org_id, CollectionNames.ORGS.value, CollectionNames.SAME_AS.value,
+    ) is None
     by_org = await provider.get_named_entities_for_organizations(org_id, [ext_org_id])
     assert [r["entityId"] for r in by_org] == [acme.graph_key]
 
@@ -1597,8 +1603,10 @@ async def test_restore_named_entity_mentions_removes_absent_optional_fields(grap
         org_id, loser.graph_key, winner.graph_key, set_merged_from=loser.graph_key,
     )
     folded = await provider.get_edge(
-        f"{CollectionNames.RECORDS.value}/{rec_id}",
-        f"{NODES}/{winner.graph_key}",
+        rec_id,
+        CollectionNames.RECORDS.value,
+        winner.graph_key,
+        NODES,
         CollectionNames.MENTIONS_ENTITY.value,
     )
     assert folded is not None and folded.get("maxEvidence") == 0.9
@@ -1624,8 +1632,10 @@ async def test_restore_named_entity_mentions_removes_absent_optional_fields(grap
     )
     assert restored == 1
     after = await provider.get_edge(
-        f"{CollectionNames.RECORDS.value}/{rec_id}",
-        f"{NODES}/{winner.graph_key}",
+        rec_id,
+        CollectionNames.RECORDS.value,
+        winner.graph_key,
+        NODES,
         CollectionNames.MENTIONS_ENTITY.value,
     )
     assert after is not None

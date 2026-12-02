@@ -205,7 +205,10 @@ async def _linked_subject_ids(
     deadline: float,
 ) -> set[str]:
     """Permitted ``sameAs`` named-entity ids of any organisation subject, bounded by the request deadline."""
-    org_ids = [i for i in ids if readable.types.get(i) == ORGANIZATION_ENTITY_TYPE]
+    org_ids = [
+        i for i in ids
+        if readable.types.get(i) == ORGANIZATION_ENTITY_TYPE and i in readable.first_record
+    ]
     if not org_ids or not inspect.iscoroutinefunction(getattr(graph, "get_named_entities_for_organizations", None)):
         return set()
     remaining = deadline - time.monotonic()

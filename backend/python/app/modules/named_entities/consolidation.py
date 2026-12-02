@@ -17,6 +17,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
+from itertools import combinations
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import BaseModel, ConfigDict
@@ -265,11 +266,15 @@ def _index_tokens_for_forms(forms: list[tuple[str, ...]]) -> set[str]:
         informative = {t for t in tokens if len(t) >= _MIN_SINGLE_TOKEN_CHARS and t not in _GENERIC_TOKENS}
         if informative:
             keys.update(informative)
-            continue
-        # Fall back to the longest token when every token is short or generic.
-        best = max(tokens, key=len, default="")
-        if len(best) >= 2:
-            keys.add(best)
+        else:
+            # Fall back to the longest token when every token is short or generic.
+            best = max(tokens, key=len, default="")
+            if len(best) >= 2:
+                keys.add(best)
+        # Index multi-token prefixes whose leading tokens have no long informative token separately
+        # (e.g. "AB CD" <-> "AB CD Research") while avoiding all-generic stop prefixes.
+        if len(tokens) >= 2 and any(tok not in _GENERIC_TOKENS for tok in tokens[:2]):
+            keys.add(f"{tokens[0]} {tokens[1]}")
     return keys
 
 
@@ -602,20 +607,30 @@ class NamedEntityConsolidator:
         cursor: tuple[str, str, str, str] | None,
     ) -> None:
         scope = (org_id, tuple(sorted(kinds)))
-        self._candidate_cursors[scope] = cursor
         if self._config is None:
+            self._candidate_cursors[scope] = cursor
             return
         key = self._cursor_config_key(org_id, kinds)
         try:
             if cursor is None:
-                await self._config.delete_config(key)
+                from app.config.configuration_service import delete_config_confirmed
+
+                saved = bool(await delete_config_confirmed(self._config, key))
             else:
-                await self._config.set_config(key, {"cursor": list(cursor)}, keep_in_cache=False)
+                saved = bool(await self._config.set_config(key, {"cursor": list(cursor)}, keep_in_cache=False))
         except Exception as exc:
             self.logger.warning(
                 "named_entities.consolidation.cursor_write_failed org=%s error=%s",
                 org_id, type(exc).__name__,
             )
+            return
+        if not saved:
+            self.logger.warning(
+                "named_entities.consolidation.cursor_write_failed org=%s error=%s",
+                org_id, "WriteRejected",
+            )
+            return
+        self._candidate_cursors[scope] = cursor
 
     async def find_candidate_pairs(
         self,
@@ -859,12 +874,13 @@ class NamedEntityConsolidator:
         return await self._merge_impl(org_id, winner_key, loser_key, dry_run=dry_run)
 
     @staticmethod
-    def _merge_vector_sync_dict(raw: str | None, *, loser_key: str) -> dict[str, Any]:
-        existing = _parse_json_dict(raw)
-        delete_ids = {
-            str(x) for x in existing.get("deleteIds") or () if isinstance(x, str) and x
-        }
-        delete_ids.add(loser_key)
+    def _merge_vector_sync_dict(*raw_payloads: str | None, loser_key: str) -> dict[str, Any]:
+        delete_ids: set[str] = {loser_key} if loser_key else set()
+        for raw in raw_payloads:
+            existing = _parse_json_dict(raw)
+            delete_ids.update(
+                str(x) for x in existing.get("deleteIds") or () if isinstance(x, str) and x
+            )
         return {"refresh": True, "deleteIds": sorted(delete_ids)}
 
     async def _plan_merge_state(
@@ -1070,7 +1086,11 @@ class NamedEntityConsolidator:
             else None
         )
         pending_vector_sync_payload = (
-            self._merge_vector_sync_dict(winner.merge_pending_vector_sync_json, loser_key=loser.key)
+            self._merge_vector_sync_dict(
+                winner.merge_pending_vector_sync_json,
+                loser.merge_pending_vector_sync_json,
+                loser_key=loser.key,
+            )
             if kind in VECTOR_KINDS
             else None
         )
@@ -1174,6 +1194,7 @@ class NamedEntityConsolidator:
 
                     loser_updates: dict[str, Any] = {
                         MERGE_PROVENANCE_FIELD: _dump_json_dict(plan.provenance_payload),
+                        MERGE_PENDING_VECTOR_SYNC_FIELD: None,
                         "updatedAtTimestamp": now,
                     }
                     if not latest_loser.merged_into:
@@ -1330,9 +1351,24 @@ class NamedEntityConsolidator:
                     await self._update_loser_if_unguarded(
                         org_id,
                         fresh_loser,
-                        {MERGED_INTO_FIELD: winner.key, MERGED_AT_FIELD: now, "updatedAtTimestamp": now},
+                        {
+                            MERGED_INTO_FIELD: winner.key,
+                            MERGED_AT_FIELD: now,
+                            MERGE_PENDING_VECTOR_SYNC_FIELD: None,
+                            "updatedAtTimestamp": now,
+                        },
                         expected_merged_into=None,
                         now=now,
+                    )
+                elif loser.merge_pending_vector_sync_json:
+                    await retry_named_entity_write(
+                        self.graph,
+                        lambda: self.graph.update_node_fields_if_match(
+                            loser.key,
+                            CollectionNames.NAMED_ENTITIES.value,
+                            {MERGE_PENDING_VECTOR_SYNC_FIELD: None, "updatedAtTimestamp": now},
+                            {MERGE_PENDING_VECTOR_SYNC_FIELD: loser.merge_pending_vector_sync_json},
+                        ),
                     )
                 await retry_named_entity_write(
                     self.graph,
@@ -1436,9 +1472,24 @@ class NamedEntityConsolidator:
                 )
                 survivor_map = await self._nodes_by_id(org_id, [survivor_key])
                 survivor_doc = survivor_map.get(survivor_key)
-                if (collisions or self._ledger_needs_split(survivor_doc, loser.key)) and not pending.get("edgesRestored"):
+                saved_targets = (
+                    pending.get("collisionTargets")
+                    if isinstance(pending.get("collisionTargets"), dict)
+                    else None
+                )
+                needs_edge_restore = (
+                    bool(collisions)
+                    or self._ledger_needs_split(survivor_doc, loser.key)
+                    or bool(saved_targets)
+                )
+                if needs_edge_restore and not pending.get("edgesRestored"):
                     plan = await self._plan_collision_restore(
-                        org_id, survivor_key, loser.key, survivor_doc, collisions,
+                        org_id,
+                        survivor_key,
+                        loser.key,
+                        survivor_doc,
+                        collisions,
+                        saved_targets=saved_targets,
                     )
                     planned_restores = len(plan.edges_to_restore) // 2
                     overlap = await self._split_repoint_overlap(
@@ -2468,7 +2519,8 @@ class NamedEntityConsolidator:
             if _mention_edges_match(loser_props, expected_loser, org_id):
                 if no_base:
                     return (loser_sub, False)
-                return ([{"loserKey": loser_key, "edge": loser_base}, *loser_sub], False)
+                base_owner = str(loser_base.get("mergedFrom") or "") or loser_key
+                return ([{"loserKey": base_owner, "edge": loser_base}, *loser_sub], False)
             owner_key = str(loser_props.get("mergedFrom") or "") or loser_key
             return ([{"loserKey": owner_key, "edge": loser_props}], True)
         owner_key = str(loser_props.get("mergedFrom") or "") or loser_key
@@ -2599,6 +2651,141 @@ class NamedEntityConsolidator:
             raise ValueError(f"cannot resume unmerge of {loser.key!r}: redirect owner changed")
         if "ownerProvenanceJson" in pending and (loser.merge_provenance_json or "") != pending["ownerProvenanceJson"]:
             raise ValueError(f"cannot resume unmerge of {loser.key!r}: provenance changed")
+
+    @staticmethod
+    def _resolve_split_restore_plan(
+        org_id: str,
+        loser_key: str,
+        base: dict[str, Any],
+        contribs: list[dict[str, Any]],
+        actual_survivor: dict[str, Any] | None,
+        actual_loser: dict[str, Any] | None,
+        loser_props: dict[str, Any],
+        *,
+        no_base: bool,
+    ) -> tuple[str, dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any] | None]:
+        """Compute restore action/expectations using only contributions that landed on the live edge."""
+        base_belongs_to_loser = (not no_base and base.get("mergedFrom") == loser_key)
+
+        def _compute_for(
+            landed: list[dict[str, Any]],
+            unapplied: list[dict[str, Any]],
+        ) -> tuple[str, dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any] | None]:
+            reversed_contribs = [c for c in landed if c["loserKey"] == loser_key]
+            landed_remaining = [c for c in landed if c["loserKey"] != loser_key]
+            kept_pending = [
+                c for c in unapplied if (c.get("pendingOwner") or c["loserKey"]) != loser_key
+            ]
+            next_contribs = [*landed_remaining, *kept_pending]
+            if base_belongs_to_loser:
+                base_clean = {k: v for k, v in base.items() if k != "mergedFrom"}
+                restore_props = _fold_mention_edge_props(
+                    org_id, [base_clean, *[c["edge"] for c in reversed_contribs]],
+                )
+                exp_pre = _fold_mention_edge_props(org_id, [base, *[c["edge"] for c in landed]])
+                if not landed_remaining:
+                    return ("repoint", restore_props, exp_pre, {}, None)
+                exp_post = _fold_mention_edge_props(org_id, [c["edge"] for c in landed_remaining])
+                if len(landed_remaining) == 1:
+                    exp_post["mergedFrom"] = landed_remaining[0]["loserKey"]
+                else:
+                    exp_post.pop("mergedFrom", None)
+                nxt: dict[str, Any] = {
+                    "noBase": True,
+                    "base": {
+                        "orgId": org_id,
+                        "mentionCount": 0,
+                        "extractors": [],
+                        "extractedNames": [],
+                        "blockIndexes": [],
+                        "blockIds": [],
+                        "updatedAtTimestamp": 0,
+                    },
+                    "contributions": next_contribs,
+                }
+                return ("restore", restore_props, exp_pre, exp_post, nxt)
+
+            unapplied_loser_edges = [c["edge"] for c in unapplied if c["loserKey"] == loser_key]
+            restore_props = (
+                _fold_mention_edge_props(org_id, [c["edge"] for c in reversed_contribs])
+                if reversed_contribs
+                else (
+                    _fold_mention_edge_props(org_id, unapplied_loser_edges)
+                    if unapplied_loser_edges
+                    else loser_props
+                )
+            )
+            if restore_props.get("mergedFrom") == loser_key:
+                restore_props.pop("mergedFrom", None)
+            pre_docs = [c["edge"] for c in landed] if no_base else [base, *[c["edge"] for c in landed]]
+            exp_pre = _fold_mention_edge_props(org_id, pre_docs)
+            if (
+                no_base
+                and len(landed) == 1
+                and actual_survivor is not None
+                and actual_survivor.get("mergedFrom") == landed[0]["loserKey"]
+            ):
+                exp_pre["mergedFrom"] = landed[0]["loserKey"]
+            if no_base and not landed_remaining:
+                return ("repoint", restore_props, exp_pre, {}, None)
+            post_docs = [c["edge"] for c in landed_remaining] if no_base else [base, *[c["edge"] for c in landed_remaining]]
+            exp_post = _fold_mention_edge_props(org_id, post_docs)
+            if no_base and len(landed_remaining) == 1:
+                exp_post["mergedFrom"] = landed_remaining[0]["loserKey"]
+            nxt_entry: dict[str, Any] | None = None
+            if next_contribs:
+                nxt_entry = {"base": base, "contributions": next_contribs}
+                if no_base:
+                    nxt_entry["noBase"] = True
+            return ("restore", restore_props, exp_pre, exp_post, nxt_entry)
+
+        pending_contribs = [c for c in contribs if c.get("pending")]
+        if not pending_contribs:
+            return _compute_for(contribs, [])
+
+        owner_keys = list(
+            dict.fromkeys(str(c.get("pendingOwner") or c["loserKey"]) for c in pending_contribs),
+        )
+        candidate_sets: list[set[str]] = [set(owner_keys), set()]
+        if 2 <= len(owner_keys) <= 8:
+            candidate_sets.extend(
+                set(subset)
+                for size in range(len(owner_keys) - 1, 0, -1)
+                for subset in combinations(owner_keys, size)
+            )
+
+        for allowed in candidate_sets:
+            cand_landed = [
+                c
+                for c in contribs
+                if not c.get("pending") or str(c.get("pendingOwner") or c["loserKey"]) in allowed
+            ]
+            cand_unapplied = [
+                c
+                for c in contribs
+                if c.get("pending") and str(c.get("pendingOwner") or c["loserKey"]) not in allowed
+            ]
+            cand = _compute_for(cand_landed, cand_unapplied)
+            cand_action, cand_loser, cand_pre, cand_post, _ = cand
+            if cand_action == "repoint":
+                matched = (
+                    (actual_loser is None and actual_survivor is not None and _mention_edges_match(actual_survivor, cand_pre, org_id))
+                    or (actual_survivor is None and actual_loser is not None and _mention_edges_match(actual_loser, cand_loser, org_id))
+                )
+            else:
+                matched = (
+                    (actual_loser is None and actual_survivor is not None and _mention_edges_match(actual_survivor, cand_pre, org_id))
+                    or (
+                        actual_loser is not None
+                        and _mention_edges_match(actual_loser, cand_loser, org_id)
+                        and actual_survivor is not None
+                        and _mention_edges_match(actual_survivor, cand_post, org_id)
+                    )
+                )
+            if matched:
+                return cand
+
+        return _compute_for(contribs, [])
 
     async def _plan_collision_restore(
         self,
@@ -2816,69 +3003,18 @@ class NamedEntityConsolidator:
                     for c in entry.get("contributions") or []
                     if isinstance(c, dict) and c.get("loserKey") and isinstance(c.get("edge"), dict)
                 ]
-                reversed_contribs = [c for c in contribs if c["loserKey"] == loser_key]
-                remaining = [c for c in contribs if c["loserKey"] != loser_key]
-                base_belongs_to_loser = (not no_base and base.get("mergedFrom") == loser_key)
-
-                if base_belongs_to_loser:
-                    base_clean = {k: v for k, v in base.items() if k != "mergedFrom"}
-                    loser_restore_props = _fold_mention_edge_props(
-                        org_id, [base_clean, *[c["edge"] for c in reversed_contribs]],
+                action, loser_restore_props, expected_pre, expected_post, next_entry = (
+                    self._resolve_split_restore_plan(
+                        org_id,
+                        loser_key,
+                        base,
+                        contribs,
+                        actual_survivor,
+                        actual_loser,
+                        loser_props,
+                        no_base=no_base,
                     )
-                    expected_pre = _fold_mention_edge_props(org_id, [base, *[c["edge"] for c in contribs]])
-                    if not remaining:
-                        action = "repoint"
-                        expected_post = {}
-                        next_entry = None
-                    else:
-                        expected_post = _fold_mention_edge_props(org_id, [c["edge"] for c in remaining])
-                        if len(remaining) == 1:
-                            expected_post["mergedFrom"] = remaining[0]["loserKey"]
-                        else:
-                            expected_post.pop("mergedFrom", None)
-                        next_entry = {
-                            "noBase": True,
-                            "base": {
-                                "orgId": org_id,
-                                "mentionCount": 0,
-                                "extractors": [],
-                                "extractedNames": [],
-                                "blockIndexes": [],
-                                "blockIds": [],
-                                "updatedAtTimestamp": 0,
-                            },
-                            "contributions": remaining,
-                        }
-                else:
-                    loser_restore_props = (
-                        _fold_mention_edge_props(org_id, [c["edge"] for c in reversed_contribs])
-                        if reversed_contribs
-                        else loser_props
-                    )
-                    if loser_restore_props.get("mergedFrom") == loser_key:
-                        loser_restore_props.pop("mergedFrom", None)
-                    pre_docs = [c["edge"] for c in contribs] if no_base else [base, *[c["edge"] for c in contribs]]
-                    expected_pre = _fold_mention_edge_props(org_id, pre_docs)
-                    if (
-                        no_base
-                        and len(contribs) == 1
-                        and actual_survivor is not None
-                        and actual_survivor.get("mergedFrom") == contribs[0]["loserKey"]
-                    ):
-                        expected_pre["mergedFrom"] = contribs[0]["loserKey"]
-                    if no_base and not remaining:
-                        action = "repoint"
-                        expected_post = {}
-                        next_entry = None
-                    else:
-                        post_docs = [c["edge"] for c in remaining] if no_base else [base, *[c["edge"] for c in remaining]]
-                        expected_post = _fold_mention_edge_props(org_id, post_docs)
-                        if no_base and len(remaining) == 1:
-                            expected_post["mergedFrom"] = remaining[0]["loserKey"]
-                        if remaining:
-                            next_entry = {"base": base, "contributions": remaining}
-                            if no_base:
-                                next_entry["noBase"] = True
+                )
             else:
                 base = fallback_winner
                 contribs = [{"loserKey": loser_key, "edge": loser_props}]
@@ -3089,7 +3225,7 @@ class NamedEntityConsolidator:
                     break
                 cur_raw = cur_doc.merge_pending_vector_sync_json
                 cur_pending = _parse_json_dict(cur_raw)
-                rem_refresh = bool(cur_pending.get("refresh")) and not refresh_ok
+                rem_refresh = bool(cur_pending.get("refresh")) and not (refresh_ok and cur_raw == raw_pending)
                 rem_delete_ids = sorted({
                     str(x)
                     for x in cur_pending.get("deleteIds") or ()

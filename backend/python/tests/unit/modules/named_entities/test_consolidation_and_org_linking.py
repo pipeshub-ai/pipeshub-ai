@@ -38,7 +38,9 @@ from app.modules.named_entities.domain.models import (
     NamedEntityExtraction,
 )
 from app.modules.named_entities.graph_ops import (
+    NamedEntityStateChangedError,
     prepare_restore_mention_edges,
+    prepare_sync_org_links,
     verify_expected_mention_edges,
 )
 from app.modules.named_entities.graph_writer import node_document
@@ -53,7 +55,7 @@ from app.modules.named_entities.org_linking import (
 from app.modules.named_entities.resolution import NamedEntityResolver
 from app.modules.named_entities.sweep import NamedEntitySweeper
 from app.modules.transformers.entity_vectorstore import EntityWriteOutcome
-from tests.support.log_capture import assert_not_logged
+from tests.support.log_capture import assert_not_logged, assert_text_free
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -73,6 +75,8 @@ class _MentionEdge:
     block_indexes: list[int] = field(default_factory=lambda: [0])
     block_ids: list[str] = field(default_factory=lambda: ["b0"])
     max_evidence: float | None = 0.9
+    extractor_version: str | None = None
+    created_at: int = 1
     updated_at: int = 1
     merged_from: str | None = None
 
@@ -232,10 +236,13 @@ class FakeConsolidatedGraph:
                 "extractedNames": list(edge.extracted_names),
                 "blockIndexes": list(edge.block_indexes),
                 "blockIds": list(edge.block_ids),
+                "createdAtTimestamp": edge.created_at,
                 "updatedAtTimestamp": edge.updated_at,
             }
             if edge.max_evidence is not None:
                 row["maxEvidence"] = edge.max_evidence
+            if edge.extractor_version is not None:
+                row["extractorVersion"] = edge.extractor_version
             if edge.merged_from is not None:
                 row["mergedFrom"] = edge.merged_from
             out.append(row)
@@ -267,10 +274,13 @@ class FakeConsolidatedGraph:
                 "extractedNames": list(edge.extracted_names),
                 "blockIndexes": list(edge.block_indexes),
                 "blockIds": list(edge.block_ids),
+                "createdAtTimestamp": edge.created_at,
                 "updatedAtTimestamp": edge.updated_at,
             }
             if edge.max_evidence is not None:
                 row["maxEvidence"] = edge.max_evidence
+            if edge.extractor_version is not None:
+                row["extractorVersion"] = edge.extractor_version
             if edge.merged_from is not None:
                 row["mergedFrom"] = edge.merged_from
             out.append(row)
@@ -298,6 +308,8 @@ class FakeConsolidatedGraph:
                 block_indexes=list(e.get("blockIndexes") or []),
                 block_ids=list(e.get("blockIds") or []),
                 max_evidence=e.get("maxEvidence"),
+                extractor_version=e.get("extractorVersion"),
+                created_at=int(e.get("createdAtTimestamp") or e.get("updatedAtTimestamp") or 1),
                 updated_at=int(e.get("updatedAtTimestamp") or 1),
                 merged_from=e.get("mergedFrom"),
             )
@@ -325,6 +337,8 @@ class FakeConsolidatedGraph:
                         "blockIndexes": list(edge.block_indexes),
                         "blockIds": list(edge.block_ids),
                         "maxEvidence": edge.max_evidence,
+                        "extractorVersion": edge.extractor_version,
+                        "createdAtTimestamp": edge.created_at,
                         "updatedAtTimestamp": edge.updated_at,
                         "mergedFrom": edge.merged_from,
                     }
@@ -347,6 +361,8 @@ class FakeConsolidatedGraph:
                 block_indexes=list(e.get("blockIndexes") or []),
                 block_ids=list(e.get("blockIds") or []),
                 max_evidence=e.get("maxEvidence"),
+                extractor_version=e.get("extractorVersion"),
+                created_at=int(e.get("createdAtTimestamp") or e.get("updatedAtTimestamp") or 1),
                 updated_at=int(e.get("updatedAtTimestamp") or 1),
                 merged_from=e.get("mergedFrom"),
             )
@@ -365,7 +381,16 @@ class FakeConsolidatedGraph:
 
     async def get_named_entities_by_ids(self, org_id: str, ids: list[str]) -> list[dict[str, Any]]:
         return [
-            {"id": k, "kind": n["kind"], "name": n["name"], "normKey": n["normKey"], "normalizedAliases": list(n.get("normalizedAliases") or ())}
+            {
+                "id": k,
+                "orgId": n.get("orgId"),
+                "kind": n["kind"],
+                "name": n["name"],
+                "normKey": n["normKey"],
+                "aliases": list(n.get("aliases") or ()),
+                "normalizedAliases": list(n.get("normalizedAliases") or ()),
+                "mergedInto": n.get("mergedInto"),
+            }
             for k in ids
             if (n := self.entities.get(k)) is not None and n.get("orgId") == org_id
         ]
@@ -597,6 +622,8 @@ class FakeConsolidatedGraph:
                     block_indexes=list(edge.block_indexes),
                     block_ids=list(edge.block_ids),
                     max_evidence=edge.max_evidence,
+                    extractor_version=edge.extractor_version,
+                    created_at=edge.created_at,
                     updated_at=edge.updated_at,
                     merged_from=next_from,
                 )
@@ -643,11 +670,35 @@ class FakeConsolidatedGraph:
         ]
 
     async def sync_named_entity_org_links(
-        self, org_id: str, links: list[dict[str, str]], prune_entity_ids: list[str] | None = None, transaction: str | None = None,
+        self,
+        org_id: str,
+        links: list[dict[str, Any]],
+        prune_entity_ids: list[str] | None = None,
+        transaction: str | None = None,
+        *,
+        expected_entity_states: dict[str, dict[str, Any]] | None = None,
     ) -> int:
+        clean_links, expected_by_id = prepare_sync_org_links(
+            org_id,
+            links,
+            now=self.now,
+            expected_entity_states=expected_entity_states,
+        )
+        for eid, exp_state in expected_by_id.items():
+            ne = self.entities.get(eid)
+            if not ne or ne.get("orgId") != org_id or ne.get("mergedInto"):
+                continue
+            cur_state = (
+                str(ne.get("name") or ""),
+                tuple(str(a) for a in (ne.get("aliases") or ()) if a),
+            )
+            if cur_state != exp_state:
+                raise NamedEntityStateChangedError(
+                    f"named entity {eid!r} state changed before sameAs reconciliation",
+                )
         keep: set[tuple[str, str]] = set()
         written = 0
-        for link in links:
+        for link in clean_links:
             eid = link["entityId"]
             oid = link["organizationId"]
             ne = self.entities.get(eid)
@@ -951,7 +1002,7 @@ class TestOrgLinkingAndSweepWiring:
         )
         assert await link_resolved_organizations(broken_graph, ORG, resolved) == 0
         assert any(r.getMessage().startswith("named_entities.org_link.write_failed") for r in caplog.records)
-        assert_not_logged(caplog.records, "Acme")
+        assert_text_free(caplog.records, "Acme")
 
     async def test_stage_persist_calls_org_linking_on_write(self) -> None:
         graph = FakeConsolidatedGraph()
@@ -2341,12 +2392,34 @@ class TestConsolidationReviewHardening:
             return await orig_find_orgs(org_id, keys)
 
         graph.find_organizations = add_alias_during_find_orgs  # type: ignore[method-assign]
+        graph.add_external_org("crm-gamma", "Gamma Corp", "gamma")
+        orig_sync = graph.sync_named_entity_org_links
+        sync_states: list[str] = []
+        triggered_changed = False
+
+        async def track_sync(*args: object, **kwargs: object) -> int:
+            nonlocal triggered_changed
+            if not triggered_changed:
+                triggered_changed = True
+                graph.entities[k_ent]["aliases"] = ["Beta", "Gamma"]
+                graph.entities[k_ent]["normalizedAliases"] = ["beta", "gamma"]
+            try:
+                res = await orig_sync(*args, **kwargs)  # type: ignore[arg-type]
+                sync_states.append("ok")
+                return res
+            except NamedEntityStateChangedError:
+                sync_states.append("changed")
+                raise
+
+        graph.sync_named_entity_org_links = track_sync  # type: ignore[method-assign]
         result = await reconcile_org_links_for_entities(
             graph, ORG, [{"id": k_ent, "orgId": ORG, "kind": "organization", "name": "Acme", "aliases": []}],
         )
         assert bumped is True
-        assert result.links_written == 1
+        assert sync_states == ["changed", "ok"]
+        assert result.links_written == 2
         assert (k_ent, "crm-beta") in graph.same_as
+        assert (k_ent, "crm-gamma") in graph.same_as
 
     async def test_sweeper_records_distinct_merge_and_standalone_org_link_failures(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import app.modules.named_entities.sweep as sweep_mod
@@ -2364,3 +2437,339 @@ class TestConsolidationReviewHardening:
         assert res.standalone_org_link_failures == 1
         assert ("merge_org_link_failures", 2) in recorded
         assert ("standalone_org_link_failures", 1) in recorded
+
+    async def test_multi_token_prefix_pair_reaches_matcher_without_all_generic_noise(self) -> None:
+        graph = FakeConsolidatedGraph()
+        graph.add_record("r1", name="Joint Research")
+        k_short = _key("AB CD")
+        k_long = _key("AB CD Research")
+        k_gen_1 = _key("Inc Corp")
+        k_gen_2 = _key("Inc Corp Holdings")
+        await _write_record_entities(
+            graph, "r1", [_ne("AB CD"), _ne("AB CD Research"), _ne("Inc Corp"), _ne("Inc Corp Holdings")],
+        )
+        consolidator = NamedEntityConsolidator(graph_provider=graph, llm=MagicMock())
+        pairs = await consolidator.find_candidate_pairs(ORG)
+        pair_keys = {tuple(sorted((a.key, b.key))) for a, b in pairs}
+        assert tuple(sorted((k_short, k_long))) in pair_keys
+        assert tuple(sorted((k_gen_1, k_gen_2))) not in pair_keys
+
+    async def test_candidate_cursor_persistence_checks_set_config_and_confirmed_delete(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        caplog.set_level(logging.WARNING)
+        graph = FakeConsolidatedGraph()
+        cfg = MagicMock()
+        cfg.get_config = AsyncMock(return_value=None)
+        cfg.set_config = AsyncMock(return_value=False)
+        cfg.delete_config = AsyncMock(return_value=False)
+        consolidator = NamedEntityConsolidator(graph_provider=graph, llm=MagicMock(), config_service=cfg)
+        scope = (ORG, ("organization",))
+
+        await consolidator._save_candidate_cursor(ORG, ["organization"], ("k1", "Acme", "k2", "Acme Co"))
+        assert scope not in consolidator._candidate_cursors
+        assert any(r.getMessage().startswith("named_entities.consolidation.cursor_write_failed") for r in caplog.records)
+
+        # Resetting an already-absent key uses delete_config_confirmed so missing key succeeds cleanly.
+        consolidator._candidate_cursors[scope] = ("k1", "Acme", "k2", "Acme Co")
+        await consolidator._save_candidate_cursor(ORG, ["organization"], None)
+        assert consolidator._candidate_cursors[scope] is None
+
+    async def test_chain_merge_transfers_pending_vector_deletes_and_flush_guards_concurrent_refresh(self) -> None:
+        graph = FakeConsolidatedGraph()
+        graph.add_record("r1")
+        k_a = _key("Acme Alpha")
+        k_c = _key("Acme Alpha Holdings")
+        await _write_record_entities(graph, "r1", [_ne("Acme Alpha"), _ne("Acme Alpha Holdings")])
+        graph.entities[k_a][MERGE_PENDING_VECTOR_SYNC_FIELD] = json.dumps({"refresh": True, "deleteIds": ["old-z"]})
+
+        store = MagicMock()
+        store.delete_entities = AsyncMock(side_effect=RuntimeError("qdrant down"))
+        consolidator = NamedEntityConsolidator(graph_provider=graph, entity_store=store, llm=None)
+
+        async def _confirm_yes(llm: object, messages: object, schema: object) -> _ConsolidationBatch:
+            return _ConsolidationBatch(decisions=[_ConsolidationDecision(pair_id="p0", same_entity=True)])
+
+        with (
+            patch("app.utils.streaming.invoke_with_structured_output_and_reflection", AsyncMock(side_effect=_confirm_yes)),
+            patch.object(consolidator, "_refresh_vector_entities", AsyncMock(return_value=False)),
+        ):
+            await consolidator.merge(ORG, k_c, k_a, dry_run=False)
+
+        assert graph.entities[k_a].get(MERGE_PENDING_VECTOR_SYNC_FIELD) is None
+        pending_c = json.loads(graph.entities[k_c][MERGE_PENDING_VECTOR_SYNC_FIELD])
+        assert pending_c["refresh"] is True
+        assert sorted(pending_c["deleteIds"]) == sorted(["old-z", k_a])
+        store.delete_entities.assert_awaited_with(ORG, EntityType.NAMED_ENTITY.value, sorted(["old-z", k_a]))
+
+        # Concurrent payload change while _refresh_vector_entities runs must preserve refresh=True on CAS retry.
+        concurrent_raw = json.dumps({"refresh": True, "deleteIds": ["new-w"]})
+        bumped = False
+
+        async def slow_refresh(org: str, kind: str, keys: list[str]) -> bool:
+            nonlocal bumped
+            if not bumped:
+                bumped = True
+                graph.entities[k_c][MERGE_PENDING_VECTOR_SYNC_FIELD] = concurrent_raw
+            return True
+
+        store.delete_entities = AsyncMock()
+        with patch.object(consolidator, "_refresh_vector_entities", AsyncMock(side_effect=slow_refresh)):
+            assert await consolidator._flush_pending_vector_sync(ORG, k_c, kind_str="organization") is True
+
+        store.delete_entities.assert_awaited_with(ORG, EntityType.NAMED_ENTITY.value, sorted(["old-z", k_a]))
+        final_pending = json.loads(graph.entities[k_c][MERGE_PENDING_VECTOR_SYNC_FIELD])
+        assert final_pending["refresh"] is True
+        assert final_pending["deleteIds"] == ["new-w"]
+
+    async def test_collision_ledger_attributes_merged_from_base_and_unmerge_handles_pending(self) -> None:
+        graph = FakeConsolidatedGraph()
+        graph.add_record("r1")
+        k_c = _key("Acme Corp")
+        k_b = _key("Acme B")
+        k_x = _key("Acme X")
+        await _write_record_entities(graph, "r1", [_ne("Acme Corp")])
+        graph.add_entity_doc({
+            "id": k_b, "orgId": ORG, "kind": "organization", "name": "Acme B", "normKey": "acme b",
+            MERGE_CONTRIBUTIONS_FIELD: json.dumps({
+                "r1": {
+                    "noBase": False,
+                    "base": {
+                        "orgId": ORG, "mentionCount": 1, "extractors": ["llm"],
+                        "extractedNames": ["Acme X"], "blockIndexes": [1], "blockIds": ["b1"],
+                        "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "mergedFrom": k_x,
+                    },
+                    "contributions": [{
+                        "loserKey": "sub-1",
+                        "edge": {
+                            "orgId": ORG, "mentionCount": 1, "extractors": ["llm"],
+                            "extractedNames": ["Sub"], "blockIndexes": [2], "blockIds": ["b2"],
+                            "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+                        },
+                    }],
+                },
+            }),
+        })
+        graph.add_entity_doc({"id": k_x, "orgId": ORG, "kind": "organization", "name": "Acme X", "normKey": "acme x", "mergedInto": k_b})
+        consolidator = NamedEntityConsolidator(graph_provider=graph, llm=None)
+        loser_ledger = json.loads(graph.entities[k_b][MERGE_CONTRIBUTIONS_FIELD])
+        folded_loser = {
+            "orgId": ORG,
+            "mentionCount": 2,
+            "extractors": ["llm"],
+            "extractedNames": ["Acme X", "Sub"],
+            "blockIndexes": [1, 2],
+            "blockIds": ["b1", "b2"],
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1,
+            "mergedFrom": k_x,
+        }
+        contribs, no_base_flag = consolidator._incoming_edge_contributions(
+            ORG, k_b, folded_loser, loser_ledger["r1"],
+        )
+        assert no_base_flag is False
+        assert [c["loserKey"] for c in contribs] == [k_x, "sub-1"]
+
+        # Unapplied pending contribution is ignored and other owner's pending state preserved in nextEntry.
+        k_l1 = _key("Acme L1")
+        k_l2 = _key("Acme L2")
+        graph.add_entity_doc({"id": k_l1, "orgId": ORG, "kind": "organization", "name": "Acme L1", "normKey": "acme l1", "mergedInto": k_c})
+        graph.add_entity_doc({"id": k_l2, "orgId": ORG, "kind": "organization", "name": "Acme L2", "normKey": "acme l2", "mergedInto": k_c})
+        c_base = {
+            "orgId": ORG, "mentionCount": 1, "extractors": ["llm"], "extractedNames": ["Acme Corp"],
+            "blockIndexes": [0], "blockIds": ["b0"], "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        }
+        l1_edge = {
+            "orgId": ORG, "mentionCount": 2, "extractors": ["llm"], "extractedNames": ["Acme L1"],
+            "blockIndexes": [1], "blockIds": ["b1"], "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        }
+        l2_edge = {
+            "orgId": ORG, "mentionCount": 3, "extractors": ["llm"], "extractedNames": ["Acme L2"],
+            "blockIndexes": [2], "blockIds": ["b2"], "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        }
+        graph.mentions[("r1", k_c)] = _MentionEdge(
+            record_id="r1", entity_id=k_c, org_id=ORG, mention_count=3, extractors=["llm"],
+            extracted_names=["Acme Corp", "Acme L1"], block_indexes=[0, 1], block_ids=["b0", "b1"],
+            max_evidence=None,
+        )
+        graph.entities[k_c][MERGE_CONTRIBUTIONS_FIELD] = json.dumps({
+            "r1": {
+                "noBase": False,
+                "base": c_base,
+                "contributions": [
+                    {"loserKey": k_l1, "edge": l1_edge},
+                    {"loserKey": k_l2, "edge": l2_edge, "pending": True, "pendingOwner": k_l2},
+                ],
+            },
+        })
+        await consolidator.unmerge(ORG, k_l1, dry_run=False)
+        assert ("r1", k_l1) in graph.mentions and graph.mentions[("r1", k_l1)].mention_count == 2
+        assert graph.mentions[("r1", k_c)].mention_count == 1
+        updated_ledger = json.loads(graph.entities[k_c][MERGE_CONTRIBUTIONS_FIELD])
+        assert [c["loserKey"] for c in updated_ledger["r1"]["contributions"]] == [k_l2]
+        assert updated_ledger["r1"]["contributions"][0].get("pending") is True
+
+        # Landed pending contribution (crash after edge fold, before pending flag cleared) still restores cleanly.
+        graph.add_record("r2")
+        graph.mentions[("r2", k_c)] = _MentionEdge(
+            record_id="r2", entity_id=k_c, org_id=ORG, mention_count=4, extractors=["llm"],
+            extracted_names=["Acme Corp", "Acme L2"], block_indexes=[0, 2], block_ids=["b0", "b2"],
+            max_evidence=None,
+        )
+        updated_ledger["r2"] = {
+            "noBase": False,
+            "base": c_base,
+            "contributions": [
+                {"loserKey": k_l2, "edge": l2_edge, "pending": True, "pendingOwner": k_l2},
+            ],
+        }
+        graph.entities[k_c][MERGE_CONTRIBUTIONS_FIELD] = json.dumps(updated_ledger)
+        await consolidator.unmerge(ORG, k_l2, dry_run=False)
+        assert ("r2", k_l2) in graph.mentions and graph.mentions[("r2", k_l2)].mention_count == 3
+        assert graph.mentions[("r2", k_c)].mention_count == 1
+
+    async def test_unmerge_dry_run_preview_uses_saved_targets_read_only(self) -> None:
+        graph = FakeConsolidatedGraph()
+        graph.add_record("r1")
+        graph.add_record("r2")
+        k_s = _key("Acme Main")
+        k_l = _key("Acme Sub")
+        await _write_record_entities(graph, "r1", [_ne("Acme Main"), _ne("Acme Sub")])
+        await _write_record_entities(graph, "r2", [_ne("Acme Sub")])
+        consolidator = NamedEntityConsolidator(graph_provider=graph, llm=None)
+        await consolidator.merge(ORG, k_s, k_l, dry_run=False)
+
+        with (
+            patch.object(graph, "restore_named_entity_mentions", AsyncMock(side_effect=RuntimeError("crash mid restore"))),
+            pytest.raises(RuntimeError, match="crash mid restore"),
+        ):
+            await consolidator.unmerge(ORG, k_l, dry_run=False)
+
+        before_r1 = graph.mentions[("r1", k_s)].mention_count
+        pending_payload = json.loads(graph.entities[k_l][UNMERGE_PENDING_FIELD])
+        assert pending_payload.get("collisionTargets")
+        preview = await consolidator.unmerge(ORG, k_l, dry_run=True)
+        assert preview.dry_run is True and preview.edges_moved >= 1
+        assert graph.mentions[("r1", k_s)].mention_count == before_r1
+        assert graph.entities[k_l].get(UNMERGE_PENDING_FIELD) is not None
+
+    async def test_sweep_all_aggregates_merge_and_standalone_org_link_failures(self) -> None:
+        graph = FakeConsolidatedGraph()
+        graph.all_orgs = [{"_key": "org-1", "id": "org-1"}, {"_key": "org-2", "id": "org-2"}]
+        sweeper = NamedEntitySweeper(graph, None, link_orgs=True)
+        part1 = SimpleNamespace(
+            marked=1, cleared=0, deleted=0, dangling_removed=0, values_removed=0,
+            relinked=0, consolidated_merges=1, consolidated_edges=2, org_links_synced=0,
+            merge_org_link_failures=2, standalone_org_link_failures=1, vector_failed=False,
+        )
+        part2 = SimpleNamespace(
+            marked=0, cleared=1, deleted=0, dangling_removed=0, values_removed=0,
+            relinked=0, consolidated_merges=0, consolidated_edges=0, org_links_synced=3,
+            merge_org_link_failures=1, standalone_org_link_failures=4, vector_failed=False,
+        )
+        with patch.object(sweeper, "sweep_org", AsyncMock(side_effect=[part1, part2])):
+            total = await sweeper.sweep_all()
+        assert total.merge_org_link_failures == 3
+        assert total.standalone_org_link_failures == 5
+
+    async def test_unmerge_rejects_extractor_version_drift_and_recovers_concurrent_winner_fold_provenance(self) -> None:
+        graph = FakeConsolidatedGraph()
+        graph.add_record("r_race")
+        k_win = _key("Acme Main")
+        k_lose = _key("Acme Branch")
+        graph.add_entity_doc({"id": k_win, "orgId": ORG, "kind": "organization", "name": "Acme Main", "normKey": "name:organization:acme main"})
+        graph.add_entity_doc({"id": k_lose, "orgId": ORG, "kind": "organization", "name": "Acme Branch", "normKey": "name:organization:acme branch"})
+        await graph.batch_create_edges([{
+            "from_id": "r_race",
+            "from_collection": CollectionNames.RECORDS.value,
+            "to_id": k_lose,
+            "to_collection": CollectionNames.NAMED_ENTITIES.value,
+            "orgId": ORG,
+            "mentionCount": 2,
+            "extractors": ["llm"],
+            "extractedNames": ["Acme Branch"],
+            "blockIndexes": [2],
+            "blockIds": ["b2"],
+            "extractorVersion": "1",
+            "createdAtTimestamp": 10,
+            "updatedAtTimestamp": 10,
+        }], CollectionNames.MENTIONS_ENTITY.value)
+
+        consolidator = NamedEntityConsolidator(graph_provider=graph, llm=None)
+        orig_move = graph.move_named_entity_mentions
+
+        async def insert_winner_and_fold_provenance(
+            org_id: str,
+            from_key: str,
+            to_key: str,
+            *,
+            set_merged_from: str | None = None,
+            only_merged_from: str | None = None,
+            dry_run: bool = False,
+            transaction: str | None = None,
+        ) -> int:
+            if not dry_run and from_key == k_lose and to_key == k_win:
+                # Concurrent indexing inserts r_race -> k_win after initial plan read.
+                graph.mentions[("r_race", k_win)] = _MentionEdge(
+                    record_id="r_race",
+                    entity_id=k_win,
+                    org_id=ORG,
+                    mention_count=5,
+                    extractors=["llm"],
+                    extracted_names=["Acme Main"],
+                    block_indexes=[0],
+                    block_ids=["b0"],
+                    max_evidence=0.95,
+                    extractor_version="2",
+                    created_at=20,
+                    updated_at=20,
+                )
+                # Mirror PostgreSQL fold_provenance capturing locked pre-fold docs in loser's provenance.
+                dst_edge = (await graph.get_edges_to_node(k_win, CollectionNames.MENTIONS_ENTITY.value))[0]
+                src_edge = (await graph.get_edges_to_node(k_lose, CollectionNames.MENTIONS_ENTITY.value))[0]
+                prov = json.loads(graph.entities[k_lose].get("mergeProvenanceJson") or "{}")
+                prov["collisions"] = [{
+                    "recordId": "r_race",
+                    "winner": {k: v for k, v in dst_edge.items() if k not in ("from_id", "from_collection", "to_id", "to_collection")},
+                    "loser": {k: v for k, v in src_edge.items() if k not in ("from_id", "from_collection", "to_id", "to_collection")},
+                }]
+                graph.entities[k_lose]["mergeProvenanceJson"] = json.dumps(prov)
+            return await orig_move(
+                org_id,
+                from_key,
+                to_key,
+                set_merged_from=set_merged_from,
+                only_merged_from=only_merged_from,
+                dry_run=dry_run,
+                transaction=transaction,
+            )
+
+        with patch.object(graph, "move_named_entity_mentions", side_effect=insert_winner_and_fold_provenance):
+            await consolidator.merge(ORG, k_win, k_lose, dry_run=False)
+
+        assert graph.mentions[("r_race", k_win)].mention_count == 7
+        assert ("r_race", k_lose) not in graph.mentions
+
+        # Concurrent extractorVersion change (same timestamp/count/names) before restore must abort fail-closed.
+        orig_restore = graph.restore_named_entity_mentions
+
+        async def bump_extractor_version(*args: object, **kwargs: object) -> int:
+            graph.mentions[("r_race", k_win)].extractor_version = "9"
+            return await orig_restore(*args, **kwargs)  # type: ignore[arg-type]
+
+        with (
+            patch.object(graph, "restore_named_entity_mentions", side_effect=bump_extractor_version),
+            pytest.raises(ValueError, match="cannot safely reconstruct"),
+        ):
+            await consolidator.unmerge(ORG, k_lose, dry_run=False)
+        assert graph.mentions[("r_race", k_win)].extractor_version == "9"
+
+        # Reset version back to "2" and confirm fold_provenance unmerges both edges intact.
+        graph.mentions[("r_race", k_win)].extractor_version = "2"
+        await consolidator.unmerge(ORG, k_lose, dry_run=False)
+        assert graph.mentions[("r_race", k_win)].mention_count == 5
+        assert graph.mentions[("r_race", k_win)].extractor_version == "2"
+        assert graph.mentions[("r_race", k_win)].extracted_names == ["Acme Main"]
+        assert graph.mentions[("r_race", k_lose)].mention_count == 2
+        assert graph.mentions[("r_race", k_lose)].extractor_version == "1"
+        assert graph.mentions[("r_race", k_lose)].extracted_names == ["Acme Branch"]
