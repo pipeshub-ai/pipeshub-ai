@@ -103,6 +103,16 @@ function linkClass(link: Indexed): ErrorClass | undefined {
   if (status === undefined || (link instanceof BaseError && status === 500)) {
     return undefined;
   }
+  // handleBackendError's 502 for a refused credential Node minted (cause `{ status: 401 | 403 }`): our configuration.
+  // A wrapped Error cause (another module's 502 around an axios error) is not that mark.
+  if (link instanceof BaseError && status === 502) {
+    const { cause } = link;
+    const refused =
+      typeof cause === 'object' && cause !== null && !(cause instanceof Error)
+        ? (cause as Indexed).status
+        : undefined;
+    if (refused === 401 || refused === 403) return 'misconfigured';
+  }
   return classifyStatus(status);
 }
 
@@ -123,8 +133,9 @@ function classifyChain(error: unknown): ErrorClass {
  * The class of a status (401 auth_expired (a WrongCredentialError:
  * bad_request), 403 forbidden, 404/410 not_found,
  * 408/504 timeout, 409 conflict, 429 rate_limited, other 4xx bad_request, 503
- * unavailable, other 5xx upstream_5xx; anything below 400 internal) or of an
- * error, walking its `cause` chain (outermost first, cycle-safe). Never throws.
+ * unavailable, other 5xx upstream_5xx (our 502 for a refused credential Node
+ * minted: misconfigured); anything below 400 internal) or of an error, walking
+ * its `cause` chain (outermost first, cycle-safe). Never throws.
  */
 export function classifyError(errorOrStatus: unknown): ErrorClass {
   try {
