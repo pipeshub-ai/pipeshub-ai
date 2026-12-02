@@ -1,4 +1,4 @@
-"""graph_0029: the partial indexes of the three kinds of waiting record the stranded-record sweep reads apart."""
+"""graph_0030: the partial indexes of the three kinds of waiting record the stranded-record sweep reads apart."""
 import json
 
 from .conftest import run_migrate

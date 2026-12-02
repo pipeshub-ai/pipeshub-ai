@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.kg import drainer, flush, net
+from app.services.graph_db.postgres.kg.listing import held_elsewhere
 from app.telemetry.backend import METRICS_BACKEND
 
 if TYPE_CHECKING:
@@ -64,8 +65,7 @@ LITERALS = """/* pipeshub:kg.read_literals */ SELECT coalesce(array_agg(r.sk), '
     WHERE r.leaf IS FALSE AND (r.kind <> 3 OR coalesce((SELECT true FROM (SELECT c.parent_sk FROM kg.records c WHERE c.org_id = r.org_id AND c.parent_sk >= r.sk ORDER BY c.parent_sk LIMIT 1) x WHERE x.parent_sk = r.sk),
         (SELECT true FROM (SELECT l.parent_sk, l.kind FROM kg.links l WHERE l.org_id = r.org_id AND (l.parent_sk, l.kind) >= (r.sk, 1) ORDER BY l.parent_sk, l.kind LIMIT 1) x
             WHERE x.parent_sk = r.sk AND x.kind = 1), false))
-      AND NOT EXISTS (SELECT 1 FROM unnest('{1,2,3}'::smallint[]) AS o(coll) CROSS JOIN LATERAL (SELECT k.id FROM kg.records k WHERE k.org_id = r.org_id AND k.coll = o.coll
-        AND k.id >= r.id ORDER BY k.id LIMIT 1) t WHERE o.coll <> r.coll AND t.id = r.id)"""
+      AND NOT """ + held_elsewhere("r")
 # With no statistics a bitmap scan of the whole org can look cheaper than the index searches an array of ids needs (custom plans, plan_cache_mode, are the other half of the
 # profile: set here, as the walk that shares the check's snapshot plans better without them).
 # With sorts off nothing but the key's index can answer a seek above; the read's other statements ask for no order (a join, GROUP BY or DISTINCT is hashed instead).
@@ -94,7 +94,8 @@ class Decision:
     apps: dict[str, str] = field(default_factory=dict)         # connector of each node kg decided
 
 
-async def class_verdicts(tx: Tx, org: str, classes: dict[int, list[list[Any]]], granted: set[Any], *, by_sk: bool = False) -> dict[int, tuple[bool, bool] | None]:
+async def class_verdicts(tx: Tx, org: str, classes: dict[int, list[list[Any]]], granted: set[Any], *, by_sk: bool = False,
+                         sorts_off_held: bool = False) -> dict[int, tuple[bool, bool] | None]:
     """Per class, ``(plain, own)`` for a viewer whose grants are ``granted`` (node ids): ``plain`` when some clause with no ``@self`` has every literal granted, ``own`` when a clause with
     ``@self`` has every other literal granted (the row is then readable if its own id is granted too). ``None`` when a literal of the class is a node kg cannot vouch for: not held, not
     stamped (``leaf`` NULL), flagged a leaf, a record without a child, or one whose id another collection holds too (:data:`LITERALS`). A consistent projection has no such literal, so it is a stale or half-written one: the walk decides.
@@ -104,7 +105,7 @@ async def class_verdicts(tx: Tx, org: str, classes: dict[int, list[list[Any]]], 
     # @self counts as seen and met, so a clause is one set test: a connector has tens of thousands of clauses, and this runs on the event loop.
     live: set[Any] = {SELF}
     seen: set[Any] = {SELF}
-    was = await tx.fetchval(SORTS_OFF) if lits else None
+    was = await tx.fetchval(SORTS_OFF) if lits and not sorts_off_held else None      # ``sorts_off_held``: the caller's unit already reads with sorts off
     for k in range(0, len(lits), CHUNK):
         r = await tx.fetchrow(LITERALS, org, lits[k:k + CHUNK])
         if isinstance(granted, access_sql.Grants):

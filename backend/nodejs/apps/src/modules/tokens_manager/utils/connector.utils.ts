@@ -119,8 +119,8 @@ export interface ConnectorInstanceSummary {
 
 /**
  * Throws what Python answered when it refuses the read (a 404 for a connector
- * the caller cannot open stays a 404), and a 500 only for a 200 with no
- * `connector` body.
+ * the caller cannot open stays a 404), and a 500 for a 2xx with no
+ * `connector` body (other statuses map through `handleBackendError`).
  */
 export const fetchConnectorInstanceSummary = async (
   connectorId: string,
@@ -137,7 +137,7 @@ export const fetchConnectorInstanceSummary = async (
   );
 
   if (!(response.statusCode >= 200 && response.statusCode < 300)) {
-    throw handleBackendError(response, 'getting connector');
+    throw handleBackendError(response, 'load this connector');
   }
 
   const data = response.data as

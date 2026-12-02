@@ -492,6 +492,10 @@ config:
   # pod; per-process budgets divide by the count (app/utils/worker_scaling.py).
   # Blank by default, matching compose: unset means "let the service decide".
   queryUvicornWorkers: ""
+  # Seconds a connector may show "syncing" with no progress before the app marks the run failed (and owes a resync). A
+  # running sync records progress every minute, so this only catches a sync whose pod died. With more than one app pod,
+  # every pod checks every 5 minutes, so the repair lands within 5 minutes after this window; values below 300 count as 300.
+  connectorSyncStaleAfterSec: 1800
   # Query-service runtime tuning. Defaults reproduce current behaviour.
   # agentTransport: "langchain" (default) or "direct"
   agentTransport: "langchain"
@@ -686,9 +690,9 @@ config:
   # Per-event-loop connection-pool bound. redis-py otherwise defaults to
   # effectively unbounded, so a closed connection is replaced by a new connect.
   indexingConcurrencyRedisMaxConnections: 32
-  # Indexing's drain on stop. The process monitor waits max(40, this + 20) s before it stops Node (8 s more), so keep
-  # max(40, shutdownTaskTimeout + 20) + 8, plus a margin for the rest of shutdown, within terminationGracePeriodSeconds
-  # (240: 268 of 300).
+  # Indexing's drain on stop. The process monitor waits max(40, this + 20) s before it stops Node (up to 20 s more), so
+  # keep max(40, shutdownTaskTimeout + 20) + 20, plus a margin for the rest of shutdown, within
+  # terminationGracePeriodSeconds (240: 280 of 300).
   shutdownTaskTimeout: 240
   staleIndexingRecoveryStartupGraceSeconds: 330
   staleIndexingRecoveryIntervalSeconds: 60

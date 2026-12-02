@@ -593,6 +593,22 @@ functions:
         UNION ALL (SELECT n.id, n.doc FROM graph.nodes n WHERE p_coll = 'roles' AND n.org_id = v_org AND n.coll = 'roles'
           AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'externalRoleId' = p_external_id LIMIT 1);
 
+  # Every record group of a connector with one external id, up to 100 (index nodes_group_external). Two writes of one group that race can store it
+  # twice, so a caller that acts on everything a group holds (the grants on an owner's drive) reads every copy, which node_by_external does not.
+  - name: graph.record_groups_by_external
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_external_id, type: text, length: [1, 2000]}
+    returns: "TABLE (node_id text)"
+    reads: [graph.nodes]
+    custom_plan: true
+    body: |
+      RETURN QUERY SELECT n.id FROM graph.nodes n WHERE n.org_id = v_org AND n.coll = 'recordGroups'
+        AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'externalGroupId' = p_external_id LIMIT 100;
+
   # One page of a connector's stage states of one stage and status, by id after the given one (index nodes_stage_page).
   - name: graph.stage_states_page
     class: read
@@ -732,7 +748,7 @@ functions:
           AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic)
         ORDER BY n.doc->>'indexingStatus', n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT p_limit;      -- status and connector in the order, as records_unsupported_page: under row-level security the planner would sort every waiting record of the org
 
-  # The stranded-record sweep's seeks of the three kinds of waiting record, each of a partial index of graph_0029: p_kind 'due' (a connector's records with a numeric queue time at or
+  # The stranded-record sweep's seeks of the three kinds of waiting record, each of a partial index of graph_0030: p_kind 'due' (a connector's records with a numeric queue time at or
   # before p_bound, in (queue time, id) order after (p_after_clock, p_after)), 'deferral' (the records whose rate-limit wait is pending and ends at or before p_bound, by when it
   # ends), 'upload' (a connector's uploads the sweep may re-send, by id after p_after). The cursor is the last row's clock and id; the first page passes p_after_clock 0.
   - name: graph.records_waiting_split

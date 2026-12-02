@@ -45,6 +45,7 @@ from app.config.constants.arangodb import (
     DeleteSource,
     DepartmentNames,
     EntityOrigin,
+    EntityRelations,
     GraphNames,
     MimeTypes,
     OriginTypes,
@@ -56,7 +57,12 @@ from app.config.constants.arangodb import (
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import aql_not_a_service_account
 from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
-from app.core.org_context import MissingOrgContext, org_optional, require_system, system_unscoped
+from app.core.org_context import (
+    MissingOrgContext,
+    org_optional,
+    require_system,
+    system_unscoped,
+)
 from app.edition import extra_node_collections
 from app.exceptions.graph_db_exceptions import (
     GraphIndexNotReady,
@@ -13342,6 +13348,142 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
         return len(result or [])
 
+    # `owned`: the ids of the connector's records whose stored owner is one of @owners, and of those that belong to its record
+    # groups with an external id in @group_ids. Every hop reads an index: the edges' _to, and the groups' (externalGroupId, connectorId).
+    _OWNED_RECORDS_AQL = """
+        LET by_owner = (
+            FOR owner IN @owners
+                FOR rel IN @@relations
+                    FILTER rel._to == owner AND rel.edgeType == @owned_by
+                    FILTER IS_SAME_COLLECTION(@records, rel._from)
+                    LET record = DOCUMENT(rel._from)
+                    FILTER record != null AND record.connectorId == @connector_id
+                    RETURN rel._from
+        )
+        LET by_group = (
+            FOR group_id IN @group_ids
+                FOR g IN @@groups
+                    FILTER g.externalGroupId == group_id AND g.connectorId == @connector_id
+                    FOR edge IN @@belongs
+                        FILTER edge._to == g._id AND IS_SAME_COLLECTION(@records, edge._from)
+                        RETURN edge._from
+        )
+        LET owned = UNION_DISTINCT(by_owner, by_group)
+    """
+
+    def _owned_records_binds(self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None) -> dict[str, Any]:
+        owners = [
+            f"{collection}/{owner_id}"
+            for owner_id in owner_ids
+            for collection in (CollectionNames.USERS.value, CollectionNames.PEOPLE.value)
+        ]
+        return {"owners": owners, "group_ids": list(owned_group_ids or []), "connector_id": connector_id,
+                "@relations": CollectionNames.ENTITY_RELATIONS.value, "owned_by": EntityRelations.OWNED_BY.value,
+                "records": CollectionNames.RECORDS.value, "@groups": CollectionNames.RECORD_GROUPS.value,
+                "@belongs": CollectionNames.BELONGS_TO.value}
+
+    async def remove_grants_on_records_owned_by(
+        self,
+        connector_id: str,
+        owner_ids: list[str],
+        owned_group_ids: list[str] | None = None,
+        transaction: str | None = None,
+    ) -> int:
+        """Delete every PERMISSION edge into the connector's records that are these owners' content."""
+        if not owner_ids and not owned_group_ids:
+            return 0
+        query = self._OWNED_RECORDS_AQL + """
+        FOR record_id IN owned
+            FOR perm IN permission
+                FILTER perm._to == record_id
+                REMOVE perm IN permission
+                RETURN 1
+        """
+        result = await self.http_client.execute_aql(
+            query=query, bind_vars=self._owned_records_binds(connector_id, owner_ids, owned_group_ids), txn_id=transaction,
+        )
+        return len(result or [])
+
+    async def get_records_owned_by(
+        self,
+        connector_id: str,
+        owner_ids: list[str],
+        owned_group_ids: list[str] | None = None,
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """The connector's live records that are these owners' content."""
+        if not owner_ids and not owned_group_ids:
+            return []
+        query = self._OWNED_RECORDS_AQL + f"""
+        FOR record_id IN owned
+            LET record = DOCUMENT(record_id)
+            FILTER record != null AND {aql_live_record("record")}
+            RETURN {{externalRecordId: record.externalRecordId, mimeType: record.mimeType}}
+        """
+        result = await self.http_client.execute_aql(
+            query=query, bind_vars=self._owned_records_binds(connector_id, owner_ids, owned_group_ids), txn_id=transaction,
+        )
+        return [{"externalRecordId": row["externalRecordId"], "mimeType": row["mimeType"]} for row in result or []]
+
+    async def get_people_by_emails(
+        self,
+        emails: list[str],
+        org_id: str,
+        transaction: str | None = None,
+    ) -> dict[str, list[str]]:
+        """The org's people with these emails, every match, found by the persistent index on (orgId, email)."""
+        if not org_id:
+            raise MissingOrgContext("the org argument is required")
+        wanted = sorted({e for e in emails if e})
+        if not wanted:
+            return {}
+        query = """
+        FOR p IN @@people
+            FILTER p.orgId == @org_id AND p.email IN @emails
+            RETURN {email: p.email, id: p._key}
+        """
+        result = await self.http_client.execute_aql(
+            query=query,
+            bind_vars={"@people": CollectionNames.PEOPLE.value, "org_id": org_id, "emails": wanted},
+            txn_id=transaction,
+        )
+        found: dict[str, list[str]] = {}
+        for row in result or []:
+            found.setdefault(row["email"], []).append(row["id"])
+        return {email: sorted(ids) for email, ids in found.items()}
+
+    async def get_record_group_grantees(
+        self,
+        connector_id: str,
+        external_group_ids: list[str],
+        transaction: str | None = None,
+    ) -> dict[str, list[str]]:
+        """The users holding a grant on each of the connector's record groups with these external ids."""
+        if not external_group_ids:
+            return {}
+        query = """
+        FOR group_id IN @group_ids
+            FOR g IN @@groups
+                FILTER g.externalGroupId == group_id AND g.connectorId == @connector_id
+                LET holders = (
+                    FOR perm IN permission
+                        FILTER perm._to == g._id AND IS_SAME_COLLECTION(@users, perm._from)
+                        RETURN DISTINCT PARSE_IDENTIFIER(perm._from).key
+                )
+                FILTER LENGTH(holders) > 0
+                RETURN {externalGroupId: group_id, holders: holders}
+        """
+        result = await self.http_client.execute_aql(
+            query=query,
+            bind_vars={"group_ids": list(external_group_ids), "connector_id": connector_id,
+                       "@groups": CollectionNames.RECORD_GROUPS.value, "users": CollectionNames.USERS.value},
+            txn_id=transaction,
+        )
+        grantees: dict[str, set[str]] = {}
+        for row in result or []:
+            grantees.setdefault(row["externalGroupId"], set()).update(row["holders"])
+        return {group_id: sorted(holders) for group_id, holders in grantees.items()}
+
     async def get_user_granted_records(
         self,
         connector_id: str,
@@ -14273,7 +14415,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         transaction: str | None = None
     ) -> tuple[int, bool]:
         """
-        Delete all sync points for a given connector.
+        Delete the sync points of a given connector, except those stored with ``keepOnFullSync: true`` (see the
+        interface).
 
         Args:
             connector_id: The connector ID to delete sync points for
@@ -14282,11 +14425,23 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         Returns:
             Tuple of (deleted_count, success_flag)
         """
-        return await self._delete_nodes_by_connector_id(
-            transaction=transaction,
-            connector_id=connector_id,
-            collection=CollectionNames.SYNC_POINTS.value
-        )
+        query = """
+        FOR doc IN @@collection
+            FILTER doc.connectorId == @connector_id AND doc.keepOnFullSync != true
+            REMOVE doc IN @@collection
+            RETURN 1
+        """
+        try:
+            results = await self.http_client.execute_aql(
+                query=query,
+                bind_vars={"@collection": CollectionNames.SYNC_POINTS.value, "connector_id": connector_id},
+                txn_id=transaction,
+            )
+            return (len(results or []), True)
+        except Exception as e:
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="delete_sync_points_by_connector_id", connector_id=connector_id)
+            return (0, False)
 
     async def delete_connector_sync_edges(
         self,
@@ -29447,7 +29602,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         except Exception:
             raise
 
-    async def get_agent(self, agent_id: str, org_id: str | None = None, transaction: str | None = None) -> dict | None:
+    async def get_agent(self, agent_id: str, org_id: str | None = None, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         """
         Fetch the complete agent document with linked graph data.
 
@@ -29669,11 +29824,13 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return decode_agent_json_fields(agent)
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_agent")
             return None
 
     async def check_agent_permission(
-        self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None
+        self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None, *, raise_on_error: bool = False
     ) -> dict | None:
         try:
             query = f"""
@@ -29731,6 +29888,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return result[0]
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="check_agent_permission")
             return None
@@ -29859,6 +30018,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         sort_order: str | None = None,
         is_deleted: bool = False,
         transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> list[dict] | dict[str, Any]:
         """Get agents accessible to a user (individual + org) with optional pagination and search."""
         try:
@@ -30156,6 +30317,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return payload.get("agents", [])
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_all_agents")
             return []
 
@@ -30992,7 +31155,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                                     op="update_agent_permission")
             return {"success": False, "reason": f"Internal error: {str(e)}"}
 
-    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None) -> list[dict]:
+    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
         """Get all agent templates accessible to a user via individual or team access"""
         try:
             query = f"""
@@ -31074,11 +31237,13 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return result if result else []
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_all_agent_templates")
             return []
 
-    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None) -> dict | None:
+    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         """Get a template by ID with user permissions"""
         try:
             query = f"""
@@ -31165,6 +31330,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return result[0]
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_template")
             return None
 
