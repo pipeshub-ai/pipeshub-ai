@@ -50,8 +50,8 @@ const t = (key: string, opts?: Record<string, string>) => {
     : key;
 };
 vi.mock('react-i18next', () => ({
-  // The toast store reads API errors, which load the app's i18n setup.
-  initReactI18next: { type: '3rdParty', init: () => undefined },
+  // lib/i18n (reached through lib/api) registers itself with this plugin.
+  initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({ t }),
 }));
 
