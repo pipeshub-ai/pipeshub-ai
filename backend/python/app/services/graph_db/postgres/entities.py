@@ -321,6 +321,10 @@ class EntityMixin(PgBase):
 
 
 async def _replace_values(tx: Tx, org: str, record_id: str, docs: list[dict]) -> None:
+    # The record's row first: a fenced copy holds it FOR SHARE until it commits, so a newer revision's replace of the record's rows waits for the
+    # copy and lands after it, instead of being deleted by the copy's own replace (it conflicts with nothing of a reader).
+    await tx.execute("""/* pipeshub:graph.replace_named_entity_values_lock */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = $2
+        FOR NO KEY UPDATE""", org, record_id)
     rows = {d["id"]: {k: v for k, v in d.items() if v is not None} for d in docs}      # a repeated id: the last one wins; a null is not stored (``SET v = doc``)
     held = None
     if 0 < len(record_id) <= 200:

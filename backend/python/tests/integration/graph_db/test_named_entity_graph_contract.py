@@ -579,6 +579,50 @@ async def test_a_mention_copy_without_record_locks_takes_back_what_it_created_an
     assert "Acme" in [row["name"] for row in await provider.get_named_entities_for_record(target)], "the rewritten mention stays"
 
 
+async def _value_keys(provider: IGraphDBProvider, backend: str, record_id: str) -> set[str]:
+    from app.modules.named_entities import graph_ops
+
+    statement = graph_ops.RECORD_VALUES_CYPHER if backend == "neo4j" else graph_ops.RECORD_VALUES_AQL
+    rows = await provider._named_entity_graph()._execute(statement, {"recordId": record_id}) or []
+    return {str(row.get("id") or row.get("_key")) for row in rows}
+
+
+async def test_a_value_copy_that_a_newer_revision_of_the_target_overtakes_does_not_delete_the_rows_it_wrote(graph, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The target's own next revision writes its value rows (and moves the record to r2) while a copy read against r1 is between its
+    edges and its value rows. Whatever the copy does, the newer revision's rows are all there afterwards: the copy's replace must not
+    delete the rows it did not add. ArangoDB: the value statements check the revisions and write nothing (the copy raises). Neo4j: the
+    copy holds the record's lock, so the newer write waits and lands after it."""
+    from app.modules.named_entities import graph_ops
+
+    provider, org_id, backend = graph
+    source, target = await _fenced_pair(provider, org_id, _org(org_id, "Acme"), _quarter(org_id))
+    await _writer(provider).write(org_id, target, [_amount(org_id, "1250")])          # the target's own r1 row
+    real = graph_ops.NamedEntityGraph._copy_values
+    newer: list[asyncio.Task[Any]] = []
+
+    async def newer_revision() -> None:
+        await _writer(provider).write(org_id, target, [_amount(org_id, "9999")])      # r2's row
+        assert await provider.update_node(target, RECORDS, {"contentRev": "r2"})
+
+    async def overtaken(self: Any, rows: Any, target_key: str, copied: int, transaction: str | None = None, fenced: Any = None) -> int:  # noqa: ANN401
+        newer.append(asyncio.create_task(newer_revision()))
+        await asyncio.sleep(1.5)                                                       # give a write that does not wait the time to land
+        return await real(self, rows, target_key, copied, transaction, fenced)
+
+    monkeypatch.setattr(graph_ops.NamedEntityGraph, "_copy_values", overtaken)
+    try:
+        await provider.copy_named_entity_mentions(source, target, fence=CopyFence(target_rev="r1", source_rev="r1"))
+    except CopyFenceError:
+        pass
+    await asyncio.wait_for(newer[0], 30)
+    monkeypatch.undo()
+    assert await provider.update_node(target, RECORDS, {"contentRev": "r2"})
+    rows = await provider._named_entity_graph()._execute(
+        graph_ops.RECORD_VALUES_CYPHER if backend == "neo4j" else graph_ops.RECORD_VALUES_AQL, {"recordId": target}) or []
+    amounts = {str(row.get("entity", row).get("normKey")) for row in rows}
+    assert any("9999" in a for a in amounts), f"the newer revision's value row is gone: {sorted(amounts)}"
+
+
 async def test_copy_then_clear_then_orphan_cleanup(graph) -> None:
     provider, org_id, _ = graph
     source, target = await _records(provider, org_id, 2)

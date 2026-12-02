@@ -356,6 +356,42 @@ async def test_the_mention_copy_runs_only_while_both_records_hold_the_revision_i
     assert await w.edges("moved") == set() and await w.edges("twin-moved") == set(), "nothing was written for a record the fence refused"
 
 
+async def test_a_value_copy_that_a_newer_revision_of_the_target_overtakes_does_not_delete_the_rows_it_wrote(w: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The target's own next revision replaces its value rows and moves the record to r2 while a copy read against r1 is between its edges
+    and its value rows. The copy holds the records FOR SHARE, so the move waits for it; the newer revision's rows must still be there afterwards."""
+    from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
+    from app.services.graph_db.postgres import entities
+
+    await w.p.create_named_entities_if_absent([w.ne("A")])
+    for key in ("src", "dst"):
+        await w.record(key)
+        assert await w.p.update_node(key, "records", {"contentRev": "r1"})
+    await w.mention("src", "A")
+    await w.p.replace_named_entity_values("src", [w.vm("src", "copied")])
+    gate = asyncio.Event()
+    real = entities._replace_values
+
+    async def newer_revision() -> None:
+        await gate.wait()                                  # started here, outside the copy's unit of work, and released from inside it
+        await w.p.replace_named_entity_values("dst", [w.vm("dst", "newer")])
+        assert await w.p.update_node("dst", "records", {"contentRev": "r2"})
+
+    async def overtaken(tx, org, record_id, docs):
+        if not gate.is_set() and record_id == "dst":
+            gate.set()
+            await asyncio.sleep(1.5)                       # a write that does not wait for the copy lands in this time
+        return await real(tx, org, record_id, docs)
+
+    monkeypatch.setattr(entities, "_replace_values", overtaken)
+    newer = [asyncio.create_task(newer_revision())]
+    try:
+        await w.p.copy_named_entity_mentions("src", "dst", fence=CopyFence(target_rev="r1", source_rev="r1"))
+    except CopyFenceError:
+        pass
+    await asyncio.wait_for(newer[0], 30)
+    assert value_mention_key("dst", "date", "newer") in await w.values("dst"), "the newer revision's value row is gone"
+
+
 # ---- the orphan sweep ------------------------------------------------------------------------------------------------------------------
 
 async def sweep_world(w: Org) -> None:

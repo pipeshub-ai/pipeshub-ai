@@ -399,7 +399,12 @@ FOR doc IN @docs
   INSERT doc INTO {_VALUES} OPTIONS {{ overwriteMode: "replace" }}
 """
 
+# The record's lock first (as LOCK_RECORDS_CYPHER takes it): a fenced copy holds it until it commits, so a newer revision's replace of the
+# record's rows waits for the copy and lands after it, instead of being deleted by the copy's own replace.
 DELETE_STALE_VALUES_CYPHER = f"""
+OPTIONAL MATCH (record:{_RECORD_LABEL} {{id: $recordId}})
+SET record.id = record.id
+WITH count(record) AS locked
 MATCH (v:{_VALUE_LABEL} {{recordId: $recordId}})
 WHERE NOT v.id IN $keys
 DETACH DELETE v
