@@ -105,6 +105,13 @@ describe('processError reads the server words for every status', () => {
     expect(processError(axiosError(422, body)).message).toBe('name: Field required');
   });
 
+  it('names the list field of a FastAPI validation entry for one of its items', () => {
+    const body = {
+      detail: [{ loc: ['body', 'record_ids', 0], msg: 'Input should be a valid string', type: 'string_type' }],
+    };
+    expect(processError(axiosError(422, body)).message).toBe('record_ids: Input should be a valid string');
+  });
+
   it("prefers the Node envelope's own message over the reason it relays", () => {
     const body = { error: { message: 'The model check failed.', reason: 'budget exceeded: 0 left' } };
     expect(processError(axiosError(400, body)).message).toBe('The model check failed.');

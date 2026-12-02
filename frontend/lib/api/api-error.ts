@@ -111,8 +111,12 @@ function validationEntryText(entry: unknown): string {
   const msg = textOf((entry as { msg?: unknown }).msg);
   if (!msg) return '';
   const loc = (entry as { loc?: unknown }).loc;
-  const field = Array.isArray(loc) ? loc[loc.length - 1] : undefined;
-  return typeof field === 'string' && field && field !== 'body' ? `${field}: ${msg}` : msg;
+  // The nearest named segment: a list item's location ends in its index
+  // (['body', 'record_ids', 0]), and the field is the name before it.
+  const field = Array.isArray(loc)
+    ? [...loc].reverse().find((part): part is string => typeof part === 'string' && !!part && part !== 'body')
+    : undefined;
+  return field ? `${field}: ${msg}` : msg;
 }
 
 /**
@@ -498,9 +502,14 @@ export function withoutIds(message: string): string {
   const masked = message.replace(
     ID_IN_TEXT,
     (match: string, word: string | undefined, label: string | undefined, offset: number, whole: string) => {
-      const before = offset > 0 && !/^\s/.test(match) ? whole[offset - 1] : '';
+      const spaced = /^\s/.test(match);
+      const before = offset > 0 && !spaced ? whole[offset - 1] : '';
       const rest = whole.slice(offset + match.length);
       if ((before && GLUED_BEFORE.test(before)) || GLUED_AFTER.test(rest)) unreadable = true;
+      // A key and its value with spaces around the sign ("recordId = <id>").
+      if (spaced && offset > 0 && whole[offset - 1] === '=') unreadable = true;
+      // The id opened its sentence as the subject ("<id> was deleted"): the rest has nothing to be about.
+      if (/(?:^|[.!?])\s*$/.test(whole.slice(0, offset)) && /^\s*[a-z]/.test(rest)) unreadable = true;
       // "with id <id>" is a label, not a word the id is the object of.
       const governed = word && !(label && /^\s*with$/i.test(word));
       // At the end of its clause the word goes with the id ("No access to <id>." -> "No access.");
@@ -551,7 +560,11 @@ export function getUserFacingErrorMessage(error: unknown, fallback: string): str
   // worst place to throw, so nothing here assumes a string.
   // "Request was cancelled." is the client's bookkeeping, not news for the reader.
   if (wasCancelled(error)) return fallback;
-  const text = withoutIds(messageOf(error).trim());
+  const raw = messageOf(error).trim();
+  // The whole text first: masking an id can break the shape that marks it as
+  // technical (`{"<id>":"..."}` would read `{:"..."}`).
+  if (looksTechnical(raw)) return fallback;
+  const text = withoutIds(raw);
   if (!text || looksTechnical(text)) return fallback;
   return text;
 }

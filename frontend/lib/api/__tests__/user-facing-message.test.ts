@@ -188,8 +188,19 @@ describe('an id whose removal would not leave a readable sentence', () => {
     ['two ids joined by "and"', `Shared with ${UUID} and ${OID}`],
     ['an id that was the object of a word mid-sentence', `Moved to ${UUID} yesterday`],
     ['a single word left', `Invalid ${UUID}`],
+    ['an id after an assignment with spaces around the sign', `recordId = ${OID}`],
+    ['a leading id that was the subject', `${UUID} was deleted`],
   ])('replaces %s with the caller\'s fallback', (_label, message) => {
     expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(FALLBACK);
+  });
+
+  it('keeps the subject when the id only followed it', () => {
+    expect(getUserFacingErrorMessage(new Error(`Record ${UUID} was deleted`), FALLBACK)).toBe('Record was deleted');
+  });
+
+  it('replaces a JSON body keyed by an id with the fallback', () => {
+    const processed = processError(httpError(403, { detail: `{"${OID}":"Permission denied"}` }));
+    expect(getUserFacingErrorMessage(processed, FALLBACK)).toBe(FALLBACK);
   });
 
   it('drops a dangling word before a sentence end that is not the last one', () => {
