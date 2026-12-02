@@ -691,6 +691,7 @@ export class OAuthProviderController {
       const frontendUrl = (req as Request & { oauthFrontendUrl?: string })
         .oauthFrontendUrl;
       if (!frontendUrl) {
+        // eslint-disable-next-line no-restricted-syntax -- our fault, not the caller's: answered as the 500 sentence
         throw new Error('frontendUrl is not configured');
       }
       const result = await this.oauthDeviceService.createAuthorization(
