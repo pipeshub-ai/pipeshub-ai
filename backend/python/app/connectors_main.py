@@ -375,6 +375,18 @@ async def _repair_org_stale_syncs(graph_provider: IGraphDBProvider, logger: logg
     docs = of_org(await graph_provider.get_nodes_by_field_in(
         CollectionNames.APPS.value, "status", _RUNNING_STATUSES, _STALE_CHECK_FIELDS,
     ), org_id)
+    now = get_epoch_timestamp_in_ms()
+    docs = [doc for doc in docs if doc.get("id") and sync_progress_is_stale(doc, now, logger)]
+    coordinator = get_coordinator()
+    if docs and coordinator is not None and getattr(coordinator, "reports_liveness", True):
+        # As the start-up sweep does: a run that still holds its lease is alive even with no heartbeat (one started by a
+        # process on the previous version writes none), and leases that cannot be read are no reason to guess.
+        try:
+            live = await coordinator.peek_many({doc["id"] for doc in docs})
+        except Exception as e:
+            error_class.log_failure(logger, "stale_sync_repair.failed", e, level=logging.WARNING, include_error_text=False, step="read_leases")
+            return
+        docs = [doc for doc in docs if doc["id"] not in live]
     if repaired := await _repair_stale(graph_provider, logger, docs):
         logger.warning("Marked failed the syncs that made no progress for the stale window", extra={"repaired": len(repaired)})
 

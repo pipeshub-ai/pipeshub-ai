@@ -5992,16 +5992,19 @@ async def stop_connector_sync(
                         "message": "The sync had made no progress for a long time and was marked failed.",
                     }
                 logger.info("Stop sent; the sync may be running in another worker", extra={"connector_id": connector_id})
+                message = "Stop sent, but another worker may be running this sync, and this one cannot stop it there."
+                # The periodic repair only picks up a running status: a queued or locked connector is not promised it.
+                if app_doc.get("status") in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value):
+                    message += (
+                        " If no sync is running, the connector is marked failed automatically within "
+                        f"{STALE_SYNC_REPAIR_INTERVAL_SEC // 60} minutes after it has shown no progress for "
+                        f"{stale_sync_after_ms() // 60000} minutes."
+                    )
                 return {
                     "success": True,
                     "stopped": False,
                     "status": app_doc.get("status"),
-                    "message": (
-                        "Stop sent, but another worker may be running this sync, and this one cannot stop it there. "
-                        "If no sync is running, the connector is marked failed automatically within "
-                        f"{STALE_SYNC_REPAIR_INTERVAL_SEC // 60} minutes after it has shown no progress for "
-                        f"{stale_sync_after_ms() // 60000} minutes."
-                    ),
+                    "message": message,
                 }
 
         # Second: a transient error inside request_stop returns False, which is

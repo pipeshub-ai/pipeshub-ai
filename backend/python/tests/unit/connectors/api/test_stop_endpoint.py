@@ -253,6 +253,17 @@ class TestAnotherAppReplicaMayBeRunningIt:
         assert not [c for c in gp.batch_upsert_nodes.await_args_list if c.args and c.args[0]]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra", [{"status": AppStatus.QUEUED.value}, {"status": AppStatus.IDLE.value, "isLocked": True}])
+    async def test_a_queued_or_locked_connector_is_not_promised_a_repair_that_never_runs(self, extra: dict) -> None:
+        """The periodic repair only picks up a running status, so the answer for a queued or locked connector does not
+        say it will be marked failed automatically."""
+        gp = _graph({**self._doc(heartbeat_age_ms=60_000), **extra})
+        body, _, _ = await _call(gp)
+        assert body["stopped"] is False
+        assert "another worker may be running this sync" in body["message"]
+        assert "automatically" not in body["message"]
+
+    @pytest.mark.asyncio
     async def test_a_sync_with_no_heartbeat_for_the_stale_window_is_marked_failed(self) -> None:
         doc = self._doc(heartbeat_age_ms=31 * 60_000)
         gp = _graph(doc)

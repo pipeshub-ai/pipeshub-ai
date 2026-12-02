@@ -420,6 +420,35 @@ class TestThePeriodicCheck:
         # One repair: the second pass finds the dead one repaired and leaves the running one alone.
         assert gp.update_node_fields_if_match.await_count == 1
 
+    @pytest.mark.parametrize("manager", [_manager(live=("dead",)), _manager(peek_raises=True)], ids=["live_lease", "leases_unreadable"])
+    async def test_a_run_holding_a_live_lease_is_left_running_even_without_progress(self, manager: MagicMock) -> None:
+        """A run started by a process without the heartbeat (one on the previous version, mid-upgrade) still holds its
+        lease: the check leaves it alone, as the start-up sweep does, and does not guess when the leases cannot be read."""
+        from app.connectors_main import repair_stale_syncs
+
+        apps = TestAnotherAppReplicaMaySyncIt._apps(dead=31 * 60_000, running=60_000)
+        gp = TestAnotherAppReplicaMaySyncIt._graph_over(apps)
+        gp.get_all_orgs = AsyncMock(return_value=[{"_key": "o1"}])
+
+        with patch("app.connectors_main.get_coordinator", return_value=manager):
+            await repair_stale_syncs(gp, _LOG)
+
+        assert apps["dead"]["status"] == "SYNCING"
+        gp.update_node_fields_if_match.assert_not_awaited()
+
+    async def test_a_stale_run_with_no_live_lease_is_still_marked_failed(self) -> None:
+        from app.connectors_main import repair_stale_syncs
+
+        apps = TestAnotherAppReplicaMaySyncIt._apps(dead=31 * 60_000, running=60_000)
+        gp = TestAnotherAppReplicaMaySyncIt._graph_over(apps)
+        gp.get_all_orgs = AsyncMock(return_value=[{"_key": "o1"}])
+
+        with patch("app.connectors_main.get_coordinator", return_value=_manager(live=())):
+            await repair_stale_syncs(gp, _LOG)
+
+        assert apps["dead"]["status"] == AppStatus.IDLE.value
+        assert apps["running"]["status"] == "SYNCING"
+
     async def test_a_failing_pass_is_logged_and_the_next_one_still_runs(self) -> None:
         from app.connectors_main import repair_stale_syncs_forever
 

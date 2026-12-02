@@ -175,10 +175,6 @@ class OAuthTokenSource:
                 "OAuth settings, or sign in again."
             ) from e
         spent = tokens.refresh_token if tokens is not None else None
-        if lock is not None and not await lock.held():
-            # Another process may be renewing this sign-in now; storing over it could keep a spent refresh token.
-            logger.warning("API toolset token renewed after its refresh lock expired; not stored")
-            raise ApiCallError("The API's sign-in could not be renewed safely. Try again in a moment.")
         stored = None
         if self._load is not None:
             # The sign-in may have been removed or replaced while the server answered: neither is overwritten.
@@ -190,6 +186,12 @@ class OAuthTokenSource:
             if held is not None and tokens is not None and (held.access_token, held.refresh_token) != (tokens.access_token, spent):
                 self._credentials = self._credentials.model_copy(update={"oauth": held})
                 return held.access_token
+        if lock is not None and not await lock.held():
+            # Checked last, after the reload: another process may be renewing or removing this sign-in now, and storing
+            # over it could keep a spent refresh token or bring back a removed sign-in. shortcut: a narrow window remains
+            # between this check and the write, since the config store has no compare-and-set.
+            logger.warning("API toolset token renewed after its refresh lock expired; not stored")
+            raise ApiCallError("The API's sign-in could not be renewed safely. Try again in a moment.")
         self._credentials = self._credentials.model_copy(update={"oauth": fresh})
         if self._save is not None:
             # Onto the record as stored now: a client ID or secret changed while the server answered is kept.

@@ -687,3 +687,51 @@ async def test_an_api_action_renewal_keeps_a_client_secret_changed_meanwhile() -
     assert config.data[path]["clientSecret"] == "new-secret"
     assert config.data[path]["oauth"]["accessToken"] == "at-cc"
 
+
+
+async def test_an_api_action_renewal_whose_lock_expires_while_it_reloads_stores_nothing() -> None:
+    """The lock is lost after the server answered, while the record is read again (another process may have taken it
+    and removed the sign-in): the renewal stores nothing, so a removed sign-in does not come back."""
+    from app.agents.mcp.models import OAuthTokens
+    from app.agents.openapi import auth as auth_module
+    from app.agents.openapi.auth import ApiCallError, OAuthTokenSource
+    from app.agents.openapi.models import ApiToolsetCredentials, AuthScheme, AuthType
+    from app.agents.openapi.store import ApiToolsetStore
+    from app.utils.cluster_refresh_lock import HeldLock
+
+    path = "/services/api-toolsets/credentials/inst-1/user-1"
+    config = _Store({path: {"clientId": "cid", "clientSecret": "secret"}})
+    store = ApiToolsetStore(config)
+    scheme = AuthScheme(name="cc", type=AuthType.OAUTH2_CLIENT_CREDENTIALS, token_url="https://auth.example.com/token")
+    answered = False
+    lost = False
+    saves = 0
+
+    async def save(updated: ApiToolsetCredentials) -> None:
+        nonlocal saves
+        saves += 1
+        await store.save_credentials("inst-1", "user-1", updated)
+
+    async def load() -> Any:  # noqa: ANN401
+        nonlocal lost
+        lost = lost or answered  # the reload after the server answered is where the lock runs out
+        return await store.get_credentials("inst-1", "user-1")
+
+    async def held(_self: HeldLock) -> bool:
+        return not lost
+
+    source = OAuthTokenSource(scheme, ApiToolsetCredentials(client_id="cid", client_secret="secret"),
+                              token_url="https://auth.example.com/token", allow_private=True, save=save, load=load,
+                              lock_key="inst-1/user-1", shared_lock=lambda: store.refresh_lock("inst-1", "user-1"))
+
+    async def token(*_: Any, **__: Any) -> OAuthTokens:  # noqa: ANN401
+        nonlocal answered
+        answered = True
+        return OAuthTokens(access_token="at-cc", expires_in=3600)
+
+    with patch.object(auth_module, "request_client_credentials_token", token), patch.object(HeldLock, "held", held):
+        with pytest.raises(ApiCallError):
+            await source.access_token()
+
+    assert saves == 0
+    assert "oauth" not in config.data[path]
