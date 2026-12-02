@@ -553,3 +553,21 @@ async def test_settled_left_out_source_is_not_filed_again_on_an_unchanged_sync(e
         await env.c.run_sync()
     assert [rel for rel in asked if rel in files] == [], "a settled left-out file was looked at again"
     assert set(files) <= set(env.graph.records) and not env.graph.deleted
+
+
+async def test_the_candidate_scan_runs_off_the_event_loop(env):
+    import threading
+
+    push(env.repo, **{"src/app.py": "def run():\n    return 1\n"})
+    await env.c.run_sync()
+    loop_thread = threading.get_ident()
+    seen: list[int] = []
+    real = env.c._refile_candidates
+
+    def spy(prev, kinds):
+        seen.append(threading.get_ident())
+        return real(prev, kinds)
+
+    with patch.object(env.c, "_refile_candidates", spy):
+        await env.c.run_sync()
+    assert seen and loop_thread not in seen

@@ -22,6 +22,8 @@ from .ops import (
 from .text_lines import NO_TEXT_NOTE, TEXT_MODE, TextLines, outline_spans, text_lines_of
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -169,22 +171,24 @@ async def _load_blob(
     """
     miss = miss or {"error": f"No indexed code at {file_path!r}"}
     if record_id is None:
-        record_ids, file_path = await _records_for_path(
-            graph_provider, org_id, file_path,
-            choose=lambda ids: _choose_records(
-                graph_provider, org_id, ids, connector_id,
-                file_path=file_path, repo=repo, access=access,
-            ),
-            connector_id=connector_id, repo=repo,
-        )
+        def narrow(path: str) -> Callable[[list[str]], Awaitable[list[str]]]:
+            return lambda ids: _choose_records(
+                graph_provider, org_id, ids, connector_id, file_path=path, repo=repo, access=access,
+            )
+
+        record_ids: list[str] = []
+        if text_fallback:
+            # A file stored as text at exactly this path is the file asked for: no shorter suffix of it may stand in.
+            record_ids, file_path = await _text_records_for_path(
+                graph_provider, org_id, file_path, narrow(file_path), connector_id=connector_id, exact_only=True,
+            )
+        if not record_ids:
+            record_ids, file_path = await _records_for_path(
+                graph_provider, org_id, file_path, choose=narrow(file_path), connector_id=connector_id, repo=repo,
+            )
         if not record_ids and text_fallback:
             record_ids, file_path = await _text_records_for_path(
-                graph_provider, org_id, file_path,
-                lambda ids: _choose_records(
-                    graph_provider, org_id, ids, connector_id,
-                    file_path=file_path, repo=repo, access=access,
-                ),
-                connector_id=connector_id,
+                graph_provider, org_id, file_path, narrow(file_path), connector_id=connector_id,
             )
         record_id = record_ids[0] if record_ids else None
         if record_id is None:

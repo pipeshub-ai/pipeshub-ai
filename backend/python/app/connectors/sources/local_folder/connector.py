@@ -448,7 +448,7 @@ class FolderConnector(BaseConnector):
             prev, prev_dirs = {}, set()
         kinds: dict[str, tuple[str, str | None]] = {}
         stored = await self._stored_ids(kinds)
-        candidates = self._refile_candidates(prev, kinds) if stored is not None else set()
+        candidates = await asyncio.to_thread(self._refile_candidates, prev, kinds) if stored is not None else set()
         if stored is not None:
             # Records lost from the store (purge, restore) are rewritten even when the file is unchanged.
             prev = {k: v for k, v in prev.items() if not v[2] or external_id(k) in stored}

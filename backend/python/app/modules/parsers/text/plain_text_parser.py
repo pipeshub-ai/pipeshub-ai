@@ -47,17 +47,19 @@ def _numbered_windows(text: str) -> list[tuple[int, str]]:
     current: list[str] = []
     size = 0
     first = 1
+    of_text_line = False  # a piece of a line that has text elsewhere: its whitespace is the line's indentation
 
     def flush() -> None:
-        nonlocal size
+        nonlocal size, of_text_line
         if current:
             joined = "".join(current)
             lead = len(joined) - len(joined.lstrip("\n"))
             body = joined.strip("\n")  # a line keeps its own "\r": only the break between windows goes
-            if body.strip():
+            if body.strip() or (of_text_line and body):
                 out.append((first + joined[:lead].count("\n"), body))
         current.clear()
         size = 0
+        of_text_line = False
 
     lines = text.split("\n")
     last = len(lines) - 1
@@ -70,6 +72,7 @@ def _numbered_windows(text: str) -> list[tuple[int, str]]:
                 first = number
             current.append(piece)
             size += len(piece)
+            of_text_line = of_text_line or bool(line.strip())
     flush()
     return out
 

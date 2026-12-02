@@ -360,7 +360,7 @@ async def _records_for_path(
 
 async def _text_records_for_path(
     graph_provider: IGraphDBProvider, org_id: str, file_path: str,
-    choose: "Callable[[list[str]], Awaitable[list[str]]]", *, connector_id: str,
+    choose: "Callable[[list[str]], Awaitable[list[str]]]", *, connector_id: str, exact_only: bool = False,
 ) -> tuple[list[str], str]:
     """Record ids for a repo-relative path of a file the code graph has no node for, and the path they were found under.
 
@@ -371,7 +371,7 @@ async def _text_records_for_path(
     """
     parts = [p for p in file_path.split("/") if p and p != "."]
     candidates = [file_path] + ["/".join(parts[i:]) for i in range(len(parts) - 1)]
-    for candidate in dict.fromkeys(candidates):
+    for candidate in dict.fromkeys(candidates[:1] if exact_only else candidates):
         record = await graph_provider.get_record_by_external_id(
             connector_id, unicodedata.normalize("NFC", candidate), raise_on_error=True,
         )
