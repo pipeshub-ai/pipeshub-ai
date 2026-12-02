@@ -243,6 +243,27 @@ class TestOrgCreated:
         svc._create_all_team_for_org.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_seed_the_store_refused_does_not_fail_a_first_requests_bootstrap(self) -> None:
+        """For a first request the org and its All team are still written; the event and the start-up step seed the departments."""
+        graph_provider, calls = self._recording_graph([])
+        graph_provider.create_node_if_absent = AsyncMock(return_value=True)
+        written = graph_provider.batch_upsert_nodes.side_effect
+
+        async def refuse_departments(nodes, coll, *a, **k) -> bool | None:
+            if coll == CollectionNames.DEPARTMENTS.value:
+                return False
+            return await written(nodes, coll, *a, **k)
+
+        graph_provider.batch_upsert_nodes = AsyncMock(side_effect=refuse_departments)
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._create_all_team_for_org = AsyncMock()
+
+        assert await svc._handle_org_created({"orgId": "org-1", "accountType": AccountType.ENTERPRISE.value}, bootstrap=True) is True
+
+        graph_provider.create_node_if_absent.assert_awaited_once()
+        svc._create_all_team_for_org.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_enterprise_account_type(self):
         """Business/enterprise payload maps to ENTERPRISE account type."""
         graph_provider = AsyncMock()

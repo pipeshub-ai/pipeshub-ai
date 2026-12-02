@@ -9,9 +9,11 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import os
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
+import asyncpg
 import pytest
 
 from app.config.constants.arangodb import AccountType, CollectionNames, DepartmentNames
@@ -203,6 +205,46 @@ async def test_the_relink_pages_through_every_record_and_links_nothing_twice(pg_
         assert await pg_provider.relink_classified_departments(org, batch_size=2) == {"linked": 5}
         assert await pg_provider.relink_classified_departments(org, batch_size=2) == {"linked": 0}
         assert len(await _record_links(pg_provider, org)) == 5
+
+
+async def test_a_revision_written_while_the_relink_reads_its_page_is_not_linked_with_the_old_names(pg_provider, org: str) -> None:
+    """A new revision of a record commits while the relink's page statement runs: the record is read in its new state, whose
+    classification has not completed, so the superseded revision's department names are not linked to it."""
+    from app.services.graph_db.departments import ensure_org_departments
+
+    with _in(org):
+        await pg_provider.batch_upsert_nodes([{"_key": org, "name": "Acme"}], _ORGS)
+        await _classified(pg_provider, org, "r1", "1", ["Sales"])
+        await ensure_org_departments(pg_provider, org)
+    admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        writer = admin.transaction()
+        await writer.start()
+        # the new revision, written and not yet committed when the relink reads the record
+        await admin.execute("""UPDATE graph.nodes SET doc = doc || '{"contentRev": "2"}'::jsonb WHERE org_id = $1 AND coll = 'records' AND id = 'r1'""", org)
+
+        async def relink() -> dict:
+            with _in(org):
+                return await pg_provider.relink_classified_departments(org)
+
+        task = asyncio.create_task(relink())
+        waiting = False
+        async with asyncpg.create_pool(os.environ["PG_ADMIN_URL"], min_size=1, max_size=1) as watch:
+            for _ in range(100):      # until the relink waits for the writer's lock, or ends without waiting
+                if task.done():
+                    break
+                if await watch.fetchval("""SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+                    AND query LIKE '%pipeshub:graph.relink_classified_departments%'"""):
+                    waiting = True
+                    break
+                await asyncio.sleep(0.05)
+        await writer.commit()
+        assert await task == {"linked": 0}, "the old revision's departments were linked"
+        assert waiting, "the relink did not wait for the revision being written"
+    finally:
+        await admin.close()
+    with _in(org):
+        assert await _record_links(pg_provider, org) == []
 
 
 async def test_the_relink_refuses_another_org(pg_provider, org: str) -> None:

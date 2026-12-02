@@ -205,17 +205,22 @@ class _OrgGraph:
         self.links |= {(e["from_id"], e["to_id"]) for e in edges}
 
 
-async def test_a_first_request_after_a_department_seed_that_failed_repairs_the_departments() -> None:
-    """The bootstrap wrote the org and then failed to seed: the next first request finds the org and seeds and links its departments."""
+@pytest.mark.parametrize("org_written", [False, True], ids=["new-org", "org-already-written"])
+async def test_a_department_failure_does_not_stop_the_callers_user_being_written(org_written: bool) -> None:
+    """A first request's department seed that fails is logged and the user is still written; a later first request repairs the
+    departments (so do the orgCreated event and the start-up step)."""
     from app.config.constants.arangodb import DepartmentNames
     from app.services.graph_db.taxonomy import global_department_key
 
     graph = _OrgGraph(failing_seeds=1)
+    if org_written:
+        graph.nodes[CollectionNames.ORGS.value] = {ORG: {"id": ORG}}
     svc = _service(graph)
     svc._handle_user_added = AsyncMock(return_value=True)  # type: ignore[method-assign]
     svc._create_all_team_for_org = AsyncMock()  # type: ignore[method-assign]
     with _node(), patch("app.services.messaging.kafka.handlers.entity.notify_principals_changed", AsyncMock()):
-        assert await svc.ensure_user(ORG, USER) is False
+        assert await svc.ensure_user(ORG, USER) is True
+        svc._handle_user_added.assert_awaited_once()
         assert ORG in graph.nodes[CollectionNames.ORGS.value] and CollectionNames.DEPARTMENTS.value not in graph.nodes
 
         assert await svc.ensure_user(ORG, USER) is True

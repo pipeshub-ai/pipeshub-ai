@@ -340,15 +340,18 @@ class TaxonomyMixin(PgBase):
         """Write the ``belongsToDepartment`` edges a classified record of the org lacks, from the departments its current revision's completed
         ``classify`` stage state kept in its output; ``{"linked": n}``. Only a record with no department edge at all is linked, so a record
         classified since keeps what that classification wrote, and a second run links nothing. A name picks the org's own department of that
-        name, else the global one, the lowest key first (``GraphDBTransformer._department_for_org``). Each page of records is one statement,
-        so a revision that moves meanwhile is read and linked in one snapshot."""
+        name, else the global one, the lowest key first (``GraphDBTransformer._department_for_org``). Each page of records is one statement
+        that holds a share lock on its records: a revision written meanwhile is read in its new state, and is not linked."""
         if org_id != current_org_id():
             raise OrgMismatch("the org argument differs from the ambient org")
         linked, after, size = 0, "", max(1, int(batch_size))
         while True:
             row = await self._q(lambda tx, after=after: tx.fetchrow("""/* pipeshub:graph.relink_classified_departments */
                 WITH page AS MATERIALIZED (SELECT r.id, r.doc->>'orgId' AS org, (r.doc->>'virtualRecordId') || ':' || (r.doc->>'contentRev') || ':classify' AS skey
-                              FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id > $2::text ORDER BY r.id LIMIT $3),      -- the key's order: a range of the primary key
+                              FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id > $2::text ORDER BY r.id LIMIT $3
+                              -- a revision written while the page runs is waited for and read (its state is not completed yet), and none is
+                              -- written until the page's edges commit: the statement's snapshot alone could link a superseded revision's names
+                              FOR SHARE OF r),      -- the key's order: a range of the primary key
                 -- one primary-key lookup per record: joined on the key (or on its status too), the planner read every completed state of the
                 -- org per page under row-level security, or without statistics, and a large org ran past the statement timeout
                 kept AS (SELECT p.id, CASE WHEN pg_input_is_valid(s.doc->>'output', 'jsonb') THEN (s.doc->>'output')::jsonb END AS out FROM page p

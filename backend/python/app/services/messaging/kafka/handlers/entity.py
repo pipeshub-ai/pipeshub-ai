@@ -271,8 +271,15 @@ class EntityEventService(BaseEventService):
                     [org_data], CollectionNames.ORGS.value
                 )
             # Before the early return, so a bootstrap retried after a failure that followed the org's write still gets them.
-            await seed_departments(self.graph_provider)
-            linked = await link_org_departments(self.graph_provider, payload["orgId"])
+            try:
+                await seed_departments(self.graph_provider)
+                linked = await link_org_departments(self.graph_provider, payload["orgId"])
+            except Exception as e:
+                if not bootstrap:
+                    raise  # the event is delivered again
+                # A first request does not wait on departments: the orgCreated event and the start-up step write them.
+                error_class.log_failure(self.logger, "entity_event.step_failed", e, step="org_departments")
+                linked = 0
             if not created:
                 return True  # it is there: the event, or what made it, did the rest
 
@@ -401,8 +408,12 @@ class EntityEventService(BaseEventService):
                 await self._handle_org_created(org_payload, bootstrap=True)
             else:
                 # A bootstrap or event that wrote the org and then failed left it without departments: the next first request repairs them
-                # (both writes are no-ops once they are there).
-                await ensure_org_departments(self.graph_provider, org_id)
+                # (both writes are no-ops once they are there). A failure here does not stop the caller's user being written; the
+                # orgCreated event and the start-up step write them too.
+                try:
+                    await ensure_org_departments(self.graph_provider, org_id)
+                except Exception as e:
+                    error_class.log_failure(self.logger, "entity_event.step_failed", e, step="ensure_user_departments")
             user_payload = {"orgId": org_id, "userId": user_id, "email": user["email"], "fullName": user.get("fullName") or ""}
             if user.get("kind"):
                 user_payload["kind"] = user["kind"]
