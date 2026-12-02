@@ -260,7 +260,9 @@ async def test_an_install_that_starts_unlicensed_is_left_to_the_startup_sweep() 
 
 @pytest.mark.asyncio
 async def test_the_lapse_pass_limits_each_gated_connector_not_yet_limited() -> None:
-    from app.connectors.core.base.data_processor import data_source_entities_processor as dsep
+    from app.connectors.core.base.data_processor import (
+        data_source_entities_processor as dsep,
+    )
 
     limited_app_level = {**_app("done"), "permissionModel": "APP_LEVEL"}
     gp = _graph([_app("jira", limit=None), _app("half"), limited_app_level, _app("bucket", limit=None, type_="S3")])
