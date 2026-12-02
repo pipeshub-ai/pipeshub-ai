@@ -380,6 +380,7 @@ class Record(BaseModel):
     source_timestamp_origin: str | None = Field(default=None, description="Knowledge-base uploads only: what set the source timestamps (app.models.source_dates.SourceTimestampOrigin)")
     processing_started_at: int | None = Field(default=None, description="Epoch ms when parse/index processing began for the current attempt; null when idle")
     queued_at: int | None = Field(default=None, description="Epoch ms the platform last put this record in line for indexing. Platform-owned, unlike updated_at, which connectors may fill with source-system time; the stranded-record sweep ages on it")
+    strand_republish: bool | None = Field(default=None, description="True on an upload the stranded-record sweep may re-send (a pushed record). Internal: never returned by the API; the sweep seeks uploads by it")
     first_queued_at: int | None = Field(default=None, description="Epoch ms the record first went in line for its current processing run. Internal: never returned by the API; set by the writer, not read back from the stored doc, so an entity round-trip does not write it")
     indexing_attempts: int | None = Field(default=None, description="How many times processing has been attempted for the record. Internal: never returned by the API; set by the writer, not read back from the stored doc, so an entity round-trip does not write it")
     # What the stored document said about the record's current run when it was read. Never serialised: it only lets the
@@ -576,6 +577,8 @@ class Record(BaseModel):
         # replaces it. A copy carried from a stored record could otherwise start a new vertex under the id of a deleted one.
         if self.queued_at is not None:
             base["queuedAtTimestamp"] = self.queued_at
+        if self.strand_republish is not None:
+            base["strandRepublish"] = self.strand_republish
         if self.first_queued_at is not None:
             base["firstQueuedAt"] = self.first_queued_at
         if self.indexing_attempts is not None:
@@ -678,7 +681,7 @@ class Record(BaseModel):
             is_vlm_ocr_processed=arango_base_record.get("isVLMOcrProcessed", False),
             is_dependent_node=arango_base_record.get("isDependentNode", False),
             parent_node_id=arango_base_record.get("parentNodeId"),
-            hide_weburl=arango_base_record.get("hideWeburl", False),
+            hide_weburl=bool(arango_base_record.get("hideWeburl")),
             is_internal=arango_base_record.get("isInternal", False),
             is_placeholder=arango_base_record.get("isPlaceholder", False),
 
@@ -771,6 +774,7 @@ class FileRecord(Record):
             connector_id=arango_base_record.get("connectorId"),
             mime_type=arango_base_record.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=arango_base_record.get("webUrl"),
+            hide_weburl=bool(arango_base_record.get("hideWeburl")),
             external_record_group_id=arango_base_record.get("externalGroupId"),
             record_group_id=arango_base_record.get("recordGroupId"),
             root_record_group_id=arango_base_record.get("rootRecordGroupId"),
@@ -940,6 +944,7 @@ class MessageRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1074,6 +1079,7 @@ class MailRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=mail_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1144,6 +1150,7 @@ class WebpageRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1253,6 +1260,7 @@ class LinkRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1347,6 +1355,7 @@ class CommentRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1604,6 +1613,7 @@ class TicketRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1731,6 +1741,7 @@ class ProjectRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1818,6 +1829,7 @@ class ProductRecord(Record):
             connector_id=record_doc.get("connectorId"), #required
             mime_type=record_doc.get("mimeType", MimeTypes.MARKDOWN.value), #required use MimeTypes.MARKDOWN for markdown files
             weburl=record_doc.get("webUrl"), #optional
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"), #optional, default is None
@@ -2138,6 +2150,7 @@ class DealRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.MARKDOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -2340,6 +2353,7 @@ class SQLViewRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -2444,6 +2458,7 @@ class SQLTableRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -2573,6 +2588,7 @@ class SQLColumnRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -2790,6 +2806,7 @@ class PullRequestRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp", get_epoch_timestamp_in_ms()),
             updated_at=record_doc.get("updatedAtTimestamp", get_epoch_timestamp_in_ms()),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -3035,7 +3052,7 @@ class ArtifactRecord(Record):
             virtual_record_id=record_doc.get("virtualRecordId"),
             size_in_bytes=record_doc.get("sizeInBytes"),
             preview_renderable=record_doc.get("previewRenderable", True),
-            hide_weburl=record_doc.get("hideWeburl", False),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             description=artifact_doc.get("description", ""),
             lifecycle_status=lifecycle,
             artifact_type=artifact_type,
@@ -3282,7 +3299,7 @@ class CodeFileRecord(Record):
             is_vlm_ocr_processed=arango_base_record.get("isVLMOcrProcessed", False),
             is_dependent_node=arango_base_record.get("isDependentNode", False),
             parent_node_id=arango_base_record.get("parentNodeId"),
-            hide_weburl=arango_base_record.get("hideWeburl", False),
+            hide_weburl=bool(arango_base_record.get("hideWeburl")),
             is_internal=arango_base_record.get("isInternal", False),
             is_placeholder=arango_base_record.get("isPlaceholder", False),
 
@@ -3844,6 +3861,7 @@ class MeetingRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),

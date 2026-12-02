@@ -81,6 +81,18 @@ class World:
                 with for_org(org, job="test"):
                     assert await p.batch_upsert_nodes([{**d, "_key": d["id"]} for d in docs if d["orgId"] == org], RECORDS)
 
+    async def waiting_marked(self, key: str) -> bool | None:
+        """Whether the record carries the marker the sweep's due index is keyed on: the label ``RecordWaiting`` on Neo4j, the flag ``waitingMarker`` (true) on
+        ArangoDB. PostgreSQL has no marker (its partial index is defined by the status itself): None."""
+        p = self.provider
+        if self.store == "neo4j":
+            rows = await p.client.execute_query("MATCH (n:Record:RecordWaiting {id: $k}) RETURN count(n) AS c", parameters={"k": key})
+            return bool(rows[0]["c"])
+        if self.store == "arango":
+            rows = await p.http_client.execute_aql("RETURN DOCUMENT(@@c, @k).waitingMarker", {"@c": RECORDS, "k": key})
+            return rows[0] is True
+        return None
+
     async def set_status(self, org: str, keys: list[str], status: str, **fields: Any) -> None:  # noqa: ANN401
         """Move records to ``status`` (the write a consumer or a connector makes)."""
         patch = {"indexingStatus": status, **fields}
@@ -205,5 +217,56 @@ async def analyze_as_owner(world: World, *, leaves_autovacuum: bool | None = Non
                 return
             await asyncio.sleep(0.2)
         raise AssertionError("ANALYZE graph.nodes as the owner did not analyze any leaf")
+    finally:
+        await con.close()
+
+
+@contextlib.asynccontextmanager
+async def leaves_autovacuum_off(world: World) -> AsyncIterator[None]:
+    """``analyze_as_owner(world, leaves_autovacuum=False)`` for the length of the ``async with``: the leaves get autovacuum back on the way out, however it is left
+    (a failed ALTER or ANALYZE inside the call too, so a later test of the same database never inherits the override)."""
+    try:
+        await analyze_as_owner(world, leaves_autovacuum=False)
+        yield
+    finally:
+        await restore_autovacuum(world)
+
+
+async def restore_autovacuum(world: World) -> None:
+    """Autovacuum back on for the leaves of graph.nodes (``analyze_as_owner(..., leaves_autovacuum=False)`` turned it off)."""
+    import asyncpg
+
+    url = os.environ.get("PG_ADMIN_URL")
+    if not url:
+        return
+    con = await asyncpg.connect(url.replace("postgresql+psycopg://", "postgresql://"))
+    try:
+        for r in await con.fetch(
+            "SELECT c.relname FROM pg_partition_tree('graph.nodes') t JOIN pg_class c ON c.oid = t.relid WHERE t.isleaf"):
+            await con.execute(f"ALTER TABLE graph.{r['relname']} RESET (autovacuum_enabled)")
+    finally:
+        await con.close()
+
+
+async def make_statistics_stale(world: World) -> None:
+    """Leave the statistics of the leaves of graph.nodes as a table that was nearly empty when it was last analyzed has them (a tuple, a page, no column statistics),
+    whatever autovacuum did meanwhile: what a bulk load leaves until the next analyze. Needs a superuser (PG_ADMIN_URL)."""
+    import asyncpg
+
+    url = os.environ.get("PG_ADMIN_URL")
+    if not url:
+        message = "PG_ADMIN_URL (a superuser) is needed to set the statistics of the table"
+        if os.environ.get("CI"):
+            pytest.fail(message)
+        pytest.skip(message)
+    con = await asyncpg.connect(url.replace("postgresql+psycopg://", "postgresql://"))
+    try:
+        await con.execute(
+            "DELETE FROM pg_statistic WHERE starelid IN (SELECT relid FROM pg_partition_tree('graph.nodes') WHERE isleaf)")
+        await con.execute(
+            "UPDATE pg_class SET reltuples = 1, relpages = 1 WHERE oid IN (SELECT relid FROM pg_partition_tree('graph.nodes') WHERE isleaf)")
+        stale = await con.fetchval(
+            "SELECT count(*) FROM pg_class WHERE oid IN (SELECT relid FROM pg_partition_tree('graph.nodes') WHERE isleaf) AND reltuples <> 1")
+        assert stale == 0, "the statistics of some leaf could not be made stale"
     finally:
         await con.close()

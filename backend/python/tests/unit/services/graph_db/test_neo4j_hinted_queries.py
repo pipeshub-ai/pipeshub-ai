@@ -303,3 +303,13 @@ def test_the_check_catches_an_existence_test_and_a_missing_property() -> None:
     assert hinted_properties_without_a_seekable_predicate(bad) == ["restoredAtTimestamp"]
     assert hinted_properties_without_a_seekable_predicate(bad.replace("IS NOT NULL", "> 0")) == []
     assert hinted_properties_without_a_seekable_predicate("MATCH (n:R) USING INDEX n:R(a, b) WHERE n.a = 1 RETURN n") == ["b"]
+
+
+class TestEverySeekIndexIsReadyByItsDefinition:
+    """Readiness is asked of whichever index has the seek's label and properties, so an equivalent index under another name serves it."""
+
+    def test_the_three_waiting_seek_indexes_are_registered_by_definition(self) -> None:
+        from app.services.graph_db.neo4j import neo4j_provider as m
+
+        for kind, (label, props, index, *_rest) in m._SPLIT_SEEKS.items():
+            assert m._HINTED_INDEX_DEFINITIONS.get(index) == (label, tuple(p.strip() for p in props.split(","))), f"{kind}: {index} is asked by name"

@@ -3586,6 +3586,8 @@ class DataSourceEntitiesProcessor:
             record.indexing_status = saved.status
             if not record.weburl:
                 record.weburl = existing_record.weburl
+                # The stored link keeps its stored visibility: a record sent without a link must not show a hidden one.
+                record.hide_weburl = record.hide_weburl or existing_record.hide_weburl
             # Same fall-back rule for source timestamps: connectors whose source
             # exposes no cheap per-item dates (e.g. git blobs) send None and
             # backfill them later out-of-band. The Neo4j upsert is `SET n +=`,
@@ -3753,9 +3755,10 @@ class DataSourceEntitiesProcessor:
             if current_status == ProgressStatus.QUEUED.value:
                 self.logger.debug(f"Record {record_id} already has status {current_status}, skipping reset")
                 return
-            # Only the status: re-upserting the whole stored document would make strict validation see every legacy key.
+            # Only the status and the clock the stranded sweep ages it from: re-upserting the whole stored document would make strict validation see every legacy key.
             await tx_store.batch_update_nodes(
-                [{"_key": record_id, "indexingStatus": ProgressStatus.QUEUED.value}], CollectionNames.RECORDS.value
+                [{"_key": record_id, "indexingStatus": ProgressStatus.QUEUED.value, "queuedAtTimestamp": get_epoch_timestamp_in_ms()}],
+                CollectionNames.RECORDS.value,
             )
             self.logger.debug(f"Reset record {record_id} status from {current_status} to QUEUED")
         except Exception as e:

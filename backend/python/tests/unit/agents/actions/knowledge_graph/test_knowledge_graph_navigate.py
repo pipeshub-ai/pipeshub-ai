@@ -1537,6 +1537,28 @@ class TestDepth2ContextEnrichment:
         assert "Assignee: Dana" in text
 
 
+    @pytest.mark.asyncio
+    async def test_a_hidden_link_is_not_filled_in_from_the_typed_record(self) -> None:
+        state = self._state_on_folder()
+        gp = state["graph_provider"]
+        record = MagicMock(weburl="https://console.example.com/bucket/item.pdf", hide_weburl=True)
+        record.to_llm_context.return_value = "Record ID: f1\nName: item.pdf"
+        item = _make_node_item("f1", "item.pdf", "record", "FILE")
+        mock_resp = _make_knowledge_hub_response(items=[item], total=1)
+        mock_resp.typed_records = {"f1": record}
+        gp.get_node_depths_batch = AsyncMock(return_value={"f1": 1})
+        gp.get_record_by_id = AsyncMock(return_value=None)
+
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes",
+            new=AsyncMock(return_value=mock_resp),
+        ):
+            success, text = await KnowledgeGraph(state=state).navigate(node_id="folder1", depth=2)
+
+        assert success
+        assert "console.example.com" not in text
+
+
 class TestNavigateNameFilter:
     @pytest.mark.asyncio
     async def test_navigate_without_name_filter(self):

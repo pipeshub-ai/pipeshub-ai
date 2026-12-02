@@ -2670,6 +2670,13 @@ def _sweep_graph(pages, active_ids):
         return sorted(rows, key=lambda r: r["_key"])[:limit]
 
     graph.get_waiting_record_page = AsyncMock(side_effect=_waiting)
+
+    async def _split(org_id, kind, status, connector_id, bound, after, limit):
+        from tests.support.waiting_split_reference import split_page
+
+        return split_page([{**r, "orgId": r.get("orgId", org_id)} for r in pages.get(status, [])], org_id, kind, status, connector_id, bound, after, limit)
+
+    graph.get_waiting_split_page = AsyncMock(side_effect=_split)
     connectors = sorted({r["connectorId"] for rows in pages.values() for r in rows if r.get("connectorId")} | set(active_ids))
     graph.get_org_apps = AsyncMock(return_value=[{"_key": c} for c in connectors])
     graph.get_document = AsyncMock(
@@ -4389,7 +4396,8 @@ class TestRateLimitedRecordsAreSentWhenTheirWaitEnds:
 
         assert producer.send_event.await_args.kwargs["payload"]["recordId"] == "r1"
         claim = graph.update_node.await_args_list[0].args[2]
-        assert set(claim) == {"lastRepublishedAt"}, "a rate-limit wait earns no stranded back-off"
+        # No stranded back-off; the pending-wait flag goes with the claim; retryNotBefore is the handler's own state and is never written here.
+        assert set(claim) == {"lastRepublishedAt", "deferralPending"} and claim["deferralPending"] is None
         assert claim["lastRepublishedAt"] >= now
 
     @pytest.mark.asyncio
@@ -4518,7 +4526,7 @@ class TestRateLimitedRecordsAreSentWhenTheirWaitEnds:
             assert await _run_stranded(graph, producer) == 0
 
         writes = [c.args[2] for c in graph.update_node.await_args_list]
-        assert writes[1] == {"lastRepublishedAt": None}
+        assert writes[1] == {"lastRepublishedAt": None, "deferralPending": None}      # put back as the row had them (the wait stays pending)
 
     @pytest.mark.asyncio
     async def test_once_sent_it_is_an_ordinary_waiting_record(self) -> None:
