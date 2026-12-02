@@ -11,7 +11,7 @@ from app.services.graph_db.common.app_visibility import (
     sql_app_not_deleting,
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
-from app.services.graph_db.postgres.permissions import PermissionsMixin
+from app.services.graph_db.postgres.permissions import _GATE_SQL
 
 _COLLECTED = {
     "record_keys": ["r1"],
@@ -148,30 +148,10 @@ class TestGateExcludesDeletingApps:
         assert aql_app_not_deleting("linked") in aql
         assert aql_app_not_deleting("gated") in aql
 
-    @pytest.mark.asyncio
-    async def test_access_gate_filters_deleting(self) -> None:
-        statements: list[tuple[str, tuple]] = []
-
-        async def fetch(sql: str, *args: object) -> list[dict]:
-            statements.append((sql, args))
-            if "pipeshub:graph.access_exist" in sql:
-                return [{"id": i} for i in args[2]]
-            if "pipeshub:graph.access_gate_edges" in sql:
-                return [{"to_id": "live"}, {"to_id": "going"}]
-            if "pipeshub:graph.access_gate " in sql:
-                return [{"id": "live"}]
-            return []
-
-        tx = MagicMock()
-        tx.fetchval = AsyncMock()
-        tx.fetch = fetch
-
-        gate = await PermissionsMixin._gate(MagicMock(), tx, "org1", "u1")
-
-        assert gate is not None
-        assert gate[1] == ["live"]
-        sql, _ = next(s for s in statements if "pipeshub:graph.access_gate " in s[0])
-        assert sql_app_not_deleting("a") in sql
+    def test_access_gate_filters_deleting(self) -> None:
+        # The gate is one statement: its gated apps (``ga``) leave out a connector being deleted.
+        gated = _GATE_SQL[_GATE_SQL.index("ga AS MATERIALIZED"):_GATE_SQL.index("SELECT 'grantee'")]
+        assert sql_app_not_deleting("a") in gated
 
 
 class TestNameCheckIgnoresDeletingApps:
