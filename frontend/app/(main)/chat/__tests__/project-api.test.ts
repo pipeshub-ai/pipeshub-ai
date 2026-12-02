@@ -189,6 +189,27 @@ describe('ProjectApi.ensureKnowledgeBase / listMembers / upsertMembers / removeM
     });
   });
 
+  it('listMembers() leaves the toast to a quiet caller, and keeps it for the others', async () => {
+    mockedGet.mockResolvedValueOnce({ data: { members: [] } });
+    mockedGet.mockResolvedValueOnce({ data: { members: [] } });
+    await ProjectApi.listMembers('p1', { quiet: true });
+    await ProjectApi.listMembers('p2');
+    expect(mockedGet).toHaveBeenNthCalledWith(1, '/api/v1/projects/p1/members', { suppressErrorToast: true });
+    expect(mockedGet).toHaveBeenNthCalledWith(2, '/api/v1/projects/p2/members');
+  });
+
+  it('upsertMembers() and removeMember() leave the toast to a quiet caller', async () => {
+    mockedPut.mockResolvedValueOnce({ data: { members: [] } });
+    mockedDelete.mockResolvedValueOnce({ data: { members: [] } });
+    await ProjectApi.upsertMembers('p1', [], { quiet: true });
+    await ProjectApi.removeMember('p1', 'u1', 'user', { quiet: true });
+    expect(mockedPut).toHaveBeenCalledWith('/api/v1/projects/p1/members', { members: [] }, { suppressErrorToast: true });
+    expect(mockedDelete).toHaveBeenCalledWith('/api/v1/projects/p1/members/u1', {
+      params: { principalType: 'user' },
+      suppressErrorToast: true,
+    });
+  });
+
   it('removeMember() reports removed:false when the member was already gone', async () => {
     mockedDelete.mockResolvedValueOnce({ data: { members: [], removed: false } });
     await expect(ProjectApi.removeMember('p1', 'u1')).resolves.toEqual({ members: [], removed: false });

@@ -120,8 +120,11 @@ describe('C4.08 agent import and export (UI)', () => {
 
   it("AT-3: the server's refusal is shown and nothing opens", async () => {
     client.get.mockResolvedValue({ data: { models: [] } });
+    // What apiClient rejects with: a ProcessedError carrying the server's words.
     client.post.mockRejectedValue({
-      originalError: { response: { data: { error: { message: 'The limits in this file are above your organization’s.' } } } },
+      type: 'VALIDATION_ERROR',
+      statusCode: 400,
+      message: 'The limits in this file are above your organization’s.',
     });
     openImport();
     chooseFile(fileOf(EXPORT));
