@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Logout-revocation and enumeration probe. usage: live.py <label> <base-url> [<base-url-2>]
+"""Session-ending and sign-in answer checks. usage: live.py <label> <base-url> [<base-url-2>]
 Writes a redacted transcript to evidence/logout-live/<label>.txt. Tokens are shown as <tok:N> (length) only."""
 import os, json, sys, time, urllib.request, urllib.error, statistics, base64, threading, re
 LABEL, BASE = sys.argv[1], sys.argv[2]
@@ -101,7 +101,7 @@ if c == 200:
 import os
 if os.environ.get('SKIP_ENUM'):
     log('RESULT ' + json.dumps({'logout': r})); open(OUT, 'w').write('\n'.join(lines) + '\n'); sys.exit(0)
-# enumeration
+# sign-in answers by kind of address
 log('-- password check, known vs unknown vs locked')
 def probe(n, email, pw):
     out = []

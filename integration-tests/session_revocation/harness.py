@@ -1,4 +1,4 @@
-"""Shared helpers for the logout QA probes (stdlib only). Tokens are never printed: only <tok:len>."""
+"""Shared helpers for the session checks (stdlib only). Tokens are never printed: only <tok:len>."""
 import base64, json, os, re, subprocess, time, urllib.error, urllib.request
 
 STACK = os.environ.get('STACK', 'eeh')
