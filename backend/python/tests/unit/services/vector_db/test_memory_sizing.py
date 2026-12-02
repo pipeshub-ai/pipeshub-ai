@@ -589,3 +589,18 @@ class TestMeasuredBase:
             report = await service.memory_report()
         fp = report.collections[0]
         assert report.base_bytes == 900 * self.MIB - fp.quantized_vectors_bytes - fp.payload_index_bytes
+
+
+def test_the_published_spec_lists_every_status_and_field_the_report_returns() -> None:
+    """The route passes the report's body through; a status or field missing from pipeshub-openapi.yaml breaks
+    response validation and the enums of generated clients."""
+    from app.services.vector_db.qdrant import memory_sizing as ms
+    from tests.support.openapi_spec import openapi_spec
+
+    operation = next(op for path in openapi_spec()["paths"].values() for op in path.values()
+                     if isinstance(op, dict) and op.get("operationId") == "getVectorDbMemoryReport")
+    schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    statuses = {ms.STATUS_OK, ms.STATUS_INSUFFICIENT, ms.STATUS_LAYOUT_COLD, ms.STATUS_UNKNOWN, "unsupported"}
+    assert statuses <= set(schema["properties"]["status"]["enum"])
+    body = assess_memory({"records": SITE_COLLECTION}, configured_limit_bytes=6 * GIB, host_ram_bytes=None).to_dict()
+    assert set(body) <= set(schema["properties"])
