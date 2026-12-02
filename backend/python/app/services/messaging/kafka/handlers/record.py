@@ -94,7 +94,9 @@ from app.modules.indexing.parse_now_marker import (
 from app.modules.indexing.rate_limit_deferral import (
     DEFERRED_UNTIL_FIELD,
     RATE_LIMITED_SINCE_MS_FIELD,
+    ConnectorPauseGate,
     cleared_deferral,
+    connector_pause_requested,
     deferral_updates,
     handback_delay_s,
     handback_wait_ms,
@@ -392,6 +394,8 @@ class RecordEventHandler(BaseEventService):
         # Edge-build requests failed since the last one that went through. An
         # outage fails one per code file; one traceback says it (O-12).
         self._edge_request_failures = 0
+        # Connectors whose source paused all their records (see rate_limit_deferral).
+        self._connector_pauses = ConnectorPauseGate(logger)
         # The file types an admin turned off, and when they were read.
         self._disabled_types: tuple[frozenset[str], float] | None = None
         # The producer's client is bound to the loop that created it — the main
@@ -1655,10 +1659,34 @@ class RecordEventHandler(BaseEventService):
         longer than allowed while its connector got nothing indexed, FAILED.
         False leaves ``exc`` to the ordinary retry
         path. See ``app/modules/indexing/rate_limit_deferral.py``.
+
+        A 429 that said its wait holds for the whole connector pauses the
+        connector too, once the record is stored waiting: its other records are
+        then put back in line without a fetch until the pause ends.
         """
         retry_after = rate_limit_retry_after(exc)
         if retry_after is None:
             return False
+        handled = await self._defer_for_rate_limit(retry_after, record_id=record_id, record=record, source=source)
+        if handled == "queued" and connector_pause_requested(exc):
+            self._connector_pauses.pause(record["connectorId"], retry_after, get_epoch_timestamp_in_ms())
+        return handled is not None
+
+    async def _defer_for_rate_limit(
+        self,
+        retry_after: float,
+        *,
+        record_id: str,
+        record: dict,
+        source: str | None,
+        quiet: bool = False,
+    ) -> str | None:
+        """Leave the record QUEUED for ``retry_after`` seconds ("queued"), or FAILED once it has
+        waited too long ("failed"). None when it could not be put back in line.
+
+        ``quiet``: the wait is a known pause of the record's connector, so its lines
+        are DEBUG; the pause itself is logged once by ``ConnectorPauseGate``.
+        """
         max_total = messaging_env.rate_limit_defer_max_seconds
         # The stranded sweep is what sends a deferred record again; with it off
         # (or a record it does not look at) a deferral would never end.
@@ -1668,7 +1696,7 @@ class RecordEventHandler(BaseEventService):
             or record.get("origin") != OriginTypes.CONNECTOR.value
             or not record.get("connectorId")
         ):
-            return False
+            return None
 
         now = get_epoch_timestamp_in_ms()
         plan = plan_deferral(record, retry_after, now_ms=now, max_total_seconds=max_total)
@@ -1693,14 +1721,14 @@ class RecordEventHandler(BaseEventService):
                     extraction_status=ProgressStatus.FAILED.value,
                     reason=reason,
                 ) is None:
-                    return False
+                    return None
                 self.logger.warning(
                     "Record %s failed: its source has rate-limited it since %s and "
                     "would not serve it before %s",
                     record_id, plan.since_ms, plan.not_before_ms,
                 )
                 await self._trigger_next_queued_duplicate(record_id, record.get("virtualRecordId"))
-                return True
+                return "failed"
 
             reason = rate_limited_will_retry(source, plan.not_before_ms, now)
             if not await graph.update_node(
@@ -1708,19 +1736,21 @@ class RecordEventHandler(BaseEventService):
                 CollectionNames.RECORDS.value,
                 deferral_updates(plan, reason=reason, record=record, now_ms=now),
             ):
-                return False
+                return None
         except Exception as write_exc:
             self.logger.warning(
                 "Could not put rate-limited record %s back in line, so it takes the "
                 "ordinary retry path: %s", record_id, write_exc,
             )
-            return False
-        self.logger.info(
+            return None
+        self.logger.log(
+            logging.DEBUG if quiet else logging.INFO,
             "Record %s is rate-limited by its source for %.0fs; it waits QUEUED "
             "and is sent again after %s",
             record_id, retry_after, plan.not_before_ms,
         )
-        return True
+        note(outcome="skipped", reason="rate_limited", end_level=logging.DEBUG if quiet else None)
+        return "queued"
 
     async def _connector_indexed_since(self, connector_id: str, since_ms: int) -> bool:
         """Whether a record of the connector finished indexing after ``since_ms``.
@@ -3228,6 +3258,19 @@ class RecordEventHandler(BaseEventService):
 
             if not signed_url_success:
                 self.logger.debug(f"No signed URL received for record {record_id}")
+                # The source paused the whole connector: put the record back in line without
+                # asking. A reader waiting on it (parse now, enrichment) still asks.
+                paused_s = (
+                    None if resuming_enrichment or parse_now or not record.get("connectorId")
+                    else self._connector_pauses.hold(record["connectorId"], get_epoch_timestamp_in_ms())
+                )
+                if paused_s is not None and await self._defer_for_rate_limit(
+                    paused_s, record_id=record_id, record=record, source=source_name, quiet=True,
+                ) is not None:
+                    record = None
+                    yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                    yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                    return
                 try:
                     jwt_payload  = {
                         "orgId": payload["orgId"],
