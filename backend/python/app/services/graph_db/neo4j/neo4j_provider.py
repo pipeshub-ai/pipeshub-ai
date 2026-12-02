@@ -21402,7 +21402,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_linkedApp.id) AS kh_linkedApps
         WITH {keep}, granteeIds, gatedApps + [a IN kh_linkedApps WHERE NOT a IN gatedApps] AS gatedApps
         OPTIONAL MATCH (kh_limitedApp:App)
-        WHERE kh_limitedApp.accessLimit IS NOT NULL AND {_cypher_app_of_org("kh_limitedApp", org)}
+        WHERE kh_limitedApp.accessLimit IS NOT NULL AND {cypher_user_in_org('u', org)}
+          AND {_cypher_app_of_org("kh_limitedApp", org)} AND {cypher_app_in_org('kh_limitedApp', org)}
           AND {_cypher_limit_admits("kh_limitedApp", "u")}
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_limitedApp.id) AS kh_limitedApps
         WITH {keep}, granteeIds, gatedApps + kh_limitedApps AS gatedApps

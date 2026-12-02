@@ -21143,9 +21143,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 FILTER linked != null AND linked.orgId == {org} AND linked.accessLimit == null
                 RETURN linked._key
         )
-        LET kh_limited_apps = (
+        LET kh_limited_apps = !kh_user_ok ? [] : (
             FOR kh_lim IN {CollectionNames.APPS.value}
-                FILTER kh_lim.accessLimit != null AND {_aql_app_of_org("kh_lim", org)}
+                FILTER kh_lim.accessLimit != null AND {_aql_app_of_org("kh_lim", org)} AND {aql_app_in_org("kh_lim", org)}
                 FILTER {_aql_limit_admits("kh_lim", "u")}
                 RETURN kh_lim._key
         )
@@ -28201,8 +28201,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         LET accessible_apps = (
             FOR app IN UNION(direct_apps, team_apps, kb_apps_direct, kb_apps_team, linked_apps, limited_apps)
                 // The request org's apps only (_aql_app_of_org), then a limited one for whom its limit admits.
-                FILTER app != null AND {_aql_app_of_org("app", "@org_id")}
-                FILTER app.accessLimit == null OR {_aql_limit_admits("app", "userDoc")}
+                FILTER app != null AND {_aql_app_of_org("app", "@org_id")} AND {aql_app_in_org("app", "@org_id")}
+                FILTER app.accessLimit == null OR ({aql_user_in_org("userDoc", "@org_id")} AND {_aql_limit_admits("app", "userDoc")})
                 // A hidden KB (a project's linked collection) is reachable
                 // only when the caller names it, as in the Knowledge Hub paths.
                 FILTER (LENGTH(@source_ids) == 0 AND NOT_NULL(app.isHidden, false) == false)
