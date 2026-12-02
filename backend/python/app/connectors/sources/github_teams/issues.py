@@ -21,8 +21,6 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
-from app.sources.external.github.github_async import GhObject
-
 from app.config.constants.arangodb import (
     Connectors,
     MimeTypes,
@@ -32,8 +30,11 @@ from app.config.constants.arangodb import (
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.error.stream_errors import raise_for_stream_fetch
-from app.connectors.core.base.sync_point.sync_point import generate_record_sync_point_key
+from app.connectors.core.base.sync_point.sync_point import (
+    generate_record_sync_point_key,
+)
 from app.connectors.core.registry.filters import IndexingFilterKey
+from app.connectors.utils.value_mapper import map_priority, map_type
 from app.models.blocks import (
     BlockGroup,
     BlocksContainer,
@@ -42,7 +43,6 @@ from app.models.blocks import (
     GroupType,
     wire_block_group_parent_children,
 )
-from app.utils.time_conversion import datetime_to_epoch_ms
 from app.models.entities import (
     ItemType,
     Priority,
@@ -53,14 +53,15 @@ from app.models.entities import (
     Status,
     TicketRecord,
 )
-from app.connectors.utils.value_mapper import map_priority, map_type
+from app.sources.external.github.github_async import GhObject
+from app.utils.time_conversion import datetime_to_epoch_ms
 
 from .common.utils import (
     STALE_RESUME_STATUSES,
     epoch_ms_or_now,
     listing_payload,
-    milestone_title,
     listing_since,
+    milestone_title,
     relative_window,
     resume_fields_to_clear,
     resume_point,

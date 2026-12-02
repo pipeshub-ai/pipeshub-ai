@@ -156,6 +156,7 @@
       "auth": "{{tool}} rechazó las credenciales de la conexión. Pide a tu administrador que revise la conexión.",
       "notFound": "{{tool}} no encontró lo que pidió el agente.",
       "invalidCall": "El agente llamó a {{tool}} de forma incorrecta; puede volver a intentarlo.",
+      "recovered": "El agente llamó a {{tool}} de forma incorrecta y luego de nuevo con éxito.",
       "failed": "{{tool}} falló.",
       "nothingSent": "No se envió nada."
     },
@@ -8847,6 +8848,7 @@
       "running": "En ejecución",
       "completed": "Hecha",
       "failed": "Fallida",
+      "retried": "Reintentada",
       "awaiting": "Esperando aprobación",
       "denied": "Denegada",
       "blocked": "Bloqueada",
