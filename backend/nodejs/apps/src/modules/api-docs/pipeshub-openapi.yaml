@@ -24,7 +24,7 @@ info:
 
     **OAuth scopes.** On an operation whose `security` names `oauth2` scopes, an OAuth access token holding none of them gets `403 HTTP_FORBIDDEN` ("Insufficient scope. Required: ...") right after authentication. Session tokens are never scope-checked.
 
-    **Uploads.** A `multipart/form-data` upload past one of its route's limits (a file too large, too many files, form fields or parts, or the whole request over its byte cap) is answered `413 HTTP_PAYLOAD_TOO_LARGE`, and one that cannot be read (cut short, without a boundary, or a file under a part name the route does not expect) `400 HTTP_BAD_REQUEST`. Both are refused while the body is read, before the route's handler runs. The agent-harness workspace upload (`POST .../workspace/files` on a conversation or agent conversation) keeps its own mapping: a file too large or too many files is `413` with code `WORKSPACE_TOO_LARGE`, and every other refused limit (form fields or parts) is `400 HTTP_BAD_REQUEST`.
+    **Uploads.** A `multipart/form-data` upload past one of its route's limits (a file too large, too many files, form fields or parts, or the whole request over its byte cap) is answered `413 HTTP_PAYLOAD_TOO_LARGE`, and one that cannot be read (cut short, without a boundary, or a file under a part name the route does not expect) `400 HTTP_BAD_REQUEST`. Both are refused while the body is read, before the route's handler runs. The agent-harness workspace upload (`POST .../workspace/files` on a conversation or agent conversation) answers the same statuses, with its own code for a limit: `413 HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`.
 
     **Store outages.** Any operation served by the Python services (connectors, search, chat, agents, records, teams) may answer `503` with a `Retry-After` header when a store or service it depends on could not answer, even where the operation lists no `503`. The body carries a "briefly unavailable, please try again" message, not the operation's own words (a service's `5xx` wording is shown only from the gateway's allowlist). A failure of ours is not answered `503`, and neither is a write the service knows partly took effect, such as a connector created without its settings: the service answers `500`, which the gateway relays as `502` with its generic sentence (see Relayed failures). Before sending such a write again, check whether it took effect. A `503` after a write can also follow a partial one: a connector create that saved its OAuth app before the outage rolls the connector back but keeps the app, so check the OAuth app list before you create again.
 
@@ -87196,7 +87196,7 @@ paths:
                   replaced: { type: array, items: { type: string } }
         '400': { description: "Invalid fields, or paths that do not name each file" }
         '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
-        '413': { description: "A file over 100 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
+        '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '429': { description: "Two uploads of the caller's are still being received" }
         '422': { description: "A path that is not canonical, traverses, repeats, or is engine configuration (AGENT_HARNESS_WORKSPACE_INVALID_CHANGE)" }
         '401': { description: Missing or invalid user token }
@@ -87268,7 +87268,7 @@ paths:
         '400': { description: "Invalid revision or folder" }
         '404': { description: "Session not found or not its owner; No files there (AGENT_HARNESS_WORKSPACE_PATH_NOT_FOUND), or no such revision" }
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
-        '413': { description: "Larger than 2 GiB (AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
+        '413': { description: "Larger than 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks conversation:read }
 
@@ -88582,7 +88582,7 @@ paths:
                   replaced: { type: array, items: { type: string } }
         '400': { description: "Invalid fields, or paths that do not name each file" }
         '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
-        '413': { description: "A file over 100 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
+        '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '429': { description: "Two uploads of the caller's are still being received" }
         '422': { description: "A path that is not canonical, traverses, repeats, or is engine configuration (AGENT_HARNESS_WORKSPACE_INVALID_CHANGE)" }
         '401': { description: Missing or invalid user token }
@@ -88656,7 +88656,7 @@ paths:
         '400': { description: "Invalid revision or folder" }
         '404': { description: "Session not found or not its owner; No files there (AGENT_HARNESS_WORKSPACE_PATH_NOT_FOUND), or no such revision" }
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
-        '413': { description: "Larger than 2 GiB (AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
+        '413': { description: "Larger than 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks agent:read }
 
