@@ -97,6 +97,8 @@ export abstract class BaseCommand<T> implements ICommand<T> {
       'client-name',
       // Opts a record read into the stored-version checks (a deleted or disabled connector is refused).
       'x-record-content-open',
+      // The data explorer's session grant; only the query service reads it, and it is worthless without the caller's own token.
+      'x-data-explorer-session',
     ]);
     // Normalize to lowercase keys so case-variants (e.g. content-type from
     // Express + Content-Type from the caller) collapse to one entry. fetch
