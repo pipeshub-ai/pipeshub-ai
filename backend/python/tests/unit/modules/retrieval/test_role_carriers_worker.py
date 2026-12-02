@@ -7,8 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -18,6 +17,9 @@ from app.modules.retrieval.record_query.role_carriers import (
     known_role_carriers,
     stop_role_carrier_backfills,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 KEY = ("org", "gm")
 _Work = role_carriers._Backfills  # pyright: ignore[reportPrivateUsage]
