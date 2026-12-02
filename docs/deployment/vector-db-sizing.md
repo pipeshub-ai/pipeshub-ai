@@ -182,10 +182,13 @@ reclaiming page cache evicts exactly those pages. The report then counts them al
 the same, and its status is `layout_cold` (or `insufficient` if they do not fit),
 with `coldHotPathBytes` giving their size. The indexing log says so once, at
 start-up, as `vector_db.layout_cold_hot_path` (WARNING), naming each collection, the
-bytes that pinning would add, and the fix. Existing collections are not rewritten
-at upgrade: the autotuner moves them into memory only once the budget holds them
-(below). To do it by hand, set `VECTOR_STORAGE_PRESET=balanced` and
-`VECTOR_STORAGE_RECONCILE_ENABLED=true`.
+bytes that pinning would add, and the fix. On Qdrant 1.19+, with
+`QDRANT_MEMORY_LIMIT` set, the autotuner on and no tier or preset chosen, the
+autotuner pins a TurboQuant or binary copy and caches the graph once the budget
+holds them (below); their quantization is never changed. To place them yourself on
+1.19+, set `VECTOR_MEMORY_QUANTIZED=pinned`, `VECTOR_MEMORY_HNSW=cached` and
+`VECTOR_STORAGE_RECONCILE_ENABLED=true`. An older Qdrant has no tiers: upgrade it
+first.
 
 ## The warning in the indexing log
 

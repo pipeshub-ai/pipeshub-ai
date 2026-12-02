@@ -251,7 +251,7 @@ def test_a_cold_working_set_warns_once_at_start_up_and_names_the_fix(guard, capl
     fields = log_record_fields(warning)
     assert fields["collections"] == "records:hnsw+quantized"
     assert fields["cold_bytes"] == 1_409_280_000 + 293_600_000
-    assert "VECTOR_STORAGE_PRESET=balanced" in fields["fix"]
+    assert "VECTOR_MEMORY_QUANTIZED=pinned" in fields["fix"] and "1.19" in fields["fix"]
     # Not a shortfall: the limit holds the working set, it is the layout that reads it from disk.
     assert not _events(caplog, "vector_db.memory_insufficient")
     guard.observe(_report(STATUS_OK, available_gib=16))
