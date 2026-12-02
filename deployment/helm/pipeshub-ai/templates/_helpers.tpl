@@ -1487,6 +1487,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: QUERY_UVICORN_WORKERS
               value: {{ .Values.config.queryUvicornWorkers | quote }}
             {{- end }}
+            - name: CONNECTOR_SYNC_STALE_AFTER_SEC
+              value: {{ .Values.config.connectorSyncStaleAfterSec | quote }}
             - name: PIPESHUB_AGENT_TRANSPORT
               value: {{ .Values.config.agentTransport | quote }}
             - name: PIPESHUB_ACCESSIBLE_RECORDS_CACHE

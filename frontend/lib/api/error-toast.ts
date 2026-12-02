@@ -31,7 +31,7 @@ const ERROR_TOAST_MAP: Record<ErrorType, ErrorToastConfig | null> = {
  */
 export function asSentence(text: string): string {
   const sentence = text.charAt(0).toUpperCase() + text.slice(1);
-  return /[.!?…)"'”’»]$/.test(sentence) ? sentence : `${sentence}.`;
+  return /[.!?…)"'”’»。！？।]$/.test(sentence) ? sentence : `${sentence}.`;
 }
 
 export function showErrorToast(error: ProcessedError): void {
@@ -53,7 +53,7 @@ export function showErrorToast(error: ProcessedError): void {
   const base = asSentence(getUserFacingErrorMessage(error, i18n.t(`errorToast.${fallbackKey}`)));
   // Quoting the reference is how an admin finds this failure in the logs.
   const description = error.requestId
-    ? `${base} Reference: ${error.requestId}`
+    ? i18n.t('errorToast.withReference', { message: base, requestId: error.requestId })
     : base;
   const title = i18n.t(`errorToast.${titleKey}`);
 
