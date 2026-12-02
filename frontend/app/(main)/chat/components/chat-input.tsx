@@ -22,13 +22,9 @@ import {
   getAppliedReasoningEffortLabel,
   getReasoningEffortLabel,
 } from '@/chat/components/chat-panel/expansion-panels/model-selector/model-selector-panel';
-import {
-  SelectedCollections,
-  useCoarsePointer,
-} from '@/chat/components/selected-collections';
-import {
-  useCompareAvailable,
-} from '@/chat/compare/components/compare-picker-toggle';
+import { useCoarsePointer } from '@/chat/components/selected-collections';
+import { removeSelectedToolGroup, useSelectedToolGroups } from '@/chat/components/selected-tool-chips';
+import { useCompareAvailable } from '@/chat/compare/components/compare-picker-toggle';
 import { useCompareStore } from '@/chat/compare/compare-store';
 import { MAX_COMPARE_MODELS } from '@/chat/compare/types';
 import { resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
@@ -59,7 +55,7 @@ import {
   getModelDefaultReasoningEffort,
   projectCapabilitiesKey,
 } from '@/chat/store';
-import { chatModelOptions, useAuthStore } from '@/config';
+import { chatModelOptions, SelectedFiltersRow, useAuthStore } from '@/config';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useScrollEdges } from '@/lib/hooks/use-scroll-edges';
 import { touchTarget, TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
@@ -1312,8 +1308,12 @@ export function ChatInput({
     t,
   ]);
 
-  const showSelectedCollectionsRow =
-    selectedCollections.length > 0 && !isCollectionsPanelOpen && !modeChromeOpen;
+  // Shown while a filter panel is open too, so what is chosen stays in view as it changes.
+  // The universal agent's hand-picked actions and MCP tools, shown beside the sources.
+  const selectedToolGroups = useSelectedToolGroups(
+    !isAgentChat && !isProjectChat && !isRegenerateMode && variant !== 'widget' && settings.queryMode === 'agent'
+  );
+  const showSelectedCollectionsRow = selectedCollections.length > 0 || selectedToolGroups.length > 0;
 
   /**
    * The apps button's dot says the sources or tools are narrowed. Sources shown as chips already say it, so the dot
@@ -2414,6 +2414,8 @@ export function ChatInput({
       ((usesScopedPanel && isAgentResourcesPanelOpen) ||
         (!usesScopedPanel && settings.queryMode === 'agent' && isCollectionsPanelOpen) ||
         (hubFilterQueryMode && isCollectionsPanelOpen)));
+  /** An inline filter panel keeps the chosen sources and tools in view above it; the model and strategy panels do not. */
+  const inlineFilterPanelOpen = inlinePanelOpen && !isModelPanelOpen && !(isAgentChat && isAgentStrategyPanelOpen);
   // A paste waiting in an empty box is what the next question is about.
   const fieldPlaceholder =
     wantsWorkspaceName &&
@@ -2477,9 +2479,16 @@ export function ChatInput({
     if (!modeChromeOpen && !isCollectionsPanelOpen && !isModelPanelOpen && !showUploadArea) return;
     function handleClickOutside(e: MouseEvent) {
       if (expansionViewMode === 'overlay') return;
-      // A dialog opened from a panel (an MCP server's key) is portaled outside the input; closing
-      // the panel on a click inside it would unmount the dialog under the person typing.
-      if ((e.target as Element | null)?.closest?.('[role="dialog"], [role="alertdialog"]')) return;
+      // A dialog or menu opened from a panel (an MCP server's key, a row's actions) is portaled outside
+      // the input; closing the panel on a click inside it would unmount what it opened.
+      if (
+        (e.target as Element | null)?.closest?.(
+          '[role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]'
+        )
+      )
+        return;
+      // While a modal opened from a panel is up, a click beside it only closes that modal.
+      if (document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) return;
 
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         dismissExpansionPanelsRef.current();
@@ -3092,23 +3101,29 @@ export function ChatInput({
 
       {/* Attachments ride inside the bar as the first row of the text column, 12px above the text: the selected
           sources and pastes on one rail. */}
-      {!inlinePanelOpen && (showSelectedCollectionsRow || pastedTextFiles.length > 0) && (
-        <SelectedCollections
+      {(inlineFilterPanelOpen ? showSelectedCollectionsRow : !inlinePanelOpen && (showSelectedCollectionsRow || pastedTextFiles.length > 0)) && (
+        <SelectedFiltersRow
           collections={showSelectedCollectionsRow ? selectedCollections : []}
           removable={!isRegenerateMode}
           onRemove={isRegenerateMode ? undefined : handleRemoveCollection}
+          selection={isRegenerateMode ? undefined : mentionSelection}
+          onSelectionChange={isRegenerateMode ? undefined : onMentionSelectionChange}
+          toolGroups={showSelectedCollectionsRow ? selectedToolGroups : []}
+          onRemoveToolGroup={removeSelectedToolGroup}
           onEmptied={() => composerRef.current?.focus()}
         >
-          {pastedTextFiles.map((file) => (
-            <PastedTextChip
-              key={file.id}
-              file={file}
-              onPreview={() => setTextPreviewFileId(file.id)}
-              onRemove={() => removeFile(file.id)}
-              onRetry={() => retryFile(file.id)}
-            />
-          ))}
-        </SelectedCollections>
+          {/* Pastes ride with the text, so they step aside with it. */}
+          {!inlinePanelOpen &&
+            pastedTextFiles.map((file) => (
+              <PastedTextChip
+                key={file.id}
+                file={file}
+                onPreview={() => setTextPreviewFileId(file.id)}
+                onRemove={() => removeFile(file.id)}
+                onRetry={() => retryFile(file.id)}
+              />
+            ))}
+        </SelectedFiltersRow>
       )}
 
       {/* Input or expansion panel (mutually exclusive) */}
@@ -3174,6 +3189,7 @@ export function ChatInput({
             onToggleView={handleToggleView}
             selection={composerFilters}
             onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}
+            onClose={dismissExpansionPanels}
           />
         </ChatInputExpansionPanel>
       ) : hubFilterQueryMode && isCollectionsPanelOpen && expansionViewMode === 'inline' ? (
@@ -3188,6 +3204,7 @@ export function ChatInput({
           <ConnectorsCollectionsPanel
             selection={composerFilters}
             onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}
+            onClose={dismissExpansionPanels}
             viewMode="inline"
             onToggleView={handleToggleView}
           />
@@ -3918,6 +3935,7 @@ export function ChatInput({
           onToggleView={handleToggleView}
           selection={composerFilters}
           onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}
+          onClose={dismissExpansionPanels}
         />
       ) : hubFilterQueryMode ? (
         <ConnectorsCollectionsPanel

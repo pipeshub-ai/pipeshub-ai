@@ -24,7 +24,6 @@ from app.ee.permission_sync.github_teams import (
     _permission_type_from_role,
 )
 from app.models.permission import EntityType, Permission, PermissionType
-
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,

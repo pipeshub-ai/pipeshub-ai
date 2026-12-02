@@ -8232,6 +8232,92 @@ describe('ConfigurationManager Controller', () => {
       })
     }
 
+    for (const [modelType, route] of [['llm', 'llm-health-check'], ['embedding', 'embedding-health-check']] as const) {
+      // The statuses the AI service really answers a model check with (health.py): 400 for a refusal, 502 for a provider
+      // fault, 504 for a timeout; llm adds 422 and 503 from the service's own validation and breaker.
+      const statuses = modelType === 'llm' ? [[400, 400], [422, 400], [502, 502], [503, 503], [504, 504]] : [[400, 400], [502, 502], [504, 504]]
+      for (const [pythonStatus, expected] of statuses as [number, number][]) {
+        it(`passes the AI service's ${pythonStatus} reason through for ${modelType} as a ${expected}`, async () => {
+          const reason = 'The gateway refused the test call because its usage limit has been reached. Gateway said: "budget exceeded: 100.0048 >= 100.0000 dollars"'
+          stubAiService((uri) =>
+            uri.endsWith(`/${route}`)
+              ? { statusCode: pythonStatus, data: { status: 'error', message: reason, details: { reason: 'budget exceeded' } } }
+              : { statusCode: 200, data: { status: 'healthy' } },
+          )
+          const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
+          const next = createMockNext()
+          const config = { provider: 'openAICompatible', configuration: { model: 'm', apiKey: 'k' } }
+
+          await handler(createMockRequest({ body: { [modelType]: [config] } }), createMockResponse(), next)
+
+          const error = next.firstCall.args[0]
+          expect(error.statusCode).to.equal(expected)
+          expect(error.message).to.equal(reason)
+        })
+      }
+    }
+
+    for (const [modelType, route] of [['llm', 'llm-health-check'], ['embedding', 'embedding-health-check']] as const) {
+      // The AI service's own authentication failing is a fault of ours: a 401 or 403 must reach the browser as neither
+      // (it would read as the admin's session ending) and must not show the service's text as the admin's problem.
+      for (const authStatus of [401, 403] as const) {
+        it(`never passes the AI service's own ${authStatus} to the browser as an auth error (${modelType})`, async () => {
+          stubAiService((uri) =>
+            uri.endsWith(`/${route}`)
+              ? { statusCode: authStatus, data: { detail: 'Not authenticated' } }
+              : { statusCode: 200, data: { status: 'healthy' } },
+          )
+          const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
+          const next = createMockNext()
+          const config = { provider: 'openai', configuration: { model: 'm', apiKey: 'k' } }
+
+          await handler(createMockRequest({ body: { [modelType]: [config] } }), createMockResponse(), next)
+
+          const error = next.firstCall.args[0]
+          expect(error.statusCode).to.equal(500)
+          expect(error.message).to.not.include('Not authenticated')
+        })
+      }
+
+      for (const proxyStatus of [502, 503, 504] as const) {
+        it(`does not show a proxy's ${proxyStatus} page as the reason (${modelType})`, async () => {
+          stubAiService((uri) =>
+            uri.endsWith(`/${route}`)
+              ? { statusCode: proxyStatus, data: 'upstream connect error or disconnect/reset before headers' }
+              : { statusCode: 200, data: { status: 'healthy' } },
+          )
+          const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
+          const next = createMockNext()
+          const config = { provider: 'openai', configuration: { model: 'm', apiKey: 'k' } }
+
+          await handler(createMockRequest({ body: { [modelType]: [config] } }), createMockResponse(), next)
+
+          const error = next.firstCall.args[0]
+          expect(error.statusCode).to.equal(500)
+          expect(error.message).to.not.include('upstream connect error')
+        })
+      }
+
+      it(`relays the model check's own error code beside the reason (${modelType})`, async () => {
+        const reason = 'The gateway refused the test call because its usage limit has been reached.'
+        stubAiService((uri) =>
+          uri.endsWith(`/${route}`)
+            ? { statusCode: 400, data: { status: 'error', message: reason, details: { error_code: 'budget_exceeded', reason: 'budget exceeded' } } }
+            : { statusCode: 200, data: { status: 'healthy' } },
+        )
+        const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
+        const next = createMockNext()
+        const config = { provider: 'openAICompatible', configuration: { model: 'm', apiKey: 'k' } }
+
+        await handler(createMockRequest({ body: { [modelType]: [config] } }), createMockResponse(), next)
+
+        const error = next.firstCall.args[0]
+        expect(error.message).to.equal(reason)
+        expect(error.metadata?.reasonCode).to.equal('budget_exceeded')
+        expect(error.metadata?.reason).to.equal('budget exceeded')
+      })
+    }
+
     it('does not call the endpoint check when only llm and embedding are saved', async () => {
       stubAiService(() => ({ statusCode: 200, data: { status: 'healthy' } }))
       const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)

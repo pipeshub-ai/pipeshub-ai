@@ -1174,11 +1174,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as e:
             logger.error(f"Could not release queued syncs at startup: {e}")
 
-        # After the drain: once a licence key is entered, it queues the full sync that lifts each limited connector.
+        # After the drain: once a licence key is entered, it queues the full sync that lifts each limited connector;
+        # when the licence lapses, it limits the connectors that copy access.
         from app.connectors.core.sync.licence_lift import watch_licence
 
         app.state.licence_watch_task = spawn_detached(
-            watch_licence(app_container.config_service(), graph_provider, logger), name="licence_watch"
+            watch_licence(app_container.config_service(), graph_provider, logger, data_store=data_store),
+            name="licence_watch",
         )
 
         # After the consumers, so the reconciler shares the event service (and
@@ -1429,7 +1431,7 @@ async def authenticate_requests(request: Request, call_next) -> JSONResponse:
         authenticated_request = await authMiddleware(request)
     except HTTPException as exc:
         mark_request_failure(request, exc)
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
     # A route's exception is logged and answered by http.request.end (request_log).
     return await call_next(authenticated_request)
 
