@@ -93,7 +93,6 @@ from app.modules.parse_engine.inspection import (
     inspect_facts,
     wants_inspection,
 )
-from app.modules.parsers.code_parser.lang_config import detect_language
 from app.modules.parsers.code_parser.routing import (
     CodeFileRoute,
     plan_code_file,
@@ -413,8 +412,6 @@ class EventProcessor:
 
         Generated, LFS-pointer and line-delimited files stay on the code path, which skips them with their reason."""
         if route is not Route.CODE or not is_repository_connector(connector) or is_document_name(record_name):
-            return False
-        if detect_language(record_name) is not None or (code_ext and detect_language(f"x.{code_ext}") is not None):
             return False
         data = content.encode("utf-8") if isinstance(content, str) else bytes(content)  # type: ignore[call-overload]
         plan = plan_code_file(record_name, event_data.get("filePath"), extension, data, repository_file=True)
@@ -3106,7 +3103,7 @@ class EventProcessor:
                 file_content = await self._redact_code_secrets(doc, record_name, file_content)
 
             route = dispatch.route if dispatch is not None else None
-            if dispatch is not None and needs_preparing(dispatch.file_type):
+            if dispatch is not None and not lines_route and needs_preparing(dispatch.file_type):
                 # Ahead of both pipelines: the password check reads the file as it arrived, and
                 # each pipeline then parses the plain package or the decoded text.
                 prepared = await prepare_file(
@@ -3122,10 +3119,11 @@ class EventProcessor:
                     yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                     return
                 file_content, extension, mime_type = prepared.content, prepared.extension, prepared.mime_type
-            elif route in _TEXT_ROUTES and file_types.is_bounded_text(code_ext) and file_content:
+            elif route in _TEXT_ROUTES and not lines_route and file_types.is_bounded_text(code_ext) and file_content:
                 # A .log/.cfg read as text (the text path, Markdown, the code parser) has the same
                 # cap, so its embedding cost is bounded. One whose content is a PDF, an image, JSON
-                # and so on reaches its own parser with its own bytes; the hard limit bounds it.
+                # and so on reaches its own parser with its own bytes; the hard limit bounds it. A repository file read as
+                # lines is kept whole (its line numbers are the file's) and held to the code size limit below instead.
                 file_content, _truncated = await bound_text(file_content)
 
             if self._reads_as_lines(connector or doc.get("connectorName"), route, record_name, code_ext, extension, event_data, file_content):
