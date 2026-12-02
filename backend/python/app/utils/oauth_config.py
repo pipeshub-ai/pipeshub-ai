@@ -6,7 +6,11 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional  # noqa: UP035 - keep aliases for legacy callers
 from urllib.parse import quote, urlparse
 
-from app.config.configuration_service import NO_CHANGE, ConfigurationService
+from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigurationService,
+    update_config_changed,
+)
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthConfig,
     OAuthStoreUnavailableError,
@@ -663,7 +667,8 @@ async def remove_personal_oauth_apps(config_service: ConfigurationService, org_i
             dropped = len(apps) - len(kept)
             return kept if dropped else NO_CHANGE
 
-        if not await config_service.update_config(key, drop_theirs, default=[]):
+        # False with nothing dropped: the list holds none of theirs.
+        if not await update_config_changed(config_service, key, drop_theirs, default=[]) and dropped:
             raise RuntimeError(f"Could not save {key} without the deleted user's OAuth apps")
         removed += dropped
     return removed

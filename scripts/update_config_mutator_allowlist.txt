@@ -4,16 +4,12 @@
 backend/python/app/agents/mcp/logo.py::save_logo: the logo is a new upload from the request; it replaces the stored one
 backend/python/app/agents/openapi/store.py::ApiToolsetStore.save_oauth_client: the OAuth client entered by the admin replaces the stored one
 backend/python/app/agents/toolset_store.py::save_personal_instance: the owner pointer (a fixed value for the instance id); the instance record itself is saved against the record the edit was read from (`replaces`)
-backend/python/app/api/routes/mcp_servers.py::handle_oauth_callback: a completed sign-in: the new grant replaces whatever credential was stored
-backend/python/app/api/routes/toolsets.py::authenticate_agent_toolset: the submitted agent credentials replace the stored ones (a sign-in, not an edit of them)
-backend/python/app/api/routes/toolsets.py::authenticate_toolset_instance: the user's submitted credentials replace the stored ones (a sign-in, not an edit of them)
 backend/python/app/connectors/api/router.py::_save_oauth_configs: only the explicit replacement of an unreadable list (the grant is checked by update_config); a readable list is saved with write_config_if_unchanged against its snapshot
 backend/python/app/connectors/api/router.py::create_connector_instance: creates the config of a connector id that is new in this request
 backend/python/app/connectors/core/base/user_access.py::mark_removed: a removal marker for a moment in time: a new key, never edited
 backend/python/app/connectors/core/base/user_access.py::save_connection: a user's new connection; save_connection checks the removal marker after the write
 backend/python/app/connectors/core/base/user_access.py::save_invite: an invite record replaced whole by the invite flow
 backend/python/app/connectors/core/base/user_access.py::save_members: the member list as listed by the source this run; the latest listing replaces the previous one
-backend/python/app/connectors/services/connector_intents.py::ConnectorIntentStore.record: an intent record per id, replaced whole by its one writer
 backend/python/app/connectors/services/flat_storage_migration.py::FlatStorageMigration._finish_pass: the run's own progress, written right after the lease was refreshed (a holder that lost the lease returns before writing)
 backend/python/app/connectors/services/flat_storage_migration.py::FlatStorageMigration.run_org: the run's own progress, written right after the lease was refreshed (a holder that lost the lease returns before writing)
 backend/python/app/connectors/services/trash_purge.py::TrashPurger._save_outbox: the purger's own state, written right after the lease was refreshed (a holder that lost the lease raises before writing)
@@ -46,6 +42,22 @@ backend/python/app/config/configuration_service.py::update_config_changed: forwa
 backend/python/app/sources/external/databricks/databricks.py::DatabricksDataSource.serving_endpoints_update_config: the vendor SDK's own serving-endpoint API call, not the configuration service
 backend/python/app/connectors/core/base/token_service/oauth_service.py::OAuthProvider.refresh_access_token: the mutator is credentials_mutator (token_service/refresh_store.py), which applies the credentials only to a record that holds the refresh token this refresh used
 backend/python/app/connectors/core/base/token_service/oauth_service.py::OAuthProvider.start_authorization: a sign-in starting records its session in the user's record, creating it for a first sign-in
-backend/python/app/connectors/core/base/token_service/oauth_service.py::OAuthProvider.handle_callback: a sign-in completing records its grant in the user's record, creating it when none exists (a new grant)
 backend/python/app/connectors/core/base/user_access.py::create_link: a connect link is added to the user's link record, which a first link creates
 backend/python/app/utils/llm_api_mode_store.py::LLMApiModeStore.record: one learned fact merged into the stored map, which the first fact creates
+backend/python/app/connectors/core/base/token_service/oauth_service.py::OAuthProvider._save_sign_in.write: a sign-in completing records its grant in the user's record, creating it when none exists (a new grant); the rest of a stored record is kept
+backend/python/app/connectors/core/base/content_cache/learned.py::save: the account's learned rates, recomputed in full by the process that measured them; a lost write is learned again
+backend/python/app/connectors/core/base/content_cache/source_choice.py::OwedLedger.write: the owed snapshot of a repository, written whole only by its owning connector (checked by _owns)
+backend/python/app/connectors/core/registry/folder_id_scope.py::_saved: the folder scope's the connector's own sync state, written whole by the one sync of that connector
+backend/python/app/connectors/sources/box/connector.py::_keep_service_account_id: the app's own Box id as Box reported it this run: the latest answer replaces the previous one
+backend/python/app/connectors/sources/box/connector.py::BoxConnector._note_hold_told: a marker of the connector's own sync state, written whole by the one sync of that connector
+backend/python/app/connectors/sources/box/connector.py::BoxConnector.full_sync_unlinked: a marker of the connector's own sync state, written whole by the one sync of that connector
+backend/python/app/connectors/sources/box/events.py::EventReconciler.save: the pending event marks, the connector's own sync state, written whole by the one sync of that connector
+backend/python/app/connectors/sources/box/governor.py::BudgetLedger.write: this process's own budget entry (the key names the process id); no other writer
+backend/python/app/connectors/sources/box/state.py::WalkState.save_checkpoint: the walk checkpoint, the connector's own sync state, written whole by the one sync of that connector
+backend/python/app/connectors/sources/box/state.py::WalkState.save_marks: the walk marks, the connector's own sync state, written whole by the one sync of that connector
+backend/python/app/connectors/sources/box/state.py::WalkState.save_owner_scope: the found owners, the connector's own sync state, written whole by the one sync of that connector
+backend/python/app/connectors/sources/slack/common/full_sync_keep.py::SlackFullSyncKeepMixin._write_pending_threads: a channel's pending threads, the connector's own sync state, written whole by the one sync of that connector
+backend/python/app/harness/credentials/legacy_records.py::LegacyCredentialRecords._replace: the record its callers computed from the stored one under the same key; an unreadable value or a lost race passes through as 503 / 409
+backend/python/app/harness/credentials/migration.py::CredentialBindingMigration._restore_old_path: the vault's current material restored to the old path; the vault is the source of truth
+backend/python/app/harness/repositories.py::CacheStatusPublisher.publish: a status snapshot of the repository cache, published whole
+backend/python/app/harness/supply_chain/revocations.py::RevocationRefresher._fetched: a signed revocation document that passed verification replaces the stored copy

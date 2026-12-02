@@ -907,12 +907,14 @@ class ToolsetTokenRefreshService:
                     raise CredentialRemovedError(f"The toolset credential at {config_path} was removed while it was being refreshed")
                 stored = current.get("credentials") or {}
                 if token_pair(stored) == (new_token.access_token, new_token.refresh_token):
+                    superseded["settled"] = True
                     return NO_CHANGE  # an earlier write of this refresh holds them
                 if token_pair(stored) != token_pair(read_credentials):
                     # Written since this refresh read them: a sign-in (with or without a refresh token) or a sign-out.
                     if not stored.get("access_token"):
                         raise CredentialRemovedError(f"The toolset credential at {config_path} was signed out while it was being refreshed")
                     superseded["credentials"] = stored
+                    superseded["settled"] = True
                     return NO_CHANGE
                 return {**current, "credentials": new_token.to_dict(), "updatedAt": get_epoch_timestamp_in_ms()}
 
@@ -922,8 +924,11 @@ class ToolsetTokenRefreshService:
                     await asyncio.sleep(0.1)
 
                 try:
-                    success = await self.configuration_service.update_config(config_path, store)
-                    if superseded:
+                    # Settled without a write: this refresh's copy, or newer credentials, are stored already.
+                    success = await update_config_changed(self.configuration_service, config_path, store) or bool(
+                        superseded.get("settled")
+                    )
+                    if "credentials" in superseded:
                         refresh.reason = "superseded"
                         self._invalid_refresh_failures.pop(config_path, None)
                         return OAuthToken.from_dict(superseded["credentials"])

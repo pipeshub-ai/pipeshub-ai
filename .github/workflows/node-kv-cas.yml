@@ -76,7 +76,7 @@ jobs:
           sudo apt-get install -y -qq postgresql-18 postgresql-18-pgvector
           sudo systemctl stop postgresql || true
           python -m venv "$RUNNER_TEMP/migrate-venv"
-          "$RUNNER_TEMP/migrate-venv/bin/pip" install -r backend/db/requirements.txt
+          "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
 
       - name: Install dependencies
         working-directory: backend/nodejs/apps

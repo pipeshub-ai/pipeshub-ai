@@ -67,7 +67,9 @@ describe('writes of secret-bearing keys go through updateConfig', () => {
     expect(scanSource(`${marked}await recordStore.set('/services/smtp', 1)`, 'src/x.ts')).to.have.length(1);
   });
 
-  it('matches its baseline: no new write, and no listed site that is gone', () => {
+  it('matches its baseline: no new write, and no listed site that is gone', function () {
+    // Parses every source file: well past the default 10 s on a loaded CI runner with coverage on.
+    this.timeout(120000);
     const root = path.resolve(__dirname, '../../src');
     const baseline = new Set(
       fs

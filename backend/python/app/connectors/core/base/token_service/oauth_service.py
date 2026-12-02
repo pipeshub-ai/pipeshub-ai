@@ -708,9 +708,10 @@ class OAuthProvider:
     async def _mark_code_used(self, oauth_data: dict) -> None:
         """After a failed exchange or save: record the code as used, keeping the credentials that are stored now (never
         this sign-in's, and never an older copy over a refresh's). Best effort: the code's claim already stops a replay."""
-        async def write() -> bool:
-            return await self.configuration_service.update_config(
-                self.credentials_path, lambda current: {**(current if isinstance(current, dict) else {}), "oauth": oauth_data},
+        async def write() -> None:
+            await self.configuration_service.update_config(
+                # A record removed meanwhile stays removed: marking its code used must not recreate it.
+                self.credentials_path, lambda current: {**current, "oauth": oauth_data} if isinstance(current, dict) else NO_CHANGE,
             )
 
         with contextlib.suppress(Exception):

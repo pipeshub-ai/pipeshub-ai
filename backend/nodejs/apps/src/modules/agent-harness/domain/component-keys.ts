@@ -189,7 +189,9 @@ export function openComponentDocument(
     return ring.decryptDetailed(ciphertext);
   } catch (error) {
     // The cipher answers a value its keys cannot open as SecretUnavailable.
-    if (!(error instanceof DecryptionError || error instanceof SecretUnavailable))
+    if (!(
+      error instanceof DecryptionError || error instanceof SecretUnavailable
+    ))
       throw error;
     throw Object.assign(
       new ComponentDocumentForeignKey(component, documentPath),

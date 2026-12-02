@@ -89,6 +89,7 @@ from app.config.configuration_service import (
     ConfigurationService,
     delete_config_confirmed,
     start_over_unless_readable,
+    update_config_changed,
 )
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
@@ -10689,9 +10690,10 @@ async def _create_or_update_oauth_config(
             attempted_app_ids.append(target_app_id)
         return oauth_configs
 
-    # The store reports a failed write by returning False.
-    if not await config_service.update_config(oauth_config_path, _apply, default=[]):
-        logger.error(f"Failed to save OAuth config for connector {connector_type}")
+    # False: nothing to save (the app to update is gone), or the store refused the write without raising.
+    if not await update_config_changed(config_service, oauth_config_path, _apply, default=[]):
+        if saved_app_id:
+            logger.error(f"Failed to save OAuth config for connector {connector_type}")
         return None
     if saved_app_id:
         logger.info(f"Successfully saved OAuth config for connector {connector_type}")

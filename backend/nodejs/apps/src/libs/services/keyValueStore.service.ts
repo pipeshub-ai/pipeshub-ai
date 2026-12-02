@@ -1,6 +1,9 @@
 import { Logger } from './logger.service';
 import { IKVStoreConnection } from '../types/keyValueStore.types';
-import { DistributedKeyValueStore, WriteGuard } from '../keyValueStore/keyValueStore';
+import {
+  DistributedKeyValueStore,
+  WriteGuard,
+} from '../keyValueStore/keyValueStore';
 import type { EtcdAuthAdmin } from '../keyValueStore/etcd-auth';
 import { KeyValueStoreFactory } from '../keyValueStore/keyValueStoreFactory';
 import { OutageGuardedKeyValueStore } from '../keyValueStore/outageGuard';
@@ -259,7 +262,8 @@ export class KeyValueStoreService implements IKVStoreConnection {
       if (current !== null) this.refuseOverwrite(key);
       if (await this.store.compareAndSet(key, current, value, guard)) break;
       guard = await this.fenceGuard(key); // a fence moved to another key refuses here (KeyFenced)
-      if (guard === undefined || attempt >= GUARDED_ATTEMPTS) throw new ConfigConflict(key);
+      if (guard === undefined || attempt >= GUARDED_ATTEMPTS)
+        throw new ConfigConflict(key);
     }
     await this.publishCacheInvalidation(key);
   }
@@ -293,15 +297,24 @@ export class KeyValueStoreService implements IKVStoreConnection {
    * install's (libs/secrets/keyFence.ts). Answers the fence as a write guard for the store call, so the fence is
    * compared in the same operation as the write. Plain keys are not fenced (undefined).
    */
-  private async fenceGuard(key: string): Promise<WriteGuard<unknown> | undefined> {
+  private async fenceGuard(
+    key: string,
+  ): Promise<WriteGuard<unknown> | undefined> {
     if (!isSecretBearing(key)) return undefined;
     return assertKeyFence((k) => this.store.getKey(k));
   }
 
   /** Writes a plain, expiring value (a lease); never a stored secret. */
-  async setWithExpiry(key: string, value: string, ttlSeconds: number): Promise<void> {
+  async setWithExpiry(
+    key: string,
+    value: string,
+    ttlSeconds: number,
+  ): Promise<void> {
     checkKeyName(key);
-    if (isSecretBearing(key)) throw new Error(`${key} holds secrets: it is never written with an expiry`);
+    if (isSecretBearing(key))
+      throw new Error(
+        `${key} holds secrets: it is never written with an expiry`,
+      );
     await this.ensureConnection();
     await this.store.setWithExpiry(key, value, ttlSeconds);
   }
@@ -335,7 +348,8 @@ export class KeyValueStoreService implements IKVStoreConnection {
       if (current === null) return;
       if (await this.store.compareAndDelete(key, current, guard)) break;
       guard = await this.fenceGuard(key);
-      if (guard === undefined || attempt >= GUARDED_ATTEMPTS) throw new ConfigConflict(key);
+      if (guard === undefined || attempt >= GUARDED_ATTEMPTS)
+        throw new ConfigConflict(key);
     }
     await this.publishCacheInvalidation(key);
   }
@@ -418,7 +432,12 @@ export class KeyValueStoreService implements IKVStoreConnection {
           : encoded;
       success = await this.store.compareAndSet(key, kept, next, guard);
     } else {
-      success = await this.store.compareAndSet(key, expectedValue, encoded, guard);
+      success = await this.store.compareAndSet(
+        key,
+        expectedValue,
+        encoded,
+        guard,
+      );
       if (!success && typeof expectedValue === 'string') {
         // The caller expects what `get` returned; the store may keep it in the older quoted form. One retry against the kept form
         // when it reads as the expected value: the store's compare is still the atomic check.

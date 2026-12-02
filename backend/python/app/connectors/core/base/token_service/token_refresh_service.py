@@ -12,7 +12,11 @@ from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
-from app.config.configuration_service import NO_CHANGE, ConfigurationService
+from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigurationService,
+    update_config_changed,
+)
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthToken,
@@ -1047,18 +1051,21 @@ class TokenRefreshService:
                 raise CredentialRemovedError(f"Connector {connector_id} was removed while its token was being refreshed")
             stored = current.get('credentials')
             if self._credentials_match(stored, new_token):
+                newer["settled"] = True
                 return NO_CHANGE  # an earlier write of this refresh holds them
             if token_pair(stored) != token_pair(read_credentials):
                 # Written since this refresh read them: a sign-in (with or without a refresh token) or a sign-out.
                 if not isinstance(stored, dict) or not stored.get('access_token'):
                     raise CredentialRemovedError(f"Connector {connector_id} was signed out while its token was being refreshed")
                 newer["credentials"] = stored
+                newer["settled"] = True
                 return NO_CHANGE
             return {**current, 'credentials': new_token.to_dict()}
 
         for attempt in range(1, CREDENTIAL_SAVE_ATTEMPTS + 1):
             try:
-                stored = await self.configuration_service.update_config(config_key, store)
+                # Settled without a write: this refresh's copy, or newer credentials, are stored already.
+                stored = await update_config_changed(self.configuration_service, config_key, store) or bool(newer.get("settled"))
             except (CredentialRemovedError, SecretUnavailable):
                 raise
             except Exception as e:
@@ -1072,7 +1079,7 @@ class TokenRefreshService:
                 if attempt < CREDENTIAL_SAVE_ATTEMPTS:
                     await asyncio.sleep(CREDENTIAL_SAVE_RETRY_DELAY_SECONDS * attempt)
                 continue
-            if newer:
+            if "credentials" in newer:
                 self.logger.info("Newer credentials were stored while refreshing; keeping them")
                 return OAuthToken.from_dict(newer["credentials"])
             self.logger.debug("Stored the refreshed credentials")

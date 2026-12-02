@@ -17,7 +17,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
-from app.config.configuration_service import ConfigStoreUnavailable, ConfigurationService
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.connectors.api import router as routes
 from app.connectors.core.constants import ConnectorStateKeys
 from app.utils.user_lookup import await_or_503
