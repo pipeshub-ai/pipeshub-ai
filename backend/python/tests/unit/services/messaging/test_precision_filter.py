@@ -138,6 +138,7 @@ class TestPostgres:
         consumer._handbacks = {}
         consumer._handback_log = {}
         consumer._opened = {}
+        consumer._refunding = set()
         consumer._parse_for_sink = AsyncMock(return_value=_message() if message else None)
         return consumer
 
@@ -182,6 +183,7 @@ class TestPostgresFlipHandBack:
         consumer._handbacks = {}
         consumer._handback_log = {}
         consumer._opened = {}
+        consumer._refunding = set()
         consumer.queue = MagicMock(nack=AsyncMock(), ack=AsyncMock())
         consumer._process = AsyncMock(side_effect=PrecisionFlip("the index holds int8-w", delay_s=60.0))
         consumer._abandon = AsyncMock()
