@@ -831,8 +831,11 @@ def _fireworks_base_url(endpoint: object) -> str:
     if not isinstance(endpoint, str) or not endpoint.strip():
         return FIREWORKS_BASE_URL
     value = endpoint.strip().rstrip("/")
-    parsed = urlparse(value)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    try:
+        parsed = urlparse(value)
+    except ValueError:  # e.g. an unclosed IPv6 bracket: a mistake like a scheme-less value, not a reason to fail the build
+        parsed = None
+    if parsed is None or parsed.scheme not in ("http", "https") or not parsed.netloc:
         logger.warning(
             "Fireworks embedding endpoint %r is not an http(s) URL; using %s. Set it to a full URL such as %s",
             value, FIREWORKS_BASE_URL, FIREWORKS_BASE_URL,

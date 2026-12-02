@@ -7,12 +7,11 @@
 - the stock endpoint value gives api.fireworks.ai/inference/v1/ as before;
 - odd stored values (empty, None, a /embeddings suffix, the bare host): recorded (base vs head) for the report.
 """
-# ruff: noqa: ANN001, ANN201, S101
+# ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
-import json
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -27,7 +26,7 @@ def _model(provider, endpoint, **extra):
 def _outcome(fn):
     try:
         return ("ok", fn())
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return ("err", type(exc).__name__)
 
 

@@ -94,7 +94,9 @@ from app.modules.indexing.parse_now_marker import (
 from app.modules.indexing.rate_limit_deferral import (
     DEFERRED_UNTIL_FIELD,
     RATE_LIMITED_SINCE_MS_FIELD,
+    ConnectorPauseGate,
     cleared_deferral,
+    connector_pause_requested,
     deferral_updates,
     handback_delay_s,
     handback_wait_ms,
@@ -139,6 +141,7 @@ from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
+    is_budget_refusal,
     is_record_deleted,
 )
 from app.services.messaging.interface.producer import IMessagingProducer
@@ -391,6 +394,8 @@ class RecordEventHandler(BaseEventService):
         # Edge-build requests failed since the last one that went through. An
         # outage fails one per code file; one traceback says it (O-12).
         self._edge_request_failures = 0
+        # Connectors whose source paused all their records (see rate_limit_deferral).
+        self._connector_pauses = ConnectorPauseGate(logger)
         # The file types an admin turned off, and when they were read.
         self._disabled_types: tuple[frozenset[str], float] | None = None
         # The producer's client is bound to the loop that created it — the main
@@ -404,6 +409,16 @@ class RecordEventHandler(BaseEventService):
             )
         except RuntimeError:
             self._producer_loop = None
+
+    def _start_event(
+        self, event_data: dict, spool_handle: SpoolHandle | None
+    ) -> AsyncGenerator[PipelineEvent, None]:
+        """``EventProcessor.on_event`` for one record. The spool file, when the download was large, is an argument of its
+        own and never part of ``event_data`` (whose payload is serialised and republished); a record with no file
+        calls it exactly as before."""
+        if spool_handle is None:
+            return self.event_processor.on_event(event_data)
+        return self.event_processor.on_event(event_data, spool_handle=spool_handle)
 
     async def _refuse_too_large(self, record_id: str, extension: object) -> None:
         await self.__update_document_status(
@@ -1143,7 +1158,7 @@ class RecordEventHandler(BaseEventService):
         return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
 
     def _rate_limited_too_long(
-        self, record_id: str, record: dict | None, wait_s: float, *, refused: bool = False
+        self, record_id: str, record: dict | None, wait_s: float, *, budget: bool = False, refused: bool = False
     ) -> ProviderRateLimitedTooLongError | None:
         """The error that ends the record when one more hand-back for ``wait_s`` would carry it past ``RATE_LIMIT_MAX_WAIT_S`` of
         wall time since its first hand-back; None while it is within the limit (or has never been handed back)."""
@@ -1158,6 +1173,12 @@ class RecordEventHandler(BaseEventService):
             f"Record {record_id} has been rate-limited by its model provider for {elapsed_s / 3600.0:.1f} h "
             f"(limit {hours:g} h): failing it"
         )
+        if budget:
+            return ProviderRateLimitedTooLongError(
+                f"The model budget stayed spent for over {hours:g} hours, so PipesHub stopped trying. "
+                f"Raise the limit or wait for it to reset, then reindex the file.",
+                doc_id=record_id,
+            )
         return ProviderRateLimitedTooLongError(
             (
                 f"The model provider was not available for this file for over {hours:g} hours, so PipesHub stopped trying. "
@@ -1638,10 +1659,34 @@ class RecordEventHandler(BaseEventService):
         longer than allowed while its connector got nothing indexed, FAILED.
         False leaves ``exc`` to the ordinary retry
         path. See ``app/modules/indexing/rate_limit_deferral.py``.
+
+        A 429 that said its wait holds for the whole connector pauses the
+        connector too, once the record is stored waiting: its other records are
+        then put back in line without a fetch until the pause ends.
         """
         retry_after = rate_limit_retry_after(exc)
         if retry_after is None:
             return False
+        handled = await self._defer_for_rate_limit(retry_after, record_id=record_id, record=record, source=source)
+        if handled == "queued" and connector_pause_requested(exc):
+            self._connector_pauses.pause(record["connectorId"], retry_after, get_epoch_timestamp_in_ms())
+        return handled is not None
+
+    async def _defer_for_rate_limit(
+        self,
+        retry_after: float,
+        *,
+        record_id: str,
+        record: dict,
+        source: str | None,
+        quiet: bool = False,
+    ) -> str | None:
+        """Leave the record QUEUED for ``retry_after`` seconds ("queued"), or FAILED once it has
+        waited too long ("failed"). None when it could not be put back in line.
+
+        ``quiet``: the wait is a known pause of the record's connector, so its lines
+        are DEBUG; the pause itself is logged once by ``ConnectorPauseGate``.
+        """
         max_total = messaging_env.rate_limit_defer_max_seconds
         # The stranded sweep is what sends a deferred record again; with it off
         # (or a record it does not look at) a deferral would never end.
@@ -1651,7 +1696,7 @@ class RecordEventHandler(BaseEventService):
             or record.get("origin") != OriginTypes.CONNECTOR.value
             or not record.get("connectorId")
         ):
-            return False
+            return None
 
         now = get_epoch_timestamp_in_ms()
         plan = plan_deferral(record, retry_after, now_ms=now, max_total_seconds=max_total)
@@ -1676,14 +1721,14 @@ class RecordEventHandler(BaseEventService):
                     extraction_status=ProgressStatus.FAILED.value,
                     reason=reason,
                 ) is None:
-                    return False
+                    return None
                 self.logger.warning(
                     "Record %s failed: its source has rate-limited it since %s and "
                     "would not serve it before %s",
                     record_id, plan.since_ms, plan.not_before_ms,
                 )
                 await self._trigger_next_queued_duplicate(record_id, record.get("virtualRecordId"))
-                return True
+                return "failed"
 
             reason = rate_limited_will_retry(source, plan.not_before_ms, now)
             if not await graph.update_node(
@@ -1691,19 +1736,21 @@ class RecordEventHandler(BaseEventService):
                 CollectionNames.RECORDS.value,
                 deferral_updates(plan, reason=reason, record=record, now_ms=now),
             ):
-                return False
+                return None
         except Exception as write_exc:
             self.logger.warning(
                 "Could not put rate-limited record %s back in line, so it takes the "
                 "ordinary retry path: %s", record_id, write_exc,
             )
-            return False
-        self.logger.info(
+            return None
+        self.logger.log(
+            logging.DEBUG if quiet else logging.INFO,
             "Record %s is rate-limited by its source for %.0fs; it waits QUEUED "
             "and is sent again after %s",
             record_id, retry_after, plan.not_before_ms,
         )
-        return True
+        note(outcome="skipped", reason="rate_limited", end_level=logging.DEBUG if quiet else None)
+        return "queued"
 
     async def _connector_indexed_since(self, connector_id: str, since_ms: int) -> bool:
         """Whether a record of the connector finished indexing after ``since_ms``.
@@ -3135,6 +3182,22 @@ class RecordEventHandler(BaseEventService):
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return
 
+            # The source paused the whole connector: a record it would stream is put back in line
+            # before it takes a download place. A reader waiting on it (parse now, enrichment) still asks.
+            connector_id = record.get("connectorId")
+            paused_s = (
+                None if resuming_enrichment or parse_now or not connector_id or (payload and payload.get("signedUrl"))
+                else self._connector_pauses.hold(connector_id, get_epoch_timestamp_in_ms())
+            )
+            if paused_s is not None and await self._defer_for_rate_limit(
+                paused_s, record_id=record_id, record=record, source=source_name, quiet=True,
+            ) is not None:
+                self._connector_pauses.count_held(connector_id)
+                record = None
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                return
+
             # Always: the consumer holds a record that would sit on its file
             # waiting for a parse slot back until it is not downloaded yet.
             yield PipelineEvent(
@@ -3184,12 +3247,15 @@ class RecordEventHandler(BaseEventService):
                     )
                 else:
                     if isinstance(response, SpoolHandle):
+                        # The file stays on disk: the parse is given the handle, next to (not inside) the payload, which is
+                        # serialised and republished. A parser that cannot read a file reads it into bytes itself.
                         spool_handle = response
-                        # Until the parsers read a file, the parse holds one copy; the download itself held none.
-                        response = await asyncio.to_thread(spool_handle.read_bytes)
-                    payload["buffer"] = response
-                    note(size_bytes=len(response))
-                    on_event_gen = self.event_processor.on_event(event_data_for_processor)
+                        response = None
+                        note(size_bytes=spool_handle.size)
+                    else:
+                        payload["buffer"] = response
+                        note(size_bytes=len(response))
+                    on_event_gen = self._start_event(event_data_for_processor, spool_handle)
                     try:
                         async for event in on_event_gen:
                             if event.event == IndexingEvent.PARSING_COMPLETE:
@@ -3256,15 +3322,18 @@ class RecordEventHandler(BaseEventService):
                         await self._end_rate_limit_wait(record_id)
 
                     if spool_handle is not None and response["data"] is spool_handle:
-                        response["data"] = await asyncio.to_thread(spool_handle.read_bytes)
-                    event_data_for_processor["payload"]["buffer"] = response["data"]
-                    if isinstance(response["data"], (bytes, bytearray)):
-                        note(size_bytes=len(response["data"]))
+                        # As on the signed-URL path: the handle goes to the parse, never into the payload.
+                        response["data"] = None
+                        note(size_bytes=spool_handle.size)
+                    else:
+                        event_data_for_processor["payload"]["buffer"] = response["data"]
+                        if isinstance(response["data"], (bytes, bytearray)):
+                            note(size_bytes=len(response["data"]))
 
                     # Yield events from the event processor.
                     # Explicitly aclose() the generator so its frame (which holds the large
                     # file bytes) is released immediately — not deferred to async-GC.
-                    on_event_gen = self.event_processor.on_event(event_data_for_processor)
+                    on_event_gen = self._start_event(event_data_for_processor, spool_handle)
                     try:
                         async for event in on_event_gen:
                             if event.event == IndexingEvent.PARSING_COMPLETE:
@@ -3340,7 +3409,7 @@ class RecordEventHandler(BaseEventService):
             if (wait := provider_rate_limit_wait(ie)) is not None:
                 # One draw of the jitter, used for the limit check and the stored deadline alike.
                 delay = handback_delay_s(wait, self._rate_limited_since_ms(record), self._handback_clock_ms(record))
-                too_long = self._rate_limited_too_long(record_id, record, delay)
+                too_long = self._rate_limited_too_long(record_id, record, delay, budget=is_budget_refusal(ie))
                 if too_long is not None:
                     last_exception, error_msg = too_long, str(too_long)
                     raise too_long from ie
@@ -3398,7 +3467,7 @@ class RecordEventHandler(BaseEventService):
                 # time the record has spent rate-limited passes the limit.
                 # One draw of the jitter, used for the limit check and the stored deadline alike.
                 delay = handback_delay_s(wait, self._rate_limited_since_ms(record), self._handback_clock_ms(record))
-                too_long = self._rate_limited_too_long(record_id, record, delay)
+                too_long = self._rate_limited_too_long(record_id, record, delay, budget=is_budget_refusal(e))
                 if too_long is not None:
                     last_exception, error_msg = too_long, str(too_long)
                     raise too_long from e

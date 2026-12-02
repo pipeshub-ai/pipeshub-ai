@@ -334,6 +334,11 @@ class TestStoredFireworksEndpointsKeepWorking:  # values that were ignored until
         config = {"isDefault": True, "configuration": {"model": "m", "apiKey": "k", "endpoint": stored}}
         assert str(get_embedding_model("fireworks", config).client.base_url) == self.STOCK
 
+    @pytest.mark.parametrize("stored", ["http://[abc", "https://[::1", "http://[bad]/x"])
+    def test_a_value_that_does_not_parse_as_a_url_falls_back_to_the_stock_endpoint(self, stored: str) -> None:
+        config = {"isDefault": True, "configuration": {"model": "m", "apiKey": "k", "endpoint": stored}}
+        assert str(get_embedding_model("fireworks", config).client.base_url) == self.STOCK
+
     @pytest.mark.parametrize(
         "stored",
         [

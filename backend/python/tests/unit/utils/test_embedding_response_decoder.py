@@ -142,6 +142,7 @@ class _LoopWatch:
         self._stop = True
 
 
+@pytest.mark.perf       # a wall-clock stall against a CPU-time control: a descheduled worker moves one and not the other
 async def test_the_loop_stays_responsive_while_a_float_body_is_decoded() -> None:
     """A 50 x 3072 float reply through the client: no stretch of 20 ms in which the loop could not run."""
     class BigFloats(FakeEmbeddingServer):
@@ -193,6 +194,7 @@ def test_decoding_50_float_vectors_costs_a_tenth_of_the_sdk_parse() -> None:
     assert ours <= sdk / 10, f"decode {ours * 1000:.1f} ms vs SDK {sdk * 1000:.1f} ms"
 
 
+@pytest.mark.perf       # a wall-clock stall against a CPU-time control: a descheduled worker moves one and not the other
 async def test_the_stall_of_a_production_batch_on_the_thread_path_is_a_fraction_of_the_sdk_parse() -> None:
     """The GIL limit (see the decoder docstring) pinned at the indexing batch shape, 50 x 3072 floats.
 

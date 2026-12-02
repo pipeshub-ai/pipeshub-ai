@@ -21,6 +21,7 @@ import { AuthMethodRow } from './components/auth-method-row';
 import { ConfigurePanel } from './components/configure-panel';
 import { SignInRemovalNotice } from './components/sign-in-removal-notice';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import {
   AuthMethodsApi,
   AuthConfigApi,
@@ -196,13 +197,8 @@ export default function AuthenticationPage() {
         description: t('workspace.authentication.toasts.saveSuccessDescription'),
         duration: 4000,
       });
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.authentication.toasts.saveError'),
-        description: t('message.tryAgain'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.authentication.toasts.saveError'));
     } finally {
       setIsSaving(false);
     }
