@@ -86,16 +86,13 @@ export function useChangeRole({
                     // The reason first, then what state the person is left in, then the reference.
                     const reason = getUserFacingErrorMessage(undoErr, '');
                     const requestId = isProcessedError(undoErr) ? undoErr.requestId : undefined;
+                    const told = [reason && asSentence(reason), stillNew].filter(Boolean).join(' ');
                     addToast({
                       variant: 'error',
                       title: t('workspace.users.actions.changeRoleUndoError', 'Could not restore the role'),
-                      description: [
-                        reason && asSentence(reason),
-                        stillNew,
-                        requestId && `Reference: ${requestId}`,
-                      ]
-                        .filter(Boolean)
-                        .join(' '),
+                      description: requestId
+                        ? t('errorToast.withReference', { message: told, requestId })
+                        : told,
                       duration: 8000,
                     });
                   }

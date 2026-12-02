@@ -77,6 +77,18 @@ const STATUS_OPTIONS = [
 // Page Component
 // ========================================
 
+/** The list a bulk action's selection belongs to: page, page size, search and filters. */
+type BulkListView = readonly unknown[];
+
+function currentBulkListView(): BulkListView {
+  const { page, limit, searchQuery, filters } = useUsersStore.getState();
+  return [page, limit, searchQuery, filters];
+}
+
+function isSameBulkListView(a: BulkListView, b: BulkListView): boolean {
+  return a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+}
+
 function UsersPageContent() {
   const { t } = useTranslation();
   const currentUser = useAuthStore((s) => s.user);
@@ -440,20 +452,25 @@ function UsersPageContent() {
    * how many went through, then who failed and the server's reason, grouped by
    * reason. A success toast first would be replaced at once (one toast shows
    * at a time). The people who failed stay selected, so a retry is one click.
+   * When the user moved to another page (or changed the search, filters or page
+   * size) while the action ran, the selection they made there is left alone:
+   * the failed people are not on that page.
    */
   const reportBulkResult = useCallback(
     (
       batch: User[],
+      startedOn: BulkListView,
       { succeeded, failed }: BulkResult,
       keys: { success: string; failure: string }
     ) => {
       // Nothing went through and nothing to report (every call was cancelled or
       // the session ended): no "0 users removed", and the selection stays.
       if (succeeded === 0 && failed.length === 0) return;
+      const sameView = isSameBulkListView(startedOn, currentBulkListView());
       const successLine = t(keys.success, { count: succeeded });
       if (failed.length === 0) {
         addToast({ variant: 'success', title: successLine, duration: 3000 });
-        setSelectedUsers(new Set());
+        if (sameView) setSelectedUsers(new Set());
         return;
       }
       const byUserId = new Map(batch.map((u) => [u.userId, u]));
@@ -468,6 +485,7 @@ function UsersPageContent() {
         description: succeeded > 0 ? `${asSentence(successLine)} ${failures}` : failures,
         duration: 10000,
       });
+      if (!sameView) return;
       setSelectedUsers(
         new Set(failed.map((f) => byUserId.get(f.id)?.id).filter((id): id is string => !!id))
       );
@@ -477,8 +495,9 @@ function UsersPageContent() {
 
   const handleBulkRemove = useCallback(async () => {
     const batch = selectedUsersList;
+    const startedOn = currentBulkListView();
     const result = await UsersApi.bulkRemoveUsers(batch.map((u) => u.userId));
-    reportBulkResult(batch, result, {
+    reportBulkResult(batch, startedOn, result, {
       success: 'workspace.users.bulk.removeSuccess',
       failure: 'workspace.users.bulk.removePartialError',
     });
@@ -487,8 +506,9 @@ function UsersPageContent() {
 
   const handleBulkResendInvite = useCallback(async () => {
     const batch = selectedUsersList;
+    const startedOn = currentBulkListView();
     const result = await UsersApi.bulkResendInvites(batch.map((u) => u.userId));
-    reportBulkResult(batch, result, {
+    reportBulkResult(batch, startedOn, result, {
       success: 'workspace.users.bulk.resendSuccess',
       failure: 'workspace.users.bulk.resendPartialError',
     });
@@ -518,8 +538,9 @@ function UsersPageContent() {
       return;
     }
     const batch = selectedUsersList;
+    const startedOn = currentBulkListView();
     const result = await UsersApi.bulkCancelInvites(batch.map((u) => u.userId));
-    reportBulkResult(batch, result, {
+    reportBulkResult(batch, startedOn, result, {
       success: 'workspace.users.bulk.cancelSuccess',
       failure: 'workspace.users.bulk.cancelPartialError',
     });

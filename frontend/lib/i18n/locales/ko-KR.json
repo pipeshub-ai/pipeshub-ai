@@ -2472,7 +2472,7 @@
         "resendPartialError_other": "사용자 {{count}}명에게 초대를 다시 보내지 못했습니다",
         "cancelSuccess_other": "초대 {{count}}건을 취소했습니다",
         "cancelPartialError_other": "초대 {{count}}건을 취소하지 못했습니다",
-        "andMore": "외 {{count}}명"
+        "andMore_other": "외 {{count}}명"
       },
       "inviteDisabledSmtp": "SMTP가 구성되지 않았습니다. 사용자를 초대하기 전에 이메일 설정을 완료하세요.",
       "bulkLabel": "사용자"

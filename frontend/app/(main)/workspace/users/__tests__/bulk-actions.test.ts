@@ -123,4 +123,16 @@ describe('describeBulkFailures', () => {
         'g@lab.test: Reason three. And 2 more.'
     );
   });
+
+  it('counts the hidden names with the reader\'s plural forms (Czech: 1 and 2-4 are "další")', async () => {
+    const { default: cs } = await import('@/lib/i18n/locales/cs-CZ.json');
+    testI18n.addResourceBundle('cs-CZ', 'translation', cs);
+    const tCs = testI18n.getFixedT('cs-CZ') as unknown as TFunction;
+    const failing = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ id: String.fromCharCode(97 + i), message: 'Reason one' }));
+
+    expect(describeBulkFailures(failing(4), nameOf, tCs)).toMatch(/c@lab\.test a 1 další: /);
+    expect(describeBulkFailures(failing(5), nameOf, tCs)).toMatch(/c@lab\.test a 2 další: /);
+    expect(describeBulkFailures(failing(8), nameOf, tCs)).toMatch(/c@lab\.test a 5 dalších: /);
+  });
 });

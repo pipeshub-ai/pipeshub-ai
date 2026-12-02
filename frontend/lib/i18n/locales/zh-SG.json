@@ -2472,7 +2472,7 @@
         "resendPartialError_other": "向 {{count}} 位用户重新发送邀请失败",
         "cancelSuccess_other": "已取消 {{count}} 个邀请",
         "cancelPartialError_other": "取消 {{count}} 个邀请失败",
-        "andMore": "等另外 {{count}} 人"
+        "andMore_other": "等另外 {{count}} 人"
       },
       "inviteDisabledSmtp": "尚未配置 SMTP。邀请用户前请先设置邮件。",
       "bulkLabel": "用户"

@@ -2463,7 +2463,9 @@
         "resendPartialError_many": "No se han podido reenviar las invitaciones a {{count}} usuarios",
         "cancelSuccess_many": "{{count}} invitaciones canceladas",
         "cancelPartialError_many": "No se han podido cancelar {{count}} invitaciones",
-        "andMore": "y {{count}} más"
+        "andMore_one": "y {{count}} más",
+        "andMore_many": "y {{count}} más",
+        "andMore_other": "y {{count}} más"
       },
       "inviteDisabledSmtp": "SMTP no está configurado. Configure el correo electrónico antes de invitar usuarios.",
       "bulkLabel": "Usuarios"

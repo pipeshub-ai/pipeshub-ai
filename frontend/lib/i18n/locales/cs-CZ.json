@@ -2628,7 +2628,10 @@
         "cancelPartialError_few": "Nepodařilo se zrušit {{count}} pozvánky",
         "cancelPartialError_many": "Nepodařilo se zrušit {{count}} pozvánky",
         "cancelPartialError_other": "Nepodařilo se zrušit {{count}} pozvánek",
-        "andMore": "a {{count}} dalších"
+        "andMore_one": "a {{count}} další",
+        "andMore_few": "a {{count}} další",
+        "andMore_many": "a {{count}} dalšího",
+        "andMore_other": "a {{count}} dalších"
       },
       "inviteDisabledSmtp": "SMTP není nakonfigurováno. Před pozváním uživatelů nastavte e-mail.",
       "bulkLabel": "Uživatelé"

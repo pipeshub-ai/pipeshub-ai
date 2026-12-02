@@ -2410,7 +2410,8 @@
         "cancelSuccess_other": "{{count}} invites cancelled",
         "cancelPartialError_one": "Failed to cancel {{count}} invite",
         "cancelPartialError_other": "Failed to cancel {{count}} invites",
-        "andMore": "and {{count}} more"
+        "andMore_one": "and {{count}} more",
+        "andMore_other": "and {{count}} more"
       },
       "inviteDisabledSmtp": "SMTP is not configured. Set up email settings before inviting users.",
       "bulkLabel": "Users"

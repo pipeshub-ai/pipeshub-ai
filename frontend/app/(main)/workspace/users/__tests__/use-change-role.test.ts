@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import type { TFunction } from 'i18next';
+import testI18n from '@/lib/__tests__/test-i18n';
+import de from '@/lib/i18n/locales/de-DE.json';
 
 const updateUser = vi.hoisted(() => vi.fn());
 vi.mock('../../profile/api', () => ({ ProfileApi: { updateUser } }));
@@ -10,15 +12,17 @@ import { processError } from '@/lib/api/api-error';
 import { useChangeRole } from '../use-change-role';
 import type { User } from '../types';
 
-const t = ((key: string, opts?: { defaultValue?: string } | string) =>
-  typeof opts === 'string' ? opts : (opts?.defaultValue ?? key)) as unknown as TFunction;
+// The English strings a user reads; `setup(german)` reads the German ones.
+testI18n.addResourceBundle('de-DE', 'translation', de);
+const t = testI18n.getFixedT('en-US') as unknown as TFunction;
+const tDe = testI18n.getFixedT('de-DE') as unknown as TFunction;
 
 const user = { userId: 'u1', name: 'Dave', email: 'dave@lab.test', role: 'Member' } as unknown as User;
 
-function setup() {
+function setup(translate: TFunction = t) {
   const addToast = vi.fn();
   const onChanged = vi.fn();
-  const { result } = renderHook(() => useChangeRole({ addToast, t, onChanged }));
+  const { result } = renderHook(() => useChangeRole({ addToast, t: translate, onChanged }));
   return { change: result.current, addToast, onChanged };
 }
 
@@ -102,6 +106,21 @@ describe('useChangeRole', () => {
     });
   });
 
+  it('labels the Undo failure reference in the reader\'s language, and leaves it out with no request id', async () => {
+    const { change, addToast } = setup(tDe);
+    await change(user, 'Admin');
+    updateUser.mockRejectedValueOnce(refusal('An organization must keep at least one admin'));
+    addToast.mock.calls[0][0].action.onClick();
+    await vi.waitFor(() => expect(addToast).toHaveBeenCalledTimes(2));
+    expect(addToast.mock.calls[1][0].description).toMatch(/ Referenz: req-9$/);
+    expect(addToast.mock.calls[1][0].description).not.toMatch(/Reference/);
+
+    updateUser.mockRejectedValueOnce(refusal('An organization must keep at least one admin', null));
+    addToast.mock.calls[0][0].action.onClick();
+    await vi.waitFor(() => expect(addToast).toHaveBeenCalledTimes(3));
+    expect(addToast.mock.calls[2][0].description).not.toMatch(/Referenz|req-/);
+  });
+
   it("shows the server's reason for a failed change, but never technical text", async () => {
     const { change, addToast } = setup();
 
@@ -118,12 +137,12 @@ describe('useChangeRole', () => {
   });
 });
 
-function refusal(message: string) {
+function refusal(message: string, requestId: string | null = 'req-9') {
   const error = new AxiosError('Request failed with status code 400');
   error.response = {
     status: 400,
     statusText: '',
-    data: { error: { code: 'HTTP_BAD_REQUEST', message, requestId: 'req-9' } },
+    data: { error: { code: 'HTTP_BAD_REQUEST', message, ...(requestId ? { requestId } : {}) } },
     headers: new AxiosHeaders(),
     config: { headers: new AxiosHeaders() },
   } as never;

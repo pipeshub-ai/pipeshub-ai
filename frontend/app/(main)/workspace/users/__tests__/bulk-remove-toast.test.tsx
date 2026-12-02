@@ -74,7 +74,7 @@ describe('Users page — bulk remove', () => {
   beforeEach(() => {
     bulkRemoveUsers.mockReset();
     useToastStore.getState().clearAll();
-    useUsersStore.setState({ users: [], totalCount: 0, selectedUsers: new Set() });
+    useUsersStore.setState({ users: [], totalCount: 0, selectedUsers: new Set(), page: 1 });
   });
   afterEach(() => cleanup());
 
@@ -119,5 +119,32 @@ describe('Users page — bulk remove', () => {
 
     expect(shown()).toEqual([]);
     expect([...useUsersStore.getState().selectedUsers].sort()).toEqual(['u1', 'u3']);
+  });
+
+  it('leaves the selection made on another page alone when the result arrives after a page change', async () => {
+    let settle: (r: BulkResult) => void = () => {};
+    bulkRemoveUsers.mockReturnValue(new Promise<BulkResult>((r) => { settle = r; }));
+
+    await removeSelected(['u1', 'u2']);
+    await act(async () => {
+      useUsersStore.getState().setPage(2);
+    });
+    await act(async () => {
+      useUsersStore.getState().setSelectedUsers(new Set(['u3']));
+    });
+    await act(async () => {
+      settle({ succeeded: 1, failed: [{ id: 'u2', message: 'Cannot remove the account owner' }] });
+    });
+
+    await waitFor(() =>
+      expect(shown()).toEqual([
+        {
+          variant: 'error',
+          title: 'Failed to remove 1 user',
+          description: '1 user removed from workspace. Bob: Cannot remove the account owner.',
+        },
+      ])
+    );
+    expect([...useUsersStore.getState().selectedUsers]).toEqual(['u3']);
   });
 });

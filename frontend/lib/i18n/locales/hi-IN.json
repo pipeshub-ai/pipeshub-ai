@@ -2410,7 +2410,8 @@
         "cancelSuccess_other": "{{count}} आमंत्रण रद्द किए गए",
         "cancelPartialError_one": "{{count}} आमंत्रण रद्द नहीं किया जा सका",
         "cancelPartialError_other": "{{count}} आमंत्रण रद्द नहीं किए जा सके",
-        "andMore": "और {{count}} अन्य"
+        "andMore_one": "और {{count}} अन्य",
+        "andMore_other": "और {{count}} अन्य"
       },
       "inviteDisabledSmtp": "SMTP कॉन्फ़िगर नहीं है। उपयोगकर्ताओं को आमंत्रित करने से पहले ईमेल सेटिंग्स सेट करें।",
       "bulkLabel": "उपयोगकर्ता"

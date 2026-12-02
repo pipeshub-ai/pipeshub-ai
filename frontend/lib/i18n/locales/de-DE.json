@@ -2410,7 +2410,8 @@
         "cancelSuccess_other": "{{count}} Einladungen zurückgezogen",
         "cancelPartialError_one": "{{count}} Einladung konnte nicht zurückgezogen werden",
         "cancelPartialError_other": "{{count}} Einladungen konnten nicht zurückgezogen werden",
-        "andMore": "und {{count}} weitere"
+        "andMore_one": "und {{count}} weitere",
+        "andMore_other": "und {{count}} weitere"
       },
       "inviteDisabledSmtp": "SMTP ist nicht konfiguriert. Richten Sie die E-Mail-Einstellungen ein, bevor Sie Benutzer einladen.",
       "bulkLabel": "Benutzer"
