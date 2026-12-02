@@ -816,7 +816,7 @@ async def _finish_then_finalize(
             try:
                 await on_finished(failure_reason)
             except Exception as e:
-                logger.error(f"Sync completion hook failed for {connector_id}: {e}")
+                error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="completion_hook")
     finally:
         # A hook that is itself cancelled must not leave the connector SYNCING and its lease held.
         await _finalize(graph_provider, logger, connector_id, *finalize_args, **finalize_kwargs)

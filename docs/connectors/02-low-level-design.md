@@ -263,7 +263,7 @@ A `run_sync()` that fits the platform:
 
 Keep memory bounded: process page by page, write batch by batch, and do not hold the whole source in a list.
 
-`run_sync_task` runs `run_sync()` and takes an optional `on_finished` hook. The hook is for the code that starts the run, not for connectors. It is awaited once, after the run ends and before `_finalize` writes IDLE, releases the lease and reissues a pending resync, so all three see what the hook records. It receives `None` after a run that succeeded. Otherwise it receives the skip code, `"sync failed"`, or why a stopped run stopped: `"lease_lost"`, `"requested"`, `"shutdown"` or `"cancelled"`. An exception from the hook is logged and the run still ends.
+`run_sync_task` runs `run_sync()` and takes an optional `on_finished` hook. The hook is for the code that starts the run, not for connectors. It is awaited once, after the run ends and before `_finalize` writes IDLE, releases the lease and reissues a pending resync, so all three see what the hook records. It receives `None` after a run that succeeded. Otherwise it receives the skip code, `"sync failed"`, or why a stopped run stopped: `"lease_lost"`, `"requested"`, `"shutdown"` or `"cancelled"`. An exception the hook raises is logged (`sync_step.failed`, step `completion_hook`) and the run still ends. A hook that is cancelled is not logged: `_finalize` still runs, then the cancellation reaches the caller.
 
 ### Placeholders and filters
 
