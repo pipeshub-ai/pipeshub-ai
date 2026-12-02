@@ -24,6 +24,7 @@ from app.connectors.core.base.connector.source_user_listing import (
     Presence,
     SourceUserListing,
 )
+from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     ConfluenceConnector,
 )
