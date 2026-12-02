@@ -3381,6 +3381,7 @@ class TestProcessedTwinAttachOrdering:
             "extractionStatus": ProgressStatus.NOT_STARTED.value,
             "classifyOwed": True,
             "classifyOwedDueAt": 100 + DUPLICATE_RECONCILE_GRACE_MS,
+            "owedSince": 100,
         }
 
     @pytest.mark.asyncio
