@@ -6,7 +6,7 @@
  * so tests do not depend on each other.
  */
 import { adminLeaseTiming } from '../../../src/libs/repositories/user/mongo';
-import { ServiceUnavailableError } from '../../../src/libs/errors/http.errors';
+import { BadRequestError, ServiceUnavailableError } from '../../../src/libs/errors/http.errors';
 import { expect } from 'chai';
 import { UniqueConstraintError } from '../../../src/libs/repositories/errors';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
@@ -506,6 +506,8 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       } catch (e) {
         err = e;
       }
+      // A BadRequestError, so the caller answers 400 rather than the middleware's 500.
+      expect(err).to.be.instanceOf(BadRequestError);
       expect((err as Error).message).to.equal('A service account cannot be an administrator');
       expect((await users.getLive(org, s._id))!.role).to.equal('member');
     });
@@ -893,6 +895,20 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.updateProfile(other, u._id, { fullName: 'x' })).to.equal(null);
       await users.markDeleted(org, u._id);
       expect(await users.updateProfile(org, u._id, { fullName: 'x' })).to.equal(null);
+    });
+
+    it('updateProfile refuses an admin role on a service account with a BadRequestError, and writes nothing', async () => {
+      const org = await fx.newOrg();
+      const s = await users.create(org, { email: svcEmail(org), fullName: 'svc', kind: 'service' });
+      let err: unknown;
+      try {
+        await users.updateProfile(org, s._id, { role: 'admin', fullName: 'Promoted' });
+      } catch (e) {
+        err = e;
+      }
+      expect(err).to.be.instanceOf(BadRequestError);
+      expect((err as Error).message).to.equal('A service account cannot be an administrator');
+      expect((await users.getLive(org, s._id))!).to.include({ role: 'member', fullName: 'svc' });
     });
 
     it('updateProfile to an address another account in the organisation holds is a UniqueConstraintError on email', async () => {

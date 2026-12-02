@@ -191,11 +191,12 @@ class TestPoisonMessages:
         await _until(done)
         await consumer.stop()
 
-    async def test_json_that_is_not_an_object_is_given_up_on_after_the_retry_budget(
+    async def test_json_that_is_not_an_object_is_dropped_without_a_retry(
         self, provider, retry_manager
     ) -> None:
         await _produce(provider)
         await provider.get_client().xadd(TOPIC, {"value": json.dumps([1, 2, 3])})
+        await _produce(provider, _event(1))
         handler = Recorder()
         attempts: list[int] = []
         count_failure = retry_manager.increment_and_check
@@ -208,11 +209,12 @@ class TestPoisonMessages:
         retry_manager.increment_and_check = counting_increment
         consumer = await _start(provider, handler, retry_manager)
 
-        await _until(lambda: _all_read_and_settled(provider))
+        async def done() -> bool:
+            return handler.seen == [1] and await _all_read_and_settled(provider)
+
+        await _until(done)
         await consumer.stop()
-        assert handler.seen == []
-        # Each attempt was counted and the entry was dropped only on the last one.
-        assert attempts == [1, 2, 3]
+        assert attempts == []
 
 
 class TestRetries:

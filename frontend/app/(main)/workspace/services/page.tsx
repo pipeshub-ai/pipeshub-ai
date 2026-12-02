@@ -24,7 +24,7 @@ import {
   type ServiceStatus,
   type AppServices,
 } from '@/lib/store/services-health-store';
-import { apiClient } from '@/lib/api';
+import { apiClient, toastApiFailure } from '@/lib/api';
 import { HealthWarnings, readHealthWarnings } from './health-warnings';
 import { VectorDbMemoryWarning } from './vector-db-memory';
 import { getVectorDbMemoryReport, type VectorDbMemoryReport } from './api';
@@ -236,17 +236,20 @@ export default function ServicesPage() {
       setLocalWarnings(readHealthWarnings(infraData?.warnings));
       setLocalLastChecked(Date.now());
 
-      if (showToast) {
+      // Either health route answers 200 even when services are down, so a rejection means the
+      // check itself failed. Both calls are quiet: say why, not that services are unhealthy.
+      const failedCheck = [infraResp, servicesResp].find((r) => r.status === 'rejected');
+      if (showToast && failedCheck?.status === 'rejected') {
+        toastApiFailure(failedCheck.reason, t('workspace.services.fetchFailed'));
+      } else if (showToast) {
         const allHealthy = infraData?.status === 'healthy' && servicesData?.status === 'healthy';
         addToast({
           variant: allHealthy ? 'success' : 'warning',
           title: allHealthy ? t('workspace.services.allHealthy') : t('workspace.services.someUnhealthy'),
         });
       }
-    } catch {
-      if (showToast) {
-        addToast({ variant: 'error', title: t('workspace.services.fetchFailed') });
-      }
+    } catch (err: unknown) {
+      if (showToast) toastApiFailure(err, t('workspace.services.fetchFailed'));
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);

@@ -3345,6 +3345,7 @@ async function regenerateAnswersInternal(
 
     if (!stream) {
       if (upstreamAbort.isAborted()) return;
+      // eslint-disable-next-line no-restricted-syntax -- our fault, not the caller's: answered as the 500 sentence
       throw new Error('Failed to get stream from AI service');
     }
     runStarted = true;

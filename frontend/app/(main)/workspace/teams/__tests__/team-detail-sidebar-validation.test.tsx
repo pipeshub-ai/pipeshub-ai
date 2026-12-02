@@ -23,6 +23,7 @@ const TEAM = {
 
 const updateTeam = vi.fn();
 const getTeam = vi.fn();
+const deleteTeam = vi.fn();
 const addToast = vi.fn();
 
 vi.mock('@/config', () => ({
@@ -31,13 +32,16 @@ vi.mock('@/config', () => ({
 vi.mock('@/lib/store/user-store', () => ({
   useUserStore: (selector: (s: { profile: null }) => unknown) => selector({ profile: null }),
 }));
-vi.mock('@/lib/store/toast-store', () => ({
+// The panel's own toasts go to `addToast`; `toastApiFailure` writes to the real store.
+vi.mock('@/lib/store/toast-store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/store/toast-store')>()),
   useToastStore: (selector: (s: { addToast: typeof addToast }) => unknown) => selector({ addToast }),
 }));
 vi.mock('../api', () => ({
   TeamsApi: {
     updateTeam: (...a: unknown[]) => updateTeam(...a),
     getTeam: (...a: unknown[]) => getTeam(...a),
+    deleteTeam: (...a: unknown[]) => deleteTeam(...a),
     getTeamUsers: vi.fn(async () => ({ members: [], totalCount: 0 })),
   },
 }));
@@ -147,5 +151,33 @@ describe('Team edit panel validation', () => {
     fireEvent.click(saveButton());
     await waitFor(() => expect(addToast).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('says why the server refused to delete the team', async () => {
+    const { useToastStore } = await vi.importActual<typeof import('@/lib/store/toast-store')>(
+      '@/lib/store/toast-store'
+    );
+    useToastStore.getState().clearAll();
+    deleteTeam.mockRejectedValue({
+      type: ErrorType.AUTHORIZATION_ERROR,
+      message: 'Only a team owner can delete this team',
+      statusCode: 403,
+      requestId: 'req-3',
+    });
+    render(
+      <Theme>
+        <TeamDetailSidebar />
+      </Theme>,
+    );
+    openInEditMode();
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete team' }));
+    const buttons = await screen.findAllByRole('button', { name: 'Delete team' });
+    fireEvent.click(buttons[buttons.length - 1]);
+
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.map((t) => [t.variant, t.title, t.description])).toEqual([
+        ['error', 'Failed to delete team', 'Only a team owner can delete this team. Reference: req-3'],
+      ]),
+    );
   });
 });

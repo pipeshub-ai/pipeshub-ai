@@ -64,6 +64,15 @@ export function isAppUsableInOrg(app: OAuthAppDto, orgId: string): boolean {
   return isInstanceApp(app) || app.orgId === orgId;
 }
 
+function requireActive(app: OAuthAppDto): OAuthAppDto {
+  if (app.status !== OAuthAppStatus.ACTIVE) {
+    throw new InvalidClientError(`OAuth app is ${app.status}`, {
+      status: app.status,
+    });
+  }
+  return app;
+}
+
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /** Schemes that run script or read local files. Never honoured, even when already stored. */
@@ -124,11 +133,30 @@ export function loopbackMatchesAnyPort(
   );
 }
 
-type WorkspaceMismatchDetails = (app: OAuthAppDto) => Record<string, string>;
+/** What an unknown client_id is told. A client the caller's workspace cannot use is told the same. */
+export const UNKNOWN_CLIENT_MESSAGE = 'Invalid client_id';
 
-let workspaceMismatchDetails: WorkspaceMismatchDetails = () => ({});
+/** The signed-in person asking to authorize a client. */
+export interface AuthorizeCaller {
+  userId: string;
+  orgId: string;
+  email: string;
+}
 
-/** Extra fields for the "app belongs to another workspace" answer; none by default. */
+/**
+ * Fields that let `caller` switch to the workspace that owns `app`, or null. Return
+ * fields only to someone who belongs to that workspace: anyone else gets the
+ * unknown-client answer, which says nothing about the client or who owns it.
+ */
+type WorkspaceMismatchDetails = (
+  app: OAuthAppDto,
+  caller: AuthorizeCaller,
+) => Promise<Record<string, string> | null>;
+
+let workspaceMismatchDetails: WorkspaceMismatchDetails = () =>
+  Promise.resolve(null);
+
+/** Lets a build name the owning workspace to a caller who may switch to it; none by default. */
 export function setWorkspaceMismatchDetails(
   fn: WorkspaceMismatchDetails,
 ): void {
@@ -137,8 +165,9 @@ export function setWorkspaceMismatchDetails(
 
 export function getWorkspaceMismatchDetails(
   app: OAuthAppDto,
-): Record<string, string> {
-  return workspaceMismatchDetails(app);
+  caller: AuthorizeCaller,
+): Promise<Record<string, string> | null> {
+  return workspaceMismatchDetails(app, caller);
 }
 
 @injectable()
@@ -493,16 +522,53 @@ export class OAuthAppService {
     const app = await getOAuthAppRepository().findLiveByClientId(clientId);
 
     if (!app) {
-      throw new InvalidClientError('Invalid client_id');
+      throw new InvalidClientError(UNKNOWN_CLIENT_MESSAGE);
     }
 
-    if (app.status !== OAuthAppStatus.ACTIVE) {
-      throw new InvalidClientError(`OAuth app is ${app.status}`, {
-        status: app.status,
+    return requireActive(app);
+  }
+
+  /**
+   * The client a person of `orgId` may authorize. A client their workspace cannot use
+   * is refused as an unknown client_id before its status or redirect URIs are read,
+   * so the answer does not tell them it exists.
+   */
+  async getAppForOrg(clientId: string, orgId: string): Promise<OAuthAppDto> {
+    const app = await getOAuthAppRepository().findLiveByClientId(clientId);
+
+    if (!app || !orgId || !isAppUsableInOrg(app, orgId)) {
+      throw new InvalidClientError(UNKNOWN_CLIENT_MESSAGE);
+    }
+
+    return requireActive(app);
+  }
+
+  /**
+   * For a client the caller's workspace cannot use: the fields the build adds so the
+   * caller can switch to the owning workspace, or null. A failure answers null, so
+   * the caller still gets the unknown-client answer.
+   */
+  async workspaceSwitchDetails(
+    clientId: string,
+    caller: AuthorizeCaller,
+  ): Promise<Record<string, string> | null> {
+    try {
+      const app = await getOAuthAppRepository().findLiveByClientId(clientId);
+      if (
+        !app ||
+        app.status !== OAuthAppStatus.ACTIVE ||
+        !caller.orgId ||
+        isAppUsableInOrg(app, caller.orgId)
+      ) {
+        return null;
+      }
+      return await getWorkspaceMismatchDetails(app, caller);
+    } catch (error) {
+      this.logger.warn('oauth.workspace_switch_lookup_failed', {
+        error_class: error instanceof Error ? error.name : typeof error,
       });
+      return null;
     }
-
-    return app;
   }
 
   /**

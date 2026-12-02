@@ -3611,8 +3611,8 @@ class TestGetFilterOptions:
         connector = _make_connector()
         connector.data_source = None
 
-        result = await connector.get_filter_options("tables")
-        assert result.success is False
+        with pytest.raises(RuntimeError, match="PostgreSQL data source not initialized"):
+            await connector.get_filter_options("tables")
 
 
 # ===========================================================================

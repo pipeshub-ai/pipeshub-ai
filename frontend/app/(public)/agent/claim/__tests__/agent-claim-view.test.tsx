@@ -28,6 +28,8 @@ vi.mock('@/lib/api', () => ({
 }));
 
 vi.mock('react-i18next', () => ({
+  // lib/i18n (reached through lib/api) registers itself with this plugin.
+  initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, string>) => {
       let cur: unknown = en;

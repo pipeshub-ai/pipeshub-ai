@@ -5,6 +5,15 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
 import { onSessionEnd } from '@/lib/api/session-cache';
+import {
+  describeFailure,
+  errorToastIdOf,
+  forgetApiErrorToast,
+  isUntoldFailure,
+  recentApiErrorToast,
+} from '@/lib/api/error-description';
+import { isProcessedError } from '@/lib/api/api-error';
+import { i18n } from '@/lib/i18n';
 // ========================================
 // Toast Types
 // ========================================
@@ -95,6 +104,57 @@ const replacedLoading = new Map<string, ToastSnapshot>();
 // A returned outcome has a new id; updates and dismissals sent to the old id follow it.
 const forwardedIds = new Map<string, string>();
 
+// The API client's toast for a failed call carries the server's reason. The
+// component that made the call usually raises its own "Failed to …" toast in its
+// `catch`, and with one toast at a time that would replace the reason. So an
+// error toast with nothing under its title, raised while that failure is still
+// being handled (the same task, see `markApiErrorToast`), is folded into the API
+// toast instead: its title, the server's reason under it. A bare error toast
+// raised later is about something else and replaces it as any toast would.
+const API_ERROR_FOLD_MS = 2000;
+// Set while `toast.promise` shows the outcome of a promise whose error the API
+// client did not show. That error is known not to be the API toast's failure, so
+// its toast must not take that toast's reason and reference (see `addToast`).
+let unmatchedOutcome = false;
+
+type NewToast = Omit<Toast, 'id' | 'createdAt' | 'isExiting'>;
+/** Fields to change on a toast. `renderDescription: null` drops the rich content so `description` shows. */
+type ToastUpdate = Partial<Omit<Toast, 'id' | 'createdAt' | 'renderDescription'>> & {
+  renderDescription?: (() => ReactNode) | null;
+};
+
+/** The API error toast a bare error toast folds into, if there is one. */
+function apiToastToFoldInto(toast: NewToast): string | null {
+  if (unmatchedOutcome) return null;
+  if (toast.variant !== 'error' || toast.description || toast.renderDescription || toast.action) return null;
+  const apiToastId = recentApiErrorToast(API_ERROR_FOLD_MS);
+  return apiToastId && isToastActive(apiToastId) ? apiToastId : null;
+}
+
+/**
+ * What a caller's toast brings to the API toast it is folded into: its title,
+ * and the icon, lifetime (`duration: null` keeps it up), close button and screen
+ * edge it set. The API toast's description stays, and so does a close button an
+ * earlier fold set when this one does not say.
+ */
+function foldedUpdate(
+  foldInto: string,
+  title: string,
+  options: Pick<ToastOptions, 'icon' | 'duration' | 'showCloseButton' | 'placement'> | undefined,
+): Partial<Omit<Toast, 'id' | 'createdAt'>> {
+  const current = useToastStore.getState().toasts.find((t) => t.id === foldInto);
+  const showCloseButton = options?.showCloseButton ?? current?.showCloseButton;
+  return {
+    title,
+    ...(options?.icon ? { icon: options.icon } : {}),
+    ...(showCloseButton !== undefined ? { showCloseButton } : {}),
+    ...(options?.placement ? { placement: options.placement } : {}),
+    // Re-stating the variant restarts the clock with this duration. It would also
+    // reset an omitted close button, which is why the current one is carried above.
+    ...(options?.duration !== undefined ? { variant: 'error' as const, duration: options.duration } : {}),
+  };
+}
+
 function resolveToastId(id: string): string {
   let current = id;
   const seen = new Set<string>();
@@ -146,7 +206,7 @@ interface ToastActions {
   /** Puts a built toast on screen now (internal: addToast decides whether it waits). */
   presentToast: (toast: Toast) => void;
   removeToast: (id: string) => void;
-  updateToast: (id: string, updates: Partial<Omit<Toast, 'id' | 'createdAt'>>) => void;
+  updateToast: (id: string, updates: ToastUpdate) => void;
   clearAll: () => void;
   setHovered: (hovered: boolean) => void;
 }
@@ -212,6 +272,11 @@ export const useToastStore = create<ToastStore>()(
       ...initialState,
 
       addToast: (toastData) => {
+        const foldInto = apiToastToFoldInto(toastData);
+        if (foldInto) {
+          get().updateToast(foldInto, foldedUpdate(foldInto, toastData.title, toastData));
+          return foldInto;
+        }
         const id = generateId();
         const { renderDescription, ...toastFields } = toastData;
         if (renderDescription) {
@@ -328,7 +393,7 @@ export const useToastStore = create<ToastStore>()(
           const next: ToastSnapshot = {
             ...replaced,
             ...toastUpdates,
-            renderDescription: renderDescription === undefined ? replaced.renderDescription : renderDescription,
+            renderDescription: renderDescription === undefined ? replaced.renderDescription : renderDescription ?? undefined,
           };
           if (!toastUpdates.variant || toastUpdates.variant === 'loading') {
             replacedLoading.set(id, next);
@@ -379,6 +444,7 @@ export const useToastStore = create<ToastStore>()(
         renderDescriptionByToastId.clear();
         replacedLoading.clear();
         forwardedIds.clear();
+        forgetApiErrorToast();
         removalTimers.forEach((timer) => {
           if (timer.handle) clearTimeout(timer.handle);
         });
@@ -474,7 +540,7 @@ export const toast = {
   /**
    * Update an existing toast (useful for loading -> success/error transitions)
    */
-  update: (id: string, updates: Partial<Omit<Toast, 'id' | 'createdAt'>>): void => {
+  update: (id: string, updates: ToastUpdate): void => {
     useToastStore.getState().updateToast(id, updates);
   },
 
@@ -525,12 +591,41 @@ export const toast = {
       const errorMessage = typeof options.error === 'function'
         ? options.error(err)
         : options.error;
+      const { errorOptions } = options;
+      const ownDescription = Boolean(errorOptions?.description || errorOptions?.renderDescription);
 
-      toast.update(id, {
-        variant: 'error',
-        title: errorMessage,
-        ...options.errorOptions,
-      });
+      // The API client already showed this failure with the server's reason:
+      // that toast takes this title, rather than a bare title replacing it.
+      const shownId = errorToastIdOf(err);
+      if (shownId && isToastActive(shownId) && !ownDescription && !errorOptions?.action) {
+        toast.update(shownId, foldedUpdate(shownId, errorMessage, errorOptions));
+        toast.dismiss(id);
+        throw err;
+      }
+
+      // A quiet call's failure, or one whose API toast has already gone (as
+      // `toastApiFailure` does): say why under the title (the server's reason when
+      // it was written for a reader, else the generic sentence), and the reference.
+      const reason =
+        !ownDescription && isProcessedError(err) && !isUntoldFailure(err)
+          ? describeFailure(err, i18n.t('errorToast.somethingWentWrongDescription'))
+          : '';
+
+      // This error is not the one any API toast on screen is about (that case is
+      // handled above), so if such a toast replaced the loading one, the outcome
+      // comes back on its own rather than folding into it.
+      unmatchedOutcome = true;
+      try {
+        toast.update(id, {
+          variant: 'error',
+          title: errorMessage,
+          ...errorOptions,
+          // The loading toast's progress content would render instead of the reason.
+          ...(reason ? { description: reason, renderDescription: null } : {}),
+        });
+      } finally {
+        unmatchedOutcome = false;
+      }
 
       throw err;
     }
