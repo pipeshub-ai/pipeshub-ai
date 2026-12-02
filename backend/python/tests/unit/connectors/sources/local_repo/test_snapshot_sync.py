@@ -495,3 +495,11 @@ def test_a_repository_removed_mid_sync_is_not_made_again_by_its_lease_or_its_boo
     world.note_lease_gap(5)
     world.note_sync_cost(1)
     assert not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))
+
+
+def test_a_lease_on_a_removed_repository_is_refused_and_leaves_nothing(world):
+    push(world, **{"a.py": "abc\n"})
+    world.destroy()
+    with pytest.raises(FileNotFoundError):
+        world.pin_lease(60)
+    assert not world.dir.exists()

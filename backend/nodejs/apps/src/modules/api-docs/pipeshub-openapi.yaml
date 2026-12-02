@@ -30542,16 +30542,17 @@ components:
       type: object
       description: |
         A refusal of the Local Repository API. `detail.reasonCode` names the limit or condition and `error.reasonCode` repeats it in the
-        envelope the other routes use, so one key reads the same whichever layer refused. A repository whose stored state cannot be read (damaged, or written
-        by a newer release) is refused with `409` and `state_unreadable` on every route; `GET /local-repos` lists it with `state: unreadable` and the same
-        `error`, and `DELETE` removes it.
+        envelope the other routes use, so one key reads the same whichever layer refused. A repository whose stored state is damaged is refused with `409` and
+        `state_unreadable` on every route; one written by a newer release of the server (a rolling upgrade) is refused with `503`, `Retry-After` and
+        `state_newer_release`, and nothing is changed. `GET /local-repos` lists either with `state: unreadable` and the same `error` and `reasonCode`, and
+        `DELETE` removes a damaged one.
       properties:
         detail:
           type: object
           properties:
             reasonCode:
               type: string
-              enum: [body_too_large, too_many_entries, batch_too_large, repository_busy, disk_full, state_unreadable]
+              enum: [body_too_large, too_many_entries, batch_too_large, repository_busy, disk_full, state_unreadable, state_newer_release, repository_deleting, repository_limit]
             message:
               type: string
             limit:
@@ -30636,7 +30637,7 @@ components:
           type: string
         state:
           type: string
-          enum: [empty, syncing, indexing, ready, partial, failed, stuck, unreadable]
+          enum: [empty, syncing, indexing, ready, partial, failed, stuck, unreadable, unavailable]
         commit:
           $ref: '#/components/schemas/LocalRepoCommit'
         note:
@@ -30644,11 +30645,11 @@ components:
           description: Present when the state is `partial`; says how many files failed to index.
         error:
           type: string
-          description: Why the state is `failed`, `stuck` or `unreadable`.
+          description: Why the state is `failed`, `stuck`, `unreadable` or `unavailable`.
         reasonCode:
           type: string
-          enum: [state_unreadable]
-          description: Present when the state is `unreadable` (the repository's stored state is damaged or was written by a newer release). In the list, such a repository has only `repoKey`, `state`, `error` and `reasonCode`; `DELETE` removes it.
+          enum: [state_unreadable, state_newer_release, repository_busy]
+          description: Present when the state is `unreadable` (`state_unreadable` when the stored state is damaged, `state_newer_release` when a newer release of the server wrote it) or `unavailable` (`repository_busy` when another request is changing it). In the list, such a repository has only `repoKey`, `state`, `error` and `reasonCode`; `DELETE` removes a damaged one.
         generation:
           type: integer
         syncedGeneration:
@@ -75003,7 +75004,7 @@ paths:
         '403':
           description: The token lacks the required scope
         '409':
-          description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`), or its stored state is damaged or was written by a newer release (`state_unreadable`)
+          description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`), or its stored state is damaged (`state_unreadable`). The refusal names which in `detail.reasonCode` (`repository_deleting`, `repository_limit`, `state_unreadable`)
           content:
             application/json:
               schema:
@@ -75044,7 +75045,17 @@ paths:
         '404':
           description: No such repository for this user
         '409':
-          description: The repository's stored state is damaged or was written by a newer release (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '503':
+          description: Another request is changing this repository (`repository_busy`), or a newer release of the server wrote it (`state_newer_release`). Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -75155,7 +75166,7 @@ paths:
         '404':
           description: No such repository for this user
         '409':
-          description: The repository's stored state is damaged or was written by a newer release (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
           content:
             application/json:
               schema:
@@ -75239,7 +75250,7 @@ paths:
         '404':
           description: No such repository for this user
         '409':
-          description: The repository's stored state is damaged or was written by a newer release (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
           content:
             application/json:
               schema:
@@ -75329,7 +75340,7 @@ paths:
         '404':
           description: No such repository for this user
         '409':
-          description: The repository's stored state is damaged or was written by a newer release (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
           content:
             application/json:
               schema:

@@ -98,7 +98,10 @@ class LocalRepoConnector(FolderConnector):
         """Read the current generation and take a lease on it in one transaction; a timer renews it while the sync reads."""
         repo = self._repo()
         seconds = await asyncio.to_thread(repo.lease_seconds)
-        lease_id, g = await asyncio.to_thread(repo.pin_lease, seconds, f"sync:{self.connector_id}")
+        try:
+            lease_id, g = await asyncio.to_thread(repo.pin_lease, seconds, f"sync:{self.connector_id}")
+        except FileNotFoundError as exc:
+            raise scan.PathRefused(REPOSITORY_REMOVED) from exc
         self._lease = {"id": lease_id, "g": g, "seconds": seconds, "lost": False, "ok_at": time.time()}
         self._lease["task"] = asyncio.create_task(self._keep_lease())
 

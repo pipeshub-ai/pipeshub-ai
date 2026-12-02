@@ -354,7 +354,7 @@ def test_a_database_of_a_newer_release_is_not_touched(base):
         ManifestDB.set_meta(conn, "schema_version", 99)
     with pytest.raises(store.StoreError) as exc:
         reopen(base).manifest()
-    assert exc.value.reason == "state_unreadable"
+    assert exc.value.reason == "state_newer_release"
 
 
 @pytest.mark.parametrize("dropped", ["gc_candidates", "files_sha_all", "files_refs_ins"])
@@ -376,7 +376,7 @@ def test_a_database_of_a_newer_release_that_lacks_an_object_is_not_written_to(ba
     manifest_db._PREPARED.clear()
     with pytest.raises(store.StoreError) as exc:
         reopen(base).manifest()
-    assert exc.value.reason == "state_unreadable"
+    assert exc.value.reason == "state_newer_release"
     conn = sqlite3.connect(path)
     try:
         assert conn.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (dropped,)).fetchone() is None, f"{dropped} was made in a newer release's database"

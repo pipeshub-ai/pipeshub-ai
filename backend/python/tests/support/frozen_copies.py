@@ -25,7 +25,7 @@ RELEASES: dict[str, dict[str, tuple[str, str]]] = {
         "code_rule.py": ("e080bc2b09", f"{LOCAL_REPO}/code_rule.py"),
     },
     "release_before_versioned_rows": {
-        name: ("b75e14a7ea", f"{LOCAL_FOLDER if name == 'scan.py' else LOCAL_REPO}/{name}")
+        name: ("6ce394db6b", f"{LOCAL_FOLDER if name == 'scan.py' else LOCAL_REPO}/{name}")
         for name in ("store.py", "manifest_db.py", "budget.py", "code_rule.py", "scan.py")
     },
     "release_before_counts": {

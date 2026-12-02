@@ -378,7 +378,7 @@ def test_the_repository_count_per_user_is_capped_with_a_409_and_a_known_reposito
     assert world.c.put("/api/v1/local-repos/repo-key-aaaa", json={"name": "a"}).status_code == 201
     assert world.c.put("/api/v1/local-repos/repo-key-bbbb", json={"name": "b"}).status_code == 201
     over = world.c.put("/api/v1/local-repos/repo-key-cccc", json={"name": "c"})
-    assert over.status_code == 409 and "2 repositories" in over.json()["detail"] and len(world.created) == 2
+    assert over.status_code == 409 and "2 repositories" in over.json()["detail"]["message"] and len(world.created) == 2
     assert world.c.put("/api/v1/local-repos/repo-key-aaaa", json={"name": "a2"}).status_code == 200  # registering one it has is no new repository
     assert world.c.put("/api/v1/local-repos/repo-key-cccc", json={"name": "c"}, headers={"x-test-user": "u2"}).status_code == 201  # their own count
 
@@ -771,3 +771,133 @@ def test_the_list_item_of_a_damaged_repository_is_a_local_repo_status_of_the_spe
     for path, op in (("/local-repos/{repoKey}", "get"), ("/local-repos/{repoKey}", "put"), ("/local-repos/{repoKey}/manifest", "post"),
                      ("/local-repos/{repoKey}/files", "put"), ("/local-repos/{repoKey}/commit", "post")):
         assert "409" in spec["paths"][path][op]["responses"], (path, op)
+
+
+# ---- review cycle 12: the 409 bodies match the spec, a newer release is its own refusal, nothing is created before a refusal ---------------------
+def _spec_schema(name: str):
+    from pathlib import Path
+
+    import yaml
+
+    spec_path = next(p for p in Path(__file__).resolve().parents if (p / "nodejs").is_dir()) / "nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml"
+    spec = yaml.safe_load(spec_path.read_text("utf-8"))
+
+    def resolve(node):
+        if isinstance(node, dict):
+            if "$ref" in node:
+                return resolve(spec["components"]["schemas"][node["$ref"].rsplit("/", 1)[1]])
+            return {k: resolve(v) for k, v in node.items() if k != "nullable"}
+        if isinstance(node, list):
+            return [resolve(v) for v in node]
+        return node
+
+    return resolve(spec["components"]["schemas"][name])
+
+
+def test_the_register_409_for_a_repository_being_deleted_matches_the_spec(world):
+    import jsonschema
+
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    world.registry.instances["c1"]["status"] = "DELETING"
+    r = world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    assert r.status_code == 409
+    jsonschema.validate(r.json(), _spec_schema("LocalRepoRefusal"))
+    assert r.json()["detail"]["reasonCode"] == "repository_deleting"
+
+
+def test_the_register_409_for_the_repository_cap_matches_the_spec(world, monkeypatch):
+    import jsonschema
+
+    from app.connectors.sources.local_repo import store as store_mod
+
+    monkeypatch.setitem(store_mod.DEFAULT_LIMITS, "maxReposPerUser", 1)
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "a"})
+    r = world.c.put("/api/v1/local-repos/repo-key-0002", json={"name": "b"})
+    assert r.status_code == 409
+    jsonschema.validate(r.json(), _spec_schema("LocalRepoRefusal"))
+    assert r.json()["detail"]["reasonCode"] == "repository_limit"
+
+
+def test_the_register_409_for_a_damaged_repository_matches_the_spec(world):
+    import jsonschema
+
+    _pushed(world, KEY)
+    _damage(world, KEY, "meta")
+    r = world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    assert r.status_code == 409
+    jsonschema.validate(r.json(), _spec_schema("LocalRepoRefusal"))
+
+
+def _newer_release(world, key: str) -> None:
+    from app.connectors.sources.local_repo import store as store_mod
+    from app.connectors.sources.local_repo.manifest_db import ManifestDB
+
+    with store_mod.Repo("org1", "u1", key)._db().tx() as conn:
+        ManifestDB.set_meta(conn, "schema_version", 99)
+
+
+def test_a_repository_of_a_newer_release_is_a_503_to_retry_not_a_409_to_delete(world):
+    import jsonschema
+
+    _pushed(world, KEY)
+    _newer_release(world, KEY)
+    r = world.c.get(f"/api/v1/local-repos/{KEY}")
+    assert r.status_code == 503 and r.headers["Retry-After"] == "30"
+    jsonschema.validate(r.json(), _spec_schema("LocalRepoRefusal"))
+    assert r.json()["detail"]["reasonCode"] == "state_newer_release" and "delete" not in r.json()["detail"]["message"].lower()
+    item = world.c.get("/api/v1/local-repos").json()["repos"][0]
+    jsonschema.validate(item, _spec_schema("LocalRepoStatus"))
+    assert item["reasonCode"] == "state_newer_release" and "delete" not in item["error"].lower()
+
+
+def test_register_on_a_newer_release_repository_whose_connector_is_gone_changes_nothing(world):
+
+    _pushed(world, KEY)
+    _newer_release(world, KEY)
+    world.registry.instances.clear()  # its connector no longer exists
+    before = len(world.created)
+    r = world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    assert r.status_code == 503
+    assert len(world.created) == before and not world.registry.instances
+
+
+@pytest.mark.parametrize("bad", ["{not json", '["not an object"]', ""])
+def test_a_repository_with_an_unreadable_repo_json_can_be_deleted_and_does_not_break_the_list(world, bad):
+    from app.connectors.sources.local_repo import store as store_mod
+
+    other = "repo-key-0002"
+    _pushed(world, KEY)
+    _pushed(world, other)
+    (store_mod.Repo("org1", "u1", KEY).dir / "repo.json").write_text(bad)
+    assert world.c.get("/api/v1/local-repos").status_code == 200
+    assert [x["repoKey"] for x in world.c.get("/api/v1/local-repos").json()["repos"]] == [other]
+    r = world.c.delete(f"/api/v1/local-repos/{KEY}")
+    assert r.status_code == 202, r.text
+    assert not store_mod.Repo("org1", "u1", KEY).dir.exists()
+
+
+def test_the_list_marks_a_busy_repository_and_drops_a_vanished_one(world, monkeypatch):
+    import jsonschema
+
+    other = "repo-key-0002"
+    _pushed(world, KEY)
+    _pushed(world, other)
+    real = store.Repo.file_count
+
+    def sometimes(self):
+        if self.key == KEY:
+            raise store.StoreError("repository_busy")
+        return real(self)
+
+    monkeypatch.setattr(store.Repo, "file_count", sometimes)
+    items = {x["repoKey"]: x for x in world.c.get("/api/v1/local-repos").json()["repos"]}
+    assert items[KEY]["state"] == "unavailable" and items[KEY]["reasonCode"] == "repository_busy" and items[other]["name"] == "shop"
+    jsonschema.validate(items[KEY], _spec_schema("LocalRepoStatus"))
+
+    def gone(self):
+        if self.key == KEY:
+            raise FileNotFoundError("manifest.db")
+        return real(self)
+
+    monkeypatch.setattr(store.Repo, "file_count", gone)
+    assert [x["repoKey"] for x in world.c.get("/api/v1/local-repos").json()["repos"]] == [other]

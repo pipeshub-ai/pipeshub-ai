@@ -452,3 +452,49 @@ def test_the_reads_of_a_repository_that_lost_its_meta_table_are_all_the_one_refu
         with pytest.raises(store.StoreError) as exc:
             call()
         assert exc.value.reason == "state_unreadable"
+
+
+def test_reads_of_a_repository_upgraded_from_the_release_before_the_database_do_not_wait_for_the_repository_lock(tmp_path):
+    """After the import, ``files.json`` stays as the tombstone for a downgrade: it must not send every read through the repository lock."""
+    from tests.support.old_release import store as old
+
+    legacy = old.Repo("org1", "user1", KEY, base=tmp_path)
+    legacy.save_meta(name="x")
+    legacy.store([e(f"f{i}.py", f"x{i}\n") for i in range(5)])
+    legacy.commit()
+    opened = store.Repo("org1", "user1", KEY, base=tmp_path)
+    assert opened.file_count() == 5  # the first open: the import
+    assert (opened.dir / "files.json").read_bytes().strip() == store.TOMBSTONE
+    g = opened.generation()
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import fcntl,os,sys,time\nfd=os.open(sys.argv[1],os.O_RDWR|os.O_CREAT)\nfcntl.flock(fd,fcntl.LOCK_EX)\nprint('held',flush=True)\nsys.stdin.readline()",
+         str(opened.dir / ".repo.lock")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+
+        def release():
+            holder.stdin.write("\n")
+            holder.stdin.flush()
+
+        for call in (lambda: store.Repo("org1", "user1", KEY, base=tmp_path).file_count(),
+                     lambda: store.Repo("org1", "user1", KEY, base=tmp_path).snapshot_row(g, "f3.py"),
+                     lambda: store.Repo("org1", "user1", KEY, base=tmp_path).commit_status()):
+            assert returns_while_held(call, release) is not None
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+def test_a_files_json_that_is_not_the_tombstone_still_goes_through_the_import(tmp_path):
+    from tests.support.old_release import store as old
+
+    legacy = old.Repo("org1", "user1", KEY, base=tmp_path)
+    legacy.save_meta(name="x")
+    legacy.store([e("a.py", "a\n")])
+    legacy.commit()
+    repo = store.Repo("org1", "user1", KEY, base=tmp_path)
+    assert repo.file_count() == 1
+    legacy2 = old.Repo("org1", "user1", KEY, base=tmp_path)  # a downgrade pushes again
+    (repo.dir / "files.json").unlink()
+    legacy2.store([e("a.py", "a\n"), e("b.py", "b\n")])
+    assert store.Repo("org1", "user1", KEY, base=tmp_path).file_count() == 2

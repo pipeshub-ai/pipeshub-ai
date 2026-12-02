@@ -112,8 +112,21 @@ CALL_BUDGET_SECONDS = float(os.environ.get("PIPESHUB_LOCAL_REPO_CALL_BUDGET_SECO
 
 UNREADABLE = {
     "reasonCode": "state_unreadable",
-    "message": "This repository's stored state is damaged or was written by a newer release, so it was not read or changed. Delete it and push it again.",
+    "message": "This repository's stored state is damaged, so it was not read or changed. Delete it and push it again.",
 }
+NEWER_RELEASE = {
+    "reasonCode": "state_newer_release",
+    "message": "This repository was written by a newer release of the server (a rolling upgrade is probably under way), so it was not read or changed. Try again shortly.",
+}
+
+
+def _refusal(exc: store.StoreError) -> JSONResponse | None:
+    """The answer for a repository whose stored state cannot be used, or None for any other store error."""
+    if exc.reason == "state_unreadable":
+        return JSONResponse(status_code=409, content={"detail": UNREADABLE, "error": {"reasonCode": UNREADABLE["reasonCode"], "message": UNREADABLE["message"]}})
+    if exc.reason == "state_newer_release":
+        return JSONResponse(status_code=503, headers={"Retry-After": "30"}, content={"detail": NEWER_RELEASE, "error": {"reasonCode": NEWER_RELEASE["reasonCode"], "message": NEWER_RELEASE["message"]}})
+    return None
 
 
 class _Refusing(APIRoute):
@@ -127,9 +140,10 @@ class _Refusing(APIRoute):
             try:
                 return await handler(request)
             except store.StoreError as exc:
-                if exc.reason != "state_unreadable":
+                answer = _refusal(exc)
+                if answer is None:
                     raise
-                return JSONResponse(status_code=409, content={"detail": UNREADABLE, "error": {"reasonCode": "state_unreadable", "message": UNREADABLE["message"]}})
+                return answer
 
         return guarded
 
@@ -447,13 +461,16 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
     instance_name = f"{name} [{hashlib.sha256(repo_key.encode()).hexdigest()[:10]}]"  # of the whole key: keys may share a prefix
     async with _user_register_locks.setdefault((org_id, user_id), asyncio.Lock()), _register_locks.setdefault(str(repo.dir), asyncio.Lock()):
         meta = await asyncio.to_thread(repo.meta)
+        if repo.exists():
+            await _guarded(repo.file_count)  # a repository whose state cannot be used is refused before anything is created or turned on
         graph = await get_graph_provider(request)
         instance = await _instance(request, meta.get("connectorId"))
         if instance is not None and instance.get("status") == "DELETING":
-            raise HTTPException(status_code=409, detail="This repository is being deleted")
+            raise HTTPException(status_code=409, detail={"reasonCode": "repository_deleting", "message": "This repository is being deleted"})
         created = instance is None
         if created and not repo.exists() and await asyncio.to_thread(repo.user_repos) >= repo.limits["maxReposPerUser"]:
-            raise HTTPException(status_code=409, detail=f"You already have {repo.limits['maxReposPerUser']} repositories on this server, the most one person may keep. Remove one first.")
+            raise HTTPException(status_code=409, detail={"reasonCode": "repository_limit", "limit": repo.limits["maxReposPerUser"],
+                                                         "message": f"You already have {repo.limits['maxReposPerUser']} repositories on this server, the most one person may keep. Remove one first."})
         if created:
             await asyncio.to_thread(repo.save_meta, name=name, connectorId=None)
             made = await create_connector_instance(_as_json_request(request, {
@@ -534,20 +551,36 @@ async def status(request: Request, repo_key: str) -> dict[str, Any]:
 async def list_repos(request: Request) -> dict[str, Any]:
     org_id, user_id = _caller(request)
     root = store.store_base() / store._segment(org_id) / store._segment(user_id)
+
+    def key_of(d: Any) -> str | None:  # noqa: ANN401
+        try:
+            return json.loads((d / "repo.json").read_text("utf-8")).get("repoKey") if (d / "repo.json").is_file() else None
+        except (OSError, ValueError, AttributeError):
+            logger.warning("local repo: %s has a repo.json that cannot be read; it is not listed (DELETE by key removes it)", d)
+            return None
+
     keys = []
     if root.is_dir():
         for d in sorted(root.iterdir()):
-            key = (await asyncio.to_thread(lambda d=d: json.loads((d / "repo.json").read_text("utf-8")) if (d / "repo.json").is_file() else {})).get("repoKey")
+            key = await asyncio.to_thread(key_of, d)
             if key:
                 keys.append(key)
     repos = []
     for k in keys:
         try:
             repos.append(await _status(request, store.Repo(org_id, user_id, k)))
-        except store.StoreError as exc:
-            if exc.reason != "state_unreadable":
+        except store.StoreError as exc:  # one repository that cannot be read does not hide the others
+            if exc.reason == "state_unreadable":
+                repos.append({"repoKey": k, "state": "unreadable", "error": UNREADABLE["message"], "reasonCode": UNREADABLE["reasonCode"]})
+            elif exc.reason == "state_newer_release":
+                repos.append({"repoKey": k, "state": "unreadable", "error": NEWER_RELEASE["message"], "reasonCode": NEWER_RELEASE["reasonCode"]})
+            else:
                 raise
-            repos.append({"repoKey": k, "state": "unreadable", "error": UNREADABLE["message"], "reasonCode": "state_unreadable"})  # one damaged repository does not hide the others
+        except HTTPException as exc:
+            if exc.status_code == 503:  # busy: this repository is marked, the others are listed
+                repos.append({"repoKey": k, "state": "unavailable", "error": "This repository is busy (another request is changing it); try again in a moment", "reasonCode": "repository_busy"})
+            elif exc.status_code != 404:  # removed while the list was read: gone from the list
+                raise
     return {"repos": repos}
 
 
@@ -557,9 +590,12 @@ async def remove(request: Request, repo_key: str) -> JSONResponse:
     try:
         meta = await asyncio.to_thread(repo.meta)
     except store.StoreError as exc:
-        if exc.reason != "state_unreadable":
+        if exc.reason not in ("state_unreadable", "state_newer_release"):
             raise
-        meta = await asyncio.to_thread(store.read_json_object, repo.dir / "repo.json")  # a damaged repository can still be deleted: its connector from repo.json, no database read
+        try:  # a damaged repository can still be deleted: its connector from repo.json, no database read
+            meta = await asyncio.to_thread(store.read_json_object, repo.dir / "repo.json")
+        except store.StoreError:
+            meta = {}  # repo.json itself cannot be read: the directory goes, and no connector can be named
     if meta.get("connectorId") and await _instance(request, meta["connectorId"]) is not None:
         await delete_connector_instance(meta["connectorId"], request, await get_graph_provider(request))
     try:

@@ -488,7 +488,7 @@ class Repo:
         None when the repository has neither (a read of a repository that was never written); ``create`` makes it."""
         legacy = self.dir / "files.json"
         db = ManifestDB(self.dir / "manifest.db", guard=self._guard, create=False)
-        if db.exists() and not legacy.is_file():
+        if db.exists() and self._legacy_taken_in(legacy) and not self.staging.exists():  # a leftover of the older layout is removed once, under the lock
             try:
                 if not self._versioned_work(db):
                     return db  # the usual open: decided from reads, so a read never waits for an upload batch or a commit
@@ -514,6 +514,18 @@ class Repo:
             if db.exists():
                 self._open_versioned(db)  # an earlier release can write at any time during a rolling restart (three values read, nothing written)
             return db
+
+    @staticmethod
+    def _legacy_taken_in(legacy: Path) -> bool:
+        """Whether there is nothing of ``files.json`` left to import: no file, or exactly the tombstone that stays after the import (it keeps an older
+        release from reading the repository as empty). Any other ``files.json`` is a manifest an older release wrote after a downgrade."""
+        try:
+            with legacy.open("rb") as f:
+                return f.read(len(TOMBSTONE) + 2).strip() == TOMBSTONE
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
 
     def _guard(self, conn: sqlite3.Connection) -> Callable[[], None] | None:
         """Run by every write transaction once it holds the write lock: the check for an earlier writer, on the same connection and before the write.
@@ -551,7 +563,7 @@ class Repo:
                 raise StoreError("state_unreadable")  # the rows of the repository are gone: never made again empty (a sync would take every file for removed)
             version = ManifestDB.get_meta(conn, "schema_version")
         if version is not None and int(version) > SCHEMA_VERSION:
-            raise StoreError("state_unreadable")  # written by a release newer than this one: not touched, nothing is written to it
+            raise StoreError("state_newer_release")  # written by a release newer than this one: not touched, nothing is written to it
         if version is not None and "history" in missing:
             raise StoreError("state_unreadable")  # the superseded versions are gone from a database that has them
         if missing:
@@ -1491,6 +1503,8 @@ class Repo:
     # ------------------------------------------------------------ leases, cursors and snapshots
     def pin_lease(self, seconds: float, owner: str = "") -> tuple[int, int]:
         """Read the current generation and take a lease on it in one transaction, so no commit or collection sits between the read and the mark."""
+        if not self.exists():
+            raise FileNotFoundError(str(self.dir))  # a repository removed under the sync is not made again by its lease
         db = self._db(create=True)
         with db.tx() as conn:
             g = ManifestDB.generation(conn)
