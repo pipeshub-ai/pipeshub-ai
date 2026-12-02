@@ -6,8 +6,8 @@ answers "retry?" and ``agents/agent_loop/error_classification`` gives user-facin
 where the latter is also imported, call this module qualified:
 ``from app.utils import error_class`` then ``error_class.classify_error(exc)``.
 
-SDK exception types (openai, anthropic, starlette, httpx, aiohttp) are looked up in
-``sys.modules`` rather than imported: an SDK that was never loaded cannot have raised.
+SDK and driver exception types (openai, anthropic, starlette, httpx, aiohttp, neo4j, redis, aiokafka, asyncpg) are looked
+up in ``sys.modules`` rather than imported: an SDK that was never loaded cannot have raised.
 """
 
 import asyncio
@@ -201,7 +201,8 @@ def _classify_link(link: BaseException) -> str | None:
         if is_permanent_grant_rejection(str(link), error_code, status=status if isinstance(status, int) else None):
             return "auth_expired"
     if isinstance(link, (TimeoutError, *_types("httpx", "TimeoutException"), *_types("aiohttp", "ServerTimeoutError"),
-                         *_types("openai", "APITimeoutError"))):
+                         *_types("openai", "APITimeoutError"), *_types("redis.exceptions", "TimeoutError"),
+                         *_types("aiokafka.errors", "KafkaTimeoutError", "RequestTimedOutError"))):
         return "timeout"
     if isinstance(link, (*OUR_BUGS, *_types("pydantic", "ValidationError"))):
         return "internal"
@@ -211,9 +212,16 @@ def _classify_link(link: BaseException) -> str | None:
         and not (status >= 500 and isinstance(link, _types("starlette.exceptions", "HTTPException")))
     ):
         return _status_class(status)
+    # A refused password or ACL (NOPERM) is our configuration, not an outage, even with a redis ConnectionError as context.
+    if isinstance(link, _types("redis.exceptions", "AuthenticationError", "AuthorizationError", "NoPermissionError")):
+        return "internal"
     if isinstance(link, (ConnectionError, socket.gaierror, *_types("httpx", "TransportError"),
                          *_types("aiohttp", "ClientConnectionError"), *_types("openai", "APIConnectionError"),
-                         *_types("neo4j.exceptions", "ServiceUnavailable", "SessionExpired"))):
+                         *_types("neo4j.exceptions", "ServiceUnavailable", "SessionExpired"),
+                         *_types("redis.exceptions", "ConnectionError"),
+                         *_types("aiokafka.errors", "KafkaConnectionError", "NodeNotReadyError"),
+                         *_types("asyncpg.exceptions", "PostgresConnectionError", "TooManyConnectionsError",
+                                 "AdminShutdownError", "CrashShutdownError", "CannotConnectNowError"))):
         return "unavailable"
     if isinstance(link, (*CONTENT_ERRORS, json.JSONDecodeError, UnicodeDecodeError)):
         return "bad_request"

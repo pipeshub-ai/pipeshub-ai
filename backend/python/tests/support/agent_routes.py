@@ -188,7 +188,7 @@ class InMemoryGraph:
             and (app_ids is None or doc["_key"] in app_ids)
         ]
 
-    async def check_agent_permission(self, agent_id: str, user_id: str, org_id: str) -> dict | None:
+    async def check_agent_permission(self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         self._enter("check_agent_permission", agent_id, user_id, org_id)
         agent = self.nodes.get(AGENTS, {}).get(agent_id)
         if agent is None or agent.get("isDeleted"):
@@ -210,7 +210,7 @@ class InMemoryGraph:
                     }
         return None
 
-    async def get_agent(self, agent_id: str, org_id: str | None = None, transaction: str | None = None) -> dict | None:
+    async def get_agent(self, agent_id: str, org_id: str | None = None, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         self._enter("get_agent", agent_id, org_id)
         agent = self.nodes.get(AGENTS, {}).get(agent_id)
         if agent is None or agent.get("isDeleted"):
@@ -353,11 +353,11 @@ class InMemoryGraph:
                 return perm.get("role")
         return None
 
-    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None) -> list[dict]:
+    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
         self._enter("get_all_agent_templates", user_id)
         return [copy.deepcopy(t) for k, t in self.nodes.get(TEMPLATES, {}).items() if self._template_role(k, user_id)]
 
-    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None) -> dict | None:
+    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         self._enter("get_template", template_id, user_id)
         role = self._template_role(template_id, user_id)
         if role is None:

@@ -24,7 +24,7 @@ info:
 
     **OAuth scopes.** On an operation whose `security` names `oauth2` scopes, an OAuth access token holding none of them gets `403 HTTP_FORBIDDEN` ("Insufficient scope. Required: ...") right after authentication. Session tokens are never scope-checked.
 
-    **Uploads.** A `multipart/form-data` upload past one of its route's limits (a file too large, too many files, form fields or parts, or the whole request over its byte cap) is answered `413 HTTP_PAYLOAD_TOO_LARGE`, and one that cannot be read (cut short, without a boundary, or a file under a part name the route does not expect) `400 HTTP_BAD_REQUEST`. Both are refused while the body is read, before the route's handler runs. The agent-harness workspace upload (`POST .../workspace/files` on a conversation or agent conversation) keeps its own mapping: a file too large or too many files is `413` with code `WORKSPACE_TOO_LARGE`, and every other refused limit (form fields or parts) is `400 HTTP_BAD_REQUEST`.
+    **Uploads.** A `multipart/form-data` upload past one of its route's limits (a file too large, too many files, form fields or parts, or the whole request over its byte cap) is answered `413 HTTP_PAYLOAD_TOO_LARGE`, and one that cannot be read (cut short, without a boundary, or a file under a part name the route does not expect) `400 HTTP_BAD_REQUEST`. Both are refused while the body is read, before the route's handler runs. The agent-harness workspace upload (`POST .../workspace/files` on a conversation or agent conversation) answers the same statuses, with its own code for a limit: `413 HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`.
 
     **Store outages.** Any operation served by the Python services (connectors, search, chat, agents, records, teams) may answer `503` with a `Retry-After` header when a store or service it depends on could not answer, even where the operation lists no `503`. The body carries a "briefly unavailable, please try again" message, not the operation's own words (a service's `5xx` wording is shown only from the gateway's allowlist). A failure of ours is not answered `503`, and neither is a write the service knows partly took effect, such as a connector created without its settings: the service answers `500`, which the gateway relays as `502` with its generic sentence (see Relayed failures). Before sending such a write again, check whether it took effect. A `503` after a write can also follow a partial one: a connector create that saved its OAuth app before the outage rolls the connector back but keeps the app, so check the OAuth app list before you create again.
 
@@ -302,6 +302,12 @@ tags:
       Beta: Skills (SKILL.md packages) that agents load on demand — CRUD, versioning,
       resources, import (npm/URL/upload), and learning-loop candidate review. Gated by
       the ENABLE_SKILLS platform feature flag; disabled orgs get 403 on every route.
+  - name: Prompt Library
+    description: |
+      Prompts people save to use again. Each is private to its creator until an
+      organisation admin publishes one of their own to everyone in the organisation.
+      Beta, off by default: while the ENABLE_PROMPT_LIBRARY Labs flag is off, every route here
+      answers `403 HTTP_FORBIDDEN`. Saved prompts are kept.
   - name: Conversational Speech
     description: |
       Server-backed Speech-to-Text (STT) and Text-to-Speech (TTS) for the chat UI.
@@ -555,6 +561,7 @@ x-pipeshub-nav:
           - Agent Templates
           - Agent Conversations
           - Skills
+          - Prompt Library
   - name: Integrations
     modules:
       - name: Connector Manager
@@ -921,6 +928,8 @@ components:
             crawl:delete: Delete crawling jobs
             skill:read: Read custom agent skills
             skill:write: Create and manage custom agent skills
+            prompt:read: Read saved and published prompts
+            prompt:write: Create and manage saved prompts
             mcp:read: Read MCP servers and their tools
             mcp:write: Add, configure and authenticate MCP servers
             mcp:delete: Remove MCP servers and their credentials
@@ -972,6 +981,8 @@ components:
             crawl:write: Create and manage crawling jobs
             skill:read: Read custom agent skills
             skill:write: Create and manage custom agent skills
+            prompt:read: Read saved and published prompts
+            prompt:write: Create and manage saved prompts
             mcp:read: Read MCP servers and their tools
             mcp:write: Add, configure and authenticate MCP servers
             mcp:delete: Remove MCP servers and their credentials
@@ -2058,7 +2069,11 @@ components:
                 type: string
                 enum: [engine_sandbox, engine_runs, isolation, images, models, labs]
                 description: "engine_sandbox: the broker reports an engine sandbox (engineSandbox). engine_runs: a live worker runs engines (executor_engine). isolation: the broker offers a runtime at each engine's floor (gVisor). images: each engine's image is there and its profile signed (enginesUnavailable, enginesUntrusted). models: the org's models may reach each engine. labs: the org's Labs Agent harness switch"
-              state: { type: string, enum: [ok, action_needed, unknown], description: "unknown: the source could not be read or has not said yet" }
+              state: { type: string, enum: [ok, action_needed, unknown], description: "unknown: the source could not be read or has not said yet. A server whose own SANDBOX_MODE gives engines no sandbox is action_needed, not unknown" }
+              reasonCode:
+                type: string
+                enum: [code_execution_off, no_sandbox_broker, needs_engine_sandbox, broker_unreachable]
+                description: "Why, where the state alone does not say. code_execution_off (engine_sandbox): SANDBOX_MODE is blank or not a recognised mode, so code execution is off. no_sandbox_broker (engine_sandbox): SANDBOX_MODE runs code without the sandbox broker. needs_engine_sandbox (engine_runs, isolation, images): waits on engine_sandbox and carries no fix of its own. broker_unreachable (engine_sandbox, isolation, images; unknown): the sandbox broker could not be reached"
               engines:
                 type: array
                 maxItems: 32
@@ -2073,7 +2088,7 @@ components:
               fix:
                 type: object
                 additionalProperties: false
-                description: "Present only while the check is action_needed. server_command only for an org admin and the operator's CLI; anyone else gets a doc_link in its place"
+                description: "Present only while the check is action_needed, and absent from a check another one blocks (reasonCode needs_engine_sandbox). server_command only for an org admin and the operator's CLI; anyone else gets a doc_link in its place"
                 required: [kind, value]
                 properties:
                   kind: { type: string, enum: [server_command, app_link, doc_link] }
@@ -6114,8 +6129,9 @@ components:
           description: |
             Present only when `success` is false. Either the provider's own error code
             (when the `error` query parameter was sent) or one of `missing_params`,
-            `invalid_state`, `expired_state`, `caller_mismatch`, `instance_not_found`, `client_config_changed`,
-            `token_exchange_failed`.
+            `invalid_state`, `expired_state`, `caller_mismatch`, `agent_access_revoked`, `instance_not_found`,
+            `server_changed` (the server's connection settings changed, or the server was removed, while the
+            sign-in was in progress), `client_config_changed`, `token_exchange_failed`, `credentials_not_saved`.
           example: invalid_state
         errorMessage:
           type: string
@@ -6299,7 +6315,9 @@ components:
               additionalProperties: true
               description: |
                 Public, structured context for a domain error (for example the run that holds a
-                conversation). Present in every environment, only for domain errors; absent otherwise.
+                conversation), or, for a 4xx relayed from another PipesHub service, the other fields of
+                that service's refusal (for example a skill edit conflict's `currentUpdatedAt`, or a
+                connector's `blockers`). Present in every environment, only for those; absent otherwise.
             metadata:
               type: object
               description: Additional context (only present in development environments)
@@ -23366,6 +23384,42 @@ components:
     # -------------------- Skills Schemas --------------------
       additionalProperties: false
       required: [key, label, description, defaultEnabled]
+    # -------------------- Prompt Library Schemas --------------------
+    LibraryPrompt:
+      type: object
+      additionalProperties: false
+      required: [_id, orgId, createdBy, title, content, visibility, createdAt, updatedAt]
+      properties:
+        _id:
+          type: string
+        orgId:
+          type: string
+        createdBy:
+          type: string
+          description: The user who saved the prompt.
+        title:
+          type: string
+          maxLength: 120
+        content:
+          type: string
+          maxLength: 10000
+          description: The prompt text, stored exactly as sent.
+        visibility:
+          type: string
+          enum: [private, org]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    LibraryPromptResponse:
+      type: object
+      additionalProperties: false
+      required: [prompt]
+      properties:
+        prompt:
+          $ref: '#/components/schemas/LibraryPrompt'
     SkillMetadata:
       type: object
       description: |
@@ -60504,7 +60558,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: AI query service unreachable
+          description: |
+            AI query service unreachable.
+            Also sent, with `Retry-After`, when the agent could not be read from the database just now (`DATABASE_UNREACHABLE`); retry.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5), when the database could not answer.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -60650,6 +60711,12 @@ paths:
             changing `serviceAccountUserId`) and the role could not be confirmed just
             now, or the knowledge of a service-account agent could not be checked.
             Nothing was saved; retry.
+            Also sent, with `Retry-After`, when the agent could not be read from the database just now (`DATABASE_UNREACHABLE`); retry.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5), when the database could not answer.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -60744,6 +60811,12 @@ paths:
           description: |
             The gateway could not record that the agent's memories are to be erased, so it did not ask to delete
             the agent (`reasonCode: agent_erasure_unrecorded`); nothing changed. Try again.
+            Also sent, with `Retry-After`, when the agent could not be read from the database just now (`DATABASE_UNREACHABLE`); retry.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5), when the database could not answer.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -74372,7 +74445,11 @@ paths:
       description: |
         Exchanges the authorization code. The state is single-use and bound to the session
         that started the authorization. Failures are a 200 with `success: false`, so the popup
-        can show them.
+        can show them. A sign-in is not saved when the server's connection settings changed, or
+        the server was removed, while it was in progress. Two limits: a change saved at the same
+        moment as the sign-in can go unnoticed, because the configuration store has no
+        compare-and-set; and a sign-in started before this check existed records no settings, so
+        only a change made after the callback first reads the server is caught.
       operationId: handleMcpOAuthCallback
       security:
         - bearerAuth: []
@@ -76186,6 +76263,370 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           $ref: '#/components/responses/InsufficientScope'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  # -------------------- Prompt Library --------------------
+  /prompt-library:
+    get:
+      tags:
+        - Prompt Library
+      summary: List prompts
+      description: >-
+        Your own prompts, or the ones published to your organisation.
+      operationId: listLibraryPrompts
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+        - oauth2: [prompt:read]
+      parameters:
+        - name: scope
+          in: query
+          description: '`mine` lists every prompt you created; `org` lists the published prompts of the organisation.'
+          schema:
+            type: string
+            enum: [mine, org]
+            default: mine
+        - name: search
+          in: query
+          description: Matched against title and content, ignoring case.
+          schema:
+            type: string
+            maxLength: 200
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 10000
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: One page of prompts, last changed first.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [prompts, pagination]
+                properties:
+                  prompts:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/LibraryPrompt'
+                  pagination:
+                    type: object
+                    additionalProperties: false
+                    required: [page, limit, totalCount, totalPages]
+                    properties:
+                      page:
+                        type: integer
+                      limit:
+                        type: integer
+                      totalCount:
+                        type: integer
+                      totalPages:
+                        type: integer
+        '400':
+          description: >-
+            A query parameter is invalid or unknown (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token is invalid or expired.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+    post:
+      tags:
+        - Prompt Library
+      summary: Save a prompt
+      description: >-
+        Saves a new private prompt.
+      operationId: createLibraryPrompt
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+        - oauth2: [prompt:write]
+      requestBody:
+        description: The title and text of the prompt.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title, content]
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                content:
+                  type: string
+                  minLength: 1
+                  maxLength: 10000
+      responses:
+        '201':
+          description: The saved prompt
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryPromptResponse'
+        '400':
+          description: >-
+            A field is missing, blank, too long or holds a null character, or the body names any other field such as `visibility` (`VALIDATION_ERROR`). `content` is not checked by the app-wide markup filter and is stored as sent; `title` is (`HTTP_BAD_REQUEST`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token is invalid or expired.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /prompt-library/{promptId}:
+    parameters:
+      - name: promptId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: '^[0-9a-fA-F]{24}$'
+    patch:
+      tags:
+        - Prompt Library
+      summary: Edit a prompt
+      description: >-
+        A private prompt can be edited by its creator, a published one by an organisation admin.
+      operationId: updateLibraryPrompt
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+        - oauth2: [prompt:write]
+      requestBody:
+        description: The title and text of the prompt.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                content:
+                  type: string
+                  minLength: 1
+                  maxLength: 10000
+      responses:
+        '200':
+          description: The prompt after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryPromptResponse'
+        '400':
+          description: >-
+            A field is missing, blank, too long or holds a null character, or the body names any other field such as `visibility` (`VALIDATION_ERROR`). `content` is not checked by the app-wide markup filter and is stored as sent; `title` is (`HTTP_BAD_REQUEST`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token is invalid or expired.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            The prompt is published and you are not an organisation admin, or the OAuth token lacks `prompt:write` (`HTTP_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such prompt, or it is another person's private prompt (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+    delete:
+      tags:
+        - Prompt Library
+      summary: Delete a prompt
+      description: >-
+        Permanently deletes a prompt. Who may delete it is who may edit it.
+      operationId: deleteLibraryPrompt
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+        - oauth2: [prompt:write]
+      responses:
+        '204':
+          description: Deleted
+        '400':
+          description: >-
+            `promptId` is not a 24-digit hex id (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token is invalid or expired.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            The prompt is published and you are not an organisation admin, or the OAuth token lacks `prompt:write` (`HTTP_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such prompt, or it is another person's private prompt (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /prompt-library/{promptId}/publish:
+    parameters:
+      - name: promptId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: '^[0-9a-fA-F]{24}$'
+    post:
+      tags:
+        - Prompt Library
+      summary: Publish a prompt
+      description: >-
+        Makes one of your own prompts visible to everyone in the organisation. Admins only.
+      operationId: publishLibraryPrompt
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+        - oauth2: [prompt:write]
+      responses:
+        '200':
+          description: The prompt after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryPromptResponse'
+        '400':
+          description: >-
+            `promptId` is not a 24-digit hex id (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token is invalid or expired.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            You are not an organisation admin, the prompt is published by someone else, or the OAuth token lacks `prompt:write` (`HTTP_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such prompt, or it is another person's private prompt (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /prompt-library/{promptId}/unpublish:
+    parameters:
+      - name: promptId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: '^[0-9a-fA-F]{24}$'
+    post:
+      tags:
+        - Prompt Library
+      summary: Unpublish a prompt
+      description: >-
+        Makes a published prompt private to its creator again. Admins only.
+      operationId: unpublishLibraryPrompt
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+        - oauth2: [prompt:write]
+      responses:
+        '200':
+          description: The prompt after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryPromptResponse'
+        '400':
+          description: >-
+            `promptId` is not a 24-digit hex id (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token is invalid or expired.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            You are not an organisation admin, or the OAuth token lacks `prompt:write` (`HTTP_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such prompt, or it is another person's private prompt (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
   /skills:
@@ -87215,7 +87656,7 @@ paths:
                   replaced: { type: array, items: { type: string } }
         '400': { description: "Invalid fields, or paths that do not name each file" }
         '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
-        '413': { description: "A file over 100 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
+        '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '429': { description: "Two uploads of the caller's are still being received" }
         '422': { description: "A path that is not canonical, traverses, repeats, or is engine configuration (AGENT_HARNESS_WORKSPACE_INVALID_CHANGE)" }
         '401': { description: Missing or invalid user token }
@@ -87287,7 +87728,7 @@ paths:
         '400': { description: "Invalid revision or folder" }
         '404': { description: "Session not found or not its owner; No files there (AGENT_HARNESS_WORKSPACE_PATH_NOT_FOUND), or no such revision" }
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
-        '413': { description: "Larger than 2 GiB (AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
+        '413': { description: "Larger than 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks conversation:read }
 
@@ -88601,7 +89042,7 @@ paths:
                   replaced: { type: array, items: { type: string } }
         '400': { description: "Invalid fields, or paths that do not name each file" }
         '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
-        '413': { description: "A file over 100 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
+        '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '429': { description: "Two uploads of the caller's are still being received" }
         '422': { description: "A path that is not canonical, traverses, repeats, or is engine configuration (AGENT_HARNESS_WORKSPACE_INVALID_CHANGE)" }
         '401': { description: Missing or invalid user token }
@@ -88675,7 +89116,7 @@ paths:
         '400': { description: "Invalid revision or folder" }
         '404': { description: "Session not found or not its owner; No files there (AGENT_HARNESS_WORKSPACE_PATH_NOT_FOUND), or no such revision" }
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
-        '413': { description: "Larger than 2 GiB (AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
+        '413': { description: "Larger than 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks agent:read }
 
