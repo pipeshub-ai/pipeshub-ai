@@ -168,6 +168,11 @@ def test_ops1_2_a_node_started_without_a_reachable_store_exits_for_its_superviso
     assert problems == [], problems
 
 
+def turned_on_and_settled(health: dict[str, object]) -> bool:
+    """``available``, with every capability probe answered once the health route reports them (ADR-CAP-01 D4)."""
+    return health.get("status") == "available" and health.get("capabilities", "settled") == "settled"
+
+
 def test_ops1_2_a_harness_that_cannot_prepare_leaves_node_serving_and_turns_itself_on(fault_stack: stack.FaultStack) -> None:
     """OPS1-2-F3: the unique receipt index cannot be built over two equal receipts; MongoDB itself is fine."""
     node, log = fault_stack.node, fault_stack.node_log
@@ -182,7 +187,7 @@ def test_ops1_2_a_harness_that_cannot_prepare_leaves_node_serving_and_turns_itse
         fell_back = chat_turn_status()
 
         in_node_db(fault_stack, f"d.{RECEIPTS}.deleteMany({DUPLICATE})")
-        stack.wait_for(lambda: stack.http("GET", "/__fault/health")["agentHarness"] == {"status": "available"},
+        stack.wait_for(lambda: turned_on_and_settled(stack.http("GET", "/__fault/health")["agentHarness"]),
                        60, "the harness turned itself on")
         stack.wait_for(lambda: holder_pid(leases("none", stack.NODE_URL)["leader"]) == started_pid,
                        SWEEPER_LEASE_S + SWEEP_INTERVAL_S, "its background services running")

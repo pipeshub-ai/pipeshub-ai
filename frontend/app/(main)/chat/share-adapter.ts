@@ -125,6 +125,11 @@ export function createChatShareAdapter(
     sidebarTitle: 'Share Chat',
     supportsRoles: false,
     supportsTeams: false,
+    // The agent itself is not shared with the chat: a recipient reads the chat but cannot open the agent.
+    // A getter, so the sidebar translates it on each render and follows a language switch.
+    get notice() {
+      return agentId ? i18next.t('chat.sharedAgentChatNotice') : undefined;
+    },
 
     async getSharedMembers(): Promise<SharedMember[]> {
       return toChatSharedMembers(await loadSharedWith());
@@ -239,10 +244,10 @@ export function createProjectShareAdapter(project: ProjectDetail): ShareAdapter 
     entityType: 'project',
     entityId: projectId,
     sidebarTitle: i18next.t('chat.projects.shareProject'),
+    entityName: project.name,
     supportsRoles: true,
     supportsTeams: true,
     teamsHaveRoles: true,
-    confirmBeforeRemove: true,
     roleOptions: { roles: ['WRITER', 'READER'], labels: projectShareRoleLabels() },
 
     async getSharedMembers(): Promise<SharedMember[]> {

@@ -105,6 +105,7 @@ _MAX_LINK_TOKEN_LENGTH = 300
 _MAX_INVITES = 500
 _ROSTER_PAGE_MAX = 100
 _LINK_GONE = "This link has expired or was already used."
+_NO_EMAIL = "Your account has no email address, and per-user connectors need one. Ask your admin to add it."
 _SOURCE_NAMES = {NOTION_CONNECTOR_TYPE: "Notion"}
 # Roster order: who needs attention first.
 _STATUS_ORDER = ("needs_reconnect", "not_invited", "invited", "opted_out", "connected", "no_account")
@@ -144,9 +145,18 @@ async def _per_user_connector(request: Request, connector_id: str, graph_provide
 
 
 async def _caller(request: Request, graph_provider: IGraphDBProvider) -> dict[str, Any]:
-    user = await get_user_or_503(graph_provider, request.state.user.get("userId"))
-    if not user or not (user.get("id") or user.get("_key")) or not user.get("email"):
-        raise HTTPException(status_code=HttpStatusCode.UNAUTHORIZED.value, detail="Unknown user")
+    """The signed-in caller's graph user. Only a request with no user is a 401: the bearer is already verified."""
+    user_id = request.state.user.get("userId")
+    if not user_id:
+        raise HTTPException(status_code=HttpStatusCode.UNAUTHORIZED.value, detail="Authentication required")
+    user = await get_user_or_503(graph_provider, user_id)
+    if not user:
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="User not found.")
+    if not (user.get("id") or user.get("_key")):
+        raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="User record is malformed.")
+    if not user.get("email"):
+        # Grants a per-user sync writes go to the user's email.
+        raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=_NO_EMAIL)
     return user
 
 
@@ -208,11 +218,11 @@ async def list_my_per_user_connectors(
     config_service = _config_service(request)
     out: list[dict[str, Any]] = []
     for connector_type in sorted(_SUPPORTED_TYPES):
-        documents, _ = await graph_provider.get_filtered_connector_instances(
+        documents, _ = await await_or_503(graph_provider.get_filtered_connector_instances(
             collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value,
             org_id=org_id, user_id=user_id, scope=ConnectorScope.TEAM.value, limit=200,
-            is_admin=True, is_active=True, connector_type_filter=connector_type,
-        )
+            is_admin=True, is_active=True, connector_type_filter=connector_type, raise_on_error=True,
+        ))
         for app in documents:
             connector_id = str(app.get("_key") or app.get("id") or "")
             if not connector_id or app.get("type") != connector_type:
