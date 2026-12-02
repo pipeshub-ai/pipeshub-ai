@@ -31,6 +31,16 @@ export function getUserAccountApiResponseMessage(err: unknown): string | undefin
 }
 
 /**
+ * The server's own reason from the response body, when it reads as a sentence;
+ * undefined for a network failure, a timeout, a body without one or technical text,
+ * so the caller can say it in the reader's language instead.
+ */
+export function getUserAccountServerReason(err: unknown): string | undefined {
+  const fromBody = getUserAccountApiResponseMessage(err);
+  return fromBody ? getUserFacingErrorMessage({ message: fromBody }, '') || undefined : undefined;
+}
+
+/**
  * The message to show for a failed userAccount call: the server's words when
  * they read as a sentence, a plain sentence for a network failure or timeout,
  * else `fallback`. Never axios's "Request failed with status code 500".

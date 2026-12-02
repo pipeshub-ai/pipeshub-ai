@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { apiErrorBody, apiErrorCode, apiErrorStatus, oauthErrorMessage, unwrapApiError } from '../caught-api-error';
-import { getUserAccountApiErrorMessage, getUserAccountBlockedUntil, getUserAccountApiResponseMessage } from '../user-account-api-error';
+import {
+  getUserAccountApiErrorMessage,
+  getUserAccountApiResponseMessage,
+  getUserAccountBlockedUntil,
+  getUserAccountServerReason,
+} from '../user-account-api-error';
 import { networkFailure, processedRefusal, serverRefusal } from './public-errors';
 
 const otherOrg = { error: { code: 'HTTP_SLACK_LINK_OTHER_ORG', message: 'This link was sent by another organization.' } };
@@ -56,6 +61,22 @@ describe('userAccount error messages', () => {
 
   it('gives the caller an empty answer to fill in itself when asked to', () => {
     expect(getUserAccountApiErrorMessage({}, '')).toBe('');
+  });
+
+  it('strips the cooldown marker from a flat message body on any status', () => {
+    const err = serverRefusal(429, { message: 'Too many attempts. [blockedUntil:2026-12-02T10:00:00.000Z]' });
+    expect(getUserAccountApiErrorMessage(err, 'x')).toBe('Too many attempts.');
+  });
+
+  it("gives the server's reason only when one came back readable", () => {
+    expect(getUserAccountServerReason(serverRefusal(400, { error: { message: 'This link has expired.' } }))).toBe(
+      'This link has expired.',
+    );
+    expect(getUserAccountServerReason(networkFailure())).toBeUndefined();
+    expect(getUserAccountServerReason(serverRefusal(502))).toBeUndefined();
+    expect(
+      getUserAccountServerReason(serverRefusal(400, { error: { message: 'Token 0a1b2c3d-1111-2222-3333-444455556666 rejected' } })),
+    ).toBeUndefined();
   });
 
   it('strips the cooldown marker and reads its time, from either client', () => {

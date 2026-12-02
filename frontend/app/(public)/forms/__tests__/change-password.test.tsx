@@ -51,6 +51,16 @@ describe('ChangePassword errors', () => {
     expect(options.description).toMatch(/2026/);
   });
 
+  it('treats a 403 carrying the cooldown marker as a lock, not as a dead link', async () => {
+    resetPasswordViaEmailLink.mockRejectedValue(
+      serverRefusal(403, { error: { message: 'Password changes are paused. [blockedUntil:2026-12-02T10:00:00.000Z]' } }),
+    );
+    const onInvalidToken = submit();
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    expect(toastError.mock.calls[0][0]).toBe('Password changes are paused.');
+    expect(onInvalidToken).not.toHaveBeenCalled();
+  });
+
   it("shows the server's reason for a 5xx inline, and keeps the form", async () => {
     resetPasswordViaEmailLink.mockRejectedValue(
       serverRefusal(503, { error: { message: 'Password changes are paused for maintenance.' } }),

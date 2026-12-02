@@ -3,8 +3,9 @@ import { renderHook, act } from '@testing-library/react';
 import en from '@/lib/i18n/locales/en-US.json';
 import { networkFailure, serverRefusal } from '@/lib/api/__tests__/public-errors';
 
-const { signInWithPassword, forgotPassword, generateLoginOtp, toastError } = vi.hoisted(() => ({
+const { signInWithPassword, signInWithGoogle, forgotPassword, generateLoginOtp, toastError } = vi.hoisted(() => ({
   signInWithPassword: vi.fn(),
+  signInWithGoogle: vi.fn(),
   forgotPassword: vi.fn(),
   generateLoginOtp: vi.fn(),
   toastError: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock('@/lib/auth/hydrate-user', () => ({ fetchAndSetCurrentUser: vi.fn() }));
 vi.mock('../../api', () => ({
   AuthApi: {
     signInWithPassword: (...a: unknown[]) => signInWithPassword(...a),
+    signInWithGoogle: (...a: unknown[]) => signInWithGoogle(...a),
     forgotPassword: (...a: unknown[]) => forgotPassword(...a),
     generateLoginOtp: (...a: unknown[]) => generateLoginOtp(...a),
   },
@@ -68,6 +70,16 @@ describe('public sign-in errors read the server, not axios', () => {
       'Sign-in paused.',
       expect.objectContaining({ description: expect.stringMatching(/2026/) }),
     );
+  });
+
+  it('treats the cooldown marker as a lock on Google sign-in too, whatever the status', async () => {
+    signInWithGoogle.mockRejectedValue(
+      serverRefusal(401, { error: { message: 'Sign-in paused. [blockedUntil:2026-12-02T10:00:00.000Z]' } }),
+    );
+    const { result } = renderHook(() => useAuthActions({ email: 'mo@acme.example' }));
+    await act(() => result.current.signInWithGoogle('id-token'));
+    expect(result.current.error?.type).toBe('accessRevoked');
+    expect(toastError).toHaveBeenCalledWith('Sign-in paused.', expect.objectContaining({ duration: null }));
   });
 
   it("puts the server's reason under the forgot-password title", async () => {

@@ -530,6 +530,17 @@ describe('connect-account landing page', () => {
     expect(await screen.findByText('Notion is not reachable right now.')).toBeTruthy();
   });
 
+  it("shows the server's reason when continuing to the source is refused", async () => {
+    at('?token=c-1.abc');
+    api.getUserAccessLinkInfo.mockResolvedValue(info);
+    api.authorizeUserAccessLink.mockRejectedValue(
+      serverRefusal(403, { error: { code: 'HTTP_FORBIDDEN', message: 'Your account has no email address, so Notion cannot be matched to you.' } }),
+    );
+    renderInTheme(<ConnectAccountClient />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue to Notion' }));
+    expect(await screen.findByText('Your account has no email address, so Notion cannot be matched to you.')).toBeTruthy();
+  });
+
   it('asks before turning reminders off with &optOut=1 (mail scanners open links)', async () => {
     at('?token=c-1.abc&optOut=1');
     api.getUserAccessLinkInfo.mockResolvedValue(info);
