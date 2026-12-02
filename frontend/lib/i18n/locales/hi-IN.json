@@ -347,6 +347,7 @@
       "enterPipeshub": "Pipeshub में प्रवेश करें",
       "finishing": "समाप्त हो रहा है…",
       "finishFailed": "सेटअप पूरा नहीं हो सका। अपना कनेक्शन जाँचें और फिर से कोशिश करें।",
+      "finishFailedTitle": "सेटअप पूरा नहीं हो सका",
       "saveLlmFirst": "जारी रखने के लिए पहले AI मॉडल चरण सहेजें"
     },
     "save": "सहेजें",
@@ -433,6 +434,7 @@
     "emptyShared": "अभी तक आपके साथ कुछ साझा नहीं किया गया",
     "emptySharedHint": "आपके साथी जो आर्टिफैक्ट आपके साथ साझा करेंगे, वे यहाँ दिखाई देंगे।",
     "notAvailable": "यह आर्टिफैक्ट अब उपलब्ध नहीं है",
+    "openFailed": "यह आर्टिफ़ैक्ट खोला नहीं जा सका",
     "deleteTitle": "आर्टिफैक्ट हटाएँ?",
     "deleteConfirmMessage": "\"{{name}}\" और इसके सभी संस्करण स्थायी रूप से हटा दिए जाएँगे। जिन चैट में यह दिखता है, वे इसे अब उपलब्ध नहीं के रूप में दिखाएँगी।",
     "deleteSuccess": "\"{{name}}\" हटा दिया गया",
@@ -706,6 +708,7 @@
       "body": "पेज का यह हिस्सा दिखाया नहीं जा सका। फिर से कोशिश करें, या चैट पर वापस जाएँ।",
       "retry": "फिर से कोशिश करें",
       "goToChat": "चैट पर जाएँ",
+      "reference": "संदर्भ: {{digest}}",
       "notFoundTitle": "पेज नहीं मिला",
       "notFoundBody": "यह पेज मौजूद नहीं है या हटा दिया गया है।"
     },
@@ -988,6 +991,9 @@
     "listening": "सुन रहे हैं...",
     "voiceInputNotSupported": "इस ब्राउज़र में वॉइस इनपुट समर्थित नहीं है",
     "voiceError": "माइक्रोफ़ोन तक पहुँच नहीं हो सकी",
+    "voiceTranscriptionFailed": "आपकी आवाज़ को टेक्स्ट में नहीं बदला जा सका। कृपया फिर से प्रयास करें।",
+    "voiceTooLong": "रिकॉर्डिंग ट्रांसक्राइब करने के लिए बहुत लंबी है। छोटा संदेश रिकॉर्ड करें।",
+    "voiceFailed": "किसी त्रुटि के कारण वॉइस इनपुट रुक गया। कृपया फिर से प्रयास करें।",
     "noModelsAvailable": "अभी तक कोई AI मॉडल कॉन्फ़िगर नहीं किया गया है",
     "modelUnavailableGroup": "उपलब्ध नहीं: आपका संगठन यह मॉडल केवल कुछ समूहों को इस्तेमाल करने देता है",
     "failedToLoadModels": "AI मॉडल लोड करने में विफल",
@@ -1418,7 +1424,8 @@
         "instructionsPlaceholder": "निर्देश जो सहायक को इस प्रोजेक्ट में हमेशा पालन करने चाहिए (वैकल्पिक)",
         "create": "प्रोजेक्ट बनाएँ",
         "creating": "बनाया जा रहा है…",
-        "nameRequired": "नाम आवश्यक है"
+        "nameRequired": "नाम आवश्यक है",
+        "createFailed": "प्रोजेक्ट नहीं बन सका। फिर से कोशिश करें।"
       },
       "workspace": {
         "failedToLoad": "यह प्रोजेक्ट लोड करने में विफल",
@@ -1436,6 +1443,7 @@
         "uploading": "अपलोड हो रहा है…",
         "noFiles": "अभी तक कोई फ़ाइल नहीं",
         "removeFile": "फ़ाइल हटाएँ",
+        "removeFileFailed": "फ़ाइल हटाई नहीं जा सकी",
         "connectorsTitle": "कनेक्टर",
         "connectorsSubtitle": "इस प्रोजेक्ट की चैट केवल इन कनेक्टरों में खोजती है।",
         "noConnectorsAvailable": "जोड़ने के लिए अभी तक कोई कनेक्टर नहीं है।",
@@ -3848,6 +3856,7 @@
         "syncStartedLongDescription": "This may take a few minutes. You'll be notified when it's done.",
         "syncError": "Failed to start sync",
         "refreshInstancesError": "कनेक्टर इंस्टेंस रीफ़्रेश नहीं हो सके",
+        "connectorListsName": "कनेक्टर सूची",
         "configLoadError": "Failed to load connector configuration",
         "createError": "Failed to create connector",
         "createSuccess": "कनेक्टर इंस्टेंस '{{name}}' सफलतापूर्वक बनाया गया",
@@ -3859,7 +3868,11 @@
         "syncTurnedOn": "{{name}} के लिए सिंक चालू है",
         "syncTurnedOff": "{{name}} के लिए सिंक बंद है",
         "syncToggleFailed": "{{name}} का सिंक नहीं बदला जा सका",
-        "syncToggleFailedDescription": "फिर से कोशिश करें। अगर यह बार-बार विफल हो, तो कनेक्टर की सेटिंग जाँचें।"
+        "syncToggleFailedDescription": "फिर से कोशिश करें। अगर यह बार-बार विफल हो, तो कनेक्टर की सेटिंग जाँचें।",
+        "fullSyncError": "पूरा सिंक शुरू नहीं हो सका",
+        "stopSyncError": "सिंक रोका नहीं जा सका",
+        "reindexFailedError": "विफल रिकॉर्ड पुनः इंडेक्स नहीं हो सके",
+        "manualIndexError": "मैन्युअल इंडेक्सिंग शुरू नहीं हो सकी"
       },
       "tabs": {
         "authenticate": "प्रमाणित करें",
@@ -3998,7 +4011,8 @@
         "oauthAppNameHelperPersonal": "केवल आप इस OAuth ऐप को देख और उपयोग कर सकते हैं। आप इसे इस प्रकार के अपने अन्य कनेक्टर के लिए फिर से चुन सकते हैं।",
         "oauthAppYours": "{{name}} · आपकी",
         "oauthAppNameRequired": "Enter a name for the new OAuth app.",
-        "oauthAppChangeReauthWarning": "Changing the OAuth app or its credentials will require you to authenticate your connector again."
+        "oauthAppChangeReauthWarning": "Changing the OAuth app or its credentials will require you to authenticate your connector again.",
+        "oauthAppsLoadError": "इस कनेक्टर के OAuth ऐप लोड नहीं हो सके।"
       },
       "docSection": {
         "title": "सेटअप गाइड",
@@ -6678,6 +6692,7 @@
     "nodeAppGroupSubtitle": "{{count}} ऐप",
     "dismiss": "खारिज करें",
     "saveFailed": "सहेजना विफल",
+    "resourcesLoadFailed": "बिल्डर के मॉडल, स्किल और टूल लोड नहीं हो सके।",
     "deleteAgentFailed": "एजेंट हटाने में विफल",
     "svcAcctEnableFailed": "सर्विस एजेंट मोड सक्षम करने में विफल।",
     "svcAcctNameRequired": "सर्विस एजेंट मोड सक्षम करने से पहले कृपया एजेंट का नाम दर्ज करें।",
@@ -7658,6 +7673,11 @@
     "busyIn_other": "PipesHub अभी व्यस्त है। कृपया {{count}} सेकंड में फिर से प्रयास करें।",
     "serverError": "सर्वर त्रुटि। कृपया बाद में पुनः प्रयास करें।",
     "unexpected": "एक अप्रत्याशित त्रुटि हुई।",
+    "paymentRequired": "इसके लिए आपके प्लान या बिलिंग में बदलाव ज़रूरी है। अपने वर्कस्पेस एडमिन से संपर्क करें।",
+    "gone": "यह अब उपलब्ध नहीं है।",
+    "preconditionFailed": "आपके खोलने के बाद इसमें बदलाव हुआ है। रीफ़्रेश करें और फिर से प्रयास करें।",
+    "unsupportedMediaType": "इस प्रकार की फ़ाइल या सामग्री समर्थित नहीं है।",
+    "notImplemented": "सर्वर अभी इसका समर्थन नहीं करता।",
     "uploadFailed": "अपलोड पूरा नहीं हुआ। कृपया फिर से प्रयास करें, और अगर यह विफल होता रहे, तो अपने व्यवस्थापक से संपर्क करें।"
   },
   "errorToast": {
@@ -7781,7 +7801,8 @@
     "peopleCanSee_one": "{{count}} व्यक्ति इस चैट को देख सकता है",
     "peopleCanSee_other": "{{count}} लोग इस चैट को देख सकते हैं",
     "loadingPeople": "लोग लोड हो रहे हैं…",
-    "membersLoadError": "हम यह लोड नहीं कर सके कि किसके पास एक्सेस है। बंद करें और फिर से कोशिश करें।"
+    "membersLoadFailed": "किसके पास एक्सेस है, यह लोड नहीं हो सका।",
+    "membersRetry": "फिर से प्रयास करें"
   },
   "demoData": {
     "badge": {

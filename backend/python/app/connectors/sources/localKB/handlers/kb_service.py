@@ -48,6 +48,7 @@ from app.connectors.services.vector_cleanup_events import (
     log_cleanup_publish_failure,
 )
 from app.connectors.core.base.data_processor.data_source_entities_processor import RestoreRefused
+from app.core.db.errors import CommitOutcomeUnknown
 from app.core.org_context import current_org_id
 from app.connectors.sources.localKB.handlers.delete_lease import hold_delete_lease
 from app.connectors.sources.localKB.push.contract import is_pushed_revision
@@ -275,6 +276,21 @@ def _after_write(refusal: dict | None, landed_reason: str) -> dict | None:
     return refusal
 
 
+def _store_unavailable() -> dict:
+    """The store could not answer just now: ``kb_router`` sends it as a 503 with ``Retry-After``."""
+    return {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
+
+
+def _failed(error: Exception, reason: str) -> dict:
+    """A method's catch-all answer: the store's 503 for a failure it could not answer just now
+    (``error_class.retry_later``), else a 500 with ``reason``. A commit whose outcome is unknown stays 500, as in
+    ``request_log``: the write may have landed, and a retried create makes a second knowledge base. A dict, not a
+    raise: ``_after_write`` and ``restore_records`` read the answer of a method they call."""
+    if error_class.retry_later(error) and not error_class.chain_or_members_have(error, CommitOutcomeUnknown):
+        return _store_unavailable()
+    return {"success": False, "code": 500, "reason": reason}
+
+
 def _deleted() -> dict:
     return {
         "success": True,
@@ -464,7 +480,7 @@ class KnowledgeBaseService:
         except Exception as e:
             # Logged here: the exception stops here, so no cause reaches the request log. A driver's text can quote what was sent.
             error_class.log_failure(self.logger, "kb.store_read.failed", e, include_error_text=False)
-            return None, {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
+            return None, _store_unavailable()
 
     def _mutation_failure(self, result: object, action: str) -> dict:
         """Turn a failed graph-provider write into something a person can act on.
@@ -960,11 +976,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ KB creation failed for '{name}': {str(e)}")
-            return {
-                "success": False,
-                "code": 500,
-                "reason": action_failed("create this knowledge base")
-            }
+            return _failed(e, action_failed("create this knowledge base"))
 
     async def _validate_hidden_member_grants(
         self,
@@ -1040,11 +1052,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to get knowledge base: {str(e)}")
-            return {
-                "success": False,
-                "reason": action_failed("open this knowledge base"),
-                "code": 500
-            }
+            return _failed(e, action_failed("open this knowledge base"))
 
     async def list_user_knowledge_bases(
         self,
@@ -1134,11 +1142,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to list knowledge bases: {str(e)}")
-            return {
-                "success": False,
-                "code": 500,
-                "reason": action_failed("load your knowledge bases")
-            }
+            return _failed(e, action_failed("load your knowledge bases"))
 
     async def update_knowledge_base(
         self,
@@ -1194,11 +1198,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to update knowledge base: {str(e)}")
-            return {
-                "success": False,
-                "code": 500,
-                "reason": action_failed("update this knowledge base")
-            }
+            return _failed(e, action_failed("update this knowledge base"))
 
     async def _writer_may_delete_hidden_orphan(self, kb_id: str, user_id: str) -> bool:
         """The editor who created a project collection may remove their empty
@@ -1263,13 +1263,9 @@ class KnowledgeBaseService:
                 await record_pending_late_write_sweep(
                     self.config_service, self.graph_provider, org_id=org_id, connector_id=kb_id,
                 )
-            except (EntityCleanupIntentError, StorageReleaseIntentError, LateWriteSweepIntentError):
+            except (EntityCleanupIntentError, StorageReleaseIntentError, LateWriteSweepIntentError) as e:
                 self.logger.error("❌ Could not record the cleanup owed by KB %s; not deleting it", kb_id)
-                return {
-                    "success": False,
-                    "reason": action_failed("delete this knowledge base"),
-                    "code": 500,
-                }
+                return _failed(e, action_failed("delete this knowledge base"))
             self.logger.info("Storage release intent recorded | org=%s connector=%s", org_id, kb_id)
 
             # Committed before the cascade collects anything: a push that commits
@@ -1295,11 +1291,7 @@ class KnowledgeBaseService:
                 import traceback
                 self.logger.error(f"❌ Traceback: {traceback.format_exc()}")
 
-            return {
-                "success": False,
-                "code": 500,
-                "reason": action_failed("delete this knowledge base")
-            }
+            return _failed(e, action_failed("delete this knowledge base"))
 
     async def finish_delete(self, org_id: str, kb_id: str) -> dict:
         """Run the rest of a delete the owner started: the cascade and its cleanup events.
@@ -1318,7 +1310,7 @@ class KnowledgeBaseService:
             return await self._run_delete(kb_id, org_id, restore_status=_KEEP_STATUS)
         except Exception as e:
             self.logger.error("❌ Could not finish the delete of knowledge base %s: %s", kb_id, e)
-            return {"success": False, "code": 500, "reason": action_failed("delete this knowledge base")}
+            return _failed(e, action_failed("delete this knowledge base"))
 
     async def _mark_deleting(self, kb_id: str) -> tuple[str | None] | None:
         """Commit ``apps.status = DELETING``. ``(previous status,)``, or None when the KB is gone.
@@ -1638,7 +1630,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ KB folder creation failed: {str(e)}")
-            return {"success": False, "code": 500, "reason": action_failed("create this folder")}
+            return _failed(e, action_failed("create this folder"))
 
     async def create_nested_folder(
         self,
@@ -1712,7 +1704,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Nested folder creation failed: {str(e)}")
-            return {"success": False, "code": 500, "reason": action_failed("create this folder")}
+            return _failed(e, action_failed("create this folder"))
 
     async def updateFolder(
         self,
@@ -1810,11 +1802,7 @@ class KnowledgeBaseService:
             }
         except Exception as e:
             self.logger.error(f"Failed to update folder {folder_id} for knowledge base {kb_id}: {str(e)}")
-            return {
-                "success": False,
-                "code": 500,
-                "reason": action_failed("rename this folder")
-            }
+            return _failed(e, action_failed("rename this folder"))
 
     async def delete_folder(
         self,
@@ -1879,11 +1867,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to delete folder: {str(e)}")
-            return {
-                "success": False,
-                "code": 500,
-                "reason": action_failed("delete this folder")
-            }
+            return _failed(e, action_failed("delete this folder"))
 
     async def _record_edit_context(self, user_id: str, record_id: str) -> tuple[dict | None, dict | None]:
         """(the record's KB context, None) when the user may edit it, else (None, refusal)."""
@@ -2049,11 +2033,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to update KB record: {str(e)}")
-            return {
-                "success": False,
-                "reason": action_failed("update this file"),
-                "code": 500
-            }
+            return _failed(e, action_failed("update this file"))
 
     async def delete_records_in_kb(
         self,
@@ -2108,11 +2088,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to delete KB records: {str(e)}")
-            return {
-                "success": False,
-                "reason": action_failed("delete these files"),
-                "code": 500
-            }
+            return _failed(e, action_failed("delete these files"))
 
     async def delete_records_in_folder(
         self,
@@ -2178,11 +2154,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to delete folder records: {str(e)}")
-            return {
-                "success": False,
-                "reason": action_failed("delete these files"),
-                "code": 500
-            }
+            return _failed(e, action_failed("delete these files"))
 
     async def restore_record(
         self,
@@ -2329,7 +2301,7 @@ class KnowledgeBaseService:
             )
         except Exception as e:
             self.logger.error("❌ Failed to restore record %s: %s", record_id, e, exc_info=True)
-            return {"success": False, "code": 500, "reason": action_failed("restore this item")}
+            return _failed(e, action_failed("restore this item"))
 
     @staticmethod
     def _owes_restore_reindex(record: dict) -> bool:
@@ -2675,7 +2647,7 @@ class KnowledgeBaseService:
             }
         except Exception as e:
             self.logger.error("❌ Failed to list the trash of KB %s: %s", kb_id, e, exc_info=True)
-            return {"success": False, "code": 500, "reason": action_failed("load the recently deleted items")}
+            return _failed(e, action_failed("load the recently deleted items"))
 
     async def _trash_min_age_ms(self) -> int | None:
         """How long the purge keeps an item, or None when the settings can't be read."""
@@ -2810,7 +2782,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to create KB permissions: {str(e)}")
-            return {"success": False, "reason": action_failed("share this knowledge base"), "code": 500}
+            return _failed(e, action_failed("share this knowledge base"))
 
     async def update_kb_permission(
         self,
@@ -3044,11 +3016,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to update KB permission: {str(e)}")
-            return {
-                "success": False,
-                "reason": action_failed("update this person's access"),
-                "code": 500
-            }
+            return _failed(e, action_failed("update this person's access"))
 
     async def remove_kb_permission(
         self,
@@ -3235,11 +3203,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to remove KB permission: {str(e)}")
-            return {
-                "success": False,
-                "reason": action_failed("remove this person's access"),
-                "code": 500
-            }
+            return _failed(e, action_failed("remove this person's access"))
 
 
     async def list_kb_permissions(
@@ -3270,11 +3234,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to list KB permissions: {str(e)}")
-            return {
-                "success": False,
-                "reason": action_failed("load who this knowledge base is shared with"),
-                "code": 500
-            }
+            return _failed(e, action_failed("load who this knowledge base is shared with"))
 
     async def get_kb_children(
         self,
@@ -3372,7 +3332,7 @@ class KnowledgeBaseService:
             self.logger.error(
                 "❌ Failed to get KB children with pagination: %s", e, exc_info=True
             )
-            return self._error_response(500, action_failed("open this knowledge base"))
+            return _failed(e, action_failed("open this knowledge base"))
 
     async def get_folder_children(
         self,
@@ -3486,7 +3446,7 @@ class KnowledgeBaseService:
             self.logger.error(
                 "❌ Failed to get folder children with pagination: %s", e, exc_info=True
             )
-            return self._error_response(500, action_failed("open this folder"))
+            return _failed(e, action_failed("open this folder"))
 
     def _error_response(self, code: int, reason: str) -> Dict:
         """Create consistent error response"""
@@ -3804,7 +3764,7 @@ class KnowledgeBaseService:
             }
         except Exception as e:
             self.logger.error(f"❌ Upload records failed: {str(e)}", exc_info=True)
-            return {"success": False, "reason": action_failed("upload these files"), "code": 500}
+            return _failed(e, action_failed("upload these files"))
 
     async def validate_folder_for_upload(self, kb_id: str, folder_id: str, user_id: str, org_id: str) -> Dict:
         """Validate that a folder exists and belongs to the KB before upload."""
@@ -4009,4 +3969,4 @@ class KnowledgeBaseService:
                     self.logger.info("🔄 Transaction rolled back")
                 except Exception as rb_err:
                     self.logger.warning(f"Rollback failed: {rb_err}")
-            return {"success": False, "code": 500, "reason": action_failed("move this file")}
+            return _failed(e, action_failed("move this file"))
