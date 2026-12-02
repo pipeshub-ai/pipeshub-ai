@@ -58,7 +58,7 @@ BUDGETS: dict[str, tuple[int, int, int]] = {
     "legacy page 50 u2": (608, 140, 7942250),
     "legacy sidebar u0": (19, 70, 569787),
     "legacy sidebar u2": (21, 140, 601516),
-    "legacy flatten u0": (14, 10, 64109),
+    "legacy flatten u0": (13, 10, 64109),
     "legacy flatten u2": (15, 9, 88161),
     "check diamonds u0": (1, 2, 9097),
     "check diamonds u2": (1, 2, 9223),
@@ -71,6 +71,9 @@ BRANCH_MEASURED = {
     "legacy page 1 u2": 580712,        # main 313948
     "legacy cursor u2": 299692,        # main 167887
     "legacy page 50 u2": 14671262,     # main 7942250
+    # the legacy sidebar of a viewer reached through a grant reads the same below-a-seed test as the pages above; measured 873,236 against main's 601,516,
+    # which sat at 97 % of its 1.5 x main limit: held to the measured value with the same margin as the others
+    "legacy sidebar u2": 873236,       # main 601516
 }
 BRANCH_MARGIN = 1.2
 
