@@ -104,7 +104,7 @@ export type { PlatformRecipientOrg } from './modules/notification/utils/platform
 export { defaultConversationEdition as conversationEdition } from './modules/enterprise_search/services/conversation/conversation-edition';
 
 // --- Edition boot hooks ---
-export { noopEditionBoot as editionBoot } from './libs/edition/edition-boot';
+export { licenseEditionBoot as editionBoot } from './ee/modules/license/license-boot';
 
 // --- Agent harness extension point: binders, admin and internal routes, index migrations (this build: none) ---
 export { noopHarnessEdition as harnessEdition } from './modules/agent-harness/edition';
