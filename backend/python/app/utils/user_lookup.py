@@ -48,10 +48,12 @@ def caller_node_ensurer() -> Callable[[str, str], Awaitable[bool]] | None:
 
 def user_lookup_scope(org_id: str | None) -> dict[str, str]:
     """Keyword arguments a caller that knows the asking organisation adds to a user lookup
-    (``get_caller_user``, ``get_user_by_user_id``). The default adds none: a user id names one user.
+    (``get_caller_user``, ``get_user_by_user_id``): that organisation, so the lookup finds the person's user in it. A
+    person in two organisations has a user in each with the same user id; read without it, the lookup could return
+    the other organisation's, whose grants are not this one's. With no organisation it adds nothing.
 
     Callers use the one ``app.edition_config`` exports, which an edition may replace."""
-    return {}
+    return {"org_id": org_id} if org_id else {}
 
 
 async def get_caller_user(
