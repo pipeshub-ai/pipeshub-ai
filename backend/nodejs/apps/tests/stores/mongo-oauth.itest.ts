@@ -80,7 +80,7 @@ describe('OAuth repositories against a real MongoDB', function () {
   });
 
   describe('OAuthAppRepository on MongoDB only', () => {
-    it('moves the dynamic clients of an org to another one, and leaves the device app in place', async () => {
+    it('moves the instance apps of an org, the device app included, to the organisation that stores them', async () => {
       await OAuthApp.deleteMany({ clientId: FIRST_PARTY_DEVICE_CLIENT_ID });
       const org = newId();
       const shared = newId();
@@ -104,8 +104,14 @@ describe('OAuth repositories against a real MongoDB', function () {
       expect(await apps.disownInstanceApps(org, shared)).to.equal(2);
 
       expect(await apps.findByClientId(dynamic.clientId)).to.include({ orgId: shared, createdBy: NO_APP_CREATOR });
-      expect(await apps.findByClientId(device.clientId)).to.include({ orgId: org, createdBy: NO_APP_CREATOR });
+      expect(await apps.findByClientId(device.clientId)).to.include({ orgId: shared, createdBy: NO_APP_CREATOR });
       expect(await apps.disownInstanceApps(org, shared)).to.equal(0);
+
+      // A device app an earlier release already marked moves too, counted once.
+      await OAuthApp.collection.updateOne({ _id: oid(device._id) }, { $set: { orgId: oid(org) } });
+      expect(await apps.disownInstanceApps(org, shared)).to.equal(1);
+      expect(await apps.findByClientId(device.clientId)).to.include({ orgId: shared });
+      expect(await OAuthApp.countDocuments({ clientId: FIRST_PARTY_DEVICE_CLIENT_ID })).to.equal(1);
       await OAuthApp.deleteOne({ clientId: FIRST_PARTY_DEVICE_CLIENT_ID });
     });
   });

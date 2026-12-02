@@ -17,6 +17,7 @@ import { oid, settle } from './chat-test-harness'
 import { AGENT_KEY, RUN, delta, finalAnswer, flows, startStream, Flow, appConfig } from './streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 
 const ANSWER = 'nightjar answer text'
 const ERROR_TEXT = 'nightjar provider said no'
@@ -29,7 +30,10 @@ const onlyEnd = (): Rec => {
   expect(ends(), 'exactly one chat_stream.end').to.have.length(1)
   return ends()[0] as Rec
 }
-const atLeastWarn = (): Rec[] => recs.filter((r) => r.level === 'warn' || r.level === 'error')
+/** A project bump another case left running can still warn while this one runs; it is no report of the stream's. */
+const UNRELATED = new Set(['Failed to bump project lastActivityAt'])
+const atLeastWarn = (): Rec[] =>
+  recs.filter((r) => (r.level === 'warn' || r.level === 'error') && !UNRELATED.has(r.message))
 
 const finish = async (run: Awaited<ReturnType<typeof startStream>>): Promise<void> => {
   run.ai.finish()
@@ -43,6 +47,9 @@ describe('N3: chat stream end line', () => {
 
   beforeEach(() => {
     recs = []
+    // A chat in a project bumps the project's activity without waiting for it; that write has no store here, and its
+    // warning would land in whichever case is running when it fails.
+    sinon.stub(ProjectService, 'touchActivity').resolves()
     for (const level of ['error', 'warn', 'info', 'debug'] as const) {
       sinon.stub(Logger.prototype, level).callsFake(function (message: string, meta?: unknown) {
         recs.push({ level, message, meta: (meta ?? {}) as Record<string, unknown> })
