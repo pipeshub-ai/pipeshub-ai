@@ -9,8 +9,11 @@ interface UseChatSpeechSynthesisOptions {
   rate?: number;
   pitch?: number;
   onEnd?: () => void;
-  /** `refusal` is the server's words when a server call met a refusal only an admin can lift. */
-  onError?: (error: string, refusal?: string) => void;
+  /**
+   * `refusal` is the server's words when a server call met a refusal only an admin can lift;
+   * `cause` is what a failed server call threw.
+   */
+  onError?: (error: string, refusal?: string, cause?: unknown) => void;
 }
 
 interface UseChatSpeechSynthesisReturn {

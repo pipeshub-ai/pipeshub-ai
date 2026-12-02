@@ -837,6 +837,7 @@
       "body": "Tuto část stránky se nepodařilo zobrazit. Zkuste to znovu nebo se vraťte do chatu.",
       "retry": "Zkusit znovu",
       "goToChat": "Přejít do chatu",
+      "reference": "Reference: {{digest}}",
       "notFoundTitle": "Stránka nenalezena",
       "notFoundBody": "Tato stránka neexistuje nebo byla přesunuta."
     },
@@ -1133,6 +1134,9 @@
     "listening": "Poslouchám...",
     "voiceInputNotSupported": "Hlasový vstup není v tomto prohlížeči podporován",
     "voiceError": "Nepodařilo se získat přístup k mikrofonu",
+    "voiceTranscriptionFailed": "Vaši řeč se nepodařilo převést na text. Zkuste to znovu.",
+    "voiceTooLong": "Nahrávka je příliš dlouhá na přepis. Nahrajte kratší zprávu.",
+    "voiceFailed": "Hlasový vstup se kvůli chybě zastavil. Zkuste to znovu.",
     "noModelsAvailable": "Zatím nejsou nakonfigurovány žádné modely AI",
     "modelUnavailableGroup": "Nedostupné: vaše organizace povoluje tento model jen některým skupinám",
     "failedToLoadModels": "Nepodařilo se načíst modely AI",
@@ -7994,7 +7998,8 @@
     "peopleCanSee_many": "Tento chat vidí {{count}} osoby",
     "peopleCanSee_other": "Tento chat vidí {{count}} osob",
     "loadingPeople": "Načítání lidí…",
-    "membersLoadError": "Nepodařilo se načíst, kdo má přístup. Zavřete okno a zkuste to znovu."
+    "membersLoadFailed": "Nepodařilo se načíst, kdo má přístup.",
+    "membersRetry": "Zkusit znovu"
   },
   "demoData": {
     "badge": {

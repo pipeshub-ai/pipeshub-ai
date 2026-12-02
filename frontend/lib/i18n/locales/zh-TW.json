@@ -788,6 +788,7 @@
       "body": "頁面的這個部分無法顯示。請重試，或返回聊天。",
       "retry": "重試",
       "goToChat": "前往聊天",
+      "reference": "參考編號：{{digest}}",
       "notFoundTitle": "找不到頁面",
       "notFoundBody": "此頁面不存在或已移動。"
     },
@@ -1074,6 +1075,9 @@
     "listening": "聆聽中...",
     "voiceInputNotSupported": "此瀏覽器不支援語音輸入",
     "voiceError": "無法存取麥克風",
+    "voiceTranscriptionFailed": "無法將您的語音轉換為文字。請再試一次。",
+    "voiceTooLong": "錄音太長，無法轉寫。請錄製較短的訊息。",
+    "voiceFailed": "語音輸入因錯誤而停止。請再試一次。",
     "noModelsAvailable": "尚未設定任何 AI 模型",
     "modelUnavailableGroup": "無法使用：貴組織只允許部分群組使用此模型",
     "failedToLoadModels": "無法載入 AI 模型",
@@ -7731,7 +7735,8 @@
     "roleOf": "{{role}}，{{name}}",
     "peopleCanSee_other": "{{count}} 人可以查看此對話",
     "loadingPeople": "正在載入人員…",
-    "membersLoadError": "無法載入具有存取權的成員。請關閉後再試一次。"
+    "membersLoadFailed": "無法載入有權存取的人員。",
+    "membersRetry": "重試"
   },
   "demoData": {
     "badge": {
