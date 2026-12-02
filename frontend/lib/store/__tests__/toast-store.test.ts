@@ -450,6 +450,25 @@ describe("a bare error toast right after the API client's error toast", () => {
     expect(showing()[0].description).toBeUndefined();
   });
 
+  it('two API failures in the same task: a bare toast takes neither reason', () => {
+    apiToast();
+    const second = toast.error('Access denied', { description: 'Admin access required. Reference: r2' });
+    markApiErrorToast(second);
+
+    const id = toast.error('Failed to rename project');
+
+    expect(id).not.toBe(second);
+    expect(showing()).toHaveLength(1);
+    expect(showing()[0]).toMatchObject({ id, title: 'Failed to rename project' });
+    expect(showing()[0].description).toBeUndefined();
+  });
+
+  it('the same API toast raised again in the task still takes the bare title', () => {
+    const id = apiToast();
+    markApiErrorToast(id);
+    expect(toast.error('Failed to rename project')).toBe(id);
+  });
+
   it('shows on its own when the API toast was closed', () => {
     const id = apiToast();
     toast.dismiss(id);
