@@ -107,6 +107,7 @@ async def test_every_scenario_world_after_its_mutations_answers_the_oracle_with_
     """The golden and rule scenarios, each world as its mutations (``tests/permissions/mutations.py``) leave it: every viewer x node pair against the oracle, with the
     prefetch (``on``, and it must have been read) and level by level (``off``). Both equal to the oracle is both equal to each other."""
     from tests.permissions.runner import ConformanceRunner, Report
+
     from .test_conformance import PgLayer, _describe
     if prefetch == "off":
         monkeypatch.setattr(access_module, "PREFETCH_MAX", 0)
