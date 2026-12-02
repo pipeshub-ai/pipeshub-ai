@@ -9,7 +9,7 @@ import { PermissionLockIcon } from '@/config';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { InstanceCard } from './instance-card';
 import type { Connector, ConnectorInstance, ConnectorConfig, ConnectorScope } from '../types';
-import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { getConnectorInfoText, getConnectorDocumentationUrl } from '../utils/connector-metadata';
 import {
   getPersonalConnectorRedirectType,
@@ -83,7 +83,6 @@ export function ConnectorDetailsLayout({
 }: ConnectorDetailsLayoutProps) {
   const isMobile = useIsBelowDesktop();
   const { t } = useTranslation();
-  const addToast = useToastStore((s) => s.addToast);
   const connectorName = connector?.name ?? '';
   const connectorInfoText = getConnectorInfoText(connector);
 
@@ -121,11 +120,8 @@ export function ConnectorDetailsLayout({
       setRefreshingCardIds((prev) => new Set(prev).add(id));
       try {
         await onRefreshInstance(instance);
-      } catch {
-        addToast({
-          variant: 'error',
-          title: t('workspace.connectors.toasts.refreshInstancesError'),
-        });
+      } catch (error) {
+        toastApiFailure(error, t('workspace.connectors.toasts.refreshInstancesError'));
       } finally {
         setRefreshingCardIds((prev) => {
           const next = new Set(prev);
@@ -134,7 +130,7 @@ export function ConnectorDetailsLayout({
         });
       }
     },
-    [onRefreshInstance, refreshingCardIds, addToast, t]
+    [onRefreshInstance, refreshingCardIds, t]
   );
 
   const refreshAllBusy = isRefreshingAll;

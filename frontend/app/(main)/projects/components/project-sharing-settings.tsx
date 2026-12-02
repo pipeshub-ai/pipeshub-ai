@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { ProjectApi } from '@/chat/project-api';
 import type { ProjectChatSharing, ProjectDetail, ProjectVisibility } from '@/chat/project-types';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 
 interface ProjectSharingSettingsProps {
   project: ProjectDetail;
@@ -29,8 +30,8 @@ export function ProjectSharingSettings({ project, onUpdated }: ProjectSharingSet
       const updated = await ProjectApi.update(project._id, patch);
       onUpdated(updated);
       toast.success(t('chat.projects.sharingSettings.saved'));
-    } catch {
-      toast.error(t('chat.projects.sharingSettings.saveFailed'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.sharingSettings.saveFailed'));
     } finally {
       setSaving(null);
     }
