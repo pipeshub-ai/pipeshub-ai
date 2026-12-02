@@ -72,11 +72,26 @@ SPLIT_BAND = (0.3, 0.7)
 
 
 class VlmOutputTruncated(DocumentProcessingError):
-    """The model's answer for a page was cut off at its output-token cap. ``partial`` is the cleaned text it gave."""
+    """The model's answer for a page was cut off at its output-token cap. ``partial`` is the cleaned text it gave;
+    ``usage`` the provider's output and reasoning token counts, where it reported them."""
 
-    def __init__(self, message: str, partial: str = "") -> None:
+    def __init__(self, message: str, partial: str = "", usage: dict[str, int] | None = None) -> None:
         super().__init__(message)
         self.partial = partial
+        self.usage = usage or {}
+
+
+def _output_usage(response: object) -> dict[str, int]:
+    """``output_tokens`` and ``reasoning_tokens`` from a reply's usage, each only when the provider reported it."""
+    usage = getattr(response, "usage_metadata", None)
+    if not isinstance(usage, dict):
+        return {}
+    details = usage.get("output_token_details")
+    counts = {
+        "output_tokens": usage.get("output_tokens"),
+        "reasoning_tokens": details.get("reasoning") if isinstance(details, dict) else None,
+    }
+    return {name: value for name, value in counts.items() if isinstance(value, int) and not isinstance(value, bool)}
 
 
 def _lines_repeat_at_end(lines: list[str]) -> tuple[int, int]:
@@ -590,6 +605,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             # A cut-off answer is never stored (the result cache sees the raise), but its text may still be indexed.
             raise VlmOutputTruncated(
                 f"VLM OCR output was truncated for page {page_number}", partial=markdown_content,
+                usage=_output_usage(response),
             )
 
         self.logger.debug(f"✅ Received markdown for page {page_number} ({len(markdown_content)} chars)")
@@ -686,7 +702,8 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         cap = self._retry_cap()
         loops = _tail_repeats(cut.partial)
         self.logger.warning(
-            "vlm_ocr.page_truncated", extra={"page": page_number, "tail_repeats": loops, "resend": bool(cap and not loops)},
+            "vlm_ocr.page_truncated",
+            extra={"page": page_number, "tail_repeats": loops, "resend": bool(cap and not loops), **cut.usage},
         )
         if image is not None and cap is not None and not loops:
             try:

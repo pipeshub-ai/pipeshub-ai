@@ -75,9 +75,9 @@ class _Model:
         step = script.pop(0) if script else ("stop", f"{kind} text")
         if isinstance(step, BaseException):
             raise step
-        finish, content = step
+        finish, content, *usage = step
         metadata = finish if isinstance(finish, dict) else {"finish_reason": finish}
-        return SimpleNamespace(content=content, response_metadata=metadata, usage_metadata=None)
+        return SimpleNamespace(content=content, response_metadata=metadata, usage_metadata=usage[0] if usage else None)
 
     def count(self, kind: str) -> int:
         return sum(1 for k, _ in self.calls if k == kind)
@@ -285,6 +285,27 @@ async def test_a_partial_page_is_never_cached() -> None:
         result = await _run(strategy)
     assert result["unreadable_pages"] == [1]
     assert stored == ["page2 text"]
+
+
+@pytest.mark.parametrize(
+    ("usage", "fields"),
+    [
+        ({"input_tokens": 900, "output_tokens": 4096, "total_tokens": 4996, "output_token_details": {"reasoning": 4096}},
+         {"output_tokens": 4096, "reasoning_tokens": 4096}),
+        ({"input_tokens": 900, "output_tokens": 4096, "total_tokens": 4996}, {"output_tokens": 4096}),
+        (None, {}),
+    ],
+    ids=["reasoning", "no-reasoning-count", "no-usage"],
+)
+async def test_the_truncation_line_counts_the_output_and_reasoning_tokens(
+    usage: Any, fields: dict[str, int], caplog: pytest.LogCaptureFixture,  # noqa: ANN401
+) -> None:
+    model = _Model(full=[("length", "", usage)])
+    with caplog.at_level(logging.WARNING):
+        await _run(_strategy(model))
+    [line] = [r for r in caplog.records if r.getMessage() == "vlm_ocr.page_truncated"]
+    for name in ("output_tokens", "reasoning_tokens"):
+        assert getattr(line, name, None) == fields.get(name)
 
 
 # ---- unchanged rules ---------------------------------------------------------------------------------------------
