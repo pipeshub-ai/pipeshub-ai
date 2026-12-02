@@ -473,7 +473,9 @@ redis_aof_case() { # args: logs flag_yes reply -> prints "rc=N" then the docker 
     docker() {
       echo "$*" >>"$CALLS"
       case "$1" in
-        ps) [[ "$2" == -aq ]] && echo r1; return 0 ;;
+        ps)
+          if [[ "$2" == -aq ]]; then echo r1; return 0; fi
+          [[ -z "${PS_FAIL:-}" ]] ;;
         logs) printf '%s\n' "$REDIS_LOGS"; return 0 ;;
         inspect)
           case "$*" in
@@ -488,7 +490,10 @@ redis_aof_case() { # args: logs flag_yes reply -> prints "rc=N" then the docker 
           return 1 ;;
       esac
     }
-    rc=0; repair_redis_aof <<<"$3" >/dev/null || rc=$?
+    # "<closed>" stands for no terminal: stdin at end of file, so read fails.
+    rc=0
+    if [[ "$3" == "<closed>" ]]; then repair_redis_aof </dev/null >/dev/null || rc=$?
+    else repair_redis_aof <<<"$3" >/dev/null || rc=$?; fi
     echo "rc=$rc"; cat "$CALLS"
   )
 }
@@ -502,6 +507,14 @@ check "--yes does not cut the log" "$out" "rc=1"
 if [[ "$out" == *--fix* ]]; then fail "--yes never runs --fix"; else pass "--yes never runs --fix"; fi
 out="$(redis_aof_case "$damaged" false "n")"
 if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "declining leaves the log as it is"; else fail "declining leaves the log as it is"; fi
+out="$(redis_aof_case "$damaged" false "<closed>")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "no terminal to answer leaves the log as it is"; else fail "no terminal to answer leaves the log as it is"; fi
+out="$(redis_aof_case "$damaged" false "maybe")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "an answer that is not yes leaves the log as it is"; else fail "an answer that is not yes leaves the log as it is"; fi
+out="$(PS_FAIL=1 redis_aof_case "$damaged" false "")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "a failed check for other users of the volume leaves the log as it is"; else fail "a failed check for other users of the volume leaves the log as it is"; fi
+out="$(redis_aof_case "$damaged" false "yes")"
+check "an explicit yes repairs the log" "$out" "rc=0"
 out="$(redis_aof_case "$damaged" false "")"
 check "accepting repairs the log" "$out" "rc=0"
 check "the log is copied before it is cut" "$(grep -n 'entrypoint tar\|--fix' <<<"$out" | head -1)" "--entrypoint tar"
@@ -509,6 +522,19 @@ check "the copy mounts the volume read-only" "$out" "pipeshub-ai_redis_data:/dat
 check "--fix is answered yes" "$out" "fix-stdin=y"
 backups=("$TMP_ROOT"/redis-backups/redis-aof-pipeshub-ai-*.tar)
 check "the copy is kept in the backups folder" "$(cat "${backups[0]}" 2>/dev/null)" "backup-bytes"
+
+eval "$(extract_fn compose_up_with_mongo_heal "$INNER_INSTALLER")"
+(
+  # MongoDB's tunable is applied and the stack still fails: Redis's repair is offered before giving up.
+  UPS=0
+  compose_up() { UPS=$(( UPS + 1 )); (( UPS >= 3 )); }
+  apply_mongo_rseq_tunable() { return 0; }
+  repair_redis_aof() { echo "redis-repair-offered"; return 0; }
+  compose_logs_tail() { :; }; error() { :; }; warn() { :; }; success() { :; }
+  rc=0; out="$(compose_up_with_mongo_heal up)" || rc=$?
+  check "after MongoDB's tunable, a damaged Redis is still repaired" "$out" "redis-repair-offered"
+  check_exact "and the stack starts on the retry" "$rc" "0"
+)
 
 # --stop must tear down ALL profile-gated containers (not just the active
 # profile) so leftover graph/broker containers do not block network removal.
