@@ -376,11 +376,12 @@ def _watched_graph(apps: list[dict]) -> AsyncMock:
     gp.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}])
     gp.get_org_apps = AsyncMock(side_effect=lambda *_a, **_k: list(apps))
     gp.update_node = AsyncMock(return_value=True)
+    gp.update_node_fields_if_match = AsyncMock(return_value=True)   # the watcher's queue write, over the status it read
     return gp
 
 
 def _queued(gp: AsyncMock) -> int:
-    return sum(1 for c in gp.update_node.await_args_list if c.args[2].get("status") == AppStatus.QUEUED.value)
+    return sum(1 for c in gp.update_node_fields_if_match.await_args_list if c.args[2].get("status") == AppStatus.QUEUED.value)
 
 
 @pytest.mark.asyncio
