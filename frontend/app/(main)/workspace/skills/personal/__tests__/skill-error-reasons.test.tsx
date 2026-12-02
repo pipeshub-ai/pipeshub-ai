@@ -124,6 +124,35 @@ describe('skill editor › save that lost a race', () => {
     });
   }
 
+  it('a Reload clicked after the editor moved on to another skill loads nothing into it', async () => {
+    const OTHER = 'csv-helper';
+    const other = { ...SKILL, name: OTHER, description: 'Reads CSVs', updatedAt: 1764000005555 };
+    const api = fakeApi({
+      [`GET ${BASE}/${NAME}`]: { status: 200, data: SKILL },
+      [`GET ${BASE}/${OTHER}`]: { status: 200, data: other },
+      [`GET ${BASE}/commands/share-targets`]: { status: 200, data: { org: false, teams: [] } },
+      [`PUT ${BASE}/${NAME}`]: { status: 409, data: { detail: { message: CONFLICT_MESSAGE, ...CONFLICT_FIELDS } } },
+    });
+    renderInTheme(<SkillEditorPanel />);
+    act(() => useSkillsStore.getState().openEditEditor(NAME));
+    await screen.findByDisplayValue('Reads PDFs');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(shown().map((t) => t.action)).toEqual(['Reload']));
+    const reload = useToastStore.getState().toasts[0].action!.onClick!;
+
+    act(() => useSkillsStore.getState().closeEditor());
+    act(() => useSkillsStore.getState().openEditEditor(OTHER));
+    await screen.findByDisplayValue('Reads CSVs');
+    act(() => reload());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(api.count(`GET ${BASE}/${NAME}`)).toBe(1);
+    expect(screen.getByDisplayValue('Reads CSVs')).toBeTruthy();
+    expect(screen.queryByDisplayValue('Reads PDFs')).toBeNull();
+  });
+
   it("any other refusal keeps the server's reason under the editor's title", async () => {
     await openEditorAndSave({
       status: 400,
@@ -189,6 +218,35 @@ describe('danger zone › delete refused because the skill is in use', () => {
       expect(deletes.map((r) => r.config.params)).toEqual([{ detach: false }, { detach: true }]);
     });
   }
+});
+
+describe('danger zone › the confirm that unassigns is a fresh one', () => {
+  it('a refusal clears the typed name, so clicking Delete again does not unassign the agents', async () => {
+    const api = fakeApi({
+      [`GET ${BASE}/${NAME}/usage`]: { status: 200, data: { usedByAgents: [], requiredBySkills: [], otherAgentCount: 0, otherSkillCount: 0 } },
+      [`DELETE ${BASE}/${NAME}`]: [
+        { status: 409, data: { detail: { message: 'in use', usedByAgents: [{ id: 'ag-1', name: 'Payroll' }], requiredBySkills: [] } } },
+        { status: 200, data: { status: 'success' } },
+      ],
+    });
+    renderInTheme(<DangerZone skillName={NAME} onDone={vi.fn()} nestedHost={null} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(api.count(`GET ${BASE}/${NAME}/usage`)).toBe(1));
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: NAME } });
+    const lastDelete = () => {
+      const buttons = screen.getAllByRole('button', { name: 'Delete' });
+      return buttons[buttons.length - 1];
+    };
+    fireEvent.click(lastDelete());
+    expect(await screen.findByText(/This skill is assigned to: Payroll\./)).toBeTruthy();
+
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('');
+    fireEvent.click(lastDelete());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(api.count(`DELETE ${BASE}/${NAME}`)).toBe(1);
+  });
 });
 
 describe('import dialog', () => {

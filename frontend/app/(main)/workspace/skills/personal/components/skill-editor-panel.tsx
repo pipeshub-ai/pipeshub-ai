@@ -1,7 +1,7 @@
 'use client';
 
 import { asRecord } from '@/lib/utils/safe';
-import { useCallback, useEffect, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Box, Button, Flex, Select, Switch, Tabs, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -123,6 +123,23 @@ export function SkillEditorPanel() {
 
   const nestedHost = useWorkspaceDrawerNestedModalHost(editorOpen);
 
+  // The skill the editor shows now. A "changed elsewhere" toast stays up until clicked, so its Reload
+  // must not load one skill into an editor since closed or opened on another.
+  const shownSkillRef = useRef<string | null>(null);
+  useEffect(() => {
+    shownSkillRef.current = editorOpen && isEditMode ? editingSkillName : null;
+  }, [editorOpen, isEditMode, editingSkillName]);
+
+  const applyLoaded = useCallback((data: Skill) => {
+    const loaded = { ...EMPTY_SKILL, ...data };
+    setSkill(loaded);
+    setName(data.name);
+    setSavedCommand(commandSnapshot(loaded));
+    const loadedShare = shareOf(loaded);
+    setShare(loadedShare);
+    setSavedShare(loadedShare);
+  }, []);
+
   const refreshCatalog = useCallback(async () => {
     try {
       const list = await SkillsApi.listSkills();
@@ -168,18 +185,10 @@ export function SkillEditorPanel() {
     }
     setLoading(true);
     SkillsApi.getSkill(editingSkillName!)
-      .then((data) => {
-        const loaded = { ...EMPTY_SKILL, ...data };
-        setSkill(loaded);
-        setName(data.name);
-        setSavedCommand(commandSnapshot(loaded));
-        const loadedShare = shareOf(loaded);
-        setShare(loadedShare);
-        setSavedShare(loadedShare);
-      })
+      .then(applyLoaded)
       .catch((error) => toastApiFailure(error, t('workspace.skills.toasts.loadError')))
       .finally(() => setLoading(false));
-  }, [editorOpen, isEditMode, editingSkillName, editorPrefill, t]);
+  }, [editorOpen, isEditMode, editingSkillName, editorPrefill, applyLoaded, t]);
 
   const isReadOnly = skill.source === 'builtin';
   const isAdmin = useUserStore(selectIsAdmin) === true;
@@ -236,11 +245,11 @@ export function SkillEditorPanel() {
           action: {
             label: t('workspace.skills.toasts.conflictReload'),
             onClick: () => {
-              if (!editingSkillName) return;
-              void SkillsApi.getSkill(editingSkillName)
+              const target = editingSkillName;
+              if (!target || shownSkillRef.current !== target) return;
+              void SkillsApi.getSkill(target)
                 .then((data) => {
-                  setSkill(data);
-                  setName(data.name);
+                  if (shownSkillRef.current === target) applyLoaded(data);
                 })
                 .catch((reloadError) => toastApiFailure(reloadError, t('workspace.skills.toasts.loadError')));
             },
@@ -252,7 +261,7 @@ export function SkillEditorPanel() {
     } finally {
       setSaving(false);
     }
-  }, [isValid, saving, isReadOnly, isEditMode, name, skill, editingSkillName, editorPrefill, share, savedShare, refreshCatalog, closeEditor, t]);
+  }, [isValid, saving, isReadOnly, isEditMode, name, skill, editingSkillName, editorPrefill, share, savedShare, refreshCatalog, closeEditor, applyLoaded, t]);
 
   const headerIcon = <MaterialIcon name="psychology" size={20} color="var(--slate-12)" />;
 
@@ -609,6 +618,9 @@ export function DangerZone({
   const [reason, setReason] = useState('');
   const [replacedBy, setReplacedBy] = useState('');
   const [usage, setUsage] = useState<SkillUsage | null>(null);
+  // Bumped when a delete is refused as in use: the typed name is cleared, so the confirm that unassigns
+  // the agents is a fresh one made after the dialog names them, never a second click on the first.
+  const [confirmRound, setConfirmRound] = useState(0);
   const [busy, setBusy] = useState(false);
 
   const otherSkills = skills.filter((s) => s.name !== skillName);
@@ -659,6 +671,7 @@ export function DangerZone({
       // Someone assigned or required it since the dialog opened: the dialog now shows who, and a
       // second confirm unassigns it from those agents (a skill another skill requires stays refused).
       setUsage(inUse);
+      setConfirmRound((round) => round + 1);
       toast.error(t('workspace.skills.toasts.deleteError'), {
         description: isRequiredByOtherSkills(inUse)
           ? t('workspace.skills.dangerZone.requiredBy', {
@@ -738,6 +751,7 @@ export function DangerZone({
         />
       ) : (
         <DestructiveTypedConfirmationDialog
+          key={confirmRound}
           open={showDelete}
           onOpenChange={setShowDelete}
           heading={t('workspace.skills.dangerZone.deleteTitle', { name: skillName })}
