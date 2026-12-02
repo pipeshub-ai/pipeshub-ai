@@ -145,6 +145,8 @@ class RecordProgress:
         self.finished = False
         self.restarted = False
         self.total = 0
+        # Text blocks packed rather than split one point a sentence or line, by kind ("code", "sentences").
+        self.packed_blocks: dict[str, int] = {}
         self.done = 0
         self.new_units = 0
         self._planned_at = 0.0
@@ -250,9 +252,10 @@ class RecordProgress:
         # The live budget, which already carries every admission wait.
         self._cap = when
         self._arm()
+        packed = ", ".join(f"{kind} {n}" for kind, n in sorted(self.packed_blocks.items()) if n) or "none"
         logger.info(
-            "Record %s: embed plan: %d of %d points exist, %d to embed (stall limit %.0fs)",
-            self.record_id, done, total, max(0, total - done), self.stall_seconds(),
+            "Record %s: embed plan: %d of %d points exist, %d to embed (stall limit %.0fs, blocks packed: %s)",
+            self.record_id, done, total, max(0, total - done), self.stall_seconds(), packed,
         )
 
     def beat(self, points: int = 0) -> None:

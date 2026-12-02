@@ -1,6 +1,8 @@
 """How a record's blocks become points under EMBED_POINT_POLICY A (default), B, C and W."""
 
-from collections.abc import Iterator
+import math
+from collections import Counter
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace as NS
 from typing import Any
 from unittest.mock import AsyncMock
@@ -14,10 +16,12 @@ from app.models.blocks import (
     BlockGroup,
     BlockGroupChildren,
     BlocksContainer,
+    BlockSubType,
     BlockType,
     DataFormat,
     GroupType,
 )
+from app.modules.transformers.code_units import UNIT_TOKENS
 from app.modules.transformers.transformer import ReconciliationContext, TransformContext
 from tests.support.bound_org import bind_test_org
 from tests.unit.modules.transformers.test_vectorstore_deep import _make_vectorstore_p1
@@ -831,3 +835,142 @@ def test_min_alnum_setting(monkeypatch: pytest.MonkeyPatch, raw: str, expected: 
 ])
 def test_has_alnum(text: str, at_least: int, expected: bool) -> None:
     assert vs._has_alnum(text, at_least) is expected
+
+
+# ── Code text blocks (a diff or fenced snippet) and the sentence cap ──
+
+def _diff(lines: int) -> str:
+    return "@@ -1,%d +1,%d @@\n" % (lines, lines) + "\n".join(
+        f"{'+-'[i % 2]}    value_{i} = compute_record(row_{i}, index={i})" for i in range(lines)
+    )
+
+
+def _code_block(text: str) -> NS:
+    return NS(id="c", index=7, data=text, sub_type=BlockSubType.CODE, format=DataFormat.CODE)
+
+
+@pytest.mark.parametrize("policy", ["A", "W"])
+def test_a_long_code_block_is_packed_by_line_not_split_per_line(policy: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBED_POINT_POLICY", policy)
+    text = _diff(400)
+    assert not vs._exceeds_token_ceiling(text, vs._embed_token_ceiling())  # the sentence path, not the oversized one
+    packed: Counter = Counter()
+    docs = vs._build_text_documents([_code_block(text)], "v", "o", "en", None, {7: "File change: src/app.py"}, packed)
+    assert len(docs) <= math.ceil(vs._token_len(text) / UNIT_TOKENS) + 1
+    assert all(vs._token_len(d.page_content) <= UNIT_TOKENS for d in docs)
+    assert all(d.page_content.startswith("File change: src/app.py\n") for d in docs)
+    assert all(d.metadata["blockId"] == "c" and d.metadata["isBlock"] is False for d in docs)
+    assert packed == {"code": 1}
+
+
+def test_every_line_of_a_code_block_is_in_some_point(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    text = _diff(400)
+    docs = vs._build_text_documents([_code_block(text)], "v", "o", "en")
+    lines = {line for d in docs for line in d.page_content.split("\n")}
+    assert [line for line in text.split("\n") if line.strip() and line not in lines] == []
+
+
+def test_a_short_code_block_is_one_whole_point(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    docs = vs._build_text_documents([_code_block("x = 1\ny = 2")], "v", "o", "en", None, {7: "readme.md"})
+    assert [(d.page_content, d.metadata["isBlock"]) for d in docs] == [("readme.md\nx = 1\ny = 2", True)]
+
+
+def test_prose_still_gets_sentence_points_and_nothing_is_packed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    packed: Counter = Counter()
+    docs = vs._build_text_documents([NS(id="b", index=3, data=LONG)], "v", "o", "en", None, None, packed)
+    assert len(docs) == 21 and sum(d.metadata["isBlock"] for d in docs) == 1
+    assert not packed
+
+
+@pytest.mark.parametrize("cap, expected", [(None, 256), ("10", 10)])
+def test_a_block_with_more_sentences_than_the_cap_is_packed_and_keeps_its_text(
+    cap: str | None, expected: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    if cap is None:
+        monkeypatch.delenv("EMBED_SENTENCE_POINTS_CAP", raising=False)
+    else:
+        monkeypatch.setenv("EMBED_SENTENCE_POINTS_CAP", cap)
+    sentences = [f"Item {i} ok." for i in range(1000)]
+    text = " ".join(sentences)
+    assert not vs._exceeds_token_ceiling(text, vs._embed_token_ceiling())
+    packed: Counter = Counter()
+    docs = vs._build_text_documents([NS(id="b", index=3, data=text)], "v", "o", "en", None, None, packed)
+    parts = [d for d in docs if not d.metadata["isBlock"]]
+    assert 1 < len(parts) <= expected
+    assert " ".join(d.page_content for d in parts) == text
+    assert packed == {"sentences": 1}
+
+
+def test_the_heading_is_the_file_change_path_else_a_group_name_else_the_record() -> None:
+    from app.models.blocks import FileChangeMetadata, GroupSubType
+
+    groups = [
+        BlockGroup(index=0, name="block for file a.py", type=GroupType.FULL_CODE_PATCH,
+                   sub_type=GroupSubType.PR_FILE_CHANGE, file_change_metadata=FileChangeMetadata(path="a.py")),
+        BlockGroup(index=1, parent_index=0, type=GroupType.CODE),
+        BlockGroup(index=2, name="Setup", type=GroupType.TEXT_SECTION),
+        BlockGroup(index=3, parent_index=2, type=GroupType.CODE),
+    ]
+    blocks = [
+        NS(index=0, parent_index=1, sub_type=BlockSubType.CODE, format=DataFormat.CODE),
+        NS(index=1, parent_index=3, sub_type=BlockSubType.CODE, format=DataFormat.CODE),
+        NS(index=2, parent_index=None, sub_type=BlockSubType.CODE, format=DataFormat.CODE),
+        NS(index=3, parent_index=2, sub_type=BlockSubType.PARAGRAPH, format=DataFormat.MARKDOWN),
+    ]
+    assert vs.code_text_headings(blocks, groups, "README.md — docs/README.md") == {
+        0: "File change: a.py", 1: "Setup", 2: "README.md — docs/README.md",
+    }
+
+
+def _github_file_change(diff: str) -> BlockGroup:
+    from app.models.blocks import FileChangeMetadata, GroupSubType
+    from app.utils.markdown_code import fenced_code
+
+    # The shape github_teams/comments.py gives a pull request's changed file.
+    return BlockGroup(
+        index=0, name="File change: src/app.py", type=GroupType.TEXT_SECTION, format=DataFormat.MARKDOWN,
+        sub_type=GroupSubType.PR_FILE_CHANGE, requires_processing=True,
+        data="\n\n".join(["[modified file]", f"Diff:\n{fenced_code(diff, 'diff')}"]),
+        file_change_metadata=FileChangeMetadata(path="src/app.py", status="modified"),
+    )
+
+
+def _gitlab_file_change(diff: str) -> BlockGroup:
+    from app.models.blocks import FileChangeMetadata, GroupSubType
+    from app.utils.markdown_code import fenced_code
+
+    # The shape gitlab/comments.py gives a merge request's changed file.
+    return BlockGroup(
+        index=0, name="block for file src/app.py", type=GroupType.FULL_CODE_PATCH, format=DataFormat.MARKDOWN,
+        sub_type=GroupSubType.PR_FILE_CHANGE, requires_processing=True,
+        data="\n\n".join(["Existing file", f"Diff content\n\n{fenced_code(diff, 'diff')}"]),
+        file_change_metadata=FileChangeMetadata(path="src/app.py", status="modified"),
+    )
+
+
+@pytest.mark.parametrize("build", [_github_file_change, _gitlab_file_change], ids=["github", "gitlab"])
+async def test_a_pull_request_file_change_is_a_few_points_end_to_end(
+    build: Callable[[str], BlockGroup], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import logging
+
+    from app.events.processor import Processor
+
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    diff = _diff(400)
+    processor = Processor.__new__(Processor)
+    processor.logger, processor.config_service, processor.parsers = logging.getLogger("test"), None, {}
+    container = await processor._process_blockgroups(
+        BlocksContainer(blocks=[], block_groups=[build(diff)]), "record", allow_remote_fetch=False,
+    )
+    text_blocks = [b for b in container.blocks if b.type == BlockType.TEXT]
+    headings = vs.code_text_headings(text_blocks, container.block_groups, "")
+    docs = vs._process_text_blocks(text_blocks, "v", "o", None, headings)
+    code = [d for d in docs if d.page_content.startswith("File change: src/app.py\n")]
+    assert code and len(docs) <= math.ceil(vs._token_len(diff) / UNIT_TOKENS) + 4
+    lines = {line for d in code for line in d.page_content.split("\n")}
+    assert all(line in lines for line in diff.split("\n"))
