@@ -8184,6 +8184,7 @@
       "tryAgain": "Reintentar",
       "offering": "Instalación: {{offering}}",
       "rulesVersion": "reglas {{version}}",
+      "reference": "Referencia: {{id}}",
       "conflict": "Alguien lo guardó después de que lo abrieras. Recarga para ver su cambio."
     },
     "my": {

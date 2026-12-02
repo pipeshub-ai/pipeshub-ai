@@ -8290,6 +8290,7 @@
       "tryAgain": "Zkusit znovu",
       "offering": "Instalace: {{offering}}",
       "rulesVersion": "pravidla {{version}}",
+      "reference": "Reference: {{id}}",
       "conflict": "Někdo to uložil poté, co jste to otevřeli. Načtěte stránku znovu, abyste viděli jeho změnu."
     },
     "my": {

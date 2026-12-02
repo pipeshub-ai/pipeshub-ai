@@ -8078,6 +8078,7 @@
       "tryAgain": "Erneut versuchen",
       "offering": "Installation: {{offering}}",
       "rulesVersion": "Regeln {{version}}",
+      "reference": "Referenz: {{id}}",
       "conflict": "Jemand hat dies gespeichert, nachdem Sie es geöffnet haben. Laden Sie neu, um die Änderung zu sehen."
     },
     "my": {

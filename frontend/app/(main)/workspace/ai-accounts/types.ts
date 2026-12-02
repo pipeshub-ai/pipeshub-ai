@@ -45,11 +45,16 @@ export type EngineProfileNarrowing = Narrowing;
 
 export type AccountsErrorKind = 'unavailable' | 'forbidden' | 'invalid' | 'not_found' | 'conflict' | 'failed';
 
-/** A refused or failed call, as the pages render it. `message` is the server's sentence for `invalid`. */
+/**
+ * A refused or failed call, as the pages render it. `message` is the server's
+ * own sentence when it sent one a person can read (any kind); `requestId` is
+ * the reference it logged the failure under, when it gave one.
+ */
 export interface AccountsError {
   kind: AccountsErrorKind;
   status: number | null;
   message: string | null;
+  requestId?: string;
 }
 
 /** One coding engine the org's ceiling allows (ENGPICK); `reason` is why it cannot be used now, lower case. */

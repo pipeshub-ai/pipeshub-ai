@@ -8142,6 +8142,7 @@
       "tryAgain": "Try again",
       "offering": "Installation: {{offering}}",
       "rulesVersion": "rules {{version}}",
+      "reference": "Reference: {{id}}",
       "conflict": "Someone saved this after you opened it. Reload to see their change."
     },
     "my": {
