@@ -44,6 +44,7 @@ from app.config.constants.arangodb import (
     DeleteSource,
     DepartmentNames,
     EntityOrigin,
+    EntityRelations,
     MimeTypes,
     OriginTypes,
     PermissionModel,
@@ -82,6 +83,7 @@ from app.core.org_context import (
     MissingOrgContext,
     for_org,
     org_optional,
+    require_system,
     spawn_detached,
     spawn_in_request,
 )
@@ -272,6 +274,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     requested_scope_ids,
 )
 from app.services.graph_db.neo4j import kh_scope
+from app.services.graph_db.neo4j.explorer import Neo4jExplorerMixin
 from app.services.graph_db.neo4j.kh_scope import by_id as _cypher_by_id
 from app.services.graph_db.neo4j.kh_scope import by_ids as _cypher_by_ids
 from app.services.graph_db.neo4j.neo4j_client import (
@@ -1108,7 +1111,7 @@ def _existence_constraint_name(label: str, field: str) -> str:
     return f"{label.lower()}_{field}_exists".replace(".", "_")
 
 
-class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
+class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider):
     """
     Neo4j implementation of IGraphDBProvider.
 
@@ -1588,6 +1591,12 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         # COMPOSITE: externalRecordId + connectorId (ALWAYS queried together)
         # Pattern: MATCH (r:Record {externalRecordId: $id, connectorId: $cid})
         # Frequency: 3+ queries use this exact pattern
+        # The link of a connector is found, repointed and removed by its connector id.
+        indexes.append(
+            "CREATE INDEX authenticated_as_connector IF NOT EXISTS "
+            "FOR ()-[r:AUTHENTICATED_AS]-() ON (r.connectorId)"
+        )
+
         indexes.append(
             "CREATE INDEX record_external_id IF NOT EXISTS "
             "FOR (n:Record) ON (n.externalRecordId, n.connectorId)"
@@ -11687,6 +11696,26 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
         return bool(rows and rows[0].get("deleted"))
 
+    async def remove_listed_authenticator_links(self, app_types: list[str]) -> tuple[list[dict], list[str]]:
+        require_system("remove_listed_authenticator_links")
+        query = """
+        MATCH (u:User)-[r:AUTHENTICATED_AS]->(s:User)
+        MATCH (a:App {id: r.connectorId})
+        WHERE a.type IN $app_types
+          AND (u = s OR EXISTS {
+            MATCH (u)-[rel:USER_APP_RELATION]->(a)
+            WHERE coalesce(rel.sourceUserId, '') <> '' AND coalesce(rel.isExternalUser, false) = false
+          })
+        WITH r, r.connectorId AS connectorId, coalesce(a.orgId, r.orgId) AS org, u.id AS userKey, u = s AS selfLink
+        DELETE r
+        RETURN connectorId, org, userKey, selfLink
+        """
+        rows = await self.client.execute_query(query, parameters={"app_types": list(app_types)})
+        return [
+            {"connectorId": row["connectorId"], "org": row["org"], "user": row["userKey"], "selfLink": row["selfLink"]}
+            for row in rows or []
+        ], []
+
     async def batch_upsert_user_groups(
         self,
         user_groups: list[AppUserGroup],
@@ -12259,6 +12288,130 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         """
         results = await self.client.execute_query(query, parameters={"connector_id": connector_id}, txn_id=transaction)
         return int((results or [{}])[0].get("removed") or 0)
+
+    @staticmethod
+    def _owned_records_subquery() -> str:
+        """Rows of ``r``: the records of ``$connector_id`` whose stored owner is one of ``$owner_ids`` (users or people), and
+        those that belong to its record groups with an external id in ``$group_ids``. Each lookup starts at an indexed node."""
+        entity_rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
+        belongs = edge_collection_to_relationship(CollectionNames.BELONGS_TO.value)
+        return f"""
+        CALL {{
+            UNWIND $owner_ids AS owner_id
+            CALL {{
+                WITH owner_id
+                MATCH (o:{collection_to_label(CollectionNames.USERS.value)} {{id: owner_id}})
+                RETURN o
+                UNION
+                WITH owner_id
+                MATCH (o:{collection_to_label(CollectionNames.PEOPLE.value)} {{id: owner_id}})
+                RETURN o
+            }}
+            MATCH (r:Record {{connectorId: $connector_id}})-[e:{entity_rel}]->(o)
+            WHERE e.edgeType = $owned_by
+            RETURN r
+            UNION
+            UNWIND $group_ids AS group_id
+            MATCH (:RecordGroup {{externalGroupId: group_id, connectorId: $connector_id}})<-[:{belongs}]-(r:Record)
+            RETURN r
+        }}
+        """
+
+    async def remove_grants_on_records_owned_by(
+        self,
+        connector_id: str,
+        owner_ids: list[str],
+        owned_group_ids: list[str] | None = None,
+        transaction: str | None = None,
+    ) -> int:
+        """Delete every PERMISSION edge into the connector's records that are these owners' content."""
+        if not owner_ids and not owned_group_ids:
+            return 0
+        query = f"""
+        {self._owned_records_subquery()}
+        MATCH ()-[p:PERMISSION]->(r)
+        WITH DISTINCT p
+        DELETE p
+        RETURN count(p) AS removed
+        """
+        results = await self.client.execute_query(
+            query,
+            parameters={"owner_ids": list(owner_ids), "group_ids": list(owned_group_ids or []),
+                        "connector_id": connector_id, "owned_by": EntityRelations.OWNED_BY.value},
+            txn_id=transaction,
+        )
+        return int((results or [{}])[0].get("removed") or 0)
+
+    async def get_records_owned_by(
+        self,
+        connector_id: str,
+        owner_ids: list[str],
+        owned_group_ids: list[str] | None = None,
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """The connector's live records that are these owners' content."""
+        if not owner_ids and not owned_group_ids:
+            return []
+        query = f"""
+        {self._owned_records_subquery()}
+        WITH DISTINCT r
+        WHERE {cypher_live_record("r")}
+        RETURN r.externalRecordId AS externalRecordId, r.mimeType AS mimeType
+        """
+        results = await self.client.execute_query(
+            query,
+            parameters={"owner_ids": list(owner_ids), "group_ids": list(owned_group_ids or []),
+                        "connector_id": connector_id, "owned_by": EntityRelations.OWNED_BY.value},
+            txn_id=transaction,
+        )
+        return [{"externalRecordId": row["externalRecordId"], "mimeType": row["mimeType"]} for row in results or []]
+
+    async def get_people_by_emails(
+        self,
+        emails: list[str],
+        org_id: str,
+        transaction: str | None = None,
+    ) -> dict[str, list[str]]:
+        """The org's people with these emails, every match, each found by the (orgId, email) index."""
+        if not org_id:
+            raise MissingOrgContext("the org argument is required")
+        wanted = sorted({e for e in emails if e})
+        if not wanted:
+            return {}
+        query = f"""
+        UNWIND $emails AS email
+        MATCH (p:{collection_to_label(CollectionNames.PEOPLE.value)} {{orgId: $org_id, email: email}})
+        RETURN email, p.id AS id
+        """
+        results = await self.client.execute_query(
+            query, parameters={"emails": wanted, "org_id": org_id}, txn_id=transaction,
+        )
+        found: dict[str, list[str]] = {}
+        for row in results or []:
+            found.setdefault(row["email"], []).append(row["id"])
+        return {email: sorted(ids) for email, ids in found.items()}
+
+    async def get_record_group_grantees(
+        self,
+        connector_id: str,
+        external_group_ids: list[str],
+        transaction: str | None = None,
+    ) -> dict[str, list[str]]:
+        """The users holding a grant on each of the connector's record groups with these external ids."""
+        if not external_group_ids:
+            return {}
+        query = f"""
+        UNWIND $group_ids AS group_id
+        MATCH (:RecordGroup {{externalGroupId: group_id, connectorId: $connector_id}})
+              <-[:PERMISSION]-(u:{collection_to_label(CollectionNames.USERS.value)})
+        RETURN group_id AS externalGroupId, collect(DISTINCT u.id) AS holders
+        """
+        results = await self.client.execute_query(
+            query,
+            parameters={"group_ids": list(external_group_ids), "connector_id": connector_id},
+            txn_id=transaction,
+        )
+        return {row["externalGroupId"]: list(row["holders"]) for row in results or [] if row["holders"]}
 
     async def get_user_granted_records(
         self,
@@ -12927,7 +13080,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         transaction: str | None = None
     ) -> tuple[int, bool]:
         """
-        Delete all sync points for a given connector.
+        Delete the sync points of a given connector, except those stored with ``keepOnFullSync: true`` (see the
+        interface).
 
         Args:
             connector_id: The connector ID to delete sync points for
@@ -12936,11 +13090,22 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         Returns:
             Tuple of (deleted_count, success_flag)
         """
-        return await self._delete_nodes_by_connector_id(
-            transaction=transaction,
-            connector_id=connector_id,
-            collection=CollectionNames.SYNC_POINTS.value
-        )
+        if not self.client:
+            raise RuntimeError("Neo4j client not connected")
+        label = collection_to_label(CollectionNames.SYNC_POINTS.value)
+        query = f"""
+        MATCH (n:{label} {{connectorId: $connector_id}})
+        WHERE coalesce(n.keepOnFullSync, false) = false
+        DETACH DELETE n
+        RETURN count(n) AS deleted_count
+        """
+        try:
+            results = await self.client.execute_query(query, parameters={"connector_id": connector_id}, txn_id=transaction)
+            return (results[0]["deleted_count"] if results else 0, True)
+        except Exception as e:
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="delete_sync_points_by_connector_id", connector_id=connector_id)
+            return (0, False)
 
     async def delete_connector_sync_edges(
         self,
@@ -28993,7 +29158,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             for row in result or []
         ]
 
-    async def get_agent(self, agent_id: str, org_id: str | None = None, transaction: str | None = None) -> dict | None:
+    async def get_agent(self, agent_id: str, org_id: str | None = None, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         """
         Fetch the complete agent document with linked graph data.
 
@@ -29081,11 +29246,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return decode_agent_json_fields(agent)
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_agent")
             return None
 
     async def check_agent_permission(
-        self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None
+        self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None, *, raise_on_error: bool = False
     ) -> dict | None:
         try:
             agent_label = collection_to_label(CollectionNames.AGENT_INSTANCES.value)
@@ -29143,6 +29310,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return None
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="check_agent_permission")
             return None
@@ -29252,6 +29421,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         sort_order: str | None = None,
         is_deleted: bool = False,
         transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> list[dict] | dict[str, Any]:
         """Get agents accessible to a user (individual + org) with optional pagination and search."""
         try:
@@ -29411,6 +29582,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             }
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_all_agents")
             return []
 
@@ -30105,7 +30278,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return {"success": False, "reason": f"Internal error: {str(e)}"}
 
 
-    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None) -> list[dict]:
+    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
         """Get all agent templates accessible to a user via individual or team access"""
         try:
             template_label = collection_to_label(CollectionNames.AGENT_TEMPLATES.value)
@@ -30202,11 +30375,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return templates
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_all_agent_templates")
             return []
 
-    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None) -> dict | None:
+    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         """Get a template by ID with user permissions"""
         try:
             template_label = collection_to_label(CollectionNames.AGENT_TEMPLATES.value)
@@ -30232,6 +30407,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             # Get user's teams - need userId (external ID) for team lookup
             user_team_ids = []
+            team_failure: Exception | None = None
             if user_result:
                 try:
                     user_dict = dict(user_result[0]["u"])
@@ -30252,8 +30428,11 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         )
                         user_team_ids = [r["team_id"] for r in user_teams_result] if user_teams_result else []
                 except Exception as e:
-                    error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
-                                            op="get_template", step="user_teams")
+                    if raise_on_error:
+                        team_failure = e  # raised below only when the user's own grant does not answer
+                    else:
+                        error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                                op="get_template", step="user_teams")
                     # Continue without teams - individual permission check will still work
 
             # Check individual user permissions on the template
@@ -30286,6 +30465,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 template["can_share"] = row["role"] in ["OWNER", "ORGANIZER"]
                 template["can_view"] = True
                 return template
+
+            if team_failure is not None:
+                raise team_failure
 
             # Check team permissions
             if user_team_ids:
@@ -30322,6 +30504,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return None
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_template")
             return None
 

@@ -180,6 +180,21 @@ describe('ExplorerController.openAddress', () => {
     expect(other.getSnapshot().failure).toBe('unavailable');
   });
 
+  it("keeps the server's words on an ambiguous repo, and drops them for an outage and for the next answer", async () => {
+    const words = "'shop' matches 2 repositories: acme/shop, beta/shop.";
+    const { controller } = resolving(async () => {
+      throw { ...failure(409), message: words };
+    });
+    await controller.openAddress({ source: 'code', repo: 'shop', filePath: 'a.py' });
+    expect(controller.getSnapshot()).toMatchObject({ failure: 'ambiguous', failureDetail: words });
+
+    const { controller: outage } = resolving(async () => {
+      throw { ...failure(503), message: 'internal detail' };
+    });
+    await outage.openAddress({ source: 'code', recordId: 'r' });
+    expect(outage.getSnapshot()).toMatchObject({ failure: 'unavailable', failureDetail: null });
+  });
+
   it('ignores an answer for an address the person has moved on from', async () => {
     let release!: (r: { nodeId: string }) => void;
     const slow = new Promise<{ nodeId: string }>((resolve) => (release = resolve));

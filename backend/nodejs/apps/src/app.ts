@@ -21,6 +21,10 @@ import { ConfigService } from './modules/tokens_manager/services/cm.service';
 import { createCodeGraphRouter } from './modules/enterprise_search/routes/code-graph.routes';
 import { createLocalReposRouter } from './modules/local_repos/routes/local_repos.routes';
 import { createGraphViewRouter } from './modules/enterprise_search/routes/graph-view.routes';
+import {
+  createDataExplorerRouter,
+  dataExplorerEnabled,
+} from './modules/data_explorer/routes/data-explorer.routes';
 import { ErrorMiddleware } from './libs/middlewares/error.middleware';
 import { OAuthTokenService } from './modules/oauth_provider/services/oauth_token.service';
 import { registerOAuthTokenService } from './libs/services/oauth-token-service.provider';
@@ -98,6 +102,7 @@ import {
   createOAuthAppsRouter,
   editionBoot,
   conversationEdition,
+  dataExplorerAccess,
   dynamicClientOrg,
   harnessEdition,
   orgLifecycleHook,
@@ -172,6 +177,7 @@ import { ToolsetsContainer } from './modules/toolsets/container/toolsets.contain
 import { createToolsetsRouter } from './modules/toolsets/routes/toolsets_routes';
 import { SkillsContainer } from './modules/skills/container/skills.container';
 import { createSkillsRouter } from './modules/skills/routes/skills.routes';
+import { createPromptLibraryRouter } from './modules/prompt_library/routes/prompt.routes';
 import { McpServersContainer } from './modules/mcp_servers/container/mcp_servers.container';
 import { ApiToolsetsContainer } from './modules/api_toolsets/container/api_toolsets.container';
 import { createApiToolsetsRouter } from './modules/api_toolsets/routes/api_toolsets.routes';
@@ -984,6 +990,16 @@ export class Application {
     // the graph explorer's reads: expand and revalidate (permission-aware, never cached)
     this.app.use('/api/v1/graph', createGraphViewRouter(this.esAgentContainer));
 
+    // the data explorer: mounted only when the operator turned it on (DATA_EXPLORER_ENABLED); off, every route answers 404
+    if (dataExplorerEnabled()) {
+      this.app.use(
+        '/api/v1/data-explorer',
+        createDataExplorerRouter(this.esAgentContainer, {
+          access: dataExplorerAccess,
+        }),
+      );
+    }
+
     // enterprise search connectors routes — pass the crawling container
     // whole so the route factory can resolve any crawling-side service it
     // needs (currently the scheduler).
@@ -1049,6 +1065,12 @@ export class Application {
 
     // skills routes (Personal Settings > Skills -> Python query service)
     this.app.use('/api/v1/skills', createSkillsRouter(this.skillsContainer));
+
+    // prompt library routes; they need only the AuthMiddleware a container holds
+    this.app.use(
+      '/api/v1/prompt-library',
+      createPromptLibraryRouter(this.skillsContainer),
+    );
 
     // oauth-apps routes — thin proxy to Python connector service
     this.app.use(
