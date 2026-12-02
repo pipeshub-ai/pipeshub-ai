@@ -975,8 +975,8 @@ class TestDiscoveryHandlers:
             with pytest.raises(HTTPException) as exc:
                 await get_instance_tools(request, "inst-1")
         assert exc.value.status_code == 502
-        assert exc.value.detail == action_failed("load this MCP server's tools")
-        assert "SENTINEL" not in exc.value.detail
+        assert exc.value.detail == {"reasonCode": "unreachable", "message": action_failed("load this MCP server's tools")}
+        assert "SENTINEL" not in str(exc.value.detail)
         # The cause stays on the chain: http.request.end logs it, without its text (test_mcp_route_logging.py).
         assert exc.value.__cause__ is error
 

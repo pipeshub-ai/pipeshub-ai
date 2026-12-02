@@ -73587,7 +73587,10 @@ paths:
           description: |
             An MCP server that could not be reached or answered with an error other than a sign-in request,
             or a sign-in that couldn't be renewed because its provider is down, rate-limiting or busy
-            (`HTTP_BAD_GATEWAY`; see Relayed failures in the introduction).
+            (`HTTP_BAD_GATEWAY`; see Relayed failures in the introduction). `error.reasonCode` says why:
+            `unreachable`, `timeout`, `blocked` (this deployment's URL guard or local-command policy) or
+            `refused` (the MCP runner or hub refused it). A 502 without a `reasonCode` is a failure inside
+            PipesHub, not the MCP server's.
           content:
             application/json:
               schema:
