@@ -299,7 +299,7 @@ class TestGetAccessibleVirtualRecordIds:
         async def fake_connector(user, org, cid, metadata, time_range=None, raise_on_error=False):
             return {"v1": "r1", "v2": "r2"}
 
-        async def fake_kb(user, org, kb_ids, metadata, time_range=None, raise_on_error=False):
+        async def fake_kb(user, org, kb_ids, metadata, time_range=None, raise_on_error=False, exclude_app_ids=frozenset()):
             # v2 is a duplicate with a larger recordId, v1 one with a smaller recordId
             return {"v1": "r0", "v2": "r9", "v3": "r3"}
 
@@ -319,7 +319,7 @@ class TestGetAccessibleVirtualRecordIds:
         async def failing(user, org, cid, metadata, time_range=None, raise_on_error=False):
             raise RuntimeError("boom")
 
-        async def ok(user, org, kb_ids, metadata, time_range=None, raise_on_error=False):
+        async def ok(user, org, kb_ids, metadata, time_range=None, raise_on_error=False, exclude_app_ids=frozenset()):
             return {"v1": "r1"}
 
         provider._get_user_app_ids = AsyncMock(return_value=["c1"])
