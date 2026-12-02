@@ -247,17 +247,16 @@ class TestGitlabProjectFilterOptions:
 
 
 class TestGetFilterOptionsExceptionHandler:
-    async def test_generic_exception_returns_failure(self) -> None:
-        """An unexpected error from the group picker is caught and returns failure."""
+    async def test_generic_exception_reaches_the_route(self) -> None:
+        """An unexpected error from the group picker is raised for the route to answer, not returned as text."""
         c = make_mock_connector()
         c.data_source = MagicMock()
         helper = FiltersHelper(c)
         helper._gitlab_group_filter_options = AsyncMock(side_effect=RuntimeError("unexpected"))
 
         from app.connectors.core.registry.filters import SyncFilterKey
-        result = await helper.get_filter_options(SyncFilterKey.GROUP_IDS.value)
-        assert result.success is False
-        assert result.options == []
+        with pytest.raises(RuntimeError, match="unexpected"):
+            await helper.get_filter_options(SyncFilterKey.GROUP_IDS.value)
 
 
 # ===========================================================================
