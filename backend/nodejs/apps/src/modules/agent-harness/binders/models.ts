@@ -157,10 +157,17 @@ export const bindCodingEngines: HarnessBinder = ({
           transaction: controlPlane,
           ...(brokerEndpoint !== undefined
             ? {
-                availability: new HttpEngineAvailability(brokerEndpoint, () =>
-                  container
-                    .get<HarnessAuthority>(AGENT_HARNESS_AUTHORITY)
-                    .workerCredential(),
+                availability: new HttpEngineAvailability(
+                  brokerEndpoint,
+                  () =>
+                    container
+                      .get<HarnessAuthority>(AGENT_HARNESS_AUTHORITY)
+                      .workerCredential(),
+                  fetch,
+                  {
+                    reader: 'coding_engines',
+                    ...(logger !== undefined ? { logger } : {}),
+                  },
                 ),
               }
             : {}),
@@ -175,6 +182,10 @@ export const bindCodingEngines: HarnessBinder = ({
           logger: logger ?? silentHarnessLogger,
           ...(groupAccessOf(container) !== undefined
             ? { groupAccess: groupAccessOf(container) }
+            : {}),
+          // ENGINE-SETUP: blank, or a mode that runs code without the broker, needs no broker question.
+          ...(process.env.SANDBOX_MODE !== undefined
+            ? { sandboxMode: process.env.SANDBOX_MODE }
             : {}),
         }),
     )

@@ -25,6 +25,7 @@ import {
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
 import { withCause } from '../../../libs/errors/base.error';
+import { handleBackendError } from '../../../libs/errors/backend-error';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { AppConfig } from '../../tokens_manager/config/config';
 import {
@@ -96,6 +97,19 @@ function mapAxiosError(error: unknown, action: string): Error {
   );
 }
 
+/** "Update Skill" as "update skill" ("Preview URL Skill Import" keeps its URL), for `serverFailureMessage`. */
+const operationWords = (action: string): string =>
+  action.replace(/\b([A-Z])(?=[a-z])/g, (letter) => letter.toLowerCase());
+
+/**
+ * The skills service's error answer in the error envelope, like every other relayed failure: a 4xx keeps its words,
+ * with an object detail's other fields (`currentUpdatedAt` of a concurrent edit, `usedByAgents` of a skill in use)
+ * as `error.details`; a 5xx gets our sentence.
+ */
+function upstreamError(response: AxiosResponse, action: string): Error {
+  return handleBackendError({ response }, operationWords(action));
+}
+
 /**
  * Sets the status of an answer passed through from the skills service. A 5xx is that service's failure, so the access line
  * says `upstream_5xx`, as the call's own line does, not `internal`.
@@ -135,6 +149,10 @@ function forwardJson(method: HttpMethodValue, pathBuilder: PathBuilder, action: 
           validateStatus: () => true,
         };
         const response: AxiosResponse = await axios.request(requestConfig);
+        if (response.status >= 400) {
+          next(upstreamError(response, action));
+          return;
+        }
         passThroughStatus(res, response.status).json(response.data);
       } catch (error) {
         next(mapAxiosError(error, action));
@@ -288,6 +306,10 @@ export const previewUploadSkillImport =
         validateStatus: () => true,
       });
 
+      if (response.status >= 400) {
+        next(upstreamError(response, 'Preview Upload Skill Import'));
+        return;
+      }
       passThroughStatus(res, response.status).json(response.data);
     } catch (error) {
       next(mapAxiosError(error, 'Preview Upload Skill Import'));
@@ -328,7 +350,7 @@ export const exportSkill =
     }
   };
 
-/** The upstream's refusal of a candidate decision, answered to the caller as the upstream gave it. */
+/** The upstream's refusal of a candidate decision, answered to the caller in the error envelope (`upstreamError`). */
 class UpstreamAnswer extends Error {
   constructor(readonly response: AxiosResponse) {
     super(`upstream answered ${String(response.status)}`);
@@ -444,7 +466,7 @@ export function decideSkillCandidateThroughWorkflow(
         res.status(response.status).json(response.data);
       } catch (error) {
         if (error instanceof UpstreamAnswer) {
-          res.status(error.response.status).json(error.response.data);
+          next(upstreamError(error.response, action));
           return;
         }
         const mapped = controlPlaneHttpError(error);

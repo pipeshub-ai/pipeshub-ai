@@ -224,6 +224,9 @@ export const selectProjectsEnabled = (s: FeatureFlagsStore) =>
 /** Chat "Compare models" defaults to disabled; admins opt in from Labs. */
 export const selectChatCompareEnabled = (s: FeatureFlagsStore) =>
   s.flags?.ENABLE_CHAT_COMPARE === true;
+/** The prompt library (Beta) defaults to disabled; admins opt in from Labs. */
+export const selectPromptLibraryEnabled = (s: FeatureFlagsStore) =>
+  s.flags?.ENABLE_PROMPT_LIBRARY === true;
 /** Skills default to enabled (Beta); admins opt out from Labs. */
 export const selectSkillsEnabled = (s: FeatureFlagsStore) => s.flags?.ENABLE_SKILLS !== false;
 /** The trash ("Move Deleted Records to the Trash") defaults to disabled; admins opt in from Labs. */

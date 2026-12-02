@@ -250,6 +250,24 @@ describe('ai model discover, batch, and rotate', () => {
     expect(passed.metadata.retryAfter).to.equal('5');
   });
 
+  it('maps a JSON error answer too, so a 422 reads as words naming the field, never the raw body', async () => {
+    execute.resolves({
+      statusCode: 422,
+      data: { detail: [{ type: 'missing', loc: ['body', 'provider'], msg: 'Field required' }] },
+    });
+    const { res } = sseResponse();
+    let passed: any;
+    await discoverAIModels(memoryStore(seedConfig()) as any, appConfig)(
+      { body: { provider: 'openAI', configuration: { model: 'gpt-4o', apiKey: 'k' } }, headers: {} } as any,
+      res as any,
+      (error: unknown) => { passed = error; },
+    );
+    expect(res.body).to.equal(undefined);
+    expect(passed.statusCode).to.equal(422);
+    expect(passed.message).to.equal('Provider: Field required');
+    expect(passed.metadata.fieldErrors).to.deep.equal([{ field: 'provider', message: 'Field required' }]);
+  });
+
   it('returns 404 when the model key is unknown', async () => {
     const store = memoryStore(seedConfig());
     const { res } = sseResponse();

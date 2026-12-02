@@ -851,12 +851,15 @@ class FakeConfigService:
         self.config = config
         self.shared_apps = shared_apps or {}
         self.writes: list[dict[str, Any]] = []
+        self.locks: dict[str, object] = {}
 
     async def get_config(self, path: str, default: object = None, **_: object) -> object:
         if path == f"/services/connectors/{self.connector_id}/config":
             return self.config
         if path.startswith("/services/oauth/"):
             return self.shared_apps.get(path.rsplit("/", 1)[-1], default)
+        if path in self.locks:
+            return copy.deepcopy(self.locks[path])
         return default
 
     async def set_config(self, path: str, value: dict[str, Any]) -> bool:
@@ -867,3 +870,13 @@ class FakeConfigService:
         self.config.clear()
         self.config.update(copy.deepcopy(written))
         return True
+
+    async def create_config_if_absent(self, path: str, value: object, **_: object) -> bool:
+        """The refresh lock: a key nobody else reads."""
+        if path in self.locks:
+            return False
+        self.locks[path] = copy.deepcopy(value)
+        return True
+
+    async def delete_config(self, path: str) -> bool:
+        return self.locks.pop(path, None) is not None

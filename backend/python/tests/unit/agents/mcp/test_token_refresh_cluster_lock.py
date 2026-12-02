@@ -110,9 +110,12 @@ class TestClusterLock:
             store.data[LOCK_PATH] = {"owner": "someone-else"}
             return _new_tokens("new")
 
-        with patch.object(oauth_client_module, "refresh_access_token", new=_slow_refresh):
+        with patch.object(oauth_client_module, "refresh_access_token", new=_slow_refresh), \
+             pytest.raises(MCPTokenRefreshError, match="expired before the new token was stored"):
             await refresh_credential_record("inst-1", "user-1", store)
 
+        # Nothing stored over the new holder's work, and its lock is left alone.
+        assert store.data[CRED_PATH]["oauthTokens"]["refreshToken"] == "refresh-1"
         assert store.data[LOCK_PATH] == {"owner": "someone-else"}
 
     async def test_a_store_failure_is_not_mistaken_for_a_free_lock(self) -> None:
