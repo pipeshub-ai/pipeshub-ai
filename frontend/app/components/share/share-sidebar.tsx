@@ -90,7 +90,10 @@ export function ShareSidebar({
   const [suggestedTeams, setSuggestedTeams] = useState<ShareTeam[]>([]);
   const [nonPaginatedUsers, setNonPaginatedUsers] = useState<ShareUser[]>([]);
   const [existingMembers, setExistingMembers] = useState<SharedMember[]>([]);
+  const [membersLoadFailed, setMembersLoadFailed] = useState(false);
   const membersScrollRef = useRef<HTMLDivElement>(null);
+  // Each members read gets a number; an older answer must not replace a newer list.
+  const membersRead = useRef(0);
 
   // Paginated mode: hook owns search, page, items. Idle when the sidebar is
   // closed or the adapter doesn't support pagination.
@@ -176,11 +179,28 @@ export function ShareSidebar({
   // Fetch non-user data when sidebar opens (paginated users are handled by the hook)
   useEffect(() => {
     if (!open) return;
+    let stale = false;
+    const read = ++membersRead.current;
+    const latest = () => !stale && read === membersRead.current;
 
     const fetchData = async () => {
       setIsLoading(true);
+      setMembersLoadFailed(false);
+      setExistingMembers([]);
       try {
-        const promises: Promise<unknown>[] = [adapter.getSharedMembers()];
+        // Some adapters silence the global toast for this call, so the list itself has to say it failed.
+        // Stored as soon as they arrive, so a failed users or teams read does not hide them.
+        const members = adapter.getSharedMembers().then(
+          (list) => {
+            if (latest()) setExistingMembers(list);
+            return list;
+          },
+          (error) => {
+            if (latest()) setMembersLoadFailed(true);
+            throw error;
+          },
+        );
+        const promises: Promise<unknown>[] = [members];
         if (!isPaginatedMode) {
           promises.push(adapter.getSharingUsers ? adapter.getSharingUsers() : ShareCommonApi.getAllUsers());
         }
@@ -189,7 +209,7 @@ export function ShareSidebar({
         }
 
         const results = await Promise.all(promises);
-        setExistingMembers(results[0] as SharedMember[]);
+        if (stale) return;
         let idx = 1;
         if (!isPaginatedMode) {
           setNonPaginatedUsers(results[idx] as ShareUser[]);
@@ -199,13 +219,16 @@ export function ShareSidebar({
           setSuggestedTeams(results[idx] as ShareTeam[]);
         }
       } catch {
-        // Error handling via global interceptor
+        // Users and teams errors are toasted by the global interceptor
       } finally {
-        setIsLoading(false);
+        if (!stale) setIsLoading(false);
       }
     };
 
     fetchData();
+    return () => {
+      stale = true;
+    };
   }, [open, adapter, isPaginatedMode]);
 
   // Infinite scroll handler — hook's loadMore is a no-op when not paginated
@@ -305,11 +328,23 @@ export function ShareSidebar({
         teamIds: selectedItems.filter((s) => s.type === 'team').map((s) => s.id),
         role: adapter.supportsRoles ? selectedRole : 'READER',
       };
+      const sharedFrom = membersRead.current;
       await adapter.share(submission);
 
-      // Refresh members
-      const updatedMembers = await adapter.getSharedMembers();
-      setExistingMembers(updatedMembers);
+      // Reopened for another item while the share ran: refreshing would replace that item's list with this one's.
+      if (sharedFrom === membersRead.current) {
+        const read = ++membersRead.current;
+        // It replaces any read still pending, so its failure is the one the list must show.
+        const updatedMembers = await adapter.getSharedMembers().catch((error) => {
+          if (read === membersRead.current) setMembersLoadFailed(true);
+          throw error;
+        });
+        // Reopened for another item while this ran: its list is not this one.
+        if (read === membersRead.current) {
+          setExistingMembers(updatedMembers);
+          setMembersLoadFailed(false);
+        }
+      }
 
       const names = selectedItems.map((s) => s.name).join(', ');
       toast.success(t('shareSidebar.accessShared'), { description: t('shareSidebar.sharedWith', { names }) });
@@ -785,6 +820,12 @@ export function ShareSidebar({
                     </>
                   )}
 
+                  {membersLoadFailed && (
+                    <Text size="2" role="alert" style={{ color: 'var(--red-11)', marginTop: 16, display: 'block' }}>
+                      {t('shareSidebar.membersLoadError')}
+                    </Text>
+                  )}
+
                   {/* Existing members */}
                   {existingMembers.length > 0 && (
                     <>
@@ -846,7 +887,8 @@ export function ShareSidebar({
                   )}
 
                   {/* Empty state */}
-                  {filteredTeams.length === 0 &&
+                  {!membersLoadFailed &&
+                    filteredTeams.length === 0 &&
                     filteredMembers.length === 0 &&
                     existingMembers.length === 0 && (
                       <Flex

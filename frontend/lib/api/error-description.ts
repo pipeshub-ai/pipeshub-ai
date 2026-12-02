@@ -1,3 +1,4 @@
+import { i18n } from '@/lib/i18n';
 import { ErrorType, getUserFacingErrorMessage, isProcessedError } from './api-error';
 
 /**
@@ -7,7 +8,7 @@ import { ErrorType, getUserFacingErrorMessage, isProcessedError } from './api-er
  */
 export function asSentence(text: string): string {
   const sentence = text.charAt(0).toUpperCase() + text.slice(1);
-  return /[.!?…)"'”’»]$/.test(sentence) ? sentence : `${sentence}.`;
+  return /[.!?…)"'”’»。！？।]$/.test(sentence) ? sentence : `${sentence}.`;
 }
 
 /**
@@ -20,7 +21,7 @@ export function describeFailure(error: unknown, fallback = ''): string {
   if (!reason) return '';
   const base = asSentence(reason);
   const requestId = isProcessedError(error) ? error.requestId : undefined;
-  return requestId ? `${base} Reference: ${requestId}` : base;
+  return requestId ? i18n.t('errorToast.withReference', { message: base, requestId }) : base;
 }
 
 // Errors the API client has already put in a toast, and which toast. A WeakMap

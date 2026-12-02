@@ -9,61 +9,27 @@ import { fetchAndSetCurrentUser } from '@/lib/auth/hydrate-user';
 import { AuthApi } from '../api';
 import { peekReturnTo } from '@/lib/auth/post-sign-in-return';
 import {
+  formatBlockedUntil,
   getUserAccountApiErrorMessage,
   getUserAccountApiResponseMessage,
   getUserAccountBlockedUntil,
 } from '@/lib/api/user-account-api-error';
+import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
+import { apiErrorStatus } from '@/lib/api/caught-api-error';
 
 // ─── Local error classification (login-module only) ───────────────────────────
 
 type AuthErrorKind = 'wrongPassword' | 'accessRevoked' | 'noPasswordSet' | 'generic';
 
-type HttpError = {
-  response?: { data?: { error?: { message?: string }; message?: string }; status?: number };
-  message?: string;
-};
-
-function rawApiErrorMessage(err: unknown): string {
-  const e = err as HttpError;
-  return (
-    e.response?.data?.error?.message ??
-    e.response?.data?.message ??
-    e.message ??
-    ''
-  );
-}
-
-function extractErrorMessage(error: unknown): string {
+/** The server's own words, lower-cased, for the English fallback checks below. */
+function serverText(error: unknown): string {
   const fromBody = getUserAccountApiResponseMessage(error);
   if (fromBody) return fromBody.toLowerCase();
-  const e = error as HttpError;
-  return (
-    e?.response?.data?.error?.message ??
-    e?.response?.data?.message ??
-    e?.message ??
-    ''
-  ).toLowerCase();
-}
-
-function formatBlockedUntilLocal(blockedUntilIso?: string): string | undefined {
-  if (!blockedUntilIso) {
-    return undefined;
-  }
-
-  const blockedUntilDate = new Date(blockedUntilIso);
-  if (Number.isNaN(blockedUntilDate.getTime())) {
-    return undefined;
-  }
-
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(blockedUntilDate);
+  return isProcessedError(error) ? error.message.toLowerCase() : '';
 }
 
 function getBlockedUntilDescription(error: unknown): string | undefined {
-  const blockedUntilIso = getUserAccountBlockedUntil(error);
-  const blockedUntilLocal = formatBlockedUntilLocal(blockedUntilIso);
+  const blockedUntilLocal = formatBlockedUntil(getUserAccountBlockedUntil(error));
   if (!blockedUntilLocal) {
     return undefined;
   }
@@ -71,13 +37,22 @@ function getBlockedUntilDescription(error: unknown): string | undefined {
   return i18n.t('auth.toasts.tryAgainAfter', { time: blockedUntilLocal });
 }
 
+/**
+ * Structured signals first: the status, and the `[blockedUntil:...]` marker the
+ * server puts on every lock. Node sends no reason code for these refusals (its
+ * reason stays on the audit line), so the English checks remain as a fallback
+ * for answers that carry neither.
+ */
 function classifyAuthError(error: unknown): AuthErrorKind {
-  const status: number = (error as HttpError)?.response?.status ?? 0;
-  const msg = extractErrorMessage(error);
+  const status = apiErrorStatus(error) ?? 0;
+  if (status === 403 || getUserAccountBlockedUntil(error)) {
+    return 'accessRevoked';
+  }
+
+  const msg = serverText(error);
 
   // Account blocked / access revoked / removed
   if (
-    status === 403 ||
     msg.includes('blocked') ||
     msg.includes('disabled') ||
     msg.includes('revoked') ||
@@ -220,7 +195,7 @@ export function useAuthActions({
             description: i18n.t('auth.toasts.noPasswordSetDescription'),
           });
         } else {
-          toast.error(bodyMsg ?? apiMsg, { showCloseButton: true });
+          toast.error(apiMsg, { showCloseButton: true });
         }
 
         setError({
@@ -246,9 +221,8 @@ export function useAuthActions({
         description: i18n.t('auth.toasts.resetLinkSent'),
       });
     } catch (err: unknown) {
-      const rawMsg = rawApiErrorMessage(err);
       toast.error(i18n.t('auth.toasts.resetRequestFailed'), {
-        description: rawMsg || i18n.t('auth.toasts.tryAgainLater'),
+        description: getUserFacingErrorMessage(err, i18n.t('auth.toasts.tryAgainLater')),
       });
     } finally {
       setForgotLoading(false);
@@ -306,7 +280,7 @@ export function useAuthActions({
             });
           }
         } else {
-          toast.error(bodyMsg ?? apiMsg, { showCloseButton: true });
+          toast.error(apiMsg, { showCloseButton: true });
         }
         setError({ type: kind, message: kind === 'generic' ? apiMsg : undefined });
       } finally {
@@ -327,14 +301,9 @@ export function useAuthActions({
       });
       return true;
     } catch (err: unknown) {
-      const rawMsg = rawApiErrorMessage(err);
       toast.error(i18n.t('auth.toasts.otpSendFailed'), {
-        description: rawMsg || i18n.t('auth.toasts.tryAgainLater'),
+        description: getUserFacingErrorMessage(err, i18n.t('auth.toasts.tryAgainLater')),
       });
-      // setError({
-      //   type: 'generic',
-      //   message: rawMsg || 'Could not send the code. Please try again.',
-      // });
       return false;
     } finally {
       setOtpSendLoading(false);
@@ -412,7 +381,7 @@ export function useAuthActions({
             });
           }
         } else {
-          toast.error(bodyMsg ?? apiMsg, { showCloseButton: true });
+          toast.error(apiMsg, { showCloseButton: true });
         }
 
         setError({
@@ -471,7 +440,7 @@ export function useAuthActions({
             });
           }
         } else {
-          toast.error(bodyMsg ?? apiMsg, { showCloseButton: true });
+          toast.error(apiMsg, { showCloseButton: true });
         }
         setError({ type: kind, message: kind === 'generic' ? apiMsg : undefined });
       } finally {
