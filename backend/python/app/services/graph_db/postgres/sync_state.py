@@ -29,8 +29,10 @@ from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_TOKEN_FIELD,
     EXTRACTION_WAITING_KINDS,
     OWED_FIELDS,
+    OWED_SINCE_FIELD,
     copy_enrichment_fields,
     next_reconcile_token,
+    other_owed_marker,
 )
 from app.services.graph_db.postgres.base import _VALIDATOR, PgBase, _arango, _doc, _j
 from app.services.graph_db.postgres.records import _vis
@@ -323,11 +325,15 @@ class SyncStateMixin(PgBase):
         marker, due = self._owed(stage)
         _VALIDATOR.validate_node_update("records", fields)
         dropped = [due] if keep_marker else [marker, due]
+        # owedSince leaves with the last marker: when this one goes and the other stage's is absent.
+        since = "" if keep_marker else OWED_SINCE_FIELD
         return bool(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.settle_owed_copy */ WITH u AS (UPDATE graph.nodes n
-            SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each((n.doc || $4::jsonb) - $5::text[]) AS _nv WHERE _nv.value <> 'null'::jsonb)
+            SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each((n.doc || $4::jsonb) - $5::text[]
+                - CASE WHEN n.doc->>$11::text IS NULL THEN $10::text ELSE '' END) AS _nv WHERE _nv.value <> 'null'::jsonb)
             WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2 AND n.doc->>'indexingStatus' = 'COMPLETED' AND coalesce(n.doc->>'contentRev', '') = $3
               AND n.doc->>$6::text = 'true' AND (NOT $9::boolean OR n.doc->>$7::text IS NOT DISTINCT FROM $8::bigint::text) RETURNING 1) SELECT count(*) FROM u""",
-                                                  org, record_id, rev, _j(fields), dropped, marker, due, expected_due_ms, fence_due), None, write=True))
+                                                  org, record_id, rev, _j(fields), dropped, marker, due, expected_due_ms, fence_due, since,
+                                                  other_owed_marker(stage)), None, write=True))
 
     async def set_owed_due_time(self, record_id: str, rev: str, stage: str, due_at_ms: int | None, *, expected_due_ms: int | None = None,
                                 fence_due: bool = False) -> bool:
@@ -341,7 +347,7 @@ class SyncStateMixin(PgBase):
 
     async def remove_orphan_owed_markers(self, record_id: str, rev: str) -> bool:
         org = current_org_id()
-        keys = [name for pair in OWED_FIELDS.values() for name in pair]
+        keys = [name for pair in OWED_FIELDS.values() for name in pair] + [OWED_SINCE_FIELD]
         return bool(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.remove_orphan_owed_markers */ WITH u AS (UPDATE graph.nodes n
             SET doc = n.doc - $4::text[]
             WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2

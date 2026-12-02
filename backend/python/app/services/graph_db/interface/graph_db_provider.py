@@ -276,6 +276,11 @@ OWED_FIELDS: Mapping[str, tuple[str, str]] = MappingProxyType({
 #: When a copy began to owe (epoch ms): the wait before a copy that cannot be settled is read again grows with it, and a copy that has
 #: owed too long is given up (``followers.OWED_GIVE_UP_MS``).
 OWED_SINCE_FIELD = "owedSince"
+def other_owed_marker(stage: str) -> str:
+    """The marker of the other follower stage: a settle that removes ``stage``'s marker drops ``owedSince`` only when this one is absent too."""
+    return next(marker for name, (marker, _due) in OWED_FIELDS.items() if name != stage)
+
+
 #: Every owed-enrichment marker and due time: what a record drops when it leaves its revision or vrid.
 OWED_MARKER_FIELDS = frozenset({*(name for pair in OWED_FIELDS.values() for name in pair), OWED_SINCE_FIELD})
 #: Fields that describe one content revision: every write that moves a record to another

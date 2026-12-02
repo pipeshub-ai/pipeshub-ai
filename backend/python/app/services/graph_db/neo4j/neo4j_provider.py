@@ -263,6 +263,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     KH_SKIP_READS,
     MAX_INDEXED_COPIES_PER_ITEM,
     OWED_FIELDS,
+    OWED_SINCE_FIELD,
     REF_LINKS_PER_DOC,
     STRICT_SCOPE_FILTER_KEY,
     UNSUPPORTED_PAGE_FIELDS,
@@ -274,6 +275,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     _unsupported_container_filters,
     copy_enrichment_fields,
     next_reconcile_token,
+    other_owed_marker,
     requested_scope_ids,
 )
 from app.services.graph_db.neo4j import kh_scope
@@ -18307,9 +18309,11 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
               AND (NOT $fence_due OR ($expected_due IS NULL AND n.{due} IS NULL) OR n.{due} = $expected_due)
             SET n += $fields
             REMOVE {removed}
+            SET n.{OWED_SINCE_FIELD} = CASE WHEN NOT $keep AND n.{other_owed_marker(stage)} IS NULL THEN null ELSE n.{OWED_SINCE_FIELD} END
             RETURN n.id AS id
             """,
-            {"key": record_id, "org": current_org_id(), "rev": rev, "fields": _owned(fields), "expected_due": expected_due_ms, "fence_due": fence_due},
+            {"key": record_id, "org": current_org_id(), "rev": rev, "fields": _owned(fields), "expected_due": expected_due_ms, "fence_due": fence_due,
+             "keep": keep_marker},
         )
         return bool(rows)
 
@@ -18339,7 +18343,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
     async def remove_orphan_owed_markers(self, record_id: str, rev: str) -> bool:
         label = collection_to_label(CollectionNames.RECORDS.value)
         names = [name for pair in OWED_FIELDS.values() for name in pair]
-        removed = ", ".join(f"n.{name}" for name in names)
+        removed = ", ".join(f"n.{name}" for name in [*names, OWED_SINCE_FIELD])
         has_any = " OR ".join(f"n.{name} IS NOT NULL" for name in names)
         rows = await self._stage_cypher(
             f"""

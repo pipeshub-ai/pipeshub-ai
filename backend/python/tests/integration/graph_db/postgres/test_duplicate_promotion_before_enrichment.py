@@ -1272,3 +1272,20 @@ async def test_the_heal_does_not_overwrite_a_copy_that_changed_after_the_group_r
     assert await _Rig(w).enrichment.reowe_finalised_copies(w.org, VRID, REV) == 0
     row = await w.get("c")
     assert row["reason"] == "changed_meanwhile" and not row.get("classifyOwed")
+
+
+# ---- owedSince leaves with the last marker ------------------------------------------------------------------------------
+async def test_owed_since_leaves_with_the_last_marker_and_with_an_orphan_cleanup(w: World) -> None:
+    await w.owed("both", owedSince=1)
+    assert await w.p.settle_owed_copy("both", REV, "classify", {"extractionStatus": "COMPLETED"})
+    assert (await w.get("both"))["owedSince"] == 1, "the entities marker is still owed"
+    assert await w.p.settle_owed_copy("both", REV, "entities", {})
+    assert "owedSince" not in await w.get("both")
+
+    await w.owed("kept", stages=("classify",), owedSince=1)
+    assert await w.p.settle_owed_copy("kept", REV, "classify", {"extractionStatus": "FAILED"}, keep_marker=True)
+    assert (await w.get("kept"))["owedSince"] == 1, "a FAILED classification keeps its marker, so it still owes"
+
+    await w.owed("orphan", status="QUEUED", owedSince=1)
+    assert await w.p.remove_orphan_owed_markers("orphan", REV)
+    assert "owedSince" not in await w.get("orphan")

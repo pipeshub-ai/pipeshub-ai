@@ -306,6 +306,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     MAX_INDEXED_COPIES_PER_ITEM,
     OWED_FIELDS,
     OWED_MARKER_FIELDS,
+    OWED_SINCE_FIELD,
     REF_LINKS_PER_DOC,
     STRICT_SCOPE_FILTER_KEY,
     UNSUPPORTED_PAGE_FIELDS,
@@ -317,6 +318,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     _unsupported_container_filters,
     copy_enrichment_fields,
     next_reconcile_token,
+    other_owed_marker,
     requested_scope_ids,
 )
 from app.services.graph_db.push_claim import (
@@ -4215,10 +4217,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 FOR doc IN @@collection
                     FILTER doc._key == @key AND doc.orgId == @org AND doc.indexingStatus == 'COMPLETED'
                         AND (doc.contentRev == @rev OR (@rev == '' AND doc.contentRev == null)) AND doc.{marker} == true AND (!@fence_due OR doc.{due} == @expected_due)
-                    UPDATE doc WITH MERGE(@fields, @removed) IN @@collection OPTIONS {{ keepNull: false }}
+                    UPDATE doc WITH MERGE(@fields, @removed, (!@keep AND doc.{other_owed_marker(stage)} == null) ? {{ {OWED_SINCE_FIELD}: null }} : {{}})
+                        IN @@collection OPTIONS {{ keepNull: false }}
                     RETURN 1
                 """,
-                {"key": record_id, "org": current_org_id(), "rev": rev, "fields": fields, "removed": removed, "expected_due": expected_due_ms, "fence_due": fence_due},
+                {"key": record_id, "org": current_org_id(), "rev": rev, "fields": fields, "removed": removed, "expected_due": expected_due_ms, "fence_due": fence_due,
+                 "keep": keep_marker},
             ), None)
         except ArangoQueryError as exc:
             if exc.error_num == ARANGO_CONFLICT:
@@ -4264,7 +4268,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     UPDATE doc WITH @removed IN @@collection OPTIONS {{ keepNull: false }}
                     RETURN 1
                 """,
-                {"key": record_id, "org": current_org_id(), "rev": rev, "removed": dict.fromkeys(names)},
+                {"key": record_id, "org": current_org_id(), "rev": rev, "removed": dict.fromkeys([*names, OWED_SINCE_FIELD])},
             ), None)
         except ArangoQueryError as exc:
             if exc.error_num == ARANGO_CONFLICT:

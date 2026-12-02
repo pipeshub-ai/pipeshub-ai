@@ -2023,3 +2023,25 @@ async def test_the_heal_does_not_overwrite_a_copy_that_changed_after_the_group_r
     assert await _heal(rig, org) == 0 and fired
     row = await _get(provider, f"c-{run}")
     assert row.get("reason") == "changed_meanwhile" and not row.get(CLASSIFY_OWED)
+
+
+async def test_owed_since_leaves_with_the_last_marker_and_with_an_orphan_cleanup(world) -> None:
+    provider, run = world
+    org = f"org-since-{run}"
+    await _owed_copy(provider, f"both-{run}", org, **{OWED_SINCE_FIELD: 1})
+    with for_org(org, job="dup-test"):
+        assert await provider.settle_owed_copy(f"both-{run}", REV, "classify", {"extractionStatus": "COMPLETED"})
+    assert (await _get(provider, f"both-{run}"))[OWED_SINCE_FIELD] == 1, "the entities marker is still owed"
+    with for_org(org, job="dup-test"):
+        assert await provider.settle_owed_copy(f"both-{run}", REV, "entities", {})
+    assert _present(await _get(provider, f"both-{run}"), OWED_SINCE_FIELD) == []
+
+    await _owed_copy(provider, f"kept-{run}", org, **{ENTITIES_OWED: None, ENTITIES_DUE: None, OWED_SINCE_FIELD: 1})
+    with for_org(org, job="dup-test"):
+        assert await provider.settle_owed_copy(f"kept-{run}", REV, "classify", {"extractionStatus": "FAILED"}, keep_marker=True)
+    assert (await _get(provider, f"kept-{run}"))[OWED_SINCE_FIELD] == 1, "a FAILED classification keeps its marker, so it still owes"
+
+    await _owed_copy(provider, f"orphan-{run}", org, indexingStatus="QUEUED", **{OWED_SINCE_FIELD: 1})
+    with for_org(org, job="dup-test"):
+        assert await provider.remove_orphan_owed_markers(f"orphan-{run}", REV)
+    assert _present(await _get(provider, f"orphan-{run}"), OWED_SINCE_FIELD) == []
