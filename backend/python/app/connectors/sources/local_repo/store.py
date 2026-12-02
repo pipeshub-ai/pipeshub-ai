@@ -468,12 +468,17 @@ class Repo:
         out = read_json_object(self.dir / "repo.json")
         db = ManifestDB(self.dir / "manifest.db")
         if db.exists():
-            with db.read() as conn:
-                if ManifestDB.get_meta(conn, "schema_version"):
-                    for key, name in COMMIT_FIELDS.items():
-                        value = ManifestDB.get_meta(conn, name)
-                        if value is not None:
-                            out[key] = json.loads(value)
+            try:
+                with db.read() as conn:
+                    if ManifestDB.get_meta(conn, "schema_version"):
+                        for key, name in COMMIT_FIELDS.items():
+                            value = ManifestDB.get_meta(conn, name)
+                            if value is not None:
+                                out[key] = json.loads(value)
+            except sqlite3.OperationalError as exc:
+                if "no such table" in str(exc):
+                    raise StoreError("state_unreadable") from exc  # the table of the repository's own state is gone: refused like every other read of it
+                raise
         return out
 
     # ------------------------------------------------------------ the manifest database
@@ -1447,7 +1452,12 @@ class Repo:
         removed = 0
         with self._lock:
             with db.read() as conn:
-                candidates = [r[0] for r in conn.execute("SELECT sha FROM gc_candidates LIMIT ?", (limit,))]
+                try:
+                    candidates = [r[0] for r in conn.execute("SELECT sha FROM gc_candidates LIMIT ?", (limit,))]
+                except sqlite3.OperationalError as exc:
+                    if "no such table" not in str(exc):
+                        raise
+                    return 0  # not made yet (another process is repairing the schema, or the first write will): nothing is waiting to be removed
             for sha in candidates:
                 with db.tx() as conn:
                     if not ManifestDB.sha_in_use(conn, sha):

@@ -396,3 +396,59 @@ def test_a_sync_that_loses_the_repository_while_opening_a_file_is_refused_as_gon
     monkeypatch.setattr(store.Repo, "snapshot_row", gone)
     with pytest.raises(scan.PathRefused, match="gone"):
         c._open_row("a.py")
+
+
+# ---- a database that lacks tables while others repair it, and one that lost its meta ------------------------------------------------------------
+def test_a_write_that_finds_gc_candidates_missing_while_the_write_lock_is_held_does_not_fail_for_it(tmp_path):
+    repo = store.Repo("org1", "user1", KEY, base=tmp_path)
+    repo.save_meta(name="x")
+    repo.store([e("a.py", "A\n")])
+    path = repo.dir / "manifest.db"
+    conn = sqlite3.connect(path)
+    conn.execute("DROP TABLE gc_candidates")
+    conn.commit()
+    conn.close()
+    forget()
+    writer = Writer(path)  # another process is repairing: the open cannot make the table now
+    try:
+        assert prompt(lambda: store.Repo("org1", "user1", KEY, base=tmp_path)._process_candidates(ManifestDB(path)), writer) == 0  # reads it as no candidates
+    except BaseException:
+        writer.release()
+        raise
+    done = threading.Event()
+    errors = []
+
+    def write():
+        try:
+            store.Repo("org1", "user1", KEY, base=tmp_path).store([e("b.py", "B\n")])
+        except Exception as exc:
+            errors.append(f"{type(exc).__name__}: {exc}")
+        done.set()
+
+    thread = threading.Thread(target=write)
+    thread.start()
+    writer.release()  # the repair is over: the write goes on
+    assert done.wait(SETTLE_S)
+    thread.join()
+    assert not errors, errors
+    with ManifestDB(path).read() as c:
+        assert not ManifestDB.missing_objects(c)
+        assert c.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 2
+
+
+def test_the_reads_of_a_repository_that_lost_its_meta_table_are_all_the_one_refusal(tmp_path):
+    repo = store.Repo("org1", "user1", KEY, base=tmp_path)
+    repo.save_meta(name="x")
+    repo.store([e("a.py", "A\n")])
+    repo.commit()
+    conn = sqlite3.connect(repo.dir / "manifest.db")
+    for name in [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")]:
+        conn.execute(f"DROP TRIGGER {name}")
+    conn.execute("DROP TABLE meta")
+    conn.commit()
+    conn.close()
+    forget()
+    for call in (repo.meta, repo.file_count, repo.commit_status):
+        with pytest.raises(store.StoreError) as exc:
+            call()
+        assert exc.value.reason == "state_unreadable"
