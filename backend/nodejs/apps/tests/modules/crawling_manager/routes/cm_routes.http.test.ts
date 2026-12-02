@@ -864,6 +864,61 @@ describe('Crawling manager over HTTP', () => {
       const res = await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), daily())
       expect(res.status).to.equal(502)
       expect(errorMessage(res)).to.not.include('arango')
+      expect(errorMessage(res)).to.include('tried to load this connector')
+      expect(await repeatables()).to.have.length(0)
+    })
+  })
+
+  describe('when the connector service answers the connector read', () => {
+    const readAnswers = (id: string, status: number, body?: Record<string, unknown>) =>
+      backend.on('GET', `/api/v1/connectors/${id}`, body === undefined ? { status, raw: '' } : { status, body })
+    const withConnector = (id: string) => ({ success: true, connector: { _key: id, ...CONNECTORS[id] } })
+
+    for (const status of [201, 202, 203]) {
+      it(`schedules the job when the read answers ${status} with the connector`, async () => {
+        readAnswers('drive-team', status, withConnector('drive-team'))
+        const res = await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), daily())
+        expect(res.status, errorMessage(res)).to.equal(201)
+        expect(await repeatables()).to.have.length(1)
+      })
+    }
+
+    it('reads the schedule when the read answers 201', async () => {
+      readAnswers('drive-team', 201, withConnector('drive-team'))
+      const res = await send('GET', `/${TYPE}/drive-team/schedule`, session(ADMIN_A))
+      expect(res.status).to.equal(404)
+      expect(res.body.message).to.equal('No scheduled job found for this connector')
+    })
+
+    for (const id of ['drive-team', 'drive-olga']) {
+      it(`still checks access on a 201: a member cannot schedule ${id}`, async () => {
+        readAnswers(id, 201, withConnector(id))
+        const res = await send('POST', `/${TYPE}/${id}/schedule`, session(MEMBER_A), daily())
+        expect(res.status).to.equal(403)
+        expect(errorMessage(res)).to.equal('You are not authorized to schedule this connector')
+        expect(await repeatables()).to.have.length(0)
+      })
+    }
+
+    for (const [what, status, body] of [
+      ['a 204 with no body', 204, undefined],
+      ['a 200 without the connector', 200, { success: true }],
+    ] as const) {
+      it(`refuses ${what} and queues nothing`, async () => {
+        readAnswers('drive-team', status, body)
+        const res = await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), daily())
+        expect(res.status).to.equal(500)
+        expect((res.body.error as { code?: string }).code).to.equal('HTTP_INTERNAL_SERVER_ERROR')
+        expect(errorMessage(res)).to.equal('Failed to fetch connector state')
+        expect(await repeatables()).to.have.length(0)
+      })
+    }
+
+    it("relays the service's words for a 404 and queues nothing", async () => {
+      readAnswers('drive-team', 404, { detail: 'This connector was not found.' })
+      const res = await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), daily())
+      expect(res.status).to.equal(404)
+      expect(errorMessage(res)).to.equal('This connector was not found.')
       expect(await repeatables()).to.have.length(0)
     })
   })

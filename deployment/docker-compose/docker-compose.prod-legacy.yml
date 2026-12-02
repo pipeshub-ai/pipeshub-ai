@@ -24,6 +24,9 @@ services:
     image: pipeshubai/pipeshub-ai:${IMAGE_TAG:-latest}
     container_name: pipeshub-ai
     restart: always
+    # Indexing and durable agent runs drain on stop: the process monitor waits up
+    # to 40 s for them, then Node has up to 20 s (see docker-compose.yml).
+    stop_grace_period: 60s
     ports:
       - "${APP_BIND_ADDRESS:-127.0.0.1}:3000:3000"
     deploy:

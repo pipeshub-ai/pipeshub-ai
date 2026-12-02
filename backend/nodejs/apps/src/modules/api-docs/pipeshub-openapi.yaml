@@ -274,6 +274,8 @@ tags:
       way a browser's `maxLength` does, so an emoji counts as two characters.
   - name: Code Graph
     description: Code repositories indexed into a navigable code graph, and each one's graph status
+  - name: Data Explorer
+    description: An org admin's read-only, time-boxed view of the org's raw stored data (only when the server turns it on)
   - name: Local Repositories
     description: |
       Push a repository from a developer's machine (`pipeshub index`) so its code is indexed into the code
@@ -641,6 +643,12 @@ x-pipeshub-nav:
           - API Documentation
 components:
   parameters:
+    DataExplorerSession:
+      name: X-Data-Explorer-Session
+      in: header
+      required: true
+      description: The `token` of a data explorer session (`POST /data-explorer/session`).
+      schema: { type: string, maxLength: 1024 }
     SessionDeliveryHeader:
       name: x-pipeshub-session
       in: header
@@ -987,6 +995,78 @@ components:
             mcp:write: Add, configure and authenticate MCP servers
             mcp:delete: Remove MCP servers and their credentials
   schemas:
+    DataExplorerStatus:
+      type: object
+      required: [enabled, reasons, session, limits]
+      properties:
+        enabled: { type: boolean }
+        reasons: { type: array, items: { type: string, enum: [debugging, incident, support, development] } }
+        session:
+          type: object
+          properties:
+            defaultMinutes: { type: integer }
+            maxMinutes: { type: integer }
+        limits:
+          type: object
+          properties:
+            countCap: { type: integer }
+            searchMax: { type: integer }
+            neighboursMax: { type: integer }
+    DataExplorerCollection:
+      type: object
+      required: [name, count, capped]
+      properties:
+        name: { type: string }
+        count: { type: integer }
+        capped: { type: boolean, description: The collection holds at least `count` items. }
+        fields:
+          type: array
+          description: |
+            Node collections only: the fields a search can filter on, from the collection's declared schema, `id`
+            first. Secret fields are left out (a search on one is refused). A collection without a declared schema
+            lists only `id`.
+          items:
+            type: object
+            required: [name, type]
+            properties:
+              name: { type: string }
+              type: { type: string, description: 'JSON Schema type: string, integer, number, boolean, array, object or any' }
+    DataExplorerGraphSchema:
+      type: object
+      required: [nodeCollections, edgeCollections]
+      properties:
+        nodeCollections: { type: array, items: { $ref: '#/components/schemas/DataExplorerCollection' } }
+        edgeCollections: { type: array, items: { $ref: '#/components/schemas/DataExplorerCollection' } }
+    DataExplorerNode:
+      type: object
+      required: [id, collection, key, label, missing]
+      properties:
+        id: { type: string, description: '`collection/key`' }
+        collection: { type: string }
+        key: { type: string }
+        label: { type: string, description: 'A caption: the first name-like field, else the key' }
+        props:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: The stored document, redacted. Null when `missing`.
+        missing: { type: boolean, description: An edge points at a node that does not exist. }
+    DataExplorerEdge:
+      type: object
+      required: [id, collection, from, to, props]
+      properties:
+        id: { type: string }
+        collection: { type: string }
+        from: { type: string, description: '`collection/key`' }
+        to: { type: string, description: '`collection/key`' }
+        props: { type: object, additionalProperties: true }
+    DataExplorerGraphPage:
+      type: object
+      required: [nodes, edges]
+      properties:
+        nodes: { type: array, items: { $ref: '#/components/schemas/DataExplorerNode' } }
+        edges: { type: array, items: { $ref: '#/components/schemas/DataExplorerEdge' } }
+        nextCursor: { type: string, nullable: true }
     AgentHarnessDependencyStatus:
       type: object
       additionalProperties: false
@@ -30669,6 +30749,36 @@ components:
                 maxUserBytes:
                   type: integer
   responses:
+    DataExplorerForbidden:
+      description: The caller is not an org admin, is a service, or its token lacks `data_explorer:read`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    DataExplorerSessionRequired:
+      description: No explorer session, or one that expired, was edited, or belongs to someone else. Start one with `POST /data-explorer/session`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    DataExplorerTooSlow:
+      description: The read took longer than the explorer allows. Narrow it with a filter.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    DataExplorerRateLimited:
+      description: More than 240 explorer reads in a minute from this user.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    DataExplorerUnavailable:
+      description: The store did not answer. Never sent as an empty graph.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     StoreUnavailable:
       description: >-
         A store or service PipesHub depends on could not answer just now (the graph store, the config store or the
@@ -58360,7 +58470,8 @@ paths:
         Owner-only. Each user `principalId` must be a live user of this org
         and each team id (`principalType: team`) a team in this org's graph
         (`GET /entity/team/{teamId}` on the connector service); otherwise
-        `400`. Users are read from PipesHub's own store. Upserts by
+        `400`. Users are read from PipesHub's own store; teams are read with
+        the caller's own token. Upserts by
         `principalType` and `principalId`; the owner is silently skipped if
         included.
 
@@ -58368,12 +58479,12 @@ paths:
         unknown principal answers `400` even when the project does not exist
         or the caller is not its owner. An archived project answers `409`.
 
-        **OAuth scopes:** `project:write`, plus `kb:write` to grant the members on the project's knowledge base when it has one. Users are checked in PipesHub's own store, so `user:read` is not needed.
+        **OAuth scopes:** `project:write`, plus `kb:write` to grant the members on the project's knowledge base when it has one, and `team:read` when a member is a team (the team check reads it with the caller's token). Users are checked in PipesHub's own store, so `user:read` is not needed.
       operationId: upsertProjectMembers
       x-pipeshub-sdk: false
       security:
         - bearerAuth: []
-        - oauth2: [project:write, kb:write]
+        - oauth2: [project:write, kb:write, team:read]
       parameters:
         - name: projectId
           in: path
@@ -58409,8 +58520,10 @@ paths:
             `principalType` other than `user`/`team`, or the same member listed twice
             ("Each member may appear only once per request"). Also `HTTP_BAD_REQUEST` with
             `User not found: <id>` when a user principal is not a live user of this org,
-            or `Team not found: <id>` when a team principal is not a team in its graph;
-            this check runs before the project is looked up.
+            or `Team not found: <id>` when the graph has no such team (the connector
+            service answers 404); this check runs before the project is looked up. Any
+            other answer of the team check keeps its own status: see `403`, and a `429`
+            (with `Retry-After`) or a `502`/`503` when the connector service is busy or down.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -58426,7 +58539,7 @@ paths:
         '403':
           description: |
             Caller is a member (viewer or editor) but not the owner (`HTTP_FORBIDDEN`). Also
-            returned when the token is an OAuth access token without the `project:write` scope. Also when the project has a knowledge base and the OAuth token lacks `kb:write`.
+            returned when the token is an OAuth access token without the `project:write` scope. Also when the project has a knowledge base and the OAuth token lacks `kb:write`. Also when a member is a team and the OAuth token lacks `team:read` (`Insufficient scope. Required: team:read`): the team check reads the team with the caller's token, before the project is looked up.
           content:
             application/json:
               schema:
@@ -64207,10 +64320,10 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          description: Service unavailable - Connector service is unreachable. Also sent, with `Retry-After` (5 seconds), when the database could not answer just now; nothing was changed.
+          description: Service unavailable - Connector service is unreachable. Also sent, with `Retry-After` (5 seconds), when the database or the config store could not answer a read the request depends on (editing a connector reads its saved settings); nothing was changed.
           headers:
             Retry-After:
-              description: Seconds to wait before retrying (5), when the database could not answer.
+              description: Seconds to wait before retrying (5), when the database or the config store could not answer.
               schema:
                 type: string
           content:
@@ -79564,6 +79677,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /oauth/{connectorType}/{configId}:
     get:
       tags:
@@ -79775,6 +79890,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - OAuth Configuration
@@ -79845,6 +79962,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
 
   # ==================== CONFIGURATION MANAGER ENDPOINTS ====================
 
@@ -83694,6 +83813,11 @@ paths:
                       true exactly when the harness is on for the caller's org (ADR-OPS-08) and its infrastructure is ready
                       (replica set, relay and worker on, a durable journal). The UI offers the action only from this value;
                       otherwise the route answers 503.
+                  dataExplorer:
+                    type: boolean
+                    description: |
+                      Whether the server turned the data explorer on (`DATA_EXPLORER_ENABLED`). The UI lists it for
+                      admins only from this value; its routes still check that the caller is an org admin.
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':
@@ -93680,6 +93804,306 @@ paths:
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '413': { description: "`HTTP_AGENT_HARNESS_TRIGGER_PAYLOAD_TOO_LARGE`" }
         '429': { description: "`HTTP_AGENT_HARNESS_TRIGGER_RATE_LIMITED`, with `Retry-After`" }
+
+  # ── Data explorer ─────────────────────────────────────────────────
+  # Mounted only when the server runs with DATA_EXPLORER_ENABLED=true; otherwise every path below answers 404.
+  /data-explorer/status:
+    get:
+      tags:
+        - Data Explorer
+      summary: Data explorer status and limits
+      description: |
+        Whether the data explorer is on for this server, the reasons a session may be started for, the session
+        lengths and the read limits. Org admins only. With the explorer off this path answers `404`.
+      operationId: getDataExplorerStatus
+      security:
+        - bearerAuth: []
+        - oauth2: [data_explorer:read]
+      responses:
+        '200':
+          description: The explorer is on and the caller may use it
+          headers:
+            Cache-Control:
+              schema: { type: string, example: 'private, no-store' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataExplorerStatus'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/DataExplorerForbidden'
+        '404':
+          description: The explorer is off on this server.
+        '429':
+          $ref: '#/components/responses/DataExplorerRateLimited'
+  /data-explorer/session:
+    post:
+      tags:
+        - Data Explorer
+      summary: Start a data explorer session
+      description: |
+        Every read needs a session: a short-lived grant for the calling admin in their own org, sent back in the
+        `X-Data-Explorer-Session` header. It names a reason, which is written to the audit log with the session id.
+        `minutes` defaults to 30 and is capped by the server's `DATA_EXPLORER_SESSION_MAX_MINUTES` (default 120,
+        at most 480). A session cannot be extended; start another when it expires. Org admins only.
+      operationId: startDataExplorerSession
+      security:
+        - bearerAuth: []
+        - oauth2: [data_explorer:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, enum: [debugging, incident, support, development] }
+                minutes: { type: integer, minimum: 5, maximum: 480 }
+      responses:
+        '200':
+          description: The session
+          headers:
+            Cache-Control:
+              schema: { type: string, example: 'private, no-store' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, expiresAt, sessionId]
+                properties:
+                  token: { type: string, description: 'Send as the `X-Data-Explorer-Session` header on every read.' }
+                  expiresAt: { type: integer, format: int64, description: Epoch milliseconds }
+                  sessionId: { type: string, description: The id the audit log names this session by }
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/DataExplorerForbidden'
+        '422':
+          description: The body fails validation (an unknown reason, minutes out of range).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/DataExplorerRateLimited'
+  /data-explorer/graph/schema:
+    post:
+      tags:
+        - Data Explorer
+      summary: List the graph's collections
+      description: |
+        The node and edge collections of the caller's org that hold anything, with counts. A count stops at
+        `countCap` (100,000): `capped` then says the collection holds at least that many.
+      operationId: getDataExplorerGraphSchema
+      security:
+        - bearerAuth: []
+        - oauth2: [data_explorer:read]
+      parameters:
+        - $ref: '#/components/parameters/DataExplorerSession'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        '200':
+          description: The collections
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataExplorerGraphSchema'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '412':
+          $ref: '#/components/responses/DataExplorerSessionRequired'
+        '403':
+          $ref: '#/components/responses/DataExplorerForbidden'
+        '422':
+          $ref: '#/components/responses/DataExplorerTooSlow'
+        '429':
+          $ref: '#/components/responses/DataExplorerRateLimited'
+        '503':
+          $ref: '#/components/responses/DataExplorerUnavailable'
+  /data-explorer/graph/search:
+    post:
+      tags:
+        - Data Explorer
+      summary: Find nodes in a collection
+      description: |
+        Nodes of one collection in id order, optionally filtered on one top-level field compared as text:
+        `eq`, `prefix`, or `contains` (case-insensitive). The field `id` is the node's key. Page with `nextCursor`.
+        Secrets are replaced by `[redacted]` wherever they are, embeddings are summarised and long text is cut. A
+        filter on a field whose name marks it as secret (tokens, passwords, keys) is refused with 400: repeated
+        prefix searches would otherwise spell out its value.
+      operationId: searchDataExplorerGraph
+      security:
+        - bearerAuth: []
+        - oauth2: [data_explorer:read]
+      parameters:
+        - $ref: '#/components/parameters/DataExplorerSession'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [collection]
+              properties:
+                collection: { type: string, pattern: '^[A-Za-z][A-Za-z0-9_]{0,63}$' }
+                filter:
+                  type: object
+                  additionalProperties: false
+                  required: [field, value]
+                  properties:
+                    field: { type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,63}$' }
+                    op: { type: string, enum: [eq, prefix, contains], default: eq }
+                    value: { type: string, minLength: 1, maxLength: 512 }
+                limit: { type: integer, minimum: 1, maximum: 500, default: 50 }
+                cursor: { type: string, maxLength: 256, description: '`nextCursor` of the previous page, with the same other fields.' }
+      responses:
+        '200':
+          description: One page of nodes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataExplorerGraphPage'
+        '400':
+          description: A malformed cursor, or a filter on a secret field.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '412':
+          $ref: '#/components/responses/DataExplorerSessionRequired'
+        '403':
+          $ref: '#/components/responses/DataExplorerForbidden'
+        '422':
+          $ref: '#/components/responses/DataExplorerTooSlow'
+        '429':
+          $ref: '#/components/responses/DataExplorerRateLimited'
+        '503':
+          $ref: '#/components/responses/DataExplorerUnavailable'
+  /data-explorer/graph/node:
+    post:
+      tags:
+        - Data Explorer
+      summary: Read one node and its edge counts
+      description: |
+        One node and, per edge collection and direction, how many edges it has (each count stops at 100,000).
+      operationId: getDataExplorerGraphNode
+      security:
+        - bearerAuth: []
+        - oauth2: [data_explorer:read]
+      parameters:
+        - $ref: '#/components/parameters/DataExplorerSession'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [collection, id]
+              properties:
+                collection: { type: string, pattern: '^[A-Za-z][A-Za-z0-9_]{0,63}$' }
+                id: { type: string, minLength: 1, maxLength: 256 }
+      responses:
+        '200':
+          description: The node
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [node, edgeCounts]
+                properties:
+                  node: { $ref: '#/components/schemas/DataExplorerNode' }
+                  edgeCounts:
+                    type: array
+                    items:
+                      type: object
+                      required: [edgeCollection, direction, count, capped]
+                      properties:
+                        edgeCollection: { type: string }
+                        direction: { type: string, enum: [out, in] }
+                        count: { type: integer }
+                        capped: { type: boolean }
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '412':
+          $ref: '#/components/responses/DataExplorerSessionRequired'
+        '403':
+          $ref: '#/components/responses/DataExplorerForbidden'
+        '404':
+          description: No node with that id in this collection of the caller's org.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/DataExplorerRateLimited'
+        '503':
+          $ref: '#/components/responses/DataExplorerUnavailable'
+  /data-explorer/graph/expand:
+    post:
+      tags:
+        - Data Explorer
+      summary: Read a node's neighbours along one edge collection
+      description: |
+        The edges of one edge collection leaving (`out`) or reaching (`in`) a node, with the node at the other
+        end, at most 200 per page. A far node that no longer exists is returned with `missing: true`. Page with
+        `nextCursor`, an opaque value valid only for the same other fields.
+      operationId: expandDataExplorerGraph
+      security:
+        - bearerAuth: []
+        - oauth2: [data_explorer:read]
+      parameters:
+        - $ref: '#/components/parameters/DataExplorerSession'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [collection, id, edgeCollection, direction]
+              properties:
+                collection: { type: string, pattern: '^[A-Za-z][A-Za-z0-9_]{0,63}$' }
+                id: { type: string, minLength: 1, maxLength: 256 }
+                edgeCollection: { type: string, pattern: '^[A-Za-z][A-Za-z0-9_]{0,63}$' }
+                direction: { type: string, enum: [out, in] }
+                limit: { type: integer, minimum: 1, maximum: 200, default: 100 }
+                cursor: { type: string, maxLength: 1024 }
+      responses:
+        '200':
+          description: One page of neighbours
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataExplorerGraphPage'
+        '400':
+          description: A malformed cursor, or an edge collection the store does not have.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '412':
+          $ref: '#/components/responses/DataExplorerSessionRequired'
+        '403':
+          $ref: '#/components/responses/DataExplorerForbidden'
+        '422':
+          $ref: '#/components/responses/DataExplorerTooSlow'
+        '429':
+          $ref: '#/components/responses/DataExplorerRateLimited'
+        '503':
+          $ref: '#/components/responses/DataExplorerUnavailable'
 
   # ── MCP (Model Context Protocol) ──────────────────────────────────
   # These endpoints are mounted at /mcp (root-level, NOT under /api/v1).

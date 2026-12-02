@@ -1978,6 +1978,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.maxAuthRequestsPerMinute | default 10 | quote }}
             - name: ADDRESS_RATE_LIMIT_PER_MINUTE
               value: {{ .Values.addressRateLimitPerMinute | default 60 | quote }}
+            - name: DATA_EXPLORER_ENABLED
+              value: {{ (.Values.dataExplorer).enabled | default false | quote }}
+            - name: DATA_EXPLORER_SESSION_MAX_MINUTES
+              value: {{ (.Values.dataExplorer).sessionMaxMinutes | default 120 | quote }}
 {{- end }}
 
 {{/*
