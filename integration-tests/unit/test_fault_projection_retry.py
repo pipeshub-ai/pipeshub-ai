@@ -160,3 +160,17 @@ def test_a_drain_that_cancels_the_projection_still_records_a_disposition() -> No
     assert len(handlers) == 1
     body = ast.unparse(ast.Module(handlers[0].body, []))
     assert "fsync_append" in body and "projectionError" in body and isinstance(handlers[0].body[-1], ast.Raise)
+
+
+def test_a_timeout_the_projection_raises_itself_is_not_reported_as_the_journal_being_away() -> None:
+    calls: list[int] = []
+
+    async def read() -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise JournalUnavailable("journal unreachable: ReadError")
+        raise TimeoutError("projection bug")
+
+    with pytest.raises(TimeoutError, match="projection bug"):
+        asyncio.run(retry.read_when_journal_returns(read, deadline_s=5, interval_s=0.01))
+    assert len(calls) == 2

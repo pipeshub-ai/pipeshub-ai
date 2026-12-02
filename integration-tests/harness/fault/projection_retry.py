@@ -54,10 +54,14 @@ async def read_when_journal_returns(
         left = deadline_s - (clock() - started)
         try:
             # One attempt gets what is left of the deadline, so a slow read cannot outlast the checker's wait.
-            return await asyncio.wait_for(read(), timeout=max(left, 0.0))
+            async with asyncio.timeout(max(left, 0.0)) as cutoff:
+                return await read()
         except away as exc:
             last = exc
         except TimeoutError:
+            # Only the deadline's own cut-off is the journal being away; a TimeoutError the read raised is its own.
+            if not cutoff.expired():
+                raise
             raise last or JournalUnavailable(f"journal did not answer within {deadline_s:g} s") from None
         if clock() - started + interval_s > deadline_s:
             raise last
