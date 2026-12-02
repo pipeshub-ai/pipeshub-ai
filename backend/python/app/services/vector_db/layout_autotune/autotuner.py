@@ -57,7 +57,8 @@ class LayoutAutotuner:
             decision = await self._decide(report, provider, settings)
             applied = decision.acts and settings.mode == Mode.AUTO
             # Another pod may have planned the same step a moment ago; only the claim's winner rebuilds.
-            if (applied and decision.rung is not None and decision.rung.rebuilds
+            # A move to a lighter tier is not rate-limited; only moves that add memory take the interval's claim.
+            if (applied and decision.rung is not None and decision.rung.rebuilds and not decision.rung.lighter
                     and not await self._gate.claim(settings.min_interval_s)):
                 decision = Decision("waiting_interval", collection=decision.collection, skipped=decision.skipped)
                 applied = False

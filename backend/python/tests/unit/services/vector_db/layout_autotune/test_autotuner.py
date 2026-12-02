@@ -252,3 +252,20 @@ async def test_an_unreachable_claim_store_starts_no_rebuild(caplog) -> None:
     with caplog.at_level(logging.WARNING, logger=LOG.name):
         assert await pods(FakeConfig(fail=True), clock, 1)[0](fits(collections=BOTH), store) is None
     assert store.calls == [] and EVENT in caplog.text
+
+
+async def test_growth_after_an_upgrade_moves_down_without_waiting_the_interval() -> None:
+    """Pinned at 1M, then the store grows to 3M within the hour: the move to cached runs at once."""
+    store, clock = FakeTunable(records=cold()), Clock()
+    t = tuner(AutotuneSettings(min_interval_s=6 * 3600, quantization_owned=True), clock)
+    small = report(collections={"records": 1_000_000}, bytes_per_code=384, budget=4 * GIB)
+    up = await t(small, store)
+    assert up.rung.rung == Rung.DENSE_LAYOUT and up.tier == Tier.PINNED and not up.rung.lighter
+    store.running["records"] = False
+    clock.now += 600
+    grown = report(collections={"records": 3_000_000}, bytes_per_code=384, budget=4 * GIB)
+    down = await t(grown, store)
+    assert down.reason == "apply" and down.rung.lighter and down.tier == Tier.CACHED
+    assert store.calls[-1][2].memory == MemoryTier.CACHED and len(store.calls) == 2
+    # The downgrade took no claim: the interval still dates from the upgrade.
+    assert await t._gate.seconds_since_last_rebuild() == 600

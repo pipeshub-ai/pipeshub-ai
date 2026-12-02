@@ -55,6 +55,9 @@ class RungSpec:
     lossy: bool
     target_quantization: DenseQuantization | None = None
     hnsw_memory: MemoryTier | None = None
+    # Moves the copy to a lighter tier: memory is growing past the budget, so it neither waits for the rebuild
+    # interval nor takes the interval's claim.
+    lighter: bool = False
 
 
 @dataclass(frozen=True)

@@ -133,9 +133,13 @@ an int8 or unquantized collection included.
 
 - **Budget:** every report is read; a tier change runs only when the budget says the current layout is not the
   heaviest that fits. A report without a stated or container limit never triggers anything.
-- **One step in flight:** a rebuild step runs only when no layout rebuild is running or queued (Qdrant's
-  `config mismatch` optimizer in `/collections/{name}/optimizations?with=queued`), and at least
-  `VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S` (default 6 h) after the last rebuild step.
+- **One step in flight:** a rebuild step that adds memory runs only when no layout rebuild is running or queued
+  (Qdrant's `config mismatch` optimizer in `/collections/{name}/optimizations?with=queued`; other optimizer jobs
+  such as vacuum do not hold it), and at least `VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S` (default 6 h) after the
+  last such step.
+- **A lighter tier never waits:** a step that moves the copy to a lighter tier skips both, and does not count
+  toward the interval. Pinned memory keeps growing with the points, so holding it back for hours could end in
+  an out-of-memory kill; a rewrite already queued on the collection is re-targeted by Qdrant to the newest config.
 - **Across pods and restarts:** every indexing pod runs the autotuner, so the interval is a claim in the
   configuration store (`/services/vectorStorage/autotune/rebuildClaim`, created with
   `create_config_if_absent` and the interval as its TTL). Only the pod that creates it rebuilds; a restart

@@ -280,3 +280,20 @@ def test_a_measured_base_still_leaves_pinned_before_the_cap() -> None:
     rep = assess_memory({"records": info}, configured_limit_bytes=2400 << 20, host_ram_bytes=None,
                         process_resident_bytes=fp.quantized_vectors_bytes + fp.payload_index_bytes + (150 << 20))
     assert plan([snapshot(**AT_TIER_1)], rep=rep).tier != Tier.PINNED
+
+
+class TestALighterTierDoesNotWait:
+    """After a move to pinned, growth past the budget used to wait out the 6 h rebuild interval while pinned memory
+    kept growing toward an out-of-memory kill."""
+
+    def test_a_downgrade_skips_the_interval_and_a_running_rewrite(self) -> None:
+        snaps, rep = site(3_000_000)
+        settings = AutotuneSettings(min_interval_s=6 * HOURS)
+        decision = plan(snaps, rep=rep, settings=settings, since=1 * HOURS, running={"records": True})
+        assert decision.reason == "apply" and decision.rung.lighter
+        assert decision.rung.target_quantization.memory == MemoryTier.CACHED
+
+    def test_an_upgrade_still_waits(self) -> None:
+        settings = AutotuneSettings(min_interval_s=6 * HOURS)
+        decision = plan([snapshot(**SITE)], settings=settings, since=1 * HOURS)
+        assert decision.reason == "waiting_interval" and not decision.acts

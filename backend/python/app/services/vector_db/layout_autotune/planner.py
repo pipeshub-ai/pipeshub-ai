@@ -106,6 +106,15 @@ def _write_indexes_cold(snapshot: LayoutSnapshot) -> bool:
     return (WRITE_PATH_PAYLOAD_INDEX_FIELDS & snapshot.indexed_payload_fields) <= snapshot.cold_payload_indexes
 
 
+_CODES_RANK = {MemoryTier.PINNED: 0, MemoryTier.CACHED: 1, MemoryTier.COLD: 2}
+
+
+def _codes_rank(snapshot: LayoutSnapshot) -> int:
+    """How much memory the copy holds now, heaviest first; an untiered copy without always_ram is cold."""
+    memory = snapshot.quantization.memory if snapshot.quantization is not None else None
+    return _CODES_RANK.get(memory, _CODES_RANK[MemoryTier.COLD])  # type: ignore[arg-type]
+
+
 def _rank(tier: Tier | None) -> int:
     return TIERS.index(tier) if tier is not None else len(TIERS) - 1
 
@@ -263,11 +272,15 @@ def plan_next_step(
         if snapshot.server_version is None or snapshot.server_version < TIERS_SINCE:
             skipped.append(f"{Rung.DENSE_LAYOUT.value}:{snapshot.collection}:server_too_old")
             continue
-        if any(running is not False for running in rebuild_running.values()):
-            return decision("rebuild_running", collection=snapshot.collection, skipped=tuple(skipped))
-        if seconds_since_last_rebuild is not None and seconds_since_last_rebuild < settings.min_interval_s:
-            return decision("waiting_interval", collection=snapshot.collection, skipped=tuple(skipped))
+        # A move toward less pinned memory is never held back: pinned memory keeps growing with the points, and a
+        # rewrite already queued is re-targeted by Qdrant to the newest config. One that is itself this move is done.
+        lighter = _CODES_RANK[codes] > _codes_rank(snapshot)
+        if not lighter:
+            if any(running is not False for running in rebuild_running.values()):
+                return decision("rebuild_running", collection=snapshot.collection, skipped=tuple(skipped))
+            if seconds_since_last_rebuild is not None and seconds_since_last_rebuild < settings.min_interval_s:
+                return decision("waiting_interval", collection=snapshot.collection, skipped=tuple(skipped))
         spec = RungSpec(Rung.DENSE_LAYOUT, min_server=TIERS_SINCE, rebuilds=True, lossy=candidate.lossy,
-                        target_quantization=replace(target, memory=codes), hnsw_memory=graph)
+                        target_quantization=replace(target, memory=codes), hnsw_memory=graph, lighter=lighter)
         return decision("apply", rung=spec, collection=snapshot.collection, skipped=tuple(skipped))
     return decision("exhausted" if over else "fits", skipped=tuple(skipped))
