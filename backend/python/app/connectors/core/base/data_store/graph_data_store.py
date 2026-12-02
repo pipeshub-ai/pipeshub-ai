@@ -2045,8 +2045,9 @@ class GraphDataStore(DataStoreProvider):
         outer_retries = _RETRIES_TIMEOUTS.get()
         try:
             while True:
-                # While this helper can still retry a timeout, a decorated write inside the block must not.
-                retrying = _RETRIES_TIMEOUTS.set(outer_retries or timeouts < 1)
+                # Owned for every attempt of this transaction, including the last. outer_retries, read above, still
+                # decides whether this helper retries.
+                retrying = _RETRIES_TIMEOUTS.set(True)
                 try:
                     with retried_transaction_timeout() if timeouts else contextlib.nullcontext():
                         async with self.transaction(explicit=explicit) as tx_store:
@@ -2103,7 +2104,7 @@ class GraphDataStore(DataStoreProvider):
         outer_retries = _RETRIES_TIMEOUTS.get()
         try:
             while True:
-                retrying = _RETRIES_TIMEOUTS.set(outer_retries or timeouts < 1)
+                retrying = _RETRIES_TIMEOUTS.set(True)
                 try:
                     with retried_transaction_timeout() if timeouts else contextlib.nullcontext():
                         async with self.transaction(explicit=explicit) as tx_store:
