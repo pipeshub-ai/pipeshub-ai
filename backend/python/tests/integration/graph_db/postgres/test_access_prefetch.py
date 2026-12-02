@@ -6,7 +6,9 @@ import pytest
 
 import app.services.graph_db.postgres.access as access_module
 
-from .pg_support import corpus, statements
+from tests.permissions.scenario import load_all
+
+from .pg_support import statements
 from .test_access import (
     APP,
     World,
@@ -112,7 +114,7 @@ async def test_every_scenario_world_after_its_mutations_answers_the_oracle_with_
     if prefetch == "off":
         monkeypatch.setattr(access_module, "PREFETCH_MAX", 0)
     layer = PgLayer(pg_provider, pg_db, all_grants=False)
-    scenarios = corpus()
+    scenarios = load_all()
     try:
         await layer.preload(s.final_world() for s in scenarios)
         runner = ConformanceRunner(layer)
