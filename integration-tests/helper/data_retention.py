@@ -56,6 +56,19 @@ def retention_changed(client: PipeshubClient, **sections: dict[str, Any]) -> Ite
         save_retention(client, restore)
 
 
+@contextmanager
+def retention_values_changed(client: PipeshubClient, **values: int) -> Iterator[None]:
+    """``dataRetention`` with these top-level numbers (``fileVersionsKeep=2``, ...) for the block, then as it was."""
+    before = read_retention(client)
+    after = {**_sendable(before), "tasks": before.get("tasks") or {}, **values}
+    resp = save_retention(client, after)
+    assert resp.status_code == 200, f"saving dataRetention {values}: {resp.status_code} {resp.text[:300]}"
+    try:
+        yield
+    finally:
+        save_retention(client, {**_sendable(before), "tasks": before.get("tasks") or {}})
+
+
 def janitor_task(client: PipeshubClient, name: str) -> dict[str, Any] | None:
     resp = client.request("GET", JANITOR_STATUS)
     assert resp.status_code == 200, f"reading the janitor status: {resp.status_code} {resp.text[:300]}"
