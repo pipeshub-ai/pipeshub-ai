@@ -117,6 +117,24 @@ describe('Notices', () => {
     expect(screen.getByText(en.graph.status.stale)).toBeTruthy();
     expect(screen.getByText(en.graph.incomplete)).toBeTruthy();
   });
+
+  it("reads the server's words after the ambiguous notice: they name the repositories that match", () => {
+    ui(
+      <Notices
+        notices={noticesFor({
+          status: 'ready',
+          incomplete: false,
+          verify: 'ok',
+          failure: 'ambiguous',
+          failureDetail: "'shop' matches 2 repositories: acme/shop, beta/shop",
+          simplified: false,
+        })}
+      />,
+    );
+    expect(screen.getByRole('status').textContent).toContain(
+      `${en.graph.error.ambiguous} 'shop' matches 2 repositories: acme/shop, beta/shop.`,
+    );
+  });
 });
 
 describe('Toolbar', () => {

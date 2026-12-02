@@ -107,4 +107,32 @@ describe('notification deep link', () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledWith('This artifact is no longer available'));
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+
+  it('a 404 from the server reads as gone', async () => {
+    api.get.mockRejectedValue({ type: 'NOT_FOUND', statusCode: 404, message: 'Artifact not found' });
+    search.params = new URLSearchParams('tab=shared&artifactId=gone');
+    render(<ArtifactsPage />);
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith('This artifact is no longer available'));
+  });
+
+  it("a refusal is not 'no longer available': it says it could not open it and why", async () => {
+    api.get.mockRejectedValue({
+      type: 'AUTHORIZATION_ERROR',
+      statusCode: 403,
+      message: 'Your role cannot open artifacts shared from another team',
+      requestId: 'req-5',
+    });
+    search.params = new URLSearchParams('tab=shared&artifactId=a9');
+    render(<ArtifactsPage />);
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Couldn't open this artifact", {
+        description: 'Your role cannot open artifacts shared from another team. Reference: req-5',
+        showCloseButton: true,
+      }),
+    );
+    expect(toastError).not.toHaveBeenCalledWith('This artifact is no longer available');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
 });

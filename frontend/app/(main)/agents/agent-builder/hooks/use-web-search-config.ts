@@ -1,6 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
+import { i18n } from '@/lib/i18n';
 import { WebSearchApi } from '../../../workspace/web-search/api';
 import type { ConfiguredWebSearchProvider } from '../../../workspace/web-search/types';
 
@@ -24,7 +26,8 @@ export function useWebSearchConfig(enabled: boolean = true): UseWebSearchConfigR
       const config = await WebSearchApi.getConfig();
       setConfiguredProviders(config.providers);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load web search providers');
+      // The server's reason when it wrote one for a reader; ProcessedError is not an Error, so `.message` never reached here.
+      setError(getUserFacingErrorMessage(isProcessedError(e) ? e : null, i18n.t('agentBuilder.webSearchLoadFailed')));
     } finally {
       setLoading(false);
     }

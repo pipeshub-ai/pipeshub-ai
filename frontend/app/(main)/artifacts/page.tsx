@@ -18,6 +18,8 @@ import { ShareSidebar } from '@/app/components/share';
 import { toast } from '@/lib/store/toast-store';
 import { ConfirmationDialog } from '@/workspace/components';
 import { isProcessedError } from '@/lib/api';
+import { asSentence, describeFailure } from '@/lib/api/error-description';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { ArtifactsApi } from './api';
 import { createArtifactShareAdapter } from './share-adapter';
 import { useArtifactsStore, DEFAULT_PAGE_SIZE } from './store';
@@ -28,11 +30,15 @@ import { ArtifactsFilterBar } from './components/filter-bar';
 import { ArtifactsDataTable } from './components/artifacts-data-table';
 import { buildChatHref } from '@/chat/build-chat-url';
 
+/** A failed call's reason in the server's words (with its reference), when it is an API failure written for a reader. */
+const reasonOf = (error: unknown): string => (isProcessedError(error) ? describeFailure(error) : '');
+
 function ArtifactsPageContent() {
   const { t } = useTranslation();
   const router = useRouter();
   const searchParams = useSearchParams();
   const [isSearchActive, setIsSearchActive] = useState(false);
+  const [loadReason, setLoadReason] = useState('');
   // Seeded from the URL so the debounced value starts equal to the store's
   // search; starting empty would clear a linked search and reset its page.
   const [searchInput, setSearchInput] = useState(() => parseArtifactsParams(searchParams).search);
@@ -126,13 +132,15 @@ function ArtifactsPageContent() {
     const requestId = ++listRequestIdRef.current;
     setLoading(true);
     setError(null);
+    setLoadReason('');
     try {
       const result = await ArtifactsApi.list(listParams);
       if (requestId !== listRequestIdRef.current) return;
       setItems(result.items, result.pagination, result.counts);
-    } catch {
+    } catch (err) {
       if (requestId !== listRequestIdRef.current) return;
       setError(t('artifacts.loadFailed', { defaultValue: "Couldn't load artifacts" }));
+      setLoadReason(reasonOf(err));
     } finally {
       if (requestId === listRequestIdRef.current) {
         setLoading(false);
@@ -198,9 +206,11 @@ function ArtifactsPageContent() {
       setPreviewBlob(blob);
       setPreviewType(resolvePreviewMimeAfterStream(item.mimeType || '', item.name, blob, asPdf));
       setPreviewVersion(version ?? item.version);
-    } catch {
+    } catch (err) {
       if (id !== previewRequestIdRef.current) return;
-      setPreviewError(t('artifacts.previewFailed', { defaultValue: "Couldn't preview this file" }));
+      const failed = t('artifacts.previewFailed', { defaultValue: "Couldn't preview this file" });
+      const reason = reasonOf(err);
+      setPreviewError(reason ? `${asSentence(failed)} ${reason}` : failed);
     } finally {
       if (id === previewRequestIdRef.current) {
         setPreviewLoading(false);
@@ -241,8 +251,13 @@ function ArtifactsPageContent() {
     router.replace(qs ? `/artifacts/?${qs}` : '/artifacts/', { scroll: false });
     ArtifactsApi.get(deepLinkId)
       .then((detail) => openPreview(detail))
-      .catch(() => {
-        toast.error(t('artifacts.notAvailable'));
+      .catch((err: unknown) => {
+        // Gone (404) is said plainly; a refusal or a server failure says why it did not open.
+        if (isProcessedError(err) && err.statusCode !== 404 && err.statusCode !== 410) {
+          toastApiFailure(err, t('artifacts.openFailed'));
+        } else {
+          toast.error(t('artifacts.notAvailable'));
+        }
       });
   }, [deepLinkId, searchParams, hydrateFromUrl, router, openPreview, t]);
 
@@ -258,8 +273,8 @@ function ArtifactsPageContent() {
         version: version ?? item.version,
         suppressErrorToast: true,
       });
-    } catch {
-      toast.error(t('artifacts.downloadFailed', { defaultValue: "Couldn't download this file" }));
+    } catch (err) {
+      toastApiFailure(err, t('artifacts.downloadFailed', { defaultValue: "Couldn't download this file" }));
     }
   }, [t]);
 
@@ -388,6 +403,7 @@ function ArtifactsPageContent() {
         ownership={ownership}
         isLoading={isLoading}
         error={error}
+        errorHint={loadReason}
         hasActiveFilters={hasActiveFilters}
         onRetry={() => void load()}
         onClearFilters={handleClearFilters}
