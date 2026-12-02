@@ -432,7 +432,8 @@ describe('ConversationTitleService', () => {
       $or: [
         { isArchived: { $ne: true } },
         { userId: caller },
-        { sessionType: { $ne: 'agent' }, 'sharedWith.userId': caller },
+        // a member row counts only while the chat is shared
+        { sessionType: { $ne: 'agent' }, isShared: true, 'sharedWith.userId': caller },
       ],
     });
   });
