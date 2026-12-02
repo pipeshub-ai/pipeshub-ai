@@ -998,6 +998,15 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.closeShareRequests(ref, { ver: v, state: 'dismissed' })).to.deep.equal([carol]);
     });
 
+    it('a quiet close returns the asks it closes, and a repeated close returns none', async () => {
+      const org = fx.newId(), dana = fx.newId(), bob = fx.newId();
+      const { ref, ver } = await answerOf(org, dana);
+      const v = ver ?? 'legacy';
+      await repo.addShareRequest(ref, ver, ask(bob, v), null);
+      expect(await repo.closeShareRequests(ref, { ver: v, state: 'dismissed', by: [bob], quiet: true })).to.deep.equal([bob]);
+      expect(await repo.closeShareRequests(ref, { ver: v, state: 'dismissed', by: [bob] }), 'already closed').to.deep.equal([]);
+    });
+
     it('asks made in another membership than the one given are closed as void, and no others; their sender may ask again', async () => {
       const org = fx.newId(), dana = fx.newId(), bob = fx.newId(), carol = fx.newId(), erin = fx.newId();
       const { ref, ver } = await answerOf(org, dana);
