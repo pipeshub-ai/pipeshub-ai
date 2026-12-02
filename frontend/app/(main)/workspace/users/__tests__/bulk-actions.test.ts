@@ -68,6 +68,20 @@ describe('UsersApi bulk actions', () => {
       { id: 'u1', message: 'Invite already accepted' },
     ]);
   });
+  it('leaves out a call that was cancelled: nobody is told about it', async () => {
+    const { CanceledError } = await import('axios');
+    fakeApi({
+      'DELETE /api/v1/users/u1': () => {
+        throw new CanceledError();
+      },
+      'DELETE /api/v1/users/u2': refusal('Cannot remove the account owner'),
+    });
+
+    expect(await UsersApi.bulkRemoveUsers(['u1', 'u2'])).toEqual({
+      succeeded: 0,
+      failed: [{ id: 'u2', message: 'Cannot remove the account owner' }],
+    });
+  });
 });
 
 describe('describeBulkFailures', () => {

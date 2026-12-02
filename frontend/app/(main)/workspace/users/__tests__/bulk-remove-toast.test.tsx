@@ -110,4 +110,14 @@ describe('Users page — bulk remove', () => {
     );
     expect(useUsersStore.getState().selectedUsers.size).toBe(0);
   });
+
+  it('says nothing, and keeps the selection, when no call was answered (signed out or cancelled)', async () => {
+    bulkRemoveUsers.mockResolvedValue({ succeeded: 0, failed: [] });
+
+    await removeSelected(['u1', 'u3']);
+    await act(async () => {});
+
+    expect(shown()).toEqual([]);
+    expect([...useUsersStore.getState().selectedUsers].sort()).toEqual(['u1', 'u3']);
+  });
 });

@@ -78,6 +78,23 @@ describe('useChangePassword', () => {
     expect(result.current.apiErrorMessage).toMatch(/changePassword\.defaultError\. Reference: req-8$/);
     expect(result.current.apiErrorMessage).not.toMatch(/TypeError/);
   });
+
+  it('says nothing when the request was cancelled', async () => {
+    const { CanceledError } = await import('axios');
+    fakeApi({
+      'POST /api/v1/userAccount/password/reset': () => {
+        throw new CanceledError();
+      },
+    });
+    const { result } = setup();
+
+    await act(async () => {
+      await result.current.handleSave();
+    });
+
+    expect(result.current.view).not.toBe('error');
+    expect(result.current.apiErrorMessage).toBeFalsy();
+  });
 });
 
 describe('useChangeEmail', () => {

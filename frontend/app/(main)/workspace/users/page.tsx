@@ -447,6 +447,9 @@ function UsersPageContent() {
       { succeeded, failed }: BulkResult,
       keys: { success: string; failure: string }
     ) => {
+      // Nothing went through and nothing to report (every call was cancelled or
+      // the session ended): no "0 users removed", and the selection stays.
+      if (succeeded === 0 && failed.length === 0) return;
       const successLine = t(keys.success, { count: succeeded });
       if (failed.length === 0) {
         addToast({ variant: 'success', title: successLine, duration: 3000 });
