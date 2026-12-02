@@ -164,6 +164,66 @@ class _Graph:
     async def batch_create_edges(self, edges: list[dict], collection: str, transaction: str | None = None) -> bool:
         return True
 
+    async def get_nodes_by_filters(self, collection: str, filters: dict, *, raise_on_error: bool = False) -> list[dict]:
+        return []
+
+    async def create_edges_if_absent(self, edges: list[dict], collection: str, transaction: str | None = None) -> None:
+        return None
+
+
+class _OrgGraph:
+    """The org and department writes of a first request, with a department write that fails as often as asked."""
+
+    def __init__(self, failing_seeds: int) -> None:
+        self.nodes: dict[str, dict[str, dict]] = {}
+        self.links: set[tuple[str, str]] = set()
+        self.failing_seeds = failing_seeds
+
+    async def get_document(self, key: str, collection: str, *, raise_on_error: bool = False) -> dict | None:
+        return self.nodes.get(collection, {}).get(key)
+
+    async def create_node_if_absent(self, key: str, collection: str, node: dict, transaction: str | None = None) -> bool:
+        bucket = self.nodes.setdefault(collection, {})
+        if key in bucket:
+            return False
+        bucket[key] = {**node, "id": key}
+        return True
+
+    async def batch_upsert_nodes(self, nodes: list[dict], collection: str, transaction: str | None = None) -> bool:
+        if collection == CollectionNames.DEPARTMENTS.value and self.failing_seeds:
+            self.failing_seeds -= 1
+            raise RuntimeError("the store went away")
+        bucket = self.nodes.setdefault(collection, {})
+        for n in nodes:
+            bucket[n["id"]] = {**bucket.get(n["id"], {}), **n}
+        return True
+
+    async def get_nodes_by_filters(self, collection: str, filters: dict, *, raise_on_error: bool = False) -> list[dict]:
+        return [dict(n) for n in self.nodes.get(collection, {}).values() if all(n.get(f) == v for f, v in filters.items())]
+
+    async def create_edges_if_absent(self, edges: list[dict], collection: str, transaction: str | None = None) -> None:
+        self.links |= {(e["from_id"], e["to_id"]) for e in edges}
+
+
+async def test_a_first_request_after_a_department_seed_that_failed_repairs_the_departments() -> None:
+    """The bootstrap wrote the org and then failed to seed: the next first request finds the org and seeds and links its departments."""
+    from app.config.constants.arangodb import DepartmentNames
+    from app.services.graph_db.taxonomy import global_department_key
+
+    graph = _OrgGraph(failing_seeds=1)
+    svc = _service(graph)
+    svc._handle_user_added = AsyncMock(return_value=True)  # type: ignore[method-assign]
+    svc._create_all_team_for_org = AsyncMock()  # type: ignore[method-assign]
+    with _node(), patch("app.services.messaging.kafka.handlers.entity.notify_principals_changed", AsyncMock()):
+        assert await svc.ensure_user(ORG, USER) is False
+        assert ORG in graph.nodes[CollectionNames.ORGS.value] and CollectionNames.DEPARTMENTS.value not in graph.nodes
+
+        assert await svc.ensure_user(ORG, USER) is True
+
+    keys = {global_department_key(d.value) for d in DepartmentNames}
+    assert set(graph.nodes[CollectionNames.DEPARTMENTS.value]) == keys
+    assert graph.links == {(ORG, k) for k in keys}
+
 
 async def test_any_number_of_writers_of_one_new_user_write_one_node() -> None:
     """The event, its redelivery and two first requests, through two service instances (two workers), at once."""

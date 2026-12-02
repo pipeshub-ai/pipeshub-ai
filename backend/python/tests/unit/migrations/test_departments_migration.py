@@ -110,3 +110,15 @@ async def test_a_marker_clear_that_failed_after_the_relink_is_made_again_by_the_
     assert await run_departments_migration(graph, config, _LOG) == {"success": True, "created": 0, "linked": 0}
     assert graph.update_node.await_count == 2
     config.set_config.assert_awaited_once()
+
+
+async def test_a_department_write_the_store_refused_fails_the_org_and_is_retried() -> None:
+    """ArangoDB answers False for a write it refused part of: the org fails (the step is retried), nothing is linked or counted."""
+    graph, config = _graph(departments=[], relinked=5), _config(None)
+    graph.batch_upsert_nodes = AsyncMock(return_value=False)
+
+    assert await run_departments_migration(graph, config, _LOG) == {
+        "success": False, "error": "1 org(s) failed", "created": 0, "linked": 0}
+    graph.create_edges_if_absent.assert_not_awaited()
+    graph.relink_classified_departments.assert_not_awaited()
+    config.set_config.assert_not_awaited()

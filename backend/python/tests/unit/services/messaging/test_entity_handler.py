@@ -24,6 +24,7 @@ from app.exceptions.non_retryable import NonRetryableError
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres.identity import IdentityMixin
+from app.services.graph_db.taxonomy import global_department_key
 from app.services.messaging.kafka.handlers.entity import EntityEventService
 from app.utils.logger import log_record_fields
 from tests.unit.attempt_start import attempt_start_via
@@ -140,12 +141,16 @@ class TestOrgCreated:
         calls: list[tuple] = []
         graph_provider = AsyncMock()
 
+        stored = list(existing_departments)      # the departments the store holds: a seed's writes are read back
+
         async def upsert(nodes, collection, *a, **k) -> None:
             calls.append(("upsert", collection, [n.get("departmentName") or n.get("id") for n in nodes]))
+            if collection == CollectionNames.DEPARTMENTS.value:
+                stored.extend(nodes)
 
         async def read(collection, filters, *a, **k) -> list[dict]:
             calls.append(("read", collection, filters))
-            return existing_departments
+            return [dict(d) for d in stored if all(d.get(f) == v for f, v in filters.items())]
 
         async def edges(edges, collection, *a, **k) -> None:
             calls.append(("edges", collection, [e["to_id"] for e in edges]))
@@ -171,8 +176,10 @@ class TestOrgCreated:
             ("read", CollectionNames.DEPARTMENTS.value),        # which departments exist
             ("upsert", CollectionNames.DEPARTMENTS.value),      # the missing ones
             ("read", CollectionNames.DEPARTMENTS.value),        # what the org links to
+            ("edges", CollectionNames.ORG_DEPARTMENT_RELATION.value),
         ]
         assert calls[2][2] == [d.value for d in DepartmentNames]
+        assert calls[4][2] == [global_department_key(d.value) for d in DepartmentNames], "the org is linked to every seeded department"
 
     @pytest.mark.asyncio
     async def test_existing_departments_are_not_written_again_and_are_linked(self) -> None:
@@ -206,10 +213,27 @@ class TestOrgCreated:
 
         assert (("upsert", CollectionNames.DEPARTMENTS.value) in [c[:2] for c in calls]) is not seeded
         assert [c[:2] for c in calls if c[0] == "read"][-1] == ("read", CollectionNames.DEPARTMENTS.value)
-        if seeded:
-            assert [c for c in calls if c[0] == "edges"] == [
-                ("edges", CollectionNames.ORG_DEPARTMENT_RELATION.value, [d["id"] for d in existing]),
-            ]
+        linked = [d["id"] for d in existing] if seeded else [global_department_key(d.value) for d in DepartmentNames]
+        assert [c for c in calls if c[0] == "edges"] == [("edges", CollectionNames.ORG_DEPARTMENT_RELATION.value, linked)]
+        svc._create_all_team_for_org.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_seed_the_store_refused_fails_the_event_before_any_link(self) -> None:
+        """ArangoDB answers False for a write it refused part of: the event fails and is delivered again, it is not acknowledged with an org
+        that has no departments."""
+        from app.exceptions.graph_db_exceptions import GraphWriteError
+
+        graph_provider, calls = self._recording_graph([])
+        written = graph_provider.batch_upsert_nodes.side_effect
+        graph_provider.batch_upsert_nodes = AsyncMock(
+            side_effect=lambda nodes, coll, *a, **k: False if coll == CollectionNames.DEPARTMENTS.value else written(nodes, coll, *a, **k))
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._create_all_team_for_org = AsyncMock()
+
+        with pytest.raises(GraphWriteError):
+            await svc._handle_org_created({"orgId": "org-1", "accountType": AccountType.ENTERPRISE.value})
+
+        assert [c for c in calls if c[0] == "edges"] == []
         svc._create_all_team_for_org.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -306,7 +330,7 @@ class TestOrgCreated:
 
     @pytest.mark.asyncio
     async def test_no_departments_no_edge_creation(self):
-        """When no departments exist, no edge creation call is made."""
+        """When the read after the seed finds no department, no link is written."""
         graph_provider = AsyncMock()
         graph_provider.batch_upsert_nodes = AsyncMock()
         graph_provider.get_nodes_by_filters = AsyncMock(return_value=[])

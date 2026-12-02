@@ -52,7 +52,11 @@ from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
 )
-from app.services.graph_db.departments import link_org_departments, seed_departments
+from app.services.graph_db.departments import (
+    ensure_org_departments,
+    link_org_departments,
+    seed_departments,
+)
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.paid_cache import access as paid_cache_access
@@ -395,6 +399,10 @@ class EntityEventService(BaseEventService):
                 if org.get("registeredName"):
                     org_payload["registeredName"] = org["registeredName"]
                 await self._handle_org_created(org_payload, bootstrap=True)
+            else:
+                # A bootstrap or event that wrote the org and then failed left it without departments: the next first request repairs them
+                # (both writes are no-ops once they are there).
+                await ensure_org_departments(self.graph_provider, org_id)
             user_payload = {"orgId": org_id, "userId": user_id, "email": user["email"], "fullName": user.get("fullName") or ""}
             if user.get("kind"):
                 user_payload["kind"] = user["kind"]

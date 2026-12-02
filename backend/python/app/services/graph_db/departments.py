@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames, DepartmentNames
+from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.services.graph_db.taxonomy import global_department_key
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -32,8 +33,9 @@ async def seed_departments(graph_provider: IGraphDBProvider) -> int:
         for dept in DepartmentNames
         if dept.value not in existing
     ]
-    if missing:
-        await graph_provider.batch_upsert_nodes(missing, _DEPARTMENTS)
+    # ArangoDB answers False for a write it refused part of; the others raise. Either is a failure the caller retries.
+    if missing and await graph_provider.batch_upsert_nodes(missing, _DEPARTMENTS) is False:
+        raise GraphWriteError(f"the default departments were not all written ({len(missing)} missing)")
     return len(missing)
 
 
