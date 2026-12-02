@@ -211,7 +211,7 @@ async def test_the_relink_pages_through_every_record_and_links_nothing_twice(pg_
 async def _relink_overtaken_by(pg_provider: Any, org: str, *writes: str, fail_settle: bool = False, before_settle: tuple[str, ...] = ()) -> dict:  # noqa: ANN401
     """The relink, with ``writes`` (statements on the org) committed by another connection once its first page's statement has run and
     before that page commits: a writer that overtook the page's snapshot, as a revision and its classification committing while the page
-    ran. ``before_settle`` are committed after the page and before its settle reads. ``fail_settle`` makes the statement that settles the page's edges fail (a timeout after the page committed): the call raises."""
+    ran. ``before_settle`` are committed after the page and before its settle reads. ``fail_settle`` makes the statement that settles the page's edges fail (a timeout after the page committed)."""
     real = uow.Tx._run
     admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
     done: list[bool] = []
@@ -233,10 +233,6 @@ async def _relink_overtaken_by(pg_provider: Any, org: str, *writes: str, fail_se
         uow.Tx._run = spy
         with _in(org):
             answer = await pg_provider.relink_classified_departments(org)
-    except asyncpg.exceptions.QueryCanceledError:
-        if not fail_settle:
-            raise
-        answer = {"failed": True}
     finally:
         uow.Tx._run = real
         await admin.close()
@@ -367,12 +363,17 @@ async def test_an_edge_the_ended_classification_does_not_name_is_deleted_by_the_
         assert await _record_links(pg_provider, org) == []
 
 
-async def test_a_settle_that_failed_after_the_page_committed_is_made_by_the_next_run(pg_provider, org: str) -> None:
+async def test_a_settle_that_failed_after_the_page_committed_is_logged_and_made_by_the_next_run(
+    pg_provider, org: str, caplog: pytest.LogCaptureFixture,
+) -> None:
     """The settle times out after the page's edge committed. The record has a department edge now, so the page skips it on the next run;
     the marker kept with the edge is what finds it, and the classification that replaced the revision then removes it."""
     await _one_classified_record(pg_provider, org)
-    answer = await _relink_overtaken_by(pg_provider, org, _REV2, _state("r1", "2", ["Finance"]), _edge("r1", "Finance"), fail_settle=True)
-    assert answer == {"failed": True}
+    with caplog.at_level(logging.WARNING):
+        answer = await _relink_overtaken_by(pg_provider, org, _REV2, _state("r1", "2", ["Finance"]), _edge("r1", "Finance"), fail_settle=True)
+    assert answer == {"linked": 1, "pending": 1}      # the run goes on, and is not complete
+    (line,) = [r for r in caplog.records if getattr(r, "step", None) == "undo"]
+    assert line.levelno == logging.WARNING and line.page_after == "" and line.page_last == "r1"
     with _in(org):
         assert await _marked(pg_provider, org) == [("r1", global_department_key("Sales"))]
 
