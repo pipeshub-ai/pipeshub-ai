@@ -2413,7 +2413,9 @@
         "cancelSuccess_one": "{{count}} invite cancelled",
         "cancelSuccess_other": "{{count}} invites cancelled",
         "cancelPartialError_one": "Failed to cancel {{count}} invite",
-        "cancelPartialError_other": "Failed to cancel {{count}} invites"
+        "cancelPartialError_other": "Failed to cancel {{count}} invites",
+        "andMore_one": "and {{count}} more",
+        "andMore_other": "and {{count}} more"
       },
       "inviteDisabledSmtp": "SMTP is not configured. Set up email settings before inviting users.",
       "bulkLabel": "Users"
@@ -5389,7 +5391,9 @@
         "validate": "Validate",
         "validSuccess": "{{email}} is valid. Please proceed to receive the verification link.",
         "sending": "Sending…",
-        "sendVerification": "Send verification link"
+        "sendVerification": "Send verification link",
+        "mailFailed": "The verification link could not be sent to {{email}}. Try again in a few minutes.",
+        "sendError": "Couldn't send the verification link. Please try again."
       },
       "changePassword": {
         "title": "Change password",

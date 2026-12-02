@@ -2475,7 +2475,8 @@
         "resendSuccess_other": "已向 {{count}} 位用户重新发送邀请",
         "resendPartialError_other": "向 {{count}} 位用户重新发送邀请失败",
         "cancelSuccess_other": "已取消 {{count}} 个邀请",
-        "cancelPartialError_other": "取消 {{count}} 个邀请失败"
+        "cancelPartialError_other": "取消 {{count}} 个邀请失败",
+        "andMore_other": "等另外 {{count}} 人"
       },
       "inviteDisabledSmtp": "尚未配置 SMTP。邀请用户前请先设置邮件。",
       "bulkLabel": "用户"
@@ -5756,7 +5757,9 @@
         "validate": "验证",
         "validSuccess": "{{email}} 有效。请继续以接收验证链接。",
         "sending": "正在发送…",
-        "sendVerification": "发送验证链接"
+        "sendVerification": "发送验证链接",
+        "mailFailed": "无法将验证链接发送到 {{email}}。请几分钟后重试。",
+        "sendError": "无法发送验证链接。请重试。"
       },
       "changePassword": {
         "title": "更改密码",

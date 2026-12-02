@@ -2475,7 +2475,8 @@
         "resendSuccess_other": "已向 {{count}} 位使用者重新傳送邀請",
         "resendPartialError_other": "向 {{count}} 位使用者重新傳送邀請失敗",
         "cancelSuccess_other": "已取消 {{count}} 個邀請",
-        "cancelPartialError_other": "取消 {{count}} 個邀請失敗"
+        "cancelPartialError_other": "取消 {{count}} 個邀請失敗",
+        "andMore_other": "等另外 {{count}} 人"
       },
       "inviteDisabledSmtp": "尚未設定 SMTP。邀請使用者前請先完成電子郵件設定。",
       "bulkLabel": "使用者"
@@ -5756,7 +5757,9 @@
         "validate": "驗證",
         "validSuccess": "{{email}} 有效。請繼續以接收驗證連結。",
         "sending": "傳送中…",
-        "sendVerification": "傳送驗證連結"
+        "sendVerification": "傳送驗證連結",
+        "mailFailed": "無法將驗證連結傳送至 {{email}}。請幾分鐘後再試一次。",
+        "sendError": "無法傳送驗證連結。請再試一次。"
       },
       "changePassword": {
         "title": "變更密碼",

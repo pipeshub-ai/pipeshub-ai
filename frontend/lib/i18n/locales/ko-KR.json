@@ -2475,7 +2475,8 @@
         "resendSuccess_other": "사용자 {{count}}명에게 초대를 다시 보냈습니다",
         "resendPartialError_other": "사용자 {{count}}명에게 초대를 다시 보내지 못했습니다",
         "cancelSuccess_other": "초대 {{count}}건을 취소했습니다",
-        "cancelPartialError_other": "초대 {{count}}건을 취소하지 못했습니다"
+        "cancelPartialError_other": "초대 {{count}}건을 취소하지 못했습니다",
+        "andMore_other": "외 {{count}}명"
       },
       "inviteDisabledSmtp": "SMTP가 구성되지 않았습니다. 사용자를 초대하기 전에 이메일 설정을 완료하세요.",
       "bulkLabel": "사용자"
@@ -5756,7 +5757,9 @@
         "validate": "확인",
         "validSuccess": "{{email}}은(는) 유효합니다. 계속 진행하여 확인 링크를 받으세요.",
         "sending": "전송 중…",
-        "sendVerification": "확인 링크 보내기"
+        "sendVerification": "확인 링크 보내기",
+        "mailFailed": "{{email}}(으)로 인증 링크를 보내지 못했습니다. 몇 분 후에 다시 시도하세요.",
+        "sendError": "인증 링크를 보내지 못했습니다. 다시 시도하세요."
       },
       "changePassword": {
         "title": "비밀번호 변경",
