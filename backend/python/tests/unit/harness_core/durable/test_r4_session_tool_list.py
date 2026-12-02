@@ -14,6 +14,8 @@ import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from harness_core.failpoints import Arm, Nth, Raise
 from harness_core.kernel.core.tool_schema import ToolSchema
 from harness_core.kernel.durable import ToolExecution
@@ -219,3 +221,78 @@ async def test_r4_a_description_only_change_still_runs() -> None:
     _ = await _second_run_calling_lookup(world)
     status, _ = await _result_text(world)
     assert status == "ok"
+
+
+# The pin compares the contract of a listed tool's input schema, not its text (F42: a parameter's help text changed
+# between two builds and every open chat lost the tool).
+_CONTRACT = {
+    "type": "object",
+    "properties": {
+        "q": {"type": "string", "description": "What to look for.", "title": "Query"},
+        "ids": {"type": "array", "items": {"type": "string", "description": "An id."}},
+        "mode": {"type": "string", "enum": ["a", "b"], "default": "a"},
+        "description": {"type": "string", "description": "A field that is named description."},
+        "opts": {"type": "object", "default": {"description": "kept"}},
+    },
+    "required": ["q"],
+    "$defs": {"Id": {"type": "string", "title": "Id", "examples": ["x"]}},
+    "anyOf": [{"required": ["q"], "$comment": "always"}],
+}
+
+
+def _refused(schema: dict[str, Any]) -> bool:
+    from harness_core.kernel.session_tools import changed_since_pinned
+
+    pinned = {"lookup": _schema("lookup", schema=_CONTRACT)}
+    return changed_since_pinned("lookup", pinned, _schema("lookup", schema=schema), available=True) is not None
+
+
+def _edit(path: tuple[str | int, ...], value: Any) -> dict[str, Any]:  # noqa: ANN401
+    schema = json.loads(json.dumps(_CONTRACT))
+    node = schema
+    for key in path[:-1]:
+        node = node[key]
+    if value is _DROP:
+        del node[path[-1]]
+    else:
+        node[path[-1]] = value
+    return schema
+
+
+_DROP = object()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ("properties", "q", "description"),
+        ("properties", "q", "title"),
+        ("properties", "ids", "items", "description"),
+        ("properties", "description", "description"),
+        ("$defs", "Id", "title"),
+        ("$defs", "Id", "examples"),
+        ("anyOf", 0, "$comment"),
+    ],
+)
+def test_r4_a_parameters_text_alone_is_not_a_change(path: tuple[str | int, ...]) -> None:
+    assert not _refused(_edit(path, "Other words."))
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("properties", "q", "type"), "integer"),
+        (("required",), ["q", "mode"]),
+        (("properties", "mode", "enum"), ["a", "b", "c"]),
+        (("properties", "mode", "default"), "b"),
+        (("properties", "extra"), {"type": "string"}),
+        (("properties", "ids"), _DROP),
+        (("properties", "description", "type"), "integer"),
+        (("properties", "description"), _DROP),
+        (("properties", "opts", "default", "description"), "changed"),
+        (("$defs", "Id", "type"), "integer"),
+        (("anyOf", 0, "required"), ["ids"]),
+    ],
+)
+def test_r4_a_contract_change_fails_closed(path: tuple[str | int, ...], value: Any) -> None:  # noqa: ANN401
+    assert _refused(_edit(path, value))
