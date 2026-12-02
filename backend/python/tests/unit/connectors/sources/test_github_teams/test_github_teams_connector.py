@@ -13,11 +13,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.sources.github_teams import connector as connector_mod
 from app.connectors.sources.github_teams.common.apps import GitHubTeamsApp
-from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
-
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,

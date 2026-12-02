@@ -9,20 +9,19 @@ from psycopg import errors as pg
 
 from db import bootstrap_roles, surface
 from db.lib import vetted
-from db.locations import extra_locations
 
 from .conftest import run_migrate
 from .rls_fixture import ORG_A, ORG_B, ORG_P
 
 LINKS_SQL = f"""
-CREATE SCHEMA org_hierarchy;
-SELECT kernel.declare_extension_schema('org_hierarchy');
-CREATE TABLE org_hierarchy.org_links (org_id text NOT NULL, parent_org_id text NOT NULL, PRIMARY KEY (org_id, parent_org_id));
-SELECT kernel.apply_rls('org_hierarchy.org_links', 'global');
-SELECT kernel.grant_vetted_owner_select('org_hierarchy.org_links');
-INSERT INTO org_hierarchy.org_links VALUES ('{ORG_A}', '{ORG_P}'), ('{ORG_A}', 'x,y'), ('{ORG_A}', 'ZZ'), ('{ORG_A}', '{ORG_A}'), ('{ORG_A}', '');
+CREATE SCHEMA parents_ext;
+SELECT kernel.declare_extension_schema('parents_ext');
+CREATE TABLE parents_ext.org_links (org_id text NOT NULL, parent_org_id text NOT NULL, PRIMARY KEY (org_id, parent_org_id));
+SELECT kernel.apply_rls('parents_ext.org_links', 'global');
+SELECT kernel.grant_vetted_owner_select('parents_ext.org_links');
+INSERT INTO parents_ext.org_links VALUES ('{ORG_A}', '{ORG_P}'), ('{ORG_A}', 'x,y'), ('{ORG_A}', 'ZZ'), ('{ORG_A}', '{ORG_A}'), ('{ORG_A}', '');
 """
-LINKS_BODY = "RETURN ARRAY(SELECT l.parent_org_id FROM org_hierarchy.org_links l WHERE l.org_id = p_org);"
+LINKS_BODY = "RETURN ARRAY(SELECT l.parent_org_id FROM parents_ext.org_links l WHERE l.org_id = p_org);"
 
 
 def extension_dir(tmp_path: Path, body: str, sql: str = "", extra: list | None = None, runs: tuple = ("org_parent_ids",),
@@ -49,13 +48,22 @@ def extension_dir(tmp_path: Path, body: str, sql: str = "", extra: list | None =
             pass
     ''').replace("RUNS", repr(tuple(runs))).replace("AFTER", after))
     ed = tmp_path / "edition.py"
-    # beside the running edition's own modules, which a database migrated by this build already holds
-    ed.write_text(f"EXTRA_MIGRATION_LOCATIONS = {[*extra_locations(), str(d)]!r}\n")
+    ed.write_text(f"EXTRA_MIGRATION_LOCATIONS = {[str(d)]!r}\n")         # the only extra location: the database is core_db's
     return {"PIPESHUB_EDITION_FILE": str(ed)}
 
 
-def test_an_extra_migration_location_replaces_the_parent_lookup_and_adds_parents(db, tmp_path):
-    cluster, name = db
+@pytest.fixture
+def core_db(cluster, tmp_path, monkeypatch, request):    # cluster: the parameter db needs
+    """A fresh database whose roles and every migration of the test see the core locations only, plus the location the test adds:
+    the build's own extra locations (which may extend the same functions or use the same schema names) take no part."""
+    core = tmp_path / "core-edition.py"
+    core.write_text("EXTRA_MIGRATION_LOCATIONS = []\n")
+    monkeypatch.setenv("PIPESHUB_EDITION_FILE", str(core))      # before the bootstrap, which creates the owners the locations need
+    yield request.getfixturevalue("db")
+
+
+def test_an_extra_migration_location_replaces_the_parent_lookup_and_adds_parents(core_db, tmp_path):
+    cluster, name = core_db
     url = cluster.url(name, "pipeshub_migrate")
     assert run_migrate(url).returncode == 0
     with cluster.admin(name) as c:
@@ -79,7 +87,7 @@ def test_an_extra_migration_location_replaces_the_parent_lookup_and_adds_parents
     pairs = [ln for ln in r.stdout.splitlines() if "50 surface:" in ln]
     unexpected = [ln.split(", '", 1)[1].rstrip(")'") for ln in pairs if "50 surface: unexpected" in ln]
     missing = [ln.split(", '", 1)[1].rstrip(")'") for ln in pairs if "50 surface: missing" in ln]
-    grant = "relacl org_hierarchy.org_links pipeshub_vetted_kernel SELECT grantable=false"
+    grant = "relacl parents_ext.org_links pipeshub_vetted_kernel SELECT grantable=false"
     assert grant in unexpected, unexpected                         # the snapshot records the grant
     assert missing == old, missing                                 # the old body is the only line that went away
     assert not any("INSERT" in x or "UPDATE" in x for x in unexpected if x.startswith("relacl"))
@@ -93,7 +101,7 @@ def test_an_extra_migration_location_replaces_the_parent_lookup_and_adds_parents
     r = run_migrate(url, **env)
     assert r.returncode == 0, r.stdout
     with cluster.admin(name) as c, c.transaction(force_rollback=True):      # only SELECT is waived: anything more is still a violation
-        c.execute("GRANT INSERT ON org_hierarchy.org_links TO pipeshub_vetted_kernel")
+        c.execute("GRANT INSERT ON parents_ext.org_links TO pipeshub_vetted_kernel")
         assert any(r.startswith(("73 ", "42 ")) for r, _ in c.execute("SELECT rule, object FROM kernel.rls_violations"))
     with cluster.admin(name) as c:
         assert c.execute("SELECT rule, object FROM kernel.rls_violations").fetchall() == []
@@ -128,9 +136,9 @@ def test_an_extra_migration_location_replaces_the_parent_lookup_and_adds_parents
         assert c.execute("SELECT rule, object FROM kernel.rls_violations").fetchall() == []
 
 
-def test_an_extension_that_cannot_reach_the_parent_table_cannot_widen_what_it_returns(db, tmp_path):
+def test_an_extension_that_cannot_reach_the_parent_table_cannot_widen_what_it_returns(core_db, tmp_path):
     """A replacement body that returns junk (commas, upper case, 40 parents) is filtered by org_lineage itself."""
-    cluster, name = db
+    cluster, name = core_db
     url = cluster.url(name, "pipeshub_migrate")
     parents = ", ".join(f"'{i:024x}'" for i in range(40))
     env = extension_dir(tmp_path, f"RETURN ARRAY[{parents}, 'a,b', 'A'];")
@@ -146,44 +154,44 @@ def test_an_extension_that_cannot_reach_the_parent_table_cannot_widen_what_it_re
 # ---- an extension schema with its own vetted owner (the writers of the parent lookup's data) ---------------------------------
 
 WRITERS_SQL = """
-CREATE SCHEMA org_hierarchy;
-SELECT kernel.declare_extension_schema('org_hierarchy');
-CREATE TABLE org_hierarchy.org_links (org_id text PRIMARY KEY, parent_org_id text NOT NULL);
-SELECT kernel.apply_rls('org_hierarchy.org_links', 'global', p_vetted => true, p_vetted_write => true);
-SELECT kernel.grant_vetted_owner_select('org_hierarchy.org_links');
-CREATE TABLE org_hierarchy.offers (parent_id text NOT NULL, child_id text NOT NULL, PRIMARY KEY (child_id, parent_id));
-SELECT kernel.apply_rls('org_hierarchy.offers', 'global', p_vetted => true, p_vetted_write => true);
-SELECT kernel.grant_job_gate('org_hierarchy');
-GRANT USAGE ON SCHEMA org_hierarchy TO pipeshub_node, pipeshub_jobs;
+CREATE SCHEMA parents_ext;
+SELECT kernel.declare_extension_schema('parents_ext');
+CREATE TABLE parents_ext.org_links (org_id text PRIMARY KEY, parent_org_id text NOT NULL);
+SELECT kernel.apply_rls('parents_ext.org_links', 'global', p_vetted => true, p_vetted_write => true);
+SELECT kernel.grant_vetted_owner_select('parents_ext.org_links');
+CREATE TABLE parents_ext.offers (parent_id text NOT NULL, child_id text NOT NULL, PRIMARY KEY (child_id, parent_id));
+SELECT kernel.apply_rls('parents_ext.offers', 'global', p_vetted => true, p_vetted_write => true);
+SELECT kernel.grant_job_gate('parents_ext');
+GRANT USAGE ON SCHEMA parents_ext TO pipeshub_node, pipeshub_jobs;
 """
 _ORG = {"name": "p", "type": "text", "pattern": "^[0-9a-f]{24}$"}
 WRITERS = [
-    {"name": "org_hierarchy.offer_child", "class": "write", "scope": "org", "writer": "pipeshub_node", "returns": "boolean", "no_org": "false",
-     "args": [{**_ORG, "name": "p_child"}], "reads": ["org_hierarchy.offers"], "test": {"checks": ["privileges", "catalog"]},
-     "body": "INSERT INTO org_hierarchy.offers (parent_id, child_id) SELECT v_org, p_child WHERE p_child <> v_org\n"
-             "  AND NOT EXISTS (SELECT 1 FROM org_hierarchy.offers o WHERE o.parent_id = v_org AND o.child_id = p_child);\nRETURN true;"},
-    {"name": "org_hierarchy.accept_parent", "class": "write", "scope": "org", "writer": "pipeshub_node", "returns": "boolean", "no_org": "false",
-     "args": [{**_ORG, "name": "p_parent"}], "reads": ["org_hierarchy.org_links", "org_hierarchy.offers"], "test": {"checks": ["privileges", "catalog"]},
-     "body": "IF EXISTS (SELECT 1 FROM org_hierarchy.org_links l WHERE l.org_id = v_org) THEN RETURN false; END IF;\n"
-             "INSERT INTO org_hierarchy.org_links (org_id, parent_org_id) SELECT v_org, o.parent_id FROM org_hierarchy.offers o\n"
+    {"name": "parents_ext.offer_child", "class": "write", "scope": "org", "writer": "pipeshub_node", "returns": "boolean", "no_org": "false",
+     "args": [{**_ORG, "name": "p_child"}], "reads": ["parents_ext.offers"], "test": {"checks": ["privileges", "catalog"]},
+     "body": "INSERT INTO parents_ext.offers (parent_id, child_id) SELECT v_org, p_child WHERE p_child <> v_org\n"
+             "  AND NOT EXISTS (SELECT 1 FROM parents_ext.offers o WHERE o.parent_id = v_org AND o.child_id = p_child);\nRETURN true;"},
+    {"name": "parents_ext.accept_parent", "class": "write", "scope": "org", "writer": "pipeshub_node", "returns": "boolean", "no_org": "false",
+     "args": [{**_ORG, "name": "p_parent"}], "reads": ["parents_ext.org_links", "parents_ext.offers"], "test": {"checks": ["privileges", "catalog"]},
+     "body": "IF EXISTS (SELECT 1 FROM parents_ext.org_links l WHERE l.org_id = v_org) THEN RETURN false; END IF;\n"
+             "INSERT INTO parents_ext.org_links (org_id, parent_org_id) SELECT v_org, o.parent_id FROM parents_ext.offers o\n"
              "  WHERE o.child_id = v_org AND o.parent_id = p_parent;\nRETURN FOUND;"},
-    {"name": "org_hierarchy.import_links", "class": "jobs", "scope": "global", "requires_job": ["parents_import"], "returns": "void",
+    {"name": "parents_ext.import_links", "class": "jobs", "scope": "global", "requires_job": ["parents_import"], "returns": "void",
      "args": [{"name": "p_org_ids", "type": "text[]", "max_items": 100, "item_not_null": True, "item_length": [24, 24]},
               {"name": "p_parent_ids", "type": "text[]", "max_items": 100, "item_not_null": True, "item_length": [24, 24]}],
-     "reads": ["org_hierarchy.org_links"], "writes": ["org_hierarchy.org_links"], "test": {"checks": ["privileges", "catalog"]},
-     "body": "INSERT INTO org_hierarchy.org_links (org_id, parent_org_id) SELECT k.o, k.p FROM unnest(p_org_ids, p_parent_ids) AS k(o, p)\n"
-             "  WHERE NOT EXISTS (SELECT 1 FROM org_hierarchy.org_links l WHERE l.org_id = k.o);\nRETURN;"},
+     "reads": ["parents_ext.org_links"], "writes": ["parents_ext.org_links"], "test": {"checks": ["privileges", "catalog"]},
+     "body": "INSERT INTO parents_ext.org_links (org_id, parent_org_id) SELECT k.o, k.p FROM unnest(p_org_ids, p_parent_ids) AS k(o, p)\n"
+             "  WHERE NOT EXISTS (SELECT 1 FROM parents_ext.org_links l WHERE l.org_id = k.o);\nRETURN;"},
 ]
 
 
-def test_an_extension_schema_gets_its_own_vetted_owner_whose_functions_write_only_it(db, tmp_path, monkeypatch):
-    cluster, name = db
+def test_an_extension_schema_gets_its_own_vetted_owner_whose_functions_write_only_it(core_db, tmp_path, monkeypatch):
+    cluster, name = core_db
     url = cluster.url(name, "pipeshub_migrate")
     env = extension_dir(tmp_path, LINKS_BODY, WRITERS_SQL, extra=WRITERS, runs=("org_parent_ids", "offer_child", "accept_parent", "import_links"),
                         after="kernel_0023")
     monkeypatch.setenv("PIPESHUB_EDITION_FILE", env["PIPESHUB_EDITION_FILE"])
     with cluster.admin(name) as c:                                 # the one path: the bootstrap creates the owner the manifest needs
-        assert bootstrap_roles.bootstrap(c, []) == ["pipeshub_vetted_org_hierarchy"]
+        assert bootstrap_roles.bootstrap(c, []) == ["pipeshub_vetted_parents_ext"]
     r = run_migrate(url, **env, PG_MIGRATE_SURFACE_CHECK="skip")
     assert r.returncode == 0, r.stdout                             # and the schema is still declared (before: "is not new")
     with cluster.admin(name) as c:
@@ -195,28 +203,28 @@ def test_an_extension_schema_gets_its_own_vetted_owner_whose_functions_write_onl
                 c.execute("SELECT set_config('app.org_id', %s, true)", (org or "",))
                 return c.execute(sql, args).fetchall()
         lineage = lambda org: call("pipeshub_node", org, "SELECT kernel.org_lineage(%s)", org)[0][0]    # noqa: E731
-        assert call("pipeshub_node", ORG_P, "SELECT org_hierarchy.offer_child(%s)", ORG_A) == [(True,)]
+        assert call("pipeshub_node", ORG_P, "SELECT parents_ext.offer_child(%s)", ORG_A) == [(True,)]
         assert lineage(ORG_A) == [ORG_A]                            # an offer alone links nothing
-        assert call("pipeshub_node", ORG_B, "SELECT org_hierarchy.accept_parent(%s)", ORG_P) == [(False,)]   # not offered to B
-        assert call("pipeshub_node", ORG_A, "SELECT org_hierarchy.accept_parent(%s)", ORG_P) == [(True,)]
+        assert call("pipeshub_node", ORG_B, "SELECT parents_ext.accept_parent(%s)", ORG_P) == [(False,)]   # not offered to B
+        assert call("pipeshub_node", ORG_A, "SELECT parents_ext.accept_parent(%s)", ORG_P) == [(True,)]
         assert lineage(ORG_A) == [ORG_A, ORG_P]
-        assert call("pipeshub_node", ORG_A, "SELECT org_hierarchy.accept_parent(%s)", ORG_P) == [(False,)]   # a child keeps its parent
+        assert call("pipeshub_node", ORG_A, "SELECT parents_ext.accept_parent(%s)", ORG_P) == [(False,)]   # a child keeps its parent
 
         with pytest.raises(pg.ObjectNotInPrerequisiteState):          # the import runs only while its job runs
-            call("pipeshub_jobs", None, "SELECT org_hierarchy.import_links(%s, %s)", [ORG_B], [ORG_P])
+            call("pipeshub_jobs", None, "SELECT parents_ext.import_links(%s, %s)", [ORG_B], [ORG_P])
         c.execute("INSERT INTO platform.jobs (kind, status) VALUES ('parents_import', 'running')")
-        call("pipeshub_jobs", None, "SELECT org_hierarchy.import_links(%s, %s)", [ORG_B], [ORG_P])
+        call("pipeshub_jobs", None, "SELECT parents_ext.import_links(%s, %s)", [ORG_B], [ORG_P])
         assert lineage(ORG_B) == [ORG_B, ORG_P]
 
-        for role, sql in (("pipeshub_vetted_kernel", f"INSERT INTO org_hierarchy.org_links VALUES ('{'d' * 24}', '{ORG_P}')"),   # kernel owner: SELECT only
-                          ("pipeshub_vetted_org_hierarchy", "UPDATE kernel.settings SET owner = owner"),                       # its own schema only
-                          ("pipeshub_vetted_org_hierarchy", "SELECT 1 FROM platform.kv_entries LIMIT 1"),
-                          ("pipeshub_node", f"INSERT INTO org_hierarchy.org_links VALUES ('{'d' * 24}', '{ORG_P}')")):
+        for role, sql in (("pipeshub_vetted_kernel", f"INSERT INTO parents_ext.org_links VALUES ('{'d' * 24}', '{ORG_P}')"),   # kernel owner: SELECT only
+                          ("pipeshub_vetted_parents_ext", "UPDATE kernel.settings SET owner = owner"),                       # its own schema only
+                          ("pipeshub_vetted_parents_ext", "SELECT 1 FROM platform.kv_entries LIMIT 1"),
+                          ("pipeshub_node", f"INSERT INTO parents_ext.org_links VALUES ('{'d' * 24}', '{ORG_P}')")):
             with pytest.raises(pg.InsufficientPrivilege), c.transaction(force_rollback=True):
                 c.execute(f"SET LOCAL ROLE {role}")
                 c.execute(sql)
         with c.transaction(force_rollback=True):                     # a write grant outside its schema is a catalog violation
-            c.execute("GRANT INSERT ON platform.kv_entries TO pipeshub_vetted_org_hierarchy")
+            c.execute("GRANT INSERT ON platform.kv_entries TO pipeshub_vetted_parents_ext")
             assert any(rule.startswith("42 ") for rule, _ in c.execute("SELECT rule, object FROM kernel.rls_violations"))
 
     refused = {                                                       # a schema or owner that did not come by the one path is still refused

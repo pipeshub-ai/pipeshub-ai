@@ -25,6 +25,7 @@ from app.services.messaging.error_classifier import (
     extract_status_code,
     format_exception_chain,
 )
+from tests.support.raised import raised_from
 
 
 class TestHttpStatusCodeClassification:
@@ -1348,3 +1349,108 @@ class TestWorkerDeathRetryIsReadFromExplicitCausesOnly:
             wrapped = self._wrap(later)
 
         assert MessageErrorClassifier.classify_by_exception(wrapped) == MessageErrorType.TERMINAL
+
+
+def test_a_body_larger_than_the_whole_spool_budget_is_terminal() -> None:
+    """A retry would download the same body to the same refusal; the room for it never comes."""
+    from app.utils.spool import SpoolBodyTooLarge
+
+    assert MessageErrorClassifier.classify_by_exception(
+        SpoolBodyTooLarge("the body is larger than the spool budget")
+    ) == MessageErrorType.TERMINAL
+
+
+class TestAModelOutageUnderTheProcessorCatchAllIsTransient:
+    """Rule 0c4: the processor wraps errors it never inspected in a plain DocumentProcessingError, which says only where
+    the error was caught. A model provider that could not serve (LLMUnavailableError) under it is retried; a verdict
+    raised from the outage, and every other cause, keeps the wrapper's TERMINAL."""
+
+    @staticmethod
+    def _wrap(inner: BaseException) -> DocumentProcessingError:
+        return raised_from(DocumentProcessingError("Failed to process document"), inner)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [{}, {"sent": False}, {"chargeable": True, "charged": 1}],
+        ids=["timed_out", "circuit_open_nothing_sent", "chargeable"],
+    )
+    def test_a_provider_outage_is_transient(self, kwargs: dict) -> None:
+        """Every way the gateway reports an outage, including its open circuit (gateway.py, sent=False)."""
+        from app.services.llm_gateway.gateway import ProviderUnavailableError
+
+        outage = ProviderUnavailableError("p could not serve the call", provider="p", **kwargs)
+        assert MessageErrorClassifier.classify_by_exception(self._wrap(outage)) == MessageErrorType.TRANSIENT
+
+    def test_a_content_error_stays_terminal_when_the_outage_type_cannot_be_imported(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Rule 0c4's lazy import failing falls through to the content-error rule, not to the TRANSIENT fallback."""
+        import sys
+
+        monkeypatch.setitem(sys.modules, "app.utils.llm", None)  # makes the import raise ImportError
+        wrapped = self._wrap(ValueError("not a PDF"))
+        assert MessageErrorClassifier.classify_by_exception(wrapped) == MessageErrorType.TERMINAL
+
+    def test_a_rate_limit_that_could_not_be_handed_back_is_transient(self) -> None:
+        """record.py: it "stays an ordinary failure, counted by its attempts", not a verdict on the first one."""
+        from app.services.llm_gateway.gateway import RateLimited
+
+        limited = RateLimited("model busy", provider="p", retry_after=600.0)
+        assert MessageErrorClassifier.classify_by_exception(self._wrap(limited)) == MessageErrorType.TRANSIENT
+
+    def test_the_base_outage_type_is_transient(self) -> None:
+        """vlm_ocr_strategy wraps "Failed to get multimodal LLM" over require_placement's LLMUnavailableError."""
+        from app.utils.llm import PLACEMENT_UNREADABLE, LLMUnavailableError
+
+        unreadable = raised_from(
+            DocumentProcessingError("Failed to get multimodal LLM"), LLMUnavailableError(PLACEMENT_UNREADABLE)
+        )
+        assert MessageErrorClassifier.classify_by_exception(unreadable) == MessageErrorType.TRANSIENT
+
+    def test_a_verdict_raised_from_the_outage_stays_terminal(self) -> None:
+        """ProviderRateLimitedTooLongError (a subclass) is record.py's deliberate end after the wall-time limit."""
+        from app.exceptions.indexing_exceptions import ProviderRateLimitedTooLongError
+        from app.services.llm_gateway.gateway import RateLimited
+
+        wrapped = self._wrap(RateLimited("model busy", provider="p", retry_after=600.0))
+        for cause in (wrapped, wrapped.__cause__):
+            too_long = raised_from(ProviderRateLimitedTooLongError("rate limited for over 6 hours"), cause)
+            assert MessageErrorClassifier.classify_by_exception(too_long) == MessageErrorType.TERMINAL
+
+    def test_out_of_credit_behind_a_provider_outage_stays_terminal(self) -> None:
+        """A chat model's empty balance reaches here as the gateway's outage: rule 0c3 runs first."""
+        import httpx
+        import openai
+
+        from app.services.llm_gateway.gateway import ProviderUnavailableError
+
+        empty = openai.RateLimitError(
+            "Error code: 429",
+            response=httpx.Response(429, request=httpx.Request("POST", "http://x/v1/chat/completions")),
+            body={"error": {"message": "no credit", "type": "insufficient_quota", "code": "insufficient_quota"}},
+        )
+        outage = raised_from(ProviderUnavailableError("p could not serve the call", provider="p"), empty)
+        assert MessageErrorClassifier.classify_by_exception(self._wrap(outage)) == MessageErrorType.TERMINAL
+
+    def test_a_deliberate_stop_under_an_outage_stays_terminal(self) -> None:
+        from app.exceptions.non_retryable import NonRetryableError
+        from app.services.llm_gateway.gateway import ProviderUnavailableError
+
+        outage = raised_from(ProviderUnavailableError("p could not serve", provider="p"), NonRetryableError("no"))
+        assert MessageErrorClassifier.classify_by_exception(self._wrap(outage)) == MessageErrorType.TERMINAL
+
+    def test_a_content_error_raised_while_handling_an_outage_stays_terminal(self) -> None:
+        """A fallback that read the file after the model failed and found it unreadable: its own verdict (context only)."""
+        from app.services.llm_gateway.gateway import ProviderUnavailableError
+
+        try:
+            try:
+                raise ProviderUnavailableError("p could not serve the call", provider="p")
+            except ProviderUnavailableError:
+                raise DocumentProcessingError("the fallback parser could not read the file")  # noqa: B904
+        except DocumentProcessingError as later:
+            assert MessageErrorClassifier.classify_by_exception(later) == MessageErrorType.TERMINAL
+
+    def test_a_bare_timeout_under_the_wrapper_stays_terminal(self) -> None:
+        """The shape of LibreOffice's "conversion timed out" verdict: only a model outage's own type says retry."""
+        assert MessageErrorClassifier.classify_by_exception(self._wrap(TimeoutError())) == MessageErrorType.TERMINAL

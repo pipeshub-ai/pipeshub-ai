@@ -15,7 +15,8 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
   suite(`docstore-migrate: conversation collections (${bin})`, function () {
     this.timeout(180_000);
     let stack: PgStack;
-    const mappings = MAPPINGS.filter((m) => CONVERSATION_MAPPINGS.includes(m));
+    // by name: a mapping an edition joins held fields to is a copy of the one CONVERSATION_MAPPINGS lists
+    const mappings = MAPPINGS.filter((m) => CONVERSATION_MAPPINGS.some((c) => c.collection === m.collection));
     before(async () => {
       process.env.DOC_STORE = 'postgres';
       stack = await startPgStack(bin, 'migrate_conv', { importer: true });

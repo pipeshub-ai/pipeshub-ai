@@ -58,10 +58,12 @@ class JsonLinesChannel:
         *,
         max_line_bytes: int | None = None,
         rate: EventRate | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._process = process
         # The queue the owner keeps never blocks this reader, so the rate is what bounds it (SEC-DOS-02).
-        self._rate = EventRateLimiter(rate or EventRate(), clock=time.monotonic, sleep=asyncio.sleep)
+        self._rate = EventRateLimiter(rate or EventRate(), clock=clock, sleep=sleep)
         # ``None``: unbounded, as the native engines' channels have always been.
         self._max_line = max_line_bytes
         self._on_message = on_message

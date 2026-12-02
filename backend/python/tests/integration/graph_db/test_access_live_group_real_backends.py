@@ -254,7 +254,7 @@ async def test_a_team_that_no_longer_exists_opens_no_collection_app_or_agent_tem
     want = {"kb role": {live: "WRITER", gone: None}, "kbs listed": {f"k-{live}"}, "kbs shared": {f"k-{live}"}, "apps": {f"a-{live}"},
             "templates": {f"t-{live}"}, "template": {live: True, gone: False}}
     if hasattr(g, "_get_user_accessible_team_app_keys"):      # the connector listing's team Apps (ArangoDB's helper)
-        got["team apps"] = {a for a in (w.plain(k) for k in await g._get_user_accessible_team_app_keys(w.sid("u-uid"))) if a.startswith("a-")}
+        got["team apps"] = {a for a in (w.plain(k) for k in await g._get_user_accessible_team_app_keys(w.sid("u-uid"), w.org)) if a.startswith("a-")}
         want["team apps"] = {f"a-{live}"}
     assert got == want
 
@@ -269,6 +269,36 @@ async def test_the_collaborator_reaper_keeps_only_whom_an_existing_group_still_g
     else:
         rows = await g.http_client.execute_aql("FOR e IN userAppRelation FILTER e._to == @app RETURN {id: PARSE_IDENTIFIER(e._from).key}", {"app": f"apps/{w.sid(APP)}"})
     assert {w.plain(r["id"]) for r in rows} == {"u", "ext-own-live", "ext-direct"}
+
+
+async def _kept_external(w: _World) -> dict[str, list[str]]:
+    """The holders of a grant on the world's records that note collaborators (``keptExternal``), and whom each notes, as plain ids."""
+    g, records = w.graph, [w.sid(f"r-{h}") for h in HOLDERS]
+    if hasattr(g, "client"):
+        rows = await g.client.execute_query("MATCH (h)-[p:PERMISSION]->(r:Record) WHERE r.id IN $ids AND p.keptExternal IS NOT NULL "
+                                            "RETURN h.id AS holder, p.keptExternal AS kept", parameters={"ids": records})
+    else:
+        rows = await g.http_client.execute_aql("FOR p IN permission FILTER p._to IN @ids AND p.keptExternal != null "
+                                               "RETURN {holder: PARSE_IDENTIFIER(p._from).key, kept: p.keptExternal}",
+                                               {"ids": [f"records/{r}" for r in records]})
+    return {w.plain(r["holder"]): sorted(w.plain(k.split("/", 1)[1]) for k in r["kept"]) for r in rows}
+
+
+async def test_a_trashed_record_keeps_and_restores_only_collaborators_an_existing_group_holds(world: _World) -> None:
+    """Trashing notes the external collaborators each grant holds on the App, and restoring gives back those still held. own-gone's node is gone
+    when r-own-gone is trashed: it notes no one. own-live exists then and is removed before the restore: it gives back no one. ext-direct's
+    own grant is given back. Same case as ``postgres/test_access_live_group.py``."""
+    w, g = world, world.graph
+    await g.stash_external_memberships([w.sid(f"r-{h}") for h in HOLDERS])
+    assert await _kept_external(w) == {"own-live": ["ext-own-live"], "ext-direct": ["ext-direct"]}
+    live = [w.sid("own-live")]
+    if hasattr(g, "client"):
+        await g.client.execute_query("MATCH (n) WHERE n.id IN $ids DETACH DELETE n", parameters={"ids": live})
+    else:
+        coll = NODE_TARGETS[w.kind]
+        await g.http_client.execute_aql(f"FOR d IN {coll} FILTER d._key IN @ids REMOVE d IN {coll}", {"ids": live})      # its edges outlive it
+    restored = await g.restore_external_memberships([w.sid(f"r-{h}") for h in HOLDERS])
+    assert [(c, w.plain(p), w.plain(a)) for c, p, a in restored] == [("users", "ext-direct", APP)]
 
 
 async def test_the_reaper_keeps_a_collaborator_granted_while_it_runs(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1089,14 +1119,13 @@ async def test_a_trashed_grant_s_collaborator_loses_the_app_and_its_org_wide_rec
             await g.http_client.execute_aql("FOR e IN permission FILTER e._from == @o REMOVE e IN permission", {"o": f"organizations/{w.org}"})
 
 
+@pytest.mark.parametrize("graph", ["neo4j"], indirect=True)      # ArangoDB has no transaction timeout: its horizon is always ARANGO_REAP_HORIZON_SECONDS
 async def test_on_neo4j_without_a_transaction_timeout_an_unjustified_membership_is_removed_after_the_grace(
         world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """With no transaction timeout configured the horizon is NEO4J_REAP_HORIZON_SECONDS, not never: a flagged membership no grant keeps (ext-own-gone,
     marked by the world's first pass) stays while its mark is younger than the grace and goes once it is older, so it stops opening the App's
     org-wide grants."""
     w, g = world, world.graph
-    if not hasattr(g, "client"):
-        pytest.skip("ArangoDB has no transaction timeout: its horizon is always ARANGO_REAP_HORIZON_SECONDS")
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
     monkeypatch.setattr(type(g), "_reap_horizon_ms", _NEO4J_HORIZON)      # the real one, not the fixture's millisecond
     monkeypatch.setattr(g.client, "_transaction_timeout", 0)
@@ -1110,14 +1139,13 @@ async def test_on_neo4j_without_a_transaction_timeout_an_unjustified_membership_
     assert "ext-own-gone" not in await _edges_to_app(w)
 
 
+@pytest.mark.parametrize("world", ["Teams"], indirect=True)      # the team path
 async def test_a_team_member_reaches_the_team_s_records_of_an_app_only_through_its_app_membership(world: _World) -> None:
     """The connector gate (``_kh_gate_cypher`` and its PostgreSQL and ArangoDB twins) opens an App to a user only through an edge to it held by
     the user or a grantee (its groups, roles, teams, organization). A team without an edge to the App (Drive and the other collaborator
     connectors never write one) gives its members its grants on the App's records only while each member has its own membership of the App:
     so a team membership needs the member's flagged membership, and a team writer the reaper raced can leave it without one."""
     w, g = world, world.graph
-    if w.kind != "Teams":
-        pytest.skip("the team path")
     uid = f"uid-ext-own-live-{w.run}"
     assert await g.batch_upsert_nodes([{"id": w.sid("ext-own-live"), "userId": uid, "orgId": w.org, "email": "ext-own-live@example.com",
                                         "fullName": "Ext own live", "isActive": True}], collection="users")

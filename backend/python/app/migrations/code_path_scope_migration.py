@@ -43,6 +43,10 @@ async def run_code_path_scope_backfill(graph_provider: IGraphDBProvider, logger:
 
     async def fill(org_id: str) -> None:
         nonlocal total
+        # Without this every start scanned every org's code files again (two queries an org, each reading the org from its
+        # start): on 1.6k orgs, all marked, that was about 40 minutes of graph reads after each restart.
+        if await scope_ready(graph_provider, org_id):
+            return
         idle = 0
         while True:
             if updated := await graph_provider.backfill_code_path_scope(_BATCH, org_id=org_id):

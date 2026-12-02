@@ -106,9 +106,12 @@ class GraphDBProviderFactory:
             elif provider_type == "postgres":
                 from app.core.db import DbConfig
                 from app.core.db.shared import acquire_db
+                from app.edition import check_runtime_settings
                 from app.edition_services import PostgresGraphProvider
                 from app.services.pg_runtime import runtime_service
 
+                # A script or job builds the provider without a service main's start-up check: settings are checked before a pool opens
+                check_runtime_settings()
                 # Each process connects as its own service role (PG_RUNTIME_SERVICE, next to its PG_CORE_URL)
                 db = await acquire_db(DbConfig.from_env(runtime_service()))
                 return instrument_store(PostgresGraphProvider(logger, db, config_service=config_service), "graph")

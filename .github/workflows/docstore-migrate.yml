@@ -91,7 +91,7 @@ jobs:
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
           curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors https://pgp.mongodb.com/server-8.0.asc | sudo gpg --dearmor -o /usr/share/keyrings/mongodb-server-8.0.gpg
           echo "deb [signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg] https://repo.mongodb.org/apt/ubuntu $(lsb_release -cs)/mongodb-org/8.0 multiverse" | sudo tee /etc/apt/sources.list.d/mongodb-org-8.0.list
-          sudo apt-get update -qq
+          sudo apt-get update -qq -o Acquire::Retries=5
           sudo apt-get install -y -qq -o Acquire::Retries=5 "postgresql-${{ matrix.pg }}" "postgresql-${{ matrix.pg }}-pgvector" pgbouncer mongodb-org-server mongodb-mongosh
           sudo systemctl stop postgresql || true
           python -m venv "$RUNNER_TEMP/migrate-venv"
@@ -184,11 +184,11 @@ jobs:
           T="$RUNNER_TEMP"
           case "${{ matrix.shard }}" in
             cli)
-              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 40 \
-                --expect-suite 'docstore-migrate: CLI end to end=40' ;;
+              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 42 \
+                --expect-suite 'docstore-migrate: CLI end to end=42' ;;
             reverse)
-              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 29 \
-                --expect-suite 'docstore-migrate: rollback and the reverse copy=29' ;;
+              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 37 \
+                --expect-suite 'docstore-migrate: rollback and the reverse copy=37' ;;
             switchover)
               python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 45 \
                 --expect-suite 'docstore-migrate: offline and online switch-over=22' \
@@ -201,16 +201,16 @@ jobs:
                 --expect-suite 'docstore-migrate: conversation collections=5' \
                 --expect-suite 'docstore-migrate: content mappings=2' \
                 --expect-suite 'docstore-migrate: content, OAuth and platform data=18' \
-                --expect-suite 'docstore-migrate: carriers on PostgreSQL=10' \
-                --expect-suite 'docstore-migrate: carriers in a whole move=3' \
-                --expect-suite 'docstore-migrate: carriers let go after a rollback=10' \
+                --expect-suite 'docstore-migrate: carriers on PostgreSQL=11' \
+                --expect-suite 'docstore-migrate: carriers in a whole move=4' \
+                --expect-suite 'docstore-migrate: carriers let go after a rollback=11' \
                 --expect-suite 'docstore-migrate: fields written with their documents=4' \
                 --expect-suite 'docstore-migrate: the control plane carried to PostgreSQL=8' \
                 --expect-suite 'docstore-migrate: ledgers, people=8' \
                 --expect-suite 'docstore-migrate: durable runs, journal and payloads on PostgreSQL=9' \
                 --expect-suite 'docstore-migrate: every refusal is known past the job state=3' \
                 --expect-suite 'docstore-migrate: table coverage=3' \
-                --expect-suite 'fence cutover waits for fenced writes=3' \
+                --expect-suite 'fence cutover waits for fenced writes=4' \
                 --expect-suite 'pre-flight _id check=1' \
                 --expect-suite 'Mongo store fence deadline=2' \
                 --expect-suite 'store fence against PostgreSQL=15' \

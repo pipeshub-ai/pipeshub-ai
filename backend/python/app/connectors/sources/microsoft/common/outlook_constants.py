@@ -148,6 +148,7 @@ class OutlookAPIFields:
         "createdDateTime",
         "lastModifiedDateTime",
         "receivedDateTime",
+        "sentDateTime",
         "webLink",
         "from",
         "toRecipients",

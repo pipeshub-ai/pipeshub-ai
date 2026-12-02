@@ -67,7 +67,7 @@ is given a value that both stores refuse to write. Each test checks its setup
 took, that the write failed for the reason given, and that the same write
 succeeds once nothing is in its way.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_partial_write_failures_real_backends.py -m integration
 

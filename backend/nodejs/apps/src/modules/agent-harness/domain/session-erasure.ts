@@ -179,6 +179,12 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
     kind: 'mongo',
     coverage: { step: 'conversation' },
   },
+  // The reader check's stored closures of the chat's answer versions, by chat; PostgreSQL keeps none.
+  {
+    store: 'chatAnswerClosures',
+    kind: 'mongo',
+    coverage: { step: 'conversation' },
+  },
   { store: 'citations', kind: 'mongo', coverage: { step: 'conversation' } },
   // Frozen pre-chatSessions copies, migrated under the same _id.
   { store: 'conversations', kind: 'mongo', coverage: { step: 'conversation' } },
@@ -429,6 +435,12 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
   },
   // Every memory derived from the session, whatever its scope (P7.3).
   { store: 'agentMemories', kind: 'mongo', coverage: { step: 'memories' } },
+  // ADR-MEM-03 D4: the memories step's eraseSession takes a conversation's tombstones with its memories.
+  {
+    store: 'agentMemoryTombstones',
+    kind: 'mongo',
+    coverage: { step: 'memories' },
+  },
   { store: 'liveBus', kind: 'redis', coverage: { step: 'live_bus' } },
   // The worker's per-run spend (Python `RedisSpendCounter`, `harness:spend:`).
   {

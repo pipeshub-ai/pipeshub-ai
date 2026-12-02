@@ -5,6 +5,7 @@
  */
 import { deleteDocs, replaceDocs } from './apply';
 import { removeWithDocuments } from './carry/run';
+import { carryMongo } from './carry/steps';
 import { Log, sourceDb } from './bulk';
 import type { DocDiff } from './compare';
 import { MAPPINGS } from './mapping';
@@ -35,7 +36,7 @@ export async function repair(
     if (!ids.length) continue;
     await rt.jobs(async (_tx, k) => {
       await deleteDocs(k, m, ids);
-      await removeWithDocuments(k, m.collection, ids);
+      await removeWithDocuments(k, carryMongo(rt), m.collection, ids);
     });
     out.deleted += ids.length;
   }
@@ -63,7 +64,7 @@ export async function repair(
       if (gone.length) {
         await rt.jobs(async (_tx, k) => {
           await deleteDocs(k, m, gone);
-          await removeWithDocuments(k, m.collection, gone);
+          await removeWithDocuments(k, carryMongo(rt), m.collection, gone);
         });
         out.deleted += gone.length;
       }

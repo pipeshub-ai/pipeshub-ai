@@ -392,6 +392,8 @@ class GitHubTeamsConnector(BaseConnector):
         Runs after user sync: the email that sync bound the account to is the one its grants
         carry. ``GET /user`` gives only the public profile email, which is empty for most
         accounts and may be a personal address that holds no grant."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self.users.listing)
         if not self.data_source:
             return
         email, source_user_id = None, None
@@ -416,6 +418,7 @@ class GitHubTeamsConnector(BaseConnector):
         await self.register_authenticated_source_user(
             email.strip() if isinstance(email, str) else None,
             str(source_user_id) if source_user_id is not None else None,
+            listing=self.users.listing,
         )
 
     async def _unlink_an_earlier_account(self, source_user_id: str) -> None:
@@ -432,6 +435,9 @@ class GitHubTeamsConnector(BaseConnector):
     async def run_sync(self) -> None:
         """Run a full GitHub sync (users -> repos -> issues/PRs/code)."""
         try:
+            # First, with no source call, so a sync that fails early still removes a link
+            # the creator should not hold.
+            await self.drop_authenticator_link_if_listed()
             # Again here, raising: init only logs a failed withdrawal, so its error stays the one GitHub caused.
             await self.data_entities_processor.withdraw_team_app_edge(self.connector_id)
             self.record_sync_point.org_id = self.data_entities_processor.org_id
@@ -535,6 +541,10 @@ class GitHubTeamsConnector(BaseConnector):
         """Release connector resources (background tasks, data source)."""
         self.logger.info("Cleaning up GitHub Teams connector resources.")
         await self.repos.timestamps.cancel()
+        try:
+            await self.repos.git.close()
+        except Exception as e:
+            self.logger.warning("Failed to close the git content cache: %s", e)
         if self.data_source is not None:
             try:
                 await self.data_source.aclose()

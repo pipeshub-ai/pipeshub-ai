@@ -5,6 +5,11 @@ backend is chosen at import time, and ``app.edition_config`` pulls in routers
 that import telemetry, so importing it from there would cycle.
 """
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # annotations only: nothing is imported at run time
+    from app.config.providers.postgres_store import PostgresKeyValueStore
+
 # Used when TELEMETRY_COLLECTION_FLAG is unset.
 TELEMETRY_DEFAULT_ENABLED = True
 
@@ -72,3 +77,14 @@ def kv_key_org(key: str) -> str | None:
     outside a request (``app.scripts.kv_redis_to_postgres``) bind this org for each entry's writes. This build's keys belong to
     the whole install, so none."""
     return None
+
+
+async def kv_list_keys(store: "PostgresKeyValueStore[bytes]", directory: str) -> list[str]:
+    """Every key the PostgreSQL key-value store holds under ``directory``, for a tool that compares the whole store with another
+    (``app.scripts.kv_redis_to_postgres``). This build's keys all show to one listing."""
+    return await store.list_keys_in_directory(directory)
+
+
+async def kv_copy_prepare(store: "PostgresKeyValueStore[bytes]", key: str, value: bytes) -> None:
+    """Runs before ``app.scripts.kv_redis_to_postgres`` writes ``value`` to ``key`` (and before its rolled-back check of that write),
+    bound to the org ``kv_key_org`` names. This build's store admits every entry the login may write, so it does nothing."""

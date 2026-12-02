@@ -161,7 +161,7 @@ QUERIES = [
     ("server", "SELECT s.srvname || ' fdw=' || (SELECT fdwname FROM pg_foreign_data_wrapper WHERE oid = s.srvfdw) || ' owner=' || CASE WHEN (s.srvowner) IN (10, __BOOTSTRAP_ADMIN_OID__) THEN '<bootstrap-superuser>' ELSE (s.srvowner)::regrole::text END FROM pg_foreign_server s"),
     ("serveracl", "SELECT s.srvname || ' ' || " + _G.format(g="a.grantee") + " || ' ' || a.privilege_type FROM pg_foreign_server s, "
         "LATERAL aclexplode(COALESCE(s.srvacl, acldefault('S', s.srvowner))) a WHERE a.grantee <> s.srvowner"),
-    ("usermapping", "SELECT um.srvname || ' ' || COALESCE(um.usename, 'PUBLIC') FROM pg_user_mappings um"),
+    ("usermapping", "SELECT um.srvname || ' ' || " + _G.format(g="um.umuser") + " FROM pg_user_mappings um"),
     ("defaultacl", "SELECT COALESCE(" + _role("NULLIF(d.defaclrole, 0)") + ", '-') || ' ' || COALESCE(NULLIF(d.defaclnamespace, 0)::regnamespace::text, '-') || ' ' || d.defaclobjtype::text || ' ' || "
         + _G.format(g="a.grantee") + " || ' ' || a.privilege_type FROM pg_default_acl d, LATERAL aclexplode(d.defaclacl) a"),
     ("publication", "SELECT p.pubname || ' all=' || p.puballtables || ' tables=' || COALESCE((SELECT string_agg(r.prrelid::regclass::text, ',' ORDER BY r.prrelid::regclass::text) "

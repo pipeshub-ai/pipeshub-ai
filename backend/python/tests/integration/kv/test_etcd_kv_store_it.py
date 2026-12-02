@@ -2,7 +2,7 @@
 
 Needs Docker, and skips when ETCD_IT_URL is unset:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.kv.yml up -d --wait etcd-kv-it
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.kv.yml up -d --wait etcd-kv-it
   cd backend/python && ETCD_IT_URL=http://localhost:2389 \
     pytest tests/integration/kv/test_etcd_kv_store_it.py -m integration
 

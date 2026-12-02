@@ -48,6 +48,12 @@ class DataStoreProvider(ABC):
         and can simply be run again (a deadlock or a write-write conflict)."""
         return False
 
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """Whether a transaction that failed with *error* ran out of time and
+        rolled back whole, so it can be run again on a timeout's smaller budget.
+        *explicit* is what the failed block passed to ``transaction``."""
+        return False
+
     @abstractmethod
     async def compare_and_set_indexing_status(
         self, record_ids: list[str], expected: str, new_status: str
@@ -196,6 +202,19 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
+    async def get_slack_message_records_in_span(
+        self,
+        connector_id: str,
+        external_group_id: str,
+        start_ms: int,
+        end_ms: int,
+    ) -> list[Record]:
+        """The live MESSAGE records of a Slack channel or thread group whose span
+        (first to last message, in ms) lies inside ``[start_ms, end_ms]``. Raises
+        when the records cannot be read."""
+        pass
+
+    @abstractmethod
     async def create_record_groups_relation(self, child_id: str, parent_id: str) -> None:
         pass
 
@@ -241,7 +260,7 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
-    async def get_app_by_id(self, connector_id: str) -> Optional[AppMetadata]:
+    async def get_app_by_id(self, connector_id: str, *, raise_on_error: bool = False) -> Optional[AppMetadata]:
         pass
 
     @abstractmethod

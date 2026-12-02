@@ -293,20 +293,35 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         ).to.deep.equal(['qa-released']);
       });
 
-      it('no carrier lets go when the release cannot be recorded first', async () => {
+      it('the carriers let go even when the release cannot be recorded first', async () => {
         await offlineMoved();
         const undo = failSaveOnce((p) => p.release !== undefined);
         const r = await back().finally(undo);
         expect(r, r.message).to.include({ ok: true, mode: 'no_pg_writes' });
-        expect(released, 'no carrier ran').to.deep.equal([]);
-        expect(other, 'no carrier ran').to.deep.equal([]);
+        expect(released, 'every carrier ran once').to.deep.equal(['active']);
+        expect(other, 'every carrier ran once').to.deep.equal(['ok']);
         expect(r.message)
-          .to.contain('did not start')
+          .to.contain('could not be recorded')
+          .and.contain('every carrier let go')
           .and.contain('qa-released');
         expect(
           await JobState.current(w.rt),
           'no running job without its list',
         ).to.equal(null);
+      });
+
+      it('a carrier that does not let go while the release cannot be recorded is named, with what is left to do', async () => {
+        await offlineMoved();
+        failNext = true;
+        const undo = failSaveOnce((p) => p.release !== undefined);
+        const r = await back().finally(undo);
+        expect(r, r.message).to.include({ ok: false, mode: 'no_pg_writes' });
+        expect(released).to.deep.equal(['active']);
+        expect(other).to.deep.equal(['ok']);
+        expect(r.message)
+          .to.contain('could not be recorded')
+          .and.contain('qa-released: not this time')
+          .and.contain('reset --yes');
       });
 
       it('a retry that only ends the job does not save the progress first', async () => {
