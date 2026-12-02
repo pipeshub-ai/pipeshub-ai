@@ -988,3 +988,20 @@ def test_a_long_heading_is_cut_so_no_piece_outgrows_its_size(monkeypatch: pytest
     assert all(vs._token_len(d.page_content) <= 256 for d in docs)
     assert all(d.page_content.startswith("File change: directory_0/") for d in docs)
     assert len(docs) < 60
+
+
+async def test_a_diff_re_embedded_by_a_partial_update_keeps_its_file_change_heading() -> None:
+    from app.models.blocks import FileChangeMetadata, GroupSubType
+
+    groups = [
+        BlockGroup(index=0, id="g0", name="File change: src/app.py", type=GroupType.TEXT_SECTION,
+                   sub_type=GroupSubType.PR_FILE_CHANGE, file_change_metadata=FileChangeMetadata(path="src/app.py")),
+        BlockGroup(index=1, id="g1", parent_index=0, type=GroupType.CODE),
+    ]
+    code = Block(index=0, id="c0", parent_index=1, type=BlockType.TEXT, sub_type=BlockSubType.CODE,
+                 format=DataFormat.CODE, data=_diff(100))
+    store = _Store()
+    # Only the changed block reaches index_documents; its groups are left out of that container.
+    await _apply(store, BlocksContainer(blocks=[code], block_groups=groups), {"c0"}, set())
+    texts = [p.payload["page_content"] for p in store.points.values() if p.payload["metadata"].get("blockId") == "c0"]
+    assert texts and all(t.startswith("File change: src/app.py\n") for t in texts)

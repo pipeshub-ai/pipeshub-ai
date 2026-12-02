@@ -3916,9 +3916,12 @@ class VectorStore(Transformer):
             if text_blocks:
                 try:
                     code_text = [b for b in text_blocks if _is_code_text(b)]
-                    headings = (
-                        code_text_headings(code_text, block_groups, _record_context_line(record)) if code_text else {}
-                    )
+                    # A partial update passes only the changed groups; the heading may come from one left out.
+                    all_groups = getattr(getattr(record, "block_containers", None), "block_groups", None)
+                    headings = code_text_headings(
+                        code_text, all_groups if isinstance(all_groups, list) else block_groups,
+                        _record_context_line(record),
+                    ) if code_text else {}
                     packed: Counter = Counter()
                     with stage("chunk", detail=f"{len(text_blocks)} text blocks"):
                         text_documents = await asyncio.wait_for(
@@ -3929,7 +3932,7 @@ class VectorStore(Transformer):
                             timeout=_TEXT_PROCESSING_TIMEOUT_S,
                         )
                     if progress is not None:
-                        progress.packed_blocks = dict(packed)
+                        progress.note_packed(packed)
                     documents_to_embed.extend(text_documents)
                     self.logger.debug("Added text documents for embedding")
                 except asyncio.TimeoutError:
