@@ -1440,7 +1440,8 @@
         "instructionsPlaceholder": "Instrucciones que el asistente debe seguir siempre en este proyecto (opcional)",
         "create": "Crear proyecto",
         "creating": "Creando…",
-        "nameRequired": "El nombre es obligatorio"
+        "nameRequired": "El nombre es obligatorio",
+        "createFailed": "No se pudo crear el proyecto. Inténtalo de nuevo."
       },
       "workspace": {
         "failedToLoad": "Error al cargar este proyecto",

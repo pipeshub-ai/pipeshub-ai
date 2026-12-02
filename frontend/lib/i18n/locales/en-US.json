@@ -1548,7 +1548,8 @@
         "instructionsPlaceholder": "Instructions the assistant should always follow in this project (optional)",
         "create": "Create project",
         "creating": "Creating…",
-        "nameRequired": "Name is required"
+        "nameRequired": "Name is required",
+        "createFailed": "Couldn't create the project. Try again."
       },
       "workspace": {
         "failedToLoad": "Failed to load this project",

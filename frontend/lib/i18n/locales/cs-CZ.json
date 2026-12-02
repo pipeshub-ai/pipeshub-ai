@@ -1606,7 +1606,8 @@
         "instructionsPlaceholder": "Pokyny, které má asistent v tomto projektu vždy dodržovat (nepovinné)",
         "create": "Vytvořit projekt",
         "creating": "Vytváření…",
-        "nameRequired": "Název je povinný"
+        "nameRequired": "Název je povinný",
+        "createFailed": "Projekt se nepodařilo vytvořit. Zkuste to znovu."
       },
       "workspace": {
         "failedToLoad": "Nepodařilo se načíst tento projekt",

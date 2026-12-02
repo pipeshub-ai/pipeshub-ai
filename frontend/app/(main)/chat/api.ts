@@ -292,6 +292,16 @@ function durableAdmissionUrl(agentId: string | undefined, conversationId: string
 }
 
 /** A durable session's routes: an agent's conversation or a built-in chat. */
+/** A text body parsed as JSON when it is JSON, else as it came. */
+function jsonOrText(body: unknown): unknown {
+  if (typeof body !== 'string') return body;
+  try {
+    return JSON.parse(body);
+  } catch {
+    return body;
+  }
+}
+
 export function durableSessionBase(agentId: string | undefined, sessionId: string): string {
   return agentId
     ? `/api/v1/agents/${encodeURIComponent(agentId)}/conversations/${encodeURIComponent(sessionId)}`
@@ -713,7 +723,13 @@ export const ChatApi = {
   async getCommandLog(run: DurableAgentRunHandle, commandId: string): Promise<string> {
     const { data } = await apiClient.get<string>(
       `${durableSessionBase(run.agentId, run.sessionId)}/runs/${encodeURIComponent(run.runId)}/commands/${encodeURIComponent(commandId)}/log`,
-      { responseType: 'text', transformResponse: (body: unknown) => body, suppressErrorToast: true },
+      // A refusal's body is the server's JSON error even here: parse it so the row can say why.
+      {
+        responseType: 'text',
+        transformResponse: (body: unknown, _headers: unknown, status?: number) =>
+          status !== undefined && status >= 400 ? jsonOrText(body) : body,
+        suppressErrorToast: true,
+      },
     );
     return typeof data === 'string' ? data : '';
   },

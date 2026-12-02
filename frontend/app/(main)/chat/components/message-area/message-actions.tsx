@@ -25,6 +25,7 @@ import { modelDisplayLabel } from '../../utils/apply-conversation-model-info';
 import { useFeatureFlagsStore, selectProjectsEnabled } from '@/lib/store/feature-flags-store';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
 import { useCoarsePointer } from '../selected-collections';
+import { toastApiFailure } from '@/lib/api/error-toast';
 
 // ========================================
 // Types & Constants
@@ -284,8 +285,8 @@ export function MessageActions({
       // Pressed once saved, as the form's own submit does: a failed save leaves the button as it was.
       setFeedbackGiven('like');
       toast.success(t('chat.thankYouForFeedback'), { description: t('chat.feedbackHelpsImprove') });
-    } catch {
-      toast.error(t('chat.feedbackError', 'Failed to submit feedback'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.feedbackError', 'Failed to submit feedback'));
     }
   }, [messageId, scopedSlotId, t]);
 
@@ -301,8 +302,8 @@ export function MessageActions({
       setFeedbackGiven('like');
       setLikeOpen(false);
       toast.success(t('chat.thankYouForFeedback'), { description: t('chat.feedbackHelpsImprove') });
-    } catch {
-      toast.error(t('chat.feedbackError', 'Failed to submit feedback'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.feedbackError', 'Failed to submit feedback'));
     } finally {
       setLikeSubmitting(false);
     }
@@ -347,8 +348,8 @@ export function MessageActions({
       // Pressed once saved, as the form's own submit does: a failed save leaves the button as it was.
       setFeedbackGiven('dislike');
       toast.success(t('chat.thankYouForFeedback'), { description: t('chat.feedbackHelpsImprove') });
-    } catch {
-      toast.error(t('chat.feedbackError', 'Failed to submit feedback'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.feedbackError', 'Failed to submit feedback'));
     }
   }, [messageId, scopedSlotId, t, dislikeExtra]);
 
@@ -365,8 +366,8 @@ export function MessageActions({
       setFeedbackGiven('dislike');
       setDislikeOpen(false);
       toast.success(t('chat.thankYouForFeedback'), { description: t('chat.feedbackHelpsImprove') });
-    } catch {
-      toast.error(t('chat.feedbackError', 'Failed to submit feedback'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.feedbackError', 'Failed to submit feedback'));
     } finally {
       setDislikeSubmitting(false);
     }
@@ -423,8 +424,8 @@ export function MessageActions({
         }),
       );
       toast.success(t('chat.toasts.forkSuccess'));
-    } catch {
-      toast.error(t('chat.toasts.forkError'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.toasts.forkError'));
     } finally {
       setIsForking(false);
     }

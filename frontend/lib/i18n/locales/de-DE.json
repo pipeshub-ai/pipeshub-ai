@@ -1419,7 +1419,8 @@
         "instructionsPlaceholder": "Anweisungen, die der Assistent in diesem Projekt immer befolgen soll (optional)",
         "create": "Projekt erstellen",
         "creating": "Wird erstellt…",
-        "nameRequired": "Name ist erforderlich"
+        "nameRequired": "Name ist erforderlich",
+        "createFailed": "Das Projekt konnte nicht erstellt werden. Versuchen Sie es erneut."
       },
       "workspace": {
         "failedToLoad": "Dieses Projekt konnte nicht geladen werden",
