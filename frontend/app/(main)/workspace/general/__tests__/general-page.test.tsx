@@ -49,6 +49,7 @@ import { useUserStore } from '@/lib/store/user-store';
 import { useFeatureFlagsStore, type AgentHarnessRollout } from '@/lib/store/feature-flags-store';
 import { HARNESS_ORG_ANSWERS, SURFACES_SHOWN } from '@/lib/store/__tests__/harness-org-answers';
 import { clearSessionCache } from '@/lib/api/session-cache';
+import { toast } from '@/lib/store/toast-store';
 
 const ORG = {
   _id: 'o1',
@@ -217,6 +218,7 @@ describe('General settings page', () => {
   });
 
   it('a failed upload goes back to the saved logo and shows the error', async () => {
+    const errorToast = vi.spyOn(toast, 'error');
     await renderPage();
     api.put.mockRejectedValueOnce(new Error('too large'));
 
@@ -226,7 +228,7 @@ describe('General settings page', () => {
     });
 
     await waitFor(() =>
-      expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'workspace.general.toasts.logoUploadError' })),
+      expect(errorToast).toHaveBeenCalledWith('workspace.general.toasts.logoUploadError', expect.anything()),
     );
     expect(screen.getByTestId('logo').getAttribute('data-src')).toBe('');
   });

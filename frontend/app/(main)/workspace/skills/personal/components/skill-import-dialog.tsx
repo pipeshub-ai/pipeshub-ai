@@ -8,6 +8,8 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { FormField, FormFieldTextField } from '../../../components';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { useSkillsStore } from '../store';
 import { SkillsApi } from '../api';
 import type { ImportPreview, ImportSourceTab } from '../types';
@@ -66,9 +68,9 @@ export function SkillImportDialog() {
       }
       setPreview(result);
       setImportName(result.name);
-    } catch (e: unknown) {
-      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setError(detail || t('workspace.skills.import.previewError'));
+    } catch (error) {
+      // The dialog says why it was refused (an unsupported archive, a blocked package), not only that it was.
+      setError(getUserFacingErrorMessage(error, t('workspace.skills.import.previewError')));
       setPreview(null);
       setImportName('');
     } finally {
@@ -85,9 +87,8 @@ export function SkillImportDialog() {
       const list = await SkillsApi.listSkills();
       setSkills(list);
       handleClose();
-    } catch (e: unknown) {
-      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      toast.error(detail || t('workspace.skills.toasts.importError'));
+    } catch (error) {
+      toastApiFailure(error, t('workspace.skills.toasts.importError'));
     } finally {
       setFinalizing(false);
     }

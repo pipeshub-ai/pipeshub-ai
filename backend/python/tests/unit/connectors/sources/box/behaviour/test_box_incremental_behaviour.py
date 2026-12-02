@@ -1086,6 +1086,8 @@ class TestSharingEvents:
         # The content still syncs; no collaborator, group or member is read, and no stored access is removed.
         assert "file-2" in db.records
         assert db.removed_access == []
+        assert db.removed_principals == []
+        assert "fold-a" in db.readable(BOB_EMAIL)
         assert not [
             r.path for r in box_api.requests
             if "collaboration" in r.path or r.path.startswith(("/2.0/users/", "/2.0/groups"))
