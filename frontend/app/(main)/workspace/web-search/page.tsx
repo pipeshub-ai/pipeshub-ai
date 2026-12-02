@@ -11,7 +11,7 @@ import { ConfirmationDialog } from '../components/confirmation-dialog';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { useToastStore } from '@/lib/store/toast-store';
-import { toastApiFailure } from '@/lib/api';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { WebSearchApi } from './api';
 import { WebSearchProviderRow, ConfigurePanel, SendImagesRow } from './components';
 import {

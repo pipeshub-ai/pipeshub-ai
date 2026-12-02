@@ -11,7 +11,11 @@ const api = vi.hoisted(() => ({
   getProviderUsage: vi.fn(),
 }));
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (k: string) => k }) }));
+// The panel's error text imports the app's i18n setup, which needs initReactI18next.
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (k: string) => k }),
+  initReactI18next: { type: '3rdParty', init: () => undefined },
+}));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/lib/api', () => ({ isProcessedError: () => false }));
 vi.mock('@/lib/hooks/use-secret-reveal-available', async (importOriginal) => ({

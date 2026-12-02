@@ -36,6 +36,17 @@ describe('useModelDiscovery: what the model hint says when the list cannot load'
     expect((await discover()).error).toBe(generic);
   });
 
+  it('never shows technical text the server passed on as the reason', async () => {
+    // A ValueError the discovery service returned as `message` (service.py's ValueError branch).
+    api.discoverModels.mockResolvedValue({
+      supported: true,
+      models: [],
+      errorCode: 'unreachable',
+      message: "KeyError: 'data' in strategies.py",
+    });
+    expect((await discover()).error).toBe(generic);
+  });
+
   it("shows the server's reason and reference when the call is refused, not 'discovery_failed'", async () => {
     api.discoverModels.mockRejectedValue(refusal(403, 'Only an admin can list provider models'));
     const state = await discover();
