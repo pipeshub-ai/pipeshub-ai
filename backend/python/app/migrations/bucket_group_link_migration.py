@@ -23,7 +23,7 @@ CONNECTOR_NAMES = (Connectors.S3.value, Connectors.MINIO.value, Connectors.CLOUD
 async def run_bucket_group_link_migration(
     config_service: ConfigurationService,
     graph_provider: IGraphDBProvider,
-    logger: Any,  # noqa: ANN401
+    logger: Any,
 ) -> dict[str, Any]:
     try:
         flag = await config_service.get_config(MIGRATION_FLAG_KEY, use_cache=False)

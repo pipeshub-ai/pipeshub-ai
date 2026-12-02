@@ -1072,11 +1072,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Before syncs resume: bucket groups written before their console link was hidden get the flag once.
     try:
-        from app.migrations.bucket_group_link_migration import run_bucket_group_link_migration
+        from app.migrations.bucket_group_link_migration import (
+            run_bucket_group_link_migration,
+        )
 
         await run_bucket_group_link_migration(app_container.config_service(), graph_provider, logger)
     except Exception as e:
-        logger.error(f"❌ Bucket group link migration failed: {e}", exc_info=True)
+        error_class.log_failure(logger, "bucket_group_link_migration.failed", e, step="start", include_error_text=False)
 
     # Before syncs resume: earlier Nextcloud syncs linked whoever had the Nextcloud profile email to the app.
     try:
