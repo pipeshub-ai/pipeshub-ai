@@ -1242,7 +1242,8 @@ class TestPerformTokenRefresh:
     async def test_non_oauth_type_raises(self):
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={
-            "auth": {"type": "API_TOKEN"}
+            "auth": {"type": "API_TOKEN"},
+            "credentials": {"refresh_token": "rt_123"},
         })
         svc = _make_service(cs)
 
@@ -1252,7 +1253,8 @@ class TestPerformTokenRefresh:
     async def test_missing_token_url_raises(self):
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={
-            "auth": {"type": "OAUTH"}
+            "auth": {"type": "OAUTH"},
+            "credentials": {"refresh_token": "rt_123"},
         })
         svc = _make_service(cs)
         svc._build_complete_oauth_config = AsyncMock(return_value={
@@ -1267,7 +1269,8 @@ class TestPerformTokenRefresh:
     async def test_missing_client_id_raises(self):
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={
-            "auth": {"type": "OAUTH"}
+            "auth": {"type": "OAUTH"},
+            "credentials": {"refresh_token": "rt_123"},
         })
         svc = _make_service(cs)
         svc._build_complete_oauth_config = AsyncMock(return_value={
@@ -1282,7 +1285,8 @@ class TestPerformTokenRefresh:
     async def test_missing_client_secret_raises(self):
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={
-            "auth": {"type": "OAUTH"}
+            "auth": {"type": "OAUTH"},
+            "credentials": {"refresh_token": "rt_123"},
         })
         svc = _make_service(cs)
         svc._build_complete_oauth_config = AsyncMock(return_value={
@@ -2474,7 +2478,7 @@ class TestRegistryFallbackRealRegistry:
 
     async def test_unknown_toolset_still_fails_with_missing_token_url(self) -> None:
         cs = AsyncMock()
-        cs.get_config = AsyncMock(return_value=_personal_sign_in("nosuchtoolset"))
+        cs.get_config = AsyncMock(return_value={**_personal_sign_in("nosuchtoolset"), "credentials": {"refresh_token": "rt"}})
         svc = _make_service(cs)
         with (
             patch("app.api.routes.toolset_resolvers.find_personal_instance", new_callable=AsyncMock,
