@@ -170,6 +170,24 @@ describe('services-health-store server retry', () => {
     expect(get).toHaveBeenCalledTimes(1);
   });
 
+  it('does not restart polling that was stopped while its retry was out', async () => {
+    answer('unhealthy');
+    useServicesHealthStore.getState().startBackgroundPolling();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(checks()).toBe(1);
+
+    let answerRetry: (value: unknown) => void = () => undefined;
+    get.mockImplementationOnce(() => new Promise((resolve) => { answerRetry = resolve; }));
+    const retry = useServicesHealthStore.getState().retryServerConnection();
+    useServicesHealthStore.getState().stopBackgroundPolling();
+    answerRetry({ data: { status: 'healthy' } });
+    await retry;
+    await vi.advanceTimersByTimeAsync(20 * MINUTE);
+
+    // The first check's two requests and the retry's one: nothing after the stop.
+    expect(get).toHaveBeenCalledTimes(3);
+  });
+
   it('checks at once after a retry while polling runs', async () => {
     answer('unhealthy');
     useServicesHealthStore.getState().startBackgroundPolling();
