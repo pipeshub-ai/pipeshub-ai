@@ -134,6 +134,26 @@ async def test_upload_chat_attachments_missing_org():
 
 
 @pytest.mark.asyncio
+async def test_upload_chat_attachments_reads_the_uploader_in_the_request_org() -> None:
+    """A person in two orgs has a user record in each; the attachment's owner edge starts at this org's one."""
+    import base64
+
+    from app.api.routes.chatbot import upload_chat_attachments
+
+    body = MagicMock()
+    body.json = AsyncMock(return_value={"attachments": [{
+        "fileName": "x.png", "mimeType": "image/png", "size": 50,
+        "contentBase64": base64.b64encode(b"x" * 8).decode("ascii"),
+    }]})
+    body.state.user = {"orgId": "org-here", "userId": "person"}
+    graph = AsyncMock()
+    graph.get_user_by_user_id = AsyncMock(return_value=None)
+    with pytest.raises(HTTPException):
+        await upload_chat_attachments(body, graph, AsyncMock())
+    assert graph.get_user_by_user_id.await_args.kwargs.get("org_id") == "org-here"
+
+
+@pytest.mark.asyncio
 async def test_upload_png_happy_mocked_sink():
     import base64
 

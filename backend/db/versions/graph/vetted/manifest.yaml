@@ -593,6 +593,22 @@ functions:
         UNION ALL (SELECT n.id, n.doc FROM graph.nodes n WHERE p_coll = 'roles' AND n.org_id = v_org AND n.coll = 'roles'
           AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'externalRoleId' = p_external_id LIMIT 1);
 
+  # Every record group of a connector with one external id, up to 100 (index nodes_group_external). Two writes of one group that race can store it
+  # twice, so a caller that acts on everything a group holds (the grants on an owner's drive) reads every copy, which node_by_external does not.
+  - name: graph.record_groups_by_external
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_external_id, type: text, length: [1, 2000]}
+    returns: "TABLE (node_id text)"
+    reads: [graph.nodes]
+    custom_plan: true
+    body: |
+      RETURN QUERY SELECT n.id FROM graph.nodes n WHERE n.org_id = v_org AND n.coll = 'recordGroups'
+        AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'externalGroupId' = p_external_id LIMIT 100;
+
   # One page of a connector's stage states of one stage and status, by id after the given one (index nodes_stage_page).
   - name: graph.stage_states_page
     class: read
@@ -709,6 +725,26 @@ functions:
         WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'indexingStatus' = 'FILE_TYPE_NOT_SUPPORTED' AND n.doc->>'connectorId' = p_connector_id
           AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic) AND coalesce(n.doc->>'isDeleted', '') <> 'true'
         ORDER BY n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT p_limit;      -- the connector in the order, as records_page_by_connector: under row-level security the planner would sort the whole connector
+
+  # How many of one record group's live-or-trashed records are at one of some statuses (or any), for the count of work a sync still owes (partial index
+  # nodes_record_group_status). p_stamp, when given, must also be the orgId the record document carries, as the filter of count_nodes_by_filters says.
+  - name: graph.records_count_by_group
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_group_id, type: text, length: [1, 200]}
+      - {name: p_statuses, type: "text[]", nullable: true, default: "NULL", max_items: 64, item_not_null: true, item_length: [1, 200]}
+      - {name: p_stamp, type: text, nullable: true, default: "NULL", length: [1, 200]}
+    returns: bigint
+    no_org: "0"
+    reads: [graph.nodes]
+    custom_plan: true
+    body: |
+      RETURN (SELECT count(*) FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'recordGroupId' = p_group_id
+          AND (p_statuses IS NULL OR n.doc->>'indexingStatus' = ANY(p_statuses))
+          AND (p_stamp IS NULL OR n.doc->>'orgId' = p_stamp));
 
 # ---- the storage documents a knowledge-base push may inline (graph_0013) ------------------------------------------------------------------
 # Same reason as above. A storage document belongs to one org (the storage service reads it by org and id), so the links that matter for it are those of that org.

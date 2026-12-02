@@ -71,6 +71,8 @@ TEST_CLIENT_SCOPES = (
     "project:delete",
     "skill:read",
     "skill:write",
+    "prompt:read",
+    "prompt:write",
 )
 
 

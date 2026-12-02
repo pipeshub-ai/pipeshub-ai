@@ -618,6 +618,7 @@ class TestSearchEndpoint:
 
         assert caught.value.status_code == 400
         assert said in caught.value.detail
+        assert "invalid_call" not in caught.value.detail
         retrieval.search_with_filters.assert_not_called()
 
     @pytest.mark.asyncio

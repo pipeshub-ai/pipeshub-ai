@@ -23,6 +23,8 @@ on:
       - 'backend/python/app/**'
       - 'backend/python/tests/permissions/**'
       - 'backend/python/tests/integration/graph_permissions/**'
+      # The Box write-path tests there drive the Box behaviour fakes.
+      - 'backend/python/tests/unit/connectors/sources/box/behaviour/**'
       - 'backend/python/tests/integration/kh_browse_cost/**'
       - 'backend/python/tests/integration/graph_db/test_kh_split_numbered_pages_real_neo4j.py'
       - 'backend/python/tests/unit/services/permissions/**'

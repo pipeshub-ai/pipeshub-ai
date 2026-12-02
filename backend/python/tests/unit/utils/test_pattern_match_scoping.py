@@ -509,6 +509,8 @@ class TestMergeAdjudication:
             filters={"apps": [], "kb": [], "records": ["folder-1"], "allowedApps": ["app-1"]},
         )
 
+        # A person in two orgs has a user in each; the scope is built from this org's.
+        assert graph.get_user_by_user_id.await_args.kwargs.get("org_id") == "o"
         call = graph.filter_accessible_virtual_record_ids.await_args.kwargs
         assert call["scope_connector_ids"] == frozenset({"app-1"})
         selection, allowed = call["scopes"]

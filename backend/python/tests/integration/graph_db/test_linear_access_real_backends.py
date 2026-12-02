@@ -77,9 +77,19 @@ logger = logging.getLogger("linear-access-it")
 class _Config:
     def __init__(self, connector_id: str, config: dict[str, Any]) -> None:
         self.path, self.config = f"/services/connectors/{connector_id}/config", config
+        self.values: dict[str, object] = {}  # the listed-authenticators marker
 
     async def get_config(self, path: str, default: object = None, **_: object) -> object:
-        return self.config if path == self.path else default
+        return self.config if path == self.path else self.values.get(path, default)
+
+    async def create_config_if_absent(self, path: str, value: object, **_: object) -> bool:
+        if path in self.values:
+            return False
+        self.values[path] = value
+        return True
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.values if k.startswith(directory)]
 
 
 @dataclass

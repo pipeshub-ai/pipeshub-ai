@@ -1,0 +1,29 @@
+# GitHub code sync over git
+
+The GitHub connector reads a repository's file list and file contents over git smart HTTP (a shallow, tree-only fetch, then the
+needed blobs by id) instead of one REST call per file. Per-file REST stays as the fallback: any failure of git, of its startup
+probe, or a repository git cannot list is served by REST, and a sync never fails because git was unavailable.
+
+## Settings
+
+| Variable | Compose / Helm value | Default | Meaning |
+| --- | --- | --- | --- |
+| `GITHUB_FULL_SYNC_CONTENT_SOURCE` | `config.githubFullSyncContentSource` | `auto` | `auto`: git when it is cheaper than REST for that sync, REST otherwise or on failure. `api`: git off (the kill switch). `git`: git whenever it can run. |
+| `PIPESHUB_CONNECTOR_CACHE_DIR` | `config.connectorCacheDir` | `/data/pipeshub/connector-cache` | Where fetched repositories are cached. It holds source code of private repositories: keep it on the persistent data volume, readable by the service user only. |
+| `PIPESHUB_CONNECTOR_SCRATCH_DIR` | `config.connectorScratchDir` | `/data/pipeshub/connector-scratch` | Per-sync scratch indexes (created with mode 0700). Unset, a private directory in the temp directory is used. |
+| `PIPESHUB_CONNECTOR_CACHE_MAX_BYTES` | `config.connectorCacheMaxBytes` | empty | The most bytes the cache may use, as a number of bytes. Empty: the free space of the volume. A value that is not a byte count turns git mode off and logs it. |
+
+## Deployment
+
+- **Compose:** the directories are inside the `pipeshub_data` volume the application already mounts at `/data/pipeshub`; nothing
+  more to declare. To use another disk, mount it and set the two directories.
+- **Helm:** with `persistence.enabled` (the default) the directories are on the persistent volume. Without persistence they would
+  be in the pod's writable layer, and a large first sync could get the pod evicted for ephemeral storage: set
+  `config.githubFullSyncContentSource=api` then, or mount a volume and point the directories at it.
+- Replicas that share the volume share the cache; a cache entry is private to the organisation and connector that wrote it.
+
+## What it costs on disk
+
+Per repository, the cache keeps the listing (the trees of the head, compacted every few syncs) and the blobs of files whose
+records are still waiting to be indexed; both are evicted as soon as they are not needed, and an idle repository's cache is
+removed after a multiple of the longest gap between two of its syncs. Deleting a connector removes its cache.

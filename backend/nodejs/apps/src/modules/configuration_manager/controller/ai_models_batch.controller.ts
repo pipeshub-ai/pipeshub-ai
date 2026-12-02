@@ -189,8 +189,8 @@ export function discoverAIModels(
         },
       };
       const response = (await new AIServiceCommand(options).execute()) as AIServiceResponse;
-      // An error answer that was not JSON (a proxy's page) is mapped, so it keeps the envelope and Retry-After.
-      if (response.statusCode >= 400 && response.data === undefined) {
+      // An error answer, JSON or not (a proxy's page), is mapped, so it keeps the envelope and Retry-After.
+      if (response.statusCode >= 400) {
         throw handleBackendError(response, 'discover AI models');
       }
       res.status(response?.statusCode ?? 502).json(response?.data ?? { status: 'error' });

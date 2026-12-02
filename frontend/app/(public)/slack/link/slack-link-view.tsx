@@ -2,12 +2,11 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import axios from 'axios';
 import { Box, Button, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 
 import { apiClient } from '@/lib/api';
-import { extractApiErrorMessage, processError } from '@/lib/api/api-error';
+import { apiErrorCode, oauthErrorMessage } from '@/lib/api/caught-api-error';
 import { useAuthStore } from '@/config';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
@@ -30,12 +29,8 @@ export interface SlackLinkContext {
 const OTHER_ORG_CODE = 'HTTP_SLACK_LINK_OTHER_ORG';
 
 function errorMessageFromUnknown(err: unknown, t: (key: string) => string): string {
-  if (axios.isAxiosError(err)) {
-    const code = (err.response?.data as { error?: { code?: unknown } } | undefined)?.error?.code;
-    if (code === OTHER_ORG_CODE) return t('slackLink.otherOrg');
-    return extractApiErrorMessage(err.response?.data) || processError(err).message;
-  }
-  return err instanceof Error ? err.message : 'An error occurred';
+  if (apiErrorCode(err) === OTHER_ORG_CODE) return t('slackLink.otherOrg');
+  return oauthErrorMessage(err, t('common.errorOccurred'));
 }
 
 /**

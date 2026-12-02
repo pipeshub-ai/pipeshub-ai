@@ -18,6 +18,7 @@ from app.agents.constants.api_toolset_constants import (
     get_oauth_client_path,
     get_oauth_state_claim_path,
     get_oauth_state_path,
+    get_refresh_lock_path,
 )
 from app.agents.openapi.models import (
     ApiToolsetCredentials,
@@ -26,12 +27,15 @@ from app.agents.openapi.models import (
 )
 from app.config.configuration_service import delete_config_or_raise
 from app.utils import error_class
+from app.utils.cluster_refresh_lock import cluster_refresh_lock
 from app.utils.concurrency import gather_with_concurrency
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from contextlib import AbstractAsyncContextManager
 
     from app.config.configuration_service import ConfigurationService
+    from app.utils.cluster_refresh_lock import HeldLock
 
 logger = logging.getLogger(__name__)
 
@@ -86,9 +90,15 @@ class ApiToolsetStore:
         if not await self._config.set_config(path, credentials.model_dump(by_alias=True, mode="json", exclude_none=True)):
             raise RuntimeError("The credentials could not be saved")
 
+    def refresh_lock(self, instance_id: str, owner_id: str) -> AbstractAsyncContextManager[HeldLock]:
+        """Held while one process renews the credential's OAuth token, so no two spend one refresh token."""
+        return cluster_refresh_lock(self._config, get_refresh_lock_path(instance_id, owner_id))
+
     async def delete_credentials(self, instance_id: str, owner_id: str) -> None:
-        """Raises when the credential may still be stored."""
-        await delete_config_or_raise(self._config, get_credentials_path(instance_id, owner_id))
+        """Raises when the credential may still be stored. Under the refresh lock, so a renewal that read it cannot store
+        it back after the delete."""
+        async with self.refresh_lock(instance_id, owner_id):
+            await delete_config_or_raise(self._config, get_credentials_path(instance_id, owner_id))
 
     async def remove_org(self, org_id: str) -> int:
         """Every toolset of a deleted org, with its credentials. Returns how many toolsets went."""
@@ -108,7 +118,9 @@ class ApiToolsetStore:
         """Every user's and the shared credential for one instance, the rest too when one fails; raises when any may
         still be stored."""
         keys = await self._config.list_keys_in_directory(get_credentials_prefix(instance_id))
-        await error_class.attempt_each(keys, lambda key: delete_config_or_raise(self._config, key), "credentials")
+        await error_class.attempt_each(
+            keys, lambda key: self.delete_credentials(instance_id, key.rsplit("/", 1)[-1]), "credentials",
+        )
 
     # -- OAuth app and sign-in state ----------------------------------------
 

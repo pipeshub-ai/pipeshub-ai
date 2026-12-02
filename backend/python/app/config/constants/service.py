@@ -30,6 +30,8 @@ class config_node_constants(Enum):
     STORAGE = "/services/storage"
     MIGRATIONS = "/services/migrations"
     DEPLOYMENT = "/services/deployment"
+    # The indexing service's weight-precision verdict; the Node health route reads it.
+    PRECISION_VERDICT = "/services/vectordb/precision_verdict"
     INHERITANCE = "/services/inheritance"
     # Generated and rotated by Node; only the durable agent harness worker reads it.
     AGENT_HARNESS_WORKER_CREDENTIAL = "/services/agentHarness/workerCredential"

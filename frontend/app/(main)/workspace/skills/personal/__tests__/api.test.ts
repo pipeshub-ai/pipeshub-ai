@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { AxiosError } from 'axios';
 import { apiClient } from '@/lib/api';
+import { processError } from '@/lib/api/api-error';
 import { SkillsApi, isCandidateGoneError, isSkillConflictError } from '../api';
 import type { SkillWritePayload } from '../types';
 
@@ -90,7 +92,10 @@ describe('SkillsApi', () => {
       const payload: SkillWritePayload = { name: 'ignored', description: 'd2', body: 'b2' };
       mockedPut.mockResolvedValueOnce({ data: { name: 'pdf-extractor' } });
       await SkillsApi.updateSkill('pdf-extractor', payload);
-      expect(mockedPut).toHaveBeenCalledWith(`${BASE_URL}/pdf-extractor`, payload, { headers: {} });
+      expect(mockedPut).toHaveBeenCalledWith(`${BASE_URL}/pdf-extractor`, payload, {
+        headers: {},
+        suppressErrorToast: isSkillConflictError,
+      });
     });
 
     it('sends If-Match when the caller supplies the last-seen updatedAt', async () => {
@@ -99,6 +104,7 @@ describe('SkillsApi', () => {
       await SkillsApi.updateSkill('pdf-extractor', payload, 1710000000000);
       expect(mockedPut).toHaveBeenCalledWith(`${BASE_URL}/pdf-extractor`, payload, {
         headers: { 'If-Match': '1710000000000' },
+        suppressErrorToast: isSkillConflictError,
       });
     });
 
@@ -130,6 +136,21 @@ describe('SkillsApi', () => {
           response: { status: 409, data: { detail: "Skill 'pdf-extractor' already exists" } },
         }),
       ).toBe(false);
+    });
+
+    it('reads the error apiClient actually rejects with', () => {
+      const rejected = (detail: unknown) =>
+        processError(
+          new AxiosError('Request failed', 'ERR_BAD_REQUEST', undefined, undefined, {
+            status: 409,
+            statusText: 'Conflict',
+            data: { detail },
+            headers: {},
+            config: {} as never,
+          }) as never,
+        );
+      expect(isSkillConflictError(rejected({ message: 'changed', currentUpdatedAt: 99 }))).toBe(true);
+      expect(isSkillConflictError(rejected("Skill 'pdf-extractor' already exists"))).toBe(false);
     });
 
     it('ignores non-409 failures', () => {

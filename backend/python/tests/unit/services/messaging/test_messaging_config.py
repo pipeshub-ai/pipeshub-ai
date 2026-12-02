@@ -291,7 +291,7 @@ class TestEmptyEnvVarsFallBackToDefaults:
             ("MAX_DELIVERY_ATTEMPTS", "max_delivery_attempts", 3),
             ("RECORD_PROCESSING_TIMEOUT", "record_processing_timeout", 1800.0),
             ("PDF_RECORD_PROCESSING_TIMEOUT", "pdf_record_processing_timeout", 5400.0),
-            ("SHUTDOWN_TASK_TIMEOUT", "shutdown_task_timeout", 240.0),
+            ("SHUTDOWN_TASK_TIMEOUT", "shutdown_task_timeout", 20.0),
         ],
     )
     def test_empty_string_is_treated_as_unset(

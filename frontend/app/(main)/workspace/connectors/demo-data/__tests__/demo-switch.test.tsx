@@ -14,6 +14,7 @@ import { DemoDataRemovalNotice } from '../components/demo-data-removal-notice';
 import type { Connector } from '../../types';
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     t: (key: string) => {
       let cur: unknown = en;

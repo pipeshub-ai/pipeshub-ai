@@ -180,6 +180,20 @@ export const OAuthScopes: Record<string, ScopeDefinition> = {
     requiresUserConsent: true,
   },
 
+  // Prompt Library
+  'prompt:read': {
+    name: 'prompt:read',
+    description: 'Read saved and published prompts',
+    category: 'Prompt Library',
+    requiresUserConsent: true,
+  },
+  'prompt:write': {
+    name: 'prompt:write',
+    description: 'Create and manage saved prompts',
+    category: 'Prompt Library',
+    requiresUserConsent: true,
+  },
+
   // MCP Servers
   'mcp:read': {
     name: 'mcp:read',
@@ -481,6 +495,7 @@ export const ScopeCategories = [
   'MCP Servers',
   'Toolsets',
   'Projects',
+  'Prompt Library',
   'Connectors',
   'Code',
   'Configuration',

@@ -287,7 +287,16 @@ class MessagingEnvConfig:
 
     @property
     def shutdown_task_timeout(self) -> float:
-        return _env_seconds("SHUTDOWN_TASK_TIMEOUT", 240.0)
+        """How long a stopping indexing consumer lets its in-flight records finish before it releases them.
+
+        The drain and the release (``RELEASE_TIMEOUT_S``) must end inside the process monitor's drain wait, so
+        every cut-short attempt is finished before Node stops, and that wait plus Node's inside the container's
+        stop grace (compose: 20 + 10 s in a 40 s wait, plus Node's 8 s in a 60 s grace). The rest of the teardown
+        (the lease renewer's stop, up to 10 s, then the lifespan) can run past the wait: indexing may exit about
+        41 s after the stop, and the connector's drain is then cut short, not the attempts. A deployment with a
+        longer grace may raise it: the monitor's wait follows it (Helm: 240 s in a 300 s grace).
+        """
+        return _env_seconds("SHUTDOWN_TASK_TIMEOUT", 20.0)
 
     @property
     def max_delivery_attempts(self) -> int:

@@ -465,7 +465,7 @@ async def _user_can_read_channel(
     from app.utils.chat_helpers import accessible_node_ids
     from app.utils.fetch_slack_thread import resolve_user_key, user_can_access_node
 
-    user_key = await resolve_user_key(graph_provider, user_id)
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return False
     try:

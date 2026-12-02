@@ -2285,7 +2285,7 @@ export class UserController {
       const org = await getOrgRepository().getLive(req.user.orgId as string);
       const user = await getUserRepository().getForEdit(req.user.orgId, id);
       if (!user) {
-        throw new UnauthorizedError('Error getting the user');
+        throw new NotFoundError('User not found');
       }
       if (user?.hasLoggedIn) {
         throw new BadRequestError('User has already accepted the invite');

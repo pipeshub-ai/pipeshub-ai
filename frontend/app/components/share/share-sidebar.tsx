@@ -8,6 +8,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { AlertDialog, Dialog, Flex, Box, Text, Button, IconButton, VisuallyHidden } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
+import { useUserStore } from '@/lib/store/user-store';
 import { useAuthStore } from '@/config';
 import { usePaginatedList } from '@/app/(main)/workspace/hooks/use-paginated-list';
 import { ShareCommonApi } from './api';
@@ -73,6 +74,10 @@ export function ShareSidebar({
   const { t } = useTranslation();
   const roleLabels = getShareRoleLabels(t);
   const currentUser = useAuthStore((s) => s.user);
+  // The auth store's user comes from GET /users/:id (a document keyed by `_id`), so its `id`
+  // can be empty. The profile's userId comes from the token and always names the signed-in user.
+  const profileUserId = useUserStore((s) => s.profile?.userId);
+  const currentUserId = profileUserId || currentUser?.id || null;
 
   // View toggle
   const [currentView, setCurrentView] = useState<'share' | 'create-team'>('share');
@@ -90,11 +95,17 @@ export function ShareSidebar({
   const [suggestedTeams, setSuggestedTeams] = useState<ShareTeam[]>([]);
   const [nonPaginatedUsers, setNonPaginatedUsers] = useState<ShareUser[]>([]);
   const [existingMembers, setExistingMembers] = useState<SharedMember[]>([]);
+  const [membersLoadFailed, setMembersLoadFailed] = useState(false);
   const membersScrollRef = useRef<HTMLDivElement>(null);
+  // Each members read gets a number; an older answer must not replace a newer list.
+  const membersRead = useRef(0);
 
   // Paginated mode: hook owns search, page, items. Idle when the sidebar is
   // closed or the adapter doesn't support pagination.
   const isPaginatedMode = !!adapter.getSharingUsersPaginated;
+  // Remove-only (canAdd false): no search or suggestions, so the people and team reads are skipped
+  // and the list of who has access shows as soon as it arrives.
+  const canAdd = adapter.canAdd !== false;
   const paginatedUsersFetcher = useCallback(
     async (search: string | undefined, page: number, limit: number) => {
       if (!adapter.getSharingUsersPaginated) return { items: [] as ShareUser[], totalCount: 0 };
@@ -106,7 +117,7 @@ export function ShareSidebar({
   const paginated = usePaginatedList<ShareUser>({
     fetcher: paginatedUsersFetcher,
     limit: USERS_PAGE_LIMIT,
-    enabled: open && isPaginatedMode,
+    enabled: open && isPaginatedMode && canAdd,
   });
 
   // Unified view: in paginated mode the hook is the source of truth; otherwise
@@ -176,37 +187,59 @@ export function ShareSidebar({
   // Fetch non-user data when sidebar opens (paginated users are handled by the hook)
   useEffect(() => {
     if (!open) return;
+    let stale = false;
+    const read = ++membersRead.current;
+    const latest = () => !stale && read === membersRead.current;
 
     const fetchData = async () => {
       setIsLoading(true);
+      setMembersLoadFailed(false);
+      setExistingMembers([]);
       try {
-        const promises: Promise<unknown>[] = [adapter.getSharedMembers()];
-        if (!isPaginatedMode) {
+        // Some adapters silence the global toast for this call, so the list itself has to say it failed.
+        // Stored as soon as they arrive, so a failed users or teams read does not hide them.
+        const members = adapter.getSharedMembers().then(
+          (list) => {
+            if (latest()) setExistingMembers(list);
+            return list;
+          },
+          (error) => {
+            if (latest()) setMembersLoadFailed(true);
+            throw error;
+          },
+        );
+        const promises: Promise<unknown>[] = [members];
+        const readsUsers = canAdd && !isPaginatedMode;
+        const readsTeams = canAdd && !!adapter.supportsTeams;
+        if (readsUsers) {
           promises.push(adapter.getSharingUsers ? adapter.getSharingUsers() : ShareCommonApi.getAllUsers());
         }
-        if (adapter.supportsTeams) {
+        if (readsTeams) {
           promises.push(ShareCommonApi.listUserTeams());
         }
 
         const results = await Promise.all(promises);
-        setExistingMembers(results[0] as SharedMember[]);
+        if (stale) return;
         let idx = 1;
-        if (!isPaginatedMode) {
+        if (readsUsers) {
           setNonPaginatedUsers(results[idx] as ShareUser[]);
           idx += 1;
         }
-        if (adapter.supportsTeams && results[idx]) {
+        if (readsTeams && results[idx]) {
           setSuggestedTeams(results[idx] as ShareTeam[]);
         }
       } catch {
-        // Error handling via global interceptor
+        // Users and teams errors are toasted by the global interceptor
       } finally {
-        setIsLoading(false);
+        if (!stale) setIsLoading(false);
       }
     };
 
     fetchData();
-  }, [open, adapter, isPaginatedMode]);
+    return () => {
+      stale = true;
+    };
+  }, [open, adapter, isPaginatedMode, canAdd]);
 
   // Infinite scroll handler — hook's loadMore is a no-op when not paginated
   const handleUsersScroll = useCallback(() => {
@@ -233,8 +266,10 @@ export function ShareSidebar({
 
   // Filtered suggested teams — teams always come from a single, non-paginated
   // endpoint, so filter client-side regardless of the user-list mode.
+  // Without permission to share, the sidebar only lists who has access so they can be removed.
+
   const filteredTeams = useMemo(() => {
-    if (!adapter.supportsTeams) return [];
+    if (!adapter.supportsTeams || !canAdd) return [];
     return suggestedTeams.filter((team) => {
       if (existingMemberIds.has(team.id)) return false;
       if (selectedIds.has(team.id)) return false;
@@ -242,20 +277,21 @@ export function ShareSidebar({
       const q = searchQueryInput.toLowerCase();
       return team.name.toLowerCase().includes(q);
     });
-  }, [suggestedTeams, existingMemberIds, selectedIds, searchQueryInput, adapter.supportsTeams]);
+  }, [suggestedTeams, existingMemberIds, selectedIds, searchQueryInput, adapter.supportsTeams, canAdd]);
 
   // Filtered suggested members — in paginated mode the server already filtered
   // by query, so only apply the exclusion rules (existing, selected, self).
   const filteredMembers = useMemo(() => {
+    if (!canAdd) return [];
     return allUsers.filter((user) => {
       if (existingMemberIds.has(user.id)) return false;
       if (selectedIds.has(user.id)) return false;
-      if (currentUser && user.id === currentUser.id) return false;
+      if (currentUserId && user.id === currentUserId) return false;
       if (isPaginatedMode || !searchQueryInput) return true;
       const q = searchQueryInput.toLowerCase();
       return user.name.toLowerCase().includes(q) || (user.email ?? '').toLowerCase().includes(q);
     });
-  }, [allUsers, existingMemberIds, selectedIds, currentUser, searchQueryInput, isPaginatedMode]);
+  }, [allUsers, existingMemberIds, selectedIds, currentUserId, searchQueryInput, isPaginatedMode, canAdd]);
 
   // Handle raw email typed by user
   const handleEmailSubmit = useCallback(
@@ -305,11 +341,23 @@ export function ShareSidebar({
         teamIds: selectedItems.filter((s) => s.type === 'team').map((s) => s.id),
         role: adapter.supportsRoles ? selectedRole : 'READER',
       };
+      const sharedFrom = membersRead.current;
       await adapter.share(submission);
 
-      // Refresh members
-      const updatedMembers = await adapter.getSharedMembers();
-      setExistingMembers(updatedMembers);
+      // Reopened for another item while the share ran: refreshing would replace that item's list with this one's.
+      if (sharedFrom === membersRead.current) {
+        const read = ++membersRead.current;
+        // It replaces any read still pending, so its failure is the one the list must show.
+        const updatedMembers = await adapter.getSharedMembers().catch((error) => {
+          if (read === membersRead.current) setMembersLoadFailed(true);
+          throw error;
+        });
+        // Reopened for another item while this ran: its list is not this one.
+        if (read === membersRead.current) {
+          setExistingMembers(updatedMembers);
+          setMembersLoadFailed(false);
+        }
+      }
 
       const names = selectedItems.map((s) => s.name).join(', ');
       toast.success(t('shareSidebar.accessShared'), { description: t('shareSidebar.sharedWith', { names }) });
@@ -590,6 +638,7 @@ export function ShareSidebar({
 
             {/* Search input */}
             <Box style={{ padding: '16px 16px 8px' }}>
+              {canAdd && (
               <ShareSearchInput
                 selections={selectedItems}
                 searchQuery={searchQueryInput}
@@ -606,6 +655,7 @@ export function ShareSidebar({
                 }
                 onEmailSubmit={handleEmailSubmit}
               />
+              )}
               {checkSelection && selectedItems.length > 0 && (
                 <Flex
                   direction="column"
@@ -688,7 +738,7 @@ export function ShareSidebar({
                 <>
                   {/* Suggested teams. Creating a team sits on this row, not in the
                       footer, so the footer keeps one secondary and one primary. */}
-                  {adapter.supportsTeams && (
+                  {adapter.supportsTeams && canAdd && (
                     <Flex
                       align="center"
                       justify={filteredTeams.length > 0 ? 'between' : 'end'}
@@ -785,6 +835,12 @@ export function ShareSidebar({
                     </>
                   )}
 
+                  {membersLoadFailed && (
+                    <Text size="2" role="alert" style={{ color: 'var(--red-11)', marginTop: 16, display: 'block' }}>
+                      {t('shareSidebar.membersLoadError')}
+                    </Text>
+                  )}
+
                   {/* Existing members */}
                   {existingMembers.length > 0 && (
                     <>
@@ -846,7 +902,8 @@ export function ShareSidebar({
                   )}
 
                   {/* Empty state */}
-                  {filteredTeams.length === 0 &&
+                  {!membersLoadFailed &&
+                    filteredTeams.length === 0 &&
                     filteredMembers.length === 0 &&
                     existingMembers.length === 0 && (
                       <Flex
@@ -880,9 +937,10 @@ export function ShareSidebar({
                 size="2"
                 onClick={() => onOpenChange(false)}
               >
-                {t('action.cancel')}
+                {canAdd ? t('action.cancel') : t('common.close')}
               </Button>
 
+              {canAdd && (
               <LoadingButton
                 variant="solid"
                 size="2"
@@ -893,6 +951,7 @@ export function ShareSidebar({
               >
                 {t('action.share')}
               </LoadingButton>
+              )}
             </Flex>
           </Flex>
         )}

@@ -1,11 +1,12 @@
 import React from 'react';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { render, cleanup, fireEvent } from '@testing-library/react';
+import { render, cleanup, fireEvent, act } from '@testing-library/react';
 
 const toastError = vi.fn(() => 'critical-toast');
 const toastUpdate = vi.fn();
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+const router = { push: vi.fn(), refresh: vi.fn() };
+vi.mock('next/navigation', () => ({ useRouter: () => router }));
 const translation = { t: (k: string) => k, i18n: { language: 'en-US' } };
 vi.mock('react-i18next', () => ({ useTranslation: () => translation }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
@@ -117,6 +118,59 @@ describe('the unreachable-server screen', () => {
 
     expect(logoutFromWorkspaceMenu).toHaveBeenCalledTimes(1);
     expect(logoutAndRedirect).not.toHaveBeenCalled();
+  });
+});
+
+describe('the reconnect loop', () => {
+  let answerRetry: () => void = () => undefined;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    healthState.retryServerConnection.mockReset();
+    healthState.retryServerConnection.mockImplementation(
+      () => new Promise<void>((resolve) => { answerRetry = resolve; }),
+    );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // A fresh element each time, so a rerender reads the changed store.
+  const gate = () => (
+    <HealthGate>
+      <div>body</div>
+    </HealthGate>
+  );
+
+  it('stops retrying once the server answers', async () => {
+    apiServerReachable = false;
+    const view = render(gate());
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(healthState.retryServerConnection).toHaveBeenCalledTimes(1);
+
+    // The retry reached the server: the store says so before the retry's promise settles.
+    apiServerReachable = true;
+    view.rerender(gate());
+    await act(async () => {
+      answerRetry();
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(healthState.retryServerConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry after it unmounts mid-retry', async () => {
+    apiServerReachable = false;
+    const view = render(gate());
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    view.unmount();
+    await act(async () => {
+      answerRetry();
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(healthState.retryServerConnection).toHaveBeenCalledTimes(1);
   });
 });
 

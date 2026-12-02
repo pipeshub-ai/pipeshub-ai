@@ -384,3 +384,18 @@ async def test_a_templates_listed_edit_and_delete_rights_are_what_the_writes_all
     for user in ("writer", "member"):
         assert await w.p.delete_agent_template("t2", user) is False, user
     assert await w.p.delete_agent_template("t2", "own") is True
+
+
+async def test_a_failed_template_read_answers_its_default_unless_asked(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    await template_world(w)
+    assert (await w.p.get_template("t1", "member", raise_on_error=True))["access_type"] == "TEAM"
+    assert await w.p.get_all_agent_templates("own", raise_on_error=True)
+
+    async def boom(*a: object, **k: object) -> None:
+        raise ConnectionError("down")
+    monkeypatch.setattr(w.p, "_q", boom)
+    assert await w.p.get_template("t1", "own") is None and await w.p.get_all_agent_templates("own") == []
+    with pytest.raises(ConnectionError):                    # a route asks for the failure: None would be a 404, [] "no templates"
+        await w.p.get_template("t1", "own", raise_on_error=True)
+    with pytest.raises(ConnectionError):
+        await w.p.get_all_agent_templates("own", raise_on_error=True)

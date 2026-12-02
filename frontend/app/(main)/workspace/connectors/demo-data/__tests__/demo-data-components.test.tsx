@@ -13,6 +13,7 @@ import { DemoDataRemovalNotice } from '../components/demo-data-removal-notice';
 import { findSampleAccounts, removeDemoData } from '../remove-demo-data';
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, string>) => {
       let cur: unknown = en;

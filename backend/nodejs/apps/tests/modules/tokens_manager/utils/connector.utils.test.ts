@@ -170,6 +170,16 @@ describe('tokens_manager/utils/connector.utils', () => {
       expect(retryAfterToSeconds(undefined, now)).to.be.undefined
     })
 
+    it('should forward the credential option: a 401 to a call with a token Node minted is a 502', () => {
+      const result = handleBackendError({ statusCode: 401, data: {}, message: '' }, 'test operation', {
+        credential: 'service',
+      })
+      expect(result).to.be.instanceOf(BadGatewayError)
+      expect(handleBackendError({ statusCode: 401, data: {}, message: '' }, 'test operation')).to.be.instanceOf(
+        UnauthorizedError,
+      )
+    })
+
     it('should return an already-mapped HTTP error unchanged', () => {
       const mapped = new ServiceUnavailableError('busy', { retryAfter: '5' })
       expect(handleBackendError(mapped, 'test operation')).to.equal(mapped)

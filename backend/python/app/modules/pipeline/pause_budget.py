@@ -282,6 +282,11 @@ def fail_reason(
     """The reason a revision ends FAILED by budget, as the record shows it. Never empty. ``waited_for`` names a dependency
     other than the model (only the wall limit applies to one: its pauses send nothing)."""
     what = f" ({provider})" if provider else ""
+    if verdict is Verdict.FAIL_WALL and waited_for == "model budget":
+        return (
+            f"The model budget was still spent after {limits.wall_seconds / 3600:g} h of waiting for it. "
+            "Raise it or wait for it to reset, then use Reindex failed to try again."
+        )
     if verdict is Verdict.FAIL_WALL and waited_for:
         return f"The {waited_for} was unavailable for {limits.wall_seconds / 3600:g} h. Use Reindex failed to try again."
     if verdict is Verdict.FAIL_WALL:

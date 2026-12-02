@@ -237,6 +237,7 @@ async def test_the_search_scope_is_exactly_what_the_per_record_check_admits(w: W
     await check(w, pg_db, seed, n=40, users=("uid-u1", "uid-u2", "uid-u3", "uid-nobody"))
 
 
+@pytest.mark.timeout(300)      # a world of 2,800 records per user, checked record by record: 70-90 s on a loaded host, past the default 30 s
 async def test_the_search_scope_of_apps_of_more_than_a_chunk_of_records_is_exactly_what_the_per_record_check_admits(w: World, pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
     whole: list[str] = []
     real = access_module.records_below_app
