@@ -7578,6 +7578,22 @@
     },
     "appLimited_other": "{{appName}}은(는) 작성자가 선택한 {{count}}개 항목 중 회원님이 볼 수 있는 항목만 볼 수 있습니다."
   },
+  "apiError": {
+    "cancelled": "요청이 취소되었습니다.",
+    "timedOut": "요청 시간이 초과되었습니다. 다시 시도해 주세요.",
+    "network": "네트워크 오류입니다. 연결을 확인해 주세요.",
+    "sessionExpired": "세션이 만료되었습니다. 다시 로그인해 주세요.",
+    "forbidden": "이 작업을 수행할 권한이 없습니다.",
+    "notFound": "요청한 리소스를 찾을 수 없습니다.",
+    "invalidRequest": "잘못된 요청입니다. 입력 내용을 확인해 주세요.",
+    "uploadTooLarge": "업로드가 너무 큽니다. 더 작은 파일이나 더 적은 수의 파일로 시도해 주세요.",
+    "conflict": "충돌이 발생했습니다. 다시 시도해 주세요.",
+    "busy": "PipesHub가 지금 사용량이 많습니다. 몇 초 후에 다시 시도해 주세요.",
+    "busyIn_other": "PipesHub가 지금 사용량이 많습니다. {{count}}초 후에 다시 시도해 주세요.",
+    "serverError": "서버 오류입니다. 나중에 다시 시도해 주세요.",
+    "unexpected": "예기치 않은 오류가 발생했습니다.",
+    "uploadFailed": "업로드가 완료되지 않았습니다. 다시 시도하고, 계속 실패하면 관리자에게 문의하세요."
+  },
   "errorToast": {
     "reconnecting": "다시 연결하는 중…",
     "reconnectingDescription": "지금은 세션을 확인할 수 없습니다. 로그인 상태는 유지됩니다. 몇 분 동안 다시 시도하고, 그 후에는 돌아오거나 다시 연결될 때 다시 시도합니다.",
@@ -7600,7 +7616,8 @@
     "serverErrorDescription": "서버에서 이 작업을 완료하지 못했습니다. 잠시 후 다시 시도하세요. 계속 발생하면 워크스페이스 관리자에게 문의하세요.",
     "timedOutDescription": "서버 응답 시간이 너무 오래 걸렸습니다. 다시 시도하세요.",
     "somethingWentWrongDescription": "작업이 완료되지 않았습니다. 다시 시도하세요. 계속 발생하면 워크스페이스 관리자에게 문의하세요.",
-    "serverBusyDescription": "잠시 기다린 후 다시 시도하세요."
+    "serverBusyDescription": "잠시 기다린 후 다시 시도하세요.",
+    "withReference": "{{message}} 참조: {{requestId}}"
   },
   "loading": {
     "default": "불러오는 중…",

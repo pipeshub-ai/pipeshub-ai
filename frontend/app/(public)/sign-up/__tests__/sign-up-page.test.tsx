@@ -68,6 +68,7 @@ vi.mock('react-i18next', () => ({
       return typeof cur === 'string' ? cur : key;
     },
   }),
+  initReactI18next: { type: '3rdParty', init: () => undefined },
 }));
 
 import SignUpPage from '../signUpPage';
