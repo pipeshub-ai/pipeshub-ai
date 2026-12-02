@@ -263,6 +263,8 @@ A `run_sync()` that fits the platform:
 
 Keep memory bounded: process page by page, write batch by batch, and do not hold the whole source in a list.
 
+`run_sync_task` runs `run_sync()` and takes an optional `on_finished` hook. The hook is for the code that starts the run, not for connectors. It is awaited once, after the run ends and before `_finalize` writes IDLE, releases the lease and reissues a pending resync, so all three see what the hook records. It receives `None` after a run that succeeded. Otherwise it receives the skip code, `"sync failed"`, or why a stopped run stopped: `"lease_lost"`, `"requested"`, `"shutdown"` or `"cancelled"`. An exception from the hook is logged and the run still ends.
+
 ### Placeholders and filters
 
 When a record names a parent the sync has not written (because it comes later, or a filter excluded it), the processor creates a restricted placeholder. Filling placeholders is the connector's job: after the main pass, list them with `get_placeholder_records(connector_id, record_group_id=None)`, fetch the real parents, and write them. Keep a placeholder when its fetch fails. Do not fetch parents from containers the admin's filters exclude. Jira Cloud ("placeholder sweep", with a depth cap) and Confluence Cloud are the references.
