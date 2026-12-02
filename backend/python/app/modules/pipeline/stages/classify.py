@@ -119,7 +119,9 @@ class ClassifyStage:
             {
                 "model": await io.model_identity(job.org_id),
                 "prompt": CLASSIFY_PROMPT_VERSION,
-                # The list the prompt offers: an org with none gets the defaults (DocumentExtraction), so seeding them changes nothing.
+                # The list the prompt offers: an org with none gets the defaults (DocumentExtraction), so seeding them leaves an org's
+                # digest as it is. A digest stored before this hashed the empty list, so such a record is classified once more on its
+                # next reindex.
                 "departments": sorted(await io.departments(job.org_id) or [d.value for d in DepartmentNames]),
                 **(await io.classify_config(job)),
             },

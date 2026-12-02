@@ -106,8 +106,9 @@ class TestFingerprint:
 
     @pytest.mark.asyncio
     async def test_an_org_without_departments_has_the_digest_of_the_defaults_it_is_offered(self) -> None:
-        """Seeding the default departments into an org that had none (PostgreSQL) must not reclassify its records: the prompt offered the
-        same defaults before."""
+        """Seeding the default departments into an org that had none (PostgreSQL) leaves the org's digest as it is: the prompt offered the
+        same defaults before. A digest stored by an earlier build hashed the empty list, so a record classified then is classified once
+        more on its next reindex."""
         from app.config.constants.arangodb import DepartmentNames
 
         unseeded, seeded = _IO(), _IO()
