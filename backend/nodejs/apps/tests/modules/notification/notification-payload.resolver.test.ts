@@ -4,6 +4,7 @@ import mongoose from 'mongoose';
 import {
   buildNotificationDocForUser,
   getLegacyAssignedToUserIds,
+  objectInText,
   toBrokerMessage,
 } from '../../../src/modules/notification/utils/notification-payload.resolver';
 
@@ -93,6 +94,44 @@ describe('notification/notification-payload.resolver', () => {
       });
       const ids = getLegacyAssignedToUserIds(event!);
       expect(ids.map((id) => id)).to.have.members([user1, user2]);
+    });
+  });
+  describe('outbox events', () => {
+    const user = new mongoose.Types.ObjectId();
+    const outboxEvent = {
+      orgId,
+      type: 'chat.activity',
+      recipientUserIds: [user.toString()],
+      dedupeKey: 'chat.activity:s1:u1',
+      emailIntent: { template: 'chatShared', actorName: 'Ada', orgName: 'Acme', accessLevel: 'read' },
+      payload: { sessionId: 's1' },
+    };
+
+    it('reads a JSON string only as the object it holds: the consumer opens that through the envelope check first', () => {
+      expect(objectInText(JSON.stringify(outboxEvent))).to.deep.equal(outboxEvent);
+      expect(toBrokerMessage(objectInText(JSON.stringify(outboxEvent)))).to.deep.equal(outboxEvent);
+      // text is never a message by itself, so nothing reads it before its signature is checked
+      expect(toBrokerMessage(JSON.stringify(outboxEvent))).to.be.null;
+    });
+
+    it('finds no object in a string that is not a JSON object, nor in a value that is not text', () => {
+      expect(objectInText('{broken')).to.be.undefined;
+      expect(objectInText('"text"')).to.be.undefined;
+      expect(objectInText('[1,2]')).to.be.undefined;
+      expect(objectInText('null')).to.be.undefined;
+      expect(objectInText(outboxEvent)).to.be.undefined;
+    });
+
+    it('rejects a JSON string with an invalid org or type', () => {
+      expect(toBrokerMessage(objectInText(JSON.stringify({ orgId: 'bad', type: 'x' })))).to.be.null;
+      expect(toBrokerMessage(objectInText(JSON.stringify({ orgId })))).to.be.null;
+    });
+
+    it('keeps dedupeKey on the stored doc but drops emailIntent', () => {
+      const event = toBrokerMessage(objectInText(JSON.stringify(outboxEvent)));
+      const doc = buildNotificationDocForUser(event!, String(user));
+      expect(doc).to.include({ dedupeKey: 'chat.activity:s1:u1' });
+      expect(doc).to.not.have.any.keys('emailIntent', 'recipientUserIds', 'recipientRoles');
     });
   });
 });

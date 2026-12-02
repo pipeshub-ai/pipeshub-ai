@@ -13,6 +13,8 @@ import {
   LargePayloadError,
   UnsupportedMediaTypeError,
 } from '../errors/http.errors';
+import { DomainHttpError } from '../errors/domain-http.error';
+import { publicFieldErrors } from '../utils/field-errors';
 import { isClientSafeError, isReaderWritten } from '../errors/reader-friendly';
 import { jsonResponse } from '../utils/error.middleware.utils';
 import { DROPPED_KEYS } from '../utils/dropped-keys';
@@ -122,6 +124,8 @@ const omitAccessNotices = (
   const { accessNotices: _sent, ...rest } = metadata;
   return rest;
 };
+
+const MAX_RELAYED_REASON_CHARS = 300;
 
 export class ErrorMiddleware {
   private static logger = Logger.getInstance({ service: 'ErrorMiddleware' });
@@ -301,6 +305,17 @@ export class ErrorMiddleware {
       REASON_CODE_PATTERN.test(reasonCode)
         ? reasonCode
         : undefined;
+    const fieldErrors = isInternalPlumbing
+      ? undefined
+      : publicFieldErrors(error);
+
+    // The reason another service gave in words (a model check's "budget exceeded: ..."): text written to be read, already
+    // masked where it was made, capped here. Never for a failure whose details describe our internals.
+    const reason: unknown = error.metadata?.reason;
+    const relayedReason =
+      !isInternalPlumbing && typeof reason === 'string' && reason.trim() !== ''
+        ? reason.slice(0, MAX_RELAYED_REASON_CHARS)
+        : undefined;
 
     const errorResponse = {
       error: {
@@ -309,7 +324,14 @@ export class ErrorMiddleware {
           ? INFRASTRUCTURE_FAILURE_MESSAGE
           : error.message,
         ...(relayedCode && { reasonCode: relayedCode }),
+        ...(relayedReason && { reason: relayedReason }),
         ...(requestId && { requestId }),
+        // Which input each problem belongs to, so a form can mark the field
+        // instead of showing the sentence as a toast.
+        ...(fieldErrors && { fieldErrors }),
+        ...(error instanceof DomainHttpError &&
+          error.publicDetails &&
+          !isInternalPlumbing && { details: error.publicDetails }),
         // Only include metadata in development, and never for a failure whose
         // details describe our internals.
         // The access notices are sent at the top level; left out here, the sanitizer would meet the same array twice and

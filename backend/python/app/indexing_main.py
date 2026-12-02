@@ -183,13 +183,6 @@ _T = TypeVar("_T")
 class CoordinationRunner(Protocol):
     def __call__(self, coro: Awaitable[_T]) -> Awaitable[_T]: ...
 
-# def handle_sigterm(signum, frame) -> None:
-#     print(f"Received signal {signum}, {frame} shutting down gracefully")
-#     sys.exit(0)
-
-# signal.signal(signal.SIGTERM, handle_sigterm)
-# signal.signal(signal.SIGINT, handle_sigterm)
-
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
 
@@ -2600,14 +2593,20 @@ async def _stop_consumers_then_shared_resources(
     tracker and retry producer. A consumer that is still stopping renews leases,
     counts deliveries and re-queues through them, so none may close before the
     last consumer has stopped.
+
+    The consumers stop together: each drains for up to SHUTDOWN_TASK_TIMEOUT, and
+    one after another their drains would outlast the process monitor's wait, so
+    the records still running would be killed and counted as crashes.
     """
-    for item in consumers:
-        name, consumer = item[0], item[1]
-        try:
-            await consumer.stop()
+    results = await asyncio.gather(*(item[1].stop() for item in consumers), return_exceptions=True)
+    for item, result in zip(consumers, results, strict=True):
+        name = item[0]
+        if isinstance(result, Exception):
+            logger.error("❌ Error stopping %s consumer%s: %s", name, during, result)
+        elif isinstance(result, BaseException):
+            raise result
+        else:
             logger.info("✅ %s message consumer stopped%s", str(name).title(), during)
-        except Exception as exc:
-            logger.error("❌ Error stopping %s consumer%s: %s", name, during, exc)
 
     # Injected into the consumers but owned by start_kafka_consumers: consumer.stop()
     # does not close them (that broke restart).
@@ -3281,6 +3280,54 @@ async def stop_kafka_consumers(container: IndexingAppContainer, *, close_worker_
     if hasattr(container, 'kafka_consumers'):
         container.kafka_consumers = []
 
+def _reports_vector_memory(app: FastAPI) -> bool:
+    """One worker process reports the vector store's memory: the only one, or the holder of cell 0."""
+    if _indexing_worker_count() <= 1:
+        return True
+    claim = getattr(app.state, "cell_claim", None)
+    return claim is not None and claim.index == 0
+
+
+def _start_vector_memory_guardrail(app: FastAPI, app_container: IndexingAppContainer, logger: logging.Logger) -> None:
+    """Report the vector store's search working set against its memory at start and every interval.
+
+    Indexing is where the index grows, so its log is where the warning belongs. The
+    reports use their own client on this loop: the consumers' may live on the worker loop.
+    """
+    from app.services.vector_db.layout_autotune.autotuner import LayoutAutotuner
+    from app.services.vector_db.layout_autotune.rebuild_gate import SharedRebuildGate
+    from app.services.vector_db.memory_guardrail import (
+        check_interval_s,
+        run_memory_guardrail,
+    )
+    from app.services.vector_db.vector_db_provider_factory import (
+        VectorDBProviderFactory,
+    )
+
+    app.state.vector_memory_task = None
+    interval_s = check_interval_s()
+    if interval_s is None:
+        return
+    config_service = app_container.config_service()
+
+    async def make_provider() -> Any:  # noqa: ANN401 - IVectorDBService, imported lazily
+        return await VectorDBProviderFactory.create_provider(logger=logger, config_service=config_service)
+
+    app.state.vector_memory_task = spawn_detached(
+        run_memory_guardrail(
+            make_provider,
+            logger=logger,
+            store=os.getenv("VECTOR_DB_TYPE", "qdrant").lower().strip() or "qdrant",
+            interval_s=interval_s,
+            should_run=lambda: _reports_vector_memory(app),
+            # A short report moves the layout one step toward fitting (docs/deployment/vector-storage-autotune.md).
+            # The rebuild claim is shared, since every indexing pod runs this.
+            observers=(LayoutAutotuner(logger, rebuild_gate=SharedRebuildGate(config_service)),),
+        ),
+        name="vector-db-memory",
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Lifespan context manager for FastAPI"""
@@ -3369,6 +3416,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.services.permissions.wiring import register_viewer_scope_version
 
     await register_viewer_scope_version(app_container.config_service(), logger)
+    from app.services.permissions.wiring import register_permission_epochs
+
+    await register_permission_epochs(app_container.config_service(), logger)
     from app.services.permissions.wiring import register_scope_generation
 
     await register_scope_generation(app_container.config_service(), logger)
@@ -3441,6 +3491,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
 
     app.state.pdf_page_limit_audit_task = spawn_detached(run_pdf_page_limit_audit_once(app_container, graph_provider))
+    _start_vector_memory_guardrail(app, app_container, logger)
 
     # On every store, not only Neo4j: on the loop records are indexed on, beside the
     # consumers whose slot use (process-wide, see LLMGateway) it yields to. The class-units
@@ -3477,6 +3528,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             raise
         except Exception as e:
             logger.warning(f"❌ Error stopping telemetry pusher: {e}")
+
+    vector_memory_task = getattr(app.state, "vector_memory_task", None)
+    if vector_memory_task:
+        vector_memory_task.cancel()
+        try:
+            await vector_memory_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"Error during vector memory guardrail shutdown: {str(e)}")
 
     # Cancel background recovery if it's still running.
     recovery_task = getattr(app.state, "recovery_task", None)

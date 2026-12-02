@@ -16,15 +16,21 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
+import shutil
+import ssl
+import tempfile
 import types
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import httpx
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.content_cache.content_fetch import GitRemote
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -32,10 +38,12 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.sync import sync_runner
 from app.connectors.sources.github_teams import runtime as runtime_module
 from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
+from app.connectors.sources.github_teams.git_sync import GitSync
 from app.sources.client.github import github as client_module
 from app.sources.external.github import github_async as ds_module
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.github_teams.sim import spec as gh_spec
+from tests.integration.github_teams.sim.gitmirror import GitMirror
 from tests.integration.github_teams.sim.model import (
     Behaviour,
     Issue,
@@ -50,6 +58,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.git_host import GitHttpHost, https_pki
 
 if TYPE_CHECKING:
     from app.models.entities import Record
@@ -132,7 +141,7 @@ class ConfigService:
         self.config = config
         self.platform: dict[str, Any] = {}
         self.fail_reads = 0  # the next N reads of the connector config raise
-        self.values: dict[str, Any] = {}  # every other key written (the listed-authenticators marker)
+        self.store: dict[str, Any] = {}  # every other key (the learned rates, the owed-calls ledger)
 
     async def get_config(self, path: str, default: Any = None, **_: Any) -> Any:  # noqa: ANN401
         if path == f"/services/connectors/{self.connector_id}/config":
@@ -142,16 +151,23 @@ class ConfigService:
             return json.loads(json.dumps(self.config))
         if path == "/services/platform/settings":
             return self.platform or default
-        return self.values.get(path, default)
+        return self.store.get(path, default)
 
-    async def create_config_if_absent(self, path: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
-        if path in self.values:
-            return False
-        self.values[path] = value
+    async def set_config(self, path: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
+        self.store[path] = json.loads(json.dumps(value))
         return True
 
+    async def create_config_if_absent(self, path: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
+        if path in self.store:
+            return False
+        self.store[path] = json.loads(json.dumps(value))
+        return True
+
+    async def delete_config(self, path: str) -> bool:
+        return self.store.pop(path, None) is not None
+
     async def list_keys_in_directory(self, directory: str) -> list[str]:
-        return [k for k in self.values if k.startswith(directory)]
+        return [key for key in self.store if key.startswith(directory)]
 
 
 class LogCapture(logging.Handler):
@@ -229,10 +245,12 @@ class World:
 
     @classmethod
     async def create(cls, backend: str, monkeypatch: Any, *, behaviour: Behaviour | None = None,  # noqa: ANN401
-                     soft_delete: bool = False) -> "World":
+                     soft_delete: bool = False, git_mode: bool = False) -> "World":
         graph = await connect(backend, monkeypatch)
         world = cls(backend, graph, GitHub(behaviour))
         world.soft_delete = soft_delete
+        if git_mode:
+            await world._start_git_host(monkeypatch)
         await world.api.start()
         world._patch(monkeypatch)
         now = get_epoch_timestamp_in_ms()
@@ -246,6 +264,28 @@ class World:
               "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.APPS.value)
         await world.add_pipeshub_user(world.creator_email, user_id=world.creator_id)
         return world
+
+    async def _start_git_host(self, monkeypatch: Any) -> None:  # noqa: ANN401
+        """Serve the simulator's repositories over smart HTTP (TLS, loopback) and make the connector's git mode read them: every
+        commit the simulator makes is also a real commit, and the connector's ``GitSync`` is pointed at this host."""
+        self.git_root = Path(tempfile.mkdtemp(prefix="s8a-sim-", dir=os.environ.get("TMPDIR") or None))
+        self.gh.git_mirror = GitMirror(self.git_root / "srv")
+        ca, cert, key = https_pki(["localhost"])
+        for name, text in (("ca", ca), ("cert", cert), ("key", key)):
+            (self.git_root / f"{name}.pem").write_text(text)
+        tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        tls.load_cert_chain(str(self.git_root / "cert.pem"), str(self.git_root / "key.pem"))
+        self.git_host = GitHttpHost(self.git_root / "srv")
+        await self.git_host.start("127.0.0.1", tls=tls)
+
+    def _use_git_mode(self, connector: GitHubTeamsConnector) -> None:
+        repos = connector.repos
+        root = self.git_root
+        repos.git = GitSync(
+            repos, cache_root=root / "cache", scratch_root=root / "scratch", ca_file=str(root / "ca.pem"),
+            remote_for=lambda r: GitRemote(f"https://localhost:{self.git_host.port}/{r.full_name}.git", self.gh.sync_token.value),
+            environ={"GITHUB_FULL_SYNC_CONTENT_SOURCE": "git"},
+        )
 
     def _patch(self, monkeypatch: Any) -> None:  # noqa: ANN401
         world, gh = self, self.gh
@@ -381,6 +421,15 @@ class World:
         connector = GitHubTeamsConnector(self.logger, self.processor, self.store, self.config_service,
                                          self.connector_id, "team", self.creator_id)
         assert await connector.init() is True, self.logs.text()[-2000:]
+        if getattr(self, "git_host", None) is not None:
+            self._use_git_mode(connector)
+        # Whatever the mode, the connector's git is the guard (loopback only, violations recorded).
+        if getattr(self, "guard_git", None):
+            connector.repos.git.git_bin = self.guard_git
+        if getattr(self, "git_host", None) is None:
+            # Without a git host of its own the connector's git mode must stay off: it would fetch from the real github.com
+            # (with the simulator's token) and the outcome would depend on the internet. Per-file REST is the simulator's.
+            connector.repos.git.mode = "api"
         self.connector = connector
         return connector
 
@@ -666,6 +715,9 @@ class World:
             with contextlib.suppress(Exception):
                 await self.connector.cleanup()
         await self.api.stop()
+        if getattr(self, "git_host", None) is not None:
+            await self.git_host.stop()
+            shutil.rmtree(self.git_root, ignore_errors=True)
         try:
             await remove_owned(self.graph, self.org_id, self.connector_id)
         finally:

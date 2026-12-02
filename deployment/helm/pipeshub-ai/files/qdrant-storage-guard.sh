@@ -65,11 +65,13 @@ qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\(
 # install.sh runs this same function in its upgrade probe (QDRANT_ROCKSDB_STATE); the installer tests keep it equal.
 rocksdb_state() {
   [ -d "$storage/collections" ] || { echo none; return 0; }
-  sst="$(find "$storage/collections" -path '*/segments/*' -name '*.sst' -print)" || return 2
+  # With $scan_timeout set, each scan runs under timeout, which ends its whole process group (the nested finds too), so
+  # a hung scan fails ("could not inspect") instead of holding the caller for ever. Unset, the scans run as they are.
+  sst="$(${scan_timeout:+timeout "$scan_timeout"} find "$storage/collections" -path '*/segments/*' -name '*.sst' -print)" || return 2
   [ -z "$sst" ] || { echo data; return 0; }
   # Each MANIFEST's directory is scanned with its path passed whole (a collection name may hold a newline). With -exec
   # ... {} + find's own status fails when any scan it runs fails, so a failed scan is "could not inspect", never "none".
-  logs="$(find "$storage/collections" -path '*/segments/*' -name 'MANIFEST-*' -exec sh -c '
+  logs="$(${scan_timeout:+timeout "$scan_timeout"} find "$storage/collections" -path '*/segments/*' -name 'MANIFEST-*' -exec sh -c '
     for manifest do find "${manifest%/*}" -maxdepth 1 -name "[0-9]*.log" -size +0c -print || exit 1; done' sh {} +)" || return 2
   if [ -z "$logs" ]; then echo none; else echo data; fi
 }
@@ -96,7 +98,13 @@ drain_now() {
 # scan has recorded the drain. One scan at a time (a lock the scan holds); a probe that finds one running starts none.
 drain_in_background() {
   command -v flock >/dev/null 2>&1 || return 1
-  ( flock -n 7 || exit 0; drain_now "$1" ) 7>>"$drain_lock" </dev/null >/dev/null 2>&1 &
+  # Bounded (PIPESHUB_QDRANT_DRAIN_SCAN_SECS, 1800 by default): a scan that hangs is ended, records no drain and releases
+  # the lock, so a later probe starts it again instead of the pod staying not ready behind a lock nobody gives back.
+  (
+    flock -n 7 || exit 0
+    if command -v timeout >/dev/null 2>&1; then scan_timeout="${PIPESHUB_QDRANT_DRAIN_SCAN_SECS:-1800}"; fi
+    drain_now "$1"
+  ) 7>>"$drain_lock" </dev/null >/dev/null 2>&1 &
 }
 
 # Records that the release this Qdrant runs (the argument, else ./qdrant --version) finished opening the volume, once
