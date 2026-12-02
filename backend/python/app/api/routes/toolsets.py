@@ -59,6 +59,7 @@ from app.core.org_context import current_org_id, org_of
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthConfig,
     OAuthProvider,
+    read_oauth_app_list,
     read_oauth_config,
 )
 from app.connectors.core.constants import AuthFieldKeys
@@ -446,6 +447,8 @@ async def _save_org_instances(
     removed = before.keys() - after.keys()
     changed = [i for key, i in after.items() if before.get(key) != i]
 
+    tried: list[list[dict[str, Any]]] = []
+
     def replay(current: Any) -> list[dict[str, Any]]:  # noqa: ANN401
         rows = [i for i in _validate_list(value=current, field_name="toolset instances")
                 if not (org_of(i) == org_id and i.get("_id") in removed)]
@@ -458,9 +461,18 @@ async def _save_org_instances(
                 raise ConfigConflict(path)
             else:
                 rows.append(instance)
+        tried.append(rows)
         return rows
 
-    await config_service.update_config(path, replay, default=[])
+    try:
+        await config_service.update_config(path, replay, default=[])
+    except ConfigStoreUnavailable:
+        if not tried:
+            raise  # the read failed: nothing was written
+        # A write whose answer was lost may still have landed: a fresh read decides (it raises when the store is down).
+        stored = await config_service.get_config(path, use_cache=False, keep_in_cache=False, raise_on_error=True)
+        if stored != tried[-1]:
+            raise
 
 
 def _get_oauth_config_resolver(request: Request) -> Any | None:
@@ -896,8 +908,8 @@ async def _get_oauth_configs_for_type(
         if for_save:
             configs = await read_for_save(config_service, path, default=[], use_cache=False)
         else:
-            # A store that can't be reached is a 503, never "no apps".
-            configs = await await_or_503(config_service.get_config(path, default=[], use_cache=False, raise_on_error=True))
+            # A store that can't be reached is a 503, never "no apps"; one that cannot be decrypted too (SecretUnavailable).
+            configs = await await_or_503(read_oauth_app_list(config_service, path))
         return configs if isinstance(configs, list) else []
     except SecretUnavailable:
         raise

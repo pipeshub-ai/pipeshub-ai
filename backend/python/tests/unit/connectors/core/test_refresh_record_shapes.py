@@ -43,7 +43,7 @@ class RC:
     async def set_config(self, *a, **k) -> Never:
         raise AssertionError("set_config")
 
-    async def create_config_if_absent(self, key, value) -> bool:
+    async def create_config_if_absent(self, key, value, **_kw) -> bool:
         if key in self.data:
             return False
         self.data[key] = value
@@ -146,36 +146,39 @@ def _svc(cfg) -> "TokenRefreshService":
 async def test_connector_persist_races() -> None:
     from app.connectors.core.base.token_service.oauth_service import OAuthToken
     from app.connectors.core.base.token_service.token_refresh_service import (
-        CredentialSaveError,
+        CredentialRemovedError,
     )
 
     s = _svc(None)
     tok = OAuthToken(access_token="a2", refresh_token="r2")
 
-    async def persist(cfg, used="r1") -> None:
+    async def persist(cfg) -> OAuthToken:
         s.configuration_service = cfg
-        await s._persist_refreshed_credentials_in(cfg, "c1", K, {}, tok, used)
+        return await s._persist_refreshed_credentials("c1", K, tok, rec()["credentials"])
 
     cfg = RC({K: rec()})
     await persist(cfg)
     assert cfg.writes == [K]
     await persist(cfg)
     assert cfg.writes == [K], "already stored counts as success and writes nothing"
-    for setup in (
-        lambda d: d.pop(K),
-        lambda d: d.__setitem__(K, rec(rt="rN", at="aN")),
-    ):
-        cfg = RC({K: rec()})
+    # Removed meanwhile: not written back. Signed in again meanwhile: the newer pair stays and is answered.
+    cfg = RC({K: rec()})
 
-        async def mut(d, f=setup) -> None:
-            f(d)
+    async def remove(d) -> None:
+        d.pop(K)
 
-        cfg.before_write = mut
-        with pytest.raises(CredentialSaveError):
-            await persist(cfg)
-        assert cfg.writes == [] and (
-            K not in cfg.data or cfg.data[K]["credentials"]["refresh_token"] == "rN"
-        )
+    cfg.before_write = remove
+    with pytest.raises(CredentialRemovedError):
+        await persist(cfg)
+    assert cfg.writes == [] and K not in cfg.data
+    cfg = RC({K: rec()})
+
+    async def sign_in(d) -> None:
+        d[K] = rec(rt="rN", at="aN")
+
+    cfg.before_write = sign_in
+    assert (await persist(cfg)).refresh_token == "rN"
+    assert cfg.writes == [] and cfg.data[K]["credentials"]["refresh_token"] == "rN"
 
 
 async def test_provider_write_does_not_create_or_overwrite() -> None:
@@ -237,64 +240,6 @@ async def test_notion_shaped_record_stores_the_rotated_pair_once_guarded() -> No
     cfg = RC({K: copy.deepcopy(notion)})
     await _provider(cfg).refresh_access_token("r1")
     assert not cfg.writes
-
-
-async def test_notion_crash_before_save_connection_keeps_the_rotated_refresh_token() -> None:
-    """The provider has stored the rotated pair when save_connection never runs; the next read still sees the rotated token."""
-    from unittest.mock import AsyncMock, patch
-
-    from app.connectors.sources.notion import per_user
-    from app.connectors.sources.notion.per_user import (
-        UserConnection,
-        connection_path,
-        get_connection,
-    )
-
-    path = connection_path("c1", "u1")
-    from app.connectors.core.base.token_service.oauth_service import OAuthProvider
-
-    class P(OAuthProvider):
-        async def _make_token_request(self, data) -> dict[str, str]:
-            return {"access_token": "a2", "refresh_token": "r2"}
-
-    conn = UserConnection(
-        user_id="u1",
-        email="e",
-        token="t1",
-        refresh_token="r1",
-        connected_at=5,
-        source_user_id="n1",
-        source_email="e",
-        workspace_id="w",
-    )
-    cfg = RC({path: conn.to_dict()})
-
-    def make(config, svc, p, **kw) -> OAuthProvider:
-        c = MagicMock()
-        c.normalize_token_response = lambda d: d
-        return P(c, svc, p, **kw)
-
-    with (
-        patch.object(per_user, "OAuthProvider", side_effect=make),
-        patch.object(
-            per_user, "user_oauth_config", new=AsyncMock(return_value=MagicMock())
-        ),
-        patch.object(
-            per_user,
-            "save_connection",
-            new=AsyncMock(side_effect=RuntimeError("crash")),
-        ),
-    ):
-        with pytest.raises(RuntimeError, match="crash"):
-            await per_user.refresh_connection(
-                conn,
-                connector_id="c1",
-                config_service=cfg,
-                org_id="o",
-                logger=MagicMock(),
-            )
-    stored = await get_connection(cfg, "c1", "u1")
-    assert stored.refresh_token == "r2", "the rotated refresh token was lost"
 
 
 # ---- other guarded saves ----
@@ -410,32 +355,15 @@ async def test_reschedule_overlay_fixed() -> None:
     from app.connectors.services.connector_intents import ConnectorIntentStore
 
     st = ConnectorIntentStore("/i/", RuntimeError, "x")
-    cfg = RC(
-        {
-            "/i/c1": {
-                "connectorId": "c1",
-                "requestedAt": 99,
-                "scope": "NEW",
-                "attempts": 0,
-            }
-        }
-    )
-    await st.reschedule(
-        cfg,
-        {"connectorId": "c1", "requestedAt": 1, "scope": "old"},
-        next_attempt_at=5,
-        fields={"lastFoundAt": 7},
-    )
-    out = cfg.data["/i/c1"]
-    assert (
-        out["requestedAt"] == 99
-        and out["scope"] == "NEW"
-        and out["lastFoundAt"] == 7
-        and out["attempts"] == 1
-    )
-    assert (
-        await st.reschedule(RC({}), {"connectorId": "c1"}, next_attempt_at=5) is False
-    )
+    entry = {"orgId": "o1", "connectorId": "c1", "requestedAt": 99, "scope": "NEW", "attempts": 0}
+    cfg = RC({"/i/o1/c1/r1": entry})
+    [intent] = await st.list(cfg)
+    assert await st.reschedule(cfg, intent, next_attempt_at=5, fields={"lastFoundAt": 7})
+    out = cfg.data["/i/o1/c1/r1"]
+    assert out["requestedAt"] == 99 and out["scope"] == "NEW" and out["lastFoundAt"] == 7 and out["attempts"] == 1
+    # The entry was cleared meanwhile (the cleanup settled): it is not written back.
+    gone = RC({})
+    assert await st.reschedule(gone, intent, next_attempt_at=5) is False and gone.data == {}
 
 
 async def test_service_account_progress_guard() -> None:

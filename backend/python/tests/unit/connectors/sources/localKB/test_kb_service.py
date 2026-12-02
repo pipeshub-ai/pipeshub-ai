@@ -1050,8 +1050,6 @@ class TestDeleteKBStorageCleanup:
         )
 
         helper = self._helper(StorageReleaseResult(completed=False, failed=1))
-        # The release intent as stored: a failed release counts its attempt on the intent that is there now.
-        mock_config_service.get_config = AsyncMock(return_value={"orgId": "org1", "connectorId": "kb1"})
 
         await self._cleanup(service, helper)
 

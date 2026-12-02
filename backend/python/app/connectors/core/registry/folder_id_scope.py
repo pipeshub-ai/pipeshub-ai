@@ -468,7 +468,7 @@ async def apply_scope(
     applied = await _read_applied(config_service, connector_id, filter_key)
     if applied == key:
         return None
-    if applied is not None and not await config_service.update_config(path, lambda _current: {"applied": None}, keep_in_cache=False):
+    if applied is not None and not await _saved(config_service, path, {"applied": None}):
         raise FilterSettingsUnavailableError(
             f"The folder filter connector {connector_id} last applied could not be cleared"
         )

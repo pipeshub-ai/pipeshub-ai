@@ -677,8 +677,6 @@ class TestHandleDelete:
         self, service, mock_container,
     ):
         config = mock_container.config_service.return_value
-        # The release intent as stored: a failed release counts its attempt on the intent that is there now.
-        config.get_config = AsyncMock(return_value={"orgId": "org1", "connectorId": "c1"})
         service.graph_provider.delete_connector_instance = AsyncMock(return_value={"success": True})
 
         assert await self._delete_with_helper(service, self._helper([], completed=False)) is True

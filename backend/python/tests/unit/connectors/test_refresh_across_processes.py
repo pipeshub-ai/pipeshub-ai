@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 from app.agents.mcp.models import OAuthTokens
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -58,6 +59,9 @@ class _SharedConfig:
 
     async def list_keys_in_directory(self, prefix: str) -> list[str]:
         return [key for key in list(self._data.keys()) if key.startswith(prefix)]
+
+
+bridge_cas_class(_SharedConfig)  # update_config as the store's read-then-write, under the refresh lock
 
 
 class _World:
@@ -233,7 +237,8 @@ class TestApiToolsetToken:
 
         assert list(world.calls) == ["rt-1"]
         assert dict(world.results) == {0: "at-1", 1: "at-1"}
-        assert list(world.writes).count(path) == 1
+        # One write of the refreshed tokens; the other is the stamp of the target the stored credential was found for.
+        assert list(world.writes).count(path) == 2
         assert world.data[path]["oauth"]["refreshToken"] == "rt-2"
 
 

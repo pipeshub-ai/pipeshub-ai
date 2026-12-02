@@ -416,19 +416,19 @@ class TestRotatingRefreshTokenSafety:
         assert store["credentials"]["refresh_token"] == "rt-new"
 
     @pytest.mark.asyncio
-    async def test_a_store_blip_on_the_providers_own_save_keeps_the_rotated_token_for_the_retry(
+    async def test_a_store_blip_on_the_first_save_keeps_the_rotated_token_for_the_retry(
         self, service: TokenRefreshService, mock_config_service: MagicMock, monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """The provider's best-effort save hits a store blip; the caller's verify-and-retry still stores the
-        rotated refresh token, so the one the provider already spent is not the only one left."""
+        """The first save hits a store blip; the retry still stores the rotated refresh token, so the one the
+        provider already spent is not the only one left."""
         monkeypatch.setattr(
             "app.connectors.core.base.token_service.token_refresh_service.CREDENTIAL_SAVE_RETRY_DELAY_SECONDS",
             0,
             raising=False,
         )
         store = {"auth": _connector_config()["auth"], "credentials": {"access_token": "old-access", "refresh_token": "rt-old"}}
-        answers = [False, True]  # the provider's own save fails (ConnectionError), the caller's first try lands
+        answers = [False, True]  # the first save fails (ConnectionError), the retry lands
 
         async def get_config(_key: str, **_kw: object) -> dict:
             return dict(store)
@@ -454,7 +454,7 @@ class TestRotatingRefreshTokenSafety:
         assert token.refresh_token == "rt-rotated"
         assert store["credentials"]["refresh_token"] == "rt-rotated"
         assert mock_config_service.set_config.await_count == 2
-        [blip] = [r for r in caplog.records if r.getMessage().startswith("Saving the refreshed OAuth token failed")]
+        [blip] = [r for r in caplog.records if r.getMessage().startswith("Saving the refreshed credentials failed")]
         assert blip.levelno == logging.WARNING and "rt-rotated" not in caplog.text and "new-access" not in caplog.text
 
     @pytest.mark.asyncio

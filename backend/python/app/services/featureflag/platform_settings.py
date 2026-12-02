@@ -155,8 +155,11 @@ async def read_platform_feature_flag(
             from app.config.configuration_service import (
                 ConfigStoreUnavailable,  # local: no new top-level line (kv access map pins lines)
             )
+            from app.utils import error_class
 
-            # An admin page's gate: a store that can't be reached is unavailable (503), not "the flag is off".
+            # An admin page's gate: a store that can't be reached is unavailable (503), not "the flag is off". The store's
+            # own text can quote what was sent, so it is never logged.
+            error_class.mark_error(e.__cause__ if isinstance(e, ConfigStoreUnavailable) and e.__cause__ else e, hide_text=True)
             if isinstance(e, ConfigStoreUnavailable):
                 raise
             raise ConfigStoreUnavailable(PLATFORM_SETTINGS_KEY, read=True) from e

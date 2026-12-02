@@ -338,4 +338,4 @@ async def test_a_store_failure_on_the_config_read_is_an_error_not_an_empty_form(
     with patch(f"{_ROUTER}.is_request_admin", return_value=False), pytest.raises(HTTPException) as raised:
         await get_connector_instance_config("conn1", _request(config_service, {}))
 
-    assert raised.value.status_code == 500
+    assert raised.value.status_code == 503  # unavailable, retried: never the empty form

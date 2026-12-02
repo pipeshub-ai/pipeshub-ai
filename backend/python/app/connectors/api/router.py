@@ -5876,8 +5876,8 @@ async def get_connector_instance_config(
         config_path = _get_config_path_for_instance(connector_id)
 
         # Only an absent value is an empty form. A value that is stored but cannot be read is a 503 (the panel shows the
-        # banner and the explicit replacement), and a store failure is an error: neither is "not configured".
-        config = await config_service.get_config(config_path, raise_on_error=True)
+        # banner and the explicit replacement), and so is a store that cannot be reached: neither is "not configured".
+        config = await await_or_503(read_oauth_config(config_service, config_path))
         if not config:
             config = {"auth": {}, "sync": {}, "filters": {}}
 

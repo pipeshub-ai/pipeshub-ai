@@ -166,8 +166,7 @@ async def test_a_toolset_oauth_app_without_a_grant_stays_unreadable(lost_key) ->
 
 
 def test_the_flag_is_never_part_of_a_parsed_body() -> None:
-    request = MagicMock()
-    parsed = toolsets._parse_request_json(request, json.dumps({"instanceName": "x", "replaceUnreadable": True}).encode())
+    parsed = toolsets._parse_request_json(json.dumps({"instanceName": "x", "replaceUnreadable": True}).encode())
     assert parsed == {"instanceName": "x"}
 
 

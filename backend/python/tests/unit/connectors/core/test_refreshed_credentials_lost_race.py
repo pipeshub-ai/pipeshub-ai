@@ -17,6 +17,7 @@ from app.connectors.core.base.token_service.refresh_store import (
     store_refreshed_credentials,
 )
 from app.connectors.core.base.token_service.token_refresh_service import (
+    CredentialRemovedError,
     CredentialSaveError,
     TokenRefreshService,
 )
@@ -176,14 +177,13 @@ class TestConnectorRefreshSave:
             refresh_token="rt-new",
             expires_in=3600,
         )
-        with pytest.raises(CredentialSaveError):
-            await _connector_service(svc)._persist_refreshed_credentials(
-                "c1", PATH, {"credentials": {}}, token, "rt-old"
-            )
+        read = (await svc.get_config(PATH, use_cache=False))["credentials"]
+        with pytest.raises(CredentialRemovedError):
+            await _connector_service(svc)._persist_refreshed_credentials("c1", PATH, token, read)
         assert await svc.get_config(PATH, default=None, use_cache=False) is None
 
     @pytest.mark.asyncio
-    async def test_a_newer_sign_in_is_kept_and_the_save_fails(self) -> None:
+    async def test_a_newer_sign_in_is_kept_and_its_token_answered(self) -> None:
         svc = _service()
         await _seed(svc, PATH)
         _race(svc, PATH, _newer(PATH))
@@ -192,10 +192,9 @@ class TestConnectorRefreshSave:
             refresh_token="rt-new",
             expires_in=3600,
         )
-        with pytest.raises(CredentialSaveError):
-            await _connector_service(svc)._persist_refreshed_credentials(
-                "c1", PATH, {}, token, "rt-old"
-            )
+        read = (await svc.get_config(PATH, use_cache=False))["credentials"]
+        kept = await _connector_service(svc)._persist_refreshed_credentials("c1", PATH, token, read)
+        assert kept.refresh_token == "rt-newer"
         assert (await svc.get_config(PATH, use_cache=False))["credentials"][
             "refresh_token"
         ] == "rt-newer"
@@ -212,16 +211,19 @@ class TestConnectorRefreshSave:
             expires_in=3600,
         )
         service = _connector_service(svc)
-        await service._persist_refreshed_credentials("c1", PATH, {}, token, "rt-old")
-        svc.update_config = AsyncMock(side_effect=AssertionError("a second write"))
-        await service._persist_refreshed_credentials("c1", PATH, {}, token, "rt-old")
+        read = (await svc.get_config(PATH, use_cache=False))["credentials"]
+        await service._persist_refreshed_credentials("c1", PATH, token, read)
+        written = (await svc.get_config(PATH, use_cache=False))["credentials"]
+        svc.set_config = AsyncMock(side_effect=AssertionError("a second write"))
+        await service._persist_refreshed_credentials("c1", PATH, token, read)
+        assert (await svc.get_config(PATH, use_cache=False))["credentials"] == written
 
 
 async def _toolset_refresh(
     svc: ConfigurationService,
     service_cls: type[ToolsetTokenRefreshService] = ToolsetTokenRefreshService,
     module: str = "app.connectors.core.base.token_service.toolset_token_refresh_service",
-) -> tuple[ToolsetTokenRefreshService, OAuthToken | CredentialSaveError]:
+) -> tuple[ToolsetTokenRefreshService, OAuthToken | CredentialSaveError | CredentialRemovedError]:
     service = service_cls(svc)
     new_token = OAuthToken(
         access_token="at-new",
@@ -253,7 +255,7 @@ async def _toolset_refresh(
             result = await service._perform_token_refresh(
                 TOOLSET, "googledrive", "rt-old"
             )
-        except CredentialSaveError as e:
+        except (CredentialSaveError, CredentialRemovedError) as e:
             return service, e
     return service, result
 
@@ -277,10 +279,9 @@ class TestToolsetRefreshSave:
         await _seed(svc, TOOLSET, auth={"type": "OAUTH"})
         _race(svc, TOOLSET, _newer(TOOLSET))
         service, result = await _toolset_refresh(svc)
-        assert (
-            isinstance(result, CredentialSaveError)
-            and TOOLSET not in service._last_refresh_time
-        )
+        # The newer grant is answered, not stored over, and this refresh is not stamped.
+        assert isinstance(result, OAuthToken) and result.refresh_token == "rt-newer"
+        assert TOOLSET not in service._last_refresh_time
         assert (await svc.get_config(TOOLSET, use_cache=False))["credentials"][
             "refresh_token"
         ] == "rt-newer"
@@ -294,7 +295,7 @@ class TestToolsetRefreshSave:
         _race(svc, TOOLSET, lambda s: _remove(s, TOOLSET))
         service, result = await _toolset_refresh(svc)
         assert (
-            isinstance(result, CredentialSaveError)
+            isinstance(result, CredentialRemovedError)
             and TOOLSET not in service._last_refresh_time
         )
         assert await svc.get_config(TOOLSET, default=None, use_cache=False) is None

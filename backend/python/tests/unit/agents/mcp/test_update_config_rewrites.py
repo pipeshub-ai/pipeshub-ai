@@ -129,16 +129,14 @@ async def test_a_reschedule_does_not_write_back_an_intent_the_cleanup_cleared() 
     store = ConnectorIntentStore("/services/intents/", RuntimeError, "cleanup")
     await store.record(svc, org_id="o", connector_id="c1", now_ms=1)
     intent = (await store.list(svc))[0]
+    [entry] = intent["_keys"]
 
     async def cleared(service: ConfigurationService) -> None:
-        await store.clear(service, "c1")
+        await store.clear(service, intent)
 
-    _race(svc, "/services/intents/c1", cleared)
+    _race(svc, entry, cleared)
     assert await store.reschedule(svc, intent, next_attempt_at=5) is False
-    assert (
-        await svc.get_config("/services/intents/c1", default=None, use_cache=False)
-        is None
-    )
+    assert await svc.get_config(entry, default=None, use_cache=False) is None
 
 
 @pytest.mark.asyncio
@@ -150,7 +148,7 @@ async def test_a_reschedule_counts_an_attempt_on_the_stored_intent() -> None:
     await store.record(svc, org_id="o", connector_id="c1", now_ms=1)
     intent = (await store.list(svc))[0]
     assert await store.reschedule(svc, intent, next_attempt_at=5) is True
-    stored = await svc.get_config("/services/intents/c1", use_cache=False)
+    stored = await svc.get_config(intent["_keys"][0], use_cache=False)
     assert (stored["attempts"], stored["nextAttemptAt"]) == (1, 5)
 
 
@@ -467,7 +465,7 @@ async def test_a_reschedule_writes_only_its_own_keys_and_the_ones_it_names() -> 
         "extra": "stale",
     }  # the caller's copy has drifted
     await store.reschedule(svc, stale, next_attempt_at=5, fields={"lastFoundAt": 9})
-    stored = await svc.get_config("/services/intents/c1", use_cache=False)
+    stored = await svc.get_config(stale["_keys"][0], use_cache=False)
     assert (
         stored["orgId"],
         "extra" in stored,

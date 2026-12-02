@@ -55,10 +55,8 @@ class Config:
         return True
 
     async def create_config_if_absent(self, key, value, **_kw) -> bool:
-        if key in self.kv:
-            return False
-        self.kv[key] = value
-        return True
+        # Through set_config, so a double that refuses writes refuses this one too.
+        return key not in self.kv and await self.set_config(key, value)
 
     async def update_config(self, key, mutate, *, default=None, **_kw) -> bool:
         # As ConfigurationService: a read that fails raises, never a write over what could not be read.

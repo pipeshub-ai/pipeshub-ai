@@ -197,7 +197,8 @@ async def test_update_agent_credentials_write_failure_is_500() -> None:
     assert (exc.value.status_code, exc.value.detail) == (500, "Failed to update agent credentials.")
 
 
-async def test_create_instance_write_failure_is_500() -> None:
+async def test_create_instance_write_failure_is_503() -> None:
+    # The instance list is written by compare-and-set: a store that did not answer is a 503 (retry), not a 500.
     cs = _failing_writes()
     req = _make_request(body_dict={"instanceName": "My Jira", "toolsetType": "jira", "authType": "API_TOKEN"})
     req.app.state.toolset_registry = _make_registry("jira")
@@ -206,10 +207,10 @@ async def test_create_instance_write_failure_is_500() -> None:
          patch(f"{T}._check_instance_name_conflict", return_value=False):
         with pytest.raises(HTTPException) as exc:
             await create_toolset_instance(req, config_service=cs)
-    assert (exc.value.status_code, exc.value.detail) == (500, "Failed to save toolset instance. Please try again.")
+    assert exc.value.status_code == 503 and (exc.value.headers or {}).get("Retry-After") == "5"
 
 
-async def test_update_instance_write_failure_is_500_and_signs_nobody_out() -> None:
+async def test_update_instance_write_failure_is_503_and_signs_nobody_out() -> None:
     cs = _failing_writes()
     req = _make_request(body_dict={"authConfig": {"clientId": "new-cid", "clientSecret": "new-csec"}})
     req.app.state.toolset_registry = _make_registry("jira", ["OAUTH"])
@@ -221,11 +222,11 @@ async def test_update_instance_write_failure_is_500_and_signs_nobody_out() -> No
          patch(f"{T}._deauth_all_instance_users", new_callable=AsyncMock, return_value=1) as deauth:
         with pytest.raises(HTTPException) as exc:
             await update_toolset_instance("i1", req, cs)
-    assert exc.value.status_code == 500
+    assert exc.value.status_code == 503
     deauth.assert_not_awaited()
 
 
-async def test_delete_instance_write_failure_is_500_and_keeps_its_rules() -> None:
+async def test_delete_instance_write_failure_is_503_and_keeps_its_rules() -> None:
     cs = _failing_writes()
     cs.list_keys_in_directory = AsyncMock(return_value=[])
     req = _make_request()
@@ -238,7 +239,7 @@ async def test_delete_instance_write_failure_is_500_and_keeps_its_rules() -> Non
          patch(f"{T}.toolset_store.delete_instance_rules", new_callable=AsyncMock) as delete_rules:
         with pytest.raises(HTTPException) as exc:
             await delete_toolset_instance("i1", req, cs)
-    assert exc.value.status_code == 500
+    assert exc.value.status_code == 503
     delete_rules.assert_not_awaited()
 
 

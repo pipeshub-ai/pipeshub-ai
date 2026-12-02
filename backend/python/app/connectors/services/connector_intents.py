@@ -118,12 +118,11 @@ class ConnectorIntentStore:
         runs again, and every cleanup behind one is idempotent."""
         prefix = self.prefix(str(owner_of(intent)), str(intent["connectorId"]))
         try:
-            if UNSCOPED_AT in intent:
-                # Create-only: a marker already there was written by an earlier settle of the same entry.
-                await config_service.create_config_if_absent(
-                    f"{prefix}{_SETTLED}{intent[UNSCOPED_AT]}",
-                    {"orgId": owner_of(intent), "connectorId": intent["connectorId"]},
-                )
+            if UNSCOPED_AT in intent and not await config_service.create_config_if_absent(
+                f"{prefix}{_SETTLED}{intent[UNSCOPED_AT]}",
+                {"orgId": owner_of(intent), "connectorId": intent["connectorId"]},
+            ):
+                return False
             cleared = [await delete_config_confirmed(config_service, key) for key in intent.get(KEYS) or []]
         except Exception:
             return False
@@ -144,9 +143,14 @@ class ConnectorIntentStore:
         wrote = {"done": False}
 
         def count_attempt(current: Any) -> Any:  # noqa: ANN401
-            # An entry cleared meanwhile (the cleanup settled) is not written back.
-            if own and not isinstance(current, dict):
-                return NO_CHANGE
+            wrote["done"] = False  # a lost race reads again: only the last answer counts
+            if isinstance(current, dict):
+                # On the entry as stored now: only the attempt and the fields named here change.
+                wrote["done"] = True
+                return {**current, **(fields or {}), "attempts": int(current.get("attempts") or 0) + 1,
+                        "nextAttemptAt": next_attempt_at}
+            if own:
+                return NO_CHANGE  # cleared meanwhile (the cleanup settled): not written back
             wrote["done"] = True
             return updated
 

@@ -1058,13 +1058,17 @@ class TokenRefreshService:
 
         for attempt in range(1, CREDENTIAL_SAVE_ATTEMPTS + 1):
             try:
-                await self.configuration_service.update_config(config_key, store)
+                stored = await self.configuration_service.update_config(config_key, store)
             except (CredentialRemovedError, SecretUnavailable):
                 raise
             except Exception as e:
+                stored, error_type = False, type(e).__name__
+            else:
+                error_type = None
+            if not stored:
                 # Not stored (a store outage or races lost): try again, and fail as a save that never landed.
                 self.logger.warning("Saving the refreshed credentials failed",
-                                    extra={"attempt": attempt, "error_type": type(e).__name__})
+                                    extra={"attempt": attempt, **({"error_type": error_type} if error_type else {})})
                 if attempt < CREDENTIAL_SAVE_ATTEMPTS:
                     await asyncio.sleep(CREDENTIAL_SAVE_RETRY_DELAY_SECONDS * attempt)
                 continue

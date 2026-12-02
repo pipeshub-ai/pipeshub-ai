@@ -92,8 +92,8 @@ async def _read(config_service: ConfigurationService, key: str, *, raise_on_erro
         return data if isinstance(data, dict) else None
     try:
         data = await config_service.get_config(key, default=None, use_cache=False, raise_on_error=True)
-    except (SecretUnavailable, ConfigStoreUnavailable):
-        raise
+    except SecretUnavailable:
+        raise  # stored but unreadable is never "none": a save built on that would write over it
     except Exception as e:
         logger.warning(f"Failed to load toolset instance at {key}: {e}")
         return None
@@ -111,7 +111,9 @@ async def load_user_instances(config_service: ConfigurationService, org_id: str,
     except Exception as e:
         logger.error(f"Failed to list personal toolset instances under {prefix}: {e}", exc_info=True)
         raise ConfigStoreUnavailable(prefix, read=True) from e
-    records = await gather_with_concurrency(_READ_CONCURRENCY, *[_read(config_service, key) for key in keys])
+    records = await gather_with_concurrency(
+        _READ_CONCURRENCY, *[_read(config_service, key, raise_on_error=True) for key in keys],
+    )
     return [r for r in records if _personal_record(r, org_id, user_id)]
 
 

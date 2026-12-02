@@ -105,6 +105,7 @@ class ConfigStoreUnavailable(ConnectionError, HTTPException):
                 if read
                 else "The settings store couldn't be reached, so the change wasn't confirmed. Please try again in a moment."
             ),
+            headers={"Retry-After": "5"},  # the web app asks again by itself, as for any store outage
         )
 
 
