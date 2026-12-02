@@ -265,6 +265,7 @@
       "auth": "{{tool}} odmítl přihlašovací údaje připojení. Požádejte správce o kontrolu připojení.",
       "notFound": "{{tool}} nenašel, o co agent žádal.",
       "invalidCall": "Agent zavolal {{tool}} nesprávně; může to zkusit znovu.",
+      "recovered": "Agent zavolal {{tool}} nesprávně, pak znovu a úspěšně.",
       "failed": "{{tool}} selhal.",
       "nothingSent": "Nic nebylo odesláno."
     },
@@ -1104,6 +1105,8 @@
     "connectorsCollectionsTitle": "Konektory a kolekce",
     "connectorsTooltip": "Konektory a kolekce",
     "connectorsDefaultScopeHint": "Ve výchozím nastavení se prohledávají všechny konektory a kolekce. Pokud chcete rozsah zúžit, vyberte níže konkrétní položky.",
+    "actionsDefaultScopeHint": "Ve výchozím nastavení lze použít všechny připojené akce. Pokud chcete rozsah zúžit, vyberte níže konkrétní položky.",
+    "mcpDefaultScopeHint": "Ve výchozím nastavení lze použít všechny připojené servery MCP. Pokud chcete rozsah zúžit, vyberte níže konkrétní položky.",
     "agentResourcesTooltip": "Konektory, kolekce a akce",
     "agentResources": {
       "sheetTitle": "Konektory, kolekce a akce",
@@ -2349,6 +2352,17 @@
       "startedBy": "Spuštěno plánem",
       "startedByUnnamed": "Spuštěno jedním z plánů",
       "manage": "Spravovat plány"
+    },
+    "quickFilters": {
+      "tab": "Rychlé filtry",
+      "title": "Rychlé filtry",
+      "description": "Uložte sadu zdrojů, akcí a nástrojů MCP pod jménem, použijte ji v libovolném chatu a sdílejte ji s lidmi a týmy."
+    },
+    "selectedTools": {
+      "chip": "{{name}} · {{count}}",
+      "show": "Zobrazit nástroje vybrané z {{name}}",
+      "remove": "Odebrat nástroje vybrané z {{name}}",
+      "unknown": "Nástroje"
     }
   },
   "workspaceMenu": {
@@ -4758,8 +4772,12 @@
         "personPlaceholder": "Vyberte osobu",
         "peopleLoading": "Načítání osob...",
         "peopleFailed": "Seznam osob se nepodařilo načíst.",
-        "recordLabel": "ID záznamu",
-        "recordHint": "Otevřete záznam a zkopírujte jeho ID.",
+        "recordLabel": "Záznam",
+        "recordHint": "Vyhledejte podle názvu, nebo vložte ID záznamu. Hledání ukazuje jen záznamy, které můžete otevřít.",
+        "recordSearching": "Hledání...",
+        "recordSearchFailed": "Hledání se nezdařilo. ID záznamu můžete i tak vložit.",
+        "recordNoMatches": "Žádný záznam, který můžete otevřít, neodpovídá. ID záznamu můžete i tak vložit.",
+        "recordMatches": "Nalezené záznamy",
         "check": "Zkontrolovat",
         "checking": "Kontroluje se...",
         "close": "Zavřít",
@@ -7871,7 +7889,25 @@
     "alreadyRemoved": "Už odebráno",
     "alreadyRemovedDescription": "{{name}} už přístup neměl(a)",
     "removeConfirmTitle": "Odebrat přístup?",
-    "removeConfirmDescription": "{{name}} okamžitě ztratí přístup. Později můžete znovu sdílet.",
+    "removeConfirmDescription": "Opravdu chcete odebrat přístup uživatele {{name}} k {{target}}? Později s ním můžete znovu sdílet.",
+    "removeConfirmTeamDescription": "Opravdu chcete odebrat přístup týmu {{name}} k {{target}}? Jeho členové si přístup ponechají, jen pokud jste s nimi sdíleli přímo. Později můžete s týmem znovu sdílet.",
+    "removeTargetNamed": "„{{entityName}}“",
+    "removeTarget": {
+      "collection": "této kolekci",
+      "conversation": "tomuto chatu",
+      "search": "tomuto vyhledávání",
+      "connector": "tomuto konektoru",
+      "agent": "tomuto agentovi",
+      "project": "tomuto projektu",
+      "artifact": "tomuto artefaktu",
+      "default": "této položce"
+    },
+    "removeConfirmCurrentAccess": "Aktuální přístup: {{role}}",
+    "checking": "Kontrola přístupu…",
+    "checkOk": "Lze sdílet",
+    "checkBlocked": "Nelze sdílet",
+    "checkWarning": "Lze sdílet; před sdílením zkontrolujte",
+    "checkFailed": "Přístup se nepodařilo ověřit. Zkuste to znovu.",
     "removeSelection": "Odebrat {{name}}",
     "roleOf": "{{role}}, {{name}}",
     "peopleCanSee_one": "Tento chat vidí {{count}} osoba",
@@ -8919,6 +8955,7 @@
       "running": "Běží",
       "completed": "Hotovo",
       "failed": "Selhalo",
+      "retried": "Zopakováno",
       "awaiting": "Čeká na schválení",
       "denied": "Zamítnuto",
       "blocked": "Blokováno",

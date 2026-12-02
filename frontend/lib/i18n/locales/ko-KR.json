@@ -239,6 +239,7 @@
       "auth": "{{tool}}이(가) 연결의 자격 증명을 거부했습니다. 관리자에게 연결을 확인해 달라고 요청하세요.",
       "notFound": "{{tool}}에서 에이전트가 요청한 항목을 찾지 못했습니다.",
       "invalidCall": "에이전트가 {{tool}}을(를) 잘못 호출했습니다. 다시 시도할 수 있습니다.",
+      "recovered": "에이전트가 {{tool}}을(를) 잘못 호출한 뒤 다시 호출해 성공했습니다.",
       "failed": "{{tool}}이(가) 실패했습니다.",
       "nothingSent": "아무것도 전송되지 않았습니다."
     },
@@ -1045,6 +1046,8 @@
     "connectorsCollectionsTitle": "커넥터 및 컬렉션",
     "connectorsTooltip": "커넥터 및 컬렉션",
     "connectorsDefaultScopeHint": "기본적으로 모든 커넥터와 컬렉션이 검색됩니다. 범위를 좁히려면 아래에서 특정 항목을 선택하세요.",
+    "actionsDefaultScopeHint": "기본적으로 연결된 모든 작업을 사용할 수 있습니다. 범위를 좁히려면 아래에서 특정 항목을 선택하세요.",
+    "mcpDefaultScopeHint": "기본적으로 연결된 모든 MCP 서버를 사용할 수 있습니다. 범위를 좁히려면 아래에서 특정 항목을 선택하세요.",
     "agentResourcesTooltip": "커넥터, 컬렉션 및 액션",
     "agentResources": {
       "sheetTitle": "커넥터, 컬렉션 및 액션",
@@ -2229,6 +2232,17 @@
       "startedBy": "다음 예약으로 시작됨",
       "startedByUnnamed": "예약으로 시작됨",
       "manage": "예약 관리"
+    },
+    "quickFilters": {
+      "tab": "빠른 필터",
+      "title": "빠른 필터",
+      "description": "소스, 작업, MCP 도구 묶음을 이름으로 저장해 어느 채팅에서나 사용하고 사람과 팀에 공유하세요."
+    },
+    "selectedTools": {
+      "chip": "{{name}} · {{count}}",
+      "show": "{{name}}에서 선택한 도구 보기",
+      "remove": "{{name}}에서 선택한 도구 제거",
+      "unknown": "도구"
     }
   },
   "workspaceMenu": {
@@ -4586,8 +4600,12 @@
         "personPlaceholder": "사용자 선택",
         "peopleLoading": "사용자를 불러오는 중...",
         "peopleFailed": "사용자 목록을 불러오지 못했습니다.",
-        "recordLabel": "레코드 ID",
-        "recordHint": "레코드를 열어 ID를 복사하세요.",
+        "recordLabel": "레코드",
+        "recordHint": "이름으로 검색하거나 레코드 ID를 붙여 넣으세요. 검색에는 열 수 있는 레코드만 표시됩니다.",
+        "recordSearching": "검색 중...",
+        "recordSearchFailed": "검색에 실패했습니다. 레코드 ID를 붙여 넣을 수는 있습니다.",
+        "recordNoMatches": "열 수 있는 레코드 중 일치하는 항목이 없습니다. 레코드 ID를 붙여 넣을 수는 있습니다.",
+        "recordMatches": "일치하는 레코드",
         "check": "확인",
         "checking": "확인하는 중...",
         "close": "닫기",
@@ -7617,7 +7635,25 @@
     "alreadyRemoved": "이미 제거됨",
     "alreadyRemovedDescription": "{{name}} 님은 이미 액세스 권한이 없었습니다",
     "removeConfirmTitle": "액세스 권한을 제거할까요?",
-    "removeConfirmDescription": "{{name}} 님은 즉시 액세스 권한을 잃습니다. 나중에 다시 공유할 수 있습니다.",
+    "removeConfirmDescription": "{{target}}에 대한 {{name}} 님의 액세스 권한을 삭제하시겠습니까? 나중에 다시 공유할 수 있습니다.",
+    "removeConfirmTeamDescription": "{{target}}에 대한 {{name}}의 액세스 권한을 삭제하시겠습니까? 구성원은 직접 공유한 경우에만 액세스 권한이 유지됩니다. 나중에 팀과 다시 공유할 수 있습니다.",
+    "removeTargetNamed": "“{{entityName}}”",
+    "removeTarget": {
+      "collection": "이 컬렉션",
+      "conversation": "이 채팅",
+      "search": "이 검색",
+      "connector": "이 커넥터",
+      "agent": "이 에이전트",
+      "project": "이 프로젝트",
+      "artifact": "이 아티팩트",
+      "default": "이 항목"
+    },
+    "removeConfirmCurrentAccess": "현재 액세스: {{role}}",
+    "checking": "액세스 확인 중…",
+    "checkOk": "공유할 수 있음",
+    "checkBlocked": "공유할 수 없음",
+    "checkWarning": "공유할 수 있음, 공유 전에 확인하세요",
+    "checkFailed": "액세스를 확인하지 못했습니다. 다시 시도하세요.",
     "removeSelection": "{{name}} 제거",
     "roleOf": "{{role}}, {{name}}",
     "peopleCanSee_other": "{{count}}명이 이 채팅을 볼 수 있음",
@@ -8647,6 +8683,7 @@
       "running": "실행 중",
       "completed": "완료",
       "failed": "실패",
+      "retried": "다시 시도함",
       "awaiting": "승인 대기 중",
       "denied": "거부됨",
       "blocked": "차단됨",

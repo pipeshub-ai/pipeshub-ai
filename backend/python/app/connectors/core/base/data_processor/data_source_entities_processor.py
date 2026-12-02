@@ -4,14 +4,17 @@ import contextvars
 import functools
 import uuid
 from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import PurePosixPath
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Iterable, NamedTuple, Optional
 
 from app.config import file_types
+from app.connectors.core.base.content_cache.types import StoredRow
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
+    AccessLimit,
     AccessRule,
     AppStatus,
     CollectionNames,
@@ -22,6 +25,7 @@ from app.config.constants.arangodb import (
     EventTypes,
     MimeTypes,
     OriginTypes,
+    PermissionModel,
     ProgressStatus,
     RecordRelations,
 )
@@ -30,6 +34,11 @@ from app.connectors.services.reindex_force import user_forced_intent_id, user_fo
 from app.connectors.core.base.data_processor.record_organizations import (
     link_record_organization,
 )
+from app.connectors.core.base.connector.listed_authenticators import (
+    add_listed_authenticator,
+    read_listed_authenticators,
+)
+from app.connectors.core.base.connector.source_user_listing import Presence, SourceUserListing
 from app.connectors.core.base.data_processor.record_people import link_record_people
 from app.connectors.core.base.data_processor.pr_links import Linked, write_modifies
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
@@ -136,7 +145,7 @@ from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from app.models.blocks import FileChangeMetadata
     from app.services.messaging.interface.producer import IMessagingProducer
@@ -161,6 +170,21 @@ _PENDING_FULL_SYNC_SEEN: contextvars.ContextVar[set[tuple[str, str, str]] | None
 _PENDING_RUN_STATS: contextvars.ContextVar[SyncRunStats | None] = contextvars.ContextVar(
     "pending_run_stats", default=None
 )
+
+
+class AuthenticatorLink(str, Enum):
+    LINKED = "linked"
+    UNLINKED = "unlinked"
+    UNCHANGED = "unchanged"
+
+
+@dataclass(frozen=True)
+class AuthenticatorLinkResult:
+    outcome: AuthenticatorLink
+    authenticator_user_id: str | None = None
+    source_email: str | None = None
+    # The graph key of the user a link was written for this call (new or kept), for the check after the commit.
+    linked_key: str | None = field(default=None, compare=False, repr=False)
 
 
 class ReindexSuperseded(RuntimeError):
@@ -516,7 +540,12 @@ def _requests_index_event(record: Record) -> bool:
     acknowledged. Every other status is an outcome, pending work or a choice
     not to index, so publishing for it would only repeat work.
     """
-    if record.indexing_status != ProgressStatus.NOT_STARTED.value:
+    return _status_requests_event(record, record.indexing_status)
+
+
+def _status_requests_event(record: Record, status: str) -> bool:
+    """``_requests_index_event`` for the status a save would store on *record*."""
+    if status != ProgressStatus.NOT_STARTED.value:
         return False
     if record.is_internal or record.is_placeholder:
         return False
@@ -540,6 +569,62 @@ def _system_file_reason(record: Record) -> str | None:
     if is_system_file_name(record.record_name):
         return "operating system file"
     return None
+
+
+def save_would_publish(incoming: Record, stored: StoredRow | None, *, publishes_event: bool = True) -> bool:
+    """Whether saving *incoming* over the stored row *stored* (None: not stored yet) asks for an indexing event.
+
+    The answer ``_process_record`` gives: it decides on the same helpers (``_saved_indexing``, ``_trash_outcome``,
+    ``_status_requests_event``), so a connector that wants to know before it saves (the git source holds a record until
+    its content is in place) never keeps a second copy of the rule. It reads *incoming* and never changes it.
+
+    Not covered, because a stored row found by external id cannot say it: a record renamed onto the id of another stored
+    row (``stored_under_its_id``), and an external id that belongs to another org. Both are rare for the callers that ask.
+    """
+    process = DataSourceEntitiesProcessor
+    if incoming.is_placeholder or stored is not None:
+        # the record as the save sees it: a stub is never indexed; a stored file keeps the mime it was stored under
+        updates: dict[str, Any] = {}
+        if incoming.is_placeholder:
+            updates["indexing_status"] = ProgressStatus.AUTO_INDEX_OFF.value
+        if stored is not None and hasattr(incoming, "mime_type"):
+            mime = file_types.mime_to_store(incoming.mime_type, incoming.record_name, stored.mime, existing=True)
+            if mime != incoming.mime_type:
+                updates["mime_type"] = mime
+        if updates:
+            incoming = incoming.model_copy(update=updates)
+    if stored is None:
+        if _system_file_reason(incoming):
+            return False
+        return _status_requests_event(incoming, process._new_record_status(incoming.indexing_status))
+    existing = _stored_view(stored)
+    reindex_restored = False
+    if existing.is_deleted:
+        reindex_restored = process._trash_outcome(incoming, existing, publishes_event=publishes_event)
+        if reindex_restored is None:
+            return False
+    return _status_requests_event(
+        incoming, process._saved_indexing(incoming, existing, reindex_restored=reindex_restored).final_status
+    )
+
+
+def _stored_view(row: StoredRow) -> SimpleNamespace:
+    """A stored row as the fields the save helpers read from the stored ``Record``."""
+    try:
+        delete_source = DeleteSource(row.delete_source) if row.delete_source else None
+    except ValueError:
+        delete_source = None  # an unknown source is never restored
+    return SimpleNamespace(
+        external_revision_id=row.revision, mime_type=row.mime, record_name=row.name, indexing_status=row.status,
+        is_placeholder=row.placeholder, is_deleted=row.trashed, delete_source=delete_source,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class SavedIndexing:
+    keeps: bool
+    status: str
+    final_status: str
 
 
 class DataSourceEntitiesProcessor:
@@ -1748,6 +1833,42 @@ class DataSourceEntitiesProcessor:
         finally:
             await self._access_changed(connector_ids)
 
+    async def set_access_limit(self, connector_id: str, limit: AccessLimit) -> None:
+        """Limit who reaches this connector to ``limit``, whatever links exist.
+        ``accessLimit`` and ``permissionModel: APP_LEVEL`` go on the app in one
+        write, so whoever reaches the connector reads every record of it.
+        Nothing else is stored: no link or grant is touched, and the model the
+        connector had is not kept (``clear_access_limit`` is given it).
+
+        Raises when the write, or marking the knowledge-hub stamps, fails.
+        Writing a limit that is already there is safe."""
+        await self._write_access_limit(connector_id, limit.value, PermissionModel.APP_LEVEL)
+
+    async def clear_access_limit(self, connector_id: str, permission_model: PermissionModel) -> None:
+        """Remove the connector's access limit and put ``permission_model``
+        back: the model its connector type registers
+        (``ConnectorRegistry._permission_model_for``), which this processor
+        cannot look up. Raises like ``set_access_limit``."""
+        await self._write_access_limit(connector_id, None, permission_model)
+
+    async def _write_access_limit(
+        self, connector_id: str, access_limit: str | None, permission_model: PermissionModel
+    ) -> None:
+        """The one write behind both, and what makes it seen: the store bumps
+        the connector's structure generation in the same transaction, so a
+        search stamp computed before it is not current; the knowledge-hub scope
+        stamps are marked changed and the search cache's access lists dropped
+        once it has ended. Both run when the write raised too: a commit that
+        failed may still have landed, and neither costs more than a recompute."""
+        async with self._drop_access_after({connector_id}):
+            try:
+                await self.data_store_provider.execute_in_transaction(
+                    lambda tx_store: tx_store.set_app_access_limit(connector_id, access_limit, permission_model.value),
+                    explicit=True,
+                )
+            finally:
+                await self.data_store_provider.graph_provider.kh_scope_mark_changed(connector_id)
+
     @contextlib.asynccontextmanager
     async def _people_changed_after(self, people: list[str]) -> AsyncIterator[None]:
         """Move the permission epoch of each person in ``people`` (their user ids, filled in inside this) once the
@@ -2445,6 +2566,69 @@ class DataSourceEntitiesProcessor:
             status == ProgressStatus.AUTO_INDEX_OFF.value
             and existing_record.indexing_status != ProgressStatus.COMPLETED.value
         )
+
+    @staticmethod
+    def _new_record_status(status: str) -> str:
+        """The status a record not stored yet is written with.
+
+        A brand-new record must be stored NOT_STARTED, not the model's QUEUED default. `_mark_queued_after_publish` is a CAS
+        from NOT_STARTED that runs only for records whose event was acked -- that is the whole guard against "marked QUEUED
+        for an event that never published". Persisting QUEUED made that CAS a no-op, so a failed publish left the record
+        QUEUED with no event behind it and nothing to ever pick it up (observed: 10 connector records stuck QUEUED for
+        hours after a Redis outage). Only the default is remapped; a status a connector set deliberately (AUTO_INDEX_OFF,
+        COMPLETED for KB folders, ...) is kept.
+        """
+        return ProgressStatus.NOT_STARTED.value if status == ProgressStatus.QUEUED.value else status
+
+    @classmethod
+    def _trash_outcome(cls, record: Record, existing_record: Record, *, publishes_event: bool) -> bool | None:
+        """What a save does with a stored record that is in the trash: None leaves it there, else whether the restore re-indexes it.
+
+        A user's delete holds until the purge even though the source still has the item. An item the connector deleted and
+        the source has again comes back, but only on a path that publishes an index event: its vectors went with the delete.
+        """
+        if not publishes_event or existing_record.delete_source != DeleteSource.CONNECTOR:
+            return None
+        return cls._reindexes_on_restore(record, existing_record)
+
+    @classmethod
+    def _saved_indexing(cls, record: Record, existing_record: Record, *, reindex_restored: bool) -> "SavedIndexing":
+        """The indexing state a save of *record* over its stored row leaves, from the two rows alone (no write).
+
+        ``status`` is what the save stores before a restore's re-queue, ``final_status`` the one it ends with.
+        """
+        keeps = False
+        status = record.indexing_status
+        if record.origin != OriginTypes.UPLOAD:
+            keeps = cls._keeps_stored_indexing(record, existing_record, reindex_restored=reindex_restored)
+            if keeps:
+                # a stub is never indexed: the AUTO_INDEX_OFF the save gave it wins over a stale stored status
+                status = status if record.is_placeholder else existing_record.indexing_status
+            elif (
+                existing_record.indexing_status == ProgressStatus.COMPLETED.value
+                and not record.is_placeholder
+            ):
+                # Real content change on an already-indexed record: re-queue it,
+                # even when the connector stamped AUTO_INDEX_OFF for a manual-only
+                # filter. Honouring that stamp here downgraded a COMPLETED record
+                # to AUTO_INDEX_OFF on every source change, which both lost the
+                # fact that it had been indexed and left its stale vectors in
+                # place with no event to correct them. Manual-only still holds for
+                # records the user never indexed: this branch is reached only when
+                # the stored status is already COMPLETED.
+                status = ProgressStatus.NOT_STARTED.value
+        elif record.external_revision_id == existing_record.external_revision_id:
+            # KB uploads with unchanged content must keep their indexing status
+            # (folders are created COMPLETED and must not be re-queued on metadata updates).
+            keeps = True
+            status = existing_record.indexing_status
+        if not keeps:
+            # The model's QUEUED default asks for indexing. Stored as NOT_STARTED
+            # it is published, and turns QUEUED only once the event is acknowledged
+            # (see the same remap for a new record).
+            status = cls._new_record_status(status)
+        final = ProgressStatus.NOT_STARTED.value if reindex_restored else status
+        return SavedIndexing(keeps=keeps, status=status, final_status=final)
 
     @staticmethod
     def _carry_insert_only_fields(record: Record, existing_record: Record) -> None:
@@ -3219,7 +3403,8 @@ class DataSourceEntitiesProcessor:
             # has the item. An item the connector deleted and the source has
             # again comes back, but only on a path that publishes an index event:
             # its vectors went with the delete.
-            if not publishes_event or existing_record.delete_source != DeleteSource.CONNECTOR:
+            reindex_restored = self._trash_outcome(record, existing_record, publishes_event=publishes_event)
+            if reindex_restored is None:
                 self.logger.info(
                     "Skipping %s (%s): it is in the trash (deleted by %s)",
                     record.record_name,
@@ -3227,7 +3412,6 @@ class DataSourceEntitiesProcessor:
                     getattr(existing_record.delete_source, "value", existing_record.delete_source),
                 )
                 return _not_stored(record, SkipReason.IN_TRASH)
-            reindex_restored = self._reindexes_on_restore(record, existing_record)
             restore: dict = {"id": existing_record.id}
             if reindex_restored:
                 # In the restore's own write, which commits on its own on Neo4j: if this
@@ -3308,8 +3492,7 @@ class DataSourceEntitiesProcessor:
             # stuck QUEUED for hours after a Redis outage). Only the default is
             # remapped; a status a connector set deliberately (AUTO_INDEX_OFF,
             # COMPLETED for KB folders, ...) is kept.
-            if record.indexing_status == ProgressStatus.QUEUED.value:
-                record.indexing_status = ProgressStatus.NOT_STARTED.value
+            record.indexing_status = self._new_record_status(record.indexing_status)
             if not stored_under_its_id and record.origin != OriginTypes.UPLOAD:
                 # A new record's vectors are its own: a virtualRecordId chosen by the
                 # caller would serve another record's indexed content under this one.
@@ -3372,40 +3555,15 @@ class DataSourceEntitiesProcessor:
             #       the new URL on every sync, and
             #   (b) leave a placeholder's empty `weburl=""` in place when
             #       the real parent record arrives to fill it in.
-            keeps_stored_indexing = False
-            if record.origin != OriginTypes.UPLOAD:
-                keeps_stored_indexing = self._keeps_stored_indexing(
-                    record, existing_record, reindex_restored=reindex_restored
-                )
-                if keeps_stored_indexing:
-                    # Indexing owns these fields and, with nothing to re-index, may
-                    # never write them again: left at the model defaults the upsert
-                    # would erase them. They come from this row, the one whose status
-                    # decides the skip.
-                    self._preserve_indexing_state(record, existing_record)
-                elif (
-                    existing_record.indexing_status == ProgressStatus.COMPLETED.value
-                    and not record.is_placeholder
-                ):
-                    # Real content change on an already-indexed record: re-queue it,
-                    # even when the connector stamped AUTO_INDEX_OFF for a manual-only
-                    # filter. Honouring that stamp here downgraded a COMPLETED record
-                    # to AUTO_INDEX_OFF on every source change, which both lost the
-                    # fact that it had been indexed and left its stale vectors in
-                    # place with no event to correct them. Manual-only still holds for
-                    # records the user never indexed: this branch is reached only when
-                    # the stored status is already COMPLETED.
-                    record.indexing_status = ProgressStatus.NOT_STARTED.value
-            elif record.external_revision_id == existing_record.external_revision_id:
-                # KB uploads with unchanged content must keep their indexing status
-                # (folders are created COMPLETED and must not be re-queued on metadata updates).
-                keeps_stored_indexing = True
-                record.indexing_status = existing_record.indexing_status
-            if not keeps_stored_indexing and record.indexing_status == ProgressStatus.QUEUED.value:
-                # The model's QUEUED default asks for indexing. Stored as NOT_STARTED
-                # it is published, and turns QUEUED only once the event is acknowledged
-                # (see the same remap for a new record above).
-                record.indexing_status = ProgressStatus.NOT_STARTED.value
+            saved = self._saved_indexing(record, existing_record, reindex_restored=reindex_restored)
+            keeps_stored_indexing = saved.keeps
+            if keeps_stored_indexing and record.origin != OriginTypes.UPLOAD:
+                # Indexing owns these fields and, with nothing to re-index, may
+                # never write them again: left at the model defaults the upsert
+                # would erase them. They come from this row, the one whose status
+                # decides the skip.
+                self._preserve_indexing_state(record, existing_record)
+            record.indexing_status = saved.status
             if not record.weburl:
                 record.weburl = existing_record.weburl
             # Same fall-back rule for source timestamps: connectors whose source
@@ -3448,7 +3606,7 @@ class DataSourceEntitiesProcessor:
                 # knows its source restriction (a rewrite, or RESTRICTED) and so corrects it.
                 record.access_rule = existing_record.access_rule
             if restored_from_trash and reindex_restored:
-                record.indexing_status = ProgressStatus.NOT_STARTED.value
+                record.indexing_status = saved.final_status
                 self._stamp_queued_at(record, existing_record, start=True)
 
         parent_in_other_group = False
@@ -6024,42 +6182,183 @@ class DataSourceEntitiesProcessor:
 
     @retry_on_deadlock()
     async def link_authenticator_to_source_user(
-        self, connector_id: str, created_by: str, email: str, source_user_id: str, app_name: Connectors
-    ) -> None:
+        self,
+        connector_id: str,
+        created_by: str | None,
+        email: str | None,
+        source_user_id: str | None,
+        app_name: Connectors | None,
+        *,
+        presence: Presence,
+        listing: SourceUserListing | None = None,
+    ) -> AuthenticatorLinkResult:
         """Keep the link from the user who authenticated this connector to the source account it
-        is authenticated as: linked when that email differs from the user's own, removed when
-        it matches. Instances written before ``authenticatedBy`` existed fall back to the creator."""
-        link_changed = False
+        is authenticated as. ``presence`` is what this sync's user listing proves about that user
+        (``SourceUserListing.presence``). Given ``listing``, the presence is read from it for the
+        authenticator this call resolves, so the decision and the write are about the same user.
+
+        A user the listing shows (PRESENT) has their own account there, and the account the
+        credentials act as belongs to someone else: they are recorded in the listed-authenticators
+        marker, before their link is removed, and never linked again. Any other user the marker does
+        not hold is linked, ABSENT or UNKNOWN alike: they hold the credentials, so the source already
+        shows them what the account sees, and without the link they would see none of it here. When
+        the account is the authenticator's own (same email) any link goes. A marker that cannot be
+        read blocks making a link, never removing one. A link for this connector held by someone other
+        than the current authenticator (it was authenticated again by another user, or by one who no
+        longer exists) is removed on any Presence; a failed read of that user changes nothing.
+        Instances written before ``authenticatedBy`` existed fall back to the creator."""
+        marker: list[str] = []
+        marker_read = True
+        try:
+            marker = await read_listed_authenticators(self.config_service, connector_id)
+        except Exception as e:
+            self.logger.warning(
+                f"Connector {connector_id}: could not read the listed-authenticators marker; "
+                f"no link is made this sync, a link the source shows should go is still removed: {e}"
+            )
+            marker_read = False
+
+        async def record_listed(authenticator_key: str) -> None:
+            # Its own key, created if absent: recorded also when the marker could not be read, and never
+            # overwriting what another writer recorded meanwhile.
+            await add_listed_authenticator(self.config_service, self.logger, connector_id, authenticator_key)
+
         async with self.data_store_provider.transaction() as tx_store:
-            authenticated_by, authenticator = await self._authenticator(tx_store, connector_id, created_by)
-            authenticator_key = authenticator.get("_key") or authenticator.get("id")
-            if not authenticator_key:
-                self.logger.warning(
-                    f"User {authenticated_by} not found; cannot link connector {connector_id} to {email}"
-                )
-            elif (authenticator.get("email") or "").lower() == email.lower():
-                link_changed = await tx_store.remove_authenticated_as(connector_id)
-            else:
-                source_user = await tx_store.get_user_by_email(email, org_id=self.org_id)
-                if source_user is None:
-                    # Same inactive stub + userAppRelation the user sync would create for this email
-                    await tx_store.batch_upsert_app_users([AppUser(
-                        app_name=app_name, connector_id=connector_id, source_user_id=source_user_id,
-                        email=email, full_name=email, org_id=self.org_id,
-                    )], self.org_id)
-                    source_user = await tx_store.get_user_by_email(email, org_id=self.org_id)
-                if source_user is None:
-                    raise RuntimeError(f"Could not create source user {email} for connector {connector_id}")
+            result = await self._decide_authenticator_link(
+                tx_store, connector_id, created_by, email, source_user_id, app_name,
+                presence=presence, listing=listing, marker=marker, may_create=marker_read,
+                record_listed=record_listed,
+            )
 
-                await tx_store.upsert_authenticated_as(authenticator_key, source_user.id, connector_id, self.org_id)
-                self.logger.info(f"Connector {connector_id}: user {authenticated_by} authenticated as {email}")
-                link_changed = True
+        if result.linked_key and await self._listed_since(connector_id, result.linked_key):
+            async with self.data_store_provider.transaction() as tx_store:
+                removed = await tx_store.remove_authenticated_as(connector_id)
+            result = AuthenticatorLinkResult(
+                AuthenticatorLink.UNLINKED if removed or result.outcome is AuthenticatorLink.LINKED
+                else AuthenticatorLink.UNCHANGED
+            )
 
-        if link_changed:
+        if result.outcome is not AuthenticatorLink.UNCHANGED:
             # Same drop a finished sync does, for the same reason: this connector's cached
             # per-user record maps were built under the old link, so until they go a search
             # misses the source account's records — or keeps serving them once it is gone.
             await notify_connector_sync_completed(connector_id, self.org_id)
+        return result
+
+    async def _listed_since(self, connector_id: str, authenticator_key: str) -> bool:
+        """Whether the marker holds the user a link was just written for. The decision read the marker before
+        its transaction, and a sync of the same connector on another replica may have recorded them listed (and
+        removed the link) in between; it records before it removes, so a link committed before this read is
+        either seen here or removed by that sync. Unreadable counts as held: it blocks a link, as before."""
+        try:
+            return authenticator_key in await read_listed_authenticators(self.config_service, connector_id)
+        except Exception as e:
+            self.logger.warning(
+                "Connector %s: could not check the listed-authenticators marker again after linking; "
+                "the link is removed until a sync can read it: %s", connector_id, type(e).__name__,
+            )
+            return True
+
+    async def _decide_authenticator_link(
+        self,
+        tx_store: TransactionStore,
+        connector_id: str,
+        created_by: str | None,
+        email: str | None,
+        source_user_id: str | None,
+        app_name: Connectors | None,
+        *,
+        presence: Presence,
+        listing: SourceUserListing | None = None,
+        marker: list[str],
+        may_create: bool,
+        record_listed: "Callable[[str], Awaitable[None]] | None",
+    ) -> AuthenticatorLinkResult:
+        """Apply the link decision inside the open transaction."""
+        unchanged = AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
+        authenticated_by, authenticator = await self._authenticator(tx_store, connector_id, created_by)
+        authenticator_key = authenticator.get("_key") or authenticator.get("id")
+        if not authenticator_key:
+            self.logger.warning(f"User {authenticated_by} not found; connector {connector_id} has nobody to link")
+            if not authenticated_by:
+                return unchanged
+            # Read, and there is no such user: the credentials are nobody's here, so a link left for the
+            # connector belongs to whoever authenticated it before. A failed read raised above.
+            removed = await tx_store.remove_authenticated_as(connector_id)
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if removed else AuthenticatorLink.UNCHANGED)
+        if listing is not None:
+            # The authenticator the caller asked about may not be this one (an earlier read failed, or the
+            # connector was authenticated again since): what the listing shows about this one decides.
+            presence = listing.presence(authenticator.get("email"))
+
+        async def authenticator_links() -> list[dict]:
+            return await tx_store.get_edges_from_node(
+                f"users/{authenticator_key}", CollectionNames.AUTHENTICATED_AS.value, raise_on_error=True,
+            ) or []
+
+        async def drop_another_users_link() -> AuthenticatorLinkResult:
+            # A link for this connector that the authenticator does not hold is someone else's, left from
+            # before the connector was authenticated again: their credentials no longer run it, so it goes
+            # whatever the listing says, also on a sync that could read neither the account nor the marker.
+            if any(link.get("connectorId") == connector_id for link in await authenticator_links()):
+                return unchanged
+            removed = await tx_store.remove_authenticated_as(connector_id)
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if removed else AuthenticatorLink.UNCHANGED)
+
+        if presence is Presence.PRESENT or authenticator_key in marker:
+            if presence is Presence.PRESENT and record_listed is not None and authenticator_key not in marker:
+                await record_listed(authenticator_key)
+            removed = await tx_store.remove_authenticated_as(connector_id)
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if removed else AuthenticatorLink.UNCHANGED)
+
+        authenticator_email = (authenticator.get("email") or "").strip().lower()
+        if email and authenticator_email == email.strip().lower():
+            # The account is the authenticator's own, even when its id could not be read.
+            removed = await tx_store.remove_authenticated_as(connector_id)
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if removed else AuthenticatorLink.UNCHANGED)
+
+        if not email or not source_user_id:
+            return await drop_another_users_link()
+
+        if not may_create:
+            return await drop_another_users_link()
+
+        # A failed read raises: read as "no such user", it would create a second user for the address.
+        source_user = await tx_store.get_user_by_email(email, org_id=self.org_id, raise_on_error=True)
+        account = AppUser(
+            app_name=app_name, connector_id=connector_id, source_user_id=source_user_id,
+            email=email, full_name=email, org_id=self.org_id,
+        )
+        if source_user is None:
+            # Same inactive stub + userAppRelation the user sync would create for this email
+            await tx_store.batch_upsert_app_users([account], self.org_id)
+            source_user = await tx_store.get_user_by_email(email, org_id=self.org_id)
+        elif not await self._has_app_relation(tx_store, source_user.id, connector_id):
+            # The account's user exists (another connector authenticated as it made it), but not as this
+            # connector's: without the relation no grant of this connector reaches it, so the link shows
+            # the authenticator nothing. For an existing user the upsert writes only that relation; one
+            # already there is left alone, so its sync state is not reset.
+            await tx_store.batch_upsert_app_users([account], self.org_id)
+        if source_user is None:
+            raise RuntimeError(f"Could not create source user {email} for connector {connector_id}")
+
+        already = any(
+            link.get("connectorId") == connector_id and link.get("_to") == f"users/{source_user.id}"
+            for link in await authenticator_links()
+        )
+        await tx_store.upsert_authenticated_as(authenticator_key, source_user.id, connector_id, self.org_id)
+        if already:
+            return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED, linked_key=authenticator_key)
+        self.logger.info(f"Connector {connector_id}: user {authenticated_by} authenticated as {email}")
+        return AuthenticatorLinkResult(AuthenticatorLink.LINKED, authenticated_by, email, linked_key=authenticator_key)
+
+    @staticmethod
+    async def _has_app_relation(tx_store: TransactionStore, user_id: str, connector_id: str) -> bool:
+        # A failed read raises: read as "none", it would rewrite a relation that exists.
+        relations = await tx_store.get_edges_from_node(
+            f"{CollectionNames.USERS.value}/{user_id}", CollectionNames.USER_APP_RELATION.value, raise_on_error=True,
+        ) or []
+        return any(r.get("_to") == f"{CollectionNames.APPS.value}/{connector_id}" for r in relations)
 
     @staticmethod
     async def _authenticator(
@@ -6067,9 +6366,10 @@ class DataSourceEntitiesProcessor:
     ) -> tuple[str | None, dict]:
         """The id and user document of whoever authenticated this connector: the app's
         ``authenticatedBy``, else (instances written before it existed) the creator."""
-        app = await tx_store.get_app_by_id(connector_id)
+        # A failed read raises: read as "nobody", it would let a grant or a link stand unchecked.
+        app = await tx_store.get_app_by_id(connector_id, raise_on_error=True)
         authenticated_by = (app.authenticated_by if app else None) or created_by
-        user = await tx_store.get_user_by_user_id(authenticated_by) if authenticated_by else None
+        user = await tx_store.get_user_by_user_id(authenticated_by, raise_on_error=True) if authenticated_by else None
         return authenticated_by, user or {}
 
     async def get_app_authenticator_user(self, connector_id: str, created_by: str | None) -> dict:
@@ -6718,6 +7018,17 @@ class DataSourceEntitiesProcessor:
         if record is None or graph is None:
             return record
         return await graph.get_record_by_id(record.id)
+
+    async def get_slack_message_records_in_span(
+        self, connector_id: str, external_group_id: str, start_ms: int, end_ms: int,
+    ) -> list[Record]:
+        """The live message records of a Slack channel or thread group whose span lies
+        inside ``[start_ms, end_ms]``. Raises when they cannot be read: the caller
+        deletes the ones a later read of Slack no longer holds."""
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.get_slack_message_records_in_span(
+                connector_id, external_group_id, start_ms, end_ms,
+            )
 
     async def get_records_by_parent(
         self,

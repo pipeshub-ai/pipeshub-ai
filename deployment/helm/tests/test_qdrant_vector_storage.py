@@ -56,6 +56,7 @@ VALUES = {
     "VECTOR_SEARCH_CONCURRENCY": "vectorDb.searchConcurrency",
     "VECTOR_SLOW_CALL_SECONDS": "vectorDb.slowCallSeconds",
     "QDRANT_OVERSAMPLING": "vectorDb.qdrantOversampling",
+    "QDRANT_WAL_CAPACITY_MB": "vectorDb.qdrantWalCapacityMb",
 }
 
 
@@ -171,7 +172,7 @@ class StepImagesTest(unittest.TestCase):
 class VectorEnvTest(unittest.TestCase):
     def test_every_compose_vector_variable_has_a_value(self) -> None:
         compose = COMPOSE.read_text(encoding="utf-8")
-        passed = set(re.findall(r"- ((?:VECTOR_|QDRANT_OVERSAMPLING)[A-Z_]*)=\$\{\1:-\}", compose))
+        passed = set(re.findall(r"- ((?:VECTOR_|QDRANT_OVERSAMPLING|QDRANT_WAL_CAPACITY_MB)[A-Z_]*)=\$\{\1:-\}", compose))
         self.assertTrue(passed)
         self.assertEqual(passed, set(VALUES))
 

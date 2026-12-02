@@ -1080,6 +1080,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"❌ Nextcloud user-app edges migration failed: {e}", exc_info=True)
 
+    # Before syncs resume: earlier syncs linked the creator of a Gmail/Drive Workspace or Dropbox team connector to the admin account its credentials act as.
+    try:
+        from app.migrations.workspace_admin_link_migration import (
+            run_workspace_admin_link_migration,
+        )
+
+        await run_workspace_admin_link_migration(graph_provider, app_container.config_service(), logger)
+    except Exception as e:
+        logger.error(f"Workspace admin link migration failed: {e}", exc_info=True)
+
     # Before any connector reads its settings, so none crawls with a value the form doesn't show.
     try:
         from app.migrations.web_browser_identity_migration import (
@@ -1422,7 +1432,7 @@ async def authenticate_requests(request: Request, call_next) -> JSONResponse:
         authenticated_request = await authMiddleware(request)
     except HTTPException as exc:
         mark_request_failure(request, exc)
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
     # A route's exception is logged and answered by http.request.end (request_log).
     return await call_next(authenticated_request)
 

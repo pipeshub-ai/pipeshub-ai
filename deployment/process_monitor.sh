@@ -359,16 +359,40 @@ check_process() {
 
 # Durable agent runs drain on SIGTERM (finish the boundary, commit, yield) and
 # commit through Node, so their processes stop first and Node after them. The
-# worker's drain is bounded at 30 s plus a release; the app's stop grace
-# (compose stop_grace_period, Helm terminationGracePeriodSeconds) covers this.
+# worker's drain is bounded at 30 s plus a release. Indexing drains its records
+# for SHUTDOWN_TASK_TIMEOUT and then releases the ones it cut short (up to 10 s),
+# so the wait follows that setting. The app's stop grace (compose
+# stop_grace_period, Helm terminationGracePeriodSeconds) covers the wait and Node's.
 DRAIN_WAIT_S=40
 
+# Reads SHUTDOWN_TASK_TIMEOUT as Python's env_seconds does (float(): sign, decimal point, exponent, "_" between
+# digits, surrounding blanks); unset, unreadable, negative or non-finite falls back to its 20 s default.
+drain_wait_s() {
+    awk -v floor="$DRAIN_WAIT_S" 'BEGIN {
+        t = ENVIRON["SHUTDOWN_TASK_TIMEOUT"]
+        gsub(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/, "", t)
+        d = "[0-9](_?[0-9])*"
+        s = 20
+        if (t ~ ("^[+-]?(" d "([.](" d ")?)?|[.]" d ")([eE][+-]?" d ")?$")) {
+            gsub(/_/, "", t)
+            s = t + 0
+            if (s < 0 || (s != 0 && s == s * 2)) s = 20  # s == 2s: an exponent too large is inf
+        }
+        if (s > 1e9) s = 1e9  # keeps the deadline inside shell arithmetic
+        w = int(s) + 20
+        printf "%d\n", (w > floor ? w : floor)
+    }'
+}
+
+# Waits until DRAIN_DEADLINE, which cleanup sets once for every group it drains.
 stop_and_wait() {
-    local pid live i
+    local pid live
     for pid in "$@"; do
         [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
     done
-    for ((i = 0; i < DRAIN_WAIT_S * 2; i++)); do
+    # An earlier group used the wait up, and said so.
+    [ "$SECONDS" -lt "$DRAIN_DEADLINE" ] || return 0
+    while [ "$SECONDS" -lt "$DRAIN_DEADLINE" ]; do
         live=0
         for pid in "$@"; do
             if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then live=1; fi
@@ -376,20 +400,22 @@ stop_and_wait() {
         [ "$live" -eq 0 ] && return 0
         sleep 0.5
     done
-    log "Drain wait of ${DRAIN_WAIT_S}s over; stopping the other services"
+    log "Drain wait over; stopping the other services"
 }
 
 cleanup() {
     log "Shutting down all services..."
     [ -n "$IDLE_PID" ] && kill "$IDLE_PID" 2>/dev/null || true
-    stop_and_wait "$AGENT_HARNESS_WORKER_PID" "$QUERY_PID"
+    DRAIN_DEADLINE=$((SECONDS + $(drain_wait_s)))
+    # Indexing writes through Node and reads record content from the connector
+    # while it drains, so it stops before both.
+    stop_and_wait "$AGENT_HARNESS_WORKER_PID" "$QUERY_PID" "$INDEXING_PID"
+    stop_and_wait "$CONNECTOR_PID"
 
     [ -n "$NODEJS_PID" ] && kill "$NODEJS_PID" 2>/dev/null || true
     [ -n "$SLACKBOT_PID" ] && kill "$SLACKBOT_PID" 2>/dev/null || true
     [ -n "$EMBEDDING_PID" ] && kill "$EMBEDDING_PID" 2>/dev/null || true
     [ -n "$DOCLING_PID" ] && kill "$DOCLING_PID" 2>/dev/null || true
-    [ -n "$INDEXING_PID" ] && kill "$INDEXING_PID" 2>/dev/null || true
-    [ -n "$CONNECTOR_PID" ] && kill "$CONNECTOR_PID" 2>/dev/null || true
     [ -n "$PARSING_PID" ] && kill "$PARSING_PID" 2>/dev/null || true
     [ -n "$EXTRACTION_PID" ] && kill "$EXTRACTION_PID" 2>/dev/null || true
     [ -n "$MODEL_GATEWAY_PID" ] && kill "$MODEL_GATEWAY_PID" 2>/dev/null || true

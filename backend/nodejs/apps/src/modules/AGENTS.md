@@ -59,7 +59,7 @@ A re-export compiles to a getter, and the suites for `toolsets` and `mcp_servers
 Python refuses a Local FS sync with a 409 whose `detail` starts with a code (`DESKTOP_OFFLINE`, `DESKTOP_UNCLAIMED`, `DESKTOP_OWNED_BY_OTHER_DEVICE`). `handleBackendError` would turn it into a plain `ConflictError` the client cannot branch on, so `toggleConnectorInstance` checks `localFsRefusalFromBackend(response)` before `handleConnectorResponse` and answers the 409 with `code` and `details` itself. Node's own pre-check (`localFsSyncRefusal`, in the toggle and in `resyncConnectorRecords`) answers the same way. The helpers are pinned by `tests/modules/tokens_manager/utils/connector.utils.test.ts`; the settings-audit test pins that the refusal writes no audit line.
 
 **Do not reshape a service's error answer in the module.**
-`handleBackendError` already decides what the reader sees: a Python 4xx `detail` as written, a 5xx replaced by the operation in plain words. See [libs/AGENTS.md](../libs/AGENTS.md).
+`handleBackendError` already decides what the reader sees: a Python 4xx `detail` as written, a 5xx replaced by the operation in plain words. The one exception is a 401 or 403 to a call made with a credential Node minted: pass `{ credential: 'service' }` and it is a 502 with `serverFailureMessage`, the upstream status as its cause. That call's `upstream.call.end` still says `status=401 error_class=auth_expired`, because the transport cannot know whose credential it was. See [libs/AGENTS.md](../libs/AGENTS.md).
 
 **A call that can run long sets its own timeout, with a comment saying why.**
 `executeConnectorCommand` takes `{ timeoutMs, retries }`. `api_toolsets` sets `API_TOOLSETS_PROXY_TIMEOUT_MS` above the longest Python-side work, and `local_repos` sets `LOCAL_REPOS_PROXY_TIMEOUT_MS` for a batch of files.
@@ -75,7 +75,7 @@ Python refuses a Local FS sync with a 409 whose `detail` starts with a code (`DE
 
 ### Adding a proxied route
 - Use `executeConnectorCommand` and `handleConnectorResponse` from `tokens_manager/utils/connector.utils.ts`; do not write another response helper. `handleConnectorResponse` treats a 2xx with no body as not found, so a call whose service answers 204 checks `statusCode` and answers `res.status(204).end()` itself.
-- Catch with `next(handleBackendError(error, '<operation in plain words>'))`. No `logger.error` or `logger.warn` for a failure you pass on.
+- Catch with `next(handleBackendError(error, '<operation in plain words>'))`. No `logger.error` or `logger.warn` for a failure you pass on. A call that sends a token Node minted instead of the caller's bearer checks `statusCode` itself and throws `handleBackendError(response, '<operation>', { credential: 'service' })` on a non-2xx, before any `handleConnectorResponse`: that helper maps without the option, and the catch then passes its `BaseError` through unchanged, so the refusal would still answer 401 or 403.
 - `encodeURIComponent` each path param in the service URL, add it to the router's `guardPathParams`, and bind its id with `bindPathLogFields` after the guard.
 - If the route saves a setting, call `auditSettingsChange` after the success answer (`handleConnectorResponse`, or your own 204) and add the event to the table in "Configuration audit events (Node)".
 - Keep `backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml` in sync (root AGENTS.md).
@@ -108,6 +108,9 @@ npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --grep 'Connector setting
 | Guide | Covers |
 | --- | --- |
 | [user_management/AGENTS.md](./user_management/AGENTS.md) | Users, groups, teams, org settings: the admin invariants and the user audit lines |
+| [configuration_manager/AGENTS.md](./configuration_manager/AGENTS.md) | Org settings in the key-value store: `adminStore` vs `serviceStore`, the `config.<section>.<action>` audit line, secrets and stored values |
+| [storage/AGENTS.md](./storage/AGENTS.md) | File storage and its providers (local, S3, Azure Blob): vendor failures, 503 vs 500, adding a provider |
+| [oauth_provider/AGENTS.md](./oauth_provider/AGENTS.md) | The OAuth 2.0 server, apps and personal access tokens: RFC 6749 answers, refusal vs our failure, success lines |
 
 ## Keeping this file true
 

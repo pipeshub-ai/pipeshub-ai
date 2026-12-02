@@ -19,7 +19,6 @@ from app.connectors.core.base.connector.failure_notices import SyncRunState
 from app.connectors.core.base.token_service.oauth_service import RefreshTokenInvalidError
 from app.connectors.sources.github_teams.runtime import RefreshOutcome, RuntimeHelper
 from app.sources.client.github.github import GitHubResponse
-
 from tests.unit.connectors.sources.test_github_teams.conftest import make_mock_connector
 
 pytestmark = pytest.mark.anyio
