@@ -103,8 +103,10 @@ export type BuiltinResult =
       refused?: string;
       unknown?: string;
       makeDefault?: 'busy' | 'saved' | 'failed';
-      /** Why the last pick or "Make this my default" failed, when the server said (`failureReason`). */
-      failReason?: string;
+      /** Why the last pick failed, when the server said (`failureReason`). */
+      refusedReason?: string;
+      /** Why "Make this my default" failed, when the server said (`failureReason`). */
+      defaultReason?: string;
       /** ENGINE-SETUP: the server says engines are not set up yet; the picker says who finishes it. */
       setupPending?: boolean;
     }

@@ -559,11 +559,11 @@ async function saveEngine(result: Extract<BuiltinResult, { kind: 'engine' }>, en
     // Held, not saved: no chat exists yet. The first message names it, and the server checks and saves it then.
     const agentId = result.newChatAgent ?? null;
     useChatStore.getState().setPendingCodingEngine(engine === null ? null : { agentId, engine });
-    return { ...result, current: engine, saved: true, refused: undefined, unknown: undefined, failReason: undefined, makeDefault: undefined, busy: false };
+    return { ...result, current: engine, saved: true, refused: undefined, unknown: undefined, refusedReason: undefined, makeDefault: undefined, busy: false };
   }
   const answer = await ChatApi.setSessionCodingEngine(result.session, engine);
-  if ('refused' in answer) return { ...result, refused: answer.refused, unknown: undefined, failReason: undefined, busy: false };
-  return { ...result, current: answer.engine, saved: true, refused: undefined, unknown: undefined, failReason: undefined, makeDefault: undefined, busy: false };
+  if ('refused' in answer) return { ...result, refused: answer.refused, unknown: undefined, refusedReason: undefined, busy: false };
+  return { ...result, current: answer.engine, saved: true, refused: undefined, unknown: undefined, refusedReason: undefined, makeDefault: undefined, busy: false };
 }
 
 /**
@@ -581,12 +581,12 @@ export async function makeEngineMyDefault(rowKey: string, rowId: string): Promis
     const view = await ModelAccountsApi.putCodingEngine(choice);
     const now = latest();
     if (now?.kind === 'engine') {
-      useBuiltinResults.getState().update(rowKey, rowId, { ...now, makeDefault: 'saved', myDefault: myDefaultEngine(view), failReason: undefined });
+      useBuiltinResults.getState().update(rowKey, rowId, { ...now, makeDefault: 'saved', myDefault: myDefaultEngine(view), defaultReason: undefined });
     }
   } catch (error) {
     const now = latest();
     if (now?.kind === 'engine') {
-      useBuiltinResults.getState().update(rowKey, rowId, { ...now, makeDefault: 'failed', failReason: failureReason(error) });
+      useBuiltinResults.getState().update(rowKey, rowId, { ...now, makeDefault: 'failed', defaultReason: failureReason(error) });
     }
   }
 }
@@ -600,7 +600,7 @@ export async function pickEngine(rowKey: string, rowId: string, engine: string |
   try {
     result = await saveEngine(row.result, engine);
   } catch (error) {
-    result = { ...row.result, busy: false, refused: 'failed', failReason: failureReason(error) };
+    result = { ...row.result, busy: false, refused: 'failed', refusedReason: failureReason(error) };
   }
   useBuiltinResults.getState().update(rowKey, rowId, result);
 }

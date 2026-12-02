@@ -1237,6 +1237,12 @@ describe('Knowledge base page — failures the user must be able to recover from
       setup: () => api.kb.deleteNode.mockRejectedValue(new Error('')),
       message: "Failed to delete file — That didn't work. Try again. If it keeps happening, contact your workspace admin.",
     },
+    {
+      outcome: 'our own guard refuses it before any request, naming the id',
+      setup: () =>
+        api.kb.deleteNode.mockRejectedValue(new Error('Cannot delete "rec-spec": node type record without its collection')),
+      message: "Failed to delete file — That didn't work. Try again. If it keeps happening, contact your workspace admin.",
+    },
   ])('calls a deleted record a file when $outcome', async ({ setup, message }) => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     await openEngineering();
@@ -1903,6 +1909,26 @@ describe('Knowledge base page — uploading', () => {
       const item = useUploadStore.getState().items.find((i) => i.name === 'a.txt');
       expect(item?.status).toBe('failed');
       expect(item?.errors).toContain('The upload was interrupted. Check your connection and upload again.');
+    });
+  });
+
+  it("fails the batch with the reason in a relayed `{ error: { message } }` frame", async () => {
+    await openEngineering();
+    const a = fileOfSize('a.txt', 10);
+    upload.items = [{ id: 'u1', name: a.name, size: a.size, type: 'file', file: a }];
+    api.kb.streamUpload.mockImplementation(
+      async (_kb: string, _folder: string | null, _files: File[], _meta: unknown, opts: { onEvent: (e: unknown) => void }) => {
+        opts.onEvent({ event: 'error', data: { error: { code: 'QUOTA', message: 'Storage quota reached for this collection' } } });
+      },
+    );
+
+    await chooseFromNewMenu('Upload data');
+    fireEvent.click(await screen.findByRole('button', { name: 'Upload chosen files' }));
+
+    await waitFor(() => {
+      const item = useUploadStore.getState().items.find((i) => i.name === 'a.txt');
+      expect(item?.status).toBe('failed');
+      expect(item?.errors).toContain('Storage quota reached for this collection');
     });
   });
 

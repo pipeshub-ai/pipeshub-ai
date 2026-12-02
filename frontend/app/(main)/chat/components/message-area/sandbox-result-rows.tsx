@@ -604,7 +604,7 @@ export function EngineBody({ result, row, rowKey }: { result: EngineResult; row:
         {result.unknown
           ? t('slashCommands.result.engine.unknown', { name: result.unknown })
           : result.refused
-            ? withReason(t('slashCommands.result.engine.refused'), result.failReason)
+            ? withReason(t('slashCommands.result.engine.refused'), result.refusedReason)
             : result.saved
               ? t(result.session ? 'slashCommands.result.engine.saved' : 'slashCommands.result.engine.firstMessage')
               : result.running
@@ -630,7 +630,7 @@ export function EngineBody({ result, row, rowKey }: { result: EngineResult; row:
         <Text size="1" color={result.makeDefault === 'failed' ? 'red' : 'gray'} aria-live="polite">
           {result.makeDefault === 'saved'
             ? t('slashCommands.result.engine.defaultSaved')
-            : withReason(t('slashCommands.result.engine.defaultFailed'), result.failReason)}
+            : withReason(t('slashCommands.result.engine.defaultFailed'), result.defaultReason)}
         </Text>
       ) : null}
     </Flex>

@@ -785,6 +785,22 @@ describe('CMDUI: /engine as the person names it, and their default', () => {
     expect(await screen.findByText('Your default was not changed. Try again from My AI accounts.')).toBeTruthy();
   });
 
+  it("a failed pick and a failed \"Make this my default\" each keep their own reason", async () => {
+    api.getSessionSandbox.mockResolvedValue({ ...SANDBOX, codingEngine: 'codex' });
+    api.setSessionCodingEngine.mockRejectedValue(serverRefusal(409, nodeError('HTTP_CONFLICT', 'A run is still going', 'req-pick')));
+    putCodingEngine.mockRejectedValue(serverRefusal(403, nodeError('HTTP_FORBIDDEN', 'Your admin set the engine', 'req-def')));
+    render(<Rows />);
+    await act(async () => runBuiltin(findBuiltin('engine')!, '', deps()));
+    await act(async () => fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' })));
+    const pickLine = "This engine can't be used now; the choice was not saved. A run is still going. Reference: req-pick";
+    expect(await screen.findByText(pickLine)).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Make this my default' })));
+    expect(
+      await screen.findByText('Your default was not changed. Try again from My AI accounts. Your admin set the engine. Reference: req-def'),
+    ).toBeTruthy();
+    expect(screen.getByText(pickLine)).toBeTruthy();
+  });
+
   it('a chat that follows the default offers no "Make this my default", only the way to change it', async () => {
     render(<Rows />);
     await act(async () => runBuiltin(findBuiltin('engine')!, '', deps()));
