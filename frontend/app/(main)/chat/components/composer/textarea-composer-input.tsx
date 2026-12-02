@@ -55,7 +55,13 @@ export const TextareaComposerInput = forwardRef<ComposerInputHandle, TextareaCom
     useImperativeHandle(
       ref,
       () => ({
-        focus: () => textareaRef.current?.focus(),
+        focus: () => {
+          const el = textareaRef.current;
+          if (!el) return;
+          // text set from code raises no input event, so without this the lines above the last one stay hidden
+          syncHeight(el, maxHeightPx);
+          el.focus();
+        },
         clear: () => {
           latest.current.onChange('');
           if (textareaRef.current) textareaRef.current.style.height = 'auto';
@@ -71,7 +77,7 @@ export const TextareaComposerInput = forwardRef<ComposerInputHandle, TextareaCom
         },
         getValue: () => ({ text: latest.current.value }),
       }),
-      [],
+      [maxHeightPx],
     );
 
     const displayValue = interim ? value + (value.length > 0 ? ' ' : '') + interim : value;
