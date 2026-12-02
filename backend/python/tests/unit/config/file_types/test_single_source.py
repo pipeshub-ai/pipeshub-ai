@@ -42,7 +42,7 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "connectors/sources/gitlab/constants.py": (1, _IMAGES),
     "connectors/sources/google/drive/utils/drive_mime.py": (1, "Google Drive export formats"),
     "connectors/sources/linear/connector.py": (1, _SOURCE),
-    "connectors/sources/localKB/push/contract.py": (1, _SOURCE),
+    "connectors/sources/localKB/push/contract.py": (2, _SOURCE),
     "connectors/sources/localKB/push/images.py": (1, _IMAGES),
     "connectors/sources/localKB/push/materialiser_child.py": (1, _IMAGES),
     "connectors/sources/notion/block_parser.py": (2, _MEDIA),

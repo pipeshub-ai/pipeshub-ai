@@ -13,7 +13,6 @@ from app.services.parsing.interface import (
 )
 from app.services.parsing.registry import ParserRegistry
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -167,6 +166,7 @@ def test_supported_code_file_extensions_normalize() -> None:
         "html": "html",
         "htm": "html",
         "md": "md",
+        "markdown": "md",
         "proto": "code",  # read as line spans; its parse format is code (reviewed delta line-span-code)
     }
     for ext in SUPPORTED_CODE_FILE_EXTENSIONS:

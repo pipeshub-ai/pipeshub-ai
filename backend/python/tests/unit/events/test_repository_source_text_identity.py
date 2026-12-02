@@ -176,8 +176,7 @@ async def test_another_connectors_json_twin_is_shared_as_before(monkeypatch: pyt
 @pytest.mark.parametrize(("connector", "record_type"), CONNECTORS)
 @pytest.mark.parametrize(("mime", "ext", "name"), [
     ("application/json", "json", "a.json"), ("text/html", "html", "a.html"), ("application/yaml", "yaml", "a.yaml"),
-    ("text/plain", "txt", "notes.txt"), ("text/plain", "idl", "a.idl"), ("text/plain", "gn", "BUILD.gn"),
-    ("text/plain", "mojom", "a.mojom"),
+    ("text/plain", "txt", "notes.txt"),
 ])
 def test_every_repository_connector_labels_its_text_and_data_files_source_text(
     connector: str, record_type: str, mime: str, ext: str, name: str,

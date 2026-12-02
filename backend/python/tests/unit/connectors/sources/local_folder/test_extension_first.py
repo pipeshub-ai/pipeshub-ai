@@ -22,8 +22,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.config import file_types
-from app.connectors.sources.local_folder import connector as folder_connector
 from app.config.constants.arangodb import MimeTypes
+from app.connectors.sources.local_folder import connector as folder_connector
 from app.models.entities import RecordType
 from app.modules.parsers.code_parser import engine
 from app.modules.parsers.code_parser.code_file_parser import CodeFileParser
@@ -45,7 +45,7 @@ GOLDEN: dict[str, tuple[str, str]] = {
     "py": (CODE, "code:python"), "c": (CODE, "code:c"), "php": (CODE, "code:php"),
     "hpp": (CODE, "code:cpp"), "cpp": (CODE, "code:cpp"), "mjs": (CODE, "code:javascript"),
     "cs": (CODE, "code:csharp"), "swift": (CODE, "code:swift"), "rb": (CODE, "code:ruby"),
-    # source with no grammar: still a CODE_FILE, read as line spans 
+    # source with no grammar: still a CODE_FILE, read as line spans
     "mm": (CODE, "code:objective-cpp"), "m": (CODE, "code:objective-c"),
     "gn": (CODE, "code:gn"), "gni": (CODE, "code:gn"),
     "mojom": (CODE, "code:mojom"), "test-mojom": (CODE, "code:mojom"),

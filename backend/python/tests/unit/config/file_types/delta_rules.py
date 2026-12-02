@@ -50,6 +50,8 @@ REASONS: dict[str, str] = {
            "potx, pptm) is read as that package, not as text (listed cell by cell below)",
     "line-span-code": "a .proto is source the code parser reads as line spans: its parse format is code, as the "
                       "grammar languages' is",
+    "markdown-extension": ".markdown is Markdown's other name: an extension of the md type, so the lists that name its "
+                          "extensions and previews gain it",
     "sheets-reconciled": "csv, tsv, xlsx and xls are reconciled block by block: an update keeps the record's copy and "
                          "diffs it, so it no longer replaces the whole record (clears_embeddings_first is false)",
 }
@@ -58,6 +60,8 @@ REASONS: dict[str, str] = {
 GLOBAL_REASONS: dict[str, str] = {
     "ExtensionTypes": "new-type", "MimeTypes": "new-type",
     "EXCLUDABLE_FILE_EXTENSIONS": "filter-options", "file_extension_filter": "filter-options", "libreoffice_probe_inputs": "new-type",
+    "FILE_MIME_TYPES": "markdown-extension", "github.PREVIEW_RENDERABLE_EXTENSIONS": "markdown-extension",
+    "gitlab.PREVIEW_RENDERABLE_EXTENSIONS": "markdown-extension",
     "RECONCILIATION_ENABLED_EXTENSIONS": "sheets-reconciled", "RECONCILIATION_ENABLED_MIME_TYPES": "sheets-reconciled",
 }
 

@@ -93,6 +93,7 @@ export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   log: 'text/x-log',
   lz: 'application/lzip',
   m4a: 'audio/x-m4a',
+  markdown: 'text/markdown',
   md: 'text/markdown',
   mdb: 'application/x-msaccess',
   mdx: 'text/mdx',
@@ -206,6 +207,7 @@ export const INDEXABLE_EXTENSIONS: readonly string[] = [
   'kt',
   'kts',
   'log',
+  'markdown',
   'md',
   'mdx',
   'mjs',
@@ -238,4 +240,4 @@ export const INDEXABLE_EXTENSIONS: readonly string[] = [
 ];
 
 export const CONTENT_SHA256 =
-  '5d46a4fb688efcac075a7d8f6d3db19b7d90a50babbf0c9be209ca77025aae2a';
+  '2f632d9bbdc72b544fdbe501ee7674975bb1b091d8206d09125aa202e86c6d0b';

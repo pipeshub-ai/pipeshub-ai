@@ -420,7 +420,7 @@ FILE_TYPES: tuple[FileType, ...] = (
            mimes=("text/plain", "text/x-text", "text/txt", "application/text", "application/txt"),
            mime_indexable=True, tier="light", mime_tier="light", kind="text", mime_kind="text",
            route=Route.TXT, reconcile=True, file_mime_map=True, upload=True),
-    _offer(key="md", format="md", extensions=("md",),
+    _offer(key="md", format="md", extensions=("md", "markdown"),
            mimes=("text/markdown", "text/x-markdown", "text/x-md", "application/markdown",
                   "application/x-markdown"),
            mime_indexable=True, tier="light", mime_tier="light", kind="text", mime_kind="text",
