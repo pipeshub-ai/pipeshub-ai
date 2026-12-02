@@ -10,6 +10,8 @@ of what it grants (or of the request), so a principal of another organisation th
 - An app normally carries it as well; one the orgId backfill has not reached holds none (null or ""). Its organisation is then the one
   organisation linked to it by ``ORG_APP_RELATION``, and none when it is linked to no organisation or to several.
 - Every predicate fails closed: an organisation that is null or empty is the organisation of nothing, whatever a principal stores.
+- Every Cypher predicate reads true or false, never null. Cypher compares a missing property to null and ``NOT null`` is null, so a
+  walk that negates a predicate (``WHEN NOT <in org> THEN null``) would let a node that stores no ``orgId`` through.
 
 Every walk uses these fragments instead of writing the comparison itself. On ArangoDB the comparison reads documents bound to a ``LET``
 variable (``DOCUMENT(x).orgId == y.orgId`` written in place is rewritten wrongly by the optimizer's ``propagate-constant-attributes``
@@ -43,28 +45,28 @@ def cypher_app_org(app: str) -> str:
 
 def cypher_app_in_org(app: str, org: str) -> str:
     """The app ``app`` is of ``org`` (see ``cypher_app_org``); false when ``org`` is null or empty."""
-    return f"({cypher_has_org(org)} AND {cypher_app_org(app)} = {org})"
+    return f"coalesce({cypher_has_org(org)} AND {cypher_app_org(app)} = {org}, false)"
 
 
 def cypher_team_of_org(var: str, org: str) -> str:
-    return f"({cypher_has_org(org)} AND {var}.orgId = {org})"
+    return f"coalesce({cypher_has_org(org)} AND {var}.orgId = {org}, false)"
 
 
 def cypher_agent_in_org(agent: str, org: str) -> str:
     """The agent ``agent`` is of ``org``. An agent stores no organisation: it is of the organisation of the user that created it
     (``createdBy``, a user id). False when ``org`` is null or empty, or when the agent has no creator or its creator is gone."""
-    return (f"({cypher_has_org(org)} AND EXISTS {{ MATCH (kh_ac:User {{id: {agent}.createdBy}}) WHERE kh_ac.orgId = {org} }})")
+    return (f"coalesce({cypher_has_org(org)} AND EXISTS {{ MATCH (kh_ac:User {{id: {agent}.createdBy}}) WHERE kh_ac.orgId = {org} }}, false)")
 
 
 def cypher_user_in_org(user: str, org: str) -> str:
     """The user node ``user`` is of ``org``; false when ``org`` is null or empty."""
-    return f"({cypher_has_org(org)} AND {user}.orgId = {org})"
+    return f"coalesce({cypher_has_org(org)} AND {user}.orgId = {org}, false)"
 
 
 def cypher_group_or_role_of_org(var: str, org: str) -> str:
     """The group or role ``var`` is of ``org``: stamped with it, or unstamped and of a connector (an app) of ``org``."""
-    return (f"({cypher_has_org(org)} AND ({var}.orgId = {org} OR (coalesce({var}.orgId, '') = '' AND "
-            f"EXISTS {{ MATCH (kh_pa:App {{id: {var}.connectorId}}) WHERE {cypher_app_in_org('kh_pa', org)} }})))")
+    return (f"coalesce({cypher_has_org(org)} AND ({var}.orgId = {org} OR (coalesce({var}.orgId, '') = '' AND "
+            f"EXISTS {{ MATCH (kh_pa:App {{id: {var}.connectorId}}) WHERE {cypher_app_in_org('kh_pa', org)} }})), false)")
 
 
 def cypher_principal_of_org(var: str, org: str) -> str:
