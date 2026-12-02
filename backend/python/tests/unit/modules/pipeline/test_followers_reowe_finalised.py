@@ -157,3 +157,18 @@ async def test_a_heal_whose_state_read_fails_still_gives_the_copy_the_classifica
     await world.enrichment.heal_after_legacy("org-1", VRID, REV)
     row = world.graph.rows["copy"]
     assert row["extractionStatus"] != "SKIPPED" or row.get("classifyOwed"), row
+
+
+@pytest.mark.asyncio
+async def test_a_copy_given_up_unsettled_is_re_owed_by_the_revisions_completed_classification() -> None:
+    from app.modules.pipeline.followers import OWED_UNSETTLED
+
+    world = World(copies=0)
+    _twin(world)
+    _finalised(world, "given-up", "SKIPPED", reason=OWED_UNSETTLED, lastExtractionTimestamp=9)
+    world.seed_state(ProgressStatus.COMPLETED, followers_due=True)
+    await world.publisher.publish_terminal("org-1", VRID, REV, "classify", 1)
+    await world.drain()
+    row = world.graph.rows["given-up"]
+    assert world.enrichment.counters["finalised_reowed"] == 1
+    assert row["extractionStatus"] == "COMPLETED" and not row.get("classifyOwed") and not row.get("reason"), row

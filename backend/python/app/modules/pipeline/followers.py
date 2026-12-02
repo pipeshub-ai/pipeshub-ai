@@ -730,8 +730,8 @@ class FollowerEnrichment:
             return await self.retry_later(row, stage, SettleResult.SKIPPED_NOOP)
 
     def retry_due(self, row: Mapping[str, Any]) -> int | None:
-        """When a copy that cannot be settled now is read again: after as long as it has owed (since ``owedSince``, else its attach), at
-        least the grace period and at most ``OWED_RETRY_CAP_MS``, so the waits double. None once it has owed ``OWED_GIVE_UP_MS``."""
+        """When a copy that cannot be settled now is read again: after as long as it has been retried (since ``owedSince``, else its attach),
+        at least the grace period and at most ``OWED_RETRY_CAP_MS``, so the waits double. None once that is ``OWED_GIVE_UP_MS``."""
         now = self._clock_ms()
         since = _clock_of(row.get(OWED_SINCE_FIELD)) or _clock_of(row.get("lastIndexTimestamp"))
         owed_for = now - since if since is not None else 0
@@ -739,17 +739,33 @@ class FollowerEnrichment:
             return None
         return now + min(max(DUPLICATE_RECONCILE_GRACE_MS, owed_for), OWED_RETRY_CAP_MS)
 
+    async def _restart_retry_clock(self, row: Mapping[str, Any], stage: str) -> Mapping[str, Any]:
+        """A copy with no due time was waiting on a stage that carries it (its due time was removed): that wait is not retry history. Its
+        retries start now, fenced on it still waiting on this revision; one that moved meanwhile is left to the fenced due-time write."""
+        marker, due_field = OWED_FIELDS[stage]
+        now = self._clock_ms()
+        expected = {marker: True, due_field: None, "contentRev": row.get("contentRev")}
+        key = str(row.get("id") or row.get("_key") or "")
+        _ = await self._graph.update_node_fields_if_match(key, CollectionNames.RECORDS.value, {OWED_SINCE_FIELD: now}, expected)
+        return {**row, OWED_SINCE_FIELD: now}
+
     async def retry_later(
         self, row: Mapping[str, Any], stage: str, result: SettleResult, *, fence_due: bool = False
     ) -> SettleResult:
-        """Read the copy again at ``retry_due`` (fenced on the due time the caller read, when asked), or give it up."""
+        """Read the copy again at ``retry_due`` (fenced on the due time the caller read, when asked), or give it up. A classification given
+        up ends SKIPPED (``OWED_UNSETTLED``) and is re-owed by the revision's next COMPLETED classification (``reowe_finalised_copies``); an
+        entities give-up only removes the marker (the copy has no entity status to carry a reason, and nothing re-owes entities), so it is
+        final for the revision and logged with its reason."""
         copy_id = str(row.get("id") or row.get("_key") or "")
         rev = str(row.get("contentRev") or "")
+        if _due_of(row, stage) is None:
+            row = await self._restart_retry_clock(row, stage)
         due = self.retry_due(row)
         if due is None:
             self.counters["owed_given_up"] += 1
             self._logger.warning(
-                "followers.owed_given_up copy=%s stage=%s owed_since=%s", copy_id, stage, row.get(OWED_SINCE_FIELD) or row.get("lastIndexTimestamp")
+                "followers.owed_given_up copy=%s stage=%s reason=%s owed_since=%s", copy_id, stage, OWED_UNSETTLED,
+                row.get(OWED_SINCE_FIELD) or row.get("lastIndexTimestamp"),
             )
             return await self._finish(copy_id, rev, stage, self._outcome_fields(stage, ProgressStatus.SKIPPED, OWED_UNSETTLED))
         _ = await self._graph.set_owed_due_time(

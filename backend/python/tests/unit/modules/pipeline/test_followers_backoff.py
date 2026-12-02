@@ -180,3 +180,34 @@ async def test_a_twin_stuck_in_progress_past_the_stale_window_is_not_waited_on(m
     fresh = {"extractionStatus": "IN_PROGRESS", "processingStartedAt": NOW - HOUR}
     graph, enrichment, _clock, row = _legacy(fresh)
     assert await enrichment.settle_or_defer(row, "classify", RevisionState(state=None, recorded=False), legacy=True) is SettleResult.IN_FLIGHT
+
+
+@pytest.mark.asyncio
+async def test_a_copy_that_waited_on_its_stage_past_the_give_up_age_gets_retries_of_its_own() -> None:
+    """The age a copy spends waiting on a stage that carries it (no due time) is not retry history: its first failed settle after a long
+    backlog is retried from the grace period, its clock restarted, and it is given up only after a week of its own retries."""
+    graph, enrichment, clock = _poisoned()
+    graph.update_node_fields_if_match = AsyncMock(return_value=True)
+    row = _row(**{OWED_SINCE_FIELD: NOW - 8 * 24 * HOUR, "classifyOwedDueAt": None})
+    assert await enrichment.settle_or_defer(row, "classify", RevisionState(state=None, recorded=True)) is SettleResult.SKIPPED_NOOP
+    graph.settle_owed_copy.assert_not_awaited()
+    assert graph.set_owed_due_time.await_args.args[:4] == ("copy", "r1", "classify", clock.now + DUPLICATE_RECONCILE_GRACE_MS)
+    args = graph.update_node_fields_if_match.await_args.args
+    assert args[2] == {OWED_SINCE_FIELD: clock.now} and args[3]["classifyOwedDueAt"] is None, "the restart is fenced on the copy still waiting"
+
+    clock.now += DUPLICATE_RECONCILE_GRACE_MS  # the next failure: from its restarted clock, not the attach
+    again = _row(**{OWED_SINCE_FIELD: NOW, "classifyOwedDueAt": clock.now})
+    assert await enrichment.settle_or_defer(again, "classify", RevisionState(state=None, recorded=True)) is SettleResult.SKIPPED_NOOP
+    graph.settle_owed_copy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_entities_give_up_is_logged_with_its_reason(caplog: pytest.LogCaptureFixture) -> None:
+    """Entities have no status field on the copy to carry the reason, and only a classification heals a copy: an entities give-up is final for
+    the revision and says so in the log."""
+    graph, enrichment, _clock = _poisoned("entities")
+    row = _row("entities", **{OWED_SINCE_FIELD: NOW - OWED_GIVE_UP_MS})
+    with caplog.at_level(logging.WARNING, logger="backoff-unit"):
+        await enrichment.settle_or_defer(row, "entities", RevisionState(state=None, recorded=True))
+    lines = [r.getMessage() for r in caplog.records if "followers.owed_given_up" in r.getMessage()]
+    assert lines and OWED_UNSETTLED in lines[0] and "stage=entities" in lines[0]
