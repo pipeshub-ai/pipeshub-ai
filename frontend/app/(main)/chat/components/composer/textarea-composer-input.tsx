@@ -33,6 +33,7 @@ export const TextareaComposerInput = forwardRef<ComposerInputHandle, TextareaCom
       onFocus,
       onBlur,
       ariaLabel,
+      ariaDescription,
       muted,
       mentions = NO_MENTIONS,
       onMentionsChange,
@@ -81,6 +82,7 @@ export const TextareaComposerInput = forwardRef<ComposerInputHandle, TextareaCom
         ref={textareaRef}
         data-testid="chat-composer"
         aria-label={ariaLabel}
+        aria-description={ariaDescription}
         value={displayValue}
         mentions={mentions}
         onChange={onChange}

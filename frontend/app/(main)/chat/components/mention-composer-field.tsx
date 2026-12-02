@@ -79,6 +79,8 @@ interface MentionComposerFieldProps {
   context?: ComposerMentionContext;
   style?: React.CSSProperties;
   'aria-label'?: string;
+  /** Read after the name: the hints the empty box rotates through, which its drawn hint hides from assistive tech. */
+  'aria-description'?: string;
   /** Another listbox the field drives while its own menu is closed (the /command menu, SLASH1). */
   listboxControls?: string;
   listboxActiveDescendant?: string;
@@ -106,6 +108,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
       context,
       style,
       'aria-label': ariaLabel,
+      'aria-description': ariaDescription,
       listboxControls,
       listboxActiveDescendant,
       'data-testid': testId,
@@ -138,6 +141,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
       valueRef.current = value;
     }, [value]);
     const listId = useId();
+    const descriptionId = useId();
     const isMobile = useMentionPhoneLayout();
     const [activeOption, setActiveOption] = useState<string | undefined>(undefined);
     const onActiveChange = useCallback((id: string | undefined) => setActiveOption(id), []);
@@ -497,6 +501,11 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
             <MaterialIcon name="close" size={12} color="currentColor" />
           </button>
         )}
+        {ariaDescription && (
+          <span id={descriptionId} hidden>
+            {ariaDescription}
+          </span>
+        )}
         {!value && placeholder && !readOnly && (
           <span
             key={placeholder}
@@ -531,6 +540,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
           readOnly={readOnly}
           rows={1}
           aria-label={ariaLabel}
+          aria-describedby={ariaDescription ? descriptionId : undefined}
           // A textarea can't be a combobox: it stays a textbox, tied to the menu by aria-controls and aria-activedescendant.
           aria-autocomplete="list"
           aria-controls={menuOpen ? listId : listboxControls}

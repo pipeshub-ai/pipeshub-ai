@@ -1973,6 +1973,10 @@ describe('ChatInput — rotating hints', () => {
     await act(async () => {});
     next();
     expect(screen.getByRole('textbox', { name: 'Ask or search anything on Acme...' })).toBeTruthy();
+    // Assistive tech hears every hint, the drawn one being hidden from it.
+    const box = screen.getByRole('textbox', { name: 'Ask or search anything on Acme...' });
+    const described = document.getElementById(box.getAttribute('aria-describedby') ?? '');
+    expect(described?.textContent).toBe('Type @ to search a collection or app. Type / to see commands');
     expect(document.querySelector('.chat-placeholder-shimmer')?.className).toContain('chat-placeholder-rise');
   });
 

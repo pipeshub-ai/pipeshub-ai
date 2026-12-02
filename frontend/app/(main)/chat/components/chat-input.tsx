@@ -3288,6 +3288,7 @@ export function ChatInput({
             onBlur={() => setIsInputFocused(false)}
             placeholder={isListening ? t('chat.listening') : rotatingPlaceholder}
             ariaLabel={isListening ? t('chat.listening') : fieldPlaceholder}
+            ariaDescription={composerHints.length > 0 ? composerHints.join('. ') : undefined}
             readOnly={isRegenerateMode}
             mentionParent={mentionParent}
             mentionSelection={mentionSelection}
