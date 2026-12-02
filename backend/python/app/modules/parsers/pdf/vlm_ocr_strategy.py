@@ -114,9 +114,13 @@ def _tail_repeats(text: str) -> bool:
     """Whether a cut-off answer ends in a loop (the model repeating itself until the cap), not in dense content."""
     if _lines_repeat_at_end([line for line in text.split("\n")[:-1] if line.strip()])[1]:
         return True
-    tail = text[-2000:].encode()
-    # A loop within one line (or of near-identical lines) compresses far better than any page of text does.
-    return len(tail) >= 1000 and len(zlib.compress(tail)) < 0.1 * len(tail)
+    return _compresses_like_a_loop(text[-2000:], 1000)
+
+
+def _compresses_like_a_loop(text: str, min_length: int) -> bool:
+    """A loop within one line (or of near-identical lines) compresses far better than any page of text does."""
+    raw = text.encode()
+    return len(raw) >= min_length and len(zlib.compress(raw)) < 0.1 * len(raw)
 
 
 def _trim_partial(text: str) -> str:
@@ -128,6 +132,8 @@ def _trim_partial(text: str) -> str:
     while lines and not lines[-1].strip():
         lines.pop()
     before = len("\n".join(lines))
+    while lines and _compresses_like_a_loop(lines[-1], 200):
+        lines.pop()
     unit, copies = _lines_repeat_at_end(lines)
     if copies:
         lines = lines[:len(lines) - (copies - 1) * unit]
@@ -707,7 +713,10 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         )
         if image is not None and cap is not None and not loops:
             try:
-                return await self._call_llm_for_markdown(image, page_number, max_tokens=cap), True
+                markdown = await self._call_llm_for_markdown(image, page_number, max_tokens=cap)
+                # The first send ran into the cap, so the page has text: an empty answer is not a read.
+                if markdown:
+                    return markdown, True
             except (NonRetryableError, LLMUnavailableError):
                 raise
             except VlmOutputTruncated as again:
@@ -720,7 +729,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             halves = await self._read_halves(image, page_number)
             if halves is not None:
                 read, whole = halves
-                if whole:
+                if whole and read:
                     return read, True
         # The halves read in part, or not at all: the page's own text layer may hold more of it.
         best = max(read, await asyncio.to_thread(self._text_layer, page), key=len)

@@ -308,6 +308,29 @@ async def test_the_truncation_line_counts_the_output_and_reasoning_tokens(
         assert getattr(line, name, None) == fields.get(name)
 
 
+async def test_an_empty_answer_to_the_larger_resend_is_not_a_read_page() -> None:
+    """The first send ran into the cap, so the page has text: an empty "complete" answer is a failed read, not a blank page."""
+    model = _Model(full=[("length", DENSE), ("stop", "")])
+    result = await _run(_strategy(model, _compatible()))
+    assert model.caps("full") == [4096, 16384]
+    assert result["pages"][0]["markdown"] == "top text\n\nbottom text"
+    assert result["unreadable_pages"] == []
+
+
+async def test_two_empty_halves_are_not_a_read_page() -> None:
+    model = _Model(full=[("length", DENSE)], top=[("stop", "")], bottom=[("stop", "")])
+    result = await _run(_strategy(model))
+    assert result["pages"][0]["markdown"] == "row one\nrow two"
+    assert result["unreadable_pages"] == [1]
+
+
+async def test_one_blank_half_is_fine_when_the_other_has_text() -> None:
+    model = _Model(full=[("length", DENSE)], top=[("stop", "")])
+    result = await _run(_strategy(model))
+    assert result["pages"][0]["markdown"] == "bottom text"
+    assert result["unreadable_pages"] == []
+
+
 # ---- unchanged rules ---------------------------------------------------------------------------------------------
 
 async def test_other_page_failures_keep_their_three_attempts() -> None:
@@ -350,6 +373,14 @@ def test_trim_collapses_a_repeating_tail_and_drops_output_that_is_mostly_loop() 
     text = "intro\n" + "real line\n" * 2 + "a\nb\n" * 3 + "a"
     assert _trim_partial(text) == "intro\nreal line\nreal line\na\nb"
     assert _trim_partial(LOOP) == ""
+
+
+def test_trim_drops_a_loop_within_one_line() -> None:
+    """A loop of tokens with no line break is one long line: it is dropped like a repeating tail, and then the output is
+    mostly loop, so none of it is kept."""
+    assert _trim_partial("heading\n" + " ab" * 2000 + "\ncut") == ""
+    long_line = " ".join(f"word{i}" for i in range(80))
+    assert _trim_partial(f"{long_line}\nmore\ncut") == f"{long_line.strip()}\nmore"
 
 
 def test_tail_repeats_tells_a_loop_from_dense_text() -> None:
