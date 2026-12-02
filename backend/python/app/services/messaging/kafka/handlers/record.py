@@ -3182,6 +3182,22 @@ class RecordEventHandler(BaseEventService):
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return
 
+            # The source paused the whole connector: a record it would stream is put back in line
+            # before it takes a download place. A reader waiting on it (parse now, enrichment) still asks.
+            connector_id = record.get("connectorId")
+            paused_s = (
+                None if resuming_enrichment or parse_now or not connector_id or (payload and payload.get("signedUrl"))
+                else self._connector_pauses.hold(connector_id, get_epoch_timestamp_in_ms())
+            )
+            if paused_s is not None and await self._defer_for_rate_limit(
+                paused_s, record_id=record_id, record=record, source=source_name, quiet=True,
+            ) is not None:
+                self._connector_pauses.count_held(connector_id)
+                record = None
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                return
+
             # Always: the consumer holds a record that would sit on its file
             # waiting for a parse slot back until it is not downloaded yet.
             yield PipelineEvent(
@@ -3258,19 +3274,6 @@ class RecordEventHandler(BaseEventService):
 
             if not signed_url_success:
                 self.logger.debug(f"No signed URL received for record {record_id}")
-                # The source paused the whole connector: put the record back in line without
-                # asking. A reader waiting on it (parse now, enrichment) still asks.
-                paused_s = (
-                    None if resuming_enrichment or parse_now or not record.get("connectorId")
-                    else self._connector_pauses.hold(record["connectorId"], get_epoch_timestamp_in_ms())
-                )
-                if paused_s is not None and await self._defer_for_rate_limit(
-                    paused_s, record_id=record_id, record=record, source=source_name, quiet=True,
-                ) is not None:
-                    record = None
-                    yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
-                    yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
-                    return
                 try:
                     jwt_payload  = {
                         "orgId": payload["orgId"],

@@ -139,7 +139,7 @@ class ConnectorPauseGate:
         self._lock = threading.Lock()
 
     def hold(self, connector_id: str, now_ms: int) -> float | None:
-        """Seconds the connector stays paused, counting the record that asked; None when it is not paused."""
+        """Seconds the connector stays paused; None when it is not paused."""
         with self._lock:
             until = self._until_ms.get(connector_id)
             if until is None:
@@ -147,8 +147,13 @@ class ConnectorPauseGate:
             if until <= now_ms:
                 self._end(connector_id)
                 return None
-            self._held[connector_id] = self._held.get(connector_id, 0) + 1
             return (until - now_ms) / 1000
+
+    def count_held(self, connector_id: str) -> None:
+        """Count a record the pause put back in line, once it is stored waiting."""
+        with self._lock:
+            if connector_id in self._until_ms:
+                self._held[connector_id] = self._held.get(connector_id, 0) + 1
 
     def pause(self, connector_id: str, retry_after_s: float, now_ms: int) -> None:
         """Pause the connector for ``retry_after_s`` (capped), never shortening a pause in force."""

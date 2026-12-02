@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.modules.indexing.rate_limit_deferral import RETRY_NOT_BEFORE_FIELD
+from app.services.messaging.config import IndexingEvent
 from app.services.messaging.kafka.handlers import record as record_module
 from app.utils.api_call import ApiCallError
 from tests.support.record_event_harness import Harness, make_payload, make_record
@@ -53,9 +54,10 @@ class TestTheGate:
         await _run(harness, error=_refusal())
         assert harness.download.await_count == 1
 
-        await _run(harness)
+        events = await harness.run(make_payload(parseNow=False))
 
         harness.download.assert_not_awaited()
+        assert IndexingEvent.START_DOWNLOAD not in events, "a held record takes no download place"
         [_first, second] = _queued(harness)
         assert second[RETRY_NOT_BEFORE_FIELD] >= _NOW_MS + _PAUSE_S * 1000
 
@@ -123,6 +125,18 @@ class TestTheGate:
 
         harness.download.assert_awaited_once()
 
+    async def test_a_held_record_that_could_not_be_stored_waiting_is_fetched_and_not_counted(
+        self, clock: dict[str, int],
+    ) -> None:
+        harness = _harness()
+        await _run(harness, error=_refusal())
+        harness.graph.update_node = AsyncMock(return_value=False)
+
+        await _run(harness)
+
+        harness.download.assert_awaited_once()
+        assert harness.handler._connector_pauses._held.get("conn-1", 0) == 0
+
     async def test_the_deferral_is_reported_as_skipped_rate_limited(self, clock: dict[str, int]) -> None:
         harness = _harness()
         noted: list[dict] = []
@@ -163,6 +177,8 @@ class TestConnectorPauseGate:
         gate.pause("c", 10, _NOW_MS + 1)
         for offset in range(5):
             assert gate.hold("c", _NOW_MS + offset) is not None
+            gate.count_held("c")
+        assert gate.hold("c", _NOW_MS + 6) is not None  # asked, but not stored waiting: not counted
         assert gate.hold("c", _NOW_MS + 11_000) is None
         assert gate.hold("c", _NOW_MS + 20_000) is None
 
