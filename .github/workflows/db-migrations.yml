@@ -86,7 +86,7 @@ jobs:
       - name: Install
         run: |
           pip install --require-hashes --no-deps -r backend/db/requirements-test.lock
-          sudo apt-get update -qq && sudo apt-get install -y -qq pgbouncer
+          sudo apt-get update -qq -o Acquire::Retries=5 && sudo apt-get install -y -qq -o Acquire::Retries=5 pgbouncer
 
       - name: Start PostgreSQL ${{ matrix.pg }} in memory, with no fsync
         # The tests create and drop databases and run migrations all the time. A runner's disk made each commit wait for a flush, and a
