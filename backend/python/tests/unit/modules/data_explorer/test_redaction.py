@@ -61,6 +61,13 @@ def test_a_json_string_is_read_as_its_object_so_nested_secrets_are_hidden() -> N
     assert redact('["a", {"apiKey": "x"}]') == ["a", {"apiKey": REDACTED}]
 
 
+def test_a_json_string_too_big_to_read_is_hidden_whole() -> None:
+    # Cut short instead, its opening could still show a secret.
+    big = '{"password": "hunter2", "padding": "' + "x" * 100_000 + '"}'
+    assert redact({"config": big}) == {"config": REDACTED}
+    assert hides_secret(big)
+
+
 def test_hides_secret_says_whether_showing_a_value_masks_any_of_it() -> None:
     jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlX2hlcmU"
     assert hides_secret(jwt) and hides_secret('{"password": "x"}') and hides_secret({"a": {"token": "t"}})

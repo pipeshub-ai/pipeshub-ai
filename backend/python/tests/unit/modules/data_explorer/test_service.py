@@ -103,6 +103,10 @@ def test_bad_cursors_are_refused(cursor: str, kind: type) -> None:
         decode_cursor(cursor, kind)
 
 
+def test_an_empty_cursor_is_the_first_page() -> None:
+    assert decode_cursor("", str) is None and decode_cursor(None, list) is None
+
+
 def test_caption_prefers_names_and_falls_back_to_the_id() -> None:
     assert caption({"recordName": "A", "email": "b"}, "x") == "A"
     assert caption({"other": 1}, "fallback") == "fallback"

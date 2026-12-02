@@ -38,6 +38,12 @@ def secret_value(value: str) -> bool:
     return len(value) >= 64 and bool(_BLOB.match(value)) and (len(value) >= 100 or any(c in value for c in "+/="))
 
 
+def _too_big_json(value: str) -> bool:
+    """A string that looks like a JSON object or array but is too big to parse: shown whole it could carry a secret."""
+    text = value.strip()
+    return bool(text) and text[0] in "{[" and len(text) > MAX_STRING * 25
+
+
 def _json_container(value: str) -> dict | list | None:
     """The object or array a string holds as JSON (Neo4j's nested fields), else None."""
     text = value.strip()
@@ -82,7 +88,7 @@ def redact(value: Any, *, depth: int = 0) -> Any:  # noqa: ANN401
             out.append(f"[+{len(value) - MAX_LIST} more]")
         return out
     if isinstance(value, str):
-        if secret_value(value):
+        if secret_value(value) or _too_big_json(value):
             return REDACTED
         nested = _json_container(value)
         if nested is not None:

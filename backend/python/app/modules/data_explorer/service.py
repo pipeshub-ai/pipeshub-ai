@@ -56,7 +56,7 @@ def encode_cursor(value: Any) -> str:  # noqa: ANN401
 
 
 def decode_cursor(cursor: str | None, kind: type) -> Any:  # noqa: ANN401
-    if cursor is None:
+    if not cursor:  # an empty cursor is the first page, like an omitted one
         return None
     try:
         value = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))

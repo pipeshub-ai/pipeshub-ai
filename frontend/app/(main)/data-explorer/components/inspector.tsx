@@ -273,14 +273,14 @@ function Props({ value, depth = 0 }: { value: Record<string, unknown>; depth?: n
 
 function Prop({ name, value, depth }: { name: string; value: unknown; depth: number }) {
   const { t } = useTranslation();
-  const nested = value !== null && typeof value === 'object' && !Array.isArray(value) && !('vector' in (value as object));
+  const nested = value !== null && typeof value === 'object' && !Array.isArray(value) && !vectorSummary(value);
   const [open, setOpen] = useState(depth < 1);
   if (nested) {
     const obj = value as Record<string, unknown>;
     return (
       <Box>
         <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
-                style={{ all: 'unset', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, minHeight: 22 }}>
+                style={{ all: 'unset', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, minHeight: 44 }}>
           <MaterialIcon name={open ? 'expand_more' : 'chevron_right'} size={14} color="var(--gray-11)" />
           <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>{name}</Text>
           <Text size="1" color="gray">{`{${Object.keys(obj).length}}`}</Text>
@@ -295,6 +295,12 @@ function Prop({ name, value, depth }: { name: string; value: unknown; depth: num
       <Box style={{ flex: 1, minWidth: 0 }}><Value value={value} redactedLabel={t('dataExplorer.inspector.redacted')} /></Box>
     </Flex>
   );
+}
+
+/** The server's summary of an embedding; a stored field that merely happens to be called `vector` is not one. */
+function vectorSummary(value: unknown): { dims: number; preview: number[] } | null {
+  const v = typeof value === 'object' && value ? (value as { vector?: { dims?: unknown; preview?: unknown } }).vector : undefined;
+  return v && typeof v.dims === 'number' && Array.isArray(v.preview) ? (v as { dims: number; preview: number[] }) : null;
 }
 
 function Value({ value, redactedLabel }: { value: unknown; redactedLabel: string }) {
@@ -316,9 +322,8 @@ function Value({ value, redactedLabel }: { value: unknown; redactedLabel: string
       </Text>
     );
   }
-  // The server's summary of an embedding; a stored field that merely happens to be called `vector` is shown as it is.
-  const v = typeof value === 'object' && value ? (value as { vector?: { dims?: unknown; preview?: unknown } }).vector : undefined;
-  if (v && typeof v.dims === 'number' && Array.isArray(v.preview)) {
+  const v = vectorSummary(value);
+  if (v) {
     return <Text size="1" color="gray">{`vector[${v.dims}] (${v.preview.join(', ')}, …)`}</Text>;
   }
   if (Array.isArray(value)) return <Code size="1" variant="ghost" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(value)}</Code>;

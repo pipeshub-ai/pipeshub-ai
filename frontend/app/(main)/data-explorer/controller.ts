@@ -97,8 +97,12 @@ export class ExplorerController {
 
   getSnapshot = (): Snapshot => this.snap;
 
+  /** Bumped by a new session and by clear(): a read started before either is dropped when it returns. */
+  private generation = 0;
+
   setSession(session: ExplorerSession | null): void {
     this.session = session;
+    this.generation += 1;
   }
 
   private set(patch: Partial<Snapshot>, graphChanged = false): void {
@@ -110,15 +114,25 @@ export class ExplorerController {
     for (const l of this.listeners) l();
   }
 
-  private async run<T>(read: (s: ExplorerSession) => Promise<T>): Promise<T | null> {
+  /** One read. `fresh` clears the last failure; an expansion clears it once, so a failed batch is not hidden by a later one. */
+  private async run<T>(read: (s: ExplorerSession) => Promise<T>, fresh = true): Promise<T | null> {
     const session = this.session;
     if (!session) return null;
-    this.set({ busy: this.snap.busy + 1, failure: null });
+    const generation = this.generation;
+    this.set({ busy: this.snap.busy + 1, ...(fresh ? { failure: null } : {}) });
     try {
       const out = await read(session);
+      if (generation !== this.generation) {
+        this.set({ busy: this.snap.busy - 1 });
+        return null;
+      }
       this.set({ busy: this.snap.busy - 1, lastResponse: out });
       return out;
     } catch (error) {
+      if (generation !== this.generation) {
+        this.set({ busy: this.snap.busy - 1 });
+        return null;
+      }
       const failure = classifyFailure(error);
       this.set({ busy: this.snap.busy - 1, failure });
       if (failure === 'session') this.onSessionLost?.();
@@ -132,7 +146,11 @@ export class ExplorerController {
     if (fresh.length <= free) return page;
     const keep = new Set([...page.nodes.filter((n) => this.graph.hasNode(n.id)), ...fresh.slice(0, Math.max(0, free))].map((n) => n.id));
     this.set({ full: true });
-    return { ...page, nodes: page.nodes.filter((n) => keep.has(n.id)), edges: page.edges.filter((e) => keep.has(e.from) && keep.has(e.to)) };
+    return { ...page, nodes: page.nodes.filter((n) => keep.has(n.id)), edges: page.edges.filter((e) => this.inView(keep, e.from) && this.inView(keep, e.to)) };
+  }
+
+  private inView(keep: Set<string>, id: string): boolean {
+    return keep.has(id) || this.graph.hasNode(id);
   }
 
   private add(page: GraphPage, anchor?: string, also: Partial<Snapshot> = {}): string[] {
@@ -164,7 +182,7 @@ export class ExplorerController {
     const page = await this.run((s) => this.api.search(s, { collection: cur.collection, filter: cur.filter, limit, cursor: cur.cursor! }));
     if (!page) return;
     this.add(page);
-    this.set({ search: { ...cur, cursor: page.nextCursor ?? null, loaded: cur.loaded + page.nodes.length } });
+    if (this.snap.search === cur) this.set({ search: { ...cur, cursor: page.nextCursor ?? null, loaded: cur.loaded + page.nodes.length } });
   }
 
   /** Brings one node into the view by its key (or `collection/key`) and selects it. */
@@ -172,7 +190,7 @@ export class ExplorerController {
     const detail = await this.run((s) => this.api.node(s, collection, key));
     if (!detail) return null;
     this.add({ nodes: [detail.node], edges: [] });
-    this.set({ selected: detail.node.id, detail });
+    this.set({ selected: detail.node.id, selectedEdge: null, detail });
     return detail.node.id;
   }
 
@@ -227,8 +245,9 @@ export class ExplorerController {
         created[group.id] = group;
       }
     }
+    this.set({ failure: null });
     const pages = await inBatches(small, EXPAND_PARALLEL, (c) =>
-      this.run((s) => this.api.expand(s, { collection, id: key, edgeCollection: c.edgeCollection, direction: c.direction, limit: GROUP_AT })));
+      this.run((s) => this.api.expand(s, { collection, id: key, edgeCollection: c.edgeCollection, direction: c.direction, limit: GROUP_AT }), false));
     // Merged now, not copied before the reads: a group paged in meanwhile keeps its cursor and count.
     this.add(mergePages(pages), id, { groups: { ...this.snap.groups, ...created } });
   }
@@ -278,6 +297,7 @@ export class ExplorerController {
   }
 
   clear(): void {
+    this.generation += 1;
     this.graph.clear();
     this.lastAdded = [];
     this.set({ groups: {}, selected: null, selectedEdge: null, detail: null, search: null, full: false, lastResponse: null }, true);

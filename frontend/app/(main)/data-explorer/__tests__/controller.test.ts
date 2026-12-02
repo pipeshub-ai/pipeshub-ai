@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DataExplorerApiType } from '../api';
 import { ExplorerController, GROUP_AT, noteFields, splitId } from '../controller';
-import { groupId } from '../engine/model';
+import { addPage, groupId, MAX_NODES } from '../engine/model';
 import type { EdgeCount, ExplorerNode, ExplorerSession, GraphPage } from '../types';
 
 const SESSION: ExplorerSession = { token: 't', expiresAt: Date.now() + 60_000, sessionId: 's', reason: 'debugging' };
@@ -177,6 +177,49 @@ describe('ExplorerController', () => {
     c.selectEdge('no-such-edge');
     expect(c.getSnapshot().selectedEdge).toBeNull();
     expect(c.edgeInfo(null)).toBeNull();
+  });
+
+  it('opening a node drops a selected edge', async () => {
+    const { c } = make();
+    await c.open('records', 'r1');
+    await c.expand('records/r1');
+    c.selectEdge('iot');
+    await c.open('users', 'u001');
+    expect(c.getSnapshot()).toMatchObject({ selected: 'users/u001', selectedEdge: null });
+  });
+
+  it('a read still out when the view is cleared adds nothing', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const base = fakeApi();
+    const { c } = make(fakeApi({ search: vi.fn(async (s, b) => { await gate; return base.search(s, b); }) }));
+    const pending = c.search('users');
+    c.clear();
+    release();
+    expect(await pending).toEqual([]);
+    expect(c.getSnapshot()).toMatchObject({ counts: { nodes: 0, edges: 0, groups: 0 }, search: null, busy: 0 });
+  });
+
+  it('a failed batch of an expansion stays shown after later batches succeed', async () => {
+    const many = Array.from({ length: 7 }, (_, i) => ({ edgeCollection: `e${i}`, direction: 'out', count: 1, capped: false })) as EdgeCount[];
+    const { c } = make(fakeApi({
+      node: vi.fn(async (_s, collection, key) => ({ node: node(collection, key), edgeCounts: many })),
+      expand: vi.fn(async (_s, body) => {
+        if (body.edgeCollection === 'e0') throw { statusCode: 503 };
+        return { nodes: [], edges: [], nextCursor: null };
+      }),
+    }));
+    await c.expand('users/u001');
+    expect(c.getSnapshot().failure).toBe('unavailable');
+  });
+
+  it('keeps the edges to the expanded node when the view is nearly full', async () => {
+    const { c } = make();
+    await c.open('records', 'r1');
+    addPage(c.graph, Array.from({ length: MAX_NODES - 2 }, (_, i) => node('pad', String(i))), []);   // room for one more
+    await c.expandEdge('records/r1', { edgeCollection: 'permission', direction: 'in', count: 5, capped: false });
+    expect(c.graph.order).toBe(MAX_NODES);
+    expect(c.graph.size).toBe(1);                            // the admitted neighbour keeps its edge to records/r1
   });
 
   it('clear empties the view', async () => {
