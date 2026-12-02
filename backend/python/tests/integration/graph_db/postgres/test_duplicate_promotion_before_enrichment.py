@@ -16,6 +16,7 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_A
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -35,6 +36,7 @@ from app.modules.pipeline.models import stage_state_key
 from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
 from app.utils.user_errors import CONNECTOR_OFF
+from tests.support import plan_gate
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -322,20 +324,39 @@ class _Recorder:
         self.p._q = self._q
 
 
-async def _plan(sql: str, args: tuple) -> str:
-    """The plan of a recorded statement, as a superuser (row security off) with sequential scans discouraged, so a small table shows which index the
-    statement's predicates can use."""
+async def _plans(org: str, sql: str, args: tuple) -> list[Any]:
+    """The plans of a recorded statement and of every statement it runs (a vetted function's body), as the indexing service runs it: its role, the
+    org bound, so row-level security applies (a condition the policy cannot pass to an index, one that is not leakproof, stays a filter). Sequential
+    scans are discouraged, so a small table shows which index conditions the statement's predicates can give. JSON plans, from auto_explain."""
     con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    plans: list[Any] = []
+    con.add_log_listener(lambda _c, msg: plans.append(msg.message.split("\n", 1)[1]) if "Query Text" in msg.message else None)
     try:
-        await con.execute("SET enable_seqscan = off")
-        return "\n".join(r[0] for r in await con.fetch("EXPLAIN " + sql, *args))
+        async with con.transaction():
+            await con.execute("LOAD 'auto_explain'")
+            for setting in ("auto_explain.log_min_duration = 0", "auto_explain.log_nested_statements = on", "auto_explain.log_level = notice",
+                            "auto_explain.log_format = json", "enable_seqscan = off", "ROLE pipeshub_indexing"):
+                await con.execute(f"SET LOCAL {setting}")
+            await con.execute("SELECT set_config('app.org_id', $1, true)", org)
+            await con.fetch(sql, *args)
     finally:
         await con.close()
+    return plans
 
 
-async def test_the_due_time_query_uses_its_partial_index(w: World) -> None:
+def _keyed_reads(plans: list[Any], key: str) -> list[str]:
+    """What is wrong with the reads of graph.nodes in ``plans``: none at all, a sequential scan, or one that no index condition on ``key`` bounds."""
+    reads = [scan for plan in plans for scan in plan_gate.scans(plan_gate.root(json.loads(plan)["Plan"] if isinstance(plan, str) else plan), "nodes")]
+    if not reads:
+        return ["graph.nodes is not read"]
+    return [f"{r['Node Type']} on {r.get('Relation Name')}: {plan_gate.bounds(r) or 'no index condition'}" for r in reads if not plan_gate.keyed(r, key)]
+
+
+@pytest.mark.pg_table_lock  # ANALYZE writes the shared planner statistics
+async def test_the_due_time_query_seeks_its_due_bound_under_row_level_security(w: World) -> None:
     for i in range(20):
         await w.owed(f"r{i:02}", due=i)
+    await _analysed_volume(w)
     rec = _Recorder(w.p)
     try:
         await w.p.owed_copies_due(w.org, "classify", 10, None, 5)
@@ -344,8 +365,35 @@ async def test_the_due_time_query_uses_its_partial_index(w: World) -> None:
         rec.restore()
     sqls = [(s, a) for s, a in rec.calls if "owed_copies_due" in s]
     assert len(sqls) == 2
-    assert "nodes_record_classify_owed_due" in await _plan(*sqls[0])
-    assert "nodes_record_entities_owed_due" in await _plan(*sqls[1])
+    assert _keyed_reads(await _plans(w.org, *sqls[0]), r"classifyOwedDueAt") == []
+    assert _keyed_reads(await _plans(w.org, *sqls[1]), r"entitiesOwedDueAt") == []
+
+
+async def _analysed_volume(w: World, rows: int = 5000) -> None:
+    """Records of other content in the org, and fresh planner statistics: the plan a real org gets, not a tiny table's."""
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await con.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'records', 'v' || g, jsonb_build_object('orgId', $1::text,
+            'virtualRecordId', 'vr-other-' || g, 'contentRev', 'rev-1', 'indexingStatus', 'COMPLETED') FROM generate_series(1, $2) g""", w.org, rows)
+        await con.execute("ANALYZE graph.nodes")
+    finally:
+        await con.close()
+
+
+@pytest.mark.pg_table_lock  # ANALYZE writes the shared planner statistics
+@pytest.mark.parametrize("rev", [REV, ""])
+async def test_the_owed_copies_of_a_revision_are_read_by_their_virtual_record_under_row_level_security(w: World, rev: str) -> None:
+    for i in range(5):
+        await w.owed(f"c{i}", rev=rev or None, stages=("classify",))
+    await _analysed_volume(w)
+    rec = _Recorder(w.p)
+    try:
+        assert [d["_key"] for d in await w.p.owed_copies_for_revision(w.org, VRID, rev, "classify", "c1", 2)] == ["c2", "c3"]
+    finally:
+        rec.restore()
+    sqls = [(s, a) for s, a in rec.calls if "owed_copies_for_revision" in s]
+    assert len(sqls) == 1
+    assert _keyed_reads(await _plans(w.org, *sqls[0]), r"virtualRecordId") == []
 
 
 async def test_the_followers_due_query_uses_its_partial_index(w: World) -> None:
@@ -356,7 +404,7 @@ async def test_the_followers_due_query_uses_its_partial_index(w: World) -> None:
     finally:
         rec.restore()
     sqls = [(s, a) for s, a in rec.calls if "followers_due" in s]
-    assert sqls and "nodes_stage_followers_due" in await _plan(*sqls[0])
+    assert sqls and _keyed_reads(await _plans(w.org, *sqls[0]), r"org_id") == []
 
 
 # ---- the stage state's follower progress ----------------------------------------------------------------------------
@@ -813,7 +861,9 @@ async def test_the_extraction_waiting_page_uses_its_partial_index(w: World, kind
         rec.restore()
     sqls = [(s, a) for s, a in rec.calls if "extraction_waiting_page" in s]
     assert len(sqls) == 1
-    assert f"nodes_record_extraction_{kind}" in await _plan(*sqls[0])
+    plans = await _plans(w.org, *sqls[0])
+    assert _keyed_reads(plans, r"\bid > ") == []
+    assert f"nodes_record_extraction_{kind}" in str(plans)
 
 
 # ---- the copy takes the revision's outcome, from a sibling of the same content, fenced on the revisions it read -------------------

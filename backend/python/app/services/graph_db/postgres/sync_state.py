@@ -263,9 +263,20 @@ class SyncStateMixin(PgBase):
         marker, _due = self._owed(stage)
         if not org_id or org_id != org or limit <= 0:
             return []
-        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.owed_copies_for_revision */ SELECT n.doc FROM graph.nodes n
-            WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'virtualRecordId' = $2 AND coalesce(n.doc->>'contentRev', '') = $3
-              AND n.doc->>$6::text = 'true' AND n.id > $4 ORDER BY n.id LIMIT $5""", org, virtual_record_id, rev, after_key, limit, marker), None)
+        if not virtual_record_id:
+            return []
+        # Through the vetted reads by virtual record: under row-level security a plain statement cannot seek ``doc->>'virtualRecordId'`` (not
+        # leakproof) and reads the whole org. A revision's records are few; the marker and the page are applied to them.
+        if rev:
+            source = "graph.records_by_revision(ARRAY[$1]::text[], ARRAY[$2]::text[])"
+            args: tuple = (virtual_record_id, rev)
+        else:
+            source = "graph.records_by_virtual_id(ARRAY[$1]::text[])"
+            args = (virtual_record_id,)
+        n = len(args)
+        sql = (f"/* pipeshub:graph.owed_copies_for_revision */ SELECT r.doc FROM {source} r WHERE coalesce(r.doc->>'contentRev', '') = ${n + 1} "
+               f"AND r.doc->>${n + 2}::text = 'true' AND r.node_id > ${n + 3} ORDER BY r.node_id LIMIT ${n + 4}")
+        rows = await self._q(lambda tx: tx.fetch(sql, *args, rev, marker, after_key, limit), None)
         return [_arango(_doc(r["doc"]), "records") for r in rows]
 
     async def get_extraction_waiting_page(self, org_id: str, kind: str, after_key: str | None, limit: int) -> list[dict]:
@@ -288,25 +299,16 @@ class SyncStateMixin(PgBase):
         return [_arango(_doc(r["doc"]), "records") for r in rows]
 
     async def owed_copies_due(self, org_id: str, stage: str, due_at_or_before_ms: int, after: tuple[int, str] | None, limit: int) -> list[dict]:
-        """One literal statement per stage: the partial index of a due time is chosen only when the predicate names its field in the text."""
+        """Through the vetted ``graph.records_owed_due`` (graph_0028): under row-level security a plain statement cannot seek the due bound (a cast
+        of ``->>``, not leakproof) and reads every owed row of the org; the function reads the stage's partial index from the bound."""
         org = current_org_id()
         self._owed(stage)
         if not org_id or org_id != org or limit <= 0:
             return []
-        after_due, after_id = after if after is not None else (None, None)
-        if stage == "classify":
-            sql = """/* pipeshub:graph.owed_copies_due */ SELECT n.doc FROM graph.nodes n
-                WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'classifyOwedDueAt' IS NOT NULL
-                  AND (n.doc->>'classifyOwedDueAt')::bigint <= $2
-                  AND ($3::bigint IS NULL OR ((n.doc->>'classifyOwedDueAt')::bigint, n.id) > ($3::bigint, $4::text))
-                ORDER BY (n.doc->>'classifyOwedDueAt')::bigint, n.id LIMIT $5"""
-        else:
-            sql = """/* pipeshub:graph.owed_copies_due */ SELECT n.doc FROM graph.nodes n
-                WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'entitiesOwedDueAt' IS NOT NULL
-                  AND (n.doc->>'entitiesOwedDueAt')::bigint <= $2
-                  AND ($3::bigint IS NULL OR ((n.doc->>'entitiesOwedDueAt')::bigint, n.id) > ($3::bigint, $4::text))
-                ORDER BY (n.doc->>'entitiesOwedDueAt')::bigint, n.id LIMIT $5"""
-        rows = await self._q(lambda tx: tx.fetch(sql, org, due_at_or_before_ms, after_due, after_id, limit), None)
+        after_due, after_id = after if after is not None else (None, "")
+        rows = await self._q(lambda tx: tx.fetch(
+            "/* pipeshub:graph.owed_copies_due */ SELECT doc FROM graph.records_owed_due($1, $2, $3, $4, $5)",
+            stage, due_at_or_before_ms, min(limit, 1000), after_due, after_id), None)
         return [_arango(_doc(r["doc"]), "records") for r in rows]
 
     async def settle_owed_copy(self, record_id: str, rev: str, stage: str, fields: dict, *, keep_marker: bool = False,
