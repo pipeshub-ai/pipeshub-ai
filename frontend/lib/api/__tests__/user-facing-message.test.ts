@@ -366,3 +366,29 @@ describe('a URL that names an internal host', () => {
     expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(message);
   });
 });
+
+describe('a provider credential in the text', () => {
+  it.each([
+    ['an OpenAI key', 'Provider refused key sk-abcdefghijklmnopqrstuvwx1234'],
+    ['an OpenAI project key', 'Provider refused key sk-proj-abcdefghijklmnopqrstuv1234'],
+    ['a masked OpenAI key', 'The key sk-proj-****abcd was refused by the provider'],
+    ['a masked legacy OpenAI key', 'The key sk-****************WXYZ was refused'],
+    ['the provider sentence about a wrong key', 'Incorrect API key provided. Check the key and try again.'],
+    ['a Slack token', 'Slack refused xoxb-123456789012-abcdefghijkl'],
+    ['an AWS access key id', 'Access denied for AKIAIOSFODNN7EXAMPLE'],
+    ['a Google API key', 'Key AIzaSyA1234567890abcdefghijklmnopqrstuv is not valid'],
+    ['a GitHub token', 'GitHub refused ghp_abcdefghijklmnopqrstuvwxyz0123456789'],
+  ])('replaces %s with the caller\'s fallback', (_label, message) => {
+    expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(FALLBACK);
+  });
+
+  it.each([
+    'The API key is missing. Add one under AI Models.',
+    'Add an API key for OpenAI in Settings, then try again.',
+    'This API key does not have access to the selected model.',
+    'Use a task-based plan for this workspace.',
+    'Ask your admin to connect Slack before you try again.',
+  ])('keeps %j', (message) => {
+    expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(message);
+  });
+});

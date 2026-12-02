@@ -1,6 +1,7 @@
 import { AxiosError, isAxiosError } from 'axios';
 import { adminRefusals } from './admin-refusals';
 import { i18n } from '@/lib/i18n';
+import { VENDOR_PATTERN_SOURCES } from '@/lib/contracts/harness/vectors/token-patterns';
 
 export enum ErrorType {
   AUTHENTICATION_ERROR = 'AUTHENTICATION_ERROR',
@@ -402,6 +403,11 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
  * caller's fallback. Ids are not here: `withoutIds` takes them out of an
  * otherwise readable sentence first.
  */
+// Every vendor credential shape the gateways refuse and the approval card masks
+// (contracts/harness/vectors/token-patterns.json): OpenAI, Anthropic, Slack,
+// GitHub, GitLab, AWS, Google, PipesHub PATs, JWTs, private keys.
+const VENDOR_CREDENTIAL: readonly RegExp[] = VENDOR_PATTERN_SOURCES.map(({ source }) => new RegExp(source));
+
 export const INTERNAL_URL =
   /\bhttps?:\/\/(?:\[[0-9a-f:.]+\]|(?:(?:\d{1,3}\.){3}\d{1,3}|[a-z0-9-]+|[a-z0-9.-]+\.(?:svc|internal|local))(?![a-z0-9-]|\.[a-z0-9]))/i;
 
@@ -458,6 +464,10 @@ const TECHNICAL_MESSAGE_PATTERNS: RegExp[] = [
   /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/i,
   /\b[0-9a-f]{32,}\b/i,
   /(?<![\w+/=-])(?=[\w+/=-]*\d)(?=[\w+/=-]*[a-z])(?=[\w+/=-]*[A-Z])[\w+/=-]{32,}/,
+  ...VENDOR_CREDENTIAL,
+  // A provider key shown masked ("sk-proj-****abcd"), and OpenAI's own refusal of one.
+  /(?<![A-Za-z0-9_])sk-(?:proj-)?[A-Za-z0-9_-]*\*{2,}[A-Za-z0-9_-]*/,
+  /\bIncorrect API key provided\b/i,
 ];
 
 function looksTechnical(message: string): boolean {
