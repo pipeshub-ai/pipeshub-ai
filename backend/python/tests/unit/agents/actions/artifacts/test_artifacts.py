@@ -588,6 +588,12 @@ class TestRecordDownloadLinksAreRemembered:
         assert (out.error_code, dict(out.end_fields)) == ("invalid_call", {"reason": "not_a_file", "error_class": "bad_request"})
         assert body["source_url"] == "https://drive.example/x"
 
+    @pytest.mark.parametrize("folder", [{"mime_type": "text/directory"}, {"is_file": False}])
+    async def test_a_folder_gets_no_download_link(self, folder: dict) -> None:
+        out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR, **folder))
+        assert (out.error_code, dict(out.end_fields)) == ("invalid_call", {"reason": "not_a_file", "error_class": "bad_request"})
+        assert "folder" in json.loads(out.error)["error"]
+
     async def test_a_hidden_link_stays_out_of_a_refusal(self) -> None:
         record = _upload_record(origin=OriginTypes.CONNECTOR, record_type=RecordType.TICKET, hide_weburl=True)
         out = await self._connector_refusal(record)

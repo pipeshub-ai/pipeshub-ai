@@ -33,7 +33,7 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetBuilder,
     ToolsetCategory,
 )
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames
 from app.config.constants.service import config_node_constants
 from app.models.entities import RecordType, resolve_weburl
 from app.modules.agents.context.told_files import told_files_in
@@ -76,8 +76,10 @@ async def _not_downloadable(record: Any, graph_provider: Any, blob_store: Any) -
     link when the record shows one."""
     if getattr(record, "is_placeholder", False):
         return _refused("This item is a placeholder and has no content to download.", "not_found", "placeholder", "not_found")
-    if getattr(record, "record_type", None) != RecordType.FILE:
-        kind = getattr(getattr(record, "record_type", None), "value", None) or "record"
+    # A folder is a FILE record too, and the stream route refuses it.
+    folder = getattr(record, "is_file", True) is False or getattr(record, "mime_type", None) in FOLDER_MIME_TYPES
+    if folder or getattr(record, "record_type", None) != RecordType.FILE:
+        kind = "folder" if folder else getattr(getattr(record, "record_type", None), "value", None) or "record"
         source_url = await _source_link(record, blob_store)
         return _refused(
             f"This record is a {kind}, not a file, so there is no file to download."
