@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import deque
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from app.services.vector_db.const.const import (
@@ -31,6 +33,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 EVENT = "vector_storage.autotune.decision"
+# Qdrant's measured base includes the optimizer's build memory, which comes and goes with ingest (256 to 672 MiB
+# within minutes on a 500k-point store). Tiers are planned from the lowest base of this window, so a busy hour does
+# not rewrite the collection down and an idle one back up.
+BASE_WINDOW_S = 24 * 3600
 
 
 class LayoutAutotuner:
@@ -48,13 +54,16 @@ class LayoutAutotuner:
         self._settings = settings or (lambda: AutotuneSettings.from_env(logger))
         self._gate = rebuild_gate or LocalRebuildGate(clock)
         self._last_reason: str | None = None
+        self._clock = clock
+        self._bases: deque[tuple[float, int]] = deque()
 
     async def __call__(self, report: VectorDBMemoryReport, provider: object) -> Decision | None:
         settings = self._settings()
         if settings.mode == Mode.OFF or not isinstance(provider, LayoutTunable):
             return None
         try:
-            decision = await self._decide(report, provider, settings)
+            planning = self._low_water(report)
+            decision = await self._decide(planning, provider, settings)
             applied = decision.acts and settings.mode == Mode.AUTO
             # Another pod may have planned the same step a moment ago; only the claim's winner rebuilds.
             # A move to a lighter tier is not rate-limited; only moves that add memory take the interval's claim.
@@ -64,11 +73,20 @@ class LayoutAutotuner:
                 applied = False
             if applied:
                 await self._apply(decision, provider)
-            self._log(decision, report, settings, applied=applied)
+            self._log(decision, report, settings, applied=applied, planning_base_bytes=planning.base_bytes)
             return decision
         except Exception as exc:
             log_failure(self._logger, EVENT, exc, level=logging.WARNING, include_error_text=False)
             return None
+
+    def _low_water(self, report: VectorDBMemoryReport) -> VectorDBMemoryReport:
+        """``report`` with the lowest base seen over ``BASE_WINDOW_S``; the first report seeds it."""
+        now = self._clock()
+        self._bases.append((now, report.base_bytes))
+        while self._bases[0][0] < now - BASE_WINDOW_S:
+            self._bases.popleft()
+        low = min(base for _, base in self._bases)
+        return report if low == report.base_bytes else replace(report, base_bytes=low)
 
     async def _decide(
         self, report: VectorDBMemoryReport, provider: LayoutTunable, settings: AutotuneSettings
@@ -107,7 +125,8 @@ class LayoutAutotuner:
         await provider.set_dense_quantization(collection, spec.target_quantization, spec.hnsw_memory)
 
     def _log(
-        self, decision: Decision, report: VectorDBMemoryReport, settings: AutotuneSettings, *, applied: bool
+        self, decision: Decision, report: VectorDBMemoryReport, settings: AutotuneSettings, *, applied: bool,
+        planning_base_bytes: int,
     ) -> None:
         changed = decision.reason != self._last_reason
         self._last_reason = decision.reason
@@ -130,5 +149,7 @@ class LayoutAutotuner:
             status=report.status,
             needed_bytes=report.needed_bytes,
             available_bytes=report.available_bytes,
+            base_bytes=report.base_bytes,
+            planning_base_bytes=planning_base_bytes,
             skipped=",".join(decision.skipped) or None,
         )

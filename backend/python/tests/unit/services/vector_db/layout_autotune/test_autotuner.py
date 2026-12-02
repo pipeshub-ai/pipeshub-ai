@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Never
 
 from app.services.vector_db.const.const import WRITE_PATH_PAYLOAD_INDEX_FIELDS
-from app.services.vector_db.layout_autotune.autotuner import EVENT, LayoutAutotuner
+from app.services.vector_db.layout_autotune.autotuner import (
+    BASE_WINDOW_S,
+    EVENT,
+    LayoutAutotuner,
+)
 from app.services.vector_db.layout_autotune.model import (
     LayoutSnapshot,
     Rung,
     Tier,
 )
+from app.services.vector_db.layout_autotune.planner import current_tier
 from app.services.vector_db.layout_autotune.rebuild_gate import SharedRebuildGate
 from app.services.vector_db.layout_autotune.settings import AutotuneSettings, Mode
 from app.services.vector_db.models import (
@@ -19,9 +25,10 @@ from app.services.vector_db.models import (
     MemoryTier,
     QuantizationType,
     TurboBits,
+    VectorDBMemoryReport,
 )
 
-from .fakes import GIB, TURBO_2BIT, report, snapshot
+from .fakes import GIB, TURBO_2BIT, footprint, report, snapshot
 
 COLD_2BIT = DenseQuantization(QuantizationType.TURBO, turbo_bits=TurboBits.BITS2, memory=MemoryTier.COLD)
 
@@ -269,3 +276,43 @@ async def test_growth_after_an_upgrade_moves_down_without_waiting_the_interval()
     assert store.calls[-1][2].memory == MemoryTier.CACHED and len(store.calls) == 2
     # The downgrade took no claim: the interval still dates from the upgrade.
     assert await t._gate.seconds_since_last_rebuild() == 600
+
+
+# QA's churn run (Qdrant 1.20.2, 500k points overwritten in place, budget 800 MiB): the base Qdrant measured at each
+# report, in MiB, with the report's time in seconds. The optimizer's build memory lifted it from 256 to 623 MiB.
+QA_CHURN_BASES = [(60, 301), (242, 391), (364, 526), (486, 594), (546, 623), (759, 606), (1486, 416), (1547, 358),
+                  (1607, 307), (2029, 256)]
+
+
+def _qa_report(base_mib: int) -> VectorDBMemoryReport:
+    fp = replace(footprint("records", 500_000, bytes_per_code=384, segments=8, write_indexes=3, search_indexes=4),
+                 sparse_index_bytes=0)
+    return VectorDBMemoryReport(status="ok", needed_bytes=0, index_bytes=fp.index_bytes, base_bytes=base_mib << 20,
+                                available_bytes=800 << 20, available_source="configured", points=500_000, nodes=1,
+                                collections=[fp])
+
+
+async def test_the_optimizers_memory_swings_do_not_move_the_layout_back_and_forth() -> None:
+    """QA saw three moves in 27 min at a flat point count: pinned, cached, write indexes cold, pinned again."""
+    store, clock = FakeTunable(records=pinned()), Clock()
+    start = clock.now
+    t = tuner(AutotuneSettings(min_interval_s=0, quantization_owned=True), clock)
+    moves = []
+    for at, base in QA_CHURN_BASES:
+        clock.now = start + at
+        decision = await t(_qa_report(base), store)
+        store.running["records"] = False
+        if decision.acts:
+            moves.append((at, decision.tier))
+    assert len(moves) <= 1, moves
+    assert current_tier(store.snapshots["records"]) == Tier.PINNED
+
+
+async def test_the_low_water_base_ages_out_of_its_window() -> None:
+    store, clock = FakeTunable(records=pinned()), Clock()
+    t = tuner(AutotuneSettings(min_interval_s=0, quantization_owned=True), clock)
+    await t(_qa_report(256), store)
+    clock.now += BASE_WINDOW_S + 1
+    decision = await t(_qa_report(700), store)
+    # Past the window only the new, higher base counts, and pinned no longer fits it.
+    assert decision.acts and decision.tier != Tier.PINNED

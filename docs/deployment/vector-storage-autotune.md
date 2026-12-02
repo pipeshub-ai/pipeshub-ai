@@ -104,8 +104,7 @@ with only it, the autotuner reports `no_budget` and changes nothing. Each pass p
 | 3 `write_indexes_cold` | cached | cached | cold | graph, sparse index, search filter indexes |
 | 4 `all_cold` | cold | cold | cold | search filter indexes |
 
-"Fits" is 1.2 × that part of the working set + Qdrant's base (its measured process memory outside the counted
-structures, [vector-db-sizing.md](./vector-db-sizing.md#how-much-memory)) + one segment of it, which is what a rewrite holds
+"Fits" is 1.2 × that part of the working set + Qdrant's base + one segment of it, which is what a rewrite holds
 twice while it runs: a step never needs more than the budget. A tier heavier than a collection's current one needs
 10% to spare, so a store near a line is not rewritten back and forth. Figures per million points:
 [vector-db-sizing.md](./vector-db-sizing.md#ram-per-million-points). The search filter indexes are never moved
@@ -137,6 +136,11 @@ an int8 or unquantized collection included.
   (Qdrant's `config mismatch` optimizer in `/collections/{name}/optimizations?with=queued`; other optimizer jobs
   such as vacuum do not hold it), and at least `VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S` (default 6 h) after the
   last such step.
+- **A steady base:** Qdrant's base is its measured process memory outside the counted structures
+  ([vector-db-sizing.md](./vector-db-sizing.md#how-much-memory)). It includes the optimizer's build memory, which
+  comes and goes with ingest (256 to 672 MiB within minutes on a 500k-point store), so tiers are planned from the
+  lowest base of the last 24 h of reports, seeded by the first. Without that, a busy hour moved the layout down and
+  an idle one back up: two full rewrites at a flat point count.
 - **A lighter tier never waits:** a step that moves the copy to a lighter tier skips both, and does not count
   toward the interval. Pinned memory keeps growing with the points, so holding it back for hours could end in
   an out-of-memory kill; a rewrite already queued on the collection is re-targeted by Qdrant to the newest config.
