@@ -17,7 +17,7 @@ describe('openai_compat models reader', () => {
   let api: Server | undefined;
 
   before(() => {
-    process.env.SECRET_KEY = 'models-reader-test-secret';
+    process.env.SECRET_KEY = '76f97113547cefd96bae5677d7ea37037d646dd6d63accd322ca73b8c7598ef9';
     process.env.ALGORITHM = 'aes-256-gcm';
     (EncryptionService as unknown as { instance?: unknown }).instance = undefined;
   });
