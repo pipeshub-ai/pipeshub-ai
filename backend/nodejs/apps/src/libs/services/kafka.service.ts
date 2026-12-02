@@ -22,6 +22,7 @@ import {
   newSystemRoot,
 } from '../context/request-context';
 import {
+  EnvelopeRejected,
   isSigned,
   runWithEnvelope,
   signMessage,
@@ -295,10 +296,12 @@ export abstract class BaseKafkaConsumerConnection
     handler: (message: StreamMessage<T>) => Promise<void>,
   ): Promise<void> {
     await this.ensureConnection();
+    const manualCommit = this.config.manualCommit === true;
     try {
       // The runner outlives this call: it must not keep the caller's org context.
       await spawnDetached(() =>
         this.consumer.run({
+          autoCommit: !manualCommit,
           eachMessage: async (payload) => {
             const { topic, partition, message } = payload;
             // a store move (F3): pause this partition until the store takes writes again. The throw keeps the offset uncommitted, so
@@ -310,6 +313,7 @@ export abstract class BaseKafkaConsumerConnection
               );
               throw new DocStoreReadOnlyError();
             }
+            let handling = false;
             try {
               if (!message.value) {
                 throw new BadRequestError('Empty message value');
@@ -322,6 +326,7 @@ export abstract class BaseKafkaConsumerConnection
               };
 
               // Carry the producer's trace id and org into consumer-side logs.
+              handling = true;
               await runWithRequestContext(
                 contextFromEnvelope(parsedValue, newSystemRoot),
                 () =>
@@ -341,6 +346,25 @@ export abstract class BaseKafkaConsumerConnection
               });
               // A store that is frozen or away is not a bad message: let KafkaJS see the failure so the offset is not committed.
               if (isRetryableStoreError(error)) throw error;
+              // A handler that failed leaves the offset uncommitted, so the message comes back. An unreadable message is
+              // skipped, and so is a refused one (as with auto-commit, and on the other brokers): it would be refused
+              // every time it came back, and nothing behind it on its partition would be delivered.
+              if (
+                manualCommit &&
+                handling &&
+                !(error instanceof EnvelopeRejected)
+              ) {
+                throw error;
+              }
+            }
+            if (manualCommit) {
+              await this.consumer.commitOffsets([
+                {
+                  topic,
+                  partition,
+                  offset: String(Number(message.offset) + 1),
+                },
+              ]);
             }
           },
         }),

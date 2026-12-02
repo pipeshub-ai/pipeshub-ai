@@ -488,6 +488,8 @@ class RunClaimer:
         except Exception as exc:  # an adapter bug must cost one claim, never the slot or the poller
             self._log.error("slots.claim_failed", exc=exc, runId=run_id, via=via, errorType=type(exc).__name__)
             return None
+        # The journal answered, a run or none: its credential was read and accepted (a claim that could not read it is claim_unavailable).
+        self._log.debug("slots.claim_answered", runId=run_id, via=via, claimed=claim is not None)
         return claim
 
     async def _run(self, claim: Claim, sent_at: float) -> None:
