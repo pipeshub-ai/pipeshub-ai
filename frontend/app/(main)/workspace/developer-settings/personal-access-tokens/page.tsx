@@ -9,6 +9,8 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { KnowledgeLimitSummary } from '@/app/components/knowledge-limit';
 import { EntityEmptyState, ConfirmationDialog } from '../../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { asArray } from '@/lib/utils/safe';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
@@ -79,11 +81,7 @@ function PersonalAccessTokensPageContent() {
     try {
       setTokens(await readTokens());
     } catch (err: unknown) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : t('workspace.personalAccessTokens.errorGeneric');
-      setError(message);
+      setError(loadFailureText(t('workspace.personalAccessTokens.errorGeneric'), err));
     } finally {
       setIsLoading(false);
     }
@@ -111,12 +109,8 @@ function PersonalAccessTokensPageContent() {
       });
       setRevokeTarget(null);
       void fetchTokens();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.personalAccessTokens.revoke.errorTitle'),
-        duration: 4000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.personalAccessTokens.revoke.errorTitle'));
     } finally {
       setIsRevoking(false);
     }
