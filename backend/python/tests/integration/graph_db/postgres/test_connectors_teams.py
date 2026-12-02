@@ -71,6 +71,65 @@ async def test_filtered_instances_page_count_and_narrow_as_the_listing_does(w: W
     assert await p.get_filtered_connector_instances("apps", "orgAppRelation", "", "uid-me") == ([], 0)
 
 
+async def test_a_limited_team_connector_is_listed_for_whom_its_limit_admits_whatever_edges_exist(w: World) -> None:
+    """accessLimit CREATOR lists a team connector for its creator alone, linked or not; ORG for every member of its own org; a limit stored null is
+    no limit. A link to a limited connector lists nothing."""
+    await w.nodes("users", {"_key": "me", "userId": "uid-me"}, {"_key": "you", "userId": "uid-you"})
+    await w.nodes("organizations", {"_key": "elsewhere"})
+    await w.edge("belongsTo", ("users", "you"), ("organizations", w.org), entityType="ORGANIZATION")
+    await w.edge("belongsTo", ("users", "me"), ("organizations", "elsewhere"), entityType="ORGANIZATION")      # a member of another org only
+    await app(w, "mineLimited", ts=4, accessLimit="CREATOR")                     # created by uid-me, nobody linked
+    await app(w, "theirsLimited", ts=3, accessLimit="CREATOR", created_by="uid-you")
+    await app(w, "orgWide", ts=2, accessLimit="ORG")
+    await app(w, "cleared", ts=1, accessLimit=None)
+    for key in ("theirsLimited", "cleared"):
+        await w.edge("userAppRelation", ("users", "me"), ("apps", key))
+
+    async def keys(user_id: str) -> list[str]:
+        rows, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
+        return [r["_key"] for r in rows]
+    assert await keys("uid-me") == ["mineLimited", "cleared"]                    # not the creator's link to theirsLimited; me belongs to another org only
+    assert await keys("uid-you") == ["theirsLimited", "orgWide"]
+
+
+async def test_a_person_in_two_orgs_is_judged_on_their_node_in_the_request_org(pg_provider, pg_db, org_ctx) -> None:
+    """The same userId has a user node in another organization too, a member there and linked there to a team connector. Here the limited
+    connectors are listed and reached for this org's node: the creator's and the company one, not someone else's, and nothing of the other org."""
+    here, there = World(pg_provider, _org()), World(pg_provider, _org())
+    try:
+        with org_ctx(there.org):
+            await there.nodes("organizations", {"_key": there.org, "isActive": True, "accountType": "enterprise"})
+            await member(there, "there", userId="uid-me")
+            await app(there, "foreign", ts=9)
+            await there.edge("userAppRelation", ("users", "there"), ("apps", "foreign"))
+        with org_ctx(here.org):
+            await here.nodes("organizations", {"_key": here.org, "isActive": True, "accountType": "enterprise"})
+            await member(here, "here", userId="uid-me")
+            await app(here, "mineLimited", ts=3, accessLimit="CREATOR", permissionModel="APP_LEVEL")
+            await app(here, "orgWide", ts=2, accessLimit="ORG", created_by="uid-you", permissionModel="APP_LEVEL")
+            await app(here, "theirsLimited", ts=1, accessLimit="CREATOR", created_by="uid-you", permissionModel="APP_LEVEL", type="CONFLUENCE")
+            for key in ("mineLimited", "orgWide", "theirsLimited"):
+                await here.nodes("records", rec(f"r-{key}", connectorId=key, virtualRecordId=f"v-{key}", indexingStatus="COMPLETED",
+                                                origin="CONNECTOR", recordType="FILE"))
+                await here.child(("apps", key), ("records", f"r-{key}"))
+
+            rows, _ = await pg_provider.get_filtered_connector_instances("apps", "orgAppRelation", here.org, "uid-me", scope="team")
+            assert [r["_key"] for r in rows] == ["mineLimited", "orgWide"]
+            context = await pg_provider.get_entity_access_context("uid-me", here.org)
+            assert context["user_key"] == "here"
+            assert {a["id"] for a in context["apps"]} == {"mineLimited", "orgWide"}
+            # search and the record check: the same gate, on this org's node
+            assert set(await pg_provider.get_accessible_virtual_record_ids("uid-me", here.org, raise_on_error=True)) == {"v-mineLimited", "v-orgWide"}
+            assert set(await pg_provider.get_accessible_connector_types("uid-me", here.org)) == {"SLACK"}
+            assert await pg_provider.check_record_access_with_details("uid-me", here.org, "r-orgWide") is not None
+            assert await pg_provider.check_record_access_with_details("uid-me", here.org, "r-theirsLimited") is None
+    finally:
+        for o in (here.org, there.org):
+            with org_ctx(o):
+                await pg_db.run(lambda tx, o=o: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", o), write=True)
+                await pg_db.run(lambda tx, o=o: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", o), write=True)
+
+
 async def test_a_connector_name_clashes_by_scope_ignoring_case_and_surrounding_whitespace(w: World) -> None:
     await app(w, "t1", name="  Sales Slack \t")
     await app(w, "p1", scope="personal", name="Mine", created_by="uid-me")
