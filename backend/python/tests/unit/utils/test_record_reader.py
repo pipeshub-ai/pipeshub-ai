@@ -507,6 +507,19 @@ class TestLeanReadHeader:
         # model-written summary line goes.
         assert header == "Record ID: doc-3\nName: notes\nSummary: Budget approved (draft)"
 
+    def test_a_name_line_with_the_summary_text_does_not_keep_the_summary(self) -> None:
+        record = _record(
+            "doc-4", [],
+            context_metadata="Record ID: doc-4\nName: notes\nSummary: Budget approved\nSummary: Budget approved",
+            semantic_metadata={**_SEMANTIC, "summary": "Budget approved"},
+        )
+
+        header = lean_read_header(record)["context_metadata"]
+
+        # The name holds a line break and the summary's exact line; the
+        # model-written line after it goes all the same.
+        assert header == "Record ID: doc-4\nName: notes"
+
     async def test_a_thread_read_leaves_out_the_same_lines(self) -> None:
         read = await read_thread([_header_record(), _header_record()], max_chars=40_000)
 

@@ -79,7 +79,9 @@ def lean_read_header(record: dict[str, Any]) -> dict[str, Any]:
 
     The lines are taken out by their exact text, rendered from the record's
     `semantic_metadata` as the header was, so a summary that runs over several
-    lines goes whole and nothing else is touched.
+    lines goes whole. Every line that is exactly one of them goes: the
+    record's name comes first in the header and can itself hold a line break
+    and such a line, so taking only the first match could leave the model's.
     """
     header = record.get("context_metadata")
     if not isinstance(header, str) or not header:
@@ -98,7 +100,7 @@ def lean_read_header(record: dict[str, Any]) -> dict[str, Any]:
                 # Whole lines only: the same text inside a longer line (a record
                 # name with a line break and "Summary: …" in it) stays.
                 whole_line = re.compile(r"(?:\n|^)" + re.escape(line) + r"(?=\n|$)")
-                header = whole_line.sub("", header, count=1)
+                header = whole_line.sub("", header)
     header = _EMPTY_HEADER_LINE.sub("", header)
     return {**record, "context_metadata": header}
 
