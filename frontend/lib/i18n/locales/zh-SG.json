@@ -239,6 +239,7 @@
       "auth": "{{tool}} 拒绝了该连接的凭据。请让你的管理员检查该连接。",
       "notFound": "{{tool}} 找不到智能体请求的内容。",
       "invalidCall": "智能体调用 {{tool}} 的方式不正确，它可以重试。",
+      "recovered": "智能体调用 {{tool}} 的方式不正确，随后重新调用并成功。",
       "failed": "{{tool}} 失败。",
       "nothingSent": "未发送任何内容。"
     },
@@ -990,7 +991,8 @@
     "selectionActionsNotice": "优先索引",
     "selectionActionsNoticeEnterprise": "选择先为哪些已选项目建立索引属于企业版。",
     "uploadExtrasNotice": "优先索引这些文件",
-    "uploadExtrasNoticeEnterprise": "选择先为哪些上传文件建立索引属于企业版。"
+    "uploadExtrasNoticeEnterprise": "选择先为哪些上传文件建立索引属于企业版。",
+    "replaceFileWrongType": "请选择一个 .{{extension}} 文件来替换此文件。"
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -1012,6 +1014,37 @@
     "record": "记录"
   },
   "chat": {
+    "promptLibrary": {
+      "title": "提示词库",
+      "newTitle": "新建提示词",
+      "editTitle": "编辑提示词",
+      "mine": "我的提示词",
+      "org": "组织提示词",
+      "new": "新建提示词",
+      "saveDraft": "保存当前文本",
+      "search": "搜索提示词",
+      "nameLabel": "标题",
+      "textLabel": "提示词",
+      "save": "保存",
+      "cancel": "取消",
+      "close": "关闭",
+      "edit": "编辑",
+      "delete": "删除",
+      "publish": "发布",
+      "unpublish": "取消发布",
+      "published": "已发布",
+      "insert": "使用提示词：{{title}}",
+      "confirmDelete": "要永久删除此提示词吗？",
+      "confirmPublish": "组织内的所有人都能看到这段文本。请确认其中不含任何机密信息。",
+      "confirmUnpublish": "要将此提示词重新设为私有吗？",
+      "confirmUnpublishOthers": "此提示词将归还给创建者，您将无法再看到它。",
+      "emptyMine": "您还没有保存任何提示词。",
+      "emptyOrg": "尚未发布任何提示词。",
+      "noMatches": "没有匹配的提示词。",
+      "loadFailed": "无法加载提示词。",
+      "retry": "重试",
+      "loadMore": "加载更多"
+    },
     "answerReady": {
       "title": "回答已就绪",
       "open": "打开聊天",
@@ -1711,7 +1744,8 @@
       "closePreview": "关闭",
       "loadingPreview": "加载中…",
       "pasteMeta_other": "{{count}} 行 · {{chars}} 个字符",
-      "pasteChipLabel": "{{label}}，{{meta}}。打开阅读。"
+      "pasteChipLabel": "{{label}}，{{meta}}。打开阅读。",
+      "notUsedInSearch": "搜索不使用附件，因此未包含您的文件。"
     },
     "voiceSttNotConfigured": "请在 AI 模型设置中配置语音转文字（STT）模型，以启用语音输入。",
     "voiceSttLoading": "正在检查语音功能…",
@@ -2245,7 +2279,8 @@
       "show": "查看从 {{name}} 选择的工具",
       "remove": "移除从 {{name}} 选择的工具",
       "unknown": "工具"
-    }
+    },
+    "copyFailed": "无法复制。请选中文本后手动复制。"
   },
   "workspaceMenu": {
     "appearance": "外观",
@@ -3487,7 +3522,9 @@
         "openPersonalActionsCta": "打开我的操作"
       },
       "errors": {
-        "instanceNameRequired": "请输入实例名称。"
+        "instanceNameRequired": "请输入实例名称。",
+        "schemaLoadFailed": "无法加载 {{name}} 的设置字段。请关闭后重试。",
+        "savedSettingsLoadFailed": "无法加载此操作已保存的设置。请关闭后重试。"
       },
       "validation": {
         "fieldRequired": "{{field}} 为必填项",
@@ -3867,7 +3904,8 @@
       "conflict": {
         "message": "在您编辑期间，其他人更改了 Labs。页面现在显示他们保存的内容，并保留了您未保存的更改。请检查后再次保存。",
         "badge": "已被他人更改"
-      }
+      },
+      "loadError": "无法加载 Labs 设置。请重试。"
     },
     "authentication": {
       "loading": "正在加载身份验证设置…",
@@ -5661,7 +5699,8 @@
       "notSetUp": {
         "title": "网络搜索尚未设置。",
         "description": "请在下方选择一个提供商来开启。在此之前，组织中的任何人都无法在聊天中搜索网络。"
-      }
+      },
+      "loadError": "无法加载网页搜索设置。"
     },
     "profile": {
       "subtitle": "在此管理您的所有个人资料信息",
@@ -7543,6 +7582,22 @@
     },
     "appLimited_other": "{{appName}} 只能查看其创建者选择的 {{count}} 个项目，且仅限您可见的部分。"
   },
+  "apiError": {
+    "cancelled": "请求已取消。",
+    "timedOut": "请求超时。请重试。",
+    "network": "网络错误。请检查网络连接。",
+    "sessionExpired": "会话已过期。请重新登录。",
+    "forbidden": "你没有执行此操作的权限。",
+    "notFound": "未找到请求的资源。",
+    "invalidRequest": "无效请求。请检查你的输入。",
+    "uploadTooLarge": "上传内容过大。请尝试更小的文件或减少文件数量。",
+    "conflict": "发生冲突。请重试。",
+    "busy": "PipesHub 当前繁忙。请几秒后重试。",
+    "busyIn_other": "PipesHub 当前繁忙。请在 {{count}} 秒后重试。",
+    "serverError": "服务器错误。请稍后重试。",
+    "unexpected": "发生意外错误。",
+    "uploadFailed": "上传未成功。请重试；如果仍然失败，请联系你的管理员。"
+  },
   "errorToast": {
     "reconnecting": "正在重新连接…",
     "reconnectingDescription": "暂时无法检查您的会话。您仍保持登录状态。我们会在几分钟内重试，之后会在您返回或重新连接时再次尝试。",
@@ -7565,7 +7620,8 @@
     "serverErrorDescription": "服务器未能完成此操作。请稍后重试。如果问题持续出现，请联系你的工作区管理员。",
     "timedOutDescription": "服务器响应时间过长。请重试。",
     "somethingWentWrongDescription": "操作未成功。请重试。如果问题持续出现，请联系你的工作区管理员。",
-    "serverBusyDescription": "请稍等片刻，然后重试。"
+    "serverBusyDescription": "请稍等片刻，然后重试。",
+    "withReference": "{{message}} 参考编号：{{requestId}}"
   },
   "loading": {
     "default": "加载中…",
@@ -7660,7 +7716,8 @@
     "removeSelection": "移除 {{name}}",
     "roleOf": "{{role}}，{{name}}",
     "peopleCanSee_other": "{{count}} 人可以查看此聊天",
-    "loadingPeople": "正在加载人员…"
+    "loadingPeople": "正在加载人员…",
+    "membersLoadError": "无法加载有访问权限的成员。请关闭后重试。"
   },
   "demoData": {
     "badge": {
@@ -8025,6 +8082,7 @@
       "tryAgain": "重试",
       "offering": "安装类型：{{offering}}",
       "rulesVersion": "规则 {{version}}",
+      "reference": "参考编号：{{id}}",
       "conflict": "你打开后有人保存了此内容。请重新加载以查看其更改。"
     },
     "my": {
@@ -8168,7 +8226,14 @@
           "models": "你的组织的 AI 模型都不能用于：{{engines}}。",
           "labs": "Labs 中的 Agent harness 已关闭。"
         },
-        "unknown": "暂时无法检查。这不是失败；点击重新检查再试一次。",
+        "unknown": "暂时无法检查。点击重新检查再试一次。",
+        "reason": {
+          "code_execution_off": "此服务器已关闭代码执行，因此编程引擎没有沙箱。请按下方的解决方法开启，或联系服务器管理员。",
+          "no_sandbox_broker": "此服务器不通过沙箱 broker 运行代码，而编程引擎需要它。",
+          "needs_engine_sandbox": "需要先有引擎沙箱。",
+          "broker_unreachable": "无法连接沙箱 broker。点击重新检查再试一次。如果此服务器从未设置过编程引擎，由服务器管理员通过 ./install.sh --enable-engines 开启。",
+          "broker_unreachable_short": "无法连接沙箱 broker。点击重新检查再试一次。"
+        },
         "copyCommand": "复制命令",
         "copied": "命令已复制",
         "copyFailed": "无法复制命令。请选中后自行复制。",
@@ -8686,6 +8751,7 @@
       "running": "运行中",
       "completed": "完成",
       "failed": "失败",
+      "retried": "已重试",
       "awaiting": "等待批准",
       "denied": "已拒绝",
       "blocked": "已阻止",

@@ -156,6 +156,7 @@
       "auth": "{{tool}} rechazó las credenciales de la conexión. Pide a tu administrador que revise la conexión.",
       "notFound": "{{tool}} no encontró lo que pidió el agente.",
       "invalidCall": "El agente llamó a {{tool}} de forma incorrecta; puede volver a intentarlo.",
+      "recovered": "El agente llamó a {{tool}} de forma incorrecta y luego de nuevo con éxito.",
       "failed": "{{tool}} falló.",
       "nothingSent": "No se envió nada."
     },
@@ -921,7 +922,8 @@
     "selectionActionsNotice": "Indexar primero",
     "selectionActionsNoticeEnterprise": "Elegir qué elementos seleccionados se indexan primero forma parte de la Enterprise Edition.",
     "uploadExtrasNotice": "Indexar estos archivos primero",
-    "uploadExtrasNoticeEnterprise": "Elegir qué cargas se indexan primero forma parte de la Enterprise Edition."
+    "uploadExtrasNoticeEnterprise": "Elegir qué cargas se indexan primero forma parte de la Enterprise Edition.",
+    "replaceFileWrongType": "Elige un archivo .{{extension}} para reemplazar este."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -943,6 +945,37 @@
     "record": "registro"
   },
   "chat": {
+    "promptLibrary": {
+      "title": "Biblioteca de prompts",
+      "newTitle": "Nuevo prompt",
+      "editTitle": "Editar prompt",
+      "mine": "Mis prompts",
+      "org": "Prompts de la organización",
+      "new": "Nuevo prompt",
+      "saveDraft": "Guardar el texto actual",
+      "search": "Buscar prompts",
+      "nameLabel": "Título",
+      "textLabel": "Prompt",
+      "save": "Guardar",
+      "cancel": "Cancelar",
+      "close": "Cerrar",
+      "edit": "Editar",
+      "delete": "Eliminar",
+      "publish": "Publicar",
+      "unpublish": "Dejar de publicar",
+      "published": "Publicado",
+      "insert": "Usar prompt: {{title}}",
+      "confirmDelete": "¿Eliminar este prompt de forma permanente?",
+      "confirmPublish": "Todas las personas de tu organización verán este texto. Comprueba que no contenga secretos.",
+      "confirmUnpublish": "¿Volver a hacer privado este prompt?",
+      "confirmUnpublishOthers": "El prompt volverá a quien lo creó y ya no podrás verlo.",
+      "emptyMine": "Aún no has guardado ningún prompt.",
+      "emptyOrg": "Aún no se ha publicado ningún prompt.",
+      "noMatches": "No hay prompts que coincidan.",
+      "loadFailed": "No se pudieron cargar los prompts.",
+      "retry": "Reintentar",
+      "loadMore": "Cargar más"
+    },
     "answerReady": {
       "title": "Respuesta lista",
       "open": "Abrir chat",
@@ -1651,7 +1684,8 @@
       "pasteMeta_one": "{{count}} línea · {{chars}} caracteres",
       "pasteMeta_other": "{{count}} líneas · {{chars}} caracteres",
       "pasteMeta_many": "{{count}} líneas · {{chars}} caracteres",
-      "pasteChipLabel": "{{label}}, {{meta}}. Abrir para leer."
+      "pasteChipLabel": "{{label}}, {{meta}}. Abrir para leer.",
+      "notUsedInSearch": "La búsqueda no usa archivos adjuntos, así que tus archivos no se incluyeron."
     },
     "voiceSttNotConfigured": "Configure un modelo de voz a texto (STT) en los ajustes de Modelos de IA para habilitar la entrada por voz.",
     "voiceSttLoading": "Comprobando las funciones de voz…",
@@ -2212,7 +2246,8 @@
       "show": "Ver las herramientas elegidas de {{name}}",
       "remove": "Quitar las herramientas elegidas de {{name}}",
       "unknown": "Herramientas"
-    }
+    },
+    "copyFailed": "No se pudo copiar. Selecciona el texto y cópialo manualmente."
   },
   "workspaceMenu": {
     "appearance": "Apariencia",
@@ -3381,7 +3416,9 @@
         "openPersonalActionsCta": "Abrir Mis acciones"
       },
       "errors": {
-        "instanceNameRequired": "Introduzca un nombre de instancia."
+        "instanceNameRequired": "Introduzca un nombre de instancia.",
+        "schemaLoadFailed": "No se pudieron cargar los campos de configuración de {{name}}. Cierra e inténtalo de nuevo.",
+        "savedSettingsLoadFailed": "No se pudo cargar la configuración guardada de esta acción. Cierra e inténtalo de nuevo."
       },
       "validation": {
         "fieldRequired": "{{field}} es obligatorio",
@@ -3761,7 +3798,8 @@
       "conflict": {
         "message": "Otra persona cambió Labs mientras editabas. La página muestra ahora lo que guardó, con tus cambios sin guardar conservados encima. Revísalos y vuelve a guardar.",
         "badge": "Cambiado por otra persona"
-      }
+      },
+      "loadError": "No se pudo cargar la configuración de Labs. Inténtalo de nuevo."
     },
     "authentication": {
       "loading": "Loading authentication settings…",
@@ -5368,7 +5406,8 @@
       "notSetUp": {
         "title": "La búsqueda web aún no está configurada.",
         "description": "Elige un proveedor abajo para activarla. Hasta entonces, nadie de tu organización puede buscar en la web desde el chat."
-      }
+      },
+      "loadError": "No se ha podido cargar la configuración de la búsqueda web."
     },
     "profile": {
       "subtitle": "Manage all your personal profile details here",
@@ -7694,6 +7733,24 @@
     "appLimited_many": "{{appName}} solo puede ver {{count}} elementos elegidos por su creador, y solo los que tú puedes ver.",
     "appLimited_other": "{{appName}} solo puede ver {{count}} elementos elegidos por su creador, y solo los que tú puedes ver."
   },
+  "apiError": {
+    "cancelled": "Se canceló la solicitud.",
+    "timedOut": "La solicitud ha caducado. Inténtalo de nuevo.",
+    "network": "Se produjo un error de red. Comprueba tu conexión.",
+    "sessionExpired": "Tu sesión ha caducado. Vuelve a iniciar sesión.",
+    "forbidden": "No tienes permiso para realizar esta acción.",
+    "notFound": "No se encontró el recurso solicitado.",
+    "invalidRequest": "Solicitud no válida. Revisa los datos introducidos.",
+    "uploadTooLarge": "La subida es demasiado grande. Prueba con un archivo más pequeño o con menos archivos.",
+    "conflict": "Se produjo un conflicto. Inténtalo de nuevo.",
+    "busy": "PipesHub está ocupado en este momento. Inténtalo de nuevo en unos segundos.",
+    "busyIn_one": "PipesHub está ocupado en este momento. Inténtalo de nuevo en {{count}} segundo.",
+    "busyIn_many": "PipesHub está ocupado en este momento. Inténtalo de nuevo en {{count}} de segundos.",
+    "busyIn_other": "PipesHub está ocupado en este momento. Inténtalo de nuevo en {{count}} segundos.",
+    "serverError": "Se produjo un error en el servidor. Inténtalo de nuevo más tarde.",
+    "unexpected": "Se produjo un error inesperado.",
+    "uploadFailed": "La subida no se completó. Inténtalo de nuevo y, si sigue fallando, contacta con tu administrador."
+  },
   "errorToast": {
     "reconnecting": "Reconectando…",
     "reconnectingDescription": "Ahora mismo no podemos comprobar tu sesión. Sigues con la sesión iniciada. Lo reintentaremos durante unos minutos y después cuando vuelvas o te reconectes.",
@@ -7716,7 +7773,8 @@
     "serverErrorDescription": "El servidor no pudo completar esto. Inténtalo de nuevo en unos momentos. Si sigue ocurriendo, contacta con el administrador de tu espacio de trabajo.",
     "timedOutDescription": "El servidor tardó demasiado en responder. Inténtalo de nuevo.",
     "somethingWentWrongDescription": "No ha funcionado. Inténtalo de nuevo. Si sigue ocurriendo, contacta con el administrador de tu espacio de trabajo.",
-    "serverBusyDescription": "Espera un momento y vuelve a intentarlo."
+    "serverBusyDescription": "Espera un momento y vuelve a intentarlo.",
+    "withReference": "{{message}} Referencia: {{requestId}}"
   },
   "loading": {
     "default": "Cargando…",
@@ -7815,7 +7873,8 @@
     "peopleCanSee_one": "{{count}} persona puede ver este chat",
     "peopleCanSee_many": "{{count}} de personas pueden ver este chat",
     "peopleCanSee_other": "{{count}} personas pueden ver este chat",
-    "loadingPeople": "Cargando personas…"
+    "loadingPeople": "Cargando personas…",
+    "membersLoadError": "No pudimos cargar quién tiene acceso. Cierra e inténtalo de nuevo."
   },
   "demoData": {
     "badge": {
@@ -8188,6 +8247,7 @@
       "tryAgain": "Reintentar",
       "offering": "Instalación: {{offering}}",
       "rulesVersion": "reglas {{version}}",
+      "reference": "Referencia: {{id}}",
       "conflict": "Alguien lo guardó después de que lo abrieras. Recarga para ver su cambio."
     },
     "my": {
@@ -8331,7 +8391,14 @@
           "models": "Ninguno de los modelos de IA de tu organización puede usarse con: {{engines}}.",
           "labs": "Agent harness está desactivado en Labs."
         },
-        "unknown": "No se ha podido comprobar ahora. No es un fallo; vuelve a comprobar para intentarlo de nuevo.",
+        "unknown": "No se ha podido comprobar ahora. Vuelve a comprobar para intentarlo de nuevo.",
+        "reason": {
+          "code_execution_off": "La ejecución de código está desactivada en este servidor, así que los motores de código no tienen sandbox. Sigue la solución de abajo para activarla o pídeselo a quien gestiona tu servidor.",
+          "no_sandbox_broker": "Este servidor ejecuta código sin el broker de sandbox, y los motores de código lo necesitan.",
+          "needs_engine_sandbox": "Primero necesita el sandbox de motores.",
+          "broker_unreachable": "No se ha podido contactar con el broker de sandbox. Vuelve a comprobar para intentarlo de nuevo. Si los motores de código nunca se configuraron en este servidor, quien lo gestiona los activa con ./install.sh --enable-engines.",
+          "broker_unreachable_short": "No se ha podido contactar con el broker de sandbox. Vuelve a comprobar para intentarlo de nuevo."
+        },
         "copyCommand": "Copiar comando",
         "copied": "Comando copiado",
         "copyFailed": "No se ha podido copiar el comando. Selecciónalo y cópialo tú.",
@@ -8851,6 +8918,7 @@
       "running": "En ejecución",
       "completed": "Hecha",
       "failed": "Fallida",
+      "retried": "Reintentada",
       "awaiting": "Esperando aprobación",
       "denied": "Denegada",
       "blocked": "Bloqueada",

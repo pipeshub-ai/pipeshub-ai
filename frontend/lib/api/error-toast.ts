@@ -53,7 +53,7 @@ export function showErrorToast(error: ProcessedError): void {
   const base = asSentence(getUserFacingErrorMessage(error, i18n.t(`errorToast.${fallbackKey}`)));
   // Quoting the reference is how an admin finds this failure in the logs.
   const description = error.requestId
-    ? `${base} Reference: ${error.requestId}`
+    ? i18n.t('errorToast.withReference', { message: base, requestId: error.requestId })
     : base;
   const title = i18n.t(`errorToast.${titleKey}`);
 
