@@ -5,9 +5,11 @@ import * as cmConfig from '../../../../src/modules/configuration_manager/config/
 import * as encryptorModule from '../../../../src/libs/encryptor/encryptor';
 import { configPaths } from '../../../../src/modules/configuration_manager/paths/paths';
 import {
+  AI_MODELS_SETTINGS_CHANGED,
   AiModelsConfigConflictError,
   AiModelsConfigRepository,
 } from '../../../../src/modules/configuration_manager/services/aiModelsConfig.repository';
+import { ConflictError } from '../../../../src/libs/errors/http.errors';
 import { AIModelsConfig } from '../../../../src/modules/configuration_manager/types/ai-models.types';
 
 function identityCipher() {
@@ -93,6 +95,9 @@ describe('AiModelsConfigRepository', () => {
       expect.fail('expected a conflict');
     } catch (error) {
       expect(error).to.be.instanceOf(AiModelsConfigConflictError);
+      // A 409 the error middleware answers with the sentence, not a plain Error it would answer as a 500.
+      expect(error).to.be.instanceOf(ConflictError);
+      expect((error as Error).message).to.equal(AI_MODELS_SETTINGS_CHANGED);
     }
   });
 

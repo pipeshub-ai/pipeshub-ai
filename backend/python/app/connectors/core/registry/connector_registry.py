@@ -585,7 +585,8 @@ class ConnectorRegistry:
                     f"connect their own {connector_type} account, and that many already have. "
                     "Ask an admin to add a licence key to lift the limit."
                 )
-        except (PersonalConnectorCapReachedError, PersonalConnectorCapUnavailableError):
+        except (PersonalConnectorCapReachedError, PersonalConnectorCapUnavailableError, asyncio.CancelledError):
+            # Cancelled too: the caller never got the release, so this one frees the lock and closes Redis.
             await release()
             raise
         except Exception as e:
@@ -1634,7 +1635,7 @@ class ConnectorRegistry:
             document = await self._get_connector_instance_from_db(connector_id)
 
             if not document:
-                self.logger.error(
+                self.logger.info(
                     f"Connector instance {connector_id} not found in database"
                 )
                 return None

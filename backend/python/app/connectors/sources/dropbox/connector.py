@@ -700,7 +700,8 @@ class DropboxConnector(BaseConnector):
     async def _members_to_ask(self, record: Record, member_id: str | None) -> list[str]:
         """The reporting member, the members who can open the record, and the member whose sync wrote it."""
         members = [member_id] if member_id else []
-        for member in await self._members_with_access(record, _MAX_MEMBERS_TO_ASK):
+        # Not the limited connector's creator: a not_found from someone who may not see the folder confirms no delete.
+        for member in await self._members_with_access(record, _MAX_MEMBERS_TO_ASK, reader_fallback=False):
             if member not in members:
                 members.append(member)
         writer = record.external_record_group_id
@@ -708,8 +709,17 @@ class DropboxConnector(BaseConnector):
             members.append(writer)
         return members
 
-    async def _members_with_access(self, record: Record, limit: int) -> list[str]:
-        """Team member ids the graph says can open a record, to act as when reading it.
+    async def _members_with_access(self, record: Record, limit: int, *, reader_fallback: bool = True) -> list[str]:
+        """Team member ids to act as when reading a record: those the graph says can open it (``_stored_readers``),
+        then, with ``reader_fallback``, for a connector limited to its creator, ``_members_for_limited``: one of the
+        stored readers may no longer reach the file, and while unlicensed none is stored."""
+        members = await self._stored_readers(record, limit)
+        if reader_fallback and await self._limited():
+            members += [m for m in await self._members_for_limited(record) if m not in members]
+        return members
+
+    async def _stored_readers(self, record: Record, limit: int) -> list[str]:
+        """Team member ids the graph says can open a record.
 
         Users granted on the record or a folder above it come first. Only when there
         is none, the members of the groups granted there are listed from Dropbox: a
@@ -741,8 +751,6 @@ class DropboxConnector(BaseConnector):
                 members.append(member_id)
                 if len(members) >= limit:
                     return members
-        if not members and await self._limited():
-            members = await self._members_for_limited(record)
         return members
 
     async def _limited(self) -> bool:
@@ -750,13 +758,10 @@ class DropboxConnector(BaseConnector):
         while unlicensed, so the graph names nobody to read a file as. A failed read answers no: the file is then not
         read as anyone, as before."""
         try:
-            app = await self.data_store_provider.graph_provider.get_document(
-                self.connector_id, CollectionNames.APPS.value, raise_on_error=True,
-            )
+            return bool(await self.data_entities_processor.get_access_limit(self.connector_id))
         except Exception as e:
             self.logger.warning(f"Could not read whether connector {self.connector_id} is limited: {e}")
             return False
-        return isinstance(app, dict) and bool(app.get("accessLimit"))
 
     async def _members_for_limited(self, record: Record) -> list[str]:
         """Whom a limited connector reads a file as: in a member's own folder, that member (the one the sync read it
@@ -768,20 +773,15 @@ class DropboxConnector(BaseConnector):
         return [creator] if creator else []
 
     async def _creator_member_id(self) -> str | None:
-        """The active team member whose email is the connector creator's, or None. Found once per connector object."""
+        """The active team member whose email is the connector creator's, or None. Found once per connector object;
+        a miss is looked up again next time, since the creator may join the team or be reactivated."""
         if "_creator_member" in self.__dict__:
             return self.__dict__["_creator_member"]
         from dropbox.team import UserSelectorArg
 
-        from app.edition_config import user_lookup_scope
-        from app.utils.user_lookup import get_caller_user
-
         member_id: str | None = None
-        org_id = getattr(self.data_entities_processor, "org_id", None)
-        user = await get_caller_user(
-            self.data_store_provider.graph_provider, self.created_by, raise_on_error=True, **user_lookup_scope(org_id),
-        ) if self.created_by else None
-        email = (user or {}).get("email")
+        creator = await self.data_entities_processor.get_app_creator_user(self.connector_id)
+        email = getattr(creator, "email", None)
         if email:
             response = await self.data_source.team_members_get_info([UserSelectorArg.email(email)])
             if not response.success:
@@ -792,7 +792,8 @@ class DropboxConnector(BaseConnector):
                 profile = item.get_member_info().profile
                 if profile.status.is_active():
                     member_id = profile.team_member_id
-        self.__dict__["_creator_member"] = member_id
+        if member_id:
+            self.__dict__["_creator_member"] = member_id
         return member_id
 
     async def _process_dropbox_items_generator(

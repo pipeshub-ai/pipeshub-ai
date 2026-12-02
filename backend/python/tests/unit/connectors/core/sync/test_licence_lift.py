@@ -317,14 +317,15 @@ async def test_a_lapse_pass_that_failed_runs_again_on_the_next_check() -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_install_that_starts_unlicensed_is_left_to_the_startup_sweep() -> None:
+async def test_an_unlicensed_first_check_runs_one_limiting_pass() -> None:
+    # The startup sweep may have read the licence just before it lapsed.
     lapse = AsyncMock(return_value=True)
     await _run_watch([False, False], AsyncMock(return_value=True), lapse)
-    lapse.assert_not_awaited()
+    lapse.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_the_lapse_pass_limits_each_gated_connector_not_yet_limited() -> None:
+async def test_the_lapse_pass_limits_each_gated_connector_and_refreshes_one_already_limited() -> None:
     from app.connectors.core.base.data_processor import (
         data_source_entities_processor as dsep,
     )
@@ -332,9 +333,9 @@ async def test_the_lapse_pass_limits_each_gated_connector_not_yet_limited() -> N
     limited_app_level = {**_app("done"), "permissionModel": "APP_LEVEL"}
     gp = _graph([_app("jira", limit=None), _app("half"), limited_app_level, _app("bucket", limit=None, type_="S3")])
     processor = MagicMock()
-    processor.limit_unlicensed = AsyncMock(side_effect=[None, ConnectionError("down")])
+    processor.limit_unlicensed = AsyncMock(side_effect=[None, ConnectionError("down"), None])
     with patch.object(dsep, "DataSourceEntitiesProcessor", return_value=processor):
         assert await limit_gated_connectors(gp, MagicMock(), MagicMock(), _LOG) is False, "one write failed: run again"
-    assert [c.args[0] for c in processor.limit_unlicensed.await_args_list] == ["jira", "half"], \
-        "not the one already limited with APP_LEVEL, nor the open storage type"
+    assert [c.args[0] for c in processor.limit_unlicensed.await_args_list] == ["jira", "half", "done"], \
+        "the one already limited too (its refreshes run again, so a failed one is retried), not the open storage type"
     assert processor.org_id == "org-1"

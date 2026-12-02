@@ -2406,7 +2406,9 @@ class DataSourceEntitiesProcessor:
             moved = True
 
         joining_group_id = record_group_id if record.id else None
-        # Unlicensed: the record's inherit edge and share edges stay as stored; only where it is filed changes.
+        # Unlicensed: no inherit edge to the group it joins is written or removed, and its share edges stay as
+        # stored; only where it is filed changes. The edge to a group it leaves goes with the move, as when
+        # licensed: it no longer sits there, and while the connector is limited its creator limit decides access.
         skip = await self.skips_permission_writes(record.connector_id)
         if joining_group_id or leaving_group_id:
             permissions_root = not record.parent_external_record_id or parent_in_other_group
@@ -5846,11 +5848,13 @@ class DataSourceEntitiesProcessor:
             if not record_groups:
                 self.logger.warning("on_new_record_groups received an empty list; skipping processing.")
                 return
-            # Unlicensed: None, the connector's own "could not read them", keeps the stored grants.
-            record_groups = [
-                (rg, None if await self.skips_permission_writes(rg.connector_id) else permissions)
-                for rg, permissions in record_groups
-            ]
+            # Unlicensed: None, the connector's own "could not read them", keeps the stored grants, and the stored
+            # access rule stays too (below), as for a gated record.
+            gated_groups: set[int] = set()
+            for rg, _ in record_groups:
+                if await self.skips_permission_writes(rg.connector_id):
+                    gated_groups.add(id(rg))
+            record_groups = [(rg, None if id(rg) in gated_groups else permissions) for rg, permissions in record_groups]
 
             async with self._sync_transaction() as tx_store:
                 # Snapshot old hierarchical prefixes for renamed groups
@@ -5913,6 +5917,8 @@ class DataSourceEntitiesProcessor:
                         # Read in this transaction: a sync can set the flag, never clear one that was stored since its own read
                         # (the repository browse migration sets it once the group's files are listed elsewhere).
                         record_group.access_only = bool(existing_record_group.access_only or record_group.access_only)
+                        if id(record_group) in gated_groups:
+                            record_group.access_rule = existing_record_group.access_rule
                         self.logger.debug(f"Updating existing record group with id: {record_group.id}")
                         # Ensure update timestamp is fresh for the edge
                         record_group.updated_at = get_epoch_timestamp_in_ms()
@@ -8620,6 +8626,14 @@ class DataSourceEntitiesProcessor:
             return {}
         async with self.data_store_provider.transaction() as tx_store:
             return await tx_store.get_record_group_grantees(connector_id, wanted)
+
+    async def get_access_limit(self, connector_id: str) -> str | None:
+        """The connector's stored ``accessLimit`` (the licence gate's limit), or None when it has none. Raises when
+        the connector cannot be read."""
+        app = await self.data_store_provider.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, raise_on_error=True,
+        )
+        return app.get("accessLimit") if isinstance(app, dict) else None
 
     async def get_app_creator_user(self, connector_id: str) -> User | None:
         """
