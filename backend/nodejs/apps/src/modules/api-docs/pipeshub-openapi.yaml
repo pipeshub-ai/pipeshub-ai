@@ -30969,8 +30969,9 @@ paths:
         The memory figure is `QDRANT_MEMORY_LIMIT`, which compose and Helm set
         from the same value as Qdrant's container limit; without it, the host RAM
         Qdrant reports can only prove a shortfall. Advisory: it never changes a
-        service's health status. The figures cover the whole instance, so only an
-        instance admin may read them (`platformAdminCheck`). Sizing guidance:
+        service's health status. The figures cover the whole instance, so the
+        route is guarded by `platformAdminCheck`: by default any admin of the
+        organization, and a build can narrow it in `config.ts`. Sizing guidance:
         https://github.com/pipeshub-ai/pipeshub-ai/blob/main/docs/deployment/vector-db-sizing.md
       operationId: getVectorDbMemoryReport
       security:
@@ -31029,7 +31030,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The caller may not read instance-wide figures (`platformAdminCheck`; by default, any admin of this organization passes).
+            The caller is not allowed past `platformAdminCheck`. By default that is any caller who is not an admin of this organization; a build can narrow it in `config.ts`.
 
             Also returned when the bearer token is an OAuth access token without the `config:read` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:read"), checked right after authentication; session tokens are never scope-checked.
           content:
