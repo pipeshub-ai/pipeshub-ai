@@ -121,9 +121,15 @@ services:
     # process without it may not signal uid 1000, so `docker stop` killed the
     # container at once instead of draining durable runs (R43SOCK-FU-3).
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, SETPCAP, KILL]
-    # Durable agent runs drain on stop (finish the boundary, commit, yield):
-    # the process monitor waits up to 40 s for them before stopping Node, which
-    # then drains in-flight requests for up to 8 s before closing its stores.
+    # Durable agent runs and indexing drain on stop (finish the boundary,
+    # commit, yield; indexing: SHUTDOWN_TASK_TIMEOUT, 20 s, then a release of up
+    # to 10 s, so its attempts are finished by about 31 s, except one whose
+    # task does not unwind within the release or whose finishing write a
+    # second cancel cuts short: that one stays counted, as after a crash): the
+    # process monitor waits up to 40 s for them before stopping Node, which then has
+    # up to 20 s to drain in-flight requests and close its stores. Indexing's
+    # teardown after the release (up to about 10 s more) can use up the
+    # connector's share of the wait.
     stop_grace_period: 60s
     # build: is used only when `docker compose up --build` (or install.sh --build) is run.
     # It is ignored for the default prebuilt-image path. context is the repo root.
@@ -223,6 +229,8 @@ services:
       - CSP_FRAME_SRCS=${CSP_FRAME_SRCS:-}
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
+      - DATA_EXPLORER_ENABLED=${DATA_EXPLORER_ENABLED:-false}
+      - DATA_EXPLORER_SESSION_MAX_MINUTES=${DATA_EXPLORER_SESSION_MAX_MINUTES:-}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       # The security profile (ADR-OPS-07): true adopts the hardened defaults; unset keeps the behaviour of a release
       # without them. install.sh writes it.

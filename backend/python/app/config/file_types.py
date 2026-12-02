@@ -958,12 +958,18 @@ _MAIN_CHAIN_EXTENSIONS: Final = {
 }
 
 
+# The table mimes a source can put on a log or config file (Jira keeps the uploader's label).
+_TABULAR_TEXT_MIMES: Final = frozenset(m for ft in FILE_TYPES if ft.route in (Route.CSV, Route.TSV) for m in ft.mimes)
+
+
 def _new_type_wins(ft: FileType, mime_type: object, *, is_code_file_record: bool = False) -> bool:
     """Whether a type the extension decides is read as itself rather than as its stored mime.
 
     Only where the dispatch read nothing before: a mime it had a branch for keeps that branch
     (a .log stored as application/json stays JSON), except text/plain for the packages whose raw
-    bytes were read as text. A CODE_FILE was judged on its extension and refused, so it is free.
+    bytes were read as text, and a table mime on a .log or .cfg: read as a table, every blank line
+    of a log opened a new table with its own model calls. A CODE_FILE was judged on its extension
+    and refused, so it is free.
     """
     if is_code_file_record or not isinstance(mime_type, str):
         return True
@@ -971,6 +977,8 @@ def _new_type_wins(ft: FileType, mime_type: object, *, is_code_file_record: bool
         return False
     if mime_type == "text/plain":
         return ft.wins_over_text_plain
+    if ft.route is Route.PLAIN_TEXT and mime_type in _TABULAR_TEXT_MIMES:
+        return True
     return mime_type not in _MAIN_CHAIN_MIMES
 
 

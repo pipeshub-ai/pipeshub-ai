@@ -141,7 +141,8 @@ def test_no_rule_lets_a_cell_main_indexed_change_unless_it_is_listed() -> None:
         != (gen.case_key(row) in delta_rules.EXISTING_CELL_EXCEPTIONS)
     ]
     assert not leaks, "\n".join(leaks[:40])
-    assert len(delta_rules.EXISTING_CELL_EXCEPTIONS) == 8
+    # 8 packages main read as text (package-not-text), 4 logs and configs main read as tables (log-cfg-over-tabular-mime).
+    assert len(delta_rules.EXISTING_CELL_EXCEPTIONS) == 12
     assert all(gen.case_key(json.loads(k)) == k for k in delta_rules.EXISTING_CELL_EXCEPTIONS)
 
 

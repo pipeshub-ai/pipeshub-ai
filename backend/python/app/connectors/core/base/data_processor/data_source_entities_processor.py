@@ -4,7 +4,8 @@ import contextvars
 import functools
 import uuid
 from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import PurePosixPath
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Iterable, NamedTuple, Optional
@@ -33,6 +34,11 @@ from app.connectors.services.reindex_force import user_forced_intent_id, user_fo
 from app.connectors.core.base.data_processor.record_organizations import (
     link_record_organization,
 )
+from app.connectors.core.base.connector.listed_authenticators import (
+    add_listed_authenticator,
+    read_listed_authenticators,
+)
+from app.connectors.core.base.connector.source_user_listing import Presence, SourceUserListing
 from app.connectors.core.base.data_processor.record_people import link_record_people
 from app.connectors.core.base.data_processor.pr_links import Linked, write_modifies
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
@@ -139,7 +145,7 @@ from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from app.models.blocks import FileChangeMetadata
     from app.services.messaging.interface.producer import IMessagingProducer
@@ -164,6 +170,21 @@ _PENDING_FULL_SYNC_SEEN: contextvars.ContextVar[set[tuple[str, str, str]] | None
 _PENDING_RUN_STATS: contextvars.ContextVar[SyncRunStats | None] = contextvars.ContextVar(
     "pending_run_stats", default=None
 )
+
+
+class AuthenticatorLink(str, Enum):
+    LINKED = "linked"
+    UNLINKED = "unlinked"
+    UNCHANGED = "unchanged"
+
+
+@dataclass(frozen=True)
+class AuthenticatorLinkResult:
+    outcome: AuthenticatorLink
+    authenticator_user_id: str | None = None
+    source_email: str | None = None
+    # The graph key of the user a link was written for this call (new or kept), for the check after the commit.
+    linked_key: str | None = field(default=None, compare=False, repr=False)
 
 
 class ReindexSuperseded(RuntimeError):
@@ -434,6 +455,11 @@ def _edge_source_record_id(edge: dict) -> str | None:
     if not source.startswith(prefix):
         return None
     return source[len(prefix):] or None
+
+
+def _grant_edge(from_collection: str, from_id: str, record_id: str) -> dict:
+    """A permission edge from a principal to a record, as ``batch_delete_edges`` takes it."""
+    return {"from_id": from_id, "from_collection": from_collection, "to_id": record_id, "to_collection": CollectionNames.RECORDS.value}
 
 
 def _not_stored(record: Record, reason: SkipReason) -> tuple[None, list]:
@@ -724,6 +750,21 @@ class DataSourceEntitiesProcessor:
             run = self._full_sync_run(connector_id)
             if run is not None:
                 run.add(collection, node_id)
+
+    @contextlib.asynccontextmanager
+    async def _delete_transaction(self, **options: object) -> AsyncIterator[TransactionStore]:
+        """``data_store_provider.transaction()``, refused like ``_sync_transaction`` inside :func:`unless_synced_since`.
+
+        A record a reindex classified as out of scope may have been moved back into scope by a sync started since, so
+        its delete commits only while the stamp holds. Not ``_sync_transaction`` itself: a delete counts its own outcome.
+        """
+        stamp = _REINDEX_STAMP.get()
+        if stamp is not None:
+            options = {**options, "explicit": True}
+        async with self.data_store_provider.transaction(**options) as tx_store:
+            yield tx_store
+            if stamp is not None:
+                await stamp.check(tx_store)
 
     def _log_failure(self, message: str, error: Exception, *, exc_info: bool = False) -> None:
         """Log a failure a retried method is about to raise: as a warning when
@@ -3545,6 +3586,8 @@ class DataSourceEntitiesProcessor:
             record.indexing_status = saved.status
             if not record.weburl:
                 record.weburl = existing_record.weburl
+                # The stored link keeps its stored visibility: a record sent without a link must not show a hidden one.
+                record.hide_weburl = record.hide_weburl or existing_record.hide_weburl
             # Same fall-back rule for source timestamps: connectors whose source
             # exposes no cheap per-item dates (e.g. git blobs) send None and
             # backfill them later out-of-band. The Neo4j upsert is `SET n +=`,
@@ -4858,7 +4901,7 @@ class DataSourceEntitiesProcessor:
         # record live and searchable but in no folder.
         result: dict | None = None
         trashed = published = False
-        async with self.data_store_provider.transaction(explicit=True) as tx_store:
+        async with self._delete_transaction(explicit=True) as tx_store:
             # A failed read must raise: None would read as "already gone", and
             # the caller does not deliver this delete again. The value is the
             # stored document; Record attributes have no virtualRecordId.
@@ -5293,7 +5336,7 @@ class DataSourceEntitiesProcessor:
         (chunked) ask indexing to remove the vectors, and only the vectors.
         """
         batch_id = str(uuid.uuid4())
-        async with self.data_store_provider.transaction() as tx_store:
+        async with self._delete_transaction() as tx_store:
             result = await tx_store.soft_delete_records(
                 record_ids,
                 connector_id,
@@ -6161,42 +6204,183 @@ class DataSourceEntitiesProcessor:
 
     @retry_on_deadlock()
     async def link_authenticator_to_source_user(
-        self, connector_id: str, created_by: str, email: str, source_user_id: str, app_name: Connectors
-    ) -> None:
+        self,
+        connector_id: str,
+        created_by: str | None,
+        email: str | None,
+        source_user_id: str | None,
+        app_name: Connectors | None,
+        *,
+        presence: Presence,
+        listing: SourceUserListing | None = None,
+    ) -> AuthenticatorLinkResult:
         """Keep the link from the user who authenticated this connector to the source account it
-        is authenticated as: linked when that email differs from the user's own, removed when
-        it matches. Instances written before ``authenticatedBy`` existed fall back to the creator."""
-        link_changed = False
+        is authenticated as. ``presence`` is what this sync's user listing proves about that user
+        (``SourceUserListing.presence``). Given ``listing``, the presence is read from it for the
+        authenticator this call resolves, so the decision and the write are about the same user.
+
+        A user the listing shows (PRESENT) has their own account there, and the account the
+        credentials act as belongs to someone else: they are recorded in the listed-authenticators
+        marker, before their link is removed, and never linked again. Any other user the marker does
+        not hold is linked, ABSENT or UNKNOWN alike: they hold the credentials, so the source already
+        shows them what the account sees, and without the link they would see none of it here. When
+        the account is the authenticator's own (same email) any link goes. A marker that cannot be
+        read blocks making a link, never removing one. A link for this connector held by someone other
+        than the current authenticator (it was authenticated again by another user, or by one who no
+        longer exists) is removed on any Presence; a failed read of that user changes nothing.
+        Instances written before ``authenticatedBy`` existed fall back to the creator."""
+        marker: list[str] = []
+        marker_read = True
+        try:
+            marker = await read_listed_authenticators(self.config_service, connector_id)
+        except Exception as e:
+            self.logger.warning(
+                f"Connector {connector_id}: could not read the listed-authenticators marker; "
+                f"no link is made this sync, a link the source shows should go is still removed: {e}"
+            )
+            marker_read = False
+
+        async def record_listed(authenticator_key: str) -> None:
+            # Its own key, created if absent: recorded also when the marker could not be read, and never
+            # overwriting what another writer recorded meanwhile.
+            await add_listed_authenticator(self.config_service, self.logger, connector_id, authenticator_key)
+
         async with self.data_store_provider.transaction() as tx_store:
-            authenticated_by, authenticator = await self._authenticator(tx_store, connector_id, created_by)
-            authenticator_key = authenticator.get("_key") or authenticator.get("id")
-            if not authenticator_key:
-                self.logger.warning(
-                    f"User {authenticated_by} not found; cannot link connector {connector_id} to {email}"
-                )
-            elif (authenticator.get("email") or "").lower() == email.lower():
-                link_changed = await tx_store.remove_authenticated_as(connector_id)
-            else:
-                source_user = await tx_store.get_user_by_email(email, org_id=self.org_id)
-                if source_user is None:
-                    # Same inactive stub + userAppRelation the user sync would create for this email
-                    await tx_store.batch_upsert_app_users([AppUser(
-                        app_name=app_name, connector_id=connector_id, source_user_id=source_user_id,
-                        email=email, full_name=email, org_id=self.org_id,
-                    )], self.org_id)
-                    source_user = await tx_store.get_user_by_email(email, org_id=self.org_id)
-                if source_user is None:
-                    raise RuntimeError(f"Could not create source user {email} for connector {connector_id}")
+            result = await self._decide_authenticator_link(
+                tx_store, connector_id, created_by, email, source_user_id, app_name,
+                presence=presence, listing=listing, marker=marker, may_create=marker_read,
+                record_listed=record_listed,
+            )
 
-                await tx_store.upsert_authenticated_as(authenticator_key, source_user.id, connector_id, self.org_id)
-                self.logger.info(f"Connector {connector_id}: user {authenticated_by} authenticated as {email}")
-                link_changed = True
+        if result.linked_key and await self._listed_since(connector_id, result.linked_key):
+            async with self.data_store_provider.transaction() as tx_store:
+                removed = await tx_store.remove_authenticated_as(connector_id)
+            result = AuthenticatorLinkResult(
+                AuthenticatorLink.UNLINKED if removed or result.outcome is AuthenticatorLink.LINKED
+                else AuthenticatorLink.UNCHANGED
+            )
 
-        if link_changed:
+        if result.outcome is not AuthenticatorLink.UNCHANGED:
             # Same drop a finished sync does, for the same reason: this connector's cached
             # per-user record maps were built under the old link, so until they go a search
             # misses the source account's records — or keeps serving them once it is gone.
             await notify_connector_sync_completed(connector_id, self.org_id)
+        return result
+
+    async def _listed_since(self, connector_id: str, authenticator_key: str) -> bool:
+        """Whether the marker holds the user a link was just written for. The decision read the marker before
+        its transaction, and a sync of the same connector on another replica may have recorded them listed (and
+        removed the link) in between; it records before it removes, so a link committed before this read is
+        either seen here or removed by that sync. Unreadable counts as held: it blocks a link, as before."""
+        try:
+            return authenticator_key in await read_listed_authenticators(self.config_service, connector_id)
+        except Exception as e:
+            self.logger.warning(
+                "Connector %s: could not check the listed-authenticators marker again after linking; "
+                "the link is removed until a sync can read it: %s", connector_id, type(e).__name__,
+            )
+            return True
+
+    async def _decide_authenticator_link(
+        self,
+        tx_store: TransactionStore,
+        connector_id: str,
+        created_by: str | None,
+        email: str | None,
+        source_user_id: str | None,
+        app_name: Connectors | None,
+        *,
+        presence: Presence,
+        listing: SourceUserListing | None = None,
+        marker: list[str],
+        may_create: bool,
+        record_listed: "Callable[[str], Awaitable[None]] | None",
+    ) -> AuthenticatorLinkResult:
+        """Apply the link decision inside the open transaction."""
+        unchanged = AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
+        authenticated_by, authenticator = await self._authenticator(tx_store, connector_id, created_by)
+        authenticator_key = authenticator.get("_key") or authenticator.get("id")
+        if not authenticator_key:
+            self.logger.warning(f"User {authenticated_by} not found; connector {connector_id} has nobody to link")
+            if not authenticated_by:
+                return unchanged
+            # Read, and there is no such user: the credentials are nobody's here, so a link left for the
+            # connector belongs to whoever authenticated it before. A failed read raised above.
+            removed = await tx_store.remove_authenticated_as(connector_id)
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if removed else AuthenticatorLink.UNCHANGED)
+        if listing is not None:
+            # The authenticator the caller asked about may not be this one (an earlier read failed, or the
+            # connector was authenticated again since): what the listing shows about this one decides.
+            presence = listing.presence(authenticator.get("email"))
+
+        async def authenticator_links() -> list[dict]:
+            return await tx_store.get_edges_from_node(
+                f"users/{authenticator_key}", CollectionNames.AUTHENTICATED_AS.value, raise_on_error=True,
+            ) or []
+
+        async def drop_another_users_link() -> AuthenticatorLinkResult:
+            # A link for this connector that the authenticator does not hold is someone else's, left from
+            # before the connector was authenticated again: their credentials no longer run it, so it goes
+            # whatever the listing says, also on a sync that could read neither the account nor the marker.
+            if any(link.get("connectorId") == connector_id for link in await authenticator_links()):
+                return unchanged
+            removed = await tx_store.remove_authenticated_as(connector_id)
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if removed else AuthenticatorLink.UNCHANGED)
+
+        if presence is Presence.PRESENT or authenticator_key in marker:
+            if presence is Presence.PRESENT and record_listed is not None and authenticator_key not in marker:
+                await record_listed(authenticator_key)
+            removed = await tx_store.remove_authenticated_as(connector_id)
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if removed else AuthenticatorLink.UNCHANGED)
+
+        authenticator_email = (authenticator.get("email") or "").strip().lower()
+        if email and authenticator_email == email.strip().lower():
+            # The account is the authenticator's own, even when its id could not be read.
+            removed = await tx_store.remove_authenticated_as(connector_id)
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if removed else AuthenticatorLink.UNCHANGED)
+
+        if not email or not source_user_id:
+            return await drop_another_users_link()
+
+        if not may_create:
+            return await drop_another_users_link()
+
+        # A failed read raises: read as "no such user", it would create a second user for the address.
+        source_user = await tx_store.get_user_by_email(email, org_id=self.org_id, raise_on_error=True)
+        account = AppUser(
+            app_name=app_name, connector_id=connector_id, source_user_id=source_user_id,
+            email=email, full_name=email, org_id=self.org_id,
+        )
+        if source_user is None:
+            # Same inactive stub + userAppRelation the user sync would create for this email
+            await tx_store.batch_upsert_app_users([account], self.org_id)
+            source_user = await tx_store.get_user_by_email(email, org_id=self.org_id)
+        elif not await self._has_app_relation(tx_store, source_user.id, connector_id):
+            # The account's user exists (another connector authenticated as it made it), but not as this
+            # connector's: without the relation no grant of this connector reaches it, so the link shows
+            # the authenticator nothing. For an existing user the upsert writes only that relation; one
+            # already there is left alone, so its sync state is not reset.
+            await tx_store.batch_upsert_app_users([account], self.org_id)
+        if source_user is None:
+            raise RuntimeError(f"Could not create source user {email} for connector {connector_id}")
+
+        already = any(
+            link.get("connectorId") == connector_id and link.get("_to") == f"users/{source_user.id}"
+            for link in await authenticator_links()
+        )
+        await tx_store.upsert_authenticated_as(authenticator_key, source_user.id, connector_id, self.org_id)
+        if already:
+            return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED, linked_key=authenticator_key)
+        self.logger.info(f"Connector {connector_id}: user {authenticated_by} authenticated as {email}")
+        return AuthenticatorLinkResult(AuthenticatorLink.LINKED, authenticated_by, email, linked_key=authenticator_key)
+
+    @staticmethod
+    async def _has_app_relation(tx_store: TransactionStore, user_id: str, connector_id: str) -> bool:
+        # A failed read raises: read as "none", it would rewrite a relation that exists.
+        relations = await tx_store.get_edges_from_node(
+            f"{CollectionNames.USERS.value}/{user_id}", CollectionNames.USER_APP_RELATION.value, raise_on_error=True,
+        ) or []
+        return any(r.get("_to") == f"{CollectionNames.APPS.value}/{connector_id}" for r in relations)
 
     @staticmethod
     async def _authenticator(
@@ -6204,9 +6388,10 @@ class DataSourceEntitiesProcessor:
     ) -> tuple[str | None, dict]:
         """The id and user document of whoever authenticated this connector: the app's
         ``authenticatedBy``, else (instances written before it existed) the creator."""
-        app = await tx_store.get_app_by_id(connector_id)
+        # A failed read raises: read as "nobody", it would let a grant or a link stand unchecked.
+        app = await tx_store.get_app_by_id(connector_id, raise_on_error=True)
         authenticated_by = (app.authenticated_by if app else None) or created_by
-        user = await tx_store.get_user_by_user_id(authenticated_by) if authenticated_by else None
+        user = await tx_store.get_user_by_user_id(authenticated_by, raise_on_error=True) if authenticated_by else None
         return authenticated_by, user or {}
 
     async def get_app_authenticator_user(self, connector_id: str, created_by: str | None) -> dict:
@@ -6559,6 +6744,11 @@ class DataSourceEntitiesProcessor:
         """``raise_on_error`` raises a failed read instead of answering ``[]``."""
         async with self.data_store_provider.transaction() as tx_store:
             return await tx_store.get_users(self.org_id, active=True, raise_on_error=raise_on_error)
+
+    async def get_all_users(self, *, raise_on_error: bool = False) -> list[User]:
+        """Every user of the org, active or not. ``raise_on_error`` raises a failed read instead of answering ``[]``."""
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.get_users(self.org_id, active=False, raise_on_error=raise_on_error)
 
     async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False) -> User | None:
         async with self.data_store_provider.transaction() as tx_store:
@@ -7788,6 +7978,93 @@ class DataSourceEntitiesProcessor:
             )
             return False
 
+    @retry_on_deadlock()
+    async def unlink_shared_records_except(
+        self, connector_id: str, external_group_id: str, keep_external_ids: Iterable[str],
+    ) -> int:
+        """Take the records shared into a record group (a user's "Shared with Me") out of it, except ``keep_external_ids``:
+        for a connector that has just read every item the group's user is shared at the source. A record whose own
+        group this is stays. Its membership, inheritance and hierarchy edges to the group go, and a moved record's
+        membership is published again. Reads raise, so a failed read removes nothing. Returns how many left."""
+        keep = set(keep_external_ids)
+        refreshes: list[tuple[str, str]] = []
+        # explicit: on Neo4j each statement commits alone otherwise, and a membership
+        # delete that landed without the other two hides the record from the retry.
+        async with self.data_store_provider.transaction(explicit=True) as tx_store:
+            group = await tx_store.get_record_group_by_external_id(
+                connector_id=connector_id, external_id=external_group_id,
+            )
+            if not group:
+                return 0
+            for edge in await tx_store.get_edges_to_node(
+                f"{CollectionNames.RECORD_GROUPS.value}/{group.id}", CollectionNames.BELONGS_TO.value,
+                raise_on_error=True,
+            ) or []:
+                collection, _, key = (edge.get("_from") or "").partition("/")
+                if edge.get("from_collection"):
+                    collection, key = edge["from_collection"], edge.get("from_id")
+                if collection != CollectionNames.RECORDS.value or not key:
+                    continue
+                doc = await tx_store.get_record_by_key(key, raise_on_error=True) or {}
+                if not doc or doc.get("recordGroupId") == group.id or doc.get("externalRecordId") in keep:
+                    continue
+                if not doc.get("recordGroupId") and not any(
+                    record_group_id_from_edge(e) not in (None, group.id)
+                    for e in await tx_store.get_edges_from_node(
+                        f"{CollectionNames.RECORDS.value}/{key}", CollectionNames.BELONGS_TO.value, raise_on_error=True,
+                    ) or []
+                ):
+                    # Its only group: without it the record would belong nowhere.
+                    continue
+                await self._drop_shared_groups(tx_store, key, [group.id])
+                refreshes.append((doc.get("virtualRecordId"), connector_id))
+        if refreshes:
+            await self._access_changed([connector_id])
+            await self._publish_membership_sync(refreshes)
+        return len(refreshes)
+
+    @retry_on_deadlock()
+    async def link_shared_records(
+        self, connector_id: str, external_group_id: str, external_record_ids: Iterable[str],
+    ) -> int:
+        """Share stored records into a record group (a user's "Shared with Me") they are not in yet: the membership and
+        hierarchy edges a shared-with-me write gives. A record not stored, in the trash, or whose own group this is, is
+        left alone, and a linked record's membership is published again. Reads raise, so a failed read links nothing.
+        Returns how many were linked."""
+        records, groups = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value
+        refreshes: list[tuple[str, str]] = []
+        # explicit: a membership edge committed without its hierarchy edge would read
+        # as already linked on the retry.
+        async with self.data_store_provider.transaction(explicit=True) as tx_store:
+            group = await tx_store.get_record_group_by_external_id(
+                connector_id=connector_id, external_id=external_group_id,
+            )
+            if not group:
+                return 0
+            for external_id in dict.fromkeys(external_record_ids):
+                record = await tx_store.get_record_by_external_id(
+                    connector_id, external_id, RecordVisibility.LIVE, raise_on_error=True,
+                )
+                if record is None or group.id == record.record_group_id or (
+                    record.external_record_group_id == external_group_id
+                ):
+                    continue
+                attached = {
+                    record_group_id_from_edge(edge)
+                    for edge in await tx_store.get_edges_from_node(
+                        f"{records}/{record.id}", CollectionNames.BELONGS_TO.value, raise_on_error=True,
+                    ) or []
+                }
+                if group.id in attached:
+                    continue
+                await tx_store.create_record_group_relation(record.id, group.id)
+                await self._create_hierarchy_edge(tx_store, group.id, groups, record.id, records)
+                refreshes.append((record.virtual_record_id, connector_id))
+        if refreshes:
+            await self._access_changed([connector_id])
+            await self._publish_membership_sync(refreshes)
+        return len(refreshes)
+
     @staticmethod
     async def _collect_group_subtree(
         tx_store: TransactionStore, group_id: str
@@ -7991,22 +8268,149 @@ class DataSourceEntitiesProcessor:
             for start in range(0, len(record_ids), batch):
                 edges: list[dict] = []
                 for record_id in record_ids[start:start + batch]:
-                    for edge in await tx_store.get_edges_to_node(
-                        f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.PERMISSION.value,
-                        raise_on_error=True,
-                    ) or []:
-                        # Arango returns `_from`; Neo4j and PostgreSQL return from_collection and from_id.
-                        collection, _, key = (edge.get("_from") or "").partition("/")
-                        if edge.get("from_collection"):
-                            collection, key = edge["from_collection"], edge.get("from_id")
-                        if collection == users and key in user_ids:
-                            edges.append({
-                                "from_id": key, "from_collection": users,
-                                "to_id": record_id, "to_collection": CollectionNames.RECORDS.value,
-                            })
+                    edges.extend(
+                        _grant_edge(collection, key, record_id)
+                        for collection, key in await self._grant_holders(tx_store, record_id)
+                        if collection == users and key in user_ids
+                    )
                 if edges:
                     removed += await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value) or 0
         return removed
+
+    async def remove_grants_from_records(self, record_ids: list[str], connector_id: str, *, batch: int = 500) -> int:
+        """Delete every permission edge on these records themselves, whoever holds it (what a record inherits stays), a
+        batch of records at a time, as ``remove_user_grants_from_records`` reads them. Returns how many went. A failed
+        read raises, so nothing is left unremoved unreported."""
+        if not record_ids:
+            return 0
+        removed = 0
+        try:
+            async with self.data_store_provider.transaction() as tx_store:
+                for start in range(0, len(record_ids), batch):
+                    edges: list[dict] = []
+                    for record_id in record_ids[start:start + batch]:
+                        edges.extend(
+                            _grant_edge(collection, key, record_id)
+                            for collection, key in await self._grant_holders(tx_store, record_id)
+                        )
+                    if edges:
+                        removed += await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value) or 0
+        except Exception:
+            # On Neo4j without explicit transactions an earlier batch's deletes have already committed.
+            await self._access_changed([connector_id])
+            raise
+        if removed:
+            await self._access_changed([connector_id])
+        return removed
+
+    # A USER grant to someone who is not an org member is an edge from their person node.
+    _PRINCIPAL_COLLECTIONS = {
+        "USER": CollectionNames.USERS.value,
+        "GROUP": CollectionNames.GROUPS.value,
+        "PERSON": CollectionNames.PEOPLE.value,
+    }
+
+    async def remove_principal_grant(
+        self, connector_id: str, record_external_id: str, principal_type: str, principal_id: str,
+    ) -> int:
+        """Delete the one permission edge a principal (``USER``, ``GROUP`` or ``PERSON``, by its node id) holds on the
+        connector's record itself, for a revocation the source announced before its new state is read. Other holders'
+        edges and what the record inherits stay. Returns how many edges went (0 or 1). A failed read or write raises."""
+        collection = self._PRINCIPAL_COLLECTIONS.get(principal_type)
+        if collection is None:
+            raise ValueError(f"unsupported principal type: {principal_type}")
+        if not principal_id:
+            return 0
+        # Dropped even when the write raised: on Neo4j without explicit transactions the delete may have committed.
+        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
+            record = await tx_store.get_record_by_external_id(connector_id, record_external_id)
+            if record is None:
+                return 0
+            edges = [
+                _grant_edge(collection, key, record.id)
+                for holder_collection, key in await self._grant_holders(tx_store, record.id)
+                if holder_collection == collection and key == principal_id
+            ]
+            if not edges:
+                return 0
+            return await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value) or 0
+
+    @staticmethod
+    async def _grant_holders(tx_store: TransactionStore, record_id: str) -> list[tuple[str, str]]:
+        """The collection and key of every principal holding a permission edge on the record itself. A failed read raises."""
+        holders = []
+        for edge in await tx_store.get_edges_to_node(
+            f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.PERMISSION.value, raise_on_error=True,
+        ) or []:
+            # Arango returns `_from`; Neo4j and PostgreSQL return from_collection and from_id.
+            collection, _, key = (edge.get("_from") or "").partition("/")
+            if edge.get("from_collection"):
+                collection, key = edge["from_collection"], edge.get("from_id")
+            if collection and key:
+                holders.append((collection, key))
+        return holders
+
+    async def _owner_node_ids(self, tx_store: TransactionStore, owner_emails: list[str]) -> list[str]:
+        """The nodes a record's stored owner is for these emails, found the way it was linked: the org member with the
+        email or, failing that, the person (a record names a person only while no member has that email; one taking it
+        over gets their edges). Two reads however many emails there are, the second by each person's (org, email) key. A
+        failed read raises."""
+        emails = sorted({e.lower() for e in owner_emails if e})
+        if not emails:
+            return []
+        members = await tx_store.get_users_by_emails(emails, raise_on_error=True, org_id=self.org_id)
+        owner_ids = {u.id for u in members.values() if u.id}
+        unmatched = [e for e in emails if e not in members]
+        if unmatched:
+            # People's emails are stored lowercased; each is read by the org's (org, email) key. Every person with the
+            # address counts: two can share one, and content linked to either must lose its grants.
+            for person_ids in (await tx_store.get_people_by_emails(unmatched, self.org_id)).values():
+                owner_ids.update(person_ids)
+        return sorted(owner_ids)
+
+    async def remove_grants_on_records_owned_by(
+        self, connector_id: str, owner_emails: list[str], owned_group_ids: list[str] | None = None,
+    ) -> int:
+        """Take every grant, whoever holds it, off the connector's records that are these owners' content, for content the
+        source now shows to no one: records whose stored owner has one of these emails, and those in the connector's
+        record groups with an external id in ``owned_group_ids`` (an owner's own drive, which also holds records written
+        before owners were stored). Returns how many edges went. A failed read or write raises, so nothing is left
+        unremoved unreported."""
+        groups = sorted({g for g in owned_group_ids or [] if g})
+        removed = 0
+        try:
+            async with self.data_store_provider.transaction() as tx_store:
+                owner_ids = await self._owner_node_ids(tx_store, owner_emails)
+                if owner_ids or groups:
+                    removed = await tx_store.remove_grants_on_records_owned_by(connector_id, owner_ids, groups) or 0
+        except Exception:
+            # On Neo4j without explicit transactions a delete may have committed before the failure.
+            await self._access_changed([connector_id])
+            raise
+        if removed:
+            await self._access_changed([connector_id])
+        return removed
+
+    async def get_records_owned_by(
+        self, connector_id: str, owner_emails: list[str], owned_group_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """The connector's live records that are these owners' content, found as ``remove_grants_on_records_owned_by``
+        finds them, as ``{"externalRecordId", "mimeType"}`` items. A failed read raises."""
+        groups = sorted({g for g in owned_group_ids or [] if g})
+        async with self.data_store_provider.transaction() as tx_store:
+            owner_ids = await self._owner_node_ids(tx_store, owner_emails)
+            if not owner_ids and not groups:
+                return []
+            return await tx_store.get_records_owned_by(connector_id, owner_ids, groups)
+
+    async def get_record_group_grantees(self, connector_id: str, external_group_ids: list[str]) -> dict[str, list[str]]:
+        """The ids of the users holding a grant on each of the connector's record groups with these external ids; a group
+        no user holds one on, or not stored, is left out. A failed read raises."""
+        wanted = sorted({g for g in external_group_ids if g})
+        if not wanted:
+            return {}
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.get_record_group_grantees(connector_id, wanted)
 
     async def get_app_creator_user(self, connector_id: str) -> User | None:
         """
