@@ -6198,6 +6198,9 @@ class ConfluenceConnector(BaseConnector):
 
         except HTTPException:
             raise
+        except AtlassianQuotaExhausted as e:
+            # Not a failure: the quota resets, and every record of the connector waits for it.
+            raise self._quota_http_error(e) from e
         except Exception as e:
             self.logger.error(f"Failed to fetch content: {e}", exc_info=True)
             raise to_stream_error(e, connector=self.display_name) from e
@@ -8150,6 +8153,9 @@ class ConfluenceConnector(BaseConnector):
 
         except HTTPException:
             raise
+        except AtlassianQuotaExhausted as e:
+            # Not a failure: the quota resets, and every record of the connector waits for it.
+            raise self._quota_http_error(e) from e
         except Exception as e:
             self.logger.error(f"Failed to fetch comment {record.external_record_id}: {e}")
             raise to_stream_error(e, connector=self.display_name) from e
