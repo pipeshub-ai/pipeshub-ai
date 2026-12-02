@@ -19,8 +19,9 @@ revision's output holds, even when the twin it was copied from is gone.
   inline settle or the sweep.
 
 A follower never acks past a copy it could not settle without making that copy durable first: the copy's
-due time is set to now + ``DUPLICATE_RECONCILE_GRACE_MS`` (fenced on its marker) before the page's
-progress advances, and the follower continues. Only a failed due-time write fails the delivery.
+due time is moved out (``FollowerEnrichment.retry_due``: as long as it has owed, from the grace period up to a
+day; a copy that has owed a week is given up) before the page's progress advances, and the follower continues.
+Only a failed due-time write fails the delivery.
 """
 
 import logging
