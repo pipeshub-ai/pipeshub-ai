@@ -210,15 +210,19 @@ export function HealthGate({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    // A retry that succeeds re-renders and cleans this effect up while it is still awaited:
+    // without the flag it would schedule one more timer that nothing ever clears.
+    let active = true;
     const scheduleRetry = () => {
       retryTimerRef.current = setTimeout(async () => {
         await retryServerConnection();
-        scheduleRetry();
+        if (active) scheduleRetry();
       }, SERVER_RETRY_INTERVAL);
     };
     scheduleRetry();
 
     return () => {
+      active = false;
       if (retryTimerRef.current) {
         clearTimeout(retryTimerRef.current);
         retryTimerRef.current = null;

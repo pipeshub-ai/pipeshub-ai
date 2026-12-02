@@ -426,6 +426,7 @@ class SalesforcePermissionsMixin:
                 len(unknown_users),
             )
             self._problems.note(ACCESS_KEPT)
+            self.kept_unread_access = True
         org_by_node_id: dict[str, str | None] = {
             (n.get("id") or n.get("_key")): n.get("orgId")
             for n in salesforce_records + salesforce_record_groups
