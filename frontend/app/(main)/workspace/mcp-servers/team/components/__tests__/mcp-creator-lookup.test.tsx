@@ -5,7 +5,9 @@ import { Theme } from '@radix-ui/themes';
 import type { User } from '@/app/(main)/workspace/users/types';
 import type { McpMyServerEntry } from '../../../types';
 
+// The error toasts import the app's i18n setup, which needs initReactI18next.
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     t: (key: string, options?: { name?: string }) => (options?.name ? `${key}: ${options.name}` : key),
   }),

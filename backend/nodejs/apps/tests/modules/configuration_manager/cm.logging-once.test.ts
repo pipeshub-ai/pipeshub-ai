@@ -422,12 +422,12 @@ describe('Configuration manager routes log each failure once', function () {
       expect((failure[0]!.metadata.error as any).cause).to.be.an('object').that.has.property('code')
     })
 
-    it('a registry answer that is an error is relayed with no controller line', async () => {
+    it('a registry answer that is an error is relayed with no controller line, logged once by the error middleware', async () => {
       backend.on('GET', '/api/v1/ai-models/registry/capabilities', { status: 404, body: { detail: 'no such capability' } })
       const r = await send(s, 'GET', '/ai-models/registry/capabilities')
       expect(r.status).to.equal(404)
       expect(fromController(r.lines)).to.deep.equal([])
-      expect(failureLines(r.lines)).to.deep.equal([])
+      expect(failureLines(r.lines).map((x) => [level(x), x.error_class])).to.deep.equal([['warn', 'not_found']])
     })
 
     it('an embedding server that refuses to prepare a model is relayed with no controller line', async () => {

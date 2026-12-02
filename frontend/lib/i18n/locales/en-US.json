@@ -239,6 +239,7 @@
       "auth": "{{tool}} could not use your connection. Connect it again, or ask your admin to check it.",
       "notFound": "{{tool}} could not find what the agent asked for.",
       "invalidCall": "The agent called {{tool}} incorrectly; it can try again.",
+      "recovered": "The agent called {{tool}} incorrectly, then again with success.",
       "failed": "{{tool}} failed.",
       "nothingSent": "Nothing was sent."
     },
@@ -992,7 +993,8 @@
     "selectionActionsNotice": "Index first",
     "selectionActionsNoticeEnterprise": "Choosing which selected items are indexed first is part of the Enterprise Edition.",
     "uploadExtrasNotice": "Index these files first",
-    "uploadExtrasNoticeEnterprise": "Choosing which uploads are indexed first is part of the Enterprise Edition."
+    "uploadExtrasNoticeEnterprise": "Choosing which uploads are indexed first is part of the Enterprise Edition.",
+    "replaceFileWrongType": "Pick a .{{extension}} file to replace this one."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -1014,6 +1016,37 @@
     "record": "record"
   },
   "chat": {
+    "promptLibrary": {
+      "title": "Prompt library",
+      "newTitle": "New prompt",
+      "editTitle": "Edit prompt",
+      "mine": "My prompts",
+      "org": "Org prompts",
+      "new": "New prompt",
+      "saveDraft": "Save current text",
+      "search": "Search prompts",
+      "nameLabel": "Title",
+      "textLabel": "Prompt",
+      "save": "Save",
+      "cancel": "Cancel",
+      "close": "Close",
+      "edit": "Edit",
+      "delete": "Delete",
+      "publish": "Publish",
+      "unpublish": "Unpublish",
+      "published": "Published",
+      "insert": "Use prompt: {{title}}",
+      "confirmDelete": "Delete this prompt permanently?",
+      "confirmPublish": "Everyone in your organization will see this text. Check that it contains no secrets.",
+      "confirmUnpublish": "Make this prompt private again?",
+      "confirmUnpublishOthers": "This prompt will return to its creator, and you will no longer see it.",
+      "emptyMine": "You have no saved prompts yet.",
+      "emptyOrg": "No prompts have been published yet.",
+      "noMatches": "No matching prompts.",
+      "loadFailed": "Could not load prompts.",
+      "retry": "Try again",
+      "loadMore": "Load more"
+    },
     "answerReady": {
       "title": "Answer ready",
       "open": "Open chat",
@@ -1036,6 +1069,10 @@
     "askAnything": "Ask anything...",
     "askOrSearchWorkspace": "Ask or search anything on {{workspace}}...",
     "askAboutPaste": "Ask about the pasted content...",
+    "hints": {
+      "sources": "Type @ to search a collection or app",
+      "commands": "Type / to see commands"
+    },
     "quick": "Quick",
     "listening": "Listening...",
     "voiceInputNotSupported": "Voice input is not supported in this browser",
@@ -1709,7 +1746,8 @@
       "loadingPreview": "Loading…",
       "pasteMeta_one": "{{count}} line · {{chars}} chars",
       "pasteMeta_other": "{{count}} lines · {{chars}} chars",
-      "pasteChipLabel": "{{label}}, {{meta}}. Open to read."
+      "pasteChipLabel": "{{label}}, {{meta}}. Open to read.",
+      "notUsedInSearch": "Search doesn't use attachments, so your files weren't included."
     },
     "voiceSttNotConfigured": "Configure a Speech-to-Text (STT) model in AI models settings to enable voice input.",
     "voiceSttLoading": "Checking speech capabilities…",
@@ -2258,7 +2296,8 @@
       "show": "Show the tools picked from {{name}}",
       "remove": "Remove the tools picked from {{name}}",
       "unknown": "Tools"
-    }
+    },
+    "copyFailed": "Couldn't copy. Select the text and copy it manually."
   },
   "workspaceMenu": {
     "appearance": "Appearance",
@@ -2464,7 +2503,9 @@
         "cancelSuccess_one": "{{count}} invite cancelled",
         "cancelSuccess_other": "{{count}} invites cancelled",
         "cancelPartialError_one": "Failed to cancel {{count}} invite",
-        "cancelPartialError_other": "Failed to cancel {{count}} invites"
+        "cancelPartialError_other": "Failed to cancel {{count}} invites",
+        "andMore_one": "and {{count}} more",
+        "andMore_other": "and {{count}} more"
       },
       "inviteDisabledSmtp": "SMTP is not configured. Set up email settings before inviting users.",
       "bulkLabel": "Users"
@@ -2786,6 +2827,8 @@
         "addUsersLabel": "Add members",
         "addUsersPlaceholder": "Search or select user(s) to add to this team",
         "remove": "Remove",
+        "removeAria": "Remove {{name}}",
+        "undoRemoveAria": "Undo removing {{name}}",
         "undo": "Undo",
         "saveSuccess": "Team updated!",
         "saveSuccessDescription": "Changes to '{{name}}' saved successfully",
@@ -3515,7 +3558,9 @@
         "openPersonalActionsCta": "Open My Actions"
       },
       "errors": {
-        "instanceNameRequired": "Enter an instance name."
+        "instanceNameRequired": "Enter an instance name.",
+        "schemaLoadFailed": "Couldn't load the setup fields for {{name}}. Close and try again.",
+        "savedSettingsLoadFailed": "Couldn't load this action's saved settings. Close and try again."
       },
       "validation": {
         "fieldRequired": "{{field}} is required",
@@ -3576,7 +3621,10 @@
       "assistantChat": "Assistant chat",
       "agents": "Agents",
       "showMore": "Show more",
-      "moreAgents": "More agents"
+      "moreAgents": "More agents",
+      "loadListError": "Couldn't load archived chats.",
+      "loadConversationError": "Couldn't load this chat.",
+      "searchError": "Couldn't search archived chats."
     },
     "general": {
       "subtitle": "Your company general information",
@@ -3787,8 +3835,7 @@
       "loadError": "MCP access settings could not be loaded. Reload the page to try again.",
       "toasts": {
         "saveSuccess": "MCP access settings saved",
-        "saveError": "Could not save MCP access settings",
-        "saveErrorDescription": "Check your connection and try again."
+        "saveError": "Could not save MCP access settings"
       },
       "status": {
         "on": "On · {{offered}} of {{total}} tools offered",
@@ -3847,7 +3894,6 @@
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
         "saveError": "Failed updating labs settings",
-        "saveErrorDescription": "Some issue has occurred",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
       },
@@ -3895,7 +3941,8 @@
       "conflict": {
         "message": "Someone else changed Labs while you were editing. The page now shows what they saved, with your unsaved changes kept on top. Review and save again.",
         "badge": "Changed by someone else"
-      }
+      },
+      "loadError": "Could not load Labs settings. Try again."
     },
     "authentication": {
       "loading": "Loading authentication settings…",
@@ -4616,7 +4663,7 @@
       },
       "teamVisibilityDialog": {
         "title": "Everyone in your organization will see this data",
-        "noPermissions": "In the Community Edition, the {{name}} connector does not apply permissions. Everything a team connector syncs is searchable by everyone in your organization.",
+        "noPermissions": "The {{name}} connector does not apply permissions. Everything a team connector syncs is searchable by everyone in your organization.",
         "usePersonal": "If you only need this data for yourself, set it up as a personal connector instead. Use a team connector only for data the whole organization may read.",
         "teamOnly": "{{name}} is available only as a team connector. Connect it only to data the whole organization may read, and give it credentials that can read nothing else.",
         "cancel": "Cancel",
@@ -5243,8 +5290,7 @@
         "deletedDescription": "{{name}} has been removed.",
         "deleteError": "Failed to delete bot",
         "updateError": "Failed to update bot",
-        "createError": "Failed to create bot",
-        "credentialsError": "Please check your credentials and try again."
+        "createError": "Failed to create bot"
       },
       "configPanel": {
         "title": "Bot configuration",
@@ -5353,6 +5399,7 @@
         "toggleError": "Failed to update skill availability",
         "deleted": "Skill \"{{name}}\" deleted",
         "deleteError": "Failed to delete skill",
+        "deleteInUse": "It is assigned to: {{names}}. Delete it again to unassign it from them, or deprecate it instead.",
         "imported": "Skill \"{{name}}\" imported",
         "importError": "Failed to import skill",
         "resourceAdded": "Resource added",
@@ -5617,8 +5664,7 @@
         "saved": "Prompt saved",
         "savedDescription": "The system prompt has been updated",
         "discarded": "Discarded changes",
-        "discardedDescription": "Your edits have been reverted",
-        "saveErrorDescription": "Failed to save prompt"
+        "discardedDescription": "Your edits have been reverted"
       },
       "heading": "Custom system prompt",
       "systemPrompt": "System prompt",
@@ -5666,7 +5712,11 @@
         "saved": "Web search settings saved",
         "savedDescription": "Your changes have been applied successfully.",
         "oneProviderOnly": "Only one web search provider can be active at a time",
-        "settingError": "Failed to update setting"
+        "settingError": "Failed to update setting",
+        "setDefaultError": "Failed to set the default provider",
+        "deleteError": "Failed to delete the provider",
+        "saveProviderError": "Couldn't save the provider.",
+        "configureFirst": "Configure {{provider}} first"
       },
       "disabledReasons": {
         "notConfigured": "Configure this provider first before enabling it.",
@@ -5697,7 +5747,8 @@
       "notSetUp": {
         "title": "Web search isn't set up yet.",
         "description": "Pick a provider below to turn it on. Until then, people in your organization can't search the web in chat."
-      }
+      },
+      "loadError": "Couldn't load web search settings."
     },
     "profile": {
       "subtitle": "Manage all your personal profile details here",
@@ -5757,7 +5808,9 @@
         "validate": "Validate",
         "validSuccess": "{{email}} is valid. Please proceed to receive the verification link.",
         "sending": "Sending…",
-        "sendVerification": "Send verification link"
+        "sendVerification": "Send verification link",
+        "mailFailed": "The verification link could not be sent to {{email}}. Try again in a few minutes.",
+        "sendError": "Couldn't send the verification link. Please try again."
       },
       "changePassword": {
         "title": "Change password",
@@ -7400,6 +7453,23 @@
       "questionNoneIn": "I looked in {{places}} and couldn't find anything about “{{subject}}”. How should I go on?"
     }
   },
+  "apiError": {
+    "cancelled": "Request was cancelled.",
+    "timedOut": "Request timed out. Please try again.",
+    "network": "Network error. Please check your connection.",
+    "sessionExpired": "Session expired. Please sign in again.",
+    "forbidden": "You do not have permission to perform this action.",
+    "notFound": "The requested resource was not found.",
+    "invalidRequest": "Invalid request. Please check your input.",
+    "uploadTooLarge": "The upload is too large. Try a smaller file or fewer files.",
+    "conflict": "A conflict occurred. Please try again.",
+    "busy": "PipesHub is busy right now. Please try again in a few seconds.",
+    "busyIn_one": "PipesHub is busy right now. Please try again in {{count}} second.",
+    "busyIn_other": "PipesHub is busy right now. Please try again in {{count}} seconds.",
+    "serverError": "Server error. Please try again later.",
+    "unexpected": "An unexpected error occurred.",
+    "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin."
+  },
   "errorToast": {
     "reconnecting": "Reconnecting…",
     "reconnectingDescription": "We can’t check your session right now. You stay signed in. We’ll retry for a few minutes, then again when you come back or reconnect.",
@@ -7422,7 +7492,8 @@
     "serverErrorDescription": "The server couldn't finish this. Try again in a moment. If it keeps happening, contact your workspace admin.",
     "timedOutDescription": "The server took too long to respond. Try again.",
     "somethingWentWrongDescription": "That didn't work. Try again. If it keeps happening, contact your workspace admin.",
-    "serverBusyDescription": "Wait a moment, then try again."
+    "serverBusyDescription": "Wait a moment, then try again.",
+    "withReference": "{{message}} Reference: {{requestId}}"
   },
   "loading": {
     "default": "Loading…",
@@ -7773,7 +7844,8 @@
     "roleOf": "{{role}}, {{name}}",
     "peopleCanSee_one": "{{count}} person can see this chat",
     "peopleCanSee_other": "{{count}} people can see this chat",
-    "loadingPeople": "Loading people…"
+    "loadingPeople": "Loading people…",
+    "membersLoadError": "We could not load who has access. Close and try again."
   },
   "demoData": {
     "badge": {
@@ -8142,6 +8214,7 @@
       "tryAgain": "Try again",
       "offering": "Installation: {{offering}}",
       "rulesVersion": "rules {{version}}",
+      "reference": "Reference: {{id}}",
       "conflict": "Someone saved this after you opened it. Reload to see their change."
     },
     "my": {
@@ -8285,7 +8358,14 @@
           "models": "None of your organization's AI models can be used by: {{engines}}.",
           "labs": "Agent harness is off in Labs."
         },
-        "unknown": "Couldn't be checked right now. This isn't a failure; Re-check to try again.",
+        "unknown": "Couldn't be checked right now. Re-check to try again.",
+        "reason": {
+          "code_execution_off": "Code execution is off on this server, so coding engines have no sandbox. Follow the fix below to turn it on, or ask whoever runs your server.",
+          "no_sandbox_broker": "This server runs code without the sandbox broker, and coding engines need it.",
+          "needs_engine_sandbox": "Needs the engine sandbox first.",
+          "broker_unreachable": "Couldn't reach the sandbox broker. Re-check to try again. If coding engines were never set up on this server, whoever runs it turns them on with ./install.sh --enable-engines.",
+          "broker_unreachable_short": "Couldn't reach the sandbox broker. Re-check to try again."
+        },
         "copyCommand": "Copy command",
         "copied": "Command copied",
         "copyFailed": "The command couldn't be copied. Select it and copy it yourself.",
@@ -8804,6 +8884,7 @@
       "running": "Running",
       "completed": "Done",
       "failed": "Failed",
+      "retried": "Retried",
       "awaiting": "Waiting for approval",
       "denied": "Denied",
       "blocked": "Blocked",
