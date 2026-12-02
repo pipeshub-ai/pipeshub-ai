@@ -7,6 +7,7 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_P
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import uuid
 from typing import TYPE_CHECKING
 
@@ -376,7 +377,7 @@ async def test_a_value_copy_that_a_newer_revision_of_the_target_overtakes_does_n
         await w.p.replace_named_entity_values("dst", [w.vm("dst", "newer")])
         assert await w.p.update_node("dst", "records", {"contentRev": "r2"})
 
-    async def overtaken(tx, org, record_id, docs):
+    async def overtaken(tx, org, record_id, docs):  # noqa: ANN202
         if not gate.is_set() and record_id == "dst":
             gate.set()
             await asyncio.sleep(1.5)                       # a write that does not wait for the copy lands in this time
@@ -384,10 +385,8 @@ async def test_a_value_copy_that_a_newer_revision_of_the_target_overtakes_does_n
 
     monkeypatch.setattr(entities, "_replace_values", overtaken)
     newer = [asyncio.create_task(newer_revision())]
-    try:
+    with contextlib.suppress(CopyFenceError):
         await w.p.copy_named_entity_mentions("src", "dst", fence=CopyFence(target_rev="r1", source_rev="r1"))
-    except CopyFenceError:
-        pass
     await asyncio.wait_for(newer[0], 30)
     assert value_mention_key("dst", "date", "newer") in await w.values("dst"), "the newer revision's value row is gone"
 
