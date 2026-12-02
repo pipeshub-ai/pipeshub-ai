@@ -11,6 +11,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, Connectors, OriginTypes
+from app.connectors.core.base.connector.source_user_listing import Presence
 from app.models.entities import (
     AppUser,
     AppUserGroup,
@@ -67,7 +68,7 @@ async def write(processor: Any, connector_id: str, org_id: str, emails: dict[str
         (records["by-address"], [grant(emails["ben"], None)]),
         (records["by-group"], [Permission(external_id=group.source_user_group_id, type=PermissionType.READ, entity_type=EntityType.GROUP)]),
     ])
-    await processor.link_authenticator_to_source_user(connector_id, creator, emails["cal"], "s-cal", APP)
+    await processor.link_authenticator_to_source_user(connector_id, creator, emails["cal"], "s-cal", APP, presence=Presence.UNKNOWN)
     await processor.withdraw_app_user_access(connector_id, [account(connector_id, emails, "s-ben").model_copy(update={"id": users["ben"]})])
     return records
 
@@ -142,7 +143,7 @@ async def authenticator_survives_relinks(processor: Any, provider: Any, connecto
     target = f"{ACCOUNTS_COLL}/{account_node_id(org_id, connector_id, 's-cal')}"
     signed_in, listed = (target, "authenticator"), (target, "directory")
     cal = users["cal"]
-    await processor.link_authenticator_to_source_user(connector_id, cal_user_id, emails["cal"], "s-cal", APP)
+    await processor.link_authenticator_to_source_user(connector_id, cal_user_id, emails["cal"], "s-cal", APP, presence=Presence.UNKNOWN)
     assert {signed_in, listed} <= await links_of(provider, cal), "signed in as the account its address links"
 
     await processor.on_new_app_users([account(connector_id, emails, "s-cal2", "cal")])
@@ -217,7 +218,7 @@ async def a_deleted_user_is_not_linked_again(processor: Any, provider: Any, conn
                                             cal_user_id: str) -> None:
     """While cal is deleted: the next listing of its account and its own sign-in as that account link nothing."""
     await processor.on_new_app_users([account(connector_id, emails, "s-cal")])
-    await processor.link_authenticator_to_source_user(connector_id, cal_user_id, emails["cal"], "s-cal", APP)
+    await processor.link_authenticator_to_source_user(connector_id, cal_user_id, emails["cal"], "s-cal", APP, presence=Presence.UNKNOWN)
     assert not [link for link in await links_of(provider, users["cal"]) if link[0].startswith(f"{ACCOUNTS_COLL}/")], \
         "a deleted user is linked to no source account until restored"
 
@@ -258,10 +259,10 @@ async def a_deactivated_signer_keeps_no_link(processor: Any, provider: Any, conn
     def signed_in(links: set[tuple[str, str | None]]) -> bool:
         return any(via == "authenticator" for _, via in links)
 
-    await processor.link_authenticator_to_source_user(connector_id, cal_user_id, emails["cal"], "s-cal", APP)
+    await processor.link_authenticator_to_source_user(connector_id, cal_user_id, emails["cal"], "s-cal", APP, presence=Presence.UNKNOWN)
     assert signed_in(await links_of(provider, users["cal"]))
     await provider.batch_upsert_nodes([{"_key": users["cal"], "isActive": False}], CollectionNames.USERS.value)
-    await processor.link_authenticator_to_source_user(connector_id, cal_user_id, emails["cal"], "s-cal", APP)
+    await processor.link_authenticator_to_source_user(connector_id, cal_user_id, emails["cal"], "s-cal", APP, presence=Presence.UNKNOWN)
     assert not signed_in(await links_of(provider, users["cal"])), "a deactivated user keeps no authenticator link"
 
 
