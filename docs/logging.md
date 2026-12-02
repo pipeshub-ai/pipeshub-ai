@@ -887,7 +887,8 @@ which every Postgres graph provider runs through) write one record per call that
   included: its `exc_info` is None and its `exc_text` holds the stack, and a filter reads the exception with
   `error_class.record_exception(record)`. A message that embeds the error's text is not covered: `traceback.format_exc()`
   (log with `exc_info=True` instead), `%s` of the error, and asyncio's "Task exception was never retrieved", whose message holds
-  the task's `repr` with the exception's text.
+  the task's `repr` with the exception's text. So a provider never copies the cause's text into the message of the error it
+  raises `from` it (`GraphQueryError(f"...: {e}")`): a caller's `f"... {err}"` would print it.
 - **A PostgreSQL connection the pool could not open writes no record**: no statement exists yet. Its error is stamped text-hidden
   all the same. An outage is `ConnectionLost("cannot connect")`, class `unavailable`: an OS error, a connection exception
   (08xxx, PgBouncer's own refusals included, even a permanent one such as its auth misconfiguration), a shutdown or start-up

@@ -2617,7 +2617,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         except Exception as e:
             if violates_unique_constraint(str(e)):
                 # Whoever writes decides what this means: a taken handle is retried or answered, so it is no fault here.
-                raise UniqueConstraintViolation(str(e)) from e
+                raise UniqueConstraintViolation("A write hit a unique constraint") from e
             raise
 
         return True
@@ -2848,7 +2848,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         except Exception as e:
             if violates_unique_constraint(str(e)):
                 # Whoever writes decides what this means: a taken handle is retried or answered, so it is no fault here.
-                raise UniqueConstraintViolation(str(e)) from e
+                raise UniqueConstraintViolation("A write hit a unique constraint") from e
             raise
 
     async def write_attempt_start(
@@ -5143,7 +5143,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 for row in results or []
             ]
         except Exception as e:
-            raise GraphQueryError(f"Could not look up records at path {path}: {e}") from e
+            raise GraphQueryError(f"Could not look up records at path {path}") from e
 
     async def get_record_by_external_id(
         self,
@@ -5192,7 +5192,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if raise_on_error:
                 raise
             raise GraphQueryError(
-                f"Could not look up record {external_id}: {e}"
+                "Could not look up a record by its external id"
             ) from e
 
     async def find_slack_burst_record_by_ts(
@@ -5472,7 +5472,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 return results[0]["result"]
             return None
         except Exception as e:
-            raise GraphQueryError(f"Could not look up the record at path {path}: {e}") from e
+            raise GraphQueryError(f"Could not look up the record at path {path}") from e
 
     async def get_records_by_status(
         self,
@@ -5545,7 +5545,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             )
         except Exception as e:
             raise GraphQueryError(
-                f"Could not list records for connector {connector_id}: {e}"
+                f"Could not list records for connector {connector_id}"
             ) from e
 
         typed_records = []
@@ -6839,7 +6839,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             )
         except Exception as e:
             raise GraphQueryError(
-                f"Could not look up record group {external_id}: {e}"
+                "Could not look up a record group by its external id"
             ) from e
 
         if results:
@@ -6883,7 +6883,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return FileRecord.from_arango_record(file, record)
 
         except Exception as e:
-            raise GraphQueryError(f"Could not read file record {record_id}: {e}") from e
+            raise GraphQueryError(f"Could not read file record {record_id}") from e
 
     # ==================== User Operations ====================
 
@@ -16592,7 +16592,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return await self.client.execute_query(query, parameters=parameters, txn_id=txn_id)
         except TransientError as exc:
             # A deadlock with a sync that links a record here: Neo4j aborted this side.
-            raise GraphLockUnavailableError(f"The purge lost a lock race and will try again: {exc}") from exc
+            raise GraphLockUnavailableError("The purge lost a lock race and will try again") from exc
 
     async def _execute_hinted(
         self,

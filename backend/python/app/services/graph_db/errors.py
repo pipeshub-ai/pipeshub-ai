@@ -4,7 +4,12 @@ import re
 
 
 class UniqueConstraintViolation(Exception):
-    """A write hit a unique constraint (Neo4j) or unique index (Arango)."""
+    """A write hit a unique constraint (Neo4j) or unique index (Arango).
+
+    Raise it ``from`` the driver's error with a fixed message, never ``str(e)``: a
+    Neo4j constraint error names the clashing value, and every line that formats
+    this error prints its message.
+    """
 
 
 def violates_unique_constraint(message: str) -> bool:
