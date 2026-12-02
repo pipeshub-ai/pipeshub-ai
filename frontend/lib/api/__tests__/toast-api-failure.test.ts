@@ -19,7 +19,7 @@ const { fakeApi } = await import('./fake-api');
 const { apiClient } = await import('../axios-instance');
 const { toastApiFailure } = await import('../error-toast');
 const { withToast } = await import('../with-toast');
-const { toast, useToastStore } = await import('@/lib/store/toast-store');
+const { toast, useToastStore, getToastRenderDescription } = await import('@/lib/store/toast-store');
 
 const REASON = 'A project named Ops already exists';
 const CONFLICT = {
@@ -104,6 +104,12 @@ describe('toastApiFailure', () => {
     ]);
   });
 
+  it("for an error the app raised itself: the caller's fallback, not that error's own wording", () => {
+    toastApiFailure(new Error('Local cache is unavailable'), "Couldn't rename the project", 'Try again.');
+
+    expect(shown()).toEqual([{ variant: 'error', title: "Couldn't rename the project", description: 'Try again.' }]);
+  });
+
   it('says nothing for a request the app cancelled', () => {
     toastApiFailure({ type: 'REQUEST_CANCELLED', message: 'Request was cancelled.' }, 'Failed');
     expect(shown()).toEqual([]);
@@ -173,6 +179,26 @@ describe('a component that still calls toast.error(title) in its catch', () => {
     expect(shown()).toEqual([
       { variant: 'error', title: '2 of 5 projects were not renamed', description: 'The others were renamed.' },
     ]);
+  });
+});
+
+describe('toast.promise with progress content while loading', () => {
+  it("a quiet call's failure shows the reason and reference, not the loading progress", async () => {
+    const work = toast.promise(failedCall({ suppressErrorToast: true }).then((err) => Promise.reject(err)), {
+      loading: 'Renaming…',
+      loadingOptions: { renderDescription: () => '1 of 3 renamed' },
+      success: 'Renamed',
+      error: "Couldn't rename the project",
+    });
+    await expect(work).rejects.toMatchObject({ statusCode: 409 });
+
+    const [only] = useToastStore.getState().toasts.filter((t) => !t.isExiting);
+    expect(only).toMatchObject({
+      variant: 'error',
+      title: "Couldn't rename the project",
+      description: `${REASON}. Reference: req-42`,
+    });
+    expect(getToastRenderDescription(only.id)).toBeUndefined();
   });
 });
 

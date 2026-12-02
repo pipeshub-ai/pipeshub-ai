@@ -118,6 +118,10 @@ const API_ERROR_FOLD_MS = 2000;
 let unmatchedOutcome = false;
 
 type NewToast = Omit<Toast, 'id' | 'createdAt' | 'isExiting'>;
+/** Fields to change on a toast. `renderDescription: null` drops the rich content so `description` shows. */
+type ToastUpdate = Partial<Omit<Toast, 'id' | 'createdAt' | 'renderDescription'>> & {
+  renderDescription?: (() => ReactNode) | null;
+};
 
 /** The API error toast a bare error toast folds into, if there is one. */
 function apiToastToFoldInto(toast: NewToast): string | null {
@@ -197,7 +201,7 @@ interface ToastActions {
   /** Puts a built toast on screen now (internal: addToast decides whether it waits). */
   presentToast: (toast: Toast) => void;
   removeToast: (id: string) => void;
-  updateToast: (id: string, updates: Partial<Omit<Toast, 'id' | 'createdAt'>>) => void;
+  updateToast: (id: string, updates: ToastUpdate) => void;
   clearAll: () => void;
   setHovered: (hovered: boolean) => void;
 }
@@ -384,7 +388,7 @@ export const useToastStore = create<ToastStore>()(
           const next: ToastSnapshot = {
             ...replaced,
             ...toastUpdates,
-            renderDescription: renderDescription === undefined ? replaced.renderDescription : renderDescription,
+            renderDescription: renderDescription === undefined ? replaced.renderDescription : renderDescription ?? undefined,
           };
           if (!toastUpdates.variant || toastUpdates.variant === 'loading') {
             replacedLoading.set(id, next);
@@ -531,7 +535,7 @@ export const toast = {
   /**
    * Update an existing toast (useful for loading -> success/error transitions)
    */
-  update: (id: string, updates: Partial<Omit<Toast, 'id' | 'createdAt'>>): void => {
+  update: (id: string, updates: ToastUpdate): void => {
     useToastStore.getState().updateToast(id, updates);
   },
 
@@ -611,7 +615,8 @@ export const toast = {
           variant: 'error',
           title: errorMessage,
           ...errorOptions,
-          ...(reason ? { description: reason } : {}),
+          // The loading toast's progress content would render instead of the reason.
+          ...(reason ? { description: reason, renderDescription: null } : {}),
         });
       } finally {
         unmatchedOutcome = false;
