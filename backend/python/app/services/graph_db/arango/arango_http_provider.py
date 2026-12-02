@@ -704,13 +704,12 @@ def _aql_below_a_seed(p: str, tag: str) -> str:
         return (f'(({x}.isDeleted != true AND {x}.connectorId == @app_id AND {_aql_access_rule(x)} == "OPEN"'
                 f" AND HAS(@granted, {x}._key) AND NOT {in_scope}) ? NOT {_aql_check_from_app(x, tag + 'f')} : false)")
 
-    return (f"({eligible(p)} OR LENGTH(FOR {v}, {e}, {t} IN 1..49 INBOUND {p} {CollectionNames.NODE_RELATIONS.value}"
-            # as the check's own walk below a seed: it stops at a node the hop below a seed cannot pass (the vertex half of the rule), so the
-            # routes it enumerates are those of OPEN (or granted PARENT_AND_GRANT) nodes alone
+    # the node itself is the walk's first vertex (0 hops), so the test is written once
+    return (f"(LENGTH(FOR {v}, {e}, {t} IN 0..49 INBOUND {p} {CollectionNames.NODE_RELATIONS.value}"
             f" PRUNE {e} != null AND ({e}.relationshipType NOT IN {_HIERARCHY_AQL} OR {v}.isDeleted == true OR NOT {_aql_below_seed_vertex(v)})"
             f' OPTIONS {{uniqueVertices: "path"}}'
             f" FILTER {t}.edges[*].relationshipType ALL IN {_HIERARCHY_AQL} AND {eligible(v)}"
-            f" FILTER LENGTH(FOR {i} IN 0..LENGTH({t}.edges) - 1 LET {c} = {t}.vertices[{i}] LET {q} = {t}.vertices[{i} + 1]"
+            f" FILTER LENGTH({t}.edges) == 0 OR LENGTH(FOR {i} IN 0..LENGTH({t}.edges) - 1 LET {c} = {t}.vertices[{i}] LET {q} = {t}.vertices[{i} + 1]"
             f" FILTER NOT ({_aql_open_hop(c, q, tag + 'w')}) LIMIT 1 RETURN 1) == 0"
             f" LIMIT 1 RETURN 1) > 0)")
 

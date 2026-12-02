@@ -22215,8 +22215,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         MATCH (node:Record|RecordGroup {{id: kh_id}})
         MATCH (app:App {{id: $app_id}})
         WITH node, app, {walked} AS kh_rfa
-        RETURN node.id AS id, {self._kh_v3_frontier("node", "kh_rfa", state=state, grant_once=grant_once)} AS kids,
-               {self._kh_v3_frontier("node", "kh_rfa", state=state, grant_once=grant_once, held=True)} AS held
+        RETURN node.id AS id, {self._kh_v3_frontier("node", "kh_rfa", state=state, grant_once=grant_once, inline_seeds=probe is not None)} AS kids,
+               {self._kh_v3_frontier("node", "kh_rfa", state=state, grant_once=grant_once, held=True, inline_seeds=probe is not None)} AS held
         """
         # ``kh_cross``: the other connectors' granted nodes, as the page reads them (`_kh_grants_cross`).
         bind = {k: params[k] for k in ("app_id", "org_id", "declaredScope", "seedIds", "seedScope", "grantedIds", "kh_conn", "kh_grantees", "kh_cross") if k in params}
@@ -22230,7 +22230,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             *(self._kh_v3_lists_a_chain_top(params["app_id"], org_id, g, access, transaction) for g in held)), strict=True))
         return {r["id"]: r["kids"] or [] for r in rows or []}, {r["id"] for r in rows or [] if any(lists[g] for g in r["held"] or [])}
 
-    def _kh_v3_frontier(self, v: str, from_app: str, *, state: bool, grant_once: bool, held: bool = False) -> str:
+    def _kh_v3_frontier(self, v: str, from_app: str, *, state: bool, grant_once: bool, held: bool = False, inline_seeds: bool | None = None) -> str:
         """The children of ``v`` whose listing the batch check decides when ``v`` is opened: those a browse of ``v`` asks it about
         (`_kh_v3_undecided`: the first ``_KH_UNDECIDED_MAX`` by id), and those a browse of each stub it lists on the way down
         asks about (a stub below ``v`` by hops through stubs alone, each passing the browse rule read from ``from_app``). Opening ``v`` lists
@@ -22239,7 +22239,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         below it counts too, read from that stub's reach. ``app`` must be in scope. ``held``: instead, the placeholder groups on that walk that
         hold a record the viewer is granted (`_cypher_kh_held`), whose browse may list it as a chain-top."""
         hierarchy = "IN ['PARENT_CHILD', 'ATTACHMENT']"
-        rule = self._kh_v3_child_rule("kh_fs", "kh_fp", from_app="kh_fa", opens=_CYPHER_APP_OPENS, state=state, grant_once=grant_once)
+        rule = self._kh_v3_child_rule("kh_fs", "kh_fp", from_app="kh_fa", opens=_CYPHER_APP_OPENS, state=state, grant_once=grant_once,
+                                      inline_seeds=inline_seeds)
         walked = self._kh_v3_row_from_app(
             "kh_jv", hop=self._kh_v3_granted_hop("kh_oc", "kh_op", state=state, grant_once=grant_once, opens=_CYPHER_APP_OPENS), hierarchy=hierarchy)
         # One walk, from ``v`` with its reach and from each stub child of ``v`` its own walk from the App reaches, with that reach.
@@ -22561,6 +22562,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
     def _kh_v3_child_rule(
         self, c: str, p: str, *, from_app: str, opens: str, state: bool, grant_once: bool = False, parent_reached: str = "false",
+        inline_seeds: bool | None = None,
     ) -> str:
         """Whether child ``c`` is listed under ``p`` when browsing: the hop where the
         walk from the App (or an open App) reaches ``p``, the seed hop below a seed,
@@ -22599,7 +22601,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 OR (NOT {from_app} AND NOT {member_of_open_app}
                   AND NOT {hides(p, state=state)}
                   AND {self._kh_v3_seed_hop(c, p, state=state)} AND {walk_seeded} AND {below_member_seeded}
-                  AND ({seed} OR {self._kh_v3_below_a_seed(p, state=state, inline=grant_once, reached=parent_reached)}))
+                  AND ({seed} OR {self._kh_v3_below_a_seed(p, state=state, inline=grant_once if inline_seeds is None else inline_seeds, reached=parent_reached)}))
                 OR (NOT {deleted(c, state=state)}
                   AND NOT {hides(p, state=state)}
                   AND ({c}.id IN $declaredScope
@@ -23695,7 +23697,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             reached. The test opens the subquery, so the walk runs for a stub alone even where the planner evaluates the whole disjunction. Not a
             CASE around the subquery: Neo4j plans that as a nested plan, three times the planning time of a page statement, past a small heap."""
             below = self._kh_v3_child_rule(
-                "kh_xs", "kh_xp", from_app="kh_xfa", opens=app_opens, state=state, grant_once=grant_once)
+                "kh_xs", "kh_xp", from_app="kh_xfa", opens=app_opens, state=state, grant_once=grant_once, inline_seeds=probe is not None)
             stub = self._kh_placeholder(v, state=state)
             return (f"EXISTS {{ WITH * WHERE {stub} WITH app, {v} AS kh_xv, {reached} AS kh_xfa MATCH (kh_xv) "
                     f"((kh_xp)-[kh_xr:NODE_RELATION]->(kh_xs) WHERE kh_xr.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT'] "
@@ -23758,7 +23760,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 row_from_app = parent_reached
             rule = self._kh_v3_child_rule(
                 "kh_ch", "node", from_app=row_from_app, opens=app_opens, state=state, grant_once=grant_once,
-                parent_reached=parent_reached)
+                parent_reached=parent_reached, inline_seeds=probe is not None)
             container = (
                 "(node:RecordGroup OR node:KhFolder)" if state else
                 "(node:RecordGroup OR node.mimeType IN $folder_mime_types "
@@ -24357,7 +24359,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             WITH app, start, collect(DISTINCT kh_n) AS rawNodes""" if not flatten else ""
             def child_rule(c: str, p: str) -> str:
                 """What lists ``c`` under ``p`` below the start: the same test for the walk and for keeping the stubs it lists out of `reached_stubs`."""
-                return self._kh_v3_child_rule(c, p, from_app="fromApp", opens="appOpensEverything", state=state, grant_once=grant_once)
+                return self._kh_v3_child_rule(c, p, from_app="fromApp", opens="appOpensEverything", state=state, grant_once=grant_once,
+                                              inline_seeds=probe is not None)
 
             # Beside what the rules select, a browse lists every child of the start the batch check admits: the statement hands back the
             # children the rules leave undecided, and the page is read again with those the check admits (`_kh_v3_browse_undecided`).
