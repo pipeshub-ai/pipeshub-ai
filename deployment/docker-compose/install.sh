@@ -4096,7 +4096,12 @@ repair_redis_aof() {
   warn "Redis will not start: the end of its append-only log in ${volume} is damaged."
   warn "This usually follows a power loss or crash while Redis was writing."
   docker stop "$id" >/dev/null 2>&1 || { warn "Could not stop Redis to check its log."; return 1; }
-  if [[ -n "$(docker ps -q --filter "volume=${volume}" 2>/dev/null)" ]]; then
+  local holders
+  if ! holders="$(docker ps -q --filter "volume=${volume}" 2>/dev/null)"; then
+    warn "Could not list the containers using ${volume} (docker ps); its log was left as it is."
+    return 1
+  fi
+  if [[ -n "$holders" ]]; then
     warn "Another running container uses ${volume}; its log was left as it is."
     return 1
   fi
@@ -4114,15 +4119,24 @@ repair_redis_aof() {
     return 1
   fi
   if $FLAG_YES; then
-    warn "Cutting the damaged ${cut} bytes from ${file} removes data, so --yes does not do it."
+    warn "Cutting the last ${cut} bytes of ${file}, from its first damaged entry on, removes data, so --yes does not do it."
     warn "Run install.sh again without --yes to be asked."
     return 1
   fi
   backup="${MONGO_BACKUP_DIR}/redis-aof-${PROJECT_NAME}-$(date +%Y%m%d%H%M%S).tar"
-  printf "\n  ${BOLD}Cut the damaged last %s bytes of %s (%s bytes)? A copy goes to %s first. [Y/n]: ${RESET}" \
-    "$cut" "$file" "$size" "$backup"
-  read -r reply
-  if [[ "${reply:-Y}" =~ ^[Nn] ]]; then return 1; fi
+  # The cut runs from the first damaged entry to the end, so valid entries after it go too; the sizes let the operator
+  # see a torn last entry (a few bytes) from damage further back.
+  warn "Repairing cuts ${file} from its first damaged entry to the end: ${cut} of its ${size} bytes."
+  warn "If that is more than a small part of the file, answer n, keep the volume as it is, and ask for help."
+  printf "\n  ${BOLD}Cut those %s bytes? A copy of the log goes to %s first. [Y/n]: ${RESET}" "$cut" "$backup"
+  # A closed stdin (no terminal under curl | bash, or </dev/null) makes read fail with an empty reply: that is a no,
+  # not the default. Only Enter or an explicit yes goes on; this runs from `if`, so set -e would not stop it.
+  if ! read -r reply; then
+    printf '\n'
+    warn "No answer could be read, so the log was left as it is. Run install.sh again from a terminal to repair it."
+    return 1
+  fi
+  [[ "$reply" =~ ^([Yy]|[Yy][Ee][Ss])?$ ]] || return 1
 
   mkdir -p "$MONGO_BACKUP_DIR"
   if ! (umask 077; docker run --rm --network none -v "${volume}:/data:ro" --entrypoint tar "$image" \
@@ -4137,7 +4151,7 @@ repair_redis_aof() {
     warn "redis-check-aof --fix failed. The original log is in ${backup}."
     return 1
   fi
-  success "Cut ${cut} damaged bytes from ${file}. The original log is in ${backup}."
+  success "Cut the last ${cut} bytes of ${file}. The original log is in ${backup}."
   return 0
 }
 
@@ -4955,17 +4969,14 @@ compose_up_with_mongo_heal() {
   local label="$1"; shift
   if compose_up "$@"; then return 0; fi
 
+  local mongo_tuned=false
   if apply_mongo_rseq_tunable; then
     if compose_up; then
       success "Startup recovered after applying the MongoDB rseq tunable."
       return 0
     fi
-    error "docker compose up failed again after applying the MongoDB tunable."
-    compose_logs_tail
-    warn "MongoDB is still not starting, so something else is wrong. Read the logs"
-    warn "above first. Do not recreate the mongo data volume yet — that destroys"
-    warn "your data and will not fix a crash the tunable did not resolve."
-    return 1
+    # A damaged Redis log may be what still stops it, so that repair is offered before giving up.
+    mongo_tuned=true
   fi
 
   if repair_redis_aof; then
@@ -4975,6 +4986,15 @@ compose_up_with_mongo_heal() {
     fi
     error "docker compose up failed again after repairing Redis's append-only log."
     compose_logs_tail
+    return 1
+  fi
+
+  if $mongo_tuned; then
+    error "docker compose up failed again after applying the MongoDB tunable."
+    compose_logs_tail
+    warn "MongoDB is still not starting, so something else is wrong. Read the logs"
+    warn "above first. Do not recreate the mongo data volume yet — that destroys"
+    warn "your data and will not fix a crash the tunable did not resolve."
     return 1
   fi
 
