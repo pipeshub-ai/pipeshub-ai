@@ -31,6 +31,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.containers.connector import ConnectorAppContainer
+from app.core.db.errors import ConnectionLost
 from app.core.org_jobs import for_each_org, of_org
 from app.models.entities import RecordType
 from app.services.graph_db.common.utils import (
@@ -42,7 +43,7 @@ from app.services.messaging.lanes.lifecycle import (
     assign_lane_to_new_connector,
     free_lane_of_deleted_connector,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import chain_link, log_failure
 from app.services.vector_db.rebuild_state import RebuildJobLock, redis_from_config_service
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import await_or_503, get_document_or_503
@@ -189,6 +190,33 @@ class ConnectorInstanceNotDeletedError(RuntimeError):
 
     def __init__(self, connector_id: str) -> None:
         super().__init__(f"Connector instance {connector_id} was not deleted")
+
+
+def _write_never_sent(error: BaseException) -> bool:
+    """Whether a failed write provably never reached the store: the OS refused every attempt's connection (each graph
+    driver chains its ConnectionRefusedError), or PostgreSQL lost it before COMMIT was sent (``ConnectionLost.retry_safe``)."""
+    lost = chain_link(error, ConnectionLost)
+    return _every_attempt_refused(error) or bool(lost is not None and lost.retry_safe)  # type: ignore[attr-defined]
+
+
+def _every_attempt_refused(error: BaseException) -> bool:
+    """Whether every attempt behind ``error`` was refused its connection: each exception among its causes and contexts
+    (suppressed ones too: a driver that retries, Neo4j's auto-commit, keeps the earlier attempts only there) is a
+    ConnectionRefusedError or names its own ``__cause__``. One without a cause began there, so a retry that reached the
+    store and failed unchained, which inherits the earlier refusal only as its context, is not taken for a refusal."""
+    refused = False
+    pending, seen = [error], set()
+    while pending:
+        link = pending.pop()
+        if link is None or id(link) in seen:
+            continue
+        seen.add(id(link))
+        if isinstance(link, ConnectionRefusedError):
+            refused = True
+        elif link.__cause__ is None:
+            return False
+        pending += [link.__cause__, link.__context__]
+    return refused
 
 
 class ConnectorRegistry:
@@ -602,7 +630,9 @@ class ConnectorRegistry:
         scope: str,
         created_by: str,
         org_id: str,
-        selected_auth_type: str | None = None
+        selected_auth_type: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, Any] | None:
         """
         Create a new connector instance in the database.
@@ -616,9 +646,11 @@ class ConnectorRegistry:
             org_id: Organization ID
 
         Returns:
-            Created connector instance document or None if failed
+            Created connector instance document, or None if failed (with ``raise_on_error``, a store
+            failure raises unlogged after the half-written node is discarded)
         """
         release_cap: Callable[[], Awaitable[None]] | None = None
+        node_sent = False
         node_written = False
         try:
             graph_provider = await self._get_graph_provider()
@@ -626,7 +658,8 @@ class ConnectorRegistry:
             # Verify organization exists
             organization = await graph_provider.get_document(
                 org_id,
-                CollectionNames.ORGS.value
+                CollectionNames.ORGS.value,
+                raise_on_error=raise_on_error,
             )
 
             if not organization:
@@ -707,6 +740,7 @@ class ConnectorRegistry:
             }
 
             # Create instance in database
+            node_sent = True
             created_instance = await graph_provider.batch_upsert_nodes(
                 [instance_document],
                 self._collection_name
@@ -748,20 +782,29 @@ class ConnectorRegistry:
                 await self._discard_unfinished_instance(instance_key, org_id)
             raise
         except Exception as e:
-            self.logger.error(
-                f"Error creating connector instance for {connector_type}: {e}"
-            )
-            if node_written:
-                await self._discard_unfinished_instance(instance_key, org_id)
+            if not raise_on_error:
+                self.logger.error(
+                    f"Error creating connector instance for {connector_type}: {e}"
+                )
+            if node_written or (node_sent and not _write_never_sent(e)):
+                # A node write that raised may have committed (a lost answer): left alone, it holds the name.
+                await self._discard_unfinished_instance(instance_key, org_id, maybe_absent=not node_written)
+            if raise_on_error:
+                raise
             return None
         finally:
             if release_cap is not None:
                 await release_cap()
 
-    async def _discard_unfinished_instance(self, connector_id: str, org_id: str) -> None:
+    async def _discard_unfinished_instance(self, connector_id: str, org_id: str, *, maybe_absent: bool = False) -> None:
         """Remove a node this create wrote but could not finish: alone it still holds the name, and without its org edge the
-        admin's list may not show it. Raises ConnectorInstanceNotDeletedError, logged once here, when it stays."""
+        admin's list may not show it. ``maybe_absent``: the write's answer was lost, so a read first decides whether it landed.
+        Raises ConnectorInstanceNotDeletedError, logged once here, when it stays or the read cannot tell."""
         try:
+            if maybe_absent and await (await self._get_graph_provider()).get_document(
+                connector_id, self._collection_name, raise_on_error=True,
+            ) is None:
+                return
             await self.discard_connector_instance(connector_id, org_id)
         except Exception as undo_error:
             log_failure(self.logger, "connector.route.failed", undo_error, include_error_text=False,
@@ -1765,6 +1808,7 @@ class ConnectorRegistry:
         *,
         is_admin: bool,
         selected_auth_type: str | None = None,
+        raise_on_error: bool = False,
     ) -> dict[str, Any] | None:
         """
         Create a connector instance when it's being configured.
@@ -1779,6 +1823,7 @@ class ConnectorRegistry:
             org_id: Organization ID
             is_admin: Whether the user is an admin
             selected_auth_type: Auth type selected by the user (cannot be changed after creation)
+            raise_on_error: Raise a store failure instead of answering None, for a route that answers it
         Returns:
             Created connector instance document or None if failed
         Raises:
@@ -1796,7 +1841,8 @@ class ConnectorRegistry:
             scope,
             created_by,
             org_id,
-            selected_auth_type=selected_auth_type
+            selected_auth_type=selected_auth_type,
+            raise_on_error=raise_on_error,
         )
         if instance is not None:
             email = None
@@ -1825,6 +1871,7 @@ class ConnectorRegistry:
         *,
         is_admin: bool,
         transaction: str | None = None,
+        raise_on_error: bool = False,
     ) -> dict[str, Any] | None:
         """
         Update a connector instance in the database with access control.
@@ -1836,6 +1883,8 @@ class ConnectorRegistry:
             org_id: Organization ID
             is_admin: Whether the user is an admin
             transaction: Read and write the instance inside this graph transaction
+            raise_on_error: Raise a store failure (the read or the write) unlogged instead of answering
+                None, for a route that answers it. Not found and no access are still None.
         Returns:
             Updated connector instance document or None if failed
         Raises:
@@ -1848,6 +1897,7 @@ class ConnectorRegistry:
                 connector_id,
                 self._collection_name,
                 transaction=transaction,
+                raise_on_error=raise_on_error,
             )
 
             if not existing_document:
@@ -1930,6 +1980,8 @@ class ConnectorRegistry:
             # Re-raise ValueError (name uniqueness) as-is
             raise
         except Exception as e:
+            if raise_on_error:
+                raise
             self.logger.error(
                 f"Error updating connector instance {connector_id}: {e}"
             )

@@ -2,6 +2,9 @@
 
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { useToastStore } from '@/lib/store/toast-store';
+import { isRequestCancelledError } from '@/lib/api/api-error';
+import { asSentence } from '@/lib/api/error-description';
+import { serverReason } from './failure-messages';
 import { useTranslation } from 'react-i18next';
 import { ConnectorsApi } from '../api';
 import { useConnectorsStore } from '../store';
@@ -27,6 +30,10 @@ export function useInlineRename({ connectorId, currentName }: UseInlineRenameOpt
   const measureRef = useRef<HTMLSpanElement>(null);
   const [inputWidth, setInputWidth] = useState<number | undefined>(undefined);
   const cancelledRef = useRef(false);
+  /** Why the last save was refused; the field stays open with the typed name until it is saved or cancelled. */
+  const [renameError, setRenameError] = useState<string | null>(null);
+  // The name that was refused: leaving the field with it unchanged does not send it again.
+  const refusedValueRef = useRef<string | null>(null);
 
   const measureTextWidth = useCallback((text: string) => {
     if (measureRef.current) {
@@ -45,6 +52,8 @@ export function useInlineRename({ connectorId, currentName }: UseInlineRenameOpt
 
   const startEditing = useCallback(() => {
     cancelledRef.current = false;
+    refusedValueRef.current = null;
+    setRenameError(null);
     const name = currentName;
     setEditValue(name);
     setIsEditing(true);
@@ -56,43 +65,71 @@ export function useInlineRename({ connectorId, currentName }: UseInlineRenameOpt
 
   const cancelEditing = useCallback(() => {
     cancelledRef.current = true;
+    refusedValueRef.current = null;
+    setRenameError(null);
     setEditValue(currentName);
     setIsEditing(false);
   }, [currentName]);
 
-  const saveRename = useCallback(async () => {
-    if (cancelledRef.current) return;
-    if (!connectorId || isBusy) return;
+  const saveRename = useCallback(
+    async ({ retry = false }: { retry?: boolean } = {}) => {
+      if (cancelledRef.current) return;
+      if (!connectorId || isBusy) return;
 
-    const trimmed = editValue.trim();
-    if (!trimmed || trimmed === currentName) {
-      setIsEditing(false);
-      return;
-    }
+      const trimmed = editValue.trim();
+      if (!trimmed || trimmed === currentName) {
+        refusedValueRef.current = null;
+        setRenameError(null);
+        setIsEditing(false);
+        return;
+      }
+      if (!retry && trimmed === refusedValueRef.current) return;
 
-    setIsBusy(true);
-    try {
-      await ConnectorsApi.updateConnectorInstanceName(connectorId, trimmed);
-      renameConnectorInstance(connectorId, trimmed);
-      addToast({
-        variant: 'success',
-        title: t('workspace.connectors.settingsTab.renameSuccess'),
-        duration: 3000,
-      });
-    } catch (error: unknown) {
-      console.error('ConnectorsApi.updateConnectorInstanceName', error);
-    } finally {
-      setIsBusy(false);
-      setIsEditing(false);
-    }
-  }, [connectorId, currentName, editValue, isBusy, renameConnectorInstance, addToast, t]);
+      setIsBusy(true);
+      let closeField = false;
+      try {
+        await ConnectorsApi.updateConnectorInstanceName(connectorId, trimmed);
+        closeField = true;
+        refusedValueRef.current = null;
+        setRenameError(null);
+        renameConnectorInstance(connectorId, trimmed);
+        addToast({
+          variant: 'success',
+          title: t('workspace.connectors.settingsTab.renameSuccess'),
+          duration: 3000,
+        });
+      } catch (error: unknown) {
+        if (isRequestCancelledError(error)) {
+          closeField = true;
+        } else {
+          // Keep the typed name and say why, so it can be corrected instead of typed again.
+          refusedValueRef.current = trimmed;
+          setRenameError(serverReason(error) || asSentence(t('workspace.connectors.settingsTab.renameErrorGeneric')));
+        }
+      } finally {
+        setIsBusy(false);
+        if (closeField) setIsEditing(false);
+      }
+    },
+    [connectorId, currentName, editValue, isBusy, renameConnectorInstance, addToast, t]
+  );
+
+  // The field is disabled while saving, which drops focus; give it back after a refusal.
+  // Only when nothing else took it: a save started by leaving the field for another
+  // control must not pull the reader (and their typing) back here.
+  useEffect(() => {
+    if (!renameError || isBusy || !isEditing) return;
+    const active = typeof document === 'undefined' ? null : document.activeElement;
+    if (active && active !== document.body && active !== inputRef.current) return;
+    inputRef.current?.focus();
+  }, [renameError, isBusy, isEditing]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
-        void saveRename();
+        void saveRename({ retry: true });
       } else if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -117,6 +154,7 @@ export function useInlineRename({ connectorId, currentName }: UseInlineRenameOpt
     isEditing,
     editValue,
     isBusy,
+    renameError,
     inputRef,
     measureRef,
     inputWidth,

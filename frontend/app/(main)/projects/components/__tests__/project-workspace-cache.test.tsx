@@ -48,6 +48,7 @@ vi.mock('@/chat/sidebar/dialogs', () => ({
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { useProjectDetail } from '@/chat/hooks/use-project-detail';
 import { ProjectWorkspaceRedesigned } from '../project-workspace-redesigned';
+import { useToastStore } from '@/lib/store/toast-store';
 
 const PROJECT = { _id: 'p1', name: 'Launch plan', color: '#f00', role: 'owner', tools: [], members: [], instructions: '' };
 
@@ -104,5 +105,26 @@ describe('project workspace and the shared project cache', () => {
 
     await waitFor(() => expect(reader.result.current?.tools).toEqual(['jira.search']));
     expect(h.get).toHaveBeenCalledTimes(requests);
+  });
+});
+
+describe('a refused project change', () => {
+  it("says what failed and why, keeping the server's reason and reference", async () => {
+    useToastStore.getState().clearAll();
+    h.update.mockRejectedValue({
+      type: 'VALIDATION_ERROR',
+      statusCode: 400,
+      message: 'Jira is not connected for this organization',
+      requestId: 'req-6',
+    });
+    await renderWorkspace();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Jira' }));
+
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.map((t) => [t.variant, t.title, t.description])).toEqual([
+        ['error', 'Failed to update tools', 'Jira is not connected for this organization. Reference: req-6'],
+      ]),
+    );
   });
 });
