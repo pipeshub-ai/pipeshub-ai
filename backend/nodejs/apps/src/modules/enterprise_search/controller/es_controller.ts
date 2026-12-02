@@ -2585,7 +2585,8 @@ async function regenerateAnswersInternal(
       -1,
       1,
     );
-    if (!lastBot || lastBot._id !== messageId) {
+    // Stored ids are lower case; the route takes either case.
+    if (!lastBot || lastBot._id !== messageId?.toLowerCase()) {
       throw new BadRequestError(
         'Can only regenerate the last message in the conversation',
       );
@@ -4210,6 +4211,8 @@ async function archiveGranted(
           tx,
         );
     if (!updated) {
+      // The conversation-wide write is made only from the other state: a concurrent request got there first.
+      if (!state.update) throw new BadRequestError(words.unchanged);
       throw new InternalServerError(
         action === 'archive'
           ? 'Failed to archive conversation'

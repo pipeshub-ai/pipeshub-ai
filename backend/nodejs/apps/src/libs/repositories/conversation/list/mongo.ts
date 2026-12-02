@@ -71,7 +71,10 @@ export function accessFilter(
       sharedWith: { $elemMatch: { userId: oid(userId) } },
       // the owner archiving an agent chat takes it away from the people it was shared with
       ...(archiveRules && {
-        $nor: [{ isArchived: true, agentKey: { $exists: true } }],
+        $nor: [
+          { isArchived: true, sessionType: 'agent' },
+          { isArchived: true, agentKey: { $exists: true } },
+        ],
       }),
     });
   }
@@ -320,12 +323,15 @@ export async function findContentCandidates(
       asQueryFilter<IChatSessionDocument>({ $and: [sessionFilter, ownChats] }),
     )
       .sort({ lastActivityAt: -1, _id: -1 })
-      .limit(limits.sessions)
+      // one more than the cap, to tell whether the scan was cut short
+      .limit(limits.sessions + 1)
       .select('_id')
       .lean()
       .exec()
   ).map((row) => (row as { _id: mongoose.Types.ObjectId })._id);
   if (own.length === 0) return none;
+  const scanCut = own.length > limits.sessions;
+  own.splice(limits.sessions);
   const matching = {
     orgId: oid(q.orgId),
     sessionId: { $in: own },
@@ -366,7 +372,7 @@ export async function findContentCandidates(
     .exec();
   return {
     sessionIds,
-    truncated: rows.length > limits.sessions,
+    truncated: scanCut || rows.length > limits.sessions,
     answers: toPlain<ContentCandidates['answers']>(answers),
   };
 }
@@ -415,7 +421,13 @@ export async function listConversationUnion(q: {
   const filters = q.parts.map((part) => partFilter(q.orgId, q.userId, part));
   const [rows, ...counts] = await Promise.all([
     ChatSession.aggregate([
-      { $match: { $or: filters } },
+      // `$match` skips the casting `find` and `countDocuments` do, so a policy's filter is cast here as the counts are.
+      {
+        $match: ChatSession.where({ $or: filters }).cast() as Record<
+          string,
+          unknown
+        >,
+      },
       {
         $addFields: {
           source: {
@@ -423,7 +435,8 @@ export async function listConversationUnion(q: {
           },
         },
       },
-      { $sort: { lastActivityAt: -1 } },
+      // `_id` breaks ties, so equal activity times never move a chat between pages
+      { $sort: { lastActivityAt: -1, _id: -1 } },
       { $skip: q.skip },
       { $limit: q.limit },
       {

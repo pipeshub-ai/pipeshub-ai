@@ -61,6 +61,15 @@ describe('PostgreSQL session list statements', () => {
     expect(sql(base({ sharedIncludesAgentChats: true }))).to.not.include("'agent'")
   })
 
+  it('a capped count stops reading at the cap and names every parameter it sends', () => {
+    const q = base({ accessibleProjectIds: [P] })
+    const capped = countStatement(q, 2)
+    parametersMatch(capped.text, capped.values)
+    expect(capped.text).to.match(/LIMIT \$\d+\) u$/)
+    expect(capped.values.at(-1)).to.equal(2)
+    expect(countStatement(q).text).to.not.include('LIMIT')
+  })
+
   it('reaches no session by an owner-less, member-less, project-less query', () => {
     expect(pageStatement(base({ owned: false, shared: false }), true)).to.equal(undefined)
     expect(planOf(base({ owned: false, shared: false }), new Params()).access).to.equal('FALSE')

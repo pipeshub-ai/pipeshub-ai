@@ -53,13 +53,22 @@ type StoredLabelRow = IChatSessionMessage & {
 export const messageOf = (doc: unknown): MessageDto =>
   withoutLabelFields(toPlain<MessageDto>(doc));
 
-/** A write that archives a label is made only while the row is still at the version that was read. */
+/**
+ * A write that archives a label is made only while the row is still as it was read: at the version read, and with no
+ * stamped change since (a share added at the same version, or a consent changed in its history, takes a stamp).
+ */
 const sameLabelVersion = (row: {
   labelVer?: unknown;
-}): QueryFilter<IChatSessionMessageDocument> =>
-  typeof row.labelVer === 'string'
+  changeRev?: unknown;
+}): QueryFilter<IChatSessionMessageDocument> => ({
+  ...(typeof row.labelVer === 'string'
     ? { labelVer: row.labelVer }
-    : { labelVer: { $exists: false } };
+    : { labelVer: { $exists: false } }),
+  ...(typeof row.changeRev === 'number'
+    ? { changeRev: row.changeRev }
+    : // matches a row stored with no stamp, or a null one
+      { changeRev: null }),
+});
 
 /** The row with its label fields, which no ordinary read selects. */
 const readWithLabel = async (
@@ -360,7 +369,8 @@ export async function putFeedback(
     row.feedback?.[0] as unknown as mongoose.Document
   ).toObject() as IFeedback;
   const updated = await ChatSessionMessage.findOneAndUpdate(
-    { _id: messageId, orgId },
+    // a retired row takes no feedback: it is the missing message a normal read reports
+    { _id: messageId, orgId, ...NOT_REMOVED },
     [
       {
         $set: {

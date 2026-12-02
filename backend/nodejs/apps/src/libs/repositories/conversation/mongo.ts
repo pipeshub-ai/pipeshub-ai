@@ -1390,7 +1390,12 @@ export class MongoConversationRepository implements ConversationRepository {
     updateObject.sharedWith = patch.sharedWith;
     // An undefined value is dropped from an update, so the link is unset explicitly.
     if (patch.clearShareLink) updateObject.$unset = { shareLink: 1 };
-    if (patch.expectedRev !== undefined) updateObject.$inc = { rev: 1 };
+    // Merged with the access policy's own `$inc`, never in place of it: both counters move.
+    if (patch.expectedRev !== undefined)
+      updateObject.$inc = {
+        ...(updateObject.$inc as Record<string, unknown> | undefined),
+        rev: 1,
+      };
     const updated = await ChatSession.findOneAndUpdate(
       {
         _id: id,
@@ -1428,7 +1433,14 @@ export class MongoConversationRepository implements ConversationRepository {
         }
       : { isArchived: false, archivedBy: null, lastActivityAt: Date.now() };
     const updated = await ChatSession.findOneAndUpdate(
-      { _id: id, orgId, ...kindFilter(scope), isDeleted: false },
+      {
+        _id: id,
+        orgId,
+        ...kindFilter(scope),
+        isDeleted: false,
+        // Only from the other state: of two concurrent requests, the second changes nothing.
+        isArchived: archived ? { $ne: true } : true,
+      },
       // An archived chat is out of the list; restoring it must not bring back a pin the owner no longer remembers.
       archived && scope.kind === 'chat'
         ? { $set: set, $unset: { isPinned: 1 } }

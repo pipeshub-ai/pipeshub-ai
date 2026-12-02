@@ -15,6 +15,7 @@ import {
   ConflictError,
   ForbiddenError,
   NotFoundError,
+  NotImplementedError,
 } from '../../../libs/errors/http.errors';
 import {
   IProject,
@@ -121,7 +122,10 @@ const keepsAclVersions = (): boolean =>
  */
 function refuseUnkeptAclVersions(): void {
   if (keepsAclVersions() && getProjectRepository().refusesAclVersions) {
-    throw new Error('Access versions are not kept on this document store');
+    // A deliberate refusal: this install cannot keep what the access policy needs, so nothing is changed.
+    throw new NotImplementedError(
+      "This change to the project's access isn't available on this install.",
+    );
   }
 }
 

@@ -135,7 +135,8 @@ describe('ProjectService and the project access adapter under DOC_STORE=postgres
     const refused = async (work: Promise<unknown>) => {
       let failed: unknown;
       await work.catch((e: unknown) => (failed = e));
-      expect((failed as Error | undefined)?.message).to.equal('Access versions are not kept on this document store');
+      // An intentional refusal a client reads, not a server failure
+      expect((failed as { statusCode?: number } | undefined)?.statusCode).to.equal(501);
     };
     await refused(ProjectService.update(ORG, OWNER, p._id, { visibility: 'org' }));
     await refused(ProjectService.upsertMembers(ORG, OWNER, p._id, [{ principalId: id(), role: 'viewer' }]));

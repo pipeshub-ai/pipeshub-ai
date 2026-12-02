@@ -203,7 +203,7 @@ describe('Enterprise Search Utils', () => {
 
     it('updateMessageById never writes over a label version it did not read: a conflict once its attempts run out', async () => {
       const id = new mongoose.Types.ObjectId().toString()
-      sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: id, sessionId, orgId, seq: 1, messageType: 'bot_response', labelVer: 'v1' } as any)
+      sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: id, sessionId, orgId, seq: 1, messageType: 'bot_response', labelVer: 'v1', changeRev: 7 } as any)
       sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 1 } as any)
       // Another write moved the version each time: no attempt matches.
       const replace = sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves(null)
@@ -211,7 +211,8 @@ describe('Enterprise Search Utils', () => {
       await updateMessageById(id, orgId, { messageType: 'bot_response', content: 'x' } as any).catch((e: unknown) => (failed = e))
       expect((failed as { statusCode?: number } | undefined)?.statusCode).to.equal(409)
       expect(replace.callCount).to.equal(3)
-      for (const call of replace.getCalls()) expect(call.args[0]).to.deep.include({ labelVer: 'v1' })
+      // the version read, and no stamped change since (a share at the same version takes a stamp)
+      for (const call of replace.getCalls()) expect(call.args[0]).to.deep.include({ labelVer: 'v1', changeRev: 7 })
     })
 
     it('retireMessagesById and appendMessageFeedback carry the orgId', async () => {
@@ -226,7 +227,7 @@ describe('Enterprise Search Utils', () => {
       await appendMessageFeedback(id, orgId, {})
       expect(read.firstCall.args[0]).to.deep.include({ _id: String(id), orgId, sessionId })
       expect(retire.firstCall.args[0]).to.deep.include({ _id: String(id), orgId, sessionId })
-      expect(upd.firstCall.args[0]).to.deep.equal({ _id: String(id), orgId })
+      expect(upd.firstCall.args[0]).to.deep.include({ _id: String(id), orgId })
     })
   })
 

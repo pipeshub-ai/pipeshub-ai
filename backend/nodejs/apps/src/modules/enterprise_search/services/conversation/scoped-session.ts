@@ -7,4 +7,5 @@ export interface ScopedSession extends ConversationAccessFields {
   readonly initiator?: { toString(): string };
   readonly isArchived?: boolean;
   readonly agentKey?: string;
+  readonly sessionType?: string;
 }

@@ -365,7 +365,9 @@ export function planOf(q: PlanQuery, p: Params): Plan {
     common.push(
       `(s.agent_key IS NULL OR NOT s.agent_key = ANY(${p.add([...q.agentKeysExcluded])}::text[]))`,
     );
-  if (q.archived === 'notTrue') common.push('NOT s.is_archived');
+  // `no` on an agent list too (a chat list took it above)
+  if (q.archived === 'notTrue' || (q.archived === 'no' && !chat))
+    common.push('NOT s.is_archived');
   else if (q.archived === 'only')
     common.push(
       `s.is_archived AND (s.archived_by IS NOT NULL OR 'archived_by' = ANY(s.nulls))`,
@@ -424,6 +426,9 @@ const LIST = `/* pipeshub:conversation.list_sessions */ SELECT * FROM (SELECT DI
   ORDER BY @{ORDER} OFFSET @{OFF} LIMIT @{LIM}`;
 const COUNT =
   '/* pipeshub:conversation.count_sessions */ SELECT count(*)::int AS n FROM (@{WAYS}) u';
+/** The same count, stopped after `cap` sessions: a capped total never reads past it. */
+const COUNT_CAPPED =
+  '/* pipeshub:conversation.count_sessions */ SELECT count(*)::int AS n FROM (SELECT 1 FROM (@{WAYS}) w LIMIT @{CAP}) u';
 
 /**
  * One index-ordered branch per way of seeing a session (own, member of, in a shared project), each stopping at
@@ -462,7 +467,10 @@ export function pageStatement(
 }
 
 /** The exact number of sessions the query reaches, without the page: the same ways, deduplicated by `UNION`. */
-export function countStatement(q: PlanQuery): {
+export function countStatement(
+  q: PlanQuery,
+  cap?: number,
+): {
   text: string;
   values: unknown[];
 } {
@@ -482,7 +490,9 @@ export function countStatement(q: PlanQuery): {
     ...(plan.project ? [fill(WAY.project.count, m)] : []),
   ];
   return {
-    text: fill(COUNT, { WAYS: ways.join(' UNION ') }),
+    text: cap
+      ? fill(COUNT_CAPPED, { WAYS: ways.join(' UNION '), CAP: p.add(cap) })
+      : fill(COUNT, { WAYS: ways.join(' UNION ') }),
     values: p.values,
   };
 }
@@ -1272,6 +1282,13 @@ export class PgConversationRepository
   async listConversations(
     q: ConversationListQuery,
   ): Promise<{ rows: ChatSessionDto[]; total: number }> {
+    return this.listPartRows(q, LEAN_SHAPE);
+  }
+
+  private async listPartRows(
+    q: ConversationListQuery,
+    shape: Parameters<typeof sessionDto>[2],
+  ): Promise<{ rows: ChatSessionDto[]; total: number }> {
     if (q.ownPinIds?.length) {
       throw new Error('Pins of shared chats are not supported on PostgreSQL');
     }
@@ -1280,14 +1297,18 @@ export class PgConversationRepository
     if (!page) return { rows: [], total: 0 };
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, q.orgId);
-      const count = q.countCap === undefined ? undefined : countStatement(plan);
+      // A positive cap stops the count there instead of counting every match; 0 counts them all.
+      const count =
+        q.countCap === undefined
+          ? undefined
+          : countStatement(plan, q.countCap > 0 ? q.countCap : undefined);
       const [rows, total] = await Promise.all([
         k.query<SessionRow>(page.text, page.values),
         count ? k.query<{ n: number }>(count.text, count.values) : undefined,
       ]);
       const n = total?.rows[0]?.n ?? 0;
       return {
-        rows: rows.rows.map((r) => sessionDto(r, k.orgId, LEAN_SHAPE)),
+        rows: rows.rows.map((r) => sessionDto(r, k.orgId, shape)),
         total: q.countCap ? Math.min(n, q.countCap) : n,
       };
     });
@@ -1299,33 +1320,41 @@ export class PgConversationRepository
     // Each part's first `skip + limit` rows, merged newest first: the page of the union lies within them.
     const pages = await Promise.all(
       q.parts.map((part) =>
-        this.listConversations({
-          ...part,
-          orgId: q.orgId,
-          userId: q.userId,
-          sort: { lastActivityAt: -1 },
-          skip: 0,
-          limit: q.skip + q.limit,
-          countCap: 0,
-        }),
+        this.listPartRows(
+          {
+            ...part,
+            orgId: q.orgId,
+            userId: q.userId,
+            sort: { lastActivityAt: -1, _id: -1 },
+            skip: 0,
+            limit: q.skip + q.limit,
+            countCap: 0,
+          },
+          { ...LEAN_SHAPE, withInternals: true },
+        ),
       ),
     );
-    const tagged = pages.flatMap((page, i) =>
-      page.rows.map((row) => ({
-        ...pickFields(row, q.rowFields),
-        source:
-          q.parts[i]?.scope.access?.kind === 'agent'
-            ? ('agent' as const)
-            : ('assistant' as const),
-      })),
-    );
-    tagged.sort(
+    // A chat two parts reach is one row; the merge orders full rows, and only the page is cut to the row fields.
+    const merged = new Map<string, ChatSessionDto>();
+    for (const row of pages.flatMap((page) => page.rows))
+      if (!merged.has(String(row._id))) merged.set(String(row._id), row);
+    const ordered = [...merged.values()].sort(
       (a, b) =>
-        ((b as ChatSessionDto).lastActivityAt ?? 0) -
-        ((a as ChatSessionDto).lastActivityAt ?? 0),
+        (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0) ||
+        (String(a._id) < String(b._id) ? 1 : -1),
     );
     return {
-      rows: tagged.slice(q.skip, q.skip + q.limit),
+      rows: ordered.slice(q.skip, q.skip + q.limit).map((row) => {
+        const { sessionType, nextSeq: _nextSeq, ...shown } = row;
+        return {
+          ...pickFields(shown as ChatSessionDto, q.rowFields),
+          // the stored kind: a part reaching both kinds still tags each row by its own
+          source:
+            sessionType === 'agent'
+              ? ('agent' as const)
+              : ('assistant' as const),
+        };
+      }),
       counts: pages.map((page) => page.total),
     };
   }
@@ -1350,7 +1379,11 @@ export class PgConversationRepository
       const own = new Map<string, number>();
       for (const part of q.parts) {
         const p = new Params();
-        const plan = planOf(planQueryOf(q.orgId, q.userId, part, null), p);
+        // The part's own search is left out: a chat whose title does not match can still hold the words.
+        const plan = planOf(
+          planQueryOf(q.orgId, q.userId, { ...part, search: undefined }, null),
+          p,
+        );
         if (plan.access === 'FALSE') continue;
         const { rows } = await k.query<{ id: string; at: Date | null }>(
           fill(
@@ -1360,7 +1393,8 @@ export class PgConversationRepository
               COMMON: plan.common,
               ACCESS: plan.access,
               USER: plan.user ?? p.add(q.userId),
-              N: p.add(limits.sessions),
+              // one more than the cap, to tell whether the scan was cut short
+              N: p.add(limits.sessions + 1),
             },
           ),
           p.values,
@@ -1368,6 +1402,7 @@ export class PgConversationRepository
         for (const r of rows) own.set(r.id, r.at?.getTime() ?? 0);
       }
       if (own.size === 0) return none;
+      const scanCut = own.size > limits.sessions;
       const ids = [...own.entries()]
         .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? 1 : -1))
         .slice(0, limits.sessions)
@@ -1411,7 +1446,7 @@ export class PgConversationRepository
       );
       return {
         sessionIds,
-        truncated: words.rows.length > limits.sessions,
+        truncated: scanCut || words.rows.length > limits.sessions,
         answers: answers.rows.map((r) => ({
           _id: r.id,
           sessionId: r.session_id,
@@ -1978,7 +2013,8 @@ export class PgConversationRepository
             is_archived = $4::boolean, archived_by = $5::text, is_pinned = s.is_pinned AND NOT $4::boolean,
             nulls = CASE WHEN $5::text IS NULL THEN array_append(array_remove(s.nulls, 'archived_by'), 'archived_by') ELSE array_remove(s.nulls, 'archived_by') END,
             last_activity_at = $6, updated_at = $6
-          WHERE s.org_id = $1 AND s.id = $2::text AND s.session_type = $3 AND NOT s.is_deleted RETURNING @{S}`),
+          WHERE s.org_id = $1 AND s.id = $2::text AND s.session_type = $3 AND NOT s.is_deleted
+            AND s.is_archived = NOT $4::boolean RETURNING @{S}`),
         [
           k.orgId,
           oid,
@@ -2630,7 +2666,7 @@ export class PgConversationRepository
               SELECT jsonb_agg(e ORDER BY i) FROM jsonb_array_elements(m.feedback) WITH ORDINALITY AS f(e, i)
               WHERE (e->>'feedbackProvider') IS DISTINCT FROM ($3::jsonb->>'feedbackProvider')), '[]'::jsonb) || jsonb_build_array($3::jsonb),
             updated_at = $4
-          WHERE m.org_id = $1 AND m.id = $2::text RETURNING @{M}`),
+          WHERE m.org_id = $1 AND m.id = $2::text AND m.removed_at IS NULL RETURNING @{M}`),
         [k.orgId, oid, JSON.stringify(entry), new Date()],
       );
       return rows[0] ? messageDto(rows[0], k.orgId).dto : null;

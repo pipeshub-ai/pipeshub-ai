@@ -73,6 +73,7 @@ const scopedSessionOf = (row: ChatSessionDto): ScopedSession => ({
   }),
   ...(row.isArchived !== undefined && { isArchived: row.isArchived }),
   ...(row.agentKey !== undefined && { agentKey: row.agentKey }),
+  ...(row.sessionType !== undefined && { sessionType: row.sessionType }),
 });
 
 export interface DefaultConversationGuardsDeps {
@@ -303,7 +304,12 @@ export function accessPaths(
   const archived = session.isArchived === true;
   // A share row grants only while the chat is shared: `isShared` alone, or a row alone, is not enough.
   const sharedRowsCount =
-    session.isShared === true && !(archived && session.agentKey !== undefined);
+    session.isShared === true &&
+    // an agent chat by its kind, or by its agent where an older row has no kind
+    !(
+      archived &&
+      (session.sessionType === 'agent' || session.agentKey !== undefined)
+    );
   for (const row of sharedRowsCount ? (session.sharedWith ?? []) : []) {
     const rowUserId = idString(row.userId);
     if (rowUserId !== undefined && rowUserId === caller.userId) {

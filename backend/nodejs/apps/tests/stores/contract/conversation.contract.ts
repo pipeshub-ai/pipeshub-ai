@@ -358,6 +358,11 @@ export function describeConversationContract(fx: ConversationFixture): void {
       await write;
       expect((await after()).__v).to.equal((before.__v ?? 0) + 1);
       expect((await after()).isShared).to.equal(true);
+      // With the revision check too, both counters move.
+      const at = await after();
+      await repo.setSharing(CHAT, s._id, { sharedWith: [], aclBump: { $inc: { __v: 1 } }, orgId: org, expectedRev: at.rev });
+      expect((await after()).__v).to.equal((at.__v ?? 0) + 1);
+      expect((await after()).rev).to.equal((at.rev ?? 0) + 1);
     });
   });
 
@@ -1221,6 +1226,16 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.findById(s._id))!.lastActivityAt).to.be.greaterThan(99);
     });
 
+    it('setArchived changes a chat only from the other state, so of two concurrent requests the second changes nothing', async () => {
+      const org = fx.newId(), user = fx.newId(), other = fx.newId();
+      const s = await open(org, user);
+      expect(await repo.setArchived(CHAT, s._id, org, { by: user })).to.not.equal(null);
+      expect(await repo.setArchived(CHAT, s._id, org, { by: other })).to.equal(null);
+      expect((await repo.findById(s._id))!.archivedBy).to.equal(user);
+      expect(await repo.setArchived(CHAT, s._id, org, null)).to.not.equal(null);
+      expect(await repo.setArchived(CHAT, s._id, org, null)).to.equal(null);
+    });
+
     it('replaceMessage never writes over a retired row', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);
@@ -1243,6 +1258,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.countMessages(s._id, org)).to.equal(1);
       expect(await repo.findMessage(s._id, org, a!._id)).to.equal(null);
       expect(await repo.updateUserQueryContent(b!._id, org, s._id, 'again')).to.equal(null);
+      expect(await repo.appendFeedback(a!._id, org, { isHelpful: true, feedbackProvider: user, timestamp: 1 })).to.equal(null);
       expect((await repo.listMessagesOfSessions([s._id], { orgId: org })).get(s._id)).to.have.length(1);
     });
 
@@ -1360,6 +1376,11 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(noChats.rows).to.deep.equal([]);
       expect(noChats.total).to.equal(0);
       expect(titles((await list(org, owner, { scope: { access: access({ kind: 'agent', agentKey: 'k' }) }, archived: 'notTrue' })).rows)).to.deep.equal(['agent']);
+      const ownArchivedAgent = await open(org, owner, { title: 'archived agent', sessionType: 'agent', agentKey: 'k' });
+      await repo.setArchived(agent('k'), ownArchivedAgent._id, org, { by: owner });
+      const agentsNotArchived = await list(org, owner, { scope: { access: access({ kind: 'agent', agentKey: 'k' }) }, archived: 'no' }, { countCap: 10 });
+      expect(titles(agentsNotArchived.rows)).to.deep.equal(['agent']);
+      expect(agentsNotArchived.total).to.equal(1);
       expect(titles((await list(org, reader, { scope: { access: access() }, archived: 'only' })).rows)).to.deep.equal(['archived']);
       expect((await list(org, reader, { scope: { access: access() }, archived: 'no' })).rows).to.deep.equal([]);
       expect(titles((await list(org, owner, { scope: { access: access() }, archived: 'no', projectFilter: { kind: 'unassigned' } })).rows)).to.deep.equal(['own', 'shared']);
@@ -1435,6 +1456,19 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'absent', { sessions: 10, answers: 10 })).sessionIds).to.deep.equal([]);
     });
 
+    it('findContentCandidates says when its chat cap cut the search short, and ignores the part\'s own title search', async () => {
+      const org = fx.newId(), owner = fx.newId();
+      await open(org, owner, { title: 'Other' }, { ...userMsg('budget one'), authorUserId: owner });
+      await open(org, owner, { title: 'Other too' }, { ...userMsg('budget two'), authorUserId: owner });
+      const part: ConversationListPart = { scope: { access: access({ kind: 'any' }) }, archived: 'no', search: { escaped: 'budget', contentMatchIds: [] } };
+      const capped = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'budget', { sessions: 1, answers: 10 });
+      expect(capped.sessionIds).to.have.length(1);
+      expect(capped.truncated).to.equal(true);
+      const all = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'budget', { sessions: 10, answers: 10 });
+      expect(all.sessionIds).to.have.length(2);
+      expect(all.truncated).to.equal(false);
+    });
+
     it('findContentCandidates spends the answer cap only on chats their question did not match', async () => {
       const org = fx.newId(), owner = fx.newId();
       const answeredOnly = await open(org, owner, {}, userMsg('nothing here'));
@@ -1454,6 +1488,9 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const g = await open(org, user, { title: 'agent', sessionType: 'agent', agentKey: 'k', lastActivityAt: t - 1 });
       await repo.setArchived(CHAT, c._id, org, { by: user });
       await repo.setArchived(agent('k'), g._id, org, { by: user });
+      // Archiving moves the activity time: set distinct ones after it, so the order below does not hang on a millisecond.
+      await repo.patchTurnSession(c._id, org, { lastActivityAt: t - 2 });
+      await repo.patchTurnSession(g._id, org, { lastActivityAt: t - 1 });
       const res = await repo.listConversationUnion({
         orgId: org,
         userId: user,
@@ -1467,6 +1504,43 @@ export function describeConversationContract(fx: ConversationFixture): void {
       });
       expect(res.counts).to.deep.equal([1, 1]);
       expect(res.rows.map((r) => [r.title, r.source])).to.deep.equal([['agent', 'agent'], ['chat', 'assistant']]);
+    });
+
+    it('listConversationUnion: a chat two parts reach is one row, tagged by its own kind, ordered before the row fields are cut', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const older = await open(org, user, { title: 'older chat' });
+      const newer = await open(org, user, { title: 'newer agent', sessionType: 'agent', agentKey: 'k' });
+      for (const [s, kind] of [[older, CHAT], [newer, agent('k')]] as const) await repo.setArchived(kind, s._id, org, { by: user });
+      await repo.patchTurnSession(older._id, org, { lastActivityAt: 10 });
+      await repo.patchTurnSession(newer._id, org, { lastActivityAt: 20 });
+      const res = await repo.listConversationUnion({
+        orgId: org,
+        userId: user,
+        // the first part reaches both chats, the second the agent chat again
+        parts: [
+          { scope: { access: access({ kind: 'any' }) }, archived: 'only' },
+          { scope: { access: access({ kind: 'agent' }) }, archived: 'only' },
+        ],
+        skip: 0,
+        limit: 10,
+        rowFields: ['title'],
+        editionFieldsShown: false,
+      });
+      expect(res.rows.map((r) => [r.title, r.source])).to.deep.equal([['newer agent', 'agent'], ['older chat', 'assistant']]);
+      expect(res.counts).to.deep.equal([2, 1]);
+    });
+
+    it('listConversationUnion: chats with the same activity time keep their pages (newest id first)', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const first = await open(org, user, { title: 'a' });
+      const second = await open(org, user, { title: 'b' });
+      for (const s of [first, second]) {
+        await repo.setArchived(CHAT, s._id, org, { by: user });
+        await repo.patchTurnSession(s._id, org, { lastActivityAt: 5 });
+      }
+      const page = async (skip: number) =>
+        (await repo.listConversationUnion({ orgId: org, userId: user, parts: [{ scope: { access: access() }, archived: 'only' }], skip, limit: 1, editionFieldsShown: false })).rows.map((r) => r._id);
+      expect([...(await page(0)), ...(await page(1))]).to.deep.equal([second._id, first._id].sort().reverse());
     });
 
     it('findDetail, renameSession: a live session\'s detail with its counter, and a rename that moves it', async () => {
