@@ -89,19 +89,17 @@ export function showErrorToast(error: ProcessedError): void {
  * A component's own error toast for a failed call. One toast shows at a time,
  * so a plain `toast.error(title)` would replace the API client's toast and lose
  * the server's reason. This keeps it:
- * - the API client already toasted this error: that toast takes `title` (what
- *   failed) and keeps the server's reason and reference under it; if it has
- *   already gone, it was said, and nothing more is shown;
- * - it did not (a quiet call, or an error from our own code): `title` with the
- *   server's reason, else `fallback`, and the reference;
+ * - the API client's toast for this error is still up: it takes `title` (what
+ *   failed) and keeps the server's reason and reference under it;
+ * - otherwise (a quiet call, an error from our own code, or the API toast has
+ *   already gone): `title` with the server's reason, else `fallback`, and the reference;
  * - a cancelled request or a sign-out: nothing.
  * Returns the id of the toast that shows the failure, if one does.
  */
 export function toastApiFailure(error: unknown, title: string, fallback?: string): string | undefined {
   if (isUntoldFailure(error)) return undefined;
   const shownId = errorToastIdOf(error);
-  if (shownId) {
-    if (!isToastActive(shownId)) return undefined;
+  if (shownId && isToastActive(shownId)) {
     toast.update(shownId, { title });
     return shownId;
   }
