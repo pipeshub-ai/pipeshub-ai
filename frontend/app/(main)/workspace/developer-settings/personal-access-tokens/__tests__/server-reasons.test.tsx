@@ -174,7 +174,8 @@ describe('Create token: a language switch while the panel is open', () => {
     expect(api.count('GET /api/v1/personal-access-tokens/scopes')).toBe(1);
     expect(
       await screen.findByText(
-        `${de.workspace.personalAccessTokens.create.scopesLoadError} Personal access tokens are turned off. Reference: req-9`
+        // The reference label follows the language too (errorToast.withReference).
+        `${de.workspace.personalAccessTokens.create.scopesLoadError} Personal access tokens are turned off. Referenz: req-9`
       )
     ).toBeTruthy();
   });
