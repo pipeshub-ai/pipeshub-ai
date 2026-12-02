@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
+import { i18n } from '@/lib/i18n';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { ErrorType, getUserFacingErrorMessage, processError } from '../api-error';
 
@@ -267,32 +268,51 @@ describe('a list in a readable sentence', () => {
 });
 
 describe('a request that got no answer', () => {
-  const TRANSLATED = 'Prüfen Sie Ihre Internetverbindung und versuchen Sie es erneut.';
+  const FALLBACK_DE = 'Anmeldung fehlgeschlagen.';
 
   function noAnswer(code?: string, message = 'Network Error') {
     return new AxiosError(message, code);
   }
 
-  it("shows the caller's fallback, not the fixed English sentence, for a network failure", () => {
-    expect(getUserFacingErrorMessage(noAnswer(), TRANSLATED)).toBe(TRANSLATED);
-    expect(getUserFacingErrorMessage(processError(noAnswer()), TRANSLATED)).toBe(TRANSLATED);
+  afterEach(() => i18n.changeLanguage('en-US'));
+
+  it("shows processError's sentence for a network failure, in the reader's language", async () => {
+    await i18n.changeLanguage('de-DE');
+    const network = i18n.t('apiError.network');
+    expect(network).not.toBe('Network error. Please check your connection.');
+    expect(getUserFacingErrorMessage(noAnswer(), FALLBACK_DE)).toBe(network);
+    expect(getUserFacingErrorMessage(processError(noAnswer()), FALLBACK_DE)).toBe(network);
   });
 
-  it("shows the caller's fallback for a timeout", () => {
+  it("shows processError's sentence for a timeout, in the reader's language", async () => {
+    await i18n.changeLanguage('de-DE');
     const timeout = noAnswer('ECONNABORTED', 'timeout of 1000ms exceeded');
     expect(processError(timeout).type).toBe(ErrorType.TIMEOUT_ERROR);
-    expect(getUserFacingErrorMessage(timeout, TRANSLATED)).toBe(TRANSLATED);
-    expect(getUserFacingErrorMessage(processError(timeout), TRANSLATED)).toBe(TRANSLATED);
-  });
-
-  it('keeps the English sentence when the caller passes no fallback', () => {
-    expect(getUserFacingErrorMessage(noAnswer(), '')).toBe('Network error. Please check your connection.');
+    expect(getUserFacingErrorMessage(timeout, FALLBACK_DE)).toBe(i18n.t('apiError.timedOut'));
   });
 
   it("keeps the server's words on an answer", () => {
-    expect(getUserFacingErrorMessage(httpError(409, { message: 'Name already taken.' }), TRANSLATED)).toBe(
+    expect(getUserFacingErrorMessage(httpError(409, { message: 'Name already taken.' }), FALLBACK_DE)).toBe(
       'Name already taken.',
     );
+  });
+});
+
+describe('a request the app cancelled', () => {
+  const cancelledAxios = () => new AxiosError('canceled', 'ERR_CANCELED');
+
+  it.each([
+    ['a cancelled axios request', cancelledAxios],
+    ['its ProcessedError', () => processError(cancelledAxios())],
+    ['the quiet cancel for a changed account', () => ({ type: ErrorType.REQUEST_CANCELLED, message: 'Request was cancelled.' })],
+    ['an aborted fetch', () => Object.assign(new Error('signal is aborted without reason'), { name: 'AbortError' })],
+  ])("gives the caller's fallback for %s, never the cancellation text", (_label, make) => {
+    expect(getUserFacingErrorMessage(make(), FALLBACK)).toBe(FALLBACK);
+  });
+
+  it("gives an empty answer when the caller's fallback is empty", () => {
+    expect(getUserFacingErrorMessage(processError(cancelledAxios()), '')).toBe('');
+    expect(getUserFacingErrorMessage({ type: ErrorType.REQUEST_CANCELLED, message: 'Request was cancelled.' }, '')).toBe('');
   });
 });
 

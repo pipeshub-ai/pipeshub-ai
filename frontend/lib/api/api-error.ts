@@ -525,19 +525,22 @@ function messageOf(error: unknown): string {
   return typeof loose === 'string' ? loose : '';
 }
 
-const NO_ANSWER_TYPES = new Set<ErrorType | undefined>([ErrorType.NETWORK_ERROR, ErrorType.TIMEOUT_ERROR]);
-
-function errorTypeOf(error: unknown): ErrorType | undefined {
-  if (isAxiosError(error)) return processError(error).type;
-  return isProcessedError(error) ? error.type : undefined;
+/**
+ * A request the app itself stopped (a newer one superseded it, the page closed,
+ * the account changed): nothing the reader did, so never its own sentence.
+ */
+function wasCancelled(error: unknown): boolean {
+  if (isAxiosError(error)) return processError(error).type === ErrorType.REQUEST_CANCELLED;
+  if (isProcessedError(error)) return error.type === ErrorType.REQUEST_CANCELLED;
+  const name = (error as { name?: unknown } | null)?.name;
+  return name === 'AbortError' || name === 'CanceledError';
 }
 
 export function getUserFacingErrorMessage(error: unknown, fallback: string): string {
   // A caught value can be anything, including `{ message: null }`; this is the
   // worst place to throw, so nothing here assumes a string.
-  // No answer came, so there are no server words: the caller's (translated)
-  // sentence beats processError's fixed English one.
-  if (fallback && NO_ANSWER_TYPES.has(errorTypeOf(error))) return fallback;
+  // "Request was cancelled." is the client's bookkeeping, not news for the reader.
+  if (wasCancelled(error)) return fallback;
   const text = withoutIds(messageOf(error).trim());
   if (!text || looksTechnical(text)) return fallback;
   return text;
