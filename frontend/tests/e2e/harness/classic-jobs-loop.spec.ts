@@ -25,7 +25,7 @@ import {
   badgeLabel,
   cardNow,
   cardStatus,
-  chatDot,
+  rowMark,
   sidebarRow,
   DESKTOP,
   openDetails,
@@ -157,8 +157,8 @@ test('CJ-E2: a job that asks reads Needs you; the dot, the badge and the Needs y
   const other = await page.context().newPage();
   await other.setViewportSize(DESKTOP);
   await other.goto(`/chat/?agentId=${agentKey}`);
-  await expect(chatDot(other, conversationId)).toHaveAttribute('data-dot', 'needsYou', { timeout: 30_000 });
-  await expect(chatDot(other, conversationId)).toContainText('Needs you');
+  await expect.poll(async () => (await rowMark(other, conversationId))?.state, { timeout: 30_000 }).toBe('needsYou');
+  await expect.poll(async () => (await rowMark(other, conversationId))?.words ?? '').toContain('Needs you');
   await shoot(other, 'e2-needs-you-dot-desktop-light');
   const waiting = await waitingCount(apiContext);
   expect(waiting, 'this ask is the only one waiting on the person').toBe(1);
@@ -234,7 +234,7 @@ test('D10: the chat this tab is streaming shows Needs you on its row, over its s
   const { jobRunId } = await handedOffJob(apiContext, agentKey, conversationId);
   const ask = await pendingAsk(apiContext, agentKey, conversationId, jobRunId);
   await expect(jobCard(page, jobRunId)).toHaveAttribute('data-status', 'needsYou', { timeout: 120_000 });
-  await expect(chatDot(page, conversationId)).toHaveAttribute('data-dot', 'needsYou', { timeout: 30_000 });
+  await expect.poll(async () => (await rowMark(page, conversationId))?.state, { timeout: 30_000 }).toBe('needsYou');
   await allowAsk(apiContext, agentKey, conversationId, jobRunId, ask);
 });
 

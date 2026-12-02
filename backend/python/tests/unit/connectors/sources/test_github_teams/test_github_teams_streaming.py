@@ -15,8 +15,13 @@ from fastapi import HTTPException
 
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.github_teams.streaming import StreamingHelper
-from app.models.entities import CodeFileRecord, FileRecord, PullRequestRecord, Record, TicketRecord
-
+from app.models.entities import (
+    CodeFileRecord,
+    FileRecord,
+    PullRequestRecord,
+    Record,
+    TicketRecord,
+)
 from tests.unit.connectors.sources.test_github_teams.conftest import make_mock_connector
 
 pytestmark = pytest.mark.anyio
