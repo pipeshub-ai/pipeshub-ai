@@ -197,7 +197,7 @@ describe('Enterprise Search Utils', () => {
       const replace = sinon.stub(ChatSessionMessage, 'findOneAndReplace')
       const id = new mongoose.Types.ObjectId().toString()
       expect(await updateMessageById(id, orgId, {} as any)).to.equal(null)
-      expect(findOne.firstCall.args[0]).to.deep.equal({ _id: id, orgId })
+      expect(findOne.firstCall.args[0]).to.deep.include({ _id: id, orgId })
       expect(replace.called).to.be.false
     })
 

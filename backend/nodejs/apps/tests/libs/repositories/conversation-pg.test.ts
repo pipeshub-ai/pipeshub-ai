@@ -25,6 +25,8 @@ describe('PostgreSQL session list statements', () => {
     'shared with me, agent chats included': base({ owned: false, sharedIncludesAgentChats: true }),
     'shared with me and a project': base({ owned: false, accessibleProjectIds: [P] }),
     'own and shared and a project': base({ accessibleProjectIds: [P] }),
+    // neither the owned nor the member way: the caller's id is not a parameter at all
+    'a project, by the project way only': { ...base({ owned: false, accessibleProjectIds: [P] }), memberRows: false } as SessionListQuery,
     'search with content matches': base({ search: 'a\\.b', contentMatchIds: [P] }),
     'dates and share flag and project filter': base({ startDate: new Date(0), endDate: new Date(), isSharedFilter: true, projectFilter: { kind: 'project', id: P } }),
     'unassigned': base({ projectFilter: { kind: 'unassigned' } }),

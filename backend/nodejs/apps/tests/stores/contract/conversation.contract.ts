@@ -1379,6 +1379,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const all = await list(org, reader, { scope: reach, archived: 'any' }, { countCap: 10 });
       expect(titles(all.rows)).to.deep.equal(['project live', 'shared chat archived']);
       expect(all.total).to.equal(2);
+      // The project's count is what its list shows.
+      expect((await repo.countByProject(org, reader, [project], reach)).get(project)).to.equal(1);
       const projectOnly = { access: access({ kind: 'any', owned: false, shareRows: false, projectIds: [project] }) };
       expect(titles((await list(org, reader, { scope: projectOnly, archived: 'any' })).rows)).to.deep.equal(['project live']);
       const words = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [{ scope: projectOnly, archived: 'any' }] }, 'hi', { sessions: 10, answers: 10 });

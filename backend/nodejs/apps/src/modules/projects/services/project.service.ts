@@ -690,12 +690,15 @@ export class ProjectService {
     // Each removal commits on its own: one that committed before a later one failed still moves its project's version,
     // since a retry no longer finds that membership.
     const removed: string[] = [];
+    let memberOf: string[] | undefined;
     try {
-      await getProjectRepository().removeUserFromAll(orgId, userId, (id) =>
-        removed.push(id),
+      memberOf = await getProjectRepository().removeUserFromAll(
+        orgId,
+        userId,
+        (id) => removed.push(id),
       );
     } finally {
-      await bumpAclVersions('project', orgId, removed);
+      await bumpAclVersions('project', orgId, memberOf ?? removed);
     }
   }
 

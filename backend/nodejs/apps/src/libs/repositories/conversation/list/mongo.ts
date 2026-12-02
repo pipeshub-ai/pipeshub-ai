@@ -50,11 +50,15 @@ function kindClause(access: ListAccess): Filter {
   };
 }
 
-/** The default policy's rule: always `{ $and: [clause] }`, so conditions added after it cannot overwrite its `$or`. */
+/**
+ * The default policy's rule: always `{ $and: [clause] }`, so conditions added after it cannot overwrite its `$or`.
+ * Without `archiveRules` the ways keep no archive rule of their own, for a caller that applies one across them.
+ */
 export function accessFilter(
   orgId: string,
   userId: string,
   access: ListAccess,
+  archiveRules = true,
 ): Filter {
   const branches: Filter[] = [];
   if (access.owned) {
@@ -66,14 +70,16 @@ export function accessFilter(
       isShared: true,
       sharedWith: { $elemMatch: { userId: oid(userId) } },
       // the owner archiving an agent chat takes it away from the people it was shared with
-      $nor: [{ isArchived: true, agentKey: { $exists: true } }],
+      ...(archiveRules && {
+        $nor: [{ isArchived: true, agentKey: { $exists: true } }],
+      }),
     });
   }
   if (access.projectIds.length > 0) {
     branches.push({
       projectVisibility: 'project',
       projectId: { $in: access.projectIds.map(oid) },
-      isArchived: { $ne: true },
+      ...(archiveRules && { isArchived: { $ne: true } }),
     });
   }
   if (branches.length === 0) {
@@ -95,7 +101,10 @@ export const scopeFilter = (
   orgId: string,
   userId: string,
   scope: ListScope,
-): Filter => scope.editionFilter ?? accessFilter(orgId, userId, scope.access);
+  archiveRules = true,
+): Filter =>
+  scope.editionFilter ??
+  accessFilter(orgId, userId, scope.access, archiveRules);
 
 const ARCHIVED: Record<ConversationListFilter['archived'], Filter> = {
   no: { isArchived: false },

@@ -951,7 +951,7 @@ export class MongoConversationRepository implements ConversationRepository {
       const sessions = await ChatSession.find(
         asQueryFilter<IChatSessionDocument>({
           $and: [
-            lists.scopeFilter(orgId, userId, scope),
+            lists.scopeFilter(orgId, userId, scope, false),
             { _id: { $in: oids(want) } },
             // An archived chat is listed only where the archive can open it: for its owner, and for people an
             // assistant chat is shared with.

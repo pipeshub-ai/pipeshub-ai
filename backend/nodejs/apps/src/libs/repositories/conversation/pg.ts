@@ -296,6 +296,8 @@ interface Plan {
   member?: { writeOnly: boolean };
   /** the placeholder holding the accessible project ids */
   project?: string;
+  /** the member way's archive rule for the kinds this query reaches (`MEMBER_ARCH`) */
+  memberArch: string;
   /** the same three ways as one condition, for a lookup by id */
   access: string;
 }
@@ -319,14 +321,12 @@ export function planOf(q: PlanQuery, p: Params): Plan {
   const memberWay =
     Boolean(chat ? q.shared : q.sharedAccess) && q.memberRows !== false;
   const user = ownedWay || memberWay ? p.add(q.userId) : undefined;
+  const bothKinds =
+    q.anyKind || (chat && q.shared && !q.owned && q.sharedIncludesAgentChats);
   const common = [
     's.org_id = $1',
     'NOT s.is_deleted',
-    q.anyKind ||
-    (q.scope.kind === 'chat' &&
-      q.shared &&
-      !q.owned &&
-      q.sharedIncludesAgentChats)
+    bothKinds
       ? "s.session_type IN ('chat', 'agent')"
       : `s.session_type = ${p.add(q.scope.kind)}`,
   ];
@@ -373,10 +373,11 @@ export function planOf(q: PlanQuery, p: Params): Plan {
     user,
     owned: false,
     access: '',
+    memberArch: bothKinds ? MEMBER_ARCH : chat ? '' : 'AND NOT s.is_archived',
   };
   const access: string[] = [];
   const memberSql = (writeOnly: boolean): string =>
-    `(s.is_shared ${MEMBER_ARCH} AND EXISTS (SELECT 1 FROM conversation.chat_session_members w WHERE w.org_id = $1 AND w.session_id = s.id AND w.user_id = ${user ?? ''}::text${writeOnly ? " AND w.access_level = 'write'" : ''}))`;
+    `(s.is_shared ${plan.memberArch} AND EXISTS (SELECT 1 FROM conversation.chat_session_members w WHERE w.org_id = $1 AND w.session_id = s.id AND w.user_id = ${user ?? ''}::text${writeOnly ? " AND w.access_level = 'write'" : ''}))`;
   const writeOnly = !chat && q.sharedAccess === 'write';
   if (ownedWay) {
     plan.owned = true;
@@ -437,7 +438,7 @@ export function pageStatement(
     COMMON: plan.common,
     USER: plan.user ?? '',
     LEVEL: plan.member?.writeOnly ? "AND w.access_level = 'write'" : '',
-    MARCH: MEMBER_ARCH,
+    MARCH: plan.memberArch,
     PARCH: PROJECT_ARCH,
     TAKE: p.add(q.skip + q.limit),
     ORDER_S: orderBy(q.sort, 's.'),
@@ -468,7 +469,7 @@ export function countStatement(q: PlanQuery): {
     COMMON: plan.common,
     USER: plan.user ?? '',
     LEVEL: plan.member?.writeOnly ? "AND w.access_level = 'write'" : '',
-    MARCH: MEMBER_ARCH,
+    MARCH: plan.memberArch,
     PARCH: PROJECT_ARCH,
     PROJECTS: plan.project ?? '',
   };
@@ -1656,9 +1657,9 @@ export class PgConversationRepository
           WHERE s.org_id = $1 AND s.project_id = ANY($2::text[]) AND NOT s.is_deleted
             AND ($6::text IS NULL OR s.session_type = $6) AND ($7::text IS NULL OR s.agent_key = $7)
             AND (($4::boolean AND s.user_id = $3)
-              OR ($5::boolean AND s.is_shared AND EXISTS (SELECT 1 FROM conversation.chat_session_members w
+              OR ($5::boolean AND s.is_shared AND NOT (s.is_archived AND s.session_type = 'agent') AND EXISTS (SELECT 1 FROM conversation.chat_session_members w
                 WHERE w.org_id = $1 AND w.session_id = s.id AND w.user_id = $3::text))
-              OR (s.project_visibility = 'project' AND s.project_id = ANY($8::text[])))
+              OR (s.project_visibility = 'project' AND s.project_id = ANY($8::text[]) AND NOT s.is_archived))
           GROUP BY s.project_id`,
         [
           k.orgId,
