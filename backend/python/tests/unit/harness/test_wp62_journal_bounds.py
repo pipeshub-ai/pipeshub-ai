@@ -106,6 +106,37 @@ def test_wp62_jrnl_3_a_citation_delta_stays_under_its_bound() -> None:
     assert len(canonical_json(delta)) <= DELTA_MAX_BYTES
 
 
+def test_wp62_jrnl_3_a_citation_delta_of_whole_records_and_refs_stays_under_its_bound() -> None:
+    """A record's blob holds its document's blocks, and refs grow with every page read: neither is bounded upstream."""
+    context = _context([], {f"https://example.com/{i}": f"ref{i}" for i in range(1000)})
+    context.tool_state["virtual_record_id_to_result"] = {
+        f"vr{i}": {"record_name": f"doc {i}", "block_containers": {"blocks": [{"data": QUOTED[:200_000]}]}}
+        for i in range(40)
+    }
+    delta = CitationJournal(context).delta("call-1")
+    assert delta is not None
+    assert len(canonical_json(delta)) <= DELTA_MAX_BYTES
+    assert isinstance(delta["records"], dict) and "vr0" in delta["records"], "the oldest records are kept"
+    assert "vr39" not in delta["records"]
+
+    refs = CitationJournal(_context([], {f"https://example.com/{i}": f"ref{i}" for i in range(200_000)})).delta("c")
+    assert refs is not None
+    assert len(canonical_json(refs)) <= DELTA_MAX_BYTES
+    assert isinstance(refs["refs"], list) and refs["refs"][0] == {"url": "https://example.com/0", "ref": "ref0"}
+
+
+def test_wp62_jrnl_3_a_delta_at_its_bound_once_the_newest_record_goes_keeps_the_older_one() -> None:
+    """What dropping an entry frees is counted exactly, its separators included: nothing is dropped past the bound."""
+    from app.harness.citations import _bound  # pyright: ignore[reportPrivateUsage]
+
+    data: dict[str, Any] = {"records": {"old": "x" * (DELTA_MAX_BYTES - len('{"records":{"old":""}}'))}}
+    assert len(canonical_json(data)) == DELTA_MAX_BYTES
+    data["records"]["new"] = "y" * 10
+    assert _bound(data) == 1
+    assert list(data["records"]) == ["old"]
+    assert len(canonical_json(data)) == DELTA_MAX_BYTES
+
+
 def test_wp62_jrnl_4_a_childs_sources_are_the_pages_its_answer_cites() -> None:
     records, refs = _recorded_records()
     sources = {"refs": [{"url": u, "ref": r} for u, r in refs.items()], "webRecords": records}

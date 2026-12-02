@@ -34,6 +34,7 @@ from app.exceptions.indexing_exceptions import (
 from app.exceptions.storage_exceptions import StorageRequestRejectedError
 from app.modules.parsers.worker_deaths import is_retrying_death
 from app.services.base_client import ServiceCallError
+from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.parsing.interface import ParseErrorCode
 from app.utils.api_call import ApiCallError
 from app.utils.embedding_retry import is_quota_exhausted
@@ -414,6 +415,11 @@ def _ai_messages(model: str) -> dict[str, str]:
             "An admin can add credit with the provider or choose another model in "
             "Workspace → AI Models, then Reindex the file."
         ),
+        "budget_exceeded": (
+            f"The {model}'s usage limit has been reached, so this file wasn't indexed. It is tried "
+            "again on its own; an admin can raise the limit or choose another model in "
+            "Workspace → AI Models."
+        ),
         "auth_error": (
             f"The {model} rejected PipesHub's API key, so this file wasn't indexed. An "
             "admin can update the key in Workspace → AI Models, then Reindex the file."
@@ -607,6 +613,10 @@ def _provider_code(chain: list[BaseException]) -> str:
     chars") that read as status codes, and their status codes are ours.
     """
     theirs = [e for e in chain if not _ours(e)]
+    # A gateway's budget refusal is read from its body, whatever status it came with (400, 401, 402, 403 or 429
+    # by gateway version), before any status advice that would blame the file or the settings.
+    if chain and is_budget_refusal(chain[0]):
+        return "budget_exceeded"
     for e in theirs:
         # Bedrock documents NotAuthorized, a missing permission, as HTTP 400,
         # which would otherwise read as a request the model could not process.

@@ -758,6 +758,8 @@ async def test_switching_a_to_w_replaces_an_edited_blocks_sentence_points_and_ke
     of those blocks behind; untouched blocks keep their A points until the record is indexed again."""
     monkeypatch.setenv("EMBED_POINT_POLICY", "A")
     monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "10")
+    # The splitter cuts FRAGMENTS' first piece to "Item ", which the filter would drop; the count below is A's own.
+    monkeypatch.setenv("EMBED_SENTENCE_MIN_ALNUM", "0")
     store = _Store()
     await _apply(store, _text_blocks([FRAGMENTS, FRAGMENTS + " Other."]), None, set())
     before = _texts_by_block(store)
@@ -771,3 +773,61 @@ async def test_switching_a_to_w_replaces_an_edited_blocks_sentence_points_and_ke
     assert len(expected) <= 11
     assert sorted(after["t0"]) == sorted(expected)
     assert sorted(after["t1"]) == sorted(before["t1"])
+
+
+# Sentence points with too few letters and digits (EMBED_SENTENCE_MIN_ALNUM).
+
+CODE = "\n".join(
+    f"/**\n * Load page {i} of the customer export and retry when the server answers late.\n */\n"
+    f"try {{\n  fetchPage(client, {i});\n}} catch (err) {{\n  retryLater(err);\n}}"
+    for i in range(6)
+)
+
+
+def _sentence_texts(docs: list[Document]) -> list[str]:
+    return [d.page_content for d in docs if d.metadata["isBlock"] is False]
+
+
+@pytest.mark.parametrize("policy", [None, "W"])
+def test_sentence_points_without_words_are_not_written(monkeypatch: pytest.MonkeyPatch, policy: str | None) -> None:
+    monkeypatch.delenv("EMBED_SENTENCE_MIN_ALNUM", raising=False)
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "64")
+    docs = _points(policy, monkeypatch, text=CODE)
+    kept = _sentence_texts(docs)
+    assert kept and all(sum(c.isalnum() for c in t) >= 5 for t in kept)
+    assert any("customer export" in t for t in kept)
+    # the block point still holds every character
+    assert docs[-1].page_content == CODE and docs[-1].metadata["isBlock"] is True
+
+
+def test_the_filter_drops_what_the_splitter_cut_from_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBED_SENTENCE_MIN_ALNUM", "0")
+    unfiltered = _sentence_texts(_points(None, monkeypatch, text=CODE))
+    monkeypatch.delenv("EMBED_SENTENCE_MIN_ALNUM")
+    filtered = _sentence_texts(_points(None, monkeypatch, text=CODE))
+    dropped = [t for t in unfiltered if t not in filtered]
+    assert dropped and all(sum(c.isalnum() for c in t) < 5 for t in dropped)
+    assert filtered == [t for t in unfiltered if t not in dropped]
+
+
+def test_prose_keeps_every_sentence_point(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_SENTENCE_MIN_ALNUM", raising=False)
+    with_filter = _points(None, monkeypatch)
+    monkeypatch.setenv("EMBED_SENTENCE_MIN_ALNUM", "0")
+    assert [(d.page_content, d.metadata) for d in with_filter] == [
+        (d.page_content, d.metadata) for d in _points(None, monkeypatch)
+    ]
+
+
+@pytest.mark.parametrize("raw, expected", [("", 5), ("lots", 5), ("-3", 0), ("0", 0), ("12", 12)])
+def test_min_alnum_setting(monkeypatch: pytest.MonkeyPatch, raw: str, expected: int) -> None:
+    monkeypatch.setenv("EMBED_SENTENCE_MIN_ALNUM", raw)
+    assert vs._min_alnum_for_sentence_point() == expected
+
+
+@pytest.mark.parametrize("text, at_least, expected", [
+    ("}", 5, False), ("try {", 5, False), ("else:", 5, False), ("| --- |", 5, False),
+    ("Call 911.", 5, True), ("我们今天开会。", 5, True), ("", 0, True), ("}", 1, False),
+])
+def test_has_alnum(text: str, at_least: int, expected: bool) -> None:
+    assert vs._has_alnum(text, at_least) is expected

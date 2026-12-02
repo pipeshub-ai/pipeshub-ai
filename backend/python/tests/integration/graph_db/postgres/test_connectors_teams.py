@@ -13,6 +13,7 @@ from app.core.org_context import MissingOrgContext, SystemContextNotAllowed
 from app.services.permissions.explain import ExplainService
 
 from .test_access import APP, World, rec
+from .test_grants import failing
 from .test_identity import _org, member
 from .test_identity import w as _identity_world  # noqa: F401
 
@@ -159,7 +160,7 @@ async def test_the_connectors_page_lists_a_limited_connector_for_whom_its_limit_
 
     async def listed(user: str, *, limited: bool) -> tuple[set[str], set[str]]:
         mine = await w.p.get_user_connector_instances("apps", f"uid-{user}", w.org, "team", "personal", apply_access_limit=limited)
-        page, total = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, f"uid-{user}", limit=100, apply_access_limit=limited)
+        page, total = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, f"uid-{user}", limit=100, is_admin=not limited, apply_access_limit=limited)
         assert total == len(page)
         return {a["_key"] for a in mine}, {a["_key"] for a in page}
 
@@ -226,6 +227,19 @@ async def test_a_person_in_two_orgs_is_judged_on_their_node_in_the_request_org(p
             with org_ctx(o):
                 await pg_db.run(lambda tx, o=o: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", o), write=True)
                 await pg_db.run(lambda tx, o=o: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", o), write=True)
+
+
+async def test_a_failed_connector_list_is_empty_unless_asked_and_another_org_is_never_an_error(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    await app(w, "team1")
+    lists = {"get_user_connector_instances": ("apps", "uid-me", w.org, "team", "personal"),
+             "get_filtered_connector_instances": ("apps", "orgAppRelation", w.org, "uid-me")}
+    absent = {"get_user_connector_instances": [], "get_filtered_connector_instances": ([], 0)}
+    monkeypatch.setattr(w.p, "_q", failing)
+    for name, args in lists.items():
+        assert await getattr(w.p, name)(*args) == absent[name]
+        with pytest.raises(RuntimeError):                   # a route asks for the failure: [] would read "no connectors"
+            await getattr(w.p, name)(*args, raise_on_error=True)
+        assert await getattr(w.p, name)(*args[:2], _org(), *args[3:], raise_on_error=True) == absent[name]   # another org: absent, read nothing
 
 
 async def test_a_connector_name_clashes_by_scope_ignoring_case_and_surrounding_whitespace(w: World) -> None:
@@ -400,6 +414,9 @@ async def test_no_org_is_an_error_even_where_a_failed_read_answers_a_default(pg_
         await getattr(pg_provider, name)(*args, **kwargs)
     with org_context.system("test.no-org"), pytest.raises((SystemContextNotAllowed, MissingOrgContext)):
         await getattr(pg_provider, name)(*args, **kwargs)
+    if name.endswith("_connector_instances"):
+        with pytest.raises(MissingOrgContext):
+            await getattr(pg_provider, name)(*args, raise_on_error=True)
 
 
 async def test_names_compare_with_the_databases_lower_on_both_sides_even_beyond_ascii(w: World) -> None:

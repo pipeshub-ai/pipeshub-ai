@@ -785,9 +785,9 @@ class IdentityMixin(PgBase):
         return [_arango(_doc(r["doc"]), "apps") for r in rows]
 
     # ---- connector instances -------------------------------------------------------------------------------------
-    @_soft(list)
-    async def get_user_connector_instances(self, collection: str, user_id: str, org_id: str, team_scope: str, personal_scope: str, transaction: str | None = None,
-                                           *, apply_access_limit: bool = False) -> list[dict]:
+    @_soft(list, flag=True)
+    async def get_user_connector_instances(self, collection: str, user_id: str, org_id: str, team_scope: str, personal_scope: str, transaction: str | None = None, *,
+                                           raise_on_error: bool = False, apply_access_limit: bool = False) -> list[dict]:
         if not self._mine(org_id):
             return []
         rows = await self._id_rows("""/* pipeshub:graph.get_user_connector_instances */ SELECT n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2
@@ -797,13 +797,13 @@ class IdentityMixin(PgBase):
                                 [current_org_id(), collection, team_scope, personal_scope, user_id, apply_access_limit], transaction)
         return [_arango(_doc(r["doc"]), collection) for r in rows]
 
-    @_soft(lambda: ([], 0))
+    @_soft(lambda: ([], 0), flag=True)
     async def get_filtered_connector_instances(self, collection: str, edge_collection: str, org_id: str, user_id: str, scope: str | None = None,
                                                search: str | None = None, skip: int = 0, limit: int = 20, *, exclude_kb: bool = True,
                                                kb_connector_type: str | None = None, is_admin: bool = False, is_authenticated: bool | None = None,
                                                is_active: bool | None = None, connector_type_filter: str | None = None, is_configured: bool | None = None,
                                                is_agent_active: bool | None = None, allowed_connector_types: list[str] | None = None,
-                                               transaction: str | None = None, apply_access_limit: bool = False) -> tuple[list[dict], int]:
+                                               transaction: str | None = None, raise_on_error: bool = False, apply_access_limit: bool = False) -> tuple[list[dict], int]:
         if not org_id or not self._mine(org_id):
             return [], 0
         # The org edge is the tenant boundary of an instance; only the creator sees a personal one, admins included. Every filter is a bound

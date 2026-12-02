@@ -474,15 +474,105 @@ describe('Knowledge base routes over HTTP: uploading files', () => {
       expect(h.backend.calls).to.deep.equal([])
     })
 
-    it('leaves the record as it was when its stored file has gone', async () => {
+    it('leaves the record as it was when its stored file has gone, and says what to do', async () => {
       h.backend.on('GET', `/api/v1/records/${RECORD_ID}`, { status: 200, body: { record: { externalRecordId: 'doc-gone' }, knowledgeBase: KB } })
       h.backend.on('POST', '/api/v1/document/internal/doc-gone/uploadNextVersion', { status: 404, body: { error: { message: 'Document not found' } } })
 
       const r = await replace('Quarterly.pdf')
 
-      expect(r.status).to.equal(500)
-      expect(errorMessage(r)).to.include('Please delete this record and re-upload the file.')
+      expect(r.status, r.text).to.equal(409)
+      expect((r.body.error as { code?: unknown }).code).to.equal('HTTP_CONFLICT')
+      expect(errorMessage(r)).to.equal(
+        'The stored file for this record is missing. Delete this record and upload the file again.',
+      )
       expect(h.backend.callsTo('PUT', `/api/v1/kb/record/${RECORD_ID}`)).to.deep.equal([])
+    })
+
+    describe('when storage refuses the new version', () => {
+      const NEXT_VERSION = '/api/v1/document/internal/doc-9/uploadNextVersion'
+      const PYTHON_UPDATE = `/api/v1/kb/record/${RECORD_ID}`
+      const SAVE_FAILED = 'Something went wrong while PipesHub tried to save this file.'
+
+      beforeEach(() => {
+        h.backend.on('GET', `/api/v1/records/${RECORD_ID}`, { status: 200, body: { record: { externalRecordId: 'doc-9' }, knowledgeBase: KB } })
+        h.backend.on('PUT', PYTHON_UPDATE, { status: 200, body: { updatedRecord: { id: RECORD_ID, version: 2 } } })
+      })
+
+      // Storage is a Node service: it answers with the error middleware's body.
+      const storageSays = (status: number, code: string, message: string, headers?: Record<string, string>): void => {
+        h.backend.on('POST', NEXT_VERSION, { status, body: { error: { code, message } }, ...(headers ? { headers } : {}) })
+      }
+
+      afterEach(() => {
+        expect(h.backend.callsTo('PUT', PYTHON_UPDATE), 'the record must be left as it was').to.deep.equal([])
+      })
+
+      for (const [status, sentence] of [
+        [400, 'Uploaded file extension .docx does not match the original document extension pdf'],
+        [400, 'This document cannot be versioned'],
+        [413, 'This file is larger than the 1 MB limit. Make it smaller or split it, then upload it again.'],
+      ] as const) {
+        it(`answers ${status} with storage's sentence: ${sentence}`, async () => {
+          storageSays(status, status === 400 ? 'HTTP_BAD_REQUEST' : 'HTTP_PAYLOAD_TOO_LARGE', sentence)
+
+          const r = await replace('Quarterly.pdf')
+
+          expect(r.status, r.text).to.equal(status)
+          expect(errorMessage(r)).to.equal(sentence)
+        })
+      }
+
+      it('stays 503 with its Retry-After when storage is busy', async () => {
+        storageSays(503, 'SERVICE_UNAVAILABLE', 'busy', { 'retry-after': '7' })
+
+        const r = await replace('Quarterly.pdf')
+
+        expect(r.status, r.text).to.equal(503)
+        expect(r.headers.get('retry-after')).to.equal('7')
+        expect(r.text).to.not.include('busy')
+      })
+
+      // Relayed failures (OpenAPI intro): a 504 is transient like a 503, so it is not folded into 502.
+      it('stays 504 with its Retry-After when storage timed out', async () => {
+        storageSays(504, 'GATEWAY_TIMEOUT', 'bucket call timed out', { 'retry-after': '9' })
+
+        const r = await replace('Quarterly.pdf')
+
+        expect(r.status, r.text).to.equal(504)
+        expect(r.headers.get('retry-after')).to.equal('9')
+        expect(r.text).to.not.include('bucket')
+      })
+
+      it('answers 503 with the service-unavailable sentence when storage cannot be reached', async () => {
+        h.kv.values.set(ENDPOINTS_KEY, JSON.stringify({ storage: { endpoint: 'http://127.0.0.1:1' } }))
+
+        const r = await replace('Quarterly.pdf')
+
+        expect(r.status, r.text).to.equal(503)
+        expect(errorMessage(r)).to.equal(SERVICE_UNAVAILABLE_MESSAGE)
+      })
+
+      it("answers 502 with our sentence when storage fails, never storage's words", async () => {
+        storageSays(500, 'INTERNAL_ERROR', 'disk /var/lib/storage full')
+
+        const r = await replace('Quarterly.pdf')
+
+        expect(r.status, r.text).to.equal(502)
+        expect(errorMessage(r)).to.include(SAVE_FAILED)
+        expect(r.text).to.not.include('/var/lib')
+      })
+
+      for (const status of [401, 403]) {
+        it(`answers our own 500 when storage refuses our scoped token (${status}), never a ${status} that reads as the session`, async () => {
+          storageSays(status, status === 401 ? 'HTTP_UNAUTHORIZED' : 'HTTP_FORBIDDEN', 'Invalid token')
+
+          const r = await replace('Quarterly.pdf')
+
+          expect(r.status, r.text).to.equal(500)
+          expect(errorMessage(r)).to.include(SAVE_FAILED)
+          expect(r.text).to.not.include('Invalid token')
+        })
+      }
     })
 
     it('stores nothing when the user is only a reader of the knowledge base', async () => {
