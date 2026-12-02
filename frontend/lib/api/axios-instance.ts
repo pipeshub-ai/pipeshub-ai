@@ -12,6 +12,7 @@ import {
 } from './token-refresh';
 import { captureSession } from './session-cache';
 import { sessionUnavailableMessage } from './session-notice';
+import { i18n } from '@/lib/i18n';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { applyElectronOverrides } from '@/lib/electron';
 import { generateRequestId } from '@/lib/utils/request-id';
@@ -56,7 +57,7 @@ const sessionUnavailable = (error?: AxiosError): ProcessedError => ({
 
 /** What a request made as one account gets instead of being sent as another: a quiet cancel (no toast). */
 const cancelledForAccount = (): Promise<never> => {
-  const cancelled: ProcessedError = { type: ErrorType.REQUEST_CANCELLED, message: 'Request was cancelled.' };
+  const cancelled: ProcessedError = { type: ErrorType.REQUEST_CANCELLED, message: i18n.t('apiError.cancelled') };
   return Promise.reject(cancelled);
 };
 
@@ -70,7 +71,7 @@ const REPLAYABLE_METHODS = new Set(['get', 'head', 'options']);
 const refusedWithSession = (error: AxiosError): ProcessedError => ({
   ...processError(error),
   type: ErrorType.AUTHORIZATION_ERROR,
-  message: extractApiErrorMessage(error.response?.data) ?? 'You do not have permission to perform this action.',
+  message: extractApiErrorMessage(error.response?.data) ?? i18n.t('apiError.forbidden'),
 });
 
 function rejectShown(

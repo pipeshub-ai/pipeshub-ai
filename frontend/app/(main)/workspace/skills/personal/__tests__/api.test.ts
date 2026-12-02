@@ -137,6 +137,21 @@ describe('SkillsApi', () => {
       expect(isSkillConflictError(refused(409, { detail: { currentUpdatedAt: 99, currentVersion: '1.0.3' } }))).toBe(true);
     });
 
+    it('reads the error apiClient actually rejects with', () => {
+      const rejected = (detail: unknown) =>
+        processError(
+          new AxiosError('Request failed', 'ERR_BAD_REQUEST', undefined, undefined, {
+            status: 409,
+            statusText: 'Conflict',
+            data: { detail },
+            headers: {},
+            config: {} as never,
+          }) as never,
+        );
+      expect(isSkillConflictError(rejected({ message: 'changed', currentUpdatedAt: 99 }))).toBe(true);
+      expect(isSkillConflictError(rejected("Skill 'pdf-extractor' already exists"))).toBe(false);
+    });
+
     it('ignores 409s from in-use deletes or name clashes', () => {
       expect(isSkillConflictError(refused(409, { error: { message: 'In use', details: { usedByAgents: [] } } }))).toBe(false);
       expect(isSkillConflictError(refused(409, { error: { message: 'Skill name is unavailable' } }))).toBe(false);

@@ -92,6 +92,14 @@ column content.projects.updated_at type=timestamp with time zone notnull=true id
 column content.projects.user_id type=content.oid24 notnull=true identity= generated= default=-
 column content.projects.version type=integer notnull=true identity= generated= default=0
 column content.projects.visibility type=text notnull=true identity= generated= default='private'::text
+column content.prompts.content type=text notnull=true identity= generated= default=-
+column content.prompts.created_at type=timestamp with time zone notnull=true identity= generated= default=-
+column content.prompts.created_by type=content.oid24 notnull=true identity= generated= default=-
+column content.prompts.id type=content.oid24 notnull=true identity= generated= default=-
+column content.prompts.org_id type=text notnull=true identity= generated= default=-
+column content.prompts.title type=text notnull=true identity= generated= default=-
+column content.prompts.updated_at type=timestamp with time zone notnull=true identity= generated= default=-
+column content.prompts.visibility type=text notnull=true identity= generated= default='private'::text
 column conversation.chat_messages.applied_filters type=jsonb notnull=false identity= generated= default=-
 column conversation.chat_messages.attachments type=jsonb notnull=true identity= generated= default='[]'::jsonb
 column conversation.chat_messages.citations type=jsonb notnull=true identity= generated= default='[]'::jsonb
@@ -1423,6 +1431,10 @@ constraint content.projects org_id_not_empty c def=86dc6958e5ad13c746af6a127e132
 constraint content.projects projects_chat_sharing_check c def=c4e99a58d6384655e3866fc5143e6d89
 constraint content.projects projects_pkey p def=655795516b9ce4f89b9340bd560bea63
 constraint content.projects projects_visibility_check c def=525fe83e109c4bdb816240aea354172a
+constraint content.prompts org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
+constraint content.prompts org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
+constraint content.prompts prompts_pkey p def=655795516b9ce4f89b9340bd560bea63
+constraint content.prompts prompts_visibility_check c def=525fe83e109c4bdb816240aea354172a
 constraint conversation.chat_messages chat_messages_message_type_check c def=799651887854c2809022870d3ae8b038
 constraint conversation.chat_messages chat_messages_org_id_id_key u def=5ef3b4120fdd7ab25636c8033ea499e9
 constraint conversation.chat_messages chat_messages_org_id_session_id_fkey f def=e3c271ecf50d61587b5401cb61923caf
@@ -2358,6 +2370,9 @@ index content.projects_by_owner on content.projects unique=false exclusion=false
 index content.projects_listing on content.projects unique=false exclusion=false valid=true def=cc4f0bcb27b311a5ac6446b71e43aa44
 index content.projects_org_visible on content.projects unique=false exclusion=false valid=true def=8daa63a4d0b3c374164bc9edae5e2b7f
 index content.projects_pkey on content.projects unique=true exclusion=false valid=true def=04834da7e2baaae39859e25b2da11435
+index content.prompts_by_creator on content.prompts unique=false exclusion=false valid=true def=49cbd2a782baf0484d2b4d0185cbbfff
+index content.prompts_pkey on content.prompts unique=true exclusion=false valid=true def=e2ebe6c53b5f0f31573cc5d587786889
+index content.prompts_published on content.prompts unique=false exclusion=false valid=true def=8713746d4494bf47a8e3276d6db17c94
 index conversation.chat_messages_attachment_records on conversation.chat_messages unique=false exclusion=false valid=true def=01b37b708aba3bb58471357a463acb69
 index conversation.chat_messages_content_trgm on conversation.chat_messages unique=false exclusion=false valid=true def=c0c702f06a1dc68cb013424aadb66757
 index conversation.chat_messages_org_id_id_key on conversation.chat_messages unique=true exclusion=false valid=true def=1e0c4e2d5fb905bc1c3794c5da91eca0
@@ -2918,6 +2933,10 @@ policy content.projects import_all cmd=* permissive=true roles=pipeshub_import u
 policy content.projects org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy content.projects org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy content.projects restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
+policy content.prompts backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy content.prompts import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy content.prompts org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
+policy content.prompts restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy conversation.chat_messages backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy conversation.chat_messages import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy conversation.chat_messages jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
@@ -3601,6 +3620,7 @@ policy retrieval.space_checks vetted_read cmd=r permissive=true roles=pipeshub_v
 rel content.documents kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel content.project_members kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel content.projects kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
+rel content.prompts kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel conversation.chat_messages kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel conversation.chat_session_members kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel conversation.chat_sessions kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
@@ -3817,6 +3837,16 @@ relacl content.projects pipeshub_node INSERT grantable=false
 relacl content.projects pipeshub_node SELECT grantable=false
 relacl content.projects pipeshub_node UPDATE grantable=false
 relacl content.projects pipeshub_restore INSERT grantable=false
+relacl content.prompts pipeshub_backup SELECT grantable=false
+relacl content.prompts pipeshub_import DELETE grantable=false
+relacl content.prompts pipeshub_import INSERT grantable=false
+relacl content.prompts pipeshub_import SELECT grantable=false
+relacl content.prompts pipeshub_import UPDATE grantable=false
+relacl content.prompts pipeshub_node DELETE grantable=false
+relacl content.prompts pipeshub_node INSERT grantable=false
+relacl content.prompts pipeshub_node SELECT grantable=false
+relacl content.prompts pipeshub_node UPDATE grantable=false
+relacl content.prompts pipeshub_restore INSERT grantable=false
 relacl conversation.chat_messages pipeshub_backup SELECT grantable=false
 relacl conversation.chat_messages pipeshub_import DELETE grantable=false
 relacl conversation.chat_messages pipeshub_import INSERT grantable=false
@@ -5522,6 +5552,7 @@ tablespace pg_global owner=<bootstrap-superuser>
 trigger content.documents docstore_change_log enabled=O function=platform.docstore_log_change()
 trigger content.project_members docstore_change_log enabled=O function=platform.docstore_log_change()
 trigger content.projects docstore_change_log enabled=O function=platform.docstore_log_change()
+trigger content.prompts docstore_change_log enabled=O function=platform.docstore_log_change()
 trigger conversation.chat_messages docstore_change_log enabled=O function=platform.docstore_log_change()
 trigger conversation.chat_session_members docstore_change_log enabled=O function=platform.docstore_log_change()
 trigger conversation.chat_sessions docstore_change_log enabled=O function=platform.docstore_log_change()
