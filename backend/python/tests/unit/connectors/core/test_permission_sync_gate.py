@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
@@ -17,6 +16,7 @@ import pytest
 
 from app.config.constants.arangodb import (
     AccessLimit,
+    AccessRule,
     AppStatus,
     CollectionNames,
     Connectors,
@@ -374,6 +374,22 @@ async def test_a_record_group_keeps_its_stored_grants_and_is_written() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_stored_record_group_keeps_its_access_rule() -> None:
+    proc, tx_store = _gate_processor(UNLICENSED)
+    tx_store.replace_edges_to = AsyncMock()
+    stored = RecordGroup(id="rg-1", external_group_id="g1", name="Space", group_type="CONFLUENCE_SPACES",
+                         connector_name=Connectors.CONFLUENCE, connector_id=CONNECTOR, access_rule=AccessRule.RESTRICTED)
+    tx_store.get_record_group_by_external_id = AsyncMock(return_value=stored)
+    group = RecordGroup(external_group_id="g1", name="Space", group_type="CONFLUENCE_SPACES",
+                        connector_name=Connectors.CONFLUENCE, connector_id=CONNECTOR)   # OPEN by default
+
+    await proc.on_new_record_groups([(group, [])])
+
+    written = tx_store.batch_upsert_record_groups.await_args.args[0][0]
+    assert written.access_rule is AccessRule.RESTRICTED, "an unlicensed sync does not open a restricted group"
+
+
+@pytest.mark.asyncio
 async def test_a_permission_update_moves_the_record_but_leaves_its_access() -> None:
     proc, tx_store = _gate_processor(UNLICENSED)
     tx_store.get_edges_from_node.return_value = [{"_to": "recordGroups/g1"}]
@@ -590,7 +606,8 @@ async def test_the_limit_stays_after_a_licensed_incremental_sync_and_lifts_after
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case", ["skipped_during_run", "incomplete", "wrote_nothing", "unlicensed_at_end", "sync_points_not_reset"],
+    "case",
+    ["skipped_during_run", "incomplete", "wrote_nothing", "unlicensed_at_end", "sync_points_not_reset", "access_kept"],
 )
 async def test_a_full_sync_that_may_not_have_rewritten_everything_keeps_the_limit(case: str) -> None:
     app = _app(limit=AccessLimit.CREATOR.value)
@@ -603,22 +620,24 @@ async def test_a_full_sync_that_may_not_have_rewritten_everything_keeps_the_limi
         coverage=FullSyncCoverage(complete=False) if case == "incomplete" else None,
         skip_during_run=case == "skipped_during_run",
     )
-    if case == "unlicensed_at_end":
-        original = connector.run_sync
+    original = connector.run_sync
+    ran: list[bool] = []
 
-        async def then_lapse() -> None:
-            await original()
+    async def run() -> None:
+        await original()
+        ran.append(True)
+        if case == "unlicensed_at_end":
             proc.config_service = _config(UNLICENSED)
+        if case == "access_kept":
+            connector.kept_unread_access = True   # a user whose access read failed kept their stored grants
 
-        connector.run_sync = then_lapse
+    connector.run_sync = run
+    await run_sync_task(
+        connector, CONNECTOR, gp, _LOG, start_status=AppStatus.FULL_SYNCING.value,
+        sync_points_reset=case != "sync_points_not_reset",
+    )
 
-    # An incomplete run may owe its retry; it never lifts either way.
-    with contextlib.suppress(Exception):
-        await run_sync_task(
-            connector, CONNECTOR, gp, _LOG, start_status=AppStatus.FULL_SYNCING.value,
-            sync_points_reset=case != "sync_points_not_reset",
-        )
-
+    assert ran == [True], "the connector's sync ran to its end"
     proc.clear_access_limit.assert_not_awaited()
 
 

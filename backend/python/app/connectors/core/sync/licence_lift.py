@@ -14,7 +14,7 @@ import functools
 import logging
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import AppStatus, CollectionNames, PermissionModel
+from app.config.constants.arangodb import AppStatus, CollectionNames
 from app.connectors.core.base.data_processor.permission_sync_gate import (
     LICENCE_MAX_AGE_SECONDS,
     gated,
@@ -124,9 +124,10 @@ async def limit_gated_connectors(
     graph_provider: IGraphDBProvider, data_store: DataStoreProvider, config_service: ConfigurationService,
     logger: logging.Logger,
 ) -> bool:
-    """When the licence lapses: limit every company-wide connector that copies access (``gated``) and is not limited
-    yet, by the rule a sync start applies (``limit_unlicensed``), so grants the source has since withdrawn stop
-    deciding access now rather than at the connector's next sync start. Returns whether every one was limited."""
+    """When the licence lapses: limit every company-wide connector that copies access (``gated``), by the rule a sync
+    start applies (``limit_unlicensed``), so grants the source has since withdrawn stop deciding access now rather than
+    at the connector's next sync start. One already limited has only its refreshes run again, so a retry after a
+    failed refresh completes it. Returns whether every one was limited."""
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
         DataSourceEntitiesProcessor,
     )
@@ -134,10 +135,7 @@ async def limit_gated_connectors(
     failed: list[str] = []
 
     async def _org(org_id: str) -> None:
-        apps = [
-            app for app in await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True) or []
-            if gated(app) and not (app.get("accessLimit") and app.get("permissionModel") == PermissionModel.APP_LEVEL.value)
-        ]
+        apps = [app for app in await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True) or [] if gated(app)]
         if not apps:
             return
         # Built only for the write and its refreshes, as the startup sweep does; never initialized, so it publishes nothing.
@@ -165,11 +163,11 @@ async def watch_licence(
     process was down, and on every change from unlicensed to licensed. Checks go on while a limited connector is
     still running or queued, or a pass or the licence read failed, so one whose full sync ends with the limit still set
     is queued again. On a change from licensed to unlicensed, with ``data_store``, it limits the gated connectors
-    (``limit_gated_connectors``), again on later checks until that pass succeeds; an install that starts unlicensed is
-    limited by the registry's startup sweep."""
+    (``limit_gated_connectors``), again on later checks until that pass succeeds. The first check counts as such a
+    change: the registry's startup sweep, which ran before this starts, may have read the licence still in force."""
     done = False
     tries: dict[str, int] = {}
-    was_licensed = False
+    was_licensed = True   # so an unlicensed first check runs one limiting pass
     lapse_owed = False
     while True:
         try:

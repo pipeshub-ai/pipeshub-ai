@@ -156,6 +156,14 @@ class TestTheCheckAtCreation:
         assert redis.held == {}
 
     @pytest.mark.asyncio
+    async def test_a_check_cancelled_midway_frees_the_lock(self, redis: _SharedRedis) -> None:
+        registry, graph_provider = _registry([])
+        graph_provider.get_org_apps.side_effect = asyncio.CancelledError()
+        with patch(_GATE, AsyncMock(return_value=False)), pytest.raises(asyncio.CancelledError):
+            await registry._hold_personal_connector_cap("Drive", "personal", "newcomer", "org-1")
+        assert redis.held == {}
+
+    @pytest.mark.asyncio
     async def test_a_failed_licence_read_refuses_the_create(self, redis: _SharedRedis) -> None:
         registry, graph_provider = _registry([])
         failed = AsyncMock(side_effect=RuntimeError("config store down"))

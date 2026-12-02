@@ -277,6 +277,8 @@ export function TeamDetailSidebar({
               );
               const isCurrentMemberUser = isSameAsCurrentUser(member);
               const canEditRole = isEditMode && !isCurrentMemberUser && !isPendingRemove;
+              const memberName =
+                member.userName?.trim() || member.userEmail?.trim() || member.userId || 'Unknown';
               return (
                 <Flex
                   align="center"
@@ -289,12 +291,7 @@ export function TeamDetailSidebar({
                 >
                   <Box style={{ flex: 1, minWidth: 0 }}>
                     <AvatarCell
-                      name={
-                        member.userName?.trim() ||
-                        member.userEmail?.trim() ||
-                        member.userId ||
-                        'Unknown'
-                      }
+                      name={memberName}
                       email={member.userEmail}
                       avatarSize={28}
                       isSelf={isCurrentMemberUser}
@@ -320,22 +317,28 @@ export function TeamDetailSidebar({
                       </Badge>
                     )}
                     {isEditMode && !isCurrentMemberUser && (
-                      <Text
+                      <Button
+                        variant="ghost"
                         size="1"
+                        color={isPendingRemove ? undefined : 'red'}
                         onClick={() => handleRemoveUser(member.userId)}
-                        style={{
-                          color: isPendingRemove
-                            ? 'var(--accent-11)'
-                            : 'var(--red-11)',
-                          cursor: 'pointer',
-                          fontWeight: 500,
-                          paddingLeft: 4,
-                        }}
+                        aria-label={
+                          isPendingRemove
+                            ? t('workspace.teams.edit.undoRemoveAria', {
+                                name: memberName,
+                                defaultValue: 'Undo removing {{name}}',
+                              })
+                            : t('workspace.teams.edit.removeAria', {
+                                name: memberName,
+                                defaultValue: 'Remove {{name}}',
+                              })
+                        }
+                        style={{ fontWeight: 500, cursor: 'pointer' }}
                       >
                         {isPendingRemove
                           ? t('workspace.teams.edit.undo', 'Undo')
                           : t('workspace.teams.edit.remove', 'Remove')}
-                      </Text>
+                      </Button>
                     )}
                   </Flex>
                 </Flex>

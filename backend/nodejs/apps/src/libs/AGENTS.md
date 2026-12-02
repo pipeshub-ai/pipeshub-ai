@@ -32,7 +32,7 @@ flowchart LR
 | `errors/reader-friendly.ts` | `markClientSafe`, `isClientSafeError`, `READER_WRITTEN_MESSAGES`, `serverFailureMessage`, `keepDeliberateWording` |
 | `errors/*.errors.ts` (Kafka, Redis, etcd, database, storage, …) | Infrastructure errors: `BaseError`s, not `HttpError`s, so the error middleware replaces their text on a 5xx |
 | `http/upstream-call.ts` | `upstreamFetch`, `checkUpstreamUrl`, `installUpstreamLogging`, `upstreamTarget`, the `upstream.call.end` line |
-| `http/retry-policy.ts` | `RETRY_POLICY` for the default axios instance |
+| `http/retry-policy.ts` | `RETRY_POLICY` for the default axios instance, and `isSafeMethod`, the methods a service command resends |
 | `commands/command.interface.ts` | `BaseCommand`: `buildUrl` (checks the URL), `sanitizeHeaders` (adds the request id), `fetchWithRetry` |
 | `utils/error-class.ts` | `classifyError`, `levelFor`: the class and level of a failure |
 
@@ -66,7 +66,7 @@ flowchart LR
 
 **The default axios instance retries reads only.** `RETRY_POLICY` retries GET, HEAD and OPTIONS (`isSafeRequestError`) up to 3 times with exponential backoff. It never retries a write, a call we cancelled, a timeout, or a 4xx other than a 429; a 429 is retried only when its `Retry-After` is 5 seconds or less. A replayed PUT writes a second revision and a replayed DELETE answers 404 for a delete that worked. `index.ts` is the only file allowed to install retries; `retry-policy.test.ts` fails when any other file under `src/` imports axios-retry's default export.
 
-**A service command's `fetchWithRetry` retries any attempt that threw, whatever the method.** `fetch` throws only when no answer came, so a write whose connection dropped can be sent again. It stops on an abort and on a refused URL. A command class whose call must not repeat passes `fetchWithRetry` a `shouldRetry` predicate, as `ConnectorServiceCommand` does for timeouts; a caller cannot set one.
+**A service command resends a read, and a write only when its connection was refused.** `fetch` throws only when no answer came, and a write may already be applied by then. So `fetchWithRetry` resends an attempt that threw only when the command's `method` is GET, HEAD or OPTIONS (`isSafeMethod`, the list `RETRY_POLICY` uses), or when the connection was refused (`ECONNREFUSED`: nothing was sent). A write whose connection dropped is sent once, and its error reaches the caller. A command class's own `shouldRetry` predicate can only narrow this: `ConnectorServiceCommand` skips timeouts, and `AIServiceCommand.executeStream` retries only a refused connection. A caller cannot set one. It stops on an abort and on a URL `checkUpstreamUrl` refuses. Tested in `command.write-retry.test.ts` and `command.interface.test.ts` ("which methods are resent").
 
 ## Decisions
 
@@ -77,6 +77,7 @@ flowchart LR
 - **Service calls go only to registered bases** (#6192). `upstreamFetch` used to pass any URL to `fetch`, and `buildUrl` checked only the scheme and credentials. One check (`checkUpstreamUrl`) now covers commands and raw callers, and a command is refused before its retry loop instead of being retried.
 - **A refused minted credential is a 502, marked at the call site.** Only the call site knows which credential it sent, so it passes `{ credential: 'service' }`. Rejected: marking the command or the token (the mapper never sees either), guessing from the answer's text, and making every 401/403 a 502 unless marked (about 190 calls send the caller's own bearer, and a missed one would hide a real expired session).
 - **The default instance retries reads only** (#6290). Retrying every method resent writes the upstream had already applied.
+- **Service commands resend reads, and writes only when the connection was refused** (#7058). `fetchWithRetry` retried every method, so a write whose answer was lost was applied again. A refused connection is still retried, because nothing was sent.
 
 ## Changing this code
 
@@ -88,8 +89,8 @@ flowchart LR
 - [ ] On failure, `next(handleBackendError(error, '<what PipesHub tried to do>'))`, with no log line of your own.
 - [ ] A call that sends a token Node minted, not the caller's bearer, passes `{ credential: 'service' }` to the first `handleBackendError` that sees its non-2xx answer (not `handleConnectorResponse`, which maps without it; a mapped error passes through unchanged).
 - [ ] Check the returned `statusCode` before you answer success: `execute()` resolves on a non-2xx, it does not throw. In `modules/` that is `handleConnectorResponse`; elsewhere throw `handleBackendError(...)` on a non-2xx.
-- [ ] A write that must not be repeated passes `retries: 1` (`ConnectorServiceCommand`, or `executeConnectorCommand(..., { retries: 1 })`); it applies to `execute()` only. There a timeout is not retried, but a dropped connection is, up to three attempts by default; `executeStream()` makes up to three attempts and retries a timeout too.
-- [ ] On `AIServiceCommand` the same write passes `maxAttempts: 1`; it has no `retries`, and its default is three attempts for both `execute()` and `executeStream()`.
+- [ ] A write is never resent after a dropped connection, only after a refused one. A write that must not be resent even then passes `retries: 1` (`ConnectorServiceCommand`, or `executeConnectorCommand(..., { retries: 1 })`); it applies to `execute()` only. A read gets up to three attempts by default; `execute()` does not retry its timeout, and `executeStream()` does.
+- [ ] On `AIServiceCommand` the same write passes `maxAttempts: 1`; it has no `retries`. Its default is three attempts for both `execute()` and `executeStream()`, which a write gets only when its connection was refused.
 
 ### Adding a call to a third party
 
@@ -133,8 +134,9 @@ npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --grep 'a 500 never repea
 | `errors/no-caught-text-in-5xx.test.ts` | No `InternalServerError` built from caught or upstream text anywhere in `src/` |
 | `http/upstream-call.test.ts` | One line per attempt, registered destinations, redirects, the axios adapter |
 | `http/upstream-call.flow.test.ts` | What a request logs about its upstream call |
-| `http/retry-policy.test.ts` | Reads only, which failures retry, installed only in `index.ts` |
-| `commands/command.interface.test.ts` | `fetchWithRetry` and `buildUrl` |
+| `http/retry-policy.test.ts` | Reads only, which failures retry, installed only in `index.ts`; `isSafeMethod` and its match with axios-retry's list |
+| `commands/command.interface.test.ts` | `fetchWithRetry` (which methods are resent) and `buildUrl` |
+| `commands/command.write-retry.test.ts` | Every command sends a write once when its connection drops, and resends a read, against a real socket |
 
 ## Keeping this file true
 
