@@ -39,7 +39,7 @@ async function signIn(page: Page, who: { email: string; password: string }): Pro
   await loginViaUI(page, who.email, who.password);
 }
 
-const composer = (page: Page) => page.locator('textarea').last();
+const composer = (page: Page) => page.getByTestId('chat-composer').last();
 const plusButton = (page: Page) => page.getByRole('button', { name: /^Attach files and capabilities/ }).first();
 /** Why `/repo` is greyed: on its menu row, or under the composer once the name is typed whole. */
 const slashReason = (page: Page) => page.getByTestId('slash-command-reason').or(page.getByTestId('slash-command-problem')).first();

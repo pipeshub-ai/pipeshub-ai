@@ -33,7 +33,9 @@ export class UnauthorizedError extends HttpError {
 /**
  * A 401 for a credential the request submitted (a sign-in code, a password, a
  * CAPTCHA, an identity-provider token) that is wrong, expired or already used.
- * Answered like any 401; logged as bad_request, since no session expired.
+ * Answered like any 401; logged as bad_request, since no session expired. On a
+ * route the caller is already signed in to, refuse the field with a
+ * BadRequestError instead: a 401 there reads as the session ending.
  */
 export class WrongCredentialError extends UnauthorizedError {}
 export class GoneError extends HttpError {

@@ -24,7 +24,9 @@ info:
 
     **OAuth scopes.** On an operation whose `security` names `oauth2` scopes, an OAuth access token holding none of them gets `403 HTTP_FORBIDDEN` ("Insufficient scope. Required: ...") right after authentication. Session tokens are never scope-checked.
 
-    **Uploads.** A `multipart/form-data` upload past one of its route's limits (a file too large, too many files, form fields or parts, or the whole request over its byte cap) is answered `413 HTTP_PAYLOAD_TOO_LARGE`, and one that cannot be read (cut short, without a boundary, or a file under a part name the route does not expect) `400 HTTP_BAD_REQUEST`. Both are refused while the body is read, before the route's handler runs. The agent-harness workspace upload (`POST .../workspace/files` on a conversation or agent conversation) keeps its own mapping: a file too large or too many files is `413` with code `WORKSPACE_TOO_LARGE`, and every other refused limit (form fields or parts) is `400 HTTP_BAD_REQUEST`.
+    **Uploads.** A `multipart/form-data` upload past one of its route's limits (a file too large, too many files, form fields or parts, or the whole request over its byte cap) is answered `413 HTTP_PAYLOAD_TOO_LARGE`, and one that cannot be read (cut short, without a boundary, or a file under a part name the route does not expect) `400 HTTP_BAD_REQUEST`. Both are refused while the body is read, before the route's handler runs. The agent-harness workspace upload (`POST .../workspace/files` on a conversation or agent conversation) answers the same statuses, with its own code for a limit: `413 HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`.
+
+    **Store outages.** Any operation served by the Python services (connectors, search, chat, agents, records, teams) may answer `503` with a `Retry-After` header when a store or service it depends on could not answer, even where the operation lists no `503`. The body carries a "briefly unavailable, please try again" message, not the operation's own words (a service's `5xx` wording is shown only from the gateway's allowlist). A failure of ours is not answered `503`, and neither is a write the service knows partly took effect, such as a connector created without its settings: the service answers `500`, which the gateway relays as `502` with its generic sentence (see Relayed failures). Before sending such a write again, check whether it took effect. A `503` after a write can also follow a partial one: a connector create that saved its OAuth app before the outage rolls the connector back but keeps the app, so check the OAuth app list before you create again.
 
     **No such route.** A method and path that no route handles get Express's own `404` page, `text/html`, reading `Cannot <METHOD> <path>`. Such pairs are not listed as operations.
 
@@ -6112,8 +6114,9 @@ components:
           description: |
             Present only when `success` is false. Either the provider's own error code
             (when the `error` query parameter was sent) or one of `missing_params`,
-            `invalid_state`, `expired_state`, `caller_mismatch`, `instance_not_found`, `client_config_changed`,
-            `token_exchange_failed`.
+            `invalid_state`, `expired_state`, `caller_mismatch`, `agent_access_revoked`, `instance_not_found`,
+            `server_changed` (the server's connection settings changed, or the server was removed, while the
+            sign-in was in progress), `client_config_changed`, `token_exchange_failed`, `credentials_not_saved`.
           example: invalid_state
         errorMessage:
           type: string
@@ -6263,6 +6266,13 @@ components:
                 names its quota: `active_runs_user`, `active_runs_org`, `admission_rate_user` or
                 `admission_rate_org`). Present only for such a refusal; `code` still names the HTTP class.
               example: mcp_manifest_stale
+            reason:
+              type: string
+              maxLength: 300
+              description: |
+                The reason another service gave in words (for a failed AI-model check, the provider's or gateway's own
+                message), already masked where it was made. Present only for a refusal, a provider failure or a timeout that carries one; capped
+                at 300 characters.
             fieldErrors:
               type: array
               description: |
@@ -30612,15 +30622,23 @@ components:
   responses:
     StoreUnavailable:
       description: >-
-        The database could not answer just now (the graph store, or the config store on a read, lost its connection,
-        timed out or is restarting); nothing is wrong with the request, and nothing was changed. Retry after
-        `Retry-After` seconds.
+        A store or service PipesHub depends on could not answer just now (the graph store, the config store or the
+        event bus lost its connection, timed out or is restarting); nothing is wrong with the request. Retry after
+        `Retry-After` seconds. For a write, check whether it took effect before you send a create again.
         It is never sent for a connector, setting or app that really is missing, which keeps its own answer.
       headers:
         Retry-After:
           description: Seconds to wait before retrying (5).
           schema:
             type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PerUserNoEmail:
+      description: >-
+        The caller's account has no email address, and per-user connectors need one (a per-user sync gives
+        access by email). An admin adds it; nothing in the request can change it.
       content:
         application/json:
           schema:
@@ -36572,10 +36590,24 @@ paths:
         '500':
           description: |
             Internal server error. Also returned when the token's `userId` is not a valid
-            ObjectId; when the graph user's email could not be updated (the email in MongoDB is
-            already changed, and opening the link again retries).
+            ObjectId.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The graph user's email could not be updated: the connectors service failed, or refused the
+            credential PipesHub used for the update (`HTTP_BAD_GATEWAY`, "Something went wrong while
+            PipesHub tried to finish changing your email address. ..."). The email in MongoDB is already
+            changed, and the user-updated event that carries it to the graph was still published. Opening
+            the link again does not retry: it is refused as already used (`401`, "Password reset link
+            expired, please request for a new link"). Asking again for the same address answers
+            `emailChangeMailStatus: notNeeded` and sends no link, so there is nothing for the user to redo.
+            If the graph still shows the old address, the next update of the user's profile (name or
+            designation) publishes the address again.
           content:
             application/json:
               schema:
@@ -36957,6 +36989,8 @@ paths:
             - New password does not meet strength requirements (min 8 chars, uppercase, lowercase, number, special character, at most 72 bytes)
             - Old and new password are the same (hash comparison against stored password)
             - Account is blocked due to too many incorrect login attempts
+            - Current password is incorrect ("Current password is incorrect.")
+            - Invalid CAPTCHA verification, when Turnstile is configured ("Invalid CAPTCHA verification. Please try again.")
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -36969,8 +37003,6 @@ paths:
             - No bearer token, or one that is not valid: not a JWT, signed with another key,
               expired, revoked, or from a session that has ended (signed out, password or role
               changed, account disabled or removed)
-            - Current password is incorrect
-            - Invalid CAPTCHA verification (when Turnstile is configured)
           content:
             application/json:
               schema:
@@ -39372,8 +39404,8 @@ paths:
         **Controller behavior:**
 
         - Throws `400` if `id` param is missing.
-        - Throws `401` if `req.user` is missing.
-        - Throws `401` (`UnauthorizedError`) if the target user is not found in the DB.
+        - Throws `404` if `req.user` is missing.
+        - Throws `404` ("User not found") if the target user is not in the caller's organization.
         - Throws `400` if the user has already logged in (`hasLoggedIn: true`).
         - Throws `500` if auth methods fetch or email sending fails.
 
@@ -39423,7 +39455,6 @@ paths:
             Unauthorized. Possible reasons:
 
             - Missing or invalid bearer token
-            - Target user not found in DB (controller throws `UnauthorizedError`)
           content:
             application/json:
               schema:
@@ -39434,6 +39465,7 @@ paths:
 
             - SMTP configuration missing fields (`smtpConfigCheck`)
             - Requester missing from the token context (controller)
+            - The target user is not in the caller's organization ("User not found")
             - Organization not found (`accountTypeCheck`)
           content:
             application/json:
@@ -47500,7 +47532,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable - Connector service is unreachable
+          description: |
+            Service unavailable - Connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -47675,7 +47715,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable — connector service is unreachable
+          description: |
+            Service unavailable — connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -47768,7 +47816,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable — connector service is unreachable
+          description: |
+            Service unavailable — connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -47917,7 +47973,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable — connector service is unreachable
+          description: |
+            Service unavailable — connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -48016,7 +48080,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable — connector service is unreachable
+          description: |
+            Service unavailable — connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -48168,9 +48240,11 @@ paths:
         **Updating file content:**
 
         Include a new file in a multipart request to replace the existing content. The file
-        extension must match the original: a file with another extension is answered `500`,
-        not `400`. When a file is sent, `recordName` is ignored and the record is named after
-        the file (without its extension).
+        extension must match the original: a file with another extension is answered `400`
+        with storage's sentence. When a file is sent, `recordName` is ignored and the record
+        is named after the file (without its extension). When storage refuses the new file,
+        the record is left as it was. A file within this route's limit but over storage's own is
+        answered `413` by storage after the handler runs, with storage's sentence.
 
         **Side effects:**
 
@@ -48246,6 +48320,8 @@ paths:
             - A file sent under a field name other than `file`
             - `recordId` holds a character that cannot stand in a URL path segment
               (`/`, `\`, `?`, `#`, `%`, a control character) or is `.` or `..` (`HTTP_BAD_REQUEST`)
+            - The replacement file's extension differs from the stored file's, or the stored document
+              cannot be versioned (`HTTP_BAD_REQUEST`, storage's sentence)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -48277,9 +48353,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            Internal server error while updating record. Also returned when the replacement
-            file's extension differs from the stored file's: storage refuses the upload and the
-            failure is reported as `HTTP_INTERNAL_SERVER_ERROR` ("...tried to save this file...").
+            Internal server error while updating record, including storage refusing PipesHub's own
+            service token for the new file (`HTTP_INTERNAL_SERVER_ERROR`, "...tried to save this file...").
 
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
@@ -48287,8 +48362,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          $ref: '#/components/responses/UpstreamFailure'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector or storage service unavailable or connection refused, or storage busy
+            (`Retry-After` sent when storage sent one).
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5 for a database outage; storage's own value when storage sent one).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -48296,6 +48382,8 @@ paths:
         '409':
           description: |
             Another file with the new name already exists in the same folder
+
+            The stored file for this record is missing (`HTTP_CONFLICT`, "The stored file for this record is missing. Delete this record and upload the file again."): delete the record and upload the file again.
 
             The knowledge base is being deleted (`error.code` is `HTTP_KB_BEING_DELETED`): it can no longer be changed. Reads still work and show `status: DELETING`; retry the delete instead.
           content:
@@ -48506,7 +48594,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -48581,7 +48677,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -48720,7 +48824,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -49443,7 +49555,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -49545,6 +49665,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
 
   # -------------------- Upload Endpoints --------------------
   /knowledgeBase/{kbId}/upload:
@@ -49777,6 +49899,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /knowledgeBase/limits:
     get:
       tags:
@@ -50376,7 +50500,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -50533,7 +50665,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable - Connector service is unreachable
+          description: |
+            Service unavailable - Connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -50625,7 +50765,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable — connector service is unreachable
+          description: |
+            Service unavailable — connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -50768,7 +50916,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable — connector service is unreachable
+          description: |
+            Service unavailable — connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -50912,7 +51068,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable — connector service is unreachable
+          description: |
+            Service unavailable — connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -54639,6 +54803,15 @@ paths:
             Internal server error while deleting the conversation.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            A PipesHub service failed while cleaning up the conversation's files, or refused the credential
+            PipesHub used for that cleanup (`HTTP_BAD_GATEWAY`, a sentence naming what PipesHub tried to do). The
+            conversation is not deleted; retry.
           content:
             application/json:
               schema:
@@ -60085,7 +60258,8 @@ paths:
         '400':
           description: |
             Validation failed for one or more query params (`VALIDATION_ERROR`), or
-            `search` carries markup (`HTTP_BAD_REQUEST`).
+            `search` carries markup (`HTTP_BAD_REQUEST`). A `400` from the query service
+            (for example "User email is missing") keeps its status and its words.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -60099,17 +60273,49 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The OAuth access token lacks the `agent:read` scope (`HTTP_FORBIDDEN`).
+          description: |
+            The OAuth access token lacks the `agent:read` scope (`HTTP_FORBIDDEN`). A `403`
+            from the query service keeps its status and its words.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            Unexpected gateway failure. When the AI backend
-            answers with an error, the route still answers `200` with an empty list.
+            Unexpected gateway failure. A person the query service does not hold yet
+            (it answers `404`, for example right after the first sign-in) is answered
+            `200` with an empty list, not an error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          $ref: '#/components/responses/UpstreamFailure'
+        '503':
+          description: |
+            The query service could not be reached, or it answered `503` because it or a store
+            behind it is busy or restarting; nothing is wrong with the request. Try again
+            (`Retry-After` is passed on when the query service sent one).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying; sent only when the query service sent one.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            The query service did not answer in time, or it answered `504`. Try again
+            (`Retry-After` is passed on when the query service sent one).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying; sent only when the query service sent one.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -60567,6 +60773,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     post:
       tags:
         - Agents
@@ -60606,6 +60814,8 @@ paths:
         '403': { description: "The caller cannot edit the agent, or the token lacks agent:write" }
         '404': { description: "No such agent, or the caller cannot read it" }
         '409': { description: Another version was published at the same moment; try again }
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /agents/{agentKey}/versions/{version}:
     get:
       tags:
@@ -60635,6 +60845,8 @@ paths:
         '401': { description: Not authenticated }
         '403': { description: The token lacks agent:read }
         '404': { description: "No such agent or version, or the caller cannot read the agent" }
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /agents/{agentKey}/versions/{version}/rollback:
     post:
       tags:
@@ -60679,6 +60891,8 @@ paths:
         '404': { description: "No such agent or version, or the caller cannot read the agent" }
         '409': { description: Another version was published at the same moment; try again }
         '500': { description: The draft could not be written; the live version is unchanged. Try again }
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /agents/{agentKey}/export:
     get:
       tags:
@@ -60715,6 +60929,8 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
         '422': { description: The agent's stored settings cannot be expressed in the document }
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /agents/import:
     post:
       tags:
@@ -63047,6 +63263,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            A PipesHub service failed while cleaning up the conversation's files, or refused the credential
+            PipesHub used for that cleanup (`HTTP_BAD_GATEWAY`, a sentence naming what PipesHub tried to do). The
+            conversation is not deleted; retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
     get:
       tags:
         - Agents
@@ -63673,6 +63898,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /connectors/registry/{connectorType}/schema:
     get:
       tags:
@@ -63757,6 +63984,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /connectors/registry/{connectorType}/test-connection:
     post:
       tags:
@@ -64117,6 +64346,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     post:
       tags:
         - Connector Instances
@@ -64336,6 +64567,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /connectors/inactive:
     get:
       tags:
@@ -64387,6 +64620,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /connectors/configured:
     get:
       tags:
@@ -64522,6 +64757,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /connectors/agents/active:
     get:
       tags:
@@ -64638,6 +64875,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /connectors/{connectorId}:
     get:
       tags:
@@ -65257,6 +65496,17 @@ paths:
                             invited:
                               type: boolean
                               description: True when an admin has asked the caller to connect.
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
+        '404':
+          description: |-
+            The caller has no PipesHub user record (`User not found.`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /connectors/{connectorId}/user-access:
     parameters:
       - name: connectorId
@@ -65286,8 +65536,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConnectorUserConnectionStatus'
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: No per-user connector with this ID in the caller's organization
+          description: |-
+            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -65334,8 +65587,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: No per-user connector with this ID in the caller's organization
+          description: |-
+            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -65375,8 +65631,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConnectorUserConnectionStatus'
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: No per-user connector with this ID in the caller's organization
+          description: |-
+            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -65424,8 +65683,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: No per-user connector with this ID in the caller's organization
+          description: |-
+            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -65673,8 +65935,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: Not an admin, or no per-user connector with this ID in the caller's organization
+          description: |-
+            Not an admin, or no per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -65719,8 +65984,11 @@ paths:
                 properties:
                   optedOut:
                     type: boolean
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: No per-user connector with this ID in the caller's organization
+          description: |-
+            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -67333,6 +67601,12 @@ paths:
             with the name the new app would take already exists in the organization. For
             a name collision, send a different <code>auth.oauthInstanceName</code>, or name
             the app to update in <code>auth.oauthConfigId</code>.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: "`auth.authType` or `authType` is not text (`authType must be text.`)."
           content:
             application/json:
               schema:
@@ -69787,6 +70061,7 @@ paths:
           description: |-
             No agent with this key that the caller can see (`Agent not found.`); an agent the caller
             has no access to answers the same.
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -69898,6 +70173,7 @@ paths:
           description: |-
             No agent with this key that the caller can see (`Agent not found.`), or no instance with
             this id in the caller's organization.
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -70003,6 +70279,7 @@ paths:
             No agent with this key that the caller can see (`Agent not found.`), no instance with
             this id in the caller's organization, or the agent has saved no credentials for it (`No existing
             credentials found for this instance. Please authenticate first.`).
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -70079,6 +70356,7 @@ paths:
         '404':
           description: |-
             No agent with this key that the caller can see (`Agent not found.`).
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -70170,6 +70448,7 @@ paths:
           description: |-
             No agent with this key that the caller can see (`Agent not found.`), or no instance with
             this id in the caller's organization.
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -70284,6 +70563,7 @@ paths:
           description: |-
             No agent with this key that the caller can see (`Agent not found.`), or no instance with
             this id in the caller's organization.
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -70742,8 +71022,8 @@ paths:
                     description: Users whose saved authentication was cleared because the OAuth configuration changed.
         '400':
           description: |
-            `authConfig` is not an object on a non-OAuth or personal instance (`HTTP_BAD_REQUEST`,
-            `authConfig must be an object`). On a personal instance, `authConfig` holds a field the toolset
+            The body is not a JSON object (`The request body must be a JSON object.`), or `authConfig` is
+            not an object (`HTTP_BAD_REQUEST`, `authConfig must be an object`). On a personal instance, `authConfig` holds a field the toolset
             does not declare for setup (`Unexpected settings for this action: ...`), leaves an `OAUTH` one
             without `clientId` or `clientSecret`, or holds an address that is not public or a URL that is
             not http(s). The path id contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or
@@ -70793,12 +71073,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            A text field has another type: `instanceName`, or on an organization OAuth instance `baseUrl` or
+            `oauthConfigId` (for example `instanceName must be text.`). A `null` text field is read as absent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            A field has the wrong type: the body is not a JSON object, `instanceName` is not text, or on an
-            organization OAuth instance `baseUrl` or `oauthConfigId` is not text or `authConfig` is not an object (the
-            handler fails and Node answers `HTTP_INTERNAL_SERVER_ERROR`). Also when new `authConfig` values
-            could not be saved to the OAuth configuration or the instance could not be saved.
+            New `authConfig` values could not be saved to the OAuth configuration, or the instance could not be saved.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -70833,7 +71118,11 @@ paths:
         Delete a toolset instance: an organization one by an administrator, the caller's own personal
         one by its owner (whatever their role). Every credential record stored for it goes with it
         (those of users, those of agents, and pending OAuth flows), and so do its tool approval rules.
-        Refused while an agent uses the instance. A linked OAuth configuration is kept.
+        Refused while an agent uses the instance. A linked OAuth configuration is kept. The delete answers
+        success only once every credential record it listed for the instance is gone; with
+        `CONTROL_PLANE_CREDENTIALS` on, every credential binding on the instance is also revoked. For an
+        organization instance, a sign-in saved after that listing and before the instance list is saved can
+        remain.
       operationId: deleteToolsetInstance
       security:
         - bearerAuth: []
@@ -70911,7 +71200,10 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            The agent-usage check or the store could not be read or written.
+            The agent-usage check failed, or the store failed in a way that is not an outage; the instance
+            normally stays. For an organization instance, if the list save went through but was not confirmed
+            and another write changed the list before the confirming read, the instance may already be gone, and
+            the same delete then answers `404`.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -70920,9 +71212,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |-
-            Administrators only: the store holding the instance list did not answer while it was read or
-            re-read for the write, so the instance stays, with its users' sign-ins and its rules, and no other
-            instance is changed. Safe to retry after the `Retry-After` seconds.
+            The store did not answer, or did not confirm that a stored sign-in was deleted (with
+            `CONTROL_PLANE_CREDENTIALS` on: the credential service did not confirm the revoke). The instance
+            normally stays, listed, with its tool rules, and no other instance is changed; some of its sign-ins may
+            already be gone. Send the same delete again after the `Retry-After` seconds. A list save that went
+            through but was not confirmed is checked with a fresh read and answered as a success. When that read
+            also fails (503), or finds the list already changed by another write (500), the instance can already be
+            gone; the same delete then answers `404` and its tool rules may remain.
             Also sent, with `Retry-After`, when the config store could not answer a read the request depends on (the
             instance list, the caller's personal instance, an OAuth app list or a sign-in); a toolset or app that really
             is missing keeps its own answer.
@@ -71892,8 +72188,9 @@ paths:
                     description: Users, across every instance using this configuration, whose saved authentication was cleared.
         '400':
           description: |
-            A Salesforce `loginUrl` is not an https address on salesforce.com (`HTTP_BAD_REQUEST`). The
-            path values contain `/`, `\`, `?`, `#`, `%` or a control character, or are `.` or `..`
+            The body is not a JSON object (`The request body must be a JSON object.`), `authConfig` is not
+            an object (`authConfig must be an object`), or a Salesforce `loginUrl` is not an https address on
+            salesforce.com (`HTTP_BAD_REQUEST`). The path values contain `/`, `\`, `?`, `#`, `%` or a control character, or are `.` or `..`
             (`HTTP_BAD_REQUEST`, answered before the token check).
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -71927,10 +72224,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: "`baseUrl` is not text (`baseUrl must be text.`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            A field has the wrong type: the body is not a JSON object, `authConfig` is not an object, or
-            `baseUrl` is not text (the handler fails and Node answers `HTTP_INTERNAL_SERVER_ERROR`).
+            Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -74056,7 +74358,11 @@ paths:
       description: |
         Exchanges the authorization code. The state is single-use and bound to the session
         that started the authorization. Failures are a 200 with `success: false`, so the popup
-        can show them.
+        can show them. A sign-in is not saved when the server's connection settings changed, or
+        the server was removed, while it was in progress. Two limits: a change saved at the same
+        moment as the sign-in can go unnoticed, because the configuration store has no
+        compare-and-set; and a sign-in started before this check existed records no settings, so
+        only a change made after the callback first reads the server is caught.
       operationId: handleMcpOAuthCallback
       security:
         - bearerAuth: []
@@ -74173,7 +74479,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent not found
+          description: |-
+            Agent not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -74254,7 +74561,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent or instance not found
+          description: |-
+            Agent or instance not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -74339,7 +74647,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent or instance not found
+          description: |-
+            Agent or instance not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -74412,7 +74721,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent or instance not found
+          description: |-
+            Agent or instance not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -74495,7 +74805,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent or instance not found
+          description: |-
+            Agent or instance not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -74576,7 +74887,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent or instance not found
+          description: |-
+            Agent or instance not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -75891,9 +76203,7 @@ paths:
             type: string
         - name: status
           in: query
-          description: |
-            Lifecycle status to filter by. A value outside the enum is not validated: the
-            handler's conversion to the status enum raises and the call answers `500`.
+          description: Lifecycle status to filter by. An empty value means no filter; a value outside the enum answers `422`.
           schema:
             type: string
             enum: [active, draft, deprecated, candidate, disabled]
@@ -75901,7 +76211,7 @@ paths:
           in: query
           description: |
             Origin to filter by. `agent_created` is a skill promoted from a learning-loop
-            candidate. A value outside the enum is not validated and answers `500`.
+            candidate. An empty value means no filter; a value outside the enum answers `422`.
           schema:
             type: string
             enum: [builtin, manual, imported, agent_created]
@@ -75951,11 +76261,15 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/SkillsServiceError'
+        '422':
+          description: "`status` or `source` is not one of its values (relayed from the skills service)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillsValidationError'
         '500':
           description: |
-            Internal server error. Returned with the skills service's `{"detail": "Internal server error"}`
-            body when `status` or `source` is a value outside its enum (API bug: the filter is not
-            validated before it is converted).
+            Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -77182,7 +77496,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/SkillOperationStatus'
         '400':
-          description: "`old_string` was not found exactly once in the body, or `If-Match` is not an integer timestamp (relayed from the skills service); or the `name` path segment contains characters that are not allowed in an ID (standard envelope)."
+          description: "`old_string` was not found exactly once in the body, the patched body breaks the skill format (for example it is left empty), or `If-Match` is not an integer timestamp (relayed from the skills service); or the `name` path segment contains characters that are not allowed in an ID (standard envelope)."
           content:
             application/json:
               schema:
@@ -77210,11 +77524,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/SkillsServiceError'
         '409':
-          description: "`If-Match` no longer matches the skill's `updatedAt`"
+          description: "`If-Match` no longer matches the skill's `updatedAt` (`SkillEditConflictError`), or the skills service refused the change in the skill's current state (`SkillsServiceError`)"
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SkillEditConflictError'
+                oneOf:
+                  - $ref: '#/components/schemas/SkillEditConflictError'
+                  - $ref: '#/components/schemas/SkillsServiceError'
         '422':
           description: The request body failed validation in the skills service
           content:
@@ -77367,11 +77683,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/SkillOperationStatus'
         '400':
-          description: "The `name` path segment contains characters that are not allowed in an ID"
+          description: "The deprecated skill would break the skill format (relayed from the skills service), or the `name` path segment contains characters that are not allowed in an ID (standard envelope)"
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/SkillsServiceError'
         '401':
           description: Missing, malformed or expired bearer token
           content:
@@ -83564,13 +83882,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The bot named an organisation this server does not serve for it
+          description: The bot named an organisation this server does not serve for it; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
-          description: The scoped token was missing, invalid, or did not include slack-bot:verify; or this edition serves more than one organization
+          description: The scoped token was missing, invalid, or did not include slack-bot:verify
           content:
             application/json:
               schema:
@@ -83652,7 +83970,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: A service account, or an account that cannot be linked, is signed in; or the link was sent by another organisation's bot (`HTTP_SLACK_LINK_OTHER_ORG`)
+          description: A service account, or an account that cannot be linked, is signed in; or the link was sent by another organisation's bot (`HTTP_SLACK_LINK_OTHER_ORG`); or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
@@ -83717,7 +84035,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: A service account, or an account that cannot be linked, is signed in; or the link was sent by another organisation's bot (`HTTP_SLACK_LINK_OTHER_ORG`)
+          description: A service account, or an account that cannot be linked, is signed in; or the link was sent by another organisation's bot (`HTTP_SLACK_LINK_OTHER_ORG`); or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
@@ -83777,7 +84095,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Forbidden - Admin access required
+          description: Forbidden - Admin access required; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
@@ -83827,7 +84145,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Forbidden - Admin access required
+          description: Forbidden - Admin access required; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
@@ -84208,8 +84526,11 @@ paths:
       summary: Create AI models configuration
       description: |
         Replace the organization's whole AI models configuration. The `llm` and `embedding`
-        entries are health-checked through the query service first; a failing check answers
-        500 and nothing is stored. On success every entry gets a new `modelKey` and the
+        entries are health-checked through the query service first. A failing check answers
+        with the reason the model provider or gateway gave and nothing is stored: `400` when the
+        provider or gateway refused the settings or the call (a wrong key, an unknown model, a spent
+        usage budget), `502` when the provider failed, `503` when the model service is unavailable
+        and `504` when it did not answer in time; any other failure of the check is a `500`. On success every entry gets a new `modelKey` and the
         "LLM configured" / "embedding model configured" events are published.
       operationId: createAIModelsConfig
       security:
@@ -84236,7 +84557,11 @@ paths:
                     example: AI config created successfully
         '400':
           description: |
-            The body failed validation (`VALIDATION_ERROR`). Nothing is stored.
+            The body failed validation (`VALIDATION_ERROR`), or a model check was refused: the
+            provider or gateway rejected the key, the model or the test call (`HTTP_BAD_REQUEST`).
+            For a refused check `error.message` is the reason in words, `error.reason` is the same
+            reason in the provider's short form (up to 300 characters) and `error.reasonCode` is the
+            check's machine code when it has one (for example `budget_exceeded`). Nothing is stored.
 
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.
@@ -84261,11 +84586,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            A model check failed because the provider answered with a fault (`HTTP_BAD_GATEWAY`).
+            `error.message` and `error.reason` carry the provider's reason, and `error.reasonCode`
+            the check's machine code when it has one. Nothing is stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            A model check could not run because the model service is unavailable
+            (`HTTP_SERVICE_UNAVAILABLE`), with `error.reason` and `error.reasonCode` when it said
+            why. Retry later. Nothing is stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            A model check timed out (`HTTP_GATEWAY_TIMEOUT`), with `error.reason` and
+            `error.reasonCode` when it said why. Nothing is stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            A health check failed: `HTTP_INTERNAL_SERVER_ERROR` with `Failed to do health check of
-            llm configuration, check credentials again` (or `... of embedding configuration ...`), and
-            `metadata` holds the query service's answer. Nothing is stored.
+            A health check failed in a way that is not the provider's answer, for example a reply
+            that is not the model service's own JSON: `HTTP_INTERNAL_SERVER_ERROR` with `Failed to
+            do health check of llm configuration, check credentials again` (or `... of embedding
+            configuration ...`). Nothing is stored.
 
             Also `INTERNAL_ERROR` when the body leaves out `llm` or `embedding` (a defect: the
             validator accepts any one model type).
@@ -85844,6 +86196,8 @@ paths:
         '500':
           description: Internal server error
 
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   # ── Durable built-in chat session lifecycle ──────────────────────
   /conversations/runs:
     post:
@@ -86854,7 +87208,7 @@ paths:
                   replaced: { type: array, items: { type: string } }
         '400': { description: "Invalid fields, or paths that do not name each file" }
         '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
-        '413': { description: "A file over 100 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
+        '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '429': { description: "Two uploads of the caller's are still being received" }
         '422': { description: "A path that is not canonical, traverses, repeats, or is engine configuration (AGENT_HARNESS_WORKSPACE_INVALID_CHANGE)" }
         '401': { description: Missing or invalid user token }
@@ -86926,7 +87280,7 @@ paths:
         '400': { description: "Invalid revision or folder" }
         '404': { description: "Session not found or not its owner; No files there (AGENT_HARNESS_WORKSPACE_PATH_NOT_FOUND), or no such revision" }
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
-        '413': { description: "Larger than 2 GiB (AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
+        '413': { description: "Larger than 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks conversation:read }
 
@@ -88240,7 +88594,7 @@ paths:
                   replaced: { type: array, items: { type: string } }
         '400': { description: "Invalid fields, or paths that do not name each file" }
         '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
-        '413': { description: "A file over 100 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
+        '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '429': { description: "Two uploads of the caller's are still being received" }
         '422': { description: "A path that is not canonical, traverses, repeats, or is engine configuration (AGENT_HARNESS_WORKSPACE_INVALID_CHANGE)" }
         '401': { description: Missing or invalid user token }
@@ -88314,7 +88668,7 @@ paths:
         '400': { description: "Invalid revision or folder" }
         '404': { description: "Session not found or not its owner; No files there (AGENT_HARNESS_WORKSPACE_PATH_NOT_FOUND), or no such revision" }
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
-        '413': { description: "Larger than 2 GiB (AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
+        '413': { description: "Larger than 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks agent:read }
 
@@ -89049,15 +89403,35 @@ paths:
                 properties:
                   childRunId: { type: string, maxLength: 128 }
                   created: { type: boolean }
-        '400': { description: Invalid body }
+        '400':
+          description: |
+            Invalid body, or the child's access refused as written, nothing written:
+            `AGENT_HARNESS_ENGINE_PROFILE_WIDENING` (the child's engine profile is wider
+            than its parent's; `dimension` and `layer` name where),
+            `AGENT_HARNESS_ENGINE_PROFILE_INVALID`, `AGENT_HARNESS_ACCESS_POLICY_INVALID`.
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
+        '403':
+          description: |
+            The child's model is not allowed for the run's actor, nothing written:
+            `AGENT_HARNESS_MODEL_GROUP_REQUIRED` (none of the actor's groups may use it), or a
+            model access or model account refusal (`AGENT_HARNESS_VENDOR_PROHIBITED`,
+            `AGENT_HARNESS_ORG_POLICY_REFUSED`, `AGENT_HARNESS_ACCOUNT_MISSING`,
+            `AGENT_HARNESS_ROUTE_UNAVAILABLE` when a coder agent does not grant the model, ...). The
+            worker reports it to the model as a refused call; the run goes on.
         '404': { description: Run not found in the token tenant }
         '409':
           description: |
             Refused, nothing written. `AGENT_HARNESS_STALE_ATTEMPT` (the attempt
             no longer owns the run), `AGENT_HARNESS_CHILDREN_NOT_GRANTED`,
             `AGENT_HARNESS_CHILD_LIMIT_REACHED`, `AGENT_HARNESS_CHILD_GRANT_TOO_LARGE`,
-            `AGENT_HARNESS_CHILD_DEPTH_EXCEEDED`, `AGENT_HARNESS_IDEMPOTENCY_CONFLICT`.
+            `AGENT_HARNESS_CHILD_DEPTH_EXCEEDED`, `AGENT_HARNESS_CHILD_BUDGET_EXCEEDS_REMAINING`,
+            `AGENT_HARNESS_CHILD_OPERATOR_STOPPED`, `AGENT_HARNESS_ENGINE_OFF`,
+            `AGENT_HARNESS_ENGINE_SIGNIN_UNAVAILABLE`, `AGENT_HARNESS_IDEMPOTENCY_CONFLICT`.
+        '503':
+          description: |
+            Nothing written. `AGENT_HARNESS_VENDOR_RULES_INVALID` (the vendor rules do not
+            verify) or `AGENT_HARNESS_ACCESS_POLICY_UNAVAILABLE`, or a dependency Node could
+            not read just now (the configured models, the actor's groups, the store).
 
   /agent-harness/internal/runs/{runId}/commit:
     post:

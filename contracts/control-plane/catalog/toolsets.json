@@ -9054,11 +9054,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/knowledgegraph@c.f7ed2ecf8fc9",
+      "ref": "toolset:pipeshub/knowledgegraph@c.6d1412b36dc9",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "knowledgegraph",
-      "version": "c.f7ed2ecf8fc9",
+      "version": "c.6d1412b36dc9",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -9260,7 +9260,7 @@
                 {
                   "name": "entity_ids",
                   "type": "array",
-                  "description": "Optional entityIds returned by search_entities in this turn — restricts the search to content connected to those entities. Accepts department/category/subcategory/topic/language entities and record_group entities (a Drive folder, Jira project, Slack channel, ...; restricts to that group's records). Nothing is detected from the query text automatically. If nothing matches inside the entity, the result says the entity filter was dropped.",
+                  "description": "Optional entityIds returned by search_entities in this turn, or the id of a record group this conversation is limited to or navigate showed in this turn — restricts the search to content connected to those entities. Accepts department/category/subcategory/topic/language entities and record_group entities (a Drive folder, Jira project, Slack channel, ...; restricts to that group's records). Nothing is detected from the query text automatically. If nothing matches inside the entity, the result says the entity filter was dropped.",
                   "required": false,
                   "items": {
                     "type": "string"
@@ -9281,7 +9281,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:76fe1d7bebc6c4096fcfa47e1c69bae8503e39875f07bd7ff9e5599d51fe9dcb"
+            "digest": "sha256:23668a2aa872f3f3126a6dc266e841f0d41d240dbe0051c272d95edcc7cc2678"
           },
           {
             "name": "summarize",
@@ -9909,7 +9909,7 @@
                 {
                   "name": "entity_ids",
                   "type": "array",
-                  "description": "Optional entityIds returned by search_entities in this turn: a record_group (a Slack channel, Jira project, Confluence space, Drive folder) keeps the timeline to that group's records; a department/category/topic narrows by it.",
+                  "description": "Optional entityIds returned by search_entities in this turn, or the id of a record group this conversation is limited to or navigate showed in this turn: a record_group (a Slack channel, Jira project, Confluence space, Drive folder) keeps the timeline to that group's records; a department/category/topic narrows by it.",
                   "required": false,
                   "items": {
                     "type": "string"
@@ -9920,11 +9920,11 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:5cc2459176465e917a1c0d5fd0dd3b10ef788c3990db89c71b87722c7d729d4a"
+            "digest": "sha256:050097ada5d3285bfbfe3b98c9e463bb3356cb486e4e7010db07c0b9b3087ef5"
           }
         ]
       },
-      "descriptorSetDigest": "sha256:c5c268f1278ca8a7c47d085e480ea350ffb113e9f963d5af812d668402c67b6d",
+      "descriptorSetDigest": "sha256:8df593a5fad58a78b87f36410969d4fb7cfce4c7824cd181252f52e87e89bd52",
       "deprecated": false,
       "createdAt": 0
     },
