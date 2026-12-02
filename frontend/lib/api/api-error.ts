@@ -447,6 +447,14 @@ const TECHNICAL_MESSAGE_PATTERNS: RegExp[] = [
   /\b[A-Za-z]:\\[^\s\\]/,
   // A host and port: "10.0.0.5:8091", "localhost:8000".
   /\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}\b|\blocalhost:\d{2,5}\b/i,
+  // A credential echoed back. The server should never send one; if it does, the
+  // whole sentence goes: a PipesHub token, a JWT, an Authorization value, or a
+  // long hex or base64 secret (mixed case and digits, so long words still show).
+  /\bph(?:pat|svc)_[A-Za-z0-9_-]{8,}/,
+  /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}/,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/i,
+  /\b[0-9a-f]{32,}\b/i,
+  /(?<![\w+/=-])(?=[\w+/=-]*\d)(?=[\w+/=-]*[a-z])(?=[\w+/=-]*[A-Z])[\w+/=-]{32,}/,
 ];
 
 function looksTechnical(message: string): boolean {

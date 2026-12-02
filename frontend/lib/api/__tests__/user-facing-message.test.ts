@@ -295,3 +295,26 @@ describe('a request that got no answer', () => {
     );
   });
 });
+
+describe('text that carries a token or secret', () => {
+  it.each([
+    ['a personal access token', 'Token phpat_Q2xhdWRlX3Rlc3RfdG9rZW4 was revoked'],
+    ['a service token', 'Service token phsvc_eyJhbGciOiJIUzI1NiJ9 is not allowed here'],
+    ['a JWT', 'Could not verify eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlX2hlcmU for this request'],
+    ['a bearer header', 'Rejected header Authorization: Bearer abcDEF123456ghiJKL'],
+    ['a long hex secret', 'Webhook secret 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 does not match'],
+    ['a long base64 secret', 'Key dGhpc0lzQVNlY3JldEtleTEyMzQ1Njc4OTBhYmNkZWY= is invalid'],
+  ])('replaces %s with the caller\'s fallback', (_label, message) => {
+    expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(FALLBACK);
+  });
+
+  it.each([
+    'Bearer token is missing or invalid.',
+    'The bearer token is an OAuth access token, a personal access token (`phpat_`) or a service token (`phsvc_`) rather than an interactive user session.',
+    'Your session token expired. Sign in again.',
+    'Supercalifragilisticexpialidocious-and-more-words is not a valid workspace name.',
+    'Create a token under Settings, then paste it here.',
+  ])('keeps %j', (message) => {
+    expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(message);
+  });
+});
