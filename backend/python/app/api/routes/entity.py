@@ -83,6 +83,7 @@ async def get_services(request: Request) -> Dict[str, Any]:
 TEAM_NAME_TAKEN = "A team with this name already exists. Choose a different name."
 TEAM_NAME_REQUIRED = "Give the team a name."
 ROLE_WRITE_FAILED = action_failed("update these people's roles")
+TEAM_CHANGED_MEANWHILE = "Someone else changed this team at the same time. Refresh the page and try again."
 
 
 def _clean_team_name(raw: object) -> str:
@@ -645,10 +646,9 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
             })
 
         applied: list[str] = []       # logged once the transaction commits, not for an attempt it rolls back
-        role_conflict: BaseException | None = None
 
         async def write_update(tx_store: "TransactionStore") -> None:
-            nonlocal members_written, role_conflict
+            nonlocal members_written
             applied.clear()
             txn = tx_store.txn
             # The team node first: every team edit writes it before anything else, so its write lock (Neo4j, PostgreSQL)
@@ -675,7 +675,6 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
                     )
                 except Exception as e:
                     if graph_provider.is_write_conflict(e):
-                        role_conflict = e
                         raise  # the transaction's owner runs the whole block again
                     raise HTTPException(status_code=500, detail=ROLE_WRITE_FAILED) from e
                 applied.append(f"Updated {len(updated_permissions)} user roles in batch")
@@ -694,10 +693,14 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
         except HTTPException:
             raise
         except Exception as e:
-            # The transaction already logged the failure when it rolled back. A role write that kept
-            # colliding answers what main answered for it.
-            detail = ROLE_WRITE_FAILED if e is role_conflict else "Failed to update team"
-            raise HTTPException(status_code=500, detail=detail) from e
+            # The transaction already logged the failure when it rolled back. A write that kept colliding with
+            # another edit of the team is a 409 the person can retry, as Node answers its own exhausted writes; the
+            # code tells Node's audit it is not the 409 of a taken name.
+            if graph_provider.is_write_conflict(e):
+                raise HTTPException(
+                    status_code=409, detail={"reasonCode": "team_changed_meanwhile", "message": TEAM_CHANGED_MEANWHILE},
+                ) from e
+            raise HTTPException(status_code=500, detail="Failed to update team") from e
         for line in applied:
             logger.info(line)
 

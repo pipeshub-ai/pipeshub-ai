@@ -1586,14 +1586,23 @@ class TestUpdateTeamIsAllOrNothing:
         assert (graph.team["name"], graph.perms) == ("Old", {"user-1": "OWNER", "b": "READER"})
 
     @pytest.mark.asyncio
-    async def test_a_role_write_that_keeps_colliding_answers_mains_detail(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("conflict_on", ["batch_update_team_member_roles", "delete_team_member_edges"])
+    async def test_a_write_that_keeps_colliding_is_a_conflict_the_person_can_retry(
+        self, monkeypatch: pytest.MonkeyPatch, conflict_on: str,
+    ) -> None:
+        """Another edit of the same team kept winning: a 409 that says so, not our 500."""
         monkeypatch.setattr("app.connectors.core.base.data_store.graph_data_store.asyncio.sleep", AsyncMock())
-        graph = _TeamUpdateGraph(_OWNER_AND_READERS, conflict_on="batch_update_team_member_roles", conflicts=100)
+        graph = _TeamUpdateGraph(_OWNER_AND_READERS, conflict_on=conflict_on, conflicts=100)
 
         with pytest.raises(HTTPException) as exc:
             await update_team(self._request(graph, _EDIT), "team-1")
 
-        assert (exc.value.status_code, exc.value.detail) == (500, action_failed("update these people's roles"))
+        assert exc.value.status_code == 409
+        assert exc.value.detail == {
+            "reasonCode": "team_changed_meanwhile",
+            "message": "Someone else changed this team at the same time. Refresh the page and try again.",
+        }
+        assert "Deadlock" not in str(exc.value.detail) and "team-1" not in str(exc.value.detail)
         assert len(graph.begun) > 1
         assert (graph.team["name"], graph.perms) == ("Old", _OWNER_AND_READERS)
 
