@@ -6325,16 +6325,26 @@ const replyTargetOf = (row: Plain): string | undefined => {
   return idOf(reply.messageId);
 };
 
-/** Any row a reply holds words of (a message, an answer or a copy): the quote is checked against it. */
+/**
+ * Any row a reply points at (a message, an answer or a copy), whether or not it holds words of it: one that is not the
+ * reader's at all is not even named to them.
+ */
 const quotedRowOf = (row: Plain): string | undefined => {
+  const reply = row.replyTo;
+  if (!isPlain(reply) || reply.removed === true) return undefined;
+  return idOf(reply.messageId);
+};
+
+/** The answer or copy a reply points at, with or without words of it. */
+const repliedAnswerOf = (row: Plain): string | undefined => {
   const reply = row.replyTo;
   if (
     !isPlain(reply) ||
-    typeof reply.excerpt !== 'string' ||
-    reply.excerpt === ''
+    typeof reply.kind !== 'string' ||
+    !QUOTES_AN_ANSWER.has(reply.kind)
   )
     return undefined;
-  return idOf(reply.messageId);
+  return quotedRowOf(row);
 };
 
 /** An answer a reply quotes, as the reader is judged against it: their verdict now, and the version it is for. */
@@ -6344,8 +6354,6 @@ interface QuotedAnswer {
   ver: string | undefined;
   /** How many versions it has had: 1 when it was never written again. */
   versions: number;
-  /** For a reply that names the agent behind the answer: whether the reader may use it now. */
-  agentUse?: boolean;
   /** The quoted row, of any kind, is not the reader's at all (`RowVerdict.absent`), or could not be read. */
   absent?: true;
 }
@@ -6422,8 +6430,32 @@ async function replyVerdicts(
     if (page.get(id)?.absent === true || absent.has(id))
       out.set(id, { ...UNREAD_QUOTE, absent: true });
   }
-  if (ids.length === 0) return out;
-  const missing = ids.flatMap((id) => {
+  // An answer of an agent's thread, replied to in its room, is read there only by who may use the agent (the reply names
+  // it): its label need not say so, as the thread's own reads keep it to them. Whoever may not is told nothing of it.
+  const here = idOf(session?._id);
+  const agentOf = new Map<string, string>();
+  for (const row of rows) {
+    const target = repliedAnswerOf(row);
+    const agent = replyAgentOf(row);
+    const replied = target === undefined ? undefined : targets.get(target);
+    if (target === undefined || agent === undefined || replied === undefined)
+      continue;
+    if (idOf(replied.sessionId) !== here) agentOf.set(target, agent);
+  }
+  const uses = new Map<string, boolean | undefined>();
+  for (const agent of new Set(agentOf.values())) {
+    uses.set(
+      agent,
+      await deps.canUseAgent(viewer, agent).catch(() => undefined),
+    );
+  }
+  for (const [id, agent] of agentOf) {
+    if (uses.get(agent) !== true)
+      out.set(id, { ...UNREAD_QUOTE, absent: true });
+  }
+  const judging = ids.filter((id) => out.get(id)?.absent !== true);
+  if (judging.length === 0) return out;
+  const missing = judging.flatMap((id) => {
     const target = targets.get(id);
     return page.has(id) || target === undefined ? [] : [target];
   });
@@ -6434,29 +6466,8 @@ async function replyVerdicts(
           ...opts,
           labelsLoaded: true,
         });
-  // An answer of an agent's thread, quoted in its room, is read there only by who may use the agent (the reply names
-  // it): its label need not say so, as the thread's own reads keep it to them.
-  const here = idOf(session?._id);
-  const agentOf = new Map<string, string>();
-  for (const row of rows) {
-    const target = replyTargetOf(row);
-    const agent = replyAgentOf(row);
-    const quoted = target === undefined ? undefined : targets.get(target);
-    if (target === undefined || agent === undefined || quoted === undefined)
-      continue;
-    if (idOf(quoted.sessionId) !== here) agentOf.set(target, agent);
-  }
-  const uses = new Map<string, boolean | undefined>();
-  for (const agent of new Set(agentOf.values())) {
-    uses.set(
-      agent,
-      await deps.canUseAgent(viewer, agent).catch(() => undefined),
-    );
-  }
-  for (const id of ids) {
-    if (out.get(id)?.absent === true) continue;
+  for (const id of judging) {
     const target = targets.get(id);
-    const agent = agentOf.get(id);
     const verdict = page.get(id) ?? judged.get(id);
     out.set(id, {
       verdict,
@@ -6465,7 +6476,6 @@ async function replyVerdicts(
         target === undefined
           ? 0
           : 1 + listOf<unknown>(target.labelHistory).length,
-      ...(agent !== undefined && { agentUse: uses.get(agent) === true }),
       ...(verdict?.absent === true && { absent: true }),
     });
   }
@@ -6506,11 +6516,13 @@ const withCheckedReply = <M>(
       .startsWith(QUOTE_HEADER.replace(/\s+/gu, ' ').trim())
   )
     return withheld();
-  // A row that is not the reader's at all: none of its words, nor the agent behind it. The reply stays, its own words.
+  // A row that is not the reader's at all (kept to the users of an agent they can't use, or an agent thread's answer
+  // whose agent they can't use): the reply stays, its own words, as a reply to nothing. A line saying "you can't see the
+  // quoted answer" would tell them it is there.
   const quotedRow = quotedRowOf(r);
   if (quotedRow !== undefined && replies.get(quotedRow)?.absent === true) {
-    const { agentKey: _agent, ...unnamed } = given;
-    return withheld(false, unnamed);
+    const { replyTo: _reply, ...unquoted } = r;
+    return unquoted as unknown as M;
   }
   const target = replyTargetOf(r);
   if (target === undefined)
@@ -6518,11 +6530,6 @@ const withCheckedReply = <M>(
       ? row
       : ({ ...r, replyTo: given } as unknown as M);
   const quoted = replies.get(target);
-  // Nor does a reader who may not use its agent learn which agent it was: only that one answered.
-  if (quoted?.agentUse === false) {
-    const { agentKey: _agent, ...unnamed } = given;
-    return withheld(false, { ...unnamed, byAgent: true });
-  }
   // The excerpt is a copy of one version: a verdict on any other says nothing of it, and a share of a later version
   // never brings it back. A copy stored with no version is taken as of the only version there has been.
   const sameVersion =
