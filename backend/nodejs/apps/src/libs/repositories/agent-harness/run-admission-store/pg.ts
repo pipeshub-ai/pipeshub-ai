@@ -23,7 +23,9 @@ import {
   assertPinCurrent,
   rootRunDocument,
   rootRunRequirements,
+  withAnswersOnlyHistory,
   sessionJournalFeatures,
+  durableSessionOrigin,
   durableSessionTitle,
 } from '../../../../modules/agent-harness/domain/admission';
 import { pinnedHarnessMajor } from '../../../../modules/agent-harness/domain/rollout';
@@ -68,6 +70,10 @@ import {
   RunAudience,
   runAudience,
 } from '../../../../modules/agent-harness/domain/session-audience';
+import {
+  answersOnlyTurns,
+  givesEarlierResults,
+} from '../../../../modules/enterprise_search/utils/earlier-turns';
 import {
   LabelledTurn,
   MAX_VISIBLE_RUNS,
@@ -130,7 +136,7 @@ import { platformRunKeyDigest } from '../../../../modules/agent-harness/adapters
 import {
   decodeDoc,
   docParam,
-  jobsUnit,
+  jobsUnitAcrossOrgs,
   rowRegion,
   type PgKernelTx,
 } from '../pg-documents/pg';
@@ -373,6 +379,9 @@ export class PgRunAdmissionStore
           title: createdSession.title,
           model: command.input.model,
           now,
+          ...(command.trigger !== undefined
+            ? { origin: durableSessionOrigin(command) }
+            : {}),
         },
         tx,
       );
@@ -497,6 +506,10 @@ export class PgRunAdmissionStore
           audience.ownerRef,
         );
       }
+      // In a chat others read, the earlier answers' text only; the worker gives the journal's turns the same way.
+      if ((binding as SessionBinding).readByOthers) {
+        previousConversations = answersOnlyTurns(previousConversations);
+      }
       // A v1 run has no journal to import into (v1 is failed on claim).
       if (command.harnessMajor === 2) {
         // Whether a run was ever admitted here, not whether the stream has events: a share journals onto a session
@@ -544,6 +557,10 @@ export class PgRunAdmissionStore
       }),
       activeSessionKey: activeSessionKey(command.orgId, sessionId),
       ...(audience !== null ? { sessionRole: audience.sessionRole } : {}),
+      // Given what earlier turns' tools returned (a chat nobody else reads): its answer is marked so.
+      ...(givesEarlierResults(previousConversations)
+        ? { earlierResults: true as const }
+        : {}),
     };
     const history = await this.historyContent.store(
       run,
@@ -553,13 +570,20 @@ export class PgRunAdmissionStore
     if (history === null && run.input) {
       run.input.previousConversations = previousConversations;
     }
-    const memory = memoryPin(command.memory, audience !== null);
-    const requires = rootRunRequirements(
-      run,
-      command,
-      sessionCounter?.journalFeatures ?? [],
-      audience,
-      memory,
+    // A chat others read is shared for memory as for its history: the actor's personal memories stay out.
+    const memory = memoryPin(
+      command.memory,
+      audience !== null || binding?.readByOthers === true,
+    );
+    const requires = withAnswersOnlyHistory(
+      rootRunRequirements(
+        run,
+        command,
+        sessionCounter?.journalFeatures ?? [],
+        audience,
+        memory,
+      ),
+      binding?.readByOthers === true,
     );
     if (requires !== undefined) run.requires = requires;
     if (command.resolved !== undefined) {
@@ -879,20 +903,24 @@ export class PgRunAdmissionStore
   async drainable(
     limit: number,
   ): Promise<Array<{ orgId: string; sessionId: string }>> {
-    return jobsUnit('agent-harness.drainable', { write: false }, async (k) => {
-      const { rows } = await k.query<{ org_id: string; session_id: string }>(
-        `/* pipeshub:harness.next_runs_drainable */ SELECT n.org_id, n.session_id FROM harness.next_runs n
+    return jobsUnitAcrossOrgs(
+      'agent-harness.drainable',
+      { write: false },
+      async (k) => {
+        const { rows } = await k.query<{ org_id: string; session_id: string }>(
+          `/* pipeshub:harness.next_runs_drainable */ SELECT n.org_id, n.session_id FROM harness.next_runs n
           WHERE n.status = 'pending'
           GROUP BY n.org_id, n.session_id
           HAVING NOT EXISTS (SELECT 1 FROM harness.runs r WHERE r.org_id = n.org_id AND r.session_id = n.session_id AND r.active)
           ORDER BY min(n.created_at), n.org_id, n.session_id LIMIT $1`,
-        [Math.max(limit, 1)],
-      );
-      return rows.map((row) => ({
-        orgId: row.org_id,
-        sessionId: row.session_id,
-      }));
-    });
+          [Math.max(limit, 1)],
+        );
+        return rows.map((row) => ({
+          orgId: row.org_id,
+          sessionId: row.session_id,
+        }));
+      },
+    );
   }
 
   async settleNextRun(

@@ -4,7 +4,13 @@ import sinon from 'sinon'
 import jwt from 'jsonwebtoken'
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils'
 import { deleteConversationArtifacts } from '../../../../src/modules/artifacts/services/conversation-artifacts.service'
-import { InternalServerError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors'
+import {
+  BadGatewayError,
+  ForbiddenError,
+  ServiceUnavailableError,
+  UnauthorizedError,
+} from '../../../../src/libs/errors/http.errors'
+import { serverFailureMessage } from '../../../../src/libs/errors/reader-friendly'
 import { TokenScopes } from '../../../../src/libs/enums/token-scopes.enum'
 import { AppConfig } from '../../../../src/modules/tokens_manager/config/config'
 import { AuthenticatedUserRequest } from '../../../../src/libs/middlewares/types'
@@ -94,12 +100,38 @@ describe('deleteConversationArtifacts', () => {
     expect(await caught(deleteConversationArtifacts(appConfig, CONVERSATION, request()))).to.be.instanceOf(ServiceUnavailableError)
   })
 
+  // The purge carries a storage token Node signed; the first step carries the caller's own bearer.
+  for (const status of [401, 403]) {
+    it(`answers 502 in our words when storage refuses Node's own token (${status})`, async () => {
+      const exec = sinon.stub(connectorUtils, 'executeConnectorCommand')
+      exec.onFirstCall().resolves({ statusCode: 200, data: { deleted: 0, kept: 0 } })
+      exec.onSecondCall().resolves({ statusCode: status, data: { detail: 'Invalid token' } })
+
+      const error = (await caught(deleteConversationArtifacts(appConfig, CONVERSATION, request()))) as Error
+      expect(error).to.be.instanceOf(BadGatewayError)
+      expect(error.message).to.equal(serverFailureMessage('delete conversation artifacts'))
+    })
+  }
+
+  for (const [status, type] of [
+    [401, UnauthorizedError],
+    [403, ForbiddenError],
+  ] as const) {
+    it(`relays the connectors service's ${status} about the caller's own token with its words`, async () => {
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: status, data: { detail: 'Not yours' } })
+
+      const error = (await caught(deleteConversationArtifacts(appConfig, CONVERSATION, request()))) as Error
+      expect(error).to.be.instanceOf(type)
+      expect(error.message).to.equal('Not yours')
+    })
+  }
+
   it('fails when the connectors service errors or cannot be reached', async () => {
     const exec = sinon.stub(connectorUtils, 'executeConnectorCommand')
     exec.onFirstCall().resolves({ statusCode: 500, data: { detail: 'boom' } })
     exec.onSecondCall().rejects(new TypeError('fetch failed'))
 
-    expect(await caught(deleteConversationArtifacts(appConfig, CONVERSATION, request()))).to.be.instanceOf(InternalServerError)
+    expect(await caught(deleteConversationArtifacts(appConfig, CONVERSATION, request()))).to.be.instanceOf(BadGatewayError)
     expect(await caught(deleteConversationArtifacts(appConfig, CONVERSATION, request()))).to.be.instanceOf(ServiceUnavailableError)
   })
 })
