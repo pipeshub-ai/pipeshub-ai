@@ -305,6 +305,39 @@ describe('tokens_manager/routes/health.routes', () => {
           clock.restore()
         }
       })
+
+      it('warns once per unreadable source, then at debug until it reads again', async () => {
+        // An encrypted value (iv:ciphertext:tag) where the plain verdict belongs: JSON.parse rejects it.
+        const unreadable = '0'.repeat(24) + ':ab:' + '0'.repeat(32)
+        let stored: unknown = unreadable
+        mockKV.get = sinon.stub().callsFake(async (key: string) => (key === PRECISION_KEY ? stored : null))
+        sinon.stub(require('axios'), 'get').resolves({ status: 200 })
+        const LoggerModule = require('../../../../src/libs/services/logger.service')
+        const warnStub = sinon.stub(LoggerModule.Logger.prototype, 'warn')
+        const debugStub = sinon.stub(LoggerModule.Logger.prototype, 'debug')
+        const unreadableLines = (stub: sinon.SinonStub) =>
+          stub.getCalls().filter((c: any) => String(c.args[0]).startsWith('Could not read a health warning source'))
+        const call = async () => {
+          const res = mockRes()
+          await findHandler('/', 'get')({}, res, sinon.stub())
+          expect(res.status.firstCall.args[0]).to.equal(200)
+          return res.json.firstCall.args[0]
+        }
+
+        for (const body of [await call(), await call()]) {
+          expect(body.status).to.equal('healthy')
+          expect(body.warnings).to.equal(undefined)
+        }
+        expect(unreadableLines(warnStub)).to.have.length(1)
+        expect(unreadableLines(warnStub)[0].args[0]).to.contain('the weight-precision state')
+        expect(unreadableLines(debugStub)).to.have.length(1)
+
+        stored = { mismatch: false }
+        await call()
+        stored = unreadable
+        await call()
+        expect(unreadableLines(warnStub)).to.have.length(2)
+      })
     })
 
     it('should include deployment info in response', async () => {

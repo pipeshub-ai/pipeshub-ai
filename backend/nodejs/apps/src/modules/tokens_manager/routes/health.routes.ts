@@ -282,6 +282,8 @@ export function createHealthRouter(
   // Resolved here, at startup: from source it shells out to git once.
   const build = getBuildInfo();
   const noteCheck = stateLogger();
+  // Warning sources whose last read failed: probes call this route every few seconds, so warn once, then debug.
+  const failingWarningSources = new Set<string>();
 
   async function getDeploymentConfig() {
     let readFailed = false;
@@ -536,7 +538,7 @@ export function createHealthRouter(
       ): Promise<string | null> => {
         let timer: NodeJS.Timeout | undefined;
         try {
-          return await Promise.race([
+          const warning = await Promise.race([
             read,
             new Promise<null>((resolve) => {
               timer = setTimeout(() => {
@@ -544,8 +546,12 @@ export function createHealthRouter(
               }, STORAGE_WARNING_TIMEOUT_MS);
             }),
           ]);
+          failingWarningSources.delete(what);
+          return warning;
         } catch (error) {
-          logger.warn('Could not read a health warning source', {
+          const level = failingWarningSources.has(what) ? 'debug' : 'warn';
+          failingWarningSources.add(what);
+          logger[level](`Could not read a health warning source: ${what}`, {
             source: what,
             error,
           });
