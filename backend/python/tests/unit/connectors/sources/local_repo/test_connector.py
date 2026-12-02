@@ -523,3 +523,16 @@ async def test_newly_code_typed_files_on_paths_the_code_rule_leaves_out_keep_a_r
     assert set(files) <= set(env.graph.records) and not env.graph.deleted
     assert env.graph.records["chrome/app/a.idl"].record_type == RecordType.CODE_FILE
     assert env.graph.records["third_party/blink/renderer/core/dom/node.idl"].record_type == RecordType.FILE
+
+
+async def test_edited_source_on_paths_the_code_rule_leaves_out_keeps_its_record(env):
+    """An edited .idl or BUILD.gn under a vendored tree is filed again as a plain record, never dropped."""
+    files = {"third_party/blink/node.idl": "interface Node {};\n", "base/third_party/cityhash/BUILD.gn": "group(\"a\") {}\n"}
+    push(env.repo, **files)
+    with patch.object(folder_mod, "detect_language", lambda _name: None):
+        await env.c.run_sync()
+    assert set(files) <= set(env.graph.records)
+    push(env.repo, **{rel: body + "# edited\n" for rel, body in files.items()})
+    await env.c.run_sync()
+    assert set(files) <= set(env.graph.records) and not env.graph.deleted
+    assert all(env.graph.records[rel].record_type == RecordType.FILE for rel in files)
