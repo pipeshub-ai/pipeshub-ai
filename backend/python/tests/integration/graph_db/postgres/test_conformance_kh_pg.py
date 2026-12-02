@@ -57,6 +57,7 @@ from tests.permissions.kh_worlds import (
 )
 from tests.permissions.scenario import load_all
 
+from .pg_support import window_classes
 from .test_conformance import PgLayer
 from .test_kg_read import KgLayer, _admin, _hex, flip
 
@@ -202,6 +203,28 @@ async def test_golden_and_adversarial_worlds_list_what_the_viewer_may_read(kh_la
         await kh_layer.release(chunk)
     assert not bad, f"{kh_layer.name}\n{_describe(bad)}"
     print(f"{kh_layer.name}: {len(worlds)} golden worlds, {kh_layer.not_ready} refused as not copied, promoted {dict(kh_layer.promoted)}")
+    assert kh_layer.not_ready * 10 <= len(worlds), f"{kh_layer.not_ready} of {len(worlds)} worlds were refused as not copied"
+
+
+@pytest.mark.parametrize("kh_layer", ["current"], indirect=True)
+async def test_every_world_lists_the_same_when_each_window_is_decided_by_the_classes_it_holds(kh_layer, monkeypatch) -> None:
+    """The whole-connector class threshold at 0: every connector of every golden, adversarial and generated world is listed a window at a time, each window decided by
+    the classes it holds (``kh_listing.WindowClasses``), and every viewer's listing, paged to its end, is still exactly what the oracle admits, in the merge's order."""
+    from tests.permissions.gen import adversarial
+    monkeypatch.setattr(adversarial, "RULES", [r for r in adversarial.RULES if r != "INHERITED"])
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    seen = window_classes(monkeypatch)
+    worlds = [*dict.fromkeys(s.final_world() for s in load_all()), *KH_WORLDS, *(w for kind in sorted(gen.GENERATORS) for seed in gen.seeds()
+                                                                                 for w in gen.generate(kind, seed, int(os.environ.get("PERM_GEN_WORLDS", GENERATED_WORLDS))))]
+    bad: list[KhFinding] = []
+    for start in range(0, len(worlds), CHUNK):
+        chunk = worlds[start:start + CHUNK]
+        await kh_layer.preload(chunk)
+        for offset, world in enumerate(chunk):
+            bad += _bad(await check(kh_layer, world, f"world-{start + offset}"))
+        await kh_layer.release(chunk)
+    assert not bad, f"{kh_layer.name} by window classes\n{_describe(bad)}"
+    assert seen["windows"] > 0, seen
     assert kh_layer.not_ready * 10 <= len(worlds), f"{kh_layer.not_ready} of {len(worlds)} worlds were refused as not copied"
 
 

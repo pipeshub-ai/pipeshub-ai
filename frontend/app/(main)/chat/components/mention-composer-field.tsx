@@ -79,6 +79,8 @@ interface MentionComposerFieldProps {
   context?: ComposerMentionContext;
   style?: React.CSSProperties;
   'aria-label'?: string;
+  /** Read after the name: the hints the empty box rotates through, which its drawn hint hides from assistive tech. */
+  'aria-description'?: string;
   /** Another listbox the field drives while its own menu is closed (the /command menu, SLASH1). */
   listboxControls?: string;
   listboxActiveDescendant?: string;
@@ -106,6 +108,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
       context,
       style,
       'aria-label': ariaLabel,
+      'aria-description': ariaDescription,
       listboxControls,
       listboxActiveDescendant,
       'data-testid': testId,
@@ -126,11 +129,19 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
     // Ticking scopes the chat; the `@query` ticked from is then not part of the message.
     // Held as it was at the tick: words typed after it, which the query runs on into, are the user's.
     const tickedTokenRef = useRef<ActiveMention | null>(null);
+    // After the first change of hint, each new one rises into place (the span is keyed by its text). Set before paint,
+    // so the first new hint does not show for a frame without it.
+    const [hintRises, setHintRises] = useState(false);
+    const firstHint = useRef(placeholder);
+    useLayoutEffect(() => {
+      if (!hintRises && placeholder !== firstHint.current) setHintRises(true);
+    }, [placeholder, hintRises]);
     const valueRef = useRef(value);
     useLayoutEffect(() => {
       valueRef.current = value;
     }, [value]);
     const listId = useId();
+    const descriptionId = useId();
     const isMobile = useMentionPhoneLayout();
     const [activeOption, setActiveOption] = useState<string | undefined>(undefined);
     const onActiveChange = useCallback((id: string | undefined) => setActiveOption(id), []);
@@ -490,8 +501,17 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
             <MaterialIcon name="close" size={12} color="currentColor" />
           </button>
         )}
+        {ariaDescription && (
+          <span id={descriptionId} hidden>
+            {ariaDescription}
+          </span>
+        )}
         {!value && placeholder && !readOnly && (
-          <span className="chat-placeholder-shimmer" aria-hidden="true">
+          <span
+            key={placeholder}
+            className={hintRises ? 'chat-placeholder-shimmer chat-placeholder-rise' : 'chat-placeholder-shimmer'}
+            aria-hidden="true"
+          >
             {placeholder}
           </span>
         )}
@@ -520,6 +540,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
           readOnly={readOnly}
           rows={1}
           aria-label={ariaLabel}
+          aria-describedby={ariaDescription ? descriptionId : undefined}
           // A textarea can't be a combobox: it stays a textbox, tied to the menu by aria-controls and aria-activedescendant.
           aria-autocomplete="list"
           aria-controls={menuOpen ? listId : listboxControls}
