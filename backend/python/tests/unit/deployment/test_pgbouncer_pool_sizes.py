@@ -1,0 +1,53 @@
+"""The shipped PgBouncer pools fit the services that use them, and fit PostgreSQL.
+
+Rules, not numbers: a process that can open more client connections than its login's server pool queues behind itself in
+PgBouncer (transaction pooling) and is disconnected after query_wait_timeout; the pools must also fit under max_db_connections,
+and that cap must leave PostgreSQL room for the connections that bypass PgBouncer.
+"""
+
+import configparser
+import re
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[5]
+INI = REPO / "deployment/docker-compose/postgres/pgbouncer.ini"
+ENTRYPOINT = REPO / "deployment/docker-compose/postgres/pg-entrypoint.sh"
+NODE_DB_FILES = [
+    REPO / "backend/nodejs/apps/src/libs/db/runtime-boot.ts",
+    REPO / "backend/nodejs/apps/src/libs/repositories/doc-store.ts",
+]
+# Connections that bypass PgBouncer: superuser_reserved_connections (3), one LISTEN session per process (PG_LISTEN_URL, about
+# a dozen processes), migrations, backups and the metrics exporter.
+DIRECT_RESERVE = 40
+
+
+def _ini() -> configparser.ConfigParser:
+    cp = configparser.ConfigParser(inline_comment_prefixes=(";",))
+    cp.read_string(INI.read_text())
+    return cp
+
+
+def _pools() -> dict[str, int]:
+    return {login: int(re.fullmatch(r"pool_size=(\d+)", v.strip()).group(1)) for login, v in _ini()["users"].items()}
+
+
+def _node_default(var: str) -> int:
+    """The largest default the Node API gives `var` (process.env.VAR ?? N) across its PostgreSQL pools."""
+    found = [int(n) for f in NODE_DB_FILES for n in re.findall(rf"process\.env\.{var} \?\? (\d+)", f.read_text())]
+    assert found, f"no default for {var} in {NODE_DB_FILES}"
+    return max(found)
+
+
+def test_the_node_login_has_a_server_pool_at_least_the_node_client_pool() -> None:
+    # The Node API is one process whose PostgreSQL clients serve user requests: with fewer server connections than clients it
+    # queues behind itself here, and a request is dropped after query_wait_timeout.
+    assert _pools()["pipeshub_node_login"] >= _node_default("PG_NODE_POOL_MAX")
+
+
+def test_the_pools_fit_under_max_db_connections() -> None:
+    assert sum(_pools().values()) <= int(_ini()["pgbouncer"]["max_db_connections"])
+
+
+def test_max_db_connections_leaves_postgresql_room_for_direct_connections() -> None:
+    pg_max = int(re.search(r"max_connections=\"\$\{PG_MAX_CONNECTIONS:-(\d+)\}\"", ENTRYPOINT.read_text()).group(1))
+    assert int(_ini()["pgbouncer"]["max_db_connections"]) + DIRECT_RESERVE <= pg_max
