@@ -22,7 +22,9 @@ from app.config.constants.arangodb import (
     Connectors,
     PermissionModel,
 )
+from app.connectors.core.base.connector.source_user_listing import Presence
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    AuthenticatorLink,
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_processor.permission_sync_gate import (
@@ -473,7 +475,10 @@ async def test_groups_roles_and_links_are_skipped() -> None:
     await proc.batch_upsert_user_groups([group])
     await proc.on_external_app_users(["x@y.com"], CONNECTOR)
     await proc.withdraw_app_user_access(CONNECTOR, [user], drop_grants=True)
-    await proc.link_authenticator_to_source_user(CONNECTOR, "u-creator", "src@x.com", "s9", Connectors.JIRA)
+    linked = await proc.link_authenticator_to_source_user(
+        CONNECTOR, "u-creator", "src@x.com", "s9", Connectors.JIRA, presence=Presence.UNKNOWN,
+    )
+    assert linked.outcome is AuthenticatorLink.UNCHANGED
     await proc.unlink_authenticator(CONNECTOR)
     assert await proc.reap_external_app_users(CONNECTOR) == 0
     await proc.ensure_team_app_edge(CONNECTOR)

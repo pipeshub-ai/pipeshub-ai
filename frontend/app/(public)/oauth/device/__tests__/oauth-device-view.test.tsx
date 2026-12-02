@@ -4,6 +4,7 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import { Theme } from '@radix-ui/themes';
 
 import en from '@/lib/i18n/locales/en-US.json';
+import { processedRefusal } from '@/lib/api/__tests__/public-errors';
 
 const PHISHING_WARNING = en.oauthDevice.phishingWarning;
 const UNREVIEWED_APP = en.oauthConsent.unreviewedApp;
@@ -30,11 +31,6 @@ vi.mock('@/lib/api', () => ({
   apiClient: {
     post: (...args: unknown[]) => post(...args),
   },
-}));
-
-vi.mock('@/lib/api/api-error', () => ({
-  extractApiErrorMessage: () => '',
-  processError: () => ({ message: 'error' }),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -184,5 +180,15 @@ describe('OAuthDeviceView', () => {
       );
     });
     expect(screen.getByText(en.oauthDevice.doneTitle)).toBeTruthy();
+  });
+
+  it("shows the server's error_description when the code is refused", async () => {
+    post.mockRejectedValueOnce(
+      processedRefusal(400, { error: 'expired_token', error_description: 'This code has expired. Start again on your device.' }),
+    );
+    renderView();
+    fireEvent.change(screen.getByLabelText(en.oauthDevice.codeLabel), { target: { value: 'ABCD-EFGH' } });
+    fireEvent.click(screen.getByRole('button', { name: en.oauthDevice.continue }));
+    expect(await screen.findByText('This code has expired. Start again on your device.')).toBeTruthy();
   });
 });

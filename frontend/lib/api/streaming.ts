@@ -47,6 +47,7 @@ import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { streamingFetch, isElectron } from '@/lib/electron';
 import { generateRequestId } from '@/lib/utils/request-id';
 import { uiLanguageHeader } from './ui-language';
+import { i18n } from '@/lib/i18n';
 import { busyMessage, parseRetryAfter } from './api-error';
 import { sessionUnavailableMessage } from './session-notice';
 
@@ -131,7 +132,7 @@ async function readUploadHttpError(response: Response): Promise<UploadHttpError>
   if (!message) {
     message = [429, 503, 504].includes(response.status)
       ? busyMessage(parseRetryAfter(retryAfter))
-      : "The upload didn't go through. Please try again, and if it keeps failing, contact your admin.";
+      : i18n.t('apiError.uploadFailed');
   }
   return new UploadHttpError({ status: response.status, message, code, retryAfter });
 }
