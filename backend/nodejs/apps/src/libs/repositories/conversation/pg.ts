@@ -1337,11 +1337,11 @@ export class PgConversationRepository
     // A chat two parts reach is one row; the merge orders full rows, and only the page is cut to the row fields.
     const merged = new Map<string, ChatSessionDto>();
     for (const row of pages.flatMap((page) => page.rows))
-      if (!merged.has(String(row._id))) merged.set(String(row._id), row);
+      if (!merged.has(row._id)) merged.set(row._id, row);
     const ordered = [...merged.values()].sort(
       (a, b) =>
         (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0) ||
-        (String(a._id) < String(b._id) ? 1 : -1),
+        (a._id < b._id ? 1 : -1),
     );
     return {
       rows: ordered.slice(q.skip, q.skip + q.limit).map((row) => {

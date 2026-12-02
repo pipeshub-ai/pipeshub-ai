@@ -2752,7 +2752,8 @@ describe('Enterprise Search Controller', () => {
       expect(findOne.firstCall.args[0].sessionType).to.equal('chat')
       // Feedback is appended via appendMessageFeedback (findOneAndUpdate on the
       // message itself), not a positional $push on an embedded array.
-      expect(feedbackUpdate.calledWith({ _id: messageId.toString(), orgId: VALID_OID2 })).to.be.true
+      // ...and only on a live row: a retired one takes no feedback.
+      expect(feedbackUpdate.firstCall.args[0]).to.deep.equal({ _id: messageId.toString(), orgId: VALID_OID2, removedAt: { $exists: false } })
     })
 
     it('should call next when conversation not found for feedback', async () => {

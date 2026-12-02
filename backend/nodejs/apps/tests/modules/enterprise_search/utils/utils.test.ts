@@ -4217,7 +4217,8 @@ describe('chatSessions helpers', () => {
     expect(scope).to.deep.equal({ $and: [filter, { compareOf: { $exists: false } }] })
     expect(own).to.deep.equal({ orgId: new mongoose.Types.ObjectId(VALID_OID2), userId: new mongoose.Types.ObjectId(VALID_OID) })
     expect(chain.sort.firstCall.args[0]).to.deep.equal({ lastActivityAt: -1, _id: -1 })
-    expect(chain.limit.firstCall.args[0]).to.equal(10000)
+    // one past the cap, to tell whether the scan was cut short
+    expect(chain.limit.firstCall.args[0]).to.equal(10001)
     expect((agg.firstCall.args[0][0] as { $match: { sessionId: unknown } }).$match.sessionId).to.deep.equal({ $in: [accessible] })
   })
 
