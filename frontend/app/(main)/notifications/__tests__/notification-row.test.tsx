@@ -241,4 +241,15 @@ describe('NotificationRow footer', () => {
     renderWith({ title: 'Decorated' });
     expect(document.querySelector('[data-ph-notification-footer]')).toBeNull();
   });
+
+  it('draws a footer of 0, and nothing for null or false', () => {
+    const { unmount } = renderWith({ footer: 0 });
+    expect(document.querySelector('[data-ph-notification-footer]')?.textContent).toBe('0');
+    unmount();
+    for (const footer of [null, false]) {
+      const view = renderWith({ footer });
+      expect(document.querySelector('[data-ph-notification-footer]')).toBeNull();
+      view.unmount();
+    }
+  });
 });
