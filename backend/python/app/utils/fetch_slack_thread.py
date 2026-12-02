@@ -122,12 +122,14 @@ def agent_knowledge_has_slack_connector(agent_knowledge: Optional[List[Dict[str,
 async def resolve_user_key(
     graph_provider: "IGraphDBProvider",
     user_id: str | None,
+    org_id: str,
 ) -> str | None:
-    """Map the chat's external ``userId`` to the user's graph key, or None."""
+    """Map the chat's external ``userId`` to the user's graph key in ``org_id`` (a person in two orgs has a node in
+    each), or None."""
     if not user_id:
         return None
     try:
-        user = await graph_provider.get_user_by_user_id(user_id=user_id)
+        user = await graph_provider.get_user_by_user_id(user_id=user_id, org_id=org_id)
     except Exception as e:
         logger.warning("Failed to resolve user key for %s: %s", user_id, e)
         return None
@@ -542,7 +544,7 @@ async def _within_scope(
     from app.agents.actions.knowledge_graph.ops.scope import ids_within_scope
     from app.harness.knowledge.scope_overlay import published_within_scope
 
-    user_key = await resolve_user_key(graph_provider, user_id)
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return set()
     asked = sorted(ids)

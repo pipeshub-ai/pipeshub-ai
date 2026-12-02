@@ -10,7 +10,7 @@
 import { bufferedUploadFile } from '../../../src/modules/agent-harness/application/session-workspace-service';
 import 'reflect-metadata';
 import { AddressInfo } from 'node:net';
-import { Server } from 'node:http';
+import http, { Server } from 'node:http';
 import { expect } from 'chai';
 import express from 'express';
 import sinon from 'sinon';
@@ -29,6 +29,7 @@ import {
   createChatHarnessSessionRouter,
 } from '../../../src/modules/agent-harness/transport/session-routes';
 import { UPLOAD_MAX_FILE_BYTES } from '../../../src/modules/agent-harness/transport/schemas';
+import { UPLOAD_MAX_FILES } from '../../../src/modules/agent-harness/application/session-workspace-service';
 import { workspaceCode } from './support/workspace-repository-contract';
 import { claims, ORG, OWNER, scope, WORKSPACE, workspaceWorld } from './support/slash2-workspace-world';
 
@@ -130,6 +131,7 @@ describe('SLASH3 SB2: POST …/workspace/files', () => {
   let server: Server;
   let base: string;
   const calls: unknown[][] = [];
+  const log = { error: sinon.stub(), warn: sinon.stub(), info: sinon.stub(), debug: sinon.stub() };
   let originalLogger: unknown;
 
   before(async () => {
@@ -161,7 +163,7 @@ describe('SLASH3 SB2: POST …/workspace/files', () => {
     app.use('/api/v1/agents', createAgentHarnessSessionRouter(container));
     app.use(ErrorMiddleware.handleError());
     originalLogger = (ErrorMiddleware as any).logger;
-    (ErrorMiddleware as any).logger = { error: sinon.stub(), warn: sinon.stub(), info: sinon.stub(), debug: sinon.stub() };
+    (ErrorMiddleware as any).logger = log;
     server = await new Promise<Server>((resolve) => {
       const listening: Server = app.listen(0, () => resolve(listening));
     });
@@ -171,6 +173,10 @@ describe('SLASH3 SB2: POST …/workspace/files', () => {
   after(async () => {
     (ErrorMiddleware as any).logger = originalLogger;
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  beforeEach(() => {
+    for (const stub of Object.values(log)) stub.resetHistory();
   });
 
   const form = (parts: Array<[string, string]>, files: Array<[string, Buffer]>, fields: Record<string, string> = {}) => {
@@ -206,13 +212,105 @@ describe('SLASH3 SB2: POST …/workspace/files', () => {
     expect(JSON.stringify(await busy.json())).to.contain('WORKSPACE_WRITER_BUSY');
   });
 
-  it('a file over 100 MiB is refused 413 before it reaches the store', async () => {
+  const TOO_LARGE = 'HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE';
+  // P6a's fixed sentence for a body sent wrong (error.middleware.ts).
+  const UNREADABLE = 'The upload could not be read. Send it as multipart/form-data with the expected file field.';
+  // busboy's default limits.fieldSize, which multer applies because the route sets none.
+  const FIELD_SIZE = 1024 * 1024;
+  const MULTER_TEXT = ['Field value too long', 'Unexpected file field', 'Field name missing'];
+
+  /** The one failure line the error middleware wrote: its level and its error's cause (never sent to the client). */
+  const loggedOnce = (): { level: string; cause: unknown } => {
+    const lines = (['error', 'warn', 'info'] as const).flatMap((level) => log[level].getCalls().map((call) => ({ level, call })));
+    expect(lines, 'exactly one failure line').to.have.length(1);
+    return { level: lines[0]!.level, cause: lines[0]!.call.args[1].error.cause };
+  };
+
+  const refused = async (res: Response, status: number, code: string) => {
+    const text = await res.text();
+    expect(res.status, text).to.equal(status);
+    expect(JSON.parse(text).error.code).to.equal(code);
+    for (const multer of MULTER_TEXT) expect(text).to.not.contain(multer);
+    return text;
+  };
+
+  it('a file over 100 MiB is refused 413 WORKSPACE_TOO_LARGE before it reaches the store, logged at INFO with the limit', async () => {
     const count = calls.length;
     const res = await fetch(`${base}/conversations/s1/workspace/files`, {
       method: 'POST',
       body: form([], [['big.bin', Buffer.alloc(UPLOAD_MAX_FILE_BYTES + 1)]]),
     });
-    expect(res.status).to.equal(413);
+    expect(await refused(res, 413, TOO_LARGE)).to.not.contain('LIMIT_FILE_SIZE');
+    expect(calls.length).to.equal(count);
+    expect(loggedOnce()).to.deep.equal({ level: 'info', cause: { code: 'LIMIT_FILE_SIZE' } });
+  });
+
+  it('more than 1,000 files is 413 WORKSPACE_TOO_LARGE', async () => {
+    const files = Array.from({ length: UPLOAD_MAX_FILES + 1 }, (_, i): [string, Buffer] => [`f${String(i)}.txt`, Buffer.from('a')]);
+    await refused(await fetch(`${base}/conversations/s1/workspace/files`, { method: 'POST', body: form([], files) }), 413, TOO_LARGE);
+    expect(loggedOnce()).to.deep.equal({ level: 'info', cause: { code: 'LIMIT_FILE_COUNT' } });
+  });
+
+  it('a form field over 1 MiB is a limit too: 413 WORKSPACE_TOO_LARGE at INFO, not 400 with multer\'s text', async () => {
+    const count = calls.length;
+    const res = await fetch(`${base}/conversations/s1/workspace/files`, {
+      method: 'POST',
+      body: form([['folder', 'x'.repeat(FIELD_SIZE + 1)]], [['a.txt', Buffer.from('a')]]),
+    });
+    expect(await refused(res, 413, TOO_LARGE)).to.not.contain('LIMIT_FIELD_VALUE');
+    expect(calls.length).to.equal(count);
+    expect(loggedOnce()).to.deep.equal({ level: 'info', cause: { code: 'LIMIT_FIELD_VALUE' } });
+  });
+
+  it('the web app\'s big folder (12,000 files: `paths` over 1 MiB, sent before the files) is 413 WORKSPACE_TOO_LARGE on the agent route', async () => {
+    const files = Array.from({ length: 12_000 }, (_, i): [string, Buffer] => [
+      `project/src/components/very/deep/folder/structure/component-${String(i).padStart(6, '0')}-implementation-file.tsx`,
+      Buffer.from('a'),
+    ]);
+    const body = form([['folder', 'uploads'], ['replace', 'false']], files);
+    expect((body.get('paths') as string).length).to.be.above(FIELD_SIZE);
+    await refused(await fetch(`${base}/agents/agent-1/conversations/s1/workspace/files`, { method: 'POST', body }), 413, TOO_LARGE);
+    expect(loggedOnce().cause).to.deep.equal({ code: 'LIMIT_FIELD_VALUE' });
+  });
+
+  it('a file under another part name is 400 with the fixed sentence, multer\'s code in the log only', async () => {
+    const body = form([], []);
+    body.append('other', new Blob(['a'], { type: 'text/plain' }), 'a.txt');
+    const text = await refused(await fetch(`${base}/conversations/s1/workspace/files`, { method: 'POST', body }), 400, 'HTTP_BAD_REQUEST');
+    expect(JSON.parse(text).error.message).to.equal(UNREADABLE);
+    expect(text).to.not.contain('LIMIT_UNEXPECTED_FILE');
+    expect(loggedOnce()).to.deep.equal({ level: 'warn', cause: { code: 'LIMIT_UNEXPECTED_FILE' } });
+  });
+
+  /** A hand-written multipart body (boundary XyZ), for shapes `FormData` cannot send. */
+  const postRaw = (raw: string) => new Promise<[number, string]>((resolve, reject) => {
+    const req = http.request(`${base}/conversations/s1/workspace/files`, {
+      method: 'POST',
+      headers: { 'content-type': 'multipart/form-data; boundary=XyZ', 'content-length': Buffer.byteLength(raw) },
+    }, (res) => {
+      let answer = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => (answer += chunk));
+      res.on('end', () => resolve([res.statusCode ?? 0, answer]));
+    });
+    req.on('error', reject);
+    req.end(raw);
+  });
+
+  it('a part with no name is 400 with the fixed sentence', async () => {
+    const [status, text] = await postRaw('--XyZ\r\nContent-Disposition: form-data; name="baseRevision"\r\n\r\n2\r\n'
+      + '--XyZ\r\nContent-Disposition: form-data\r\n\r\nv\r\n--XyZ--\r\n');
+    expect(status, text).to.equal(400);
+    expect(JSON.parse(text).error.message).to.equal(UNREADABLE);
+    expect(loggedOnce().cause).to.deep.equal({ code: 'MISSING_FIELD_NAME' });
+  });
+
+  it('a body cut short mid-file is 400 with the fixed sentence, and nothing reaches the store', async () => {
+    const count = calls.length;
+    const [status, text] = await postRaw('--XyZ\r\nContent-Disposition: form-data; name="paths"\r\n\r\n["a.txt"]\r\n'
+      + '--XyZ\r\nContent-Disposition: form-data; name="files"; filename="a.txt"\r\nContent-Type: text/plain\r\n\r\npartial');
+    expect(status, text).to.equal(400);
+    expect(JSON.parse(text).error.message).to.equal(UNREADABLE);
     expect(calls.length).to.equal(count);
   });
 });
