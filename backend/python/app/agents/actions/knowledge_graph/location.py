@@ -35,6 +35,9 @@ logger = logging.getLogger(__name__)
 
 _MAX_DEPTH = 20
 
+# The record-group ids a record's rendered trail shows, on its record entry next to ``location``.
+LOCATION_GROUP_IDS_KEY = "locationGroupIds"
+
 _TYPE_LABELS: dict[str, str] = {
     "app": "App ID",
     "recordGroup": "Record Group ID",
@@ -157,11 +160,13 @@ async def resolve_ancestor_locations(
     record_docs: Mapping[str, Mapping[str, Any]] | None = None,
     max_depth: int = _MAX_DEPTH,
     connection_limit: SelectionScope | None = None,
+    shown_groups: dict[str, list[str]] | None = None,
 ) -> dict[str, str]:
     """Resolve Location strings for retrieved records.
 
     ``connection_limit`` is a connected app's limit; the trail keeps only the
-    part inside it.
+    part inside it. ``shown_groups``, when given, is filled with the record
+    groups each rendered trail shows, from its segments (never its text).
 
     On provider failure / empty adjacency: App-only fallback from ``record_docs``,
     and only for an app the limit covers whole.
@@ -236,6 +241,8 @@ async def resolve_ancestor_locations(
             rendered = render_trail(shown)
             if rendered:
                 result[rid] = rendered
+                if shown_groups is not None:
+                    shown_groups[rid] = [s["id"] for s in shown if s.get("type") == "recordGroup" and s.get("id")]
         return result
     except Exception as exc:
         log_failure(logger, "search.location_failed", exc, include_error_text=False)
