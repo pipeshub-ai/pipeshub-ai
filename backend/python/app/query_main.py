@@ -568,7 +568,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     try:
         # The record query's role-carrier backfill worker; its connector goes back to the queue as it stops.
-        from app.modules.retrieval.record_query.role_carriers import stop_role_carrier_backfills
+        from app.modules.retrieval.record_query.role_carriers import (
+            stop_role_carrier_backfills,
+        )
 
         await stop_role_carrier_backfills()
     except Exception as e:

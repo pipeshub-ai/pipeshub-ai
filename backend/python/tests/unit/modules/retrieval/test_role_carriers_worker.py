@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -19,10 +20,11 @@ from app.modules.retrieval.record_query.role_carriers import (
 )
 
 KEY = ("org", "gm")
+_Work = role_carriers._Backfills  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.fixture(autouse=True)
-async def _fresh_worker(monkeypatch: pytest.MonkeyPatch) -> Any:
+async def _fresh_worker(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Work]:
     monkeypatch.setattr(role_carriers, "_backfills", role_carriers._Backfills())  # pyright: ignore[reportPrivateUsage]
     monkeypatch.setattr(role_carriers, "PAGE_PAUSE_SECONDS", 0.0)
     yield role_carriers._backfills  # pyright: ignore[reportPrivateUsage]
@@ -58,13 +60,13 @@ class _Graph:
         return self.pages <= 0
 
 
-async def _drained(work: Any) -> None:
+async def _drained(work: _Work) -> None:
     worker = work.worker
     if worker is not None:
         await asyncio.wait_for(asyncio.shield(worker), 2)
 
 
-async def test_a_dead_worker_is_replaced_even_when_the_connector_is_already_queued(_fresh_worker: Any) -> None:
+async def test_a_dead_worker_is_replaced_even_when_the_connector_is_already_queued(_fresh_worker: _Work) -> None:
     work = _fresh_worker
     graph = _Graph(pages=1)
 
@@ -79,7 +81,7 @@ async def test_a_dead_worker_is_replaced_even_when_the_connector_is_already_queu
 
 
 async def test_a_cancelled_worker_puts_the_connector_it_was_paging_back_and_the_next_query_resumes(
-    _fresh_worker: Any,
+    _fresh_worker: _Work,
 ) -> None:
     work = _fresh_worker
     inside, release = asyncio.Event(), asyncio.Event()
@@ -105,7 +107,7 @@ class _Stop(BaseException):
     pass
 
 
-async def test_an_exit_that_is_not_an_exception_requeues_the_connector_too(_fresh_worker: Any) -> None:
+async def test_an_exit_that_is_not_an_exception_requeues_the_connector_too(_fresh_worker: _Work) -> None:
     work = _fresh_worker
     graph = _Graph(pages=1, outcomes=[_Stop()])
     await known_role_carriers(graph, "org", ["gm"])
@@ -117,7 +119,7 @@ async def test_an_exit_that_is_not_an_exception_requeues_the_connector_too(_fres
     assert graph.calls == 2 and not work.queue
 
 
-async def test_a_worker_on_another_loop_is_stopped_there_and_replaced_on_this_one(_fresh_worker: Any) -> None:
+async def test_a_worker_on_another_loop_is_stopped_there_and_replaced_on_this_one(_fresh_worker: _Work) -> None:
     work = _fresh_worker
     other = asyncio.new_event_loop()
     foreign = MagicMock(spec=asyncio.Task)
@@ -137,7 +139,7 @@ async def test_a_worker_on_another_loop_is_stopped_there_and_replaced_on_this_on
         other.close()
 
 
-async def test_a_worker_whose_loop_is_closed_is_replaced(_fresh_worker: Any) -> None:
+async def test_a_worker_whose_loop_is_closed_is_replaced(_fresh_worker: _Work) -> None:
     work = _fresh_worker
     other = asyncio.new_event_loop()
     other.close()
@@ -153,7 +155,7 @@ async def test_a_worker_whose_loop_is_closed_is_replaced(_fresh_worker: Any) -> 
     assert graph.calls == 1
 
 
-async def test_the_apps_shutdown_stops_the_worker_and_keeps_what_was_queued(_fresh_worker: Any) -> None:
+async def test_the_apps_shutdown_stops_the_worker_and_keeps_what_was_queued(_fresh_worker: _Work) -> None:
     work = _fresh_worker
     inside, release = asyncio.Event(), asyncio.Event()
 
@@ -171,7 +173,7 @@ async def test_the_apps_shutdown_stops_the_worker_and_keeps_what_was_queued(_fre
 
 
 async def test_a_connector_another_process_pages_is_not_asked_about_by_every_query(
-    monkeypatch: pytest.MonkeyPatch, _fresh_worker: Any,
+    monkeypatch: pytest.MonkeyPatch, _fresh_worker: _Work,
 ) -> None:
     work = _fresh_worker
     graph = _Graph(pages=1, outcomes=[None])
