@@ -21,6 +21,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 
 import { useAiModelsManager } from '../hooks/use-ai-models-manager';
 import { clearSessionCache } from '@/lib/api/session-cache';
+import { refusal } from '../../__tests__/refusal';
 
 const REGISTRY = { providers: [{ providerId: 'openAI', name: 'OpenAI' }] };
 const MODELS = { models: { llm: [{ modelKey: 'k1', provider: 'openAI' }] } };
@@ -95,8 +96,8 @@ describe('useAiModelsManager cache', () => {
     expect(api.getRegistry).toHaveBeenCalledTimes(1);
   });
 
-  it('a failed default change refetches nothing', async () => {
-    api.setDefault.mockRejectedValue(new Error('500'));
+  it("a failed default change says why and refetches nothing", async () => {
+    api.setDefault.mockRejectedValue(refusal(409, 'That model was removed by another admin'));
     const view = await mountManager();
 
     await act(async () => {
@@ -104,7 +105,10 @@ describe('useAiModelsManager cache', () => {
     });
     await settle();
 
-    expect(toast.error).toHaveBeenCalledWith('workspace.aiModels.toastDefaultError');
+    expect(toast.error).toHaveBeenCalledWith('workspace.aiModels.toastDefaultError', {
+      description: 'That model was removed by another admin. Reference: req-e9e',
+      showCloseButton: true,
+    });
     expect(api.getAllModels).toHaveBeenCalledTimes(1);
   });
 
@@ -120,14 +124,17 @@ describe('useAiModelsManager cache', () => {
   });
 
   it('reports a registry failure once, with an empty provider list', async () => {
-    api.getRegistry.mockRejectedValue(new Error('down'));
+    api.getRegistry.mockRejectedValue(refusal(403, 'Only an admin can list AI providers'));
     const onProvidersLoaded = vi.fn();
 
     const view = await mountManager({ onProvidersLoaded });
     await settle(100);
 
     expect(toast.error).toHaveBeenCalledTimes(1);
-    expect(toast.error).toHaveBeenCalledWith('providers.error');
+    expect(toast.error).toHaveBeenCalledWith('providers.error', {
+      description: 'Only an admin can list AI providers. Reference: req-e9e',
+      showCloseButton: true,
+    });
     expect(onProvidersLoaded).toHaveBeenCalledTimes(1);
     expect(onProvidersLoaded).toHaveBeenCalledWith([]);
     expect(view.result.current.providers).toEqual([]);
@@ -157,7 +164,7 @@ describe('useAiModelsManager cache', () => {
     view.rerender();
 
     expect(view.result.current).toBe(true);
-    expect(toast.error).toHaveBeenCalledWith('m');
+    expect(toast.error).toHaveBeenCalledWith('m', expect.objectContaining({ showCloseButton: true }));
     expect(effectRuns).toHaveBeenCalledTimes(1);
   });
 });
