@@ -107,6 +107,41 @@ describe('Inline rename, refused by the server', () => {
     await waitFor(() => expect(api.count('PUT /api/v1/connectors/c1/name')).toBe(2));
   });
 
+  it('after Enter is refused, gives the field its focus back', async () => {
+    fakeApi({ 'PUT /api/v1/connectors/c1/name': refusal(409, NAME_TAKEN, 'req-r2') });
+    renderInTheme(<InlineEditableName connectorId="c1" name="Drive" />);
+    fireEvent.click(screen.getByText('Drive'));
+    const field = screen.getByRole('textbox', { name: 'Instance name' }) as HTMLInputElement;
+    fireEvent.change(field, { target: { value: 'Sales Drive' } });
+    // Disabling the field while it saves drops its focus.
+    field.blur();
+
+    fireEvent.keyDown(field, { key: 'Enter' });
+
+    await screen.findByRole('alert');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Instance name' })));
+  });
+
+  it('a refused save started by moving to another control leaves the focus there', async () => {
+    fakeApi({ 'PUT /api/v1/connectors/c1/name': refusal(409, NAME_TAKEN, 'req-r3') });
+    renderInTheme(
+      <>
+        <InlineEditableName connectorId="c1" name="Drive" />
+        <button type="button">Elsewhere</button>
+      </>
+    );
+    fireEvent.click(screen.getByText('Drive'));
+    const field = screen.getByRole('textbox', { name: 'Instance name' }) as HTMLInputElement;
+    fireEvent.change(field, { target: { value: 'Sales Drive' } });
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' });
+
+    act(() => elsewhere.focus());
+
+    await screen.findByRole('alert');
+    await act(async () => {});
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
   it('closes the field once the name is saved', async () => {
     fakeApi({ 'PUT /api/v1/connectors/c1/name': { status: 200, data: { success: true } } });
     renderInTheme(<InlineEditableName connectorId="c1" name="Drive" />);
@@ -143,7 +178,38 @@ describe('Refresh all instances, some refused', () => {
       {
         variant: 'error',
         title: 'Failed to refresh connector instances',
-        description: 'Sales Drive: You no longer have access to this connector. HR Drive: This connector was deleted.',
+        description: 'Sales Drive: You no longer have access to this connector.\nHR Drive: This connector was deleted.',
+      },
+    ]);
+  });
+
+  it('words each reason once, naming every instance that failed for it', async () => {
+    useConnectorsStore.setState({
+      activeConnectors: [
+        makeInstance({ _key: 'a', name: 'Sales Drive' }),
+        makeInstance({ _key: 'b', name: 'HR Drive' }),
+        makeInstance({ _key: 'c', name: 'Ops Drive' }),
+      ],
+    });
+    fakeApi({
+      'GET /api/v1/connectors/a': refusal(403, 'You no longer have access to this connector', 'req-a'),
+      'GET /api/v1/connectors/b': { status: 404, data: { error: { code: 'HTTP_NOT_FOUND', message: 'This connector was deleted', requestId: 'req-b' } } },
+      'GET /api/v1/connectors/c': refusal(403, 'You no longer have access to this connector', 'req-c'),
+    });
+
+    let caught: unknown;
+    try {
+      await refreshAllConnectorInstances(['a', 'b', 'c'], refreshConnectorInstanceDetails);
+    } catch (error) {
+      caught = error;
+    }
+    toastItemFailures(caught, 'Failed to refresh connector instances', instanceNameOf);
+
+    expect(shown()).toEqual([
+      {
+        variant: 'error',
+        title: 'Failed to refresh connector instances',
+        description: 'Sales Drive, Ops Drive: You no longer have access to this connector.\nHR Drive: This connector was deleted.',
       },
     ]);
   });

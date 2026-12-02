@@ -286,6 +286,21 @@ describe('PermissionFreshness: how search checks access', () => {
     expect(await screen.findByText(/Faster search starts once the permissions of .* are up to date\./)).toBeTruthy();
   });
 
+  it("adds the server's reason and reference to a refused change", async () => {
+    getStatus.mockResolvedValue(filtered({ mode: 'scopes', effective: 'scopes', blockers: [] }));
+    setFilter.mockRejectedValue({ type: 'AUTHORIZATION_ERROR', message: 'Only organization admins can change this', statusCode: 403, requestId: 'req-pf1' });
+    renderCard();
+    expect(await screen.findByText(/use the faster search/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('combobox', { name: 'How search checks access' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Classic check' }));
+    const alert = await screen.findByRole('alert');
+    await vi.waitFor(() =>
+      expect(alert.textContent).toBe(
+        'Could not change this setting. Try again.Only organization admins can change this. Reference: req-pf1'
+      )
+    );
+  });
+
   it('announces a failed change and keeps the stored mode', async () => {
     getStatus.mockResolvedValue(filtered({ mode: 'scopes', effective: 'scopes', blockers: [] }));
     setFilter.mockRejectedValue(new Error('boom'));

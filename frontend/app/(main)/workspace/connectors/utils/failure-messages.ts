@@ -47,8 +47,16 @@ export function toastItemFailures(
   if (told.length === 0) return undefined;
   const reasons = told.map((f) => asSentence(getUserFacingErrorMessage(f.error, fallback ?? title)));
   if (new Set(reasons).size === 1) return toastApiFailure(told[0].error, title, fallback);
+  // One line per reason, naming every item that failed for it, so many items that
+  // share a few reasons do not repeat each reason once per item.
+  const namesByReason = new Map<string, string[]>();
+  told.forEach((f, i) => {
+    const names = namesByReason.get(reasons[i]) ?? [];
+    names.push(nameOf(f.id));
+    namesByReason.set(reasons[i], names);
+  });
   return toast.error(title, {
-    description: told.map((f, i) => `${nameOf(f.id)}: ${reasons[i]}`).join(' '),
+    description: Array.from(namesByReason, ([reason, names]) => `${names.join(', ')}: ${reason}`).join('\n'),
     showCloseButton: true,
   });
 }

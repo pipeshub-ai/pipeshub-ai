@@ -115,8 +115,13 @@ export function useInlineRename({ connectorId, currentName }: UseInlineRenameOpt
   );
 
   // The field is disabled while saving, which drops focus; give it back after a refusal.
+  // Only when nothing else took it: a save started by leaving the field for another
+  // control must not pull the reader (and their typing) back here.
   useEffect(() => {
-    if (renameError && !isBusy && isEditing) inputRef.current?.focus();
+    if (!renameError || isBusy || !isEditing) return;
+    const active = typeof document === 'undefined' ? null : document.activeElement;
+    if (active && active !== document.body && active !== inputRef.current) return;
+    inputRef.current?.focus();
   }, [renameError, isBusy, isEditing]);
 
   const handleKeyDown = useCallback(
