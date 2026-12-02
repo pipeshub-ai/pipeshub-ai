@@ -165,7 +165,7 @@ async def test_linked_source_accounts_equal_the_oracle(layer: PgLayer, variant: 
     answer as the oracle does (the account's grants and badges reach the user inside the link's connector only, and nothing else; a withdrawn
     account gives nothing)."""
     layer.variant = variant
-    scenarios = [s for s in load_all() if s.final_world().links]
+    scenarios = [s for s in corpus() if s.final_world().links]
     generated = gen.linked(25)
     assert scenarios and generated
     await layer.preload([*(s.final_world() for s in scenarios), *(w for _, w in generated)])
@@ -215,7 +215,7 @@ async def test_a_linked_accounts_organisation_gives_no_role_and_the_viewers_own_
     what f inherits from, in the batched role too; w, a member itself, still reads f as OWNER."""
     layer.variant = variant
     for sid, cases in (("REGR-11", (("u", "f", "READER"),)), ("REGR-13", (("u", "f", "READER"), ("w", "f", "OWNER")))):
-        world = next(s for s in load_all() if s.id == sid).final_world()
+        world = next(s for s in corpus() if s.id == sid).final_world()
         await layer.preload([world])
         ns = await layer._ns(world)
         org = _hex(ns.org)
@@ -234,7 +234,7 @@ async def test_a_linked_accounts_grant_gives_a_role_only_inside_the_links_connec
     """REGR-12: f (in A) inherits from SB (in B), where acct, linked for A, holds OWNER itself, through a group and through a team. u reads f
     as READER, its own grant, in every reader and in the batched role of entity search; acct's WRITER on SA2 (in A) still gives u WRITER on h."""
     layer.variant = variant
-    world = next(s for s in load_all() if s.id == "REGR-12").final_world()
+    world = next(s for s in corpus() if s.id == "REGR-12").final_world()
     await layer.preload([world])
     ns = await layer._ns(world)
     org = _hex(ns.org)
