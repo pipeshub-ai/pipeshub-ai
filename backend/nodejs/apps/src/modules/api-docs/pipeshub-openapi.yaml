@@ -58360,7 +58360,8 @@ paths:
         Owner-only. Each user `principalId` must be a live user of this org
         and each team id (`principalType: team`) a team in this org's graph
         (`GET /entity/team/{teamId}` on the connector service); otherwise
-        `400`. Users are read from PipesHub's own store. Upserts by
+        `400`. Users are read from PipesHub's own store; teams are read with
+        the caller's own token. Upserts by
         `principalType` and `principalId`; the owner is silently skipped if
         included.
 
@@ -58368,12 +58369,12 @@ paths:
         unknown principal answers `400` even when the project does not exist
         or the caller is not its owner. An archived project answers `409`.
 
-        **OAuth scopes:** `project:write`, plus `kb:write` to grant the members on the project's knowledge base when it has one. Users are checked in PipesHub's own store, so `user:read` is not needed.
+        **OAuth scopes:** `project:write`, plus `kb:write` to grant the members on the project's knowledge base when it has one, and `team:read` when a member is a team (the team check reads it with the caller's token). Users are checked in PipesHub's own store, so `user:read` is not needed.
       operationId: upsertProjectMembers
       x-pipeshub-sdk: false
       security:
         - bearerAuth: []
-        - oauth2: [project:write, kb:write]
+        - oauth2: [project:write, kb:write, team:read]
       parameters:
         - name: projectId
           in: path
@@ -58409,8 +58410,10 @@ paths:
             `principalType` other than `user`/`team`, or the same member listed twice
             ("Each member may appear only once per request"). Also `HTTP_BAD_REQUEST` with
             `User not found: <id>` when a user principal is not a live user of this org,
-            or `Team not found: <id>` when a team principal is not a team in its graph;
-            this check runs before the project is looked up.
+            or `Team not found: <id>` when the graph has no such team (the connector
+            service answers 404); this check runs before the project is looked up. Any
+            other answer of the team check keeps its own status: see `403`, and a `429`
+            (with `Retry-After`) or a `502`/`503` when the connector service is busy or down.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -58426,7 +58429,7 @@ paths:
         '403':
           description: |
             Caller is a member (viewer or editor) but not the owner (`HTTP_FORBIDDEN`). Also
-            returned when the token is an OAuth access token without the `project:write` scope. Also when the project has a knowledge base and the OAuth token lacks `kb:write`.
+            returned when the token is an OAuth access token without the `project:write` scope. Also when the project has a knowledge base and the OAuth token lacks `kb:write`. Also when a member is a team and the OAuth token lacks `team:read` (`Insufficient scope. Required: team:read`): the team check reads the team with the caller's token, before the project is looked up.
           content:
             application/json:
               schema:
@@ -79564,6 +79567,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /oauth/{connectorType}/{configId}:
     get:
       tags:
@@ -79775,6 +79780,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - OAuth Configuration
@@ -79845,6 +79852,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
 
   # ==================== CONFIGURATION MANAGER ENDPOINTS ====================
 
