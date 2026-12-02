@@ -445,10 +445,11 @@ export class StorageController {
     return storageType ?? undefined;
   }
 
+  /** A missing or empty saved type is local, as in StorageService.initialize. */
   protected async getConfiguredStorageType(
     req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
   ): Promise<string> {
-    return (await this.readConfiguredStorageType(req)) ?? 'local';
+    return (await this.readConfiguredStorageType(req)) || 'local';
   }
 
   /** The per-file cap the internal upload route enforces, before its own ceiling. */

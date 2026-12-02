@@ -15,6 +15,7 @@ The arrow of a group or a folder is on exactly when the browse of it (``kh_brows
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -58,6 +59,9 @@ PENDING_KEY = re.compile(r"[1-8]:[\s\S]+\Z")      # a change-log key the drain c
 NAME_HITS_MAX = 10_000      # nodes a name search reads by the name index (``_kh_name_hits``); a search that matches more walks the sort order, where it meets its rows early
 UNDECIDED_MAX = 200         # rows kg does not decide that a count may hand to the walk
 CLASS_MAX = 50_000          # classes of a connector a count evaluates
+# The classes one window of the flat listing asks about (``class_sets`` with ``only``) when the connector has more than CLASS_MAX: a window holds at most WINDOW_MAX rows, so
+# at most that many classes. Apart from CLASS_MAX, so that the connector's threshold can be set (in tests, to 0) without turning the window's own read off.
+CLASS_WINDOW_MAX = 2_000
 # The children of a page's rows whose classes a browse reads to decide their arrows by those classes only: up to about this many, one read of their class ids costs less than
 # deciding every class of the connector (each literal of each class a seek); past it the browse decides every class.
 CLASS_COVER = 2_000
@@ -173,23 +177,47 @@ def _node_type(coll: str, doc: dict) -> str:
     return "folder" if doc.get("mimeType") in FOLDER_MIME_TYPES or str(doc.get("recordType") or "").upper() == "FOLDER" else "record"
 
 
-async def class_sets(tx: Tx, org: str, app_sk: int, held: KhGrants, only: list[int] | None = None, *, app_id: str) -> dict[str, Any] | None:
+async def class_sets(tx: Tx, org: str, app_sk: int, held: KhGrants, only: list[int] | None = None, *, app_id: str, bound: int | None = None,
+                     why: list[str] | None = None, sorts_off_held: bool = False) -> dict[str, Any] | None:
     """What the viewer's grants open of a connector kg serves, per class: met with no grant of the row's own (``plain``), met with the row's own grant (``own``), and the classes kg cannot vouch
     for (``unvouched``). ``held``: every grant of every gated connector. None when the connector has too many classes to evaluate. With ``only``, just those of the connector's classes
     are decided (``known``; one that is not the connector's opens nothing, as when every class is read): a row of any other class is the access check's (``_kh_class_split``), a
     statement handed the sets reads only rows of known classes, and :func:`cover_children` decides more of them. None too when this process distrusts ``app_id`` or a connector whose
-    grants ``held`` holds once the classes are read (``net.distrust``): the access check then decides every row."""
-    got = await (tx.fetchrow(kgl.CLASSES, org, app_sk, CLASS_MAX + 1) if only is None else tx.fetchrow(kgl.CLASSES_OF, org, app_sk, only))
-    if got["n"] > CLASS_MAX:
-        return None
-    found = {int(c): cl for c, cl in json.loads(got["doc"]).items()}
-    verdicts = await kg_read.class_verdicts(tx, org, found, held.held, by_sk=held.by_sk)
+    grants ``held`` holds once the classes are read (``net.distrust``): the access check then decides every row. ``bound``: the most classes it evaluates (CLASS_MAX by
+    default). ``why`` receives the reason for a None: ``class_max`` or ``distrusted``. ``known`` holds the classes the read returned (rows of this connector): an asked class
+    with no row, or another connector's, is no class the sets decide, so its rows are the access check's, as ``read.decide`` sends them to the walk."""
+    bound = CLASS_MAX if bound is None else bound
+    # The connector's classes are read in the order of their index with sorts off (as the literals after them are), so the plan is that index whatever the statistics say:
+    # with sorts on, statistics that put the organisation at a few classes made it a bitmap read of the organisation's classes, then a sort.
+    was = await tx.fetchval(kg_read.SORTS_OFF) if only is None and not sorts_off_held else None
+    try:
+        got = await (tx.fetchrow(kgl.CLASSES, org, app_sk, bound + 1) if only is None else tx.fetchrow(kgl.CLASSES_OF, org, app_sk, only))
+        if got["n"] > bound:
+            if why is not None:
+                why.append("class_max")
+            return None
+        found = {int(c): cl for c, cl in json.loads(got["doc"]).items()}
+        verdicts = await kg_read.class_verdicts(tx, org, found, held.held, by_sk=held.by_sk, sorts_off_held=sorts_off_held or was is not None)
+    except BaseException:
+        # a failed read aborted the unit, which ends the setting with it: a statement now would fail too and hide the read's own error (as hierarchy.depths)
+        was = None
+        raise
+    finally:
+        if was is not None:
+            await tx.fetchval(kg_read.SORTS_BACK, was)
     # after the last await: a connector distrusted while the classes were read decides nothing by class, the page's own nor one whose grants the verdicts used
     # shortcut: a distrust after this returns still leaves the sets to the statements this page runs with them; re-check before each one if a page must stop mid-read
-    if net.DISTRUSTED and any((org, a) in net.DISTRUSTED for a in (app_id, *(held.access.get("gated_app_ids") or ()))):
+    if distrusted(org, app_id, held):
+        if why is not None:
+            why.append("distrusted")
         return None
     return {"app_id": app_id, "app_sk": app_sk, "plain": {c for c, v in verdicts.items() if v and v[0]}, "own": {c for c, v in verdicts.items() if v and v[1] and not v[0]}, "unvouched": {c for c, v in verdicts.items() if v is None},
-            "known": None if only is None else set(only), "held": held}
+            "known": None if only is None else set(found), "held": held}
+
+
+def distrusted(org: str, app_id: str, held: KhGrants) -> bool:
+    """This process distrusts kg for the connector or for a connector whose grants ``held`` holds (``net.DISTRUSTED``, in memory): nothing of it is decided by class."""
+    return bool(net.DISTRUSTED) and any((org, a) in net.DISTRUSTED for a in (app_id, *(held.access.get("gated_app_ids") or ())))
 
 
 async def cover_children(tx: Tx, org: str, sets: dict[str, Any], parents: list[int], hidden: list[int]) -> dict[str, Any] | None:
@@ -208,7 +236,7 @@ async def cover_children(tx: Tx, org: str, sets: dict[str, Any], parents: list[i
     return sets
 
 
-async def head(tx: Tx, org: str, app_id: str, held: KhGrants, *, by_class: bool) -> tuple[int | None, dict, list[int], bool, dict[str, set[int]] | None]:
+async def head(tx: Tx, org: str, app_id: str, held: KhGrants, *, by_class: bool, why: list[str] | None = None) -> tuple[int | None, dict, list[int], bool, dict[str, set[int]] | None]:
     """A connector's listing state: its node key (None when kg holds no finished copy of it and it holds a node; :data:`NOTHING` when it holds none), its document, the rows groups
     that hide their children hide, whether kg serves it, and what the viewer's grants open of it by class (None unless ``by_class``: the page reads one snapshot, so the stamps it
     admits by are the ones the currency check saw). ``held``: every grant of every gated connector, since a clause's literals are the nodes a walk passes through, of any connector;
@@ -227,7 +255,7 @@ async def head(tx: Tx, org: str, app_id: str, held: KhGrants, *, by_class: bool)
         if len(hidden) > HIDDEN_MAX:
             raise KnowledgeHubListingTooLarge
     served = kg_read.enabled() and await kg_read.serves(tx, org, app_id)      # PG_KG_READ=0, or a connector this process distrusts (as ``read.decide``): every row is the live check's
-    return k["sk"], (_doc(k["app_doc"]) if k["app_doc"] else {}), hidden, served, (await class_sets(tx, org, k["sk"], held, app_id=app_id) if served and by_class else None)
+    return k["sk"], (_doc(k["app_doc"]) if k["app_doc"] else {}), hidden, served, (await class_sets(tx, org, k["sk"], held, app_id=app_id, why=why) if served and by_class else None)
 
 
 def origin_of(app_doc: dict) -> str:
@@ -263,6 +291,98 @@ async def indexed_fetch(tx: Tx, sql: str, *values: Any) -> list[Any]:  # noqa: A
     got = list(await tx.fetch(sql, *values))
     await tx.fetchval(kgl.PAGE_RESTORE, was["o"], was["q"], was["b"], was["j"])
     return got
+
+
+class HeldProfile:
+    """``kgl.PAGE_PROFILE`` held over a page's consecutive window reads: set before the first, restored once after the last (``drop``), instead of around every window.
+    Any other read of the page's unit drops it first (``drop``), so the access check, its walk and a scope's keyed read run with the unit's own settings, as before."""
+
+    def __init__(self, kq: Callable[[Callable[[Tx], Awaitable[Any]], str | None], Awaitable[Any]], transaction: str | None) -> None:
+        self._kq, self._transaction = kq, transaction
+        self._was: Any = None
+
+    @property
+    def held(self) -> bool:
+        return self._was is not None
+
+    async def fetch(self, sql: str, values: tuple[Any, ...]) -> list[Any]:
+        if self._transaction is None:      # each read is a unit of its own: nothing to hold the settings in
+            return await self._kq(lambda tx: indexed_fetch(tx, sql, *values), None)
+
+        async def read(tx: Tx) -> list[Any]:
+            if self._was is None:
+                self._was = await tx.fetchrow(kgl.PAGE_PROFILE)
+            return list(await tx.fetch(sql, *values))
+        return await self._kq(read, self._transaction)
+
+    async def drop(self) -> None:
+        if self._was is None:
+            return
+        was, self._was = self._was, None
+        await self._kq(lambda tx: tx.fetchval(kgl.PAGE_RESTORE, was["o"], was["q"], was["b"], was["j"]), self._transaction)
+
+
+class WindowClasses:
+    """The windows of a connector kg serves whose classes are too many to read whole (CLASS_MAX), decided by the classes they hold: each window reads only the classes no
+    window before it read (``class_sets`` with ``only``; their verdicts kept for the page, which is one snapshot and one viewer's grants), and ``_kh_class_split`` decides each row
+    by them, as a connector under CLASS_MAX is decided. Every row the classes do not decide goes to the access check, as ``read.decide`` sends it to the walk: one kg cannot
+    vouch for, one whose class has no row of this connector, and one whose id kg holds in two collections (``ambiguous``). A distrust of the connector (``net.DISTRUSTED``),
+    seen before any window or met by a class read, and a class read that fails, hand the window and every later one to the access check. A share of the class decisions is
+    repeated by the walk off the page's path (``net.maybe_sample``), as for a check kg answers. Rows the classes admit are refused when their document is not one the access
+    check would admit (``refuse``: the check's own target read, once a page)."""
+
+    def __init__(self, owner: KhListingMixin, org: str, app_id: str, app_sk: int, gset: KhGrants, profile: HeldProfile,
+                 checked: Callable[[list[str]], Awaitable[set[str]]], transaction: str | None) -> None:
+        self._owner, self._org, self._app_id, self._gset, self._profile, self._checked, self._transaction = owner, org, app_id, gset, profile, checked, transaction
+        self._sets: dict[str, Any] = {"app_id": app_id, "app_sk": app_sk, "plain": set(), "own": set(), "unvouched": set(), "known": set(), "held": gset}
+        self._asked: set[int] = set()
+        self._off = False
+        self._unchecked: set[str] = set()      # admitted by class, document not read yet
+
+    async def admit(self, rows: list[Any]) -> set[str]:
+        ids = [r["id"] for r in rows]
+        if self._off or distrusted(self._org, self._app_id, self._gset):
+            self._off = True
+            return await self._checked(ids)
+        new = sorted({r["class_id"] for r in rows if r["class_id"] is not None} - self._asked)
+        if new:
+            why: list[str] = []
+            org, sk, gset, held = self._org, self._sets["app_sk"], self._gset, self._profile.held
+            try:
+                got = await self._owner._kq(lambda tx: kg_read.in_savepoint(tx, lambda t: class_sets(t, org, sk, gset, new, app_id=self._app_id, bound=CLASS_WINDOW_MAX, why=why,
+                                                                                                  sorts_off_held=held)), self._transaction)
+            except Exception as e:      # kg's read is optional, as the check's own kg read is: a failed one leaves the window, and the page's later ones, to the check
+                error_class.log_failure(self._owner.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING,
+                                        op="admit", step="window_classes")
+                self._off = True
+                return await self._checked(ids)
+            if got is None:
+                self._off = "distrusted" in why or self._off
+                return await self._checked(ids)
+            for k in ("plain", "own", "unvouched", "known"):
+                self._sets[k] |= got[k]
+            self._asked |= set(new)
+        plain = [r for r in rows if not r["ambiguous"]]
+        ok, left = KhListingMixin._kh_class_split(plain, self._sets, self._gset)
+        rest = [*(r["id"] for r in left), *(r["id"] for r in rows if r["ambiguous"])]
+        decided = {r["id"] for r in plain} - {r["id"] for r in left}
+        if decided:
+            db = self._owner._db
+            net.maybe_sample(lambda fn: db.run(fn, isolation="repeatable_read", jobs=current_or_system().kind == "system"), db, self._org, decided, self._gset.access)
+        self._unchecked |= ok
+        return ok | (await self._checked(rest) if rest else set())
+
+    async def refuse(self, rows: list[Any]) -> set[str]:
+        """Of ``rows``, those the classes admitted whose document the access check's target read refuses (``access._TARGETS_SQL``: the org on the document, not deleted, no
+        placeholder, a record, group or app), as the check's kg answer passes its admits through ``access.admitted_rows``. Each row's document is read once a page."""
+        ids = sorted({r["id"] for r in rows} & self._unchecked)
+        if not ids:
+            return set()
+        await self._profile.drop()
+        org = self._org
+        passed = {r["id"] for r in await self._owner._kq(lambda tx: tx.fetch(access_sql._TARGETS_SQL, org, ids), self._transaction)}
+        self._unchecked -= set(ids)
+        return set(ids) - passed
 
 
 def capped_counts(rows: list[Any]) -> tuple[dict[str, int], bool]:
@@ -343,7 +463,8 @@ class KhListingMixin(PgBase):
             grants_out[app_id] = sorted(gset.own)
         access, held = gset.access, gset
 
-        app_sk, app_doc, hidden, served, sets = await self._kq(lambda tx: head(tx, org, app_id, held, by_class=snapshot), transaction)
+        why: list[str] = []
+        app_sk, app_doc, hidden, served, sets = await self._kq(lambda tx: head(tx, org, app_id, held, by_class=snapshot, why=why), transaction)
         if app_sk is None:
             return await self._kh_not_ready(org, start_id, at_app=not scoped, access=access, transaction=transaction, include_scope=include_scope, include_total=include_total)
         admit = self._kh_admitter(org, access, transaction, served=served)
@@ -392,38 +513,89 @@ class KhListingMixin(PgBase):
         # A bound too wide to carry has no count of its own (it would read the connector for its few rows): a first page reads on past its rows, up to COUNT_SCAN
         # candidates, to count the rest; its total is exact when the windows reach the end, else a lower bound.
         counting = within is not None and found is not None
-        while len(kept) < need or counting:
-            p = kgl.Params(list(pbase.values))
-            p.values[2] = window
-            branches = kgl.after(sort_field, order, direction, boundary, p) if boundary is not None else None
-            if scope is None:
-                got = await self._kq_page(kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, mark=within), tuple(p.values), transaction)
-            else:      # a scope's rows by their keys, then sorted: as a condition, a new organisation's connector looked small enough to read whole in the order's index
-                sql = kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, kgl.keyed_scope(keys))
-                got = await self._kq(lambda tx, s=sql, v=tuple(p.values): tx.fetch(s, *v), transaction)
-            cand = got if within is None else [r for r in got if r["hit"]]
-            allowed = None if viewer is not None else await admit([r["id"] for r in cand]) if cand else set()
-            admitted = [r for r in cand if (r["ok"] if allowed is None else r["id"] in allowed)]
-            kept += admitted[:need - len(kept)]
-            if found is not None:
-                for r in admitted:
-                    found["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] += 1
-            if len(got) < window:
-                whole = True
-                break
-            if len(kept) >= need and (not counting or scanned + len(got) >= COUNT_SCAN):
-                break
-            scanned += len(got)
-            last = got[-1]
-            value_col, order_col = kgl.SORTS[sort_field]
-            boundary = {"nullRank": 1 if last[order_col] is None else 0, "sortKey": last[value_col], "id": last["id"]}      # rank by the column the statement orders by: a NULL there sorts last, by id
-            if scanned >= MAX_SCANNED or time.monotonic() - t0 > BUDGET_S:
-                if len(kept) < need:
+        profile = HeldProfile(self._kq, transaction)
+
+        async def checked(ids: list[str]) -> set[str]:
+            await profile.drop()      # the access check reads with the unit's settings, not the window's
+            return await admit(ids)
+        by_class = self._kh_window_classes(org, app_id, app_sk, gset, profile, checked, transaction) if viewer is None and served and snapshot and why == ["class_max"] else None
+        value_col, order_col = kgl.SORTS[sort_field]
+
+        def edge(r: Any) -> dict[str, Any]:  # noqa: ANN401
+            return {"nullRank": 1 if r[order_col] is None else 0, "sortKey": r[value_col], "id": r["id"]}      # rank by the column the statement orders by: a NULL there sorts last, by id
+        refused: set[str] = set()      # rows the classes admitted whose documents the page refused (``WindowClasses.refuse``): never admitted again on a re-read
+        counted: dict[str, Any] = {}      # the rows ``found`` counts, by id
+        try:
+            while True:
+                while len(kept) < need or counting:
+                    p = kgl.Params(list(pbase.values))
+                    p.values[2] = window
+                    branches = kgl.after(sort_field, order, direction, boundary, p) if boundary is not None else None
+                    if scope is None:
+                        got = await profile.fetch(kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, mark=within, held_twice=by_class is not None), tuple(p.values))
+                    else:      # a scope's rows by their keys, then sorted: as a condition, a new organisation's connector looked small enough to read whole in the order's index
+                        sql = kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, kgl.keyed_scope(keys), held_twice=by_class is not None)
+                        got = await self._kq(lambda tx, s=sql, v=tuple(p.values): tx.fetch(s, *v), transaction)
+                    cand = got if within is None else [r for r in got if r["hit"]]
+                    if viewer is not None:
+                        allowed = None
+                    elif not cand:
+                        allowed = set()
+                    else:
+                        allowed = await by_class.admit(cand) if by_class is not None else await checked([r["id"] for r in cand])
+                    admitted = [r for r in cand if (r["ok"] if allowed is None else r["id"] in allowed) and r["id"] not in refused]
+                    kept += admitted[:need - len(kept)]
+                    if found is not None:
+                        for r in admitted:
+                            if r["id"] not in counted:
+                                counted[r["id"]] = r
+                                found["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] += 1
+                    scanned += len(got)      # every read counts, a page's refills too: the budget and the cap hold across them
+                    if len(got) < window:
+                        whole = True
+                        break
+                    if len(kept) >= need and (not counting or scanned >= COUNT_SCAN):
+                        break
+                    boundary = edge(got[-1])
+                    if scanned >= MAX_SCANNED or time.monotonic() - t0 > BUDGET_S:
+                        if len(kept) < need:
+                            resume = boundary
+                        break
+                    window = min(WINDOW_MAX, window * 8)
+                    if len(kept) >= need:      # past a full page only the count reads on: no more than what is left of COUNT_SCAN
+                        window = min(window, COUNT_SCAN - scanned)
+                dropped = await by_class.refuse(kept[:need]) if by_class is not None else set()
+                if not dropped:
+                    break
+                full, last = len(kept) >= need, kept[-1] if kept else None
+                refused |= dropped
+                if found is not None:
+                    for r in kept:
+                        if r["id"] in dropped and r["id"] in counted:
+                            del counted[r["id"]]
+                            found["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] -= 1
+                kept = [r for r in kept if r["id"] not in dropped]
+                if not full:      # the windows kept every row they admitted (none was cut at the page's end): what they read is decided, and the page ends where they ended
+                    break
+                # The page was cut at its last row: the rows the last window admitted past it were dropped unread, so the page resumes right after the page's last row
+                # (not after that window). Every row up to it is decided (kept, refused, or not admitted), so a page all of whose rows were refused still moves on.
+                boundary = edge(last)
+                whole, resume = False, None
+                if scanned >= MAX_SCANNED or time.monotonic() - t0 > BUDGET_S:      # a refill is a read like any other: past the budget or the cap, hand back the position reached
                     resume = boundary
-                break
-            window = min(WINDOW_MAX, window * 8)
-            if len(kept) >= need:      # past a full page only the count reads on: no more than what is left of COUNT_SCAN
-                window = min(window, COUNT_SCAN - scanned)
+                    break
+                window = min(WINDOW_MAX, max(need * 4, 100))
+            if by_class is not None and found is not None and counted:
+                # the windows counted rows the classes admitted past the page too: their documents are read as the page's own were, so a total the windows count
+                # never includes a row the access check would refuse
+                for i in await by_class.refuse(list(counted.values())):
+                    r = counted.pop(i)
+                    found["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] -= 1
+        except BaseException:
+            with contextlib.suppress(Exception):      # a failed read aborted the unit: its own error is the one to raise
+                await profile.drop()
+            raise
+        await profile.drop()
         total = counts = None
         capped = False
         if whole and found is not None and (within is not None or sum(found.values()) <= COUNT_CAP):
@@ -650,6 +822,10 @@ class KhListingMixin(PgBase):
             value_col, order_col = kgl.SORTS[sort_field]
             last = got[-1]
             boundary = {"nullRank": 1 if last[order_col] is None else 0, "sortKey": last[value_col], "id": last["id"]}
+
+    def _kh_window_classes(self, org: str, app_id: str, app_sk: int, gset: KhGrants, profile: HeldProfile, checked: Callable[[list[str]], Awaitable[set[str]]],
+                           transaction: str | None) -> WindowClasses:
+        return WindowClasses(self, org, app_id, app_sk, gset, profile, checked, transaction)
 
     def _kh_admitter(self, org: str, access: dict[str, Any], transaction: str | None, *, served: bool) -> Callable[[list[str]], Awaitable[set[str]]]:
         """The access check for a list of ids: kg first for a connector it serves, the live walk otherwise."""

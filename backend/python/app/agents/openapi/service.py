@@ -308,7 +308,7 @@ async def build_executor(
 
     auth = build_auth(scheme, creds, base_url=instance.base_url, allow_private=private_network_allowed(),
                       scopes=instance.scopes or None, save_tokens=save_tokens, load_tokens=load_tokens,
-                      lock_key=f"{instance.id}/{owner_id}")
+                      lock_key=f"{instance.id}/{owner_id}", shared_lock=lambda: store.refresh_lock(instance.id, owner_id))
     return OpenAPIHttpExecutor(instance.base_url, auth, allow_private=private_network_allowed(),
                                timeout_seconds=instance.timeout_seconds, transport=transport)
 
