@@ -30630,6 +30630,14 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    PerUserNoEmail:
+      description: >-
+        The caller's account has no email address, and per-user connectors need one (a per-user sync gives
+        access by email). An admin adds it; nothing in the request can change it.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     CodeToolResult:
       description: The code tool's result, as the matching `pipeshub_code_*` MCP tool returns it.
       content:
@@ -36577,10 +36585,24 @@ paths:
         '500':
           description: |
             Internal server error. Also returned when the token's `userId` is not a valid
-            ObjectId; when the graph user's email could not be updated (the email in MongoDB is
-            already changed, and opening the link again retries).
+            ObjectId.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The graph user's email could not be updated: the connectors service failed, or refused the
+            credential PipesHub used for the update (`HTTP_BAD_GATEWAY`, "Something went wrong while
+            PipesHub tried to finish changing your email address. ..."). The email in MongoDB is already
+            changed, and the user-updated event that carries it to the graph was still published. Opening
+            the link again does not retry: it is refused as already used (`401`, "Password reset link
+            expired, please request for a new link"). Asking again for the same address answers
+            `emailChangeMailStatus: notNeeded` and sends no link, so there is nothing for the user to redo.
+            If the graph still shows the old address, the next update of the user's profile (name or
+            designation) publishes the address again.
           content:
             application/json:
               schema:
@@ -36962,6 +36984,8 @@ paths:
             - New password does not meet strength requirements (min 8 chars, uppercase, lowercase, number, special character, at most 72 bytes)
             - Old and new password are the same (hash comparison against stored password)
             - Account is blocked due to too many incorrect login attempts
+            - Current password is incorrect ("Current password is incorrect.")
+            - Invalid CAPTCHA verification, when Turnstile is configured ("Invalid CAPTCHA verification. Please try again.")
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -36974,8 +36998,6 @@ paths:
             - No bearer token, or one that is not valid: not a JWT, signed with another key,
               expired, revoked, or from a session that has ended (signed out, password or role
               changed, account disabled or removed)
-            - Current password is incorrect
-            - Invalid CAPTCHA verification (when Turnstile is configured)
           content:
             application/json:
               schema:
@@ -39377,8 +39399,8 @@ paths:
         **Controller behavior:**
 
         - Throws `400` if `id` param is missing.
-        - Throws `401` if `req.user` is missing.
-        - Throws `401` (`UnauthorizedError`) if the target user is not found in the DB.
+        - Throws `404` if `req.user` is missing.
+        - Throws `404` ("User not found") if the target user is not in the caller's organization.
         - Throws `400` if the user has already logged in (`hasLoggedIn: true`).
         - Throws `500` if auth methods fetch or email sending fails.
 
@@ -39428,7 +39450,6 @@ paths:
             Unauthorized. Possible reasons:
 
             - Missing or invalid bearer token
-            - Target user not found in DB (controller throws `UnauthorizedError`)
           content:
             application/json:
               schema:
@@ -39439,6 +39460,7 @@ paths:
 
             - SMTP configuration missing fields (`smtpConfigCheck`)
             - Requester missing from the token context (controller)
+            - The target user is not in the caller's organization ("User not found")
             - Organization not found (`accountTypeCheck`)
           content:
             application/json:
@@ -54780,6 +54802,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            A PipesHub service failed while cleaning up the conversation's files, or refused the credential
+            PipesHub used for that cleanup (`HTTP_BAD_GATEWAY`, a sentence naming what PipesHub tried to do). The
+            conversation is not deleted; retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /conversations/{conversationId}/messages:
     post:
       tags:
@@ -63227,6 +63258,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            A PipesHub service failed while cleaning up the conversation's files, or refused the credential
+            PipesHub used for that cleanup (`HTTP_BAD_GATEWAY`, a sentence naming what PipesHub tried to do). The
+            conversation is not deleted; retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
     get:
       tags:
         - Agents
@@ -65451,6 +65491,15 @@ paths:
                             invited:
                               type: boolean
                               description: True when an admin has asked the caller to connect.
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
+        '404':
+          description: |-
+            The caller has no PipesHub user record (`User not found.`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           $ref: '#/components/responses/StoreUnavailable'
   /connectors/{connectorId}/user-access:
@@ -65482,8 +65531,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConnectorUserConnectionStatus'
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: No per-user connector with this ID in the caller's organization
+          description: |-
+            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -65530,8 +65582,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: No per-user connector with this ID in the caller's organization
+          description: |-
+            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -65571,8 +65626,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConnectorUserConnectionStatus'
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: No per-user connector with this ID in the caller's organization
+          description: |-
+            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -65620,8 +65678,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: No per-user connector with this ID in the caller's organization
+          description: |-
+            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -65869,8 +65930,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: Not an admin, or no per-user connector with this ID in the caller's organization
+          description: |-
+            Not an admin, or no per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -65915,8 +65979,11 @@ paths:
                 properties:
                   optedOut:
                     type: boolean
+        '403':
+          $ref: '#/components/responses/PerUserNoEmail'
         '404':
-          description: No per-user connector with this ID in the caller's organization
+          description: |-
+            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -69989,6 +70056,7 @@ paths:
           description: |-
             No agent with this key that the caller can see (`Agent not found.`); an agent the caller
             has no access to answers the same.
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -70100,6 +70168,7 @@ paths:
           description: |-
             No agent with this key that the caller can see (`Agent not found.`), or no instance with
             this id in the caller's organization.
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -70205,6 +70274,7 @@ paths:
             No agent with this key that the caller can see (`Agent not found.`), no instance with
             this id in the caller's organization, or the agent has saved no credentials for it (`No existing
             credentials found for this instance. Please authenticate first.`).
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -70281,6 +70351,7 @@ paths:
         '404':
           description: |-
             No agent with this key that the caller can see (`Agent not found.`).
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -70372,6 +70443,7 @@ paths:
           description: |-
             No agent with this key that the caller can see (`Agent not found.`), or no instance with
             this id in the caller's organization.
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -70486,6 +70558,7 @@ paths:
           description: |-
             No agent with this key that the caller can see (`Agent not found.`), or no instance with
             this id in the caller's organization.
+            Also when the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -71040,7 +71113,11 @@ paths:
         Delete a toolset instance: an organization one by an administrator, the caller's own personal
         one by its owner (whatever their role). Every credential record stored for it goes with it
         (those of users, those of agents, and pending OAuth flows), and so do its tool approval rules.
-        Refused while an agent uses the instance. A linked OAuth configuration is kept.
+        Refused while an agent uses the instance. A linked OAuth configuration is kept. The delete answers
+        success only once every credential record it listed for the instance is gone; with
+        `CONTROL_PLANE_CREDENTIALS` on, every credential binding on the instance is also revoked. For an
+        organization instance, a sign-in saved after that listing and before the instance list is saved can
+        remain.
       operationId: deleteToolsetInstance
       security:
         - bearerAuth: []
@@ -71118,7 +71195,10 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            The agent-usage check or the store could not be read or written.
+            The agent-usage check failed, or the store failed in a way that is not an outage; the instance
+            normally stays. For an organization instance, if the list save went through but was not confirmed
+            and another write changed the list before the confirming read, the instance may already be gone, and
+            the same delete then answers `404`.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -71127,9 +71207,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |-
-            Administrators only: the store holding the instance list did not answer while it was read or
-            re-read for the write, so the instance stays, with its users' sign-ins and its rules, and no other
-            instance is changed. Safe to retry after the `Retry-After` seconds.
+            The store did not answer, or did not confirm that a stored sign-in was deleted (with
+            `CONTROL_PLANE_CREDENTIALS` on: the credential service did not confirm the revoke). The instance
+            normally stays, listed, with its tool rules, and no other instance is changed; some of its sign-ins may
+            already be gone. Send the same delete again after the `Retry-After` seconds. A list save that went
+            through but was not confirmed is checked with a fresh read and answered as a success. When that read
+            also fails (503), or finds the list already changed by another write (500), the instance can already be
+            gone; the same delete then answers `404` and its tool rules may remain.
             Also sent, with `Retry-After`, when the config store could not answer a read the request depends on (the
             instance list, the caller's personal instance, an OAuth app list or a sign-in); a toolset or app that really
             is missing keeps its own answer.
@@ -74386,7 +74470,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent not found
+          description: |-
+            Agent not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -74467,7 +74552,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent or instance not found
+          description: |-
+            Agent or instance not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -74552,7 +74638,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent or instance not found
+          description: |-
+            Agent or instance not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -74625,7 +74712,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent or instance not found
+          description: |-
+            Agent or instance not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -74708,7 +74796,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent or instance not found
+          description: |-
+            Agent or instance not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -74789,7 +74878,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Agent or instance not found
+          description: |-
+            Agent or instance not found, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -83780,13 +83870,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The bot named an organisation this server does not serve for it
+          description: The bot named an organisation this server does not serve for it; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
-          description: The scoped token was missing, invalid, or did not include slack-bot:verify; or this edition serves more than one organization
+          description: The scoped token was missing, invalid, or did not include slack-bot:verify
           content:
             application/json:
               schema:
@@ -83868,7 +83958,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: A service account, or an account that cannot be linked, is signed in; or the link was sent by another organisation's bot (`HTTP_SLACK_LINK_OTHER_ORG`)
+          description: A service account, or an account that cannot be linked, is signed in; or the link was sent by another organisation's bot (`HTTP_SLACK_LINK_OTHER_ORG`); or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
@@ -83933,7 +84023,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: A service account, or an account that cannot be linked, is signed in; or the link was sent by another organisation's bot (`HTTP_SLACK_LINK_OTHER_ORG`)
+          description: A service account, or an account that cannot be linked, is signed in; or the link was sent by another organisation's bot (`HTTP_SLACK_LINK_OTHER_ORG`); or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
@@ -83993,7 +84083,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Forbidden - Admin access required
+          description: Forbidden - Admin access required; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
@@ -84043,7 +84133,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Forbidden - Admin access required
+          description: Forbidden - Admin access required; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
