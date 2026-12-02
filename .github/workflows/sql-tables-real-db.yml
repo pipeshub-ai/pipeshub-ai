@@ -9,6 +9,7 @@ on:
       - 'main'
     paths:
       - 'backend/python/app/utils/sql_tables.py'
+      - 'backend/python/app/utils/execute_query.py'
       - 'backend/python/tests/integration/sql_tables/**'
       - '.github/workflows/sql-tables-real-db.yml'
   push:
@@ -16,8 +17,10 @@ on:
       - 'main'
     paths:
       - 'backend/python/app/utils/sql_tables.py'
+      - 'backend/python/app/utils/execute_query.py'
       - 'backend/python/tests/integration/sql_tables/**'
       - '.github/workflows/sql-tables-real-db.yml'
+  workflow_call:
 
 permissions:
   contents: read
