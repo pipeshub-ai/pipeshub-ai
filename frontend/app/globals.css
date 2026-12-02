@@ -1843,6 +1843,10 @@ th code {
   line-height: 20px;
   letter-spacing: 0;
   white-space: nowrap;
+  /* A long hint (a long language, a phone) ends in an ellipsis inside the box. */
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   background-image: linear-gradient(
     100deg,
     var(--gray-a11) 0%,
@@ -1862,12 +1866,23 @@ th code {
   from { background-position: 100% 0; }
   to { background-position: 0% 0; }
 }
+/* The empty composer's next hint rises into place, and the sweep starts again across its words. */
+.chat-placeholder-shimmer.chat-placeholder-rise {
+  animation:
+    chat-placeholder-rise 320ms cubic-bezier(0.2, 0, 0, 1),
+    chat-placeholder-sweep 3.2s linear infinite;
+}
+@keyframes chat-placeholder-rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .kb-row-in {
     animation: none;
   }
-  .chat-placeholder-shimmer {
+  .chat-placeholder-shimmer,
+  .chat-placeholder-shimmer.chat-placeholder-rise {
     animation: none;
     color: var(--gray-a11);
     background: none;

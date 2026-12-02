@@ -126,6 +126,13 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
     // Ticking scopes the chat; the `@query` ticked from is then not part of the message.
     // Held as it was at the tick: words typed after it, which the query runs on into, are the user's.
     const tickedTokenRef = useRef<ActiveMention | null>(null);
+    // After the first change of hint, each new one rises into place (the span is keyed by its text). Set before paint,
+    // so the first new hint does not show for a frame without it.
+    const [hintRises, setHintRises] = useState(false);
+    const firstHint = useRef(placeholder);
+    useLayoutEffect(() => {
+      if (!hintRises && placeholder !== firstHint.current) setHintRises(true);
+    }, [placeholder, hintRises]);
     const valueRef = useRef(value);
     useLayoutEffect(() => {
       valueRef.current = value;
@@ -491,7 +498,11 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
           </button>
         )}
         {!value && placeholder && !readOnly && (
-          <span className="chat-placeholder-shimmer" aria-hidden="true">
+          <span
+            key={placeholder}
+            className={hintRises ? 'chat-placeholder-shimmer chat-placeholder-rise' : 'chat-placeholder-shimmer'}
+            aria-hidden="true"
+          >
             {placeholder}
           </span>
         )}

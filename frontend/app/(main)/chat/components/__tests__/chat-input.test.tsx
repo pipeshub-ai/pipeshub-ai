@@ -195,6 +195,7 @@ import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { useCommandCatalog } from '@/chat/commands';
 import { useWorkspaceHeads } from '@/chat/builtin-results';
 import { chatSlots, useAuthStore } from '@/config';
+import { HINT_INTERVAL_MS } from '@/chat/hooks/use-rotating-hint';
 import { DRAFT_SAVE_DEBOUNCE_MS } from '@/chat/hooks/use-composer-draft';
 import { loadDraft, saveDraft } from '@/chat/utils/composer-draft';
 import { allowChatDraftWrites, discardAllChatDrafts } from '@/lib/storage/chat-drafts';
@@ -1936,6 +1937,107 @@ describe('ChatInput — connectors and collections', () => {
 
     expect(screen.getByText('Choose the handbook')).toBeTruthy();
     dialog.remove();
+  });
+});
+
+describe('ChatInput — rotating hints', () => {
+  const shown = () => document.querySelector('.chat-placeholder-shimmer')?.textContent ?? null;
+  const next = () =>
+    act(() => {
+      vi.advanceTimersByTime(HINT_INTERVAL_MS);
+    });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    org.value = { org: { shortName: 'Acme' }, logoUrl: null };
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('teaches @ for sources and / for commands, one at a time, then starts over', async () => {
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    expect(shown()).toBe('Ask or search anything on Acme...');
+    next();
+    expect(shown()).toBe('Type @ to search a collection or app');
+    next();
+    expect(shown()).toBe('Type / to see commands');
+    next();
+    expect(shown()).toBe('Ask or search anything on Acme...');
+  });
+
+  it('keeps the box named by its placeholder while the hint changes', async () => {
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    next();
+    expect(screen.getByRole('textbox', { name: 'Ask or search anything on Acme...' })).toBeTruthy();
+    expect(document.querySelector('.chat-placeholder-shimmer')?.className).toContain('chat-placeholder-rise');
+  });
+
+  it('has no / hint while the org has no commands', async () => {
+    useFeatureFlagsStore.setState({ agentHarness: null });
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    next();
+    expect(shown()).toBe('Type @ to search a collection or app');
+    next();
+    expect(shown()).toBe('Ask or search anything on Acme...');
+  });
+
+  it('stops while the box holds text, and starts again from the placeholder once it is empty', async () => {
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    next();
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: 'hello' } });
+    expect(shown()).toBe(null);
+    next();
+    fireEvent.change(box, { target: { value: '' } });
+    expect(shown()).toBe('Ask or search anything on Acme...');
+    next();
+    expect(shown()).toBe('Type @ to search a collection or app');
+  });
+
+  it('has no @ hint where @ does not name sources (an agent chat)', async () => {
+    renderInput({ useWorkspacePlaceholder: true, isAgentChat: true, agentId: 'agent-1' });
+    await act(async () => {});
+    expect(shown()).toBe('Ask anything...');
+    next();
+    expect(shown()).toBe('Type / to see commands');
+  });
+
+  it("adds an edition's hints after the sources hint, or shows only them", async () => {
+    const plain = chatSlots.useComposerInput;
+    const input = vi.spyOn(chatSlots, 'useComposerInput');
+    input.mockImplementation((opts) => ({ ...plain(opts), hints: { list: ['Type @ to ask one of your agents'] } }));
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    next();
+    expect(shown()).toBe('Type @ to search a collection or app');
+    next();
+    expect(shown()).toBe('Type @ to ask one of your agents');
+    next();
+    expect(shown()).toBe('Type / to see commands');
+    cleanup();
+
+    input.mockImplementation((opts) => ({ ...plain(opts), hints: { list: ['Type @ to notify a teammate'], only: true } }));
+    renderInput({ useWorkspacePlaceholder: true, placeholder: 'Message the chat, or @PipesHub to ask' });
+    await act(async () => {});
+    expect(shown()).toBe('Message the chat, or @PipesHub to ask');
+    next();
+    expect(shown()).toBe('Type @ to notify a teammate');
+    next();
+    expect(shown()).toBe('Message the chat, or @PipesHub to ask');
+  });
+
+  it('never moves in a composer that does not ask for the hints (a widget, a page box)', async () => {
+    renderInput();
+    await act(async () => {});
+    next();
+    next();
+    expect(shown()).toBe('Ask anything...');
   });
 });
 
