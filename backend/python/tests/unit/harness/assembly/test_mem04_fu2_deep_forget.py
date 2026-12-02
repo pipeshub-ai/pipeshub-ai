@@ -88,3 +88,22 @@ def test_mem04_fu2_forget_memory_is_never_a_sub_agent_domain() -> None:
     assert FORGET_MEMORY_TOOL not in planning_message(registry)
     assert sub_agent_pool(["jira__search_issues", FORGET_MEMORY_TOOL, "remember", "spawn_agent"]) == [
         "jira__search_issues", "remember"]
+
+
+def test_mem04_fu2_an_explicit_tools_grant_never_gives_a_sub_agent_forget_memory() -> None:
+    """A ``spawn_agent`` naming ``forget_memory`` in ``tools`` still yields a child without it (the default pool
+    already did); the coordinator keeps it, and the child keeps its other named tools."""
+    from app.harness.assembly.deep import define_sub_agent
+
+    class Registry:
+        def expand_tool_names(self, names: list[str]) -> list[str]:
+            return list(names)
+
+        def resolve_by_name(self, name: str) -> None:
+            return None
+
+    pool = sub_agent_pool(["search", FORGET_MEMORY_TOOL])
+    explicit = define_sub_agent(Registry(), pool, {"role": "r", "tools": ["search", FORGET_MEMORY_TOOL]})  # type: ignore[arg-type]
+    assert explicit.tool_names == ("search",)
+    only = define_sub_agent(Registry(), pool, {"role": "r", "tools": [FORGET_MEMORY_TOOL]})  # type: ignore[arg-type]
+    assert FORGET_MEMORY_TOOL not in only.tool_names
