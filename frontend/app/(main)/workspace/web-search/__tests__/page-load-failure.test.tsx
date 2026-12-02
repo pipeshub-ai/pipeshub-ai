@@ -34,6 +34,7 @@ vi.mock('../components', () => ({
   ConfigurePanel: () => null,
   SendImagesRow: () => null,
 }));
+vi.mock('@/config', () => ({ WebSearchSettingsExtras: () => null }));
 vi.mock('../../components/settings-save-bar', () => ({ SettingsSaveBar: () => null }));
 vi.mock('../../components/confirmation-dialog', () => ({ ConfirmationDialog: () => null }));
 vi.mock('@/app/(main)/workspace/components/settings-page-container', () => ({
