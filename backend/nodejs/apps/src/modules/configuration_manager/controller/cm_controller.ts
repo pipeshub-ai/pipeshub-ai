@@ -15,6 +15,8 @@ import {
   InternalServerError,
   NotFoundError,
   ServiceUnavailableError,
+  BadGatewayError,
+  GatewayTimeoutError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
 import { handleBackendError, safeCause } from '../../../libs/errors/backend-error';
@@ -34,9 +36,15 @@ import {
   storageTypes,
 } from '../constants/constants';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
-import { RENAMED_SIGN_IN_METHODS } from '../../../edition';
 import {
+  COLLECTION_NEEDS_CONSENT,
+  RENAMED_SIGN_IN_METHODS,
+} from '../../../edition';
+import {
+  isCollecting,
+  isTelemetryEnabled,
   normalizeOrgId,
+  setCollectionConsent,
   setMetricCollectionEnabled,
 } from '../../../libs/services/telemetry/telemetry-impl';
 import { TelemetryService } from '../../../libs/services/telemetry/telemetry-runtime';
@@ -126,6 +134,11 @@ import { localStorageReplicaProblem } from '../../storage/utils/replicas';
 import {
   CONFIG_SECRET_PLACEHOLDER,
   SMTP_SECRET_KEYS,
+  ATLASSIAN_CONNECTOR_SECRET_KEYS,
+  GOOGLE_WORKSPACE_CONNECTOR_SECRET_KEYS,
+  GOOGLE_WORKSPACE_CREDENTIAL_SECRET_KEYS,
+  MICROSOFT_CONNECTOR_SECRET_KEYS,
+  maskConnectorSecrets,
   maskSmtpConfig,
   mergeSmtpConfigPlaceholders,
   stripAiModelsStoredConfig,
@@ -150,6 +163,7 @@ import {
 } from '../utils/maskConfigSecrets';
 import {
   canRevealSecrets,
+  isDelegatedClient,
   isSecretRevealAvailable,
 } from '../utils/secretReveal';
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
@@ -187,9 +201,9 @@ type SlackBotStore = {
 };
 
 
-/** Returns true when the HIDE_SECRET_CONFIG env var is set to "true". */
+/** Hides secrets unless HIDE_SECRET_CONFIG is explicitly "false", so an install that never sets it fails closed. */
 function shouldHideSecrets(): boolean {
-  return process.env.HIDE_SECRET_CONFIG === 'true';
+  return process.env.HIDE_SECRET_CONFIG !== 'false';
 }
 
 async function requesterIsOrgAdmin(
@@ -1358,35 +1372,51 @@ async function restoreStoredAuthSecrets<T extends Record<string, unknown>>(
   return config;
 }
 
+/**
+ * The Microsoft sign-in settings and the record they come from. Azure AD sign-in became Microsoft sign-in; until the
+ * startup migration copies its settings over, those are served, and a save restores its placeholders from them too.
+ */
+async function readMicrosoftAuthConfig(
+  keyValueStoreService: KeyValueStoreService,
+): Promise<{ path: string; config: Record<string, unknown> | null }> {
+  const configManagerConfig = loadConfigurationManagerConfig();
+  const read = async (
+    path: string,
+  ): Promise<Record<string, unknown> | null> => {
+    const encrypted = await keyValueStoreService.get<string>(path);
+    if (!encrypted) return null;
+    return JSON.parse(
+      EncryptionService.getInstance(
+        configManagerConfig.algorithm,
+        configManagerConfig.secretKey,
+      ).decrypt(encrypted),
+    ) as Record<string, unknown>;
+  };
+  const microsoft = await read(configPaths.auth.microsoft);
+  if (!microsoft?.clientId && RENAMED_SIGN_IN_METHODS.azureAd === 'microsoft') {
+    const azureAd = await read(configPaths.auth.azureAD);
+    if (azureAd?.clientId)
+      return { path: configPaths.auth.azureAD, config: azureAd };
+  }
+  return { path: configPaths.auth.microsoft, config: microsoft };
+}
+
 export const getMicrosoftAuthConfig =
   (keyValueStoreService: KeyValueStoreService, applyMasking = true) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
-      const configManagerConfig = loadConfigurationManagerConfig();
-      const readAuthConfig = async (
-        path: string,
-      ): Promise<Record<string, unknown> | null> => {
-        const encrypted = await keyValueStoreService.get<string>(path);
-        if (!encrypted) return null;
-        return JSON.parse(
-          EncryptionService.getInstance(
-            configManagerConfig.algorithm,
-            configManagerConfig.secretKey,
-          ).decrypt(encrypted),
-        ) as Record<string, unknown>;
-      };
-
-      let authConfig = await readAuthConfig(configPaths.auth.microsoft);
-      // Azure AD sign-in became Microsoft sign-in; until the startup migration
-      // copies its settings over, serve those.
-      if (!authConfig?.clientId && RENAMED_SIGN_IN_METHODS.azureAd === 'microsoft') {
-        const azureAd = await readAuthConfig(configPaths.auth.azureAD);
-        if (azureAd?.clientId) authConfig = azureAd;
-      }
+      const { config: authConfig } =
+        await readMicrosoftAuthConfig(keyValueStoreService);
 
       if (authConfig) {
-        const hideSecrets = applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
-        res.status(200).json(hideSecrets ? maskMicrosoftAuthConfig(authConfig) : authConfig).end();
+        const hideSecrets =
+          applyMasking &&
+          (shouldHideSecrets() || isDelegatedClient(req)) &&
+          !canRevealSecrets(req);
+        res
+          .status(200)
+          .json(hideSecrets ? maskMicrosoftAuthConfig(authConfig) : authConfig)
+          .end();
       } else {
         res.status(200).json({}).end();
       }
@@ -1401,9 +1431,19 @@ export const setMicrosoftAuthConfig =
     try {
       const configManagerConfig = loadConfigurationManagerConfig();
 
+      // Placeholders come back for what the read showed, so they are restored from the record it read. With none,
+      // nothing stored is read: a record that cannot be decrypted can still be replaced.
+      const masked = MICROSOFT_AUTH_SECRET_KEYS.some(
+        (key) =>
+          (req.body as Record<string, unknown> | undefined)?.[key] ===
+          CONFIG_SECRET_PLACEHOLDER,
+      );
+      const source = masked
+        ? (await readMicrosoftAuthConfig(keyValueStoreService)).path
+        : configPaths.auth.microsoft;
       const { clientId, tenantId, enableJit } = await restoreStoredAuthSecrets(
         keyValueStoreService,
-        configPaths.auth.microsoft,
+        source,
         req.body,
         MICROSOFT_AUTH_SECRET_KEYS,
       );
@@ -1445,8 +1485,14 @@ export const getGoogleAuthConfig =
             configManagerConfig.secretKey,
           ).decrypt(encryptedAuthConfig),
         );
-        const hideSecrets = applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
-        res.status(200).json(hideSecrets ? maskGoogleAuthConfig(authConfig) : authConfig).end();
+        const hideSecrets =
+          applyMasking &&
+          (shouldHideSecrets() || isDelegatedClient(req)) &&
+          !canRevealSecrets(req);
+        res
+          .status(200)
+          .json(hideSecrets ? maskGoogleAuthConfig(authConfig) : authConfig)
+          .end();
       } else {
         res.status(200).json({}).end();
       }
@@ -1706,7 +1752,15 @@ export const createGoogleWorkspaceCredentials =
       switch (userType.toLowerCase()) {
         case googleWorkspaceTypes.INDIVIDUAL.toLowerCase():
           {
-            configData = req.body;
+            // The read masks the tokens; a client saving what it read sends the placeholder for the stored one.
+            // Only the keys this record stores: the client id and secret the read also shows live in the OAuth
+            // config, and the schema drops them here.
+            configData = await restoreStoredAuthSecrets(
+              keyValueStoreService,
+              `${configPaths.connectors.googleWorkspace.credentials.individual}/${userId}`,
+              req.body,
+              ['access_token', 'refresh_token'],
+            );
 
             // validate config schema
 
@@ -1955,8 +2009,19 @@ export const createGoogleWorkspaceCredentials =
   };
 
 export const getGoogleWorkspaceCredentials =
-  (keyValueStoreService: KeyValueStoreService, userId: string, orgId: string) =>
-  async (_req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
+  (
+    keyValueStoreService: KeyValueStoreService,
+    userId: string,
+    orgId: string,
+    applyMasking = true,
+  ) =>
+  async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
+    const hideSecrets =
+      applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+    const shown = (config: Record<string, unknown>): Record<string, unknown> =>
+      hideSecrets
+        ? maskConnectorSecrets(config, GOOGLE_WORKSPACE_CREDENTIAL_SECRET_KEYS)
+        : config;
     try {
       const org = await findActiveOrgById(orgId);
       if (!org) {
@@ -1997,7 +2062,13 @@ export const getGoogleWorkspaceCredentials =
                 ...googleWorkspaceOauthConfig,
               };
 
-              res.status(200).json(combinedResponse).end();
+              res
+
+                .status(200)
+
+                .json(shown(combinedResponse as Record<string, unknown>))
+
+                .end();
             } else {
               res.status(200).json({}).end();
             }
@@ -2018,7 +2089,12 @@ export const getGoogleWorkspaceCredentials =
                 configManagerConfig.secretKey,
               ).decrypt(encryptedGoogleWorkspaceCredentials),
             );
-            res.status(200).json(googleWorkspaceCredentials).end();
+            res
+              .status(200)
+              .json(
+                shown(googleWorkspaceCredentials as Record<string, unknown>),
+              )
+              .end();
           } else {
             res.status(200).json({}).end();
           }
@@ -2101,7 +2177,14 @@ export const setGoogleWorkspaceOauthConfig =
   ) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
-      const { clientId, clientSecret, enableRealTimeUpdates } = req.body;
+      // A client that read the masked config may send the placeholder back.
+      const { clientId, clientSecret, enableRealTimeUpdates } =
+        await restoreStoredAuthSecrets(
+          keyValueStoreService,
+          configPaths.connectors.googleWorkspace.config,
+          req.body,
+          GOOGLE_WORKSPACE_CONNECTOR_SECRET_KEYS,
+        );
       let topicName = '';
       const realTimeUpdatesEnabled =
         enableRealTimeUpdates === undefined
@@ -2200,8 +2283,8 @@ export const setGoogleWorkspaceOauthConfig =
   };
 
 export const getGoogleWorkspaceOauthConfig =
-  (keyValueStoreService: KeyValueStoreService) =>
-  async (_req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
+  (keyValueStoreService: KeyValueStoreService, applyMasking = true) =>
+  async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
       const configManagerConfig = loadConfigurationManagerConfig();
       const encryptedGoogleWorkSpaceConfig =
@@ -2215,7 +2298,19 @@ export const getGoogleWorkspaceOauthConfig =
             configManagerConfig.secretKey,
           ).decrypt(encryptedGoogleWorkSpaceConfig),
         );
-        res.status(200).json(googleWorkSpaceConfig).end();
+        const hideSecrets =
+          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+        res
+          .status(200)
+          .json(
+            hideSecrets
+              ? maskConnectorSecrets(
+                  googleWorkSpaceConfig,
+                  GOOGLE_WORKSPACE_CONNECTOR_SECRET_KEYS,
+                )
+              : googleWorkSpaceConfig,
+          )
+          .end();
       } else {
         res.status(200).json({}).end();
       }
@@ -2225,7 +2320,7 @@ export const getGoogleWorkspaceOauthConfig =
   };
 
 export const getAtlassianOauthConfig =
-  (keyValueStoreService: KeyValueStoreService) =>
+  (keyValueStoreService: KeyValueStoreService, applyMasking = true) =>
   async (
     req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
     res: Response,
@@ -2247,7 +2342,19 @@ export const getAtlassianOauthConfig =
             configManagerConfig.secretKey,
           ).decrypt(encryptedAtlassianConfig),
         );
-        res.status(200).json(atlassianConfig).end();
+        const hideSecrets =
+          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+        res
+          .status(200)
+          .json(
+            hideSecrets
+              ? maskConnectorSecrets(
+                  atlassianConfig,
+                  ATLASSIAN_CONNECTOR_SECRET_KEYS,
+                )
+              : atlassianConfig,
+          )
+          .end();
       } else {
         res.status(200).json({}).end();
       }
@@ -2264,11 +2371,17 @@ export const setAtlassianOauthConfig =
     next: NextFunction,
   ) => {
     try {
-      const oauthConfig = req.body;
       const orgId = getOrgIdFromRequest(req);
       if (!orgId) {
         throw new BadRequestError('Organisation not found');
       }
+      // A client that read the masked config may send the placeholder back.
+      const oauthConfig = await restoreStoredAuthSecrets(
+        keyValueStoreService,
+        `${configPaths.connectors.atlassian.config}/${orgId}`,
+        req.body,
+        ATLASSIAN_CONNECTOR_SECRET_KEYS,
+      );
       const configManagerConfig = loadConfigurationManagerConfig();
       const encryptedAtlassianConfig = EncryptionService.getInstance(
         configManagerConfig.algorithm,
@@ -2287,7 +2400,7 @@ export const setAtlassianOauthConfig =
   };
 
 export const getAtlassianCredentials =
-  (keyValueStoreService: KeyValueStoreService) =>
+  (keyValueStoreService: KeyValueStoreService, applyMasking = true) =>
   async (
     req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
     res: Response,
@@ -2310,7 +2423,19 @@ export const getAtlassianCredentials =
             configManagerConfig.secretKey,
           ).decrypt(encryptedAtlassianCredentials),
         );
-        res.status(200).json(atlassianCredentials).end();
+        const hideSecrets =
+          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+        res
+          .status(200)
+          .json(
+            hideSecrets
+              ? maskConnectorSecrets(
+                  atlassianCredentials,
+                  ATLASSIAN_CONNECTOR_SECRET_KEYS,
+                )
+              : atlassianCredentials,
+          )
+          .end();
       } else {
         res.status(200).json({}).end();
       }
@@ -2327,12 +2452,18 @@ export const setAtlassianCredentials =
     next: NextFunction,
   ) => {
     try {
-      const credentials = req.body;
       const configManagerConfig = loadConfigurationManagerConfig();
       const orgId = getOrgIdFromRequest(req);
       if (!orgId) {
         throw new BadRequestError('Organisation not found');
       }
+      // A client that read the masked config may send the placeholder back.
+      const credentials = await restoreStoredAuthSecrets(
+        keyValueStoreService,
+        `${configPaths.connectors.atlassian.credentials}/${orgId}`,
+        req.body,
+        ATLASSIAN_CONNECTOR_SECRET_KEYS,
+      );
       // Todo: Do a health check for the credentials
       const encryptedAtlassianCredentials = EncryptionService.getInstance(
         configManagerConfig.algorithm,
@@ -2351,7 +2482,7 @@ export const setAtlassianCredentials =
   };
 
 export const getOneDriveCredentials =
-  (keyValueStoreService: KeyValueStoreService) =>
+  (keyValueStoreService: KeyValueStoreService, applyMasking = true) =>
   async (
     req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
     res: Response,
@@ -2374,7 +2505,19 @@ export const getOneDriveCredentials =
             configManagerConfig.secretKey,
           ).decrypt(encryptedOneDriveCredentials),
         );
-        res.status(200).json(oneDriveCredentials).end();
+        const hideSecrets =
+          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+        res
+          .status(200)
+          .json(
+            hideSecrets
+              ? maskConnectorSecrets(
+                  oneDriveCredentials,
+                  MICROSOFT_CONNECTOR_SECRET_KEYS,
+                )
+              : oneDriveCredentials,
+          )
+          .end();
       } else {
         res.status(200).json({}).end();
       }
@@ -2391,12 +2534,18 @@ export const setOneDriveCredentials =
     next: NextFunction,
   ) => {
     try {
-      const credentials = req.body;
       const configManagerConfig = loadConfigurationManagerConfig();
       const orgId = getOrgIdFromRequest(req);
       if (!orgId) {
         throw new BadRequestError('Organisation not found');
       }
+      // A client that read the masked config may send the placeholder back.
+      const credentials = await restoreStoredAuthSecrets(
+        keyValueStoreService,
+        `${configPaths.connectors.onedrive.config}/${orgId}`,
+        req.body,
+        MICROSOFT_CONNECTOR_SECRET_KEYS,
+      );
       // Todo: Do a health check for the credentials
       const encryptedOneDriveCredentials = EncryptionService.getInstance(
         configManagerConfig.algorithm,
@@ -2415,7 +2564,7 @@ export const setOneDriveCredentials =
   };
 
 export const getSharePointCredentials =
-  (keyValueStoreService: KeyValueStoreService) =>
+  (keyValueStoreService: KeyValueStoreService, applyMasking = true) =>
   async (
     req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
     res: Response,
@@ -2438,7 +2587,19 @@ export const getSharePointCredentials =
             configManagerConfig.secretKey,
           ).decrypt(encryptedSharePointCredentials),
         );
-        res.status(200).json(sharePointCredentials).end();
+        const hideSecrets =
+          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+        res
+          .status(200)
+          .json(
+            hideSecrets
+              ? maskConnectorSecrets(
+                  sharePointCredentials,
+                  MICROSOFT_CONNECTOR_SECRET_KEYS,
+                )
+              : sharePointCredentials,
+          )
+          .end();
       } else {
         res.status(200).json({}).end();
       }
@@ -2455,12 +2616,18 @@ export const setSharePointCredentials =
     next: NextFunction,
   ) => {
     try {
-      const credentials = req.body;
       const configManagerConfig = loadConfigurationManagerConfig();
       const orgId = getOrgIdFromRequest(req);
       if (!orgId) {
         throw new BadRequestError('Organisation not found');
       }
+      // A client that read the masked config may send the placeholder back.
+      const credentials = await restoreStoredAuthSecrets(
+        keyValueStoreService,
+        `${configPaths.connectors.sharepoint.config}/${orgId}`,
+        req.body,
+        MICROSOFT_CONNECTOR_SECRET_KEYS,
+      );
       // Todo: Do a health check for the credentials
       const encryptedSharePointCredentials = EncryptionService.getInstance(
         configManagerConfig.algorithm,
@@ -2777,15 +2944,29 @@ export const toggleMetricsCollection =
       const enabled = !(
         enableMetricCollection === false || enableMetricCollection === 'false'
       );
-      setMetricCollectionEnabled(normalizeOrgId(req.user?.orgId), enabled);
-
-      if (!enabled) {
-        await TelemetryService.current()?.flush();
+      if (!COLLECTION_NEEDS_CONSENT) {
+        // Recording does not wait for consent: every toggle sets this org's gauge, and an opt-out ships what was
+        // gathered, the opt-out included, before the push stops.
+        setMetricCollectionEnabled(normalizeOrgId(req.user?.orgId), enabled);
+        if (!enabled) {
+          await TelemetryService.current()?.flush();
+        }
+      } else if (!enabled) {
+        // Opting out sends nothing: stop recording and drop what was gathered, where recording waits for consent.
+        setCollectionConsent(false);
+        if (!isCollecting()) TelemetryService.current()?.discardCollected();
       }
 
       if (enableMetricCollection !== metricsCollection.enableMetricCollection) {
         metricsCollection.enableMetricCollection = enableMetricCollection;
         await setMetricsCollectionConfig(keyValueStoreService, metricsCollection);
+      }
+
+      if (COLLECTION_NEEDS_CONSENT && enabled) {
+        // Consent first: the gauge is dropped while consent is still off. The same single series as the one the
+        // service writes at start-up, so a restart followed by an opt-in leaves one series, not two.
+        setCollectionConsent(true);
+        setMetricCollectionEnabled('', true);
       }
 
       res
@@ -2803,7 +2984,20 @@ export const getMetricsCollection =
       const metricsCollection = await getMetricsCollectionConfig(
         keyValueStoreService,
       );
-      res.status(200).json(metricsCollection).end();
+      if (!COLLECTION_NEEDS_CONSENT) {
+        res.status(200).json(metricsCollection).end();
+        return;
+      }
+      // The page shows Data Collection only while telemetry can run, so whatever
+      // is collected can always be seen and switched off.
+      const telemetryEnabled = isTelemetryEnabled();
+      if (!telemetryEnabled) {
+        metricsCollection.enableMetricCollection = 'false';
+      }
+      res
+        .status(200)
+        .json({ ...metricsCollection, telemetryEnabled })
+        .end();
     } catch (error: any) {
       next(error);
     }
@@ -2875,25 +3069,55 @@ const MODEL_TYPES_WITHOUT_BULK_HEALTH_CHECK = [
   'decision',
 ] as const;
 
+type HealthCheckBody = { details?: Record<string, unknown> };
+
 /**
- * Throws unless a bulk health check answered 200. A 400 means the settings are
- * wrong (an empty or rejected key, an endpoint the deployment may not call), so
- * its message, written for the admin, is passed on as a 400; anything else is
- * ours and stays a 500.
+ * Throws unless a bulk health check answered 200. The AI service writes its reason for the admin
+ * filling in the dialog, and writes it with an honest status: 4xx when the provider or gateway
+ * refused the settings or the call (a wrong key, an unknown model, a spent budget), 502, 503 or 504
+ * when the provider failed or did not answer. Each of those is passed on with its reason and its own
+ * class, so the dialog says why. Any other status is a fault of ours: a 500 with the fixed fallback.
+ * A 4xx is always sent as a 400: a 401 or 403 would read to the browser as the admin's own session
+ * having expired.
  */
 const throwUnlessHealthy = (
   response: AIServiceResponse | undefined,
   fallback: string,
 ): void => {
   if (response?.data && response.statusCode === 200) return;
-  if (response?.statusCode === 400) {
-    throw new BadRequestError(
-      healthCheckFailureMessage(response.data, fallback),
-    );
+  const status = response?.statusCode;
+  if (typeof status === 'number') {
+    const reason = (): string =>
+      healthCheckFailureMessage(response?.data, fallback);
+    // The model check's own machine code (`details.error_code`) rides beside the reason: the error middleware relays it
+    // as `error.reasonCode`. `details.reason` rides as `error.reason`; its words are also in the message.
+    const details = (response?.data as HealthCheckBody | undefined)?.details;
+    const code = details?.error_code;
+    const detailReason = details?.reason;
+    const metadata =
+      typeof code === 'string' || typeof detailReason === 'string'
+        ? {
+            ...(typeof code === 'string' && { reasonCode: code }),
+            ...(typeof detailReason === 'string' && { reason: detailReason }),
+          }
+        : undefined;
+    // 401 and 403 here are the AI service refusing this call's own credentials, which is ours to fix: they are not
+    // the admin's settings, and passed on they would read as the admin's session ending.
+    if (status >= 400 && status < 500 && status !== 401 && status !== 403) {
+      throw new BadRequestError(reason(), metadata);
+    }
+    // Only the AI service's own JSON (an object with `details`) is relayed on a 5xx. A proxy or ingress in front of it
+    // answers with text or a page, which is not a reason for the admin and is ours to fix: a 500 with the fallback.
+    const rawDetails: unknown = (
+      response?.data as { details?: unknown } | undefined
+    )?.details;
+    if (typeof rawDetails === 'object' && rawDetails !== null) {
+      if (status === 502) throw new BadGatewayError(reason(), metadata);
+      if (status === 503) throw new ServiceUnavailableError(reason(), metadata);
+      if (status === 504) throw new GatewayTimeoutError(reason(), metadata);
+    }
   }
-  throw withCause(new InternalServerError(fallback), {
-    status: response?.statusCode,
-  });
+  throw withCause(new InternalServerError(fallback), { status });
 };
 
 export const createAIModelsConfig =

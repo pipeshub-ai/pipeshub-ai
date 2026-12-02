@@ -491,7 +491,9 @@ def test_the_restart_of_every_process_with_a_kept_run_dir_does_not_double_count(
 # The most series one service of a container can ever serve: every series times every value of every
 # label it is allowed to carry. It is a literal on purpose: raising it is a deliberate edit that must
 # also raise MAX_SERIES in the exporter, which the docs and the Helm values promise.
-FULL_PRODUCT_PER_SERVICE = 271
+# 275: pgvector joined the downstream dependencies (resource_governor/explain.py), so the vector traffic lanes can report
+# its health: one more dependency value times the four downstream event kinds.
+FULL_PRODUCT_PER_SERVICE = 275
 MAX_SERIES_PROMISED = 300
 
 

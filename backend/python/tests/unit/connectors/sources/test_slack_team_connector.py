@@ -1841,6 +1841,8 @@ def _connector_pipeline_ready():
     c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
     c.data_entities_processor.get_record_by_weburl = AsyncMock(return_value=None)
     c.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=None)
+    # A failed lookup keeps the thread's sync point, so the helper answers "nothing stored".
+    c.data_entities_processor.get_slack_message_records_in_span = AsyncMock(return_value=[])
     return c
 
 
@@ -9949,7 +9951,11 @@ class TestFailedPageDoesNotAdvanceCheckpoint:
         }
         ds = MagicMock()
         ds.conversations_replies = _pages(
-            _slack_ok([{"ts": "5.2", "user": "U1", "text": "second reply"}], next_cursor="r2"),
+            # Over 5 minutes apart: two bursts, and the last, perhaps cut short, is held back.
+            _slack_ok([
+                {"ts": "5.2", "user": "U1", "text": "second reply"},
+                {"ts": "905.0", "user": "U1", "text": "later reply"},
+            ], next_cursor="r2"),
             _slack_failure("internal_error"),
         )
 
@@ -9957,8 +9963,11 @@ class TestFailedPageDoesNotAdvanceCheckpoint:
             await c._handle_new_thread(md, "C1", "5.0")
 
         assert ds.conversations_replies.await_count == 2
-        # The reply that did arrive is still published.
+        # The replies that did arrive are still published, but for the last burst, which
+        # waits for a complete read so it cannot replace a longer stored copy of itself.
         c.data_entities_processor.on_new_records.assert_awaited()
+        published = [r.external_record_id for r, _ in c.data_entities_processor.on_new_records.await_args.args[0]]
+        assert published == ["thread_burst_C1_5.0_5.2"]
         c.audit_log_sync_point.update_sync_point.assert_not_awaited()
         assert any(
             "replies were only partly fetched" in str(call.args[0])
@@ -9990,7 +9999,7 @@ class TestFailedPageDoesNotAdvanceCheckpoint:
 
         c.audit_log_sync_point.update_sync_point.assert_awaited_once()
         _key, payload = c.audit_log_sync_point.update_sync_point.call_args[0]
-        assert payload == {"last_reply_ts": "5.3"}
+        assert payload == {"last_reply_ts": "5.3", "parent_deleted": False, "reply_count": 3}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -10075,7 +10084,7 @@ class TestFailedPageDoesNotAdvanceCheckpoint:
         assert ds.conversations_replies.await_count == 3
         assert ds.conversations_replies.await_args.kwargs["ts"] == "5.0"
         assert {"last_sync_time": "5.0"} in c.messages_sync_point.saved.values()
-        assert {"last_reply_ts": "5.2"} in c.audit_log_sync_point.saved.values()
+        assert {"last_reply_ts": "5.2", "parent_deleted": False, "reply_count": 2} in c.audit_log_sync_point.saved.values()
 
     @pytest.mark.asyncio
     async def test_thread_growth_holds_last_check_time_when_a_threads_replies_fail(self) -> None:

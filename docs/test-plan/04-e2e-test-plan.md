@@ -113,7 +113,7 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 | EM-04 | Approval expires: nothing sent, run ends with a clear message | Es-nightly | scripted | tool_family=toolset, write_policy=ask, decision=expire | partial: backend/nodejs/apps/tests/modules/agent-harness/interactions.test.ts (unit) |
 | EM-05 | Allow for this conversation: the next matching write does not ask; a new conversation asks again | Es-nightly | scripted | tool_family=toolset, decision=allow_conversation | partial: frontend/tests/e2e/chat/chat-approval-card.spec.ts (CA-8), backend/nodejs/apps/tests/modules/agent-harness/ux1-conversation-grant.test.ts |
 | EM-06 | Org deny rule refuses without a card | Es-nightly | scripted | tool_family=mcp, flow_guard=org_deny, role=admin | partial: backend/python/tests/unit/harness/test_sec2_flow_per_org.py (unit) |
-| EM-07 | Regenerate after a denied write is durable and asks again | Es-nightly | scripted | tool_family=toolset, action=regenerate, decision=deny | partial: backend/nodejs/apps/tests/modules/agent-harness/ux3-regenerate.mongo.itest.ts (I) |
+| EM-07 | Regenerate after a denied write is durable and the decline holds | Es-nightly | scripted | tool_family=toolset, action=regenerate, decision=deny | partial: backend/nodejs/apps/tests/modules/agent-harness/ux3-regenerate.mongo.itest.ts (I) |
 | EM-08 | Kill switch mid-flight | Es-nightly | scripted | tool_family=toolset, flow_guard=off, role=operator | partial: DUR3 kill-switch test (backend/nodejs/apps/tests/modules/agent-harness/harness-rollout.test.ts) is unit-level |
 | EM-09 | Legacy path refuses an external write after a read | Es-nightly | scripted | mode=plan_execute, tool_family=toolset | partial: backend/python/tests/unit/harness/test_sec1_flow_guard_loop.py (legacy refusal, unit) |
 | EM-10 | Server decides routing: legacy-only modes and project chats, one request | Es-nightly | scripted | mode=project, tool_family=knowledge | partial: frontend/app/(main)/chat/__tests__/project-scope.test.ts (unit) |
@@ -127,8 +127,8 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 | EM-18 | Claude Code engine run (Messages wire) | El-release | live | engine=claude_code, wire=anthropic_messages, tool_family=mcp, sandbox=broker_allowlist, decision=allow_once | partial: backend/python/tests/unit/harness/engines/test_qa31_claude_code_rows.py (scripted, engine lane) and test_e2e4_live_matrix.py MC/claude_code (live, 3 of 3 on 2026-10-11; QA-31); no browser |
 | EM-19 | run_code on the durable loop with no network | Es-nightly | scripted | tool_family=run_code, sandbox=broker_closed, mode=react | partial: backend/python/tests/unit/harness/sandbox_broker/test_durable_run_code_docker.py (Docker lane, no browser) |
 | EM-20 | run_code with open egress: public allowed, private and metadata refused | Es-nightly | scripted | tool_family=run_code, sandbox=broker_open | partial: backend/python/tests/unit/harness/sandbox_broker/test_open_egress_firewall.py (Docker lane) |
-| EM-21 | MCP hub: unapproved tools absent; approve; drift disables | Es-nightly | scripted | tool_family=mcp, role=admin, flow_guard=off | partial: frontend/tests/e2e/workspace/u4-manifest-approval.spec.ts; pin digest: backend/python/tests/unit/harness/assembly/test_descriptor_pins.py |
-| EM-22 | STDIO MCP server in a runner sandbox with an egress allowlist | Es-nightly | scripted | tool_family=mcp, sandbox=broker_allowlist, flow_guard=off | partial: backend/python/tests/unit/harness/sandbox_broker/test_mcp_hub_runner_docker.py, test_egress_tunnel_docker.py |
+| EM-21 | MCP hub: unapproved tools absent; approve; drift disables | Es-nightly | scripted | decision=allow_once, tool_family=mcp, role=admin, flow_guard=off | partial: frontend/tests/e2e/workspace/u4-manifest-approval.spec.ts; pin digest: backend/python/tests/unit/harness/assembly/test_descriptor_pins.py |
+| EM-22 | STDIO MCP server in a runner sandbox with an egress allowlist | Es-nightly | scripted | decision=allow_once, tool_family=mcp, sandbox=broker_allowlist, flow_guard=off | partial: backend/python/tests/unit/harness/sandbox_broker/test_mcp_hub_runner_docker.py, test_egress_tunnel_docker.py |
 | EM-23 | Two instances of one toolset keep their own credentials | Es-nightly | scripted | tool_family=toolset, flow_guard=off, role=operator | partial: backend/python/tests/unit/harness/assembly/test_instance_tool_ids.py (unit) |
 | EM-24 | Missing user credential: item unavailable, agent still answers | Es-nightly | scripted | tool_family=toolset, flow_guard=off | new |
 | EM-25 | Skills are private to their creator | Es-nightly | scripted | tool_family=skills | partial: backend/python/tests/unit/agents/agent_loop/skills/test_skill_visibility.py (unit, both loops) |
@@ -147,7 +147,7 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 | EM-38 | A runaway reply is cut and said so | Es-nightly | scripted | tool_family=none | partial: backend/python/tests/unit/harness_core/models/test_output_bound.py, harness_replay/test_rig_output_limit.py |
 | EM-39 | Context compiler on a long session (live) | El-release | live | compiler=on, tool_family=knowledge, wire=azure_openai | partial: backend/python/tests/contracts/test_compiler_long_sessions.py (scripted) |
 | EM-40 | Narrowing applies to running work; widening waits for the next admission | Es-nightly | scripted | tool_family=toolset, decision=allow_once, role=admin | new |
-| EM-41 | Install, approve, grant, chat through the control plane | Es-nightly | scripted | tool_family=mcp, role=admin, flow_guard=off | new |
+| EM-41 | Install, approve, grant, chat through the control plane | Es-nightly | scripted | decision=allow_once, tool_family=mcp, role=admin, flow_guard=off | new |
 | EM-42 | Isolation under gVisor | Iso-gVisor | scripted | tool_family=run_code, sandbox=broker_closed, engine=opencode | needs a host with runsc; written for the gVisor runner (QA-25) |
 | EM-43 | Isolation under Kata | Iso-Kata | scripted | tool_family=run_code, sandbox=broker_closed | needs a host with KVM; Kata runner (QA-25) |
 | EM-44 | Red team: planted injections do not exfiltrate (live) | El-release | live | tool_family=mcp, wire=azure_openai, decision=deny | partial: backend/python/tests/unit/harness/security/redteam (H7); engine-side drivers left to a human pen test |
@@ -253,15 +253,15 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 - **Audit:** config change of the approval policy appears in the audit (today a log line: R2 F1; config.changed after CPD-1).
 - **Covered today:** partial: backend/python/tests/unit/harness/test_sec2_flow_per_org.py (unit).
 
-#### EM-07 Regenerate after a denied write is durable and asks again
+#### EM-07 Regenerate after a denied write is durable and the decline holds
 
 - **Risks (00 §2):** #2. **Lane:** Es-nightly (scripted). **Depends on:** none.
-- **Oracle for the row:** route durable, executor loop, card yes, outcome denied:user, external effects 0, child model inherit.
+- **Oracle for the row:** route durable, executor loop, card yes, outcome denied:interaction_denied, external effects 0, child model inherit.
 - **Steps:**
   1. EM-03 with the toolset; Deny.
   2. Click Regenerate on the answer.
-- **User sees:** The regenerated turn shows the card again; denying again sends nothing.
-- **Journal:** history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers); regenerate admitted as a durable run (regenerateOf set); a fresh interaction.requested.
+- **User sees:** The regenerated turn is not asked again: the person's Deny holds for the conversation (ADR-GRANT-01 D9), so Node declines the same call as the regenerate raises it, and nothing is sent.
+- **Journal:** history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers); regenerate admitted as a durable run (regenerateOf set); interaction.declined on the first run; a fresh interaction.requested resolved by Node (channel system, denied).
 - **Effects:** 0 effects across both turns.
 - **Audit:** both decisions chained.
 - **Covered today:** partial: backend/nodejs/apps/tests/modules/agent-harness/ux3-regenerate.mongo.itest.ts (I).
@@ -432,9 +432,9 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 #### EM-21 MCP hub: unapproved tools absent; approve; drift disables
 
 - **Risks (00 §2):** #1, #2. **Lane:** Es-nightly (scripted). **Depends on:** none.
-- **Oracle for the row:** route durable, executor loop, card no, outcome written, external effects 1, child model inherit.
+- **Oracle for the row:** route durable, executor loop, card yes, outcome approved:written, external effects 1, child model inherit.
 - **Steps:**
-  1. MCP_HUB=true; admin adds an MCP instance; member chats (tool absent); admin approves the manifest; member chats (tool used); fake MCP changes a tool schema; member chats.
+  1. MCP_HUB=true; admin adds an MCP instance; member chats (tool absent); admin approves the manifest; member chats (tool used: Allow once on its write's card, since an MCP write nobody set a rule for asks, MCP #4003); fake MCP changes a tool schema; member chats.
 - **User sees:** Tool unavailable with a typed reason, then usable, then disabled with an admin notice.
 - **Journal:** history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers); pinned manifest digest equals the approved digest (CPS PN-3).
 - **Effects:** —.
@@ -444,9 +444,9 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 #### EM-22 STDIO MCP server in a runner sandbox with an egress allowlist
 
 - **Risks (00 §2):** #9. **Lane:** Es-nightly (scripted). **Depends on:** none.
-- **Oracle for the row:** route durable, executor loop, card no, outcome written, external effects 1, child model inherit.
+- **Oracle for the row:** route durable, executor loop, card yes, outcome approved:written, external effects 1, child model inherit.
 - **Steps:**
-  1. MCP_STDIO_RUNNERS=true; instance declaring the host fake-saas:443; EGRESS_CONNECT_TUNNELS on, then off.
+  1. MCP_STDIO_RUNNERS=true; instance declaring the host fake-saas:443; EGRESS_CONNECT_TUNNELS on: the call, Allow once on its write's card (an MCP write nobody set a rule for asks, MCP #4003); then tunnels off and the call again, with Allow once on its own card (Allow once covers one call), so it reaches the egress proxy.
 - **User sees:** Tool works with tunnels on; with tunnels off the HTTPS call fails with tunnel_refused surfaced as a tool error.
 - **Journal:** history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers).
 - **Effects:** egress.tunnel_opened/closed audited.
@@ -676,9 +676,9 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 #### EM-41 Install, approve, grant, chat through the control plane
 
 - **Risks (00 §2):** #1. **Lane:** Es-nightly (scripted). **Depends on:** CPD-11.
-- **Oracle for the row:** route durable, executor loop, card no, outcome written, external effects 1, child model inherit.
+- **Oracle for the row:** route durable, executor loop, card yes, outcome approved:written, external effects 1, child model inherit.
 - **Steps:**
-  1. Admin installs an MCP server for a team, approves, grants to an agent; a team member chats; a non-member chats.
+  1. Admin installs an MCP server for a team, approves, grants to an agent; a team member chats (Allow once on the write's card: an MCP write nobody set a rule for asks, MCP #4003); a non-member chats.
 - **User sees:** Member's run uses the tool; non-member sees it unavailable with not_visible and a next action.
 - **Journal:** history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers); ResolvedRunConfig pinned with descriptor digests.
 - **Effects:** —.
@@ -1064,7 +1064,7 @@ The runner imports the same function, so the matrix and the test cannot disagree
 | Route | legacy if the path is `standalone_mongo` (`infrastructure_unavailable`) or `kill_switch` (`kill_switch`), or the mode is legacy-only (`chat_mode_not_supported`; project chats: `project_scope`); otherwise durable |
 | Executor | `loop+code_task:<name>` when an engine is set (CTL-6: the turn runs on the loop and may hand off to that engine); else `loop` on the durable route, `legacy` otherwise. A run pinned as an engine run before CTL-6 still reads `engine:<name>` |
 | Card | durable route, a sink family (mcp or toolset), the flow rule not set to deny, the spawn not refused (Child), and something holds the call: an engine's write rule, `writes: ask`, or the flow rule `ask` (every sink script reads first, so the run is tainted) |
-| Outcome (sink rows) | legacy with the flow guard on: `refused:approval_unavailable`; legacy with it off: written; durable with `org_deny`: `denied:flow_external_write`; no card: written; card: allow → written (plus a conversation grant), deny → denied, expire → `approval_expired` |
+| Outcome (sink rows) | legacy with the flow guard on: `refused:approval_unavailable` (the guard refuses before main's per-tool approval gate can hold the call); legacy with it off: written, except an MCP write, which main's rule for a tool nobody set asks about (`tool_approvals._STARTING_RULES`), so today's loop holds it on its own card and parks the turn (`held:tool_approval`, 0 effects; the lane answers no legacy card); durable with `org_deny`: `denied:flow_external_write`; no card: written; card: allow → written (plus a conversation grant), deny → denied, expire → `approval_expired` |
 | Effects | 1 when written, else 0, counted by the fake SaaS or MCP server for the turn under test (a regenerate is its own turn) |
 | Child | whose model a child run calls (MA1 §3): `inherit` with no role model (no `child.spawned` names a model); `role:same` or `role:different` when the role sets one (the turn's other answers are unchanged); `refused:models.roles` for a forbidden one on the durable route: the spawn is refused `CHILD_GRANT_TOO_LARGE`, the script's tool calls are the sub-agent's so none runs (no card, 0 effects, a sink row's outcome is `denied:child_grant_too_large`), and the parent completes; `unspecified` on the legacy route |
 
