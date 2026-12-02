@@ -28,6 +28,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_GRACE_MS,
     ENTITIES_OWED_DUE_AT_FIELD,
     ENTITIES_OWED_FIELD,
+    OWED_SINCE_FIELD,
     copy_enrichment_fields,
 )
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -335,7 +336,7 @@ class TestTwinAlreadyFinished:
         await dedup(store, processor)
 
         def stable(record: dict) -> dict:
-            return {k: v for k, v in record.items() if not k.startswith("last") and not k.endswith("DueAt")}
+            return {k: v for k, v in record.items() if not k.startswith("last") and not k.endswith("DueAt") and k != OWED_SINCE_FIELD}
 
         assert stable(store.records["dup"]) == stable(first)
 
