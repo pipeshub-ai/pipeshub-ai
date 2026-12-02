@@ -208,6 +208,8 @@ class World:
         self.connector_id = f"ghteams-{suffix}"
         self.creator_id = f"user-creator-{suffix}"
         self.creator_email = "admin@acme.com"
+        # A sync that showed the creator's account records them in the listed-authenticators marker for good.
+        self.creator_was_listed = False
         self.logger = logging.getLogger(f"github_teams_it.world.{suffix}")
         self.logger.setLevel(logging.DEBUG)
         self.logger.propagate = False
@@ -462,6 +464,7 @@ class World:
             await self.start()
         assert self.connector is not None
         self.gh.tick(180)  # syncs are minutes apart
+        self.creator_was_listed = self.creator_was_listed or self.creator_listed()
         full, self.pending_full_sync, self.synced_once = full or self.pending_full_sync, False, True
         # A full sync as the product runs one (EventService, then sync_runner): the sync
         # points go first; links are not deleted up front. The processor notes what the
@@ -543,6 +546,18 @@ class World:
         """The files of the branch the connector is set to sync."""
         head = repo.head(self.branch)
         return head.tree if head else {}
+
+    def creator_listed(self) -> bool:
+        """Whether the user sync shows the creator's email on an account that can hold access: as a public or a
+        verified-domain email of an org member or of an outside collaborator. Such a creator has their own account
+        and is never linked; once shown, the connector's listed-authenticators marker keeps them unlinked."""
+        principals: list[User] = []
+        for org in self.gh.orgs.values():
+            principals += [self.gh.users[uid] for uid in org.members]
+            for repo in self.gh.repos.values():
+                if repo.owner is org:
+                    principals += [self.gh.users[uid] for uid in repo.collaborators]
+        return any(self.creator_email in (u.email, u.corporate_email) for u in principals)
 
     def gh_user(self, email: str) -> User | None:
         for u in self.gh.users.values():
@@ -631,12 +646,14 @@ class World:
         for external_id, doc in docs.items():
             if self._truth(None, doc) is None:
                 out.stale.append(f"{doc.get('recordType')}:{doc.get('recordName', external_id)}")
+        token_user = self.gh.token_user(self.gh.sync_token)
+        creator_unlisted = not (self.creator_was_listed or self.creator_listed())
         for email in emails or list(self.users):
             seen = await self.visible_to(email)
             viewer = self.gh_user(email)
-            # The user who connected the connector also reads what its GitHub account reads
-            # (the product's authenticatedAs link), whatever their own email.
-            linked = self.gh.token_user(self.gh.sync_token) if email == self.creator_email else None
+            # The user who connected the connector also reads what its GitHub account reads (the
+            # product's authenticatedAs link), unless the user sync showed them an account of their own.
+            linked = token_user if email == self.creator_email and creator_unlisted else None
             for external_id, doc in docs.items():
                 truth = self._truth(viewer, doc) or (linked is not None and self._truth(linked, doc))
                 name = f"{doc.get('recordType')}:{doc.get('recordName', external_id)}"

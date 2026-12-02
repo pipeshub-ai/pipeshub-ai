@@ -42,7 +42,7 @@ import {
   toolActivityLabel as toolActivityLabelUtil,
   toolSubject,
 } from '../../utils/tool-display';
-import { toolFailureText } from '../../harness-errors';
+import { recoveredFailures, toolFailureText } from '../../harness-errors';
 import { approvalFromPart, budgetRefusalKey } from '../../durable-run-ui';
 import { useDurableSession, useFollowsDurableRun } from '../../hooks/use-run-timeline';
 import { useRunModelLabel } from '../../hooks/use-run-model-label';
@@ -265,14 +265,14 @@ type TimelineIconSpec =
   | { kind: 'lottie'; node: React.ReactNode };
 
 
-function timelineIconForStatus(status: ToolStatus, iconName: string): TimelineIconSpec {
+function timelineIconForStatus(status: ToolStatus, iconName: string, recovered = false): TimelineIconSpec {
   return {
     kind: 'icon',
     node: (
       <MaterialIcon
         name={iconName}
         size={13}
-        color={TOOL_STATUS_COLOR[status]}
+        color={recovered ? RECOVERED_COLOR : TOOL_STATUS_COLOR[status]}
         style={status === 'running' ? { animation: 'spin 1s linear infinite' } : undefined}
       />
     ),
@@ -290,13 +290,14 @@ function timelineIconForStatus(status: ToolStatus, iconName: string): TimelineIc
  * (individual or grouped) get the magnifying-glass icon instead of the
  * generic status icon, mirroring how search steps read visually distinct
  * from other tool use. */
-function getTimelineIcon(item: RenderItem): TimelineIconSpec {
+function getTimelineIcon(item: RenderItem, recovered: ReadonlySet<string> = NONE_RECOVERED): TimelineIconSpec {
   if (item.kind === 'toolGroup') {
     const allSkills = item.parts.every((p) => isSkillTool(p.toolName) || !!p.skills);
     const allSearches = !allSkills && item.parts.every((p) => isSearchLike(p.toolName));
     // The most pressing state in the group shows: a call waiting for the person, then one still
     // running, one that failed, one that was stopped.
-    const statuses = item.parts.map((p) => p.status ?? 'running');
+    // A call the agent made again with success is no longer the group's failure.
+    const statuses = item.parts.map((p) => (p.toolCallId && recovered.has(p.toolCallId) ? 'completed' : p.status ?? 'running'));
     const status: ToolStatus =
       (['awaiting_approval', 'running', 'failed', 'blocked'] as const).find((s) => statuses.includes(s)) ?? 'completed';
     const iconName = allSkills ? 'auto_stories' : allSearches ? 'travel_explore' : TOOL_STATUS_ICON[status];
@@ -321,12 +322,16 @@ function getTimelineIcon(item: RenderItem): TimelineIconSpec {
         };
       }
       const status = toolStatus(part.status, 'running');
-      const iconName = isSkillTool(part.toolName) || part.skills
-        ? 'auto_stories'
-        : isSearchLike(part.toolName)
-          ? 'travel_explore'
-          : TOOL_STATUS_ICON[status];
-      return timelineIconForStatus(status, iconName);
+      const isRecovered = !!part.toolCallId && recovered.has(part.toolCallId);
+      // A recovered call's glyph comes first: its card shows no icon of its own on the rail.
+      const iconName = isRecovered
+        ? RECOVERED_ICON
+        : isSkillTool(part.toolName) || part.skills
+          ? 'auto_stories'
+          : isSearchLike(part.toolName)
+            ? 'travel_explore'
+            : TOOL_STATUS_ICON[status];
+      return timelineIconForStatus(status, iconName, isRecovered);
     }
     case 'sub_agent':
       return timelineIconForStatus(toolStatus(part.status, 'completed'), 'smart_toy');
@@ -478,6 +483,7 @@ export function AgentActivityTimeline({ parts, liftJobs = false, isNested = fals
   // Blank text is dropped before grouping: an empty turn between two tool calls must not split their group, or the
   // saved trail (which keeps such turns) would group differently from the live one and change height at the run's end.
   const items = groupConsecutiveToolCalls(visible.filter(hasRenderableContent));
+  const recovered = useMemo(() => recoveredFailures(visible), [visible]);
   const lastItem = items.length > 0 ? items[items.length - 1] : null;
   const lastItemCoversStatus = lastItem !== null && currentStatus?.status !== TOOL_PROGRESS_STATUS && (
     (lastItem.kind === 'part' && lastItem.part.type === 'reasoning') ||
@@ -513,12 +519,13 @@ export function AgentActivityTimeline({ parts, liftJobs = false, isNested = fals
           estimateSize={estimateTimelineRow}
           data-testid="agent-activity-rows"
           renderRow={(item, idx) => (
-            <TimelineRow icon={getTimelineIcon(item)} isLast={idx === rowCount - 1} opens={opens(item)}>
+            <TimelineRow icon={getTimelineIcon(item, recovered)} isLast={idx === rowCount - 1} opens={opens(item)}>
               {item.kind === 'toolGroup' ? (
-                <ToolCallGroup parts={item.parts} />
+                <ToolCallGroup parts={item.parts} recovered={recovered} />
               ) : (
                 <AgentActivityPart
                   part={item.part}
+                  recovered={!!item.part.toolCallId && recovered.has(item.part.toolCallId)}
                   isStreaming={isStreaming}
                   citationMaps={citationMaps}
                   citationCallbacks={citationCallbacks}
@@ -551,7 +558,7 @@ export function AgentActivityTimeline({ parts, liftJobs = false, isNested = fals
   );
 }
 
-function AgentActivityPart({ part, isStreaming, citationMaps, citationCallbacks, waiting, asks, hasAnchored = false, repliedByOther }: { part: MessagePart; isStreaming?: boolean; citationMaps?: CitationMaps; citationCallbacks?: CitationCallbacks; waiting?: ReadonlySet<string>; asks?: React.ReactNode[]; hasAnchored?: boolean; repliedByOther?: string }) {
+function AgentActivityPart({ part, recovered = false, isStreaming, citationMaps, citationCallbacks, waiting, asks, hasAnchored = false, repliedByOther }: { part: MessagePart; recovered?: boolean; isStreaming?: boolean; citationMaps?: CitationMaps; citationCallbacks?: CitationCallbacks; waiting?: ReadonlySet<string>; asks?: React.ReactNode[]; hasAnchored?: boolean; repliedByOther?: string }) {
   const { t } = useTranslation();
   switch (part.type) {
     case 'reasoning':
@@ -562,7 +569,7 @@ function AgentActivityPart({ part, isStreaming, citationMaps, citationCallbacks,
       if (question) return <QuestionRow question={question} repliedByOther={repliedByOther} />;
       // Top-level rail row — the icon lives on the rail (see
       // `getTimelineIcon`), not duplicated inline on the card itself.
-      return <ToolCallCard part={part} showIcon={false} citationMaps={citationMaps} />;
+      return <ToolCallCard part={part} showIcon={false} recovered={recovered} citationMaps={citationMaps} />;
     }
     case 'sub_agent':
       return (
@@ -1201,6 +1208,12 @@ const TOOL_STATUS_ICON: Record<ToolStatus, string> = {
   awaiting_approval: 'pending_actions',
 };
 
+// A call the agent made again with success (`recoveredFailures`): its own words and glyph, in grey, never red. The
+// activity panel draws it with the same two.
+export const RECOVERED_COLOR = 'var(--slate-11)';
+export const RECOVERED_ICON = 'replay';
+const NONE_RECOVERED: ReadonlySet<string> = new Set();
+
 // A failed call is red: in grey it read like a completed one.
 const TOOL_STATUS_COLOR: Record<ToolStatus, string> = {
   running: 'var(--blue-11)',
@@ -1239,10 +1252,13 @@ export function ToolCallCard({
   part,
   showIcon = true,
   showUnavailable = true,
+  recovered = false,
   citationMaps,
 }: {
   part: MessagePart;
   showIcon?: boolean;
+  /** A call the agent made incorrectly and then again with success (`recoveredFailures`): its words, not in red. */
+  recovered?: boolean;
   /** A group shows its calls' unavailable tools once, above its folded calls. */
   showUnavailable?: boolean;
   /** The answer's citations, so a step names the [n] its result produced. */
@@ -1280,9 +1296,9 @@ export function ToolCallCard({
       >
         {showIcon && (
           <MaterialIcon
-            name={TOOL_STATUS_ICON[status]}
+            name={recovered ? RECOVERED_ICON : TOOL_STATUS_ICON[status]}
             size={ICON_SIZES.PRIMARY}
-            color={TOOL_STATUS_COLOR[status]}
+            color={recovered ? RECOVERED_COLOR : TOOL_STATUS_COLOR[status]}
             style={status === 'running' ? { animation: 'spin 1s linear infinite' } : undefined}
           />
         )}
@@ -1335,9 +1351,9 @@ export function ToolCallCard({
           as="p"
           size="1"
           data-testid="tool-failure"
-          style={{ color: 'var(--red-11)', padding: '0 var(--space-3) var(--space-2)', margin: 0 }}
+          style={{ color: recovered ? RECOVERED_COLOR : 'var(--red-11)', padding: '0 var(--space-3) var(--space-2)', margin: 0 }}
         >
-          {toolFailureText(part, toolSubject(part.toolName, part.displayName))}
+          {toolFailureText(part, toolSubject(part.toolName, part.displayName), recovered)}
         </Text>
       )}
       {showUnavailable && unavailable.length > 0 && (
@@ -1386,7 +1402,7 @@ function ApprovalChip({ part }: { part: MessagePart }) {
 /** Collapsed-by-default summary row for a burst of >= 2 consecutive tool
  * calls — e.g. "Explored 3 searches" or "Used 2 tools". Expanding reveals the
  * individual `ToolCallCard`s (which stay collapsed themselves). */
-function ToolCallGroup({ parts }: { parts: MessagePart[] }) {
+function ToolCallGroup({ parts, recovered }: { parts: MessagePart[]; recovered: ReadonlySet<string> }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useRowState('group.expanded', false);
   // Skill-tool check takes precedence over the search heuristic — a burst
@@ -1468,7 +1484,9 @@ function ToolCallGroup({ parts }: { parts: MessagePart[] }) {
             getKey={groupPartKey}
             estimateSize={estimateToolCard}
             gap="var(--space-2)"
-            renderRow={(part) => <ToolCallCard part={part} showUnavailable={false} />}
+            renderRow={(part) => (
+              <ToolCallCard part={part} showUnavailable={false} recovered={!!part.toolCallId && recovered.has(part.toolCallId)} />
+            )}
           />
         </Box>
       )}

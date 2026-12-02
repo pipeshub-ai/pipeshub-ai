@@ -28,6 +28,8 @@ UNENCRYPTED_KEYS = (
     config_node_constants.STORAGE.value,
     config_node_constants.MIGRATIONS.value,
     config_node_constants.DEPLOYMENT.value,
+    # Read by the Node health route without decryption; holds no secret.
+    config_node_constants.PRECISION_VERDICT.value,
 )
 # Directories whose keys are all plaintext: Node reads them without the Python encryption
 # (the artifact-rollout membership entries, which hold no secret).
