@@ -8,6 +8,10 @@ describe('uploadStreamErrorMessage', () => {
     ['a Node `{ message }` frame', { message: 'Storage quota reached for this collection' }],
     ['an `{ error: "…" }` frame', { error: 'Storage quota reached for this collection' }],
     ['an `{ error: { message } }` frame', { error: { code: 'QUOTA', message: 'Storage quota reached for this collection' } }],
+    [
+      'a readable nested reason under a top-level `message` that reads as code',
+      { message: "KeyError: 'kb_id'", error: { message: 'Storage quota reached for this collection' } },
+    ],
   ])('reads %s', (_case, frame) => {
     expect(uploadStreamErrorMessage(frame, FALLBACK)).toBe('Storage quota reached for this collection');
   });

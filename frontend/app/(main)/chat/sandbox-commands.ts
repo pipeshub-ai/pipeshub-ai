@@ -559,11 +559,11 @@ async function saveEngine(result: Extract<BuiltinResult, { kind: 'engine' }>, en
     // Held, not saved: no chat exists yet. The first message names it, and the server checks and saves it then.
     const agentId = result.newChatAgent ?? null;
     useChatStore.getState().setPendingCodingEngine(engine === null ? null : { agentId, engine });
-    return { ...result, current: engine, saved: true, refused: undefined, unknown: undefined, refusedReason: undefined, makeDefault: undefined, busy: false };
+    return { ...result, current: engine, saved: true, refused: undefined, unknown: undefined, refusedReason: undefined, makeDefault: undefined, defaultReason: undefined, busy: false };
   }
   const answer = await ChatApi.setSessionCodingEngine(result.session, engine);
   if ('refused' in answer) return { ...result, refused: answer.refused, unknown: undefined, refusedReason: undefined, busy: false };
-  return { ...result, current: answer.engine, saved: true, refused: undefined, unknown: undefined, refusedReason: undefined, makeDefault: undefined, busy: false };
+  return { ...result, current: answer.engine, saved: true, refused: undefined, unknown: undefined, refusedReason: undefined, makeDefault: undefined, defaultReason: undefined, busy: false };
 }
 
 /**

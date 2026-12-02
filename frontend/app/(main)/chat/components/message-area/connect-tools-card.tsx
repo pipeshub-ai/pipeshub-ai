@@ -19,9 +19,11 @@ import { connectableHere, type UnavailableTool } from '../../unavailable-tools';
 import { answerSlotIdNow, useScopedSlotId } from './answer-slot-scope';
 import { ToolLogo } from './tool-logo';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { isUntoldFailure } from '@/lib/api/error-description';
 
 async function findMyMcpEntry(instanceId: string): Promise<McpMyServerEntry | null> {
-  const { instances } = await McpServersApi.getMyMcpServers(false);
+  // Quiet: the card's own line says why, so the reason shows once.
+  const { instances } = await McpServersApi.getMyMcpServers(false, { quiet: true });
   return instances.find((entry) => entry._id === instanceId) ?? null;
 }
 
@@ -123,7 +125,10 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
         else setError(keyOf(item), t('chat.mcpConnect.unavailable'));
       })
       // The server's reason when it gave one (a refusal, an outage), not "unavailable" for every failure.
-      .catch((error: unknown) => setError(keyOf(item), getUserFacingErrorMessage(error, t('chat.mcpConnect.unavailable'))))
+      // A request the app cancelled (or a sign-out) says nothing: it is not a failure the reader can act on.
+      .catch((error: unknown) => {
+        if (!isUntoldFailure(error)) setError(keyOf(item), getUserFacingErrorMessage(error, t('chat.mcpConnect.unavailable')));
+      })
       .finally(() => setBusyKey(null));
   };
 
@@ -131,9 +136,10 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
     toolsetTargetRef.current = item;
     let toolset: BuilderSidebarToolset | undefined;
     try {
-      toolset = await ToolsetsApi.findMyToolsetByInstanceId(item.instanceId);
+      toolset = await ToolsetsApi.findMyToolsetByInstanceId(item.instanceId, { quiet: true });
     } catch (error) {
-      toolsetFailed(getUserFacingErrorMessage(error, ''));
+      if (isUntoldFailure(error)) setBusyKey(null);
+      else toolsetFailed(getUserFacingErrorMessage(error, ''));
       return;
     }
     if (!toolset) {

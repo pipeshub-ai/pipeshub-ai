@@ -801,6 +801,20 @@ describe('CMDUI: /engine as the person names it, and their default', () => {
     expect(screen.getByText(pickLine)).toBeTruthy();
   });
 
+  it('a pick that saves after a failed "Make this my default" drops that reason with the line', async () => {
+    api.getSessionSandbox.mockResolvedValue({ ...SANDBOX, codingEngine: 'codex' });
+    putCodingEngine.mockRejectedValue(serverRefusal(403, nodeError('HTTP_FORBIDDEN', 'Your admin set the engine', 'req-def')));
+    render(<Rows />);
+    await act(async () => runBuiltin(findBuiltin('engine')!, '', deps()));
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Make this my default' })));
+    expect(rows().at(-1)?.result).toMatchObject({ makeDefault: 'failed', defaultReason: 'Your admin set the engine. Reference: req-def' });
+    await act(async () => fireEvent.click(screen.getByRole('radio', { name: 'Claude Code' })));
+    const result = rows().at(-1)?.result as { makeDefault?: string; defaultReason?: string; current?: string };
+    expect(result.current).toBe('claude_code');
+    expect(result.makeDefault).toBeUndefined();
+    expect(result.defaultReason).toBeUndefined();
+  });
+
   it('a chat that follows the default offers no "Make this my default", only the way to change it', async () => {
     render(<Rows />);
     await act(async () => runBuiltin(findBuiltin('engine')!, '', deps()));

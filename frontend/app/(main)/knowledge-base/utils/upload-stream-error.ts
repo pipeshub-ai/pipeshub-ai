@@ -9,6 +9,11 @@ export function uploadStreamErrorMessage(data: unknown, fallback: string): strin
   const frame = (data && typeof data === 'object' ? data : {}) as { message?: unknown; error?: unknown };
   const nested =
     frame.error && typeof frame.error === 'object' ? (frame.error as { message?: unknown }).message : frame.error;
-  const text = [frame.message, nested].find((v): v is string => typeof v === 'string' && v.trim() !== '');
-  return getUserFacingErrorMessage({ message: text ?? '' }, fallback);
+  // The first one written for a reader: a technical top-level `message` gives way to a readable nested one.
+  for (const text of [frame.message, nested]) {
+    if (typeof text !== 'string') continue;
+    const readable = getUserFacingErrorMessage({ message: text }, '');
+    if (readable) return readable;
+  }
+  return fallback;
 }
