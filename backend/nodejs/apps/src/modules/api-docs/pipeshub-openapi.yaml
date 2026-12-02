@@ -64207,10 +64207,10 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          description: Service unavailable - Connector service is unreachable. Also sent, with `Retry-After` (5 seconds), when the database could not answer just now; nothing was changed.
+          description: Service unavailable - Connector service is unreachable. Also sent, with `Retry-After` (5 seconds), when the database or the config store could not answer a read the request depends on (editing a connector reads its saved settings); nothing was changed.
           headers:
             Retry-After:
-              description: Seconds to wait before retrying (5), when the database could not answer.
+              description: Seconds to wait before retrying (5), when the database or the config store could not answer.
               schema:
                 type: string
           content:
