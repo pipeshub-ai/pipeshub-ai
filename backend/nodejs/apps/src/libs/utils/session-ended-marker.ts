@@ -95,7 +95,32 @@ export function markerTime(stored: unknown): number {
 
 const MAX_ATTEMPTS = 8;
 
+/** Waits before trying a failed write again: the store may be back a moment later. */
+const RETRY_DELAYS_MS = [100, 500];
+
 async function record(key: string, at: number, type: string): Promise<void> {
+  for (let retry = 0; ; retry++) {
+    const error = await recordOnce(key, at, type);
+    if (error === undefined) return;
+    if (retry >= RETRY_DELAYS_MS.length) {
+      // The Python services still learn of the end from Node's own session check, at the latest once its cached
+      // answer runs out (SESSION_CHECK_CACHE_SECONDS); this record only makes it immediate.
+      Logger.getInstance({ service: 'SessionEndedMarker' }).error(
+        'session_ended_marker.write_failed',
+        { error_type: error instanceof Error ? error.name : typeof error },
+      );
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[retry]));
+  }
+}
+
+/** One try at the write; answers the failure instead of throwing it. */
+async function recordOnce(
+  key: string,
+  at: number,
+  type: string,
+): Promise<unknown> {
   const write = writer ?? defaultWriter;
   const read = reader ?? defaultReader;
   try {
@@ -103,17 +128,14 @@ async function record(key: string, at: number, type: string): Promise<void> {
     // writer got in between, the value is read again and the later time wins.
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       const stored = await read(key);
-      if (markerTime(stored) >= at) return;
+      if (markerTime(stored) >= at) return undefined;
       const expected = typeof stored === 'string' ? stored : null;
       const done = await write(key, JSON.stringify({ at, type }), expected);
-      if (done !== false) return;
+      if (done !== false) return undefined;
     }
-    throw new Error('the marker kept changing under the write');
+    return new Error('the marker kept changing under the write');
   } catch (error) {
-    Logger.getInstance({ service: 'SessionEndedMarker' }).error(
-      'The session end could not be recorded for the Python services',
-      { error: error instanceof Error ? error.message : String(error) },
-    );
+    return error;
   }
 }
 

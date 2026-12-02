@@ -17,6 +17,7 @@ import {
   setSessionEndedWriter,
 } from '../../../src/libs/utils/session-ended-marker'
 import { setSessionClockSource } from '../../../src/libs/utils/session-clock'
+import { Logger } from '../../../src/libs/services/logger.service'
 import { setsRemoved } from '../../../src/libs/utils/session-end-hooks'
 import { UserActivities } from '../../../src/modules/auth/schema/userActivities.schema'
 import { Users } from '../../../src/modules/user_management/schema/users.schema'
@@ -85,6 +86,42 @@ describe('the session end the Python services read', () => {
         throw new Error('store down')
       })
       await markSessionEndingActivities([{ orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT }])
+    })
+  })
+
+  describe('a store that fails for a moment', () => {
+    it('writes the record on a later try when the first write fails', async () => {
+      let calls = 0
+      const stored: string[] = []
+      setSessionEndedReader(async () => null)
+      setSessionEndedWriter(async (key) => {
+        calls += 1
+        if (calls === 1) throw new Error('store down')
+        stored.push(key)
+        return true
+      })
+      await markSessionEndingActivities([{ orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT }])
+      expect(calls).to.equal(2)
+      expect(stored).to.deep.equal([`${SESSION_ENDED_PREFIX}${ORG}/${USER}`])
+    })
+
+    it('gives up after its retries and logs the error type only', async () => {
+      let calls = 0
+      const error = sinon.stub(Logger.prototype, 'error')
+      try {
+        setSessionEndedReader(async () => null)
+        setSessionEndedWriter(async () => {
+          calls += 1
+          throw new TypeError('store down at secret-value')
+        })
+        await markSessionEndingActivities([{ orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT }])
+        expect(calls).to.equal(3)
+        const line = error.getCalls().find((c) => c.args[0] === 'session_ended_marker.write_failed')
+        expect(line?.args[1]).to.deep.equal({ error_type: 'TypeError' })
+        expect(JSON.stringify(error.args)).to.not.contain('secret-value')
+      } finally {
+        error.restore()
+      }
     })
   })
 

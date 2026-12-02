@@ -10,6 +10,8 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import nock from 'nock';
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils';
+import * as generateAuthTokenModule from '../../../../src/modules/auth/utils/generateAuthToken';
+import { setUserRepository } from '../../../../src/libs/repositories/user';
 import {
   UserAccountController,
   SALT_ROUNDS,
@@ -2076,6 +2078,37 @@ describe('UserAccountController', () => {
       }
     });
   });
+
+  describe('userAccountSetup: the token the profile update carries', () => {
+    afterEach(() => setUserRepository())
+
+    it('is a session token minted for the stored account, not a bare one', async () => {
+      const account = { _id: 'u1', orgId: 'o1', email: 'test@test.com', role: 'member' }
+      setUserRepository({ getLiveById: async (id: string) => (id === 'u1' ? account : null) } as never)
+      sinon.stub(controller as any, 'updatePassword').resolves()
+      const mint = sinon.stub(generateAuthTokenModule, 'generateAuthToken').resolves('a-session-token')
+      mockIamService.updateUser.resolves({ statusCode: 200, data: { _id: 'u1' } })
+      const req: any = {
+        body: { fullName: 'Test User', password: 'ValidPass1!', email: 'test@test.com' },
+        user: { userId: 'u1', orgId: 'o1' },
+        ip: '127.0.0.1',
+      }
+      await controller.userAccountSetup(req, res, next)
+      expect(next.called).to.equal(false)
+      expect(mint.calledOnce).to.equal(true)
+      expect(mint.firstCall.args[0]).to.equal(account)
+      expect(mockIamService.updateUser.firstCall.args[2]).to.equal('a-session-token')
+    })
+
+    it('refuses with 404 when the account is gone', async () => {
+      setUserRepository({ getLiveById: async () => null } as never)
+      sinon.stub(controller as any, 'updatePassword').resolves()
+      const req: any = { body: { fullName: 'T', password: 'ValidPass1!', email: 't@t.com' }, user: { userId: 'u1', orgId: 'o1' } }
+      await controller.userAccountSetup(req, res, next)
+      expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError)
+      expect(mockIamService.updateUser.called).to.equal(false)
+    })
+  })
 
   describe('authenticateWithPassword', () => {
     it('should throw BadRequestError with a generic "incorrect password" message when no password is set (to prevent account enumeration)', async () => {

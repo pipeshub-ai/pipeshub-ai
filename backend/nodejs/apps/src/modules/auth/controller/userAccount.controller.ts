@@ -1,6 +1,5 @@
 import bcrypt from 'bcryptjs';
 import { randomBytes } from 'crypto';
-import jwt from 'jsonwebtoken';
 import { Request, Response, NextFunction } from 'express';
 
 import {
@@ -2477,6 +2476,12 @@ export class UserAccountController {
       await this.updatePassword(userId, orgId, password, req.ip || '');
 
       const { firstName, lastName, designation } = req.body;
+      // The update goes through the user API's session check, so it carries a session token like a sign-in's (role and
+      // session start), minted after the password change that just ended the earlier sessions.
+      const account = await getUserRepository().getLiveById(String(userId));
+      if (!account) {
+        throw new NotFoundError('User not found');
+      }
       const updateUserResult = await this.iamService.updateUser(
         userId,
         {
@@ -2486,9 +2491,7 @@ export class UserAccountController {
           designation,
           fullName,
         },
-        jwt.sign({ userId, orgId }, this.config.jwtSecret, {
-          expiresIn: '24h',
-        }),
+        await generateAuthToken(account, this.config.jwtSecret),
       );
 
       if (updateUserResult.statusCode !== 200) {
