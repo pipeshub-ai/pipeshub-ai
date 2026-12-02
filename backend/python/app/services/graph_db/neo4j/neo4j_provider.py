@@ -9644,6 +9644,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         raise_on_error: bool = False,
         with_dates: bool = False,
+        exclude_app_ids: frozenset[str] = frozenset(),
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId from Knowledge Bases (RecordGroups).
@@ -9656,6 +9657,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             metadata_filters: Optional metadata filters
             time_range: Optional source created/modified time bounds in epoch ms — see
                 `_build_time_range_conditions` for the accepted keys.
+            exclude_app_ids: KBs left out even where the user holds a permission on them,
+                even when named in ``kb_ids``.
 
         Returns:
             Dict mapping virtualRecordId -> recordId for accessible KB records
@@ -9676,12 +9679,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 kb_filter_clause = " WHERE kb.orgId = $orgId AND kb.id IN $kb_ids"
             else:
                 kb_filter_clause = " WHERE kb.orgId = $orgId AND coalesce(kb.isHidden, false) = false"
+            kb_filter_clause += " AND NOT kb.id IN $exclude_app_ids"
 
             # Prepare parameters (populated further below, and mutated by time-range conditions)
             parameters = {
                 "userId": user_id,
                 "orgId": org_id,
-                "completedStatus": ProgressStatus.COMPLETED.value
+                "completedStatus": ProgressStatus.COMPLETED.value,
+                "exclude_app_ids": sorted(exclude_app_ids),
             }
 
             if kb_ids:
@@ -9718,6 +9723,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 OPTIONAL MATCH (team)-[tke:PERMISSION]->(kb:App {{type: "KB"}})
                 // Only a team and a collection of the request's organization count
                 WHERE tke.type = "TEAM" AND team.orgId = $orgId AND kb.orgId = $orgId{' AND kb.id IN $kb_ids' if kb_ids else ' AND coalesce(kb.isHidden, false) = false'}
+                  AND NOT kb.id IN $exclude_app_ids
                 OPTIONAL MATCH (r:Record)-[:BELONGS_TO]->(kb)
                 WHERE {cypher_searchable_record("r")}
                   AND {live_record}
@@ -10102,6 +10108,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         kb_ids: list[str] | None,
         *,
         raise_on_error: bool = False,
+        exclude_app_ids: frozenset[str] = frozenset(),
     ) -> dict[str, str]:
         """KB half of the accessible map: live access check, cached contents.
 
@@ -10118,6 +10125,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             )
             accessible_set = set(accessible)
             targets = [kb for kb in kb_ids if kb in accessible_set] if kb_ids else accessible
+            # The per-KB maps are shared by every user, so an excluded KB is dropped here rather than from a cached map.
+            targets = [kb for kb in targets if kb not in exclude_app_ids]
 
             if not targets:
                 return {}
@@ -10143,7 +10152,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                     op="_get_kb_virtual_ids_cached", step="cache_lookup")
             return await self._get_kb_virtual_ids(
-                user_id, org_id, kb_ids, None, raise_on_error=raise_on_error
+                user_id, org_id, kb_ids, None, raise_on_error=raise_on_error, exclude_app_ids=exclude_app_ids,
             )
 
     async def get_accessible_connector_types(
@@ -10488,21 +10497,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             def kb_task(kb_filter: list[str] | None) -> "Awaitable[dict[str, str]]":
                 if use_cache:
                     return self._get_kb_virtual_ids_cached(
-                        user_id, org_id, kb_filter, raise_on_error=raise_on_error
+                        user_id, org_id, kb_filter, raise_on_error=raise_on_error, exclude_app_ids=exclude_app_ids,
                     )
                 if shared is not None:
                     return read_within(
                         shared,
-                        ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters)),
+                        ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters), tuple(sorted(exclude_app_ids))),
                         lambda: self._get_kb_virtual_ids(
                             user_id, org_id, kb_filter, metadata_filters, time_range=shared.span,
-                            raise_on_error=True, with_dates=True,
+                            raise_on_error=True, with_dates=True, exclude_app_ids=exclude_app_ids,
                         ),
                         time_range, raise_on_error=raise_on_error, logger=self.logger,
                     )
                 return self._get_kb_virtual_ids(
                     user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
-                    raise_on_error=raise_on_error,
+                    raise_on_error=raise_on_error, exclude_app_ids=exclude_app_ids,
                 )
 
             # Step 3: Determine tasks

@@ -5577,8 +5577,9 @@ class IGraphDBProvider(ABC):
             raise_on_error: raise when any part of the permission read fails,
                 instead of leaving that part out. Without it, a failed read and a
                 user who can reach nothing both return {}.
-            exclude_app_ids: apps to leave out even where the user has access,
-                e.g. the Acme Corp demo for someone who switched it off.
+            exclude_app_ids: apps (connectors and Collections) to leave out even where the user has access,
+                e.g. the Acme Corp demo for someone who switched it off. An excluded app contributes no mapping,
+                even when ``filters`` names it.
 
         Returns:
             Dict[str, str]: Mapping of virtualRecordId -> recordId

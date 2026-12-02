@@ -175,7 +175,7 @@ class TestMetadataFilterBypass:
             USER, ORG, "conn-app", {"departments": ["eng"]}, time_range=None, raise_on_error=False
         )
         provider._get_kb_virtual_ids.assert_awaited_once_with(
-            USER, ORG, None, {"departments": ["eng"]}, time_range=None, raise_on_error=False
+            USER, ORG, None, {"departments": ["eng"]}, time_range=None, raise_on_error=False, exclude_app_ids=frozenset()
         )
 
     async def test_time_range_takes_the_live_path(self) -> None:
@@ -192,7 +192,7 @@ class TestMetadataFilterBypass:
             USER, ORG, "conn-app", {}, time_range=window, raise_on_error=False
         )
         provider._get_kb_virtual_ids.assert_awaited_once_with(
-            USER, ORG, None, {}, time_range=window, raise_on_error=False
+            USER, ORG, None, {}, time_range=window, raise_on_error=False, exclude_app_ids=frozenset()
         )
 
     async def test_time_range_bypasses_even_with_kb_and_apps_filters(self) -> None:
@@ -348,7 +348,7 @@ class TestKbAccessResolution:
 
         assert out == {"vr-1": "rec-1"}
         provider._get_kb_virtual_ids.assert_awaited_once_with(
-            USER, ORG, None, None, raise_on_error=False
+            USER, ORG, None, None, raise_on_error=False, exclude_app_ids=frozenset()
         )
 
     async def test_per_kb_failure_falls_back_to_the_live_path(self) -> None:
