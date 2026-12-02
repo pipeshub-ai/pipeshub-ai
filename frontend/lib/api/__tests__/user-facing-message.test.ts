@@ -318,3 +318,31 @@ describe('text that carries a token or secret', () => {
     expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(message);
   });
 });
+
+describe('a URL that names an internal host', () => {
+  it.each([
+    'Could not reach http://localhost:3000/api/v1/org',
+    'Request to http://127.0.0.1:8088/api/v1/stream failed',
+    'Upstream https://10.0.0.5/health answered 503',
+    'Upstream http://192.168.1.20/x refused the call',
+    'Could not reach http://connector-service:8088/api/v1/connectors',
+    'Health check of http://query-service/health failed',
+    'Broker http://kafka.pipeshub.svc:9092 is down',
+    'Call to https://api.prod.internal/v2/items failed',
+    'Store http://mongo.default.svc.cluster.local:27017 refused the login',
+    'Printer at http://printer.local is offline',
+    'Could not reach http://[::1]:8080/',
+  ])('replaces %j with the caller\'s fallback', (message) => {
+    expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(FALLBACK);
+  });
+
+  it.each([
+    'See https://docs.pipeshub.com/connectors/slack for setup.',
+    'Create a token at https://github.com/settings/tokens and paste it here.',
+    'The server https://mail.example.com:8443 refused the sign-in. Check the address.',
+    'Read https://docs.local-first.dev/guide before you start.',
+    'Open https://localhost.example.com/help for help.',
+  ])('keeps %j', (message) => {
+    expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(message);
+  });
+});

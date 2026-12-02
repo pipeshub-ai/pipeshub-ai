@@ -406,6 +406,9 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
  * caller's fallback. Ids are not here: `withoutIds` takes them out of an
  * otherwise readable sentence first.
  */
+export const INTERNAL_URL =
+  /\bhttps?:\/\/(?:\[[0-9a-f:.]+\]|(?:(?:\d{1,3}\.){3}\d{1,3}|[a-z0-9-]+|[a-z0-9.-]+\.(?:svc|internal|local))(?![a-z0-9-]|\.[a-z0-9]))/i;
+
 const TECHNICAL_MESSAGE_PATTERNS: RegExp[] = [
   // The HTTP client's own wording. Only this exact shape: "The status code
   // field is required." is a sentence a person can act on.
@@ -447,6 +450,10 @@ const TECHNICAL_MESSAGE_PATTERNS: RegExp[] = [
   /\b[A-Za-z]:\\[^\s\\]/,
   // A host and port: "10.0.0.5:8091", "localhost:8000".
   /\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}\b|\blocalhost:\d{2,5}\b/i,
+  // A URL to an internal host: an IP, a single-label name ("http://connector-service:8088",
+  // localhost) or a cluster or private suffix (.svc, .internal, .local). A public URL in a
+  // sentence (a docs link) stays. Covers every URL `isReadableServerText` (stream-errors) drops.
+  INTERNAL_URL,
   // A credential echoed back. The server should never send one; if it does, the
   // whole sentence goes: a PipesHub token, a JWT, an Authorization value, or a
   // long hex or base64 secret (mixed case and digits, so long words still show).
