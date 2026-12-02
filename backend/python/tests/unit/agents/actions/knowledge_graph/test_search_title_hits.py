@@ -215,6 +215,11 @@ class TestTheLookupNeverFailsTheAnswer:
         assert CONTENT_TEXT in result
         assert TITLE_LOOKUP_GAP_NOTE in result
 
+    def test_the_note_does_not_let_the_model_blame_access(self) -> None:
+        # A timed-out lookup was once told to the user as their collection being unavailable.
+        assert "not an access problem" in TITLE_LOOKUP_GAP_NOTE
+        assert "restore access" in TITLE_LOOKUP_GAP_NOTE
+
     @pytest.mark.asyncio
     async def test_with_no_content_the_empty_answer_carries_the_note(self) -> None:
         result, _, _ = await _search(_empty(), EntityAccessError("db"))

@@ -1,0 +1,46 @@
+import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import '@/lib/__tests__/test-i18n';
+import { installBrowserShims } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
+import { SearchableCheckboxDropdown } from '../searchable-checkbox-dropdown';
+
+vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
+
+const OPTIONS = [
+  { id: 'u1', label: 'Rita Reader', subtitle: 'rita@x.com' },
+  { id: 'u2', label: 'Walter Writer', subtitle: 'walter@x.com' },
+];
+
+beforeEach(() => installBrowserShims());
+afterEach(cleanup);
+
+describe('SearchableCheckboxDropdown Escape', () => {
+  it('closes only the open list and leaves the Escape handled for the panel around it', () => {
+    const panelEscape = vi.fn();
+    const onWindowKey = (e: KeyboardEvent) => {
+      // The workspace panel closes on an Escape nobody handled.
+      if (e.key === 'Escape' && !e.defaultPrevented) panelEscape();
+    };
+    window.addEventListener('keydown', onWindowKey);
+    try {
+      render(
+        <SearchableCheckboxDropdown options={OPTIONS} selectedIds={[]} onSelectionChange={() => undefined} placeholder="Pick people" />
+      );
+      fireEvent.click(screen.getByText('Pick people'));
+      expect(screen.getByText('Rita Reader')).toBeTruthy();
+
+      // Focus is not in the list (a row was clicked): the Escape still belongs to the list.
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(screen.queryByText('Rita Reader')).toBeNull();
+      expect(panelEscape).not.toHaveBeenCalled();
+
+      // With the list closed, the next Escape is the panel's.
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(panelEscape).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('keydown', onWindowKey);
+    }
+  });
+
+});

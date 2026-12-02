@@ -488,7 +488,9 @@ def _entity_notes(
 
 TITLE_LOOKUP_GAP_NOTE = (
     "Note: the lookup of records by name did not finish, so a record whose content is not "
-    "indexed yet may exist even though none is listed here."
+    "indexed yet may exist even though none is listed here. This is a time limit of this "
+    "search, not an access problem: the search results above are complete, so do not tell "
+    "the user a source or collection is unavailable or ask them to restore access."
 )
 # The entity search keeps its own 4 s deadline; this only stops a lookup that hangs past it.
 _TITLE_LOOKUP_TIMEOUT_SECONDS = SEARCH_DEADLINE_SECONDS + 2.0

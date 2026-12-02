@@ -2740,6 +2740,8 @@
         "deleting": "Deleting...",
         "edit": "Edit team",
         "remove": "Remove",
+        "removeAria": "Remove {{name}}",
+        "undoRemoveAria": "Undo removing {{name}}",
         "save": "Save edits",
         "saveError": "Failed to update team",
         "saveSuccess": "Team updated!",
@@ -4458,7 +4460,7 @@
       },
       "teamVisibilityDialog": {
         "title": "Everyone in your organization will see this data",
-        "noPermissions": "In the Community Edition, the {{name}} connector does not apply permissions. Everything a team connector syncs is searchable by everyone in your organization.",
+        "noPermissions": "The {{name}} connector does not apply permissions. Everything a team connector syncs is searchable by everyone in your organization.",
         "usePersonal": "If you only need this data for yourself, set it up as a personal connector instead. Use a team connector only for data the whole organization may read.",
         "teamOnly": "{{name}} is available only as a team connector. Connect it only to data the whole organization may read, and give it credentials that can read nothing else.",
         "cancel": "Cancel",

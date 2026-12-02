@@ -206,6 +206,16 @@ _WHOLE_WORD_NOTE = (
     "cut-off stem), or only in a record's title or metadata, can be missed there."
 )
 
+# A source the exact-text check did not finish is a time limit or a passing
+# error in this run, never the user's access: without this the model tells the
+# user their collection is "unavailable" and asks them to restore access.
+PATTERN_MATCH_NOT_ACCESS_NOTE = (
+    "This is a limit of this search run, not an access problem: the semantic search "
+    "results are not affected. Do not tell the user that a source or collection is "
+    "unavailable or ask them to restore access; at most say the exact-text check did not finish."
+)
+
+
 def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") -> str:
     """One paragraph for the tool result when exact-text matching was cut
     short or fell back to scanning files; empty when it looked everything up
@@ -226,7 +236,9 @@ def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") 
     if coverage.timed_out:
         parts.append(f"{len(coverage.timed_out)} source(s) hit the time limit")
     if coverage.failed - coverage.timed_out:
-        parts.append(f"{len(coverage.failed - coverage.timed_out)} source(s) could not be searched")
+        parts.append(
+            f"{len(coverage.failed - coverage.timed_out)} source(s) could not be searched this time"
+        )
     if coverage.capped:
         parts.append(f"{len(coverage.capped)} source(s) matched more than could be listed")
     if coverage.index_unverified:
@@ -250,6 +262,8 @@ def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") 
         "Records it did not reach may still contain the exact words, so a record "
         "missing from the keyword matches is not evidence that the text is absent."
     )
+    if unreached:
+        note += " " + PATTERN_MATCH_NOT_ACCESS_NOTE
     return f"{note} {scan_note}" if scan_note else note
 
 

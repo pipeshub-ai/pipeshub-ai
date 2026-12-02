@@ -488,6 +488,26 @@ class TestCreateIfAbsent:
 
         assert await h.store.get_key("/k") == {"v": "theirs"}
 
+    async def test_losing_the_race_to_another_writer_is_not_logged_as_an_error(self, h, caplog) -> None:
+        # Two indexing workers promote the same embedding-epoch token: both read
+        # "absent", the other one writes first. That is the expected outcome of a
+        # create-if-absent, not a store failure.
+        await h.store.create_key("/k", {"v": "theirs"})
+        inner_get = h.store.store.get_key
+        calls = {"n": 0}
+
+        async def absent_on_first_read(key: str, *args: object, **kwargs: object) -> object:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return None
+            return await inner_get(key, *args, **kwargs)
+
+        with patch.object(h.store.store, "get_key", absent_on_first_read), caplog.at_level(logging.DEBUG):
+            assert await h.store.create_key("/k", {"v": "mine"}, overwrite=False) is False
+
+        assert await h.store.get_key("/k") == {"v": "theirs"}
+        assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []
+
     async def test_a_value_under_another_secret_key_is_kept(self, h) -> None:
         await h.store.create_key("/k", {"v": "theirs"})
         before = h.raw_value("/k")

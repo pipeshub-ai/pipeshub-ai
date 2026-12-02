@@ -230,3 +230,26 @@ class TestMergeCap:
         await self._merge([{"virtual_record_id": f"vr-{i}"} for i in range(50)], coverage)
 
         assert coverage.complete
+
+
+class TestUnreachedSourceIsNotAnAccessProblem:
+    """A source the exact-text check did not finish was reported
+    as 'could not be searched', which the model told the user as their collection
+    being unavailable and asked them to restore access."""
+
+    def test_timed_out_source_tells_the_model_not_to_blame_access(self) -> None:
+        coverage = PatternMatchCoverage(sources={"c1"})
+        coverage.timed_out.add("c1")
+        note = render_pattern_match_coverage_note(coverage)
+        assert "not an access problem" in note
+        assert "restore access" in note
+
+    def test_failed_source_tells_the_model_not_to_blame_access(self) -> None:
+        coverage = PatternMatchCoverage(sources={"c1"})
+        coverage.failed.add("c1")
+        assert "not an access problem" in render_pattern_match_coverage_note(coverage)
+
+    def test_only_capped_results_add_no_access_note(self) -> None:
+        coverage = PatternMatchCoverage(sources={"c1"})
+        coverage.capped.add("c1")
+        assert "access problem" not in render_pattern_match_coverage_note(coverage)
