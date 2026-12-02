@@ -45,6 +45,7 @@ vi.mock('../../../components/workspace-right-panel', () => ({
 
 import { ConfigurePanel } from '../configure-panel';
 import { WEB_SEARCH_PROVIDER_META, type ConfigurableProvider } from '../../types';
+import { refusal } from '../../../__tests__/refusal';
 
 function open(provider: ConfigurableProvider) {
   const meta = WEB_SEARCH_PROVIDER_META.find((m) => m.type === provider) ?? null;
@@ -106,5 +107,27 @@ describe('ConfigurePanel — each provider asks for what it needs', () => {
 
     expect((screen.getByRole('button', { name: 'save' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByPlaceholderText('Enter your Serper API key')).toBeTruthy();
+  });
+});
+
+describe('ConfigurePanel — a refused save', () => {
+  const CONFLICT =
+    'Someone else changed the web search settings at the same time, so your change was not saved. Reload the page and save again.';
+
+  it("shows the server's reason (a ProcessedError is not an Error)", async () => {
+    api.addProvider.mockRejectedValue(refusal(409, CONFLICT));
+    open('firecrawl');
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+
+    expect(await screen.findByText(CONFLICT)).toBeTruthy();
+  });
+
+  it('shows our own sentence, not technical text', async () => {
+    api.addProvider.mockRejectedValue(refusal(500, 'TypeError: Cannot read properties of undefined'));
+    open('firecrawl');
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+
+    expect(await screen.findByText('workspace.webSearch.toasts.saveProviderError')).toBeTruthy();
+    expect(screen.queryByText(/TypeError/)).toBeNull();
   });
 });

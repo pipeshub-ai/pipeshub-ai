@@ -3545,7 +3545,10 @@
       "assistantChat": "助理對話",
       "agents": "代理程式",
       "showMore": "顯示更多",
-      "moreAgents": "更多代理程式"
+      "moreAgents": "更多代理程式",
+      "loadListError": "無法載入已封存的聊天。",
+      "loadConversationError": "無法載入此聊天。",
+      "searchError": "無法搜尋已封存的聊天。"
     },
     "general": {
       "subtitle": "您公司的一般資訊",
@@ -3756,8 +3759,7 @@
       "loadError": "無法載入 MCP 存取設定。請重新載入頁面後再試一次。",
       "toasts": {
         "saveSuccess": "MCP 存取設定已儲存",
-        "saveError": "無法儲存 MCP 存取設定",
-        "saveErrorDescription": "請檢查網路連線後再試一次。"
+        "saveError": "無法儲存 MCP 存取設定"
       },
       "status": {
         "on": "已開啟 · 提供 {{offered}}/{{total}} 個工具",
@@ -3816,7 +3818,6 @@
         "saveSuccess": "已儲存檔案上傳限制",
         "saveSuccessDescription": "您日後仍可變更此限制",
         "saveError": "更新實驗室設定失敗",
-        "saveErrorDescription": "發生了一些問題",
         "discardSuccess": "已捨棄編輯",
         "discardSuccessDescription": "您的變更已還原"
       },
@@ -5206,8 +5207,7 @@
         "deletedDescription": "{{name}} 已被移除。",
         "deleteError": "無法刪除機器人",
         "updateError": "無法更新機器人",
-        "createError": "無法建立機器人",
-        "credentialsError": "請檢查您的憑證後再試一次。"
+        "createError": "無法建立機器人"
       },
       "configPanel": {
         "title": "機器人設定",
@@ -5578,8 +5578,7 @@
         "saved": "提示詞已儲存",
         "savedDescription": "系統提示詞已更新",
         "discarded": "已捨棄變更",
-        "discardedDescription": "您的編輯已還原",
-        "saveErrorDescription": "儲存提示詞失敗"
+        "discardedDescription": "您的編輯已還原"
       },
       "heading": "自訂系統提示詞",
       "systemPrompt": "系統提示詞",
@@ -5627,7 +5626,10 @@
         "saved": "網頁搜尋設定已儲存",
         "savedDescription": "您的變更已成功套用。",
         "oneProviderOnly": "同一時間只能啟用一個網頁搜尋提供者",
-        "settingError": "無法更新設定"
+        "settingError": "無法更新設定",
+        "setDefaultError": "設定預設提供者失敗",
+        "deleteError": "刪除提供者失敗",
+        "saveProviderError": "無法儲存提供者。"
       },
       "disabledReasons": {
         "notConfigured": "請先設定此提供者後再啟用。",

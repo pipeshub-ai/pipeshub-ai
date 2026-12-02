@@ -3380,7 +3380,10 @@
       "assistantChat": "Assistant chat",
       "agents": "Agents",
       "showMore": "Show more",
-      "moreAgents": "More agents"
+      "moreAgents": "More agents",
+      "loadListError": "Couldn't load archived chats.",
+      "loadConversationError": "Couldn't load this chat.",
+      "searchError": "Couldn't search archived chats."
     },
     "general": {
       "subtitle": "Your company general information",
@@ -3591,8 +3594,7 @@
       "loadError": "MCP access settings could not be loaded. Reload the page to try again.",
       "toasts": {
         "saveSuccess": "MCP access settings saved",
-        "saveError": "Could not save MCP access settings",
-        "saveErrorDescription": "Check your connection and try again."
+        "saveError": "Could not save MCP access settings"
       },
       "status": {
         "on": "On · {{offered}} of {{total}} tools offered",
@@ -3651,7 +3653,6 @@
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
         "saveError": "Failed updating labs settings",
-        "saveErrorDescription": "Some issue has occurred",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
       },
@@ -5047,8 +5048,7 @@
         "deletedDescription": "{{name}} has been removed.",
         "deleteError": "Failed to delete bot",
         "updateError": "Failed to update bot",
-        "createError": "Failed to create bot",
-        "credentialsError": "Please check your credentials and try again."
+        "createError": "Failed to create bot"
       },
       "configPanel": {
         "title": "Bot configuration",
@@ -5211,8 +5211,7 @@
         "saved": "Prompt saved",
         "savedDescription": "The system prompt has been updated",
         "discarded": "Discarded changes",
-        "discardedDescription": "Your edits have been reverted",
-        "saveErrorDescription": "Failed to save prompt"
+        "discardedDescription": "Your edits have been reverted"
       },
       "heading": "Custom system prompt",
       "systemPrompt": "System prompt",
@@ -5260,7 +5259,10 @@
         "saved": "Web search settings saved",
         "savedDescription": "Your changes have been applied successfully.",
         "oneProviderOnly": "Only one web search provider can be active at a time",
-        "settingError": "Failed to update setting"
+        "settingError": "Failed to update setting",
+        "setDefaultError": "Failed to set the default provider",
+        "deleteError": "Failed to delete the provider",
+        "saveProviderError": "Couldn't save the provider."
       },
       "disabledReasons": {
         "notConfigured": "Configure this provider first before enabling it.",

@@ -24,7 +24,7 @@ import {
   type ServiceStatus,
   type AppServices,
 } from '@/lib/store/services-health-store';
-import { apiClient } from '@/lib/api';
+import { apiClient, toastApiFailure } from '@/lib/api';
 import { HealthWarnings, readHealthWarnings } from './health-warnings';
 import { VectorDbMemoryWarning } from './vector-db-memory';
 import { getVectorDbMemoryReport, type VectorDbMemoryReport } from './api';
@@ -236,17 +236,18 @@ export default function ServicesPage() {
       setLocalWarnings(readHealthWarnings(infraData?.warnings));
       setLocalLastChecked(Date.now());
 
-      if (showToast) {
+      if (showToast && infraResp.status === 'rejected') {
+        // Both calls are quiet: say why the check itself failed, not that services are unhealthy.
+        toastApiFailure(infraResp.reason, t('workspace.services.fetchFailed'));
+      } else if (showToast) {
         const allHealthy = infraData?.status === 'healthy' && servicesData?.status === 'healthy';
         addToast({
           variant: allHealthy ? 'success' : 'warning',
           title: allHealthy ? t('workspace.services.allHealthy') : t('workspace.services.someUnhealthy'),
         });
       }
-    } catch {
-      if (showToast) {
-        addToast({ variant: 'error', title: t('workspace.services.fetchFailed') });
-      }
+    } catch (err: unknown) {
+      if (showToast) toastApiFailure(err, t('workspace.services.fetchFailed'));
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);

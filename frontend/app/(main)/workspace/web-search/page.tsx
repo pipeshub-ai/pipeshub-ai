@@ -11,6 +11,7 @@ import { ConfirmationDialog } from '../components/confirmation-dialog';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { WebSearchApi } from './api';
 import { WebSearchProviderRow, ConfigurePanel, SendImagesRow } from './components';
 import {
@@ -80,14 +81,10 @@ export default function WebSearchPage() {
     [addToast],
   );
   const onImageSettingsFailed = useCallback(
-    (error: unknown) =>
-      addToast({
-        variant: 'error',
-        title: t('workspace.webSearch.toasts.updateError'),
-        description: (error instanceof Error && error.message) || t('message.tryAgain'),
-        duration: 5000,
-      }),
-    [addToast, t],
+    (error: unknown) => {
+      toastApiFailure(error, t('workspace.webSearch.toasts.updateError'));
+    },
+    [t],
   );
   const imageSettings = useImageSettings({
     save: WebSearchApi.updateSettings,
@@ -243,19 +240,13 @@ export default function WebSearchPage() {
             : { variant: 'success', title: `${label} is now the default`, duration: 3000 },
         );
         await loadData(false);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Please try again.';
-        addToast({
-          variant: 'error',
-          title: 'Failed to set default provider',
-          description: message,
-          duration: 5000,
-        });
+      } catch (err: unknown) {
+        toastApiFailure(err, t('workspace.webSearch.toasts.setDefaultError'));
       } finally {
         setSettingDefaultType(null);
       }
     },
-    [providerMap, addToast, loadData],
+    [providerMap, addToast, loadData, t],
   );
 
   const handleRowDelete = useCallback(async (configured: ConfiguredWebSearchProvider) => {
@@ -289,18 +280,12 @@ export default function WebSearchPage() {
       setDeleteTarget(null);
       setDeleteUsageAgents([]);
       await loadData(false);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Please try again.';
-      addToast({
-        variant: 'error',
-        title: 'Failed to delete provider',
-        description: message,
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.webSearch.toasts.deleteError'));
     } finally {
       setIsDeleting(false);
     }
-  }, [deleteTarget, addToast, loadData]);
+  }, [deleteTarget, addToast, loadData, t]);
 
   // ── Panel data ────────────────────────────────────────────
   const panelMeta = panelProvider
