@@ -3429,7 +3429,10 @@
       "assistantChat": "असिस्टेंट चैट",
       "agents": "एजेंट",
       "showMore": "और दिखाएँ",
-      "moreAgents": "और एजेंट"
+      "moreAgents": "और एजेंट",
+      "loadListError": "संग्रहीत चैट लोड नहीं हो सकीं।",
+      "loadConversationError": "यह चैट लोड नहीं हो सकी।",
+      "searchError": "संग्रहीत चैट में खोज नहीं हो सकी।"
     },
     "general": {
       "subtitle": "Your company general information",
@@ -3640,8 +3643,7 @@
       "loadError": "MCP पहुँच सेटिंग लोड नहीं हो सकीं। फिर से कोशिश करने के लिए पेज रीलोड करें।",
       "toasts": {
         "saveSuccess": "MCP पहुँच सेटिंग सहेजी गईं",
-        "saveError": "MCP पहुँच सेटिंग सहेजी नहीं जा सकीं",
-        "saveErrorDescription": "अपना कनेक्शन जाँचें और फिर से कोशिश करें।"
+        "saveError": "MCP पहुँच सेटिंग सहेजी नहीं जा सकीं"
       },
       "status": {
         "on": "चालू · {{total}} में से {{offered}} टूल उपलब्ध",
@@ -3700,7 +3702,6 @@
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
         "saveError": "Failed updating labs settings",
-        "saveErrorDescription": "Some issue has occurred",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
       },
@@ -5097,8 +5098,7 @@
         "deletedDescription": "{{name}} has been removed.",
         "deleteError": "Failed to delete bot",
         "updateError": "Failed to update bot",
-        "createError": "Failed to create bot",
-        "credentialsError": "Please check your credentials and try again."
+        "createError": "Failed to create bot"
       },
       "configPanel": {
         "title": "Bot configuration",
@@ -5261,8 +5261,7 @@
         "saved": "Prompt saved",
         "savedDescription": "The system prompt has been updated",
         "discarded": "Discarded changes",
-        "discardedDescription": "Your edits have been reverted",
-        "saveErrorDescription": "Failed to save prompt"
+        "discardedDescription": "Your edits have been reverted"
       },
       "heading": "Custom system prompt",
       "systemPrompt": "System prompt",
@@ -5310,7 +5309,11 @@
         "saved": "Web search settings saved",
         "savedDescription": "Your changes have been applied successfully.",
         "oneProviderOnly": "Only one web search provider can be active at a time",
-        "settingError": "Failed to update setting"
+        "settingError": "Failed to update setting",
+        "setDefaultError": "डिफ़ॉल्ट प्रदाता सेट नहीं हो सका",
+        "deleteError": "प्रदाता हटाया नहीं जा सका",
+        "saveProviderError": "प्रदाता सहेजा नहीं जा सका।",
+        "configureFirst": "पहले {{provider}} कॉन्फ़िगर करें"
       },
       "disabledReasons": {
         "notConfigured": "Configure this provider first before enabling it.",

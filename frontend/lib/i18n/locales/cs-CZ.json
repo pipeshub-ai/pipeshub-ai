@@ -3759,7 +3759,10 @@
       "assistantChat": "Chat s asistentem",
       "agents": "Agenti",
       "showMore": "Zobrazit více",
-      "moreAgents": "Další agenti"
+      "moreAgents": "Další agenti",
+      "loadListError": "Archivované chaty se nepodařilo načíst.",
+      "loadConversationError": "Tento chat se nepodařilo načíst.",
+      "searchError": "Archivované chaty se nepodařilo prohledat."
     },
     "general": {
       "subtitle": "Obecné informace o vaší společnosti",
@@ -3970,8 +3973,7 @@
       "loadError": "Nastavení přístupu MCP se nepodařilo načíst. Zkuste stránku načíst znovu.",
       "toasts": {
         "saveSuccess": "Nastavení přístupu MCP uloženo",
-        "saveError": "Nastavení přístupu MCP se nepodařilo uložit",
-        "saveErrorDescription": "Zkontrolujte připojení a zkuste to znovu."
+        "saveError": "Nastavení přístupu MCP se nepodařilo uložit"
       },
       "status": {
         "on": "Zapnuto · nabízeno {{offered}} z {{total}} nástrojů",
@@ -4030,7 +4032,6 @@
         "saveSuccess": "Limit velikosti nahrávaných souborů byl uložen",
         "saveSuccessDescription": "Limit můžete kdykoli později změnit",
         "saveError": "Nepodařilo se aktualizovat nastavení Labs",
-        "saveErrorDescription": "Došlo k chybě",
         "discardSuccess": "Úpravy byly zahozeny",
         "discardSuccessDescription": "Vaše změny byly vráceny zpět"
       },
@@ -5457,8 +5458,7 @@
         "deletedDescription": "{{name}} byl odstraněn.",
         "deleteError": "Nepodařilo se smazat bota",
         "updateError": "Nepodařilo se aktualizovat bota",
-        "createError": "Nepodařilo se vytvořit bota",
-        "credentialsError": "Zkontrolujte prosím své přihlašovací údaje a zkuste to znovu."
+        "createError": "Nepodařilo se vytvořit bota"
       },
       "configPanel": {
         "title": "Konfigurace bota",
@@ -5836,8 +5836,7 @@
         "saved": "Prompt byl uložen",
         "savedDescription": "Systémový prompt byl aktualizován",
         "discarded": "Změny byly zahozeny",
-        "discardedDescription": "Vaše úpravy byly vráceny zpět",
-        "saveErrorDescription": "Nepodařilo se uložit prompt"
+        "discardedDescription": "Vaše úpravy byly vráceny zpět"
       },
       "heading": "Vlastní systémový prompt",
       "systemPrompt": "Systémový prompt",
@@ -5885,7 +5884,11 @@
         "saved": "Nastavení vyhledávání na webu bylo uloženo",
         "savedDescription": "Vaše změny byly úspěšně použity.",
         "oneProviderOnly": "Aktivní může být vždy jen jeden poskytovatel vyhledávání na webu",
-        "settingError": "Nepodařilo se aktualizovat nastavení"
+        "settingError": "Nepodařilo se aktualizovat nastavení",
+        "setDefaultError": "Výchozího poskytovatele se nepodařilo nastavit",
+        "deleteError": "Poskytovatele se nepodařilo smazat",
+        "saveProviderError": "Poskytovatele se nepodařilo uložit.",
+        "configureFirst": "Nejprve nastavte {{provider}}"
       },
       "disabledReasons": {
         "notConfigured": "Před povolením tohoto poskytovatele jej nejprve nakonfigurujte.",

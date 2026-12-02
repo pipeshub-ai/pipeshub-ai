@@ -3589,7 +3589,10 @@
       "assistantChat": "助手聊天",
       "agents": "智能体",
       "showMore": "显示更多",
-      "moreAgents": "更多智能体"
+      "moreAgents": "更多智能体",
+      "loadListError": "无法加载已归档的聊天。",
+      "loadConversationError": "无法加载此聊天。",
+      "searchError": "无法搜索已归档的聊天。"
     },
     "general": {
       "subtitle": "您公司的基本信息",
@@ -3800,8 +3803,7 @@
       "loadError": "无法加载 MCP 访问设置。请重新加载页面后重试。",
       "toasts": {
         "saveSuccess": "MCP 访问设置已保存",
-        "saveError": "无法保存 MCP 访问设置",
-        "saveErrorDescription": "请检查网络连接后重试。"
+        "saveError": "无法保存 MCP 访问设置"
       },
       "status": {
         "on": "已开启 · 提供 {{offered}}/{{total}} 个工具",
@@ -3860,7 +3862,6 @@
         "saveSuccess": "文件上传限制已保存",
         "saveSuccessDescription": "您以后可以随时更改此限制",
         "saveError": "更新实验室设置失败",
-        "saveErrorDescription": "发生了一些问题",
         "discardSuccess": "已放弃编辑",
         "discardSuccessDescription": "您的更改已被还原"
       },
@@ -5251,8 +5252,7 @@
         "deletedDescription": "{{name}} 已被移除。",
         "deleteError": "删除机器人失败",
         "updateError": "更新机器人失败",
-        "createError": "创建机器人失败",
-        "credentialsError": "请检查您的凭据后重试。"
+        "createError": "创建机器人失败"
       },
       "configPanel": {
         "title": "机器人配置",
@@ -5624,8 +5624,7 @@
         "saved": "提示词已保存",
         "savedDescription": "系统提示词已更新",
         "discarded": "已放弃更改",
-        "discardedDescription": "您的编辑已被还原",
-        "saveErrorDescription": "保存提示词失败"
+        "discardedDescription": "您的编辑已被还原"
       },
       "heading": "自定义系统提示词",
       "systemPrompt": "系统提示词",
@@ -5673,7 +5672,11 @@
         "saved": "网络搜索设置已保存",
         "savedDescription": "您的更改已成功应用。",
         "oneProviderOnly": "同一时间只能启用一个网络搜索提供商",
-        "settingError": "更新设置失败"
+        "settingError": "更新设置失败",
+        "setDefaultError": "设置默认提供商失败",
+        "deleteError": "删除提供商失败",
+        "saveProviderError": "无法保存提供商。",
+        "configureFirst": "请先配置 {{provider}}"
       },
       "disabledReasons": {
         "notConfigured": "请先配置此提供商，然后再启用。",
