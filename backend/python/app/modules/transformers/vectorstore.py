@@ -1144,15 +1144,24 @@ def _is_code_text(block: object) -> bool:
     return getattr(block, "sub_type", None) == BlockSubType.CODE or getattr(block, "format", None) == DataFormat.CODE
 
 
+# The smallest budget code_units._pieces packs to.
+_MIN_CODE_PIECE_TOKENS = 16
+
+
 def _code_text_pieces(text: str, heading: str) -> list[str]:
     """*text*'s whole lines packed into pieces of up to 256 tokens, each led by *heading*. No line is left out."""
     # Counted in cl100k: a 512-token piece is over the default local model's 512-token window (bge reads code in
     # about 1.3x the tokens), and the model drops the rest of the piece from its vector.
-    piece_tokens = 256
-    if heading and _token_len(heading) > 64:
+    # A deployment that lowers the model's input (PIPESHUB_EMBED_TOKEN_LIMIT) lowers the piece with it.
+    piece_tokens = min(256, _embed_token_ceiling())
+    heading_cap = min(64, piece_tokens // 4)
+    if heading and _token_len(heading) > heading_cap:
         # A path or group name this long would leave a piece no room for its lines.
-        heading = _split_to_token_ceiling(heading, 64)[0]
+        heading = _split_to_token_ceiling(heading, heading_cap)[0] if heading_cap else ""
     room = piece_tokens - (_token_len(heading) + 1 if heading else 0)
+    if room < _MIN_CODE_PIECE_TOKENS:
+        # _pieces never packs below this, so a heading here would push the piece over the limit.
+        heading, room = "", piece_tokens
     pieces = _pieces(text, room, _token_len, _split_to_token_ceiling)
     return [f"{heading}\n{p}" if heading else p for p in pieces]
 

@@ -1005,3 +1005,14 @@ async def test_a_diff_re_embedded_by_a_partial_update_keeps_its_file_change_head
     await _apply(store, BlocksContainer(blocks=[code], block_groups=groups), {"c0"}, set())
     texts = [p.payload["page_content"] for p in store.points.values() if p.payload["metadata"].get("blockId") == "c0"]
     assert texts and all(t.startswith("File change: src/app.py\n") for t in texts)
+
+
+@pytest.mark.parametrize("limit", ["128", "24"])
+def test_code_pieces_fit_a_lower_configured_embedding_limit(limit: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    monkeypatch.setenv("PIPESHUB_EMBED_TOKEN_LIMIT", limit)
+    text = _diff(400)
+    docs = vs._build_text_documents([_code_block(text)], "v", "o", "en", None, {7: "File change: " + "a/" * 80 + "x.py"})
+    assert all(vs._token_len(d.page_content) <= int(limit) for d in docs)
+    lines = {line for d in docs for line in d.page_content.split("\n")}
+    assert all(line in lines for line in text.split("\n"))
