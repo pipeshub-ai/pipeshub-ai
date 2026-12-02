@@ -5,6 +5,7 @@ import { Box, Button, Dialog, Flex, Progress, Text, VisuallyHidden } from '@radi
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { formatFileSize } from '@/app/components/file-preview/utils';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { AIModelsApi } from '../api';
 import type { DownloadProgressPayload, EmbeddingDownloadStatus } from '../types';
 
@@ -122,7 +123,7 @@ export function EmbeddingDownloadProgress({
         onError: (err) => {
           if (controller.signal.aborted || settled) return;
           setStatus('failed');
-          setError(err.message || t('workspace.aiModels.downloadErrorFallback'));
+          setError(getUserFacingErrorMessage(err, t('workspace.aiModels.downloadErrorFallback')));
         },
       });
     };

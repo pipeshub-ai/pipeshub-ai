@@ -3426,112 +3426,100 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
         userPrincipalName (``$count=true`` + ConsistencyLevel are set by the client).
         Graph ``/users`` has no ``$skip``: page > 1 needs ``cursor`` (the prior nextLink).
         """
-        try:
-            if not self.external_users_client:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=limit,
-                    has_more=False,
-                    message="Outlook connector is not initialized",
-                )
-
-            cap = max(1, min(limit, OutlookSyncConfig.MAX_FOLDER_PAGE_SIZE))
-            search_term = search.strip() if search else None
-
-            if search_term:
-                if page > 1 and not cursor:
-                    return FilterOptionsResponse(
-                        success=True,
-                        options=[],
-                        page=page,
-                        limit=cap,
-                        has_more=False,
-                        message="Paginated search requires the cursor from the previous response.",
-                    )
-                if cursor:
-                    response: UsersGroupsResponse = await self.external_users_client.users_user_list_user(
-                        next_url=cursor,
-                    )
-                else:
-                    esc = search_term.replace("\\", "\\\\").replace('"', '\\"')
-                    graph_search = (f'"displayName:{esc}" OR "mail:{esc}" OR "userPrincipalName:{esc}"')
-                    response = await self.external_users_client.users_user_list_user(
-                        top=cap,
-                        search=graph_search,
-                        select=OutlookAPIFields.USER_FILTER_SELECT_FIELDS,
-                        headers={"ConsistencyLevel": "eventual"},
-                    )
-            else:
-                # Graph /users has no $skip: page 2+ follows the previous nextLink.
-                if page > 1 and not cursor:
-                    return FilterOptionsResponse(
-                        success=True,
-                        options=[],
-                        page=page,
-                        limit=cap,
-                        has_more=False,
-                        message="Paginated listing requires the cursor from the previous response.",
-                    )
-                if cursor:
-                    response = await self.external_users_client.users_user_list_user(
-                        next_url=cursor,
-                    )
-                else:
-                    response = await self.external_users_client.users_user_list_user(
-                        top=cap,
-                        select=OutlookAPIFields.USER_FILTER_SELECT_FIELDS,
-                        orderby="displayName",
-                    )
-
-            if not response.success or not response.data:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=cap,
-                    has_more=False,
-                    message=response.error or "Failed to fetch users",
-                )
-
-            # response.data is UserCollectionResponse with .value containing list[User]
-            user_data = response.data.value if response.data.value else []
-
-            user_options: list[FilterOption] = []
-            for user in user_data:
-                # Sync skips these (_get_all_users_external), so they are not offered.
-                if user.account_enabled is False or user.user_type == "Guest":
-                    continue
-                opt = self._graph_user_to_filter_option(user)
-                if opt:
-                    user_options.append(opt)
-
-            # Get next URL from response
-            next_url = response.data.odata_next_link if response.data.odata_next_link else None
-
-            has_more = bool(next_url)
-            out_cursor = str(next_url) if next_url else None
-
-            return FilterOptionsResponse(
-                success=True,
-                options=user_options,
-                page=page,
-                limit=cap,
-                has_more=has_more,
-                cursor=out_cursor,
-            )
-
-        except Exception as e:
-            self.logger.error(f"Failed to get user options: {e}")
+        if not self.external_users_client:
             return FilterOptionsResponse(
                 success=False,
                 options=[],
                 page=page,
                 limit=limit,
                 has_more=False,
-                message=f"Error fetching users: {str(e)}",
+                message="Outlook connector is not initialized",
             )
+
+        cap = max(1, min(limit, OutlookSyncConfig.MAX_FOLDER_PAGE_SIZE))
+        search_term = search.strip() if search else None
+
+        if search_term:
+            if page > 1 and not cursor:
+                return FilterOptionsResponse(
+                    success=True,
+                    options=[],
+                    page=page,
+                    limit=cap,
+                    has_more=False,
+                    message="Paginated search requires the cursor from the previous response.",
+                )
+            if cursor:
+                response: UsersGroupsResponse = await self.external_users_client.users_user_list_user(
+                    next_url=cursor,
+                )
+            else:
+                esc = search_term.replace("\\", "\\\\").replace('"', '\\"')
+                graph_search = (f'"displayName:{esc}" OR "mail:{esc}" OR "userPrincipalName:{esc}"')
+                response = await self.external_users_client.users_user_list_user(
+                    top=cap,
+                    search=graph_search,
+                    select=OutlookAPIFields.USER_FILTER_SELECT_FIELDS,
+                    headers={"ConsistencyLevel": "eventual"},
+                )
+        else:
+            # Graph /users has no $skip: page 2+ follows the previous nextLink.
+            if page > 1 and not cursor:
+                return FilterOptionsResponse(
+                    success=True,
+                    options=[],
+                    page=page,
+                    limit=cap,
+                    has_more=False,
+                    message="Paginated listing requires the cursor from the previous response.",
+                )
+            if cursor:
+                response = await self.external_users_client.users_user_list_user(
+                    next_url=cursor,
+                )
+            else:
+                response = await self.external_users_client.users_user_list_user(
+                    top=cap,
+                    select=OutlookAPIFields.USER_FILTER_SELECT_FIELDS,
+                    orderby="displayName",
+                )
+
+        if not response.success or not response.data:
+            return FilterOptionsResponse(
+                success=False,
+                options=[],
+                page=page,
+                limit=cap,
+                has_more=False,
+                message=response.error or "Failed to fetch users",
+            )
+
+        # response.data is UserCollectionResponse with .value containing list[User]
+        user_data = response.data.value if response.data.value else []
+
+        user_options: list[FilterOption] = []
+        for user in user_data:
+            # Sync skips these (_get_all_users_external), so they are not offered.
+            if user.account_enabled is False or user.user_type == "Guest":
+                continue
+            opt = self._graph_user_to_filter_option(user)
+            if opt:
+                user_options.append(opt)
+
+        # Get next URL from response
+        next_url = response.data.odata_next_link if response.data.odata_next_link else None
+
+        has_more = bool(next_url)
+        out_cursor = str(next_url) if next_url else None
+
+        return FilterOptionsResponse(
+            success=True,
+            options=user_options,
+            page=page,
+            limit=cap,
+            has_more=has_more,
+            cursor=out_cursor,
+        )
 
     def _graph_group_to_filter_option(self, group: Group) -> FilterOption | None:
         """Build a FilterOption from a Microsoft Graph Pydantic Group object.
@@ -3567,110 +3555,98 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
         With a search term: ``$search`` on displayName and mail (count + ConsistencyLevel
         are set by the client). Search pagination is also nextLink-only.
         """
-        try:
-            if not self.external_users_client:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=limit,
-                    has_more=False,
-                    message="Outlook connector is not initialized",
-                )
-
-            cap = max(1, min(limit, OutlookSyncConfig.MAX_FOLDER_PAGE_SIZE))
-            search_term = search.strip() if search else None
-
-            if search_term:
-                if page > 1 and not cursor:
-                    return FilterOptionsResponse(
-                        success=True,
-                        options=[],
-                        page=page,
-                        limit=cap,
-                        has_more=False,
-                        message="Paginated search requires the cursor from the previous response.",
-                    )
-                if cursor:
-                    response: UsersGroupsResponse = await self.external_users_client.groups_list_groups(
-                        next_url=cursor,
-                    )
-                else:
-                    esc = search_term.replace("\\", "\\\\").replace('"', '\\"')
-                    graph_search = f'"displayName:{esc}" OR "mail:{esc}"'
-                    response = await self.external_users_client.groups_list_groups(
-                        top=cap,
-                        search=graph_search,
-                        filter=OutlookAPIFields.GROUP_FILTER_ODATA,
-                        select=OutlookAPIFields.GROUP_FILTER_SELECT_FIELDS,
-                        headers={"ConsistencyLevel": "eventual"},
-                    )
-            else:
-                if page > 1 and not cursor:
-                    return FilterOptionsResponse(
-                        success=True,
-                        options=[],
-                        page=page,
-                        limit=cap,
-                        has_more=False,
-                        message="Paginated listing requires the cursor from the previous response.",
-                    )
-                if cursor:
-                    response = await self.external_users_client.groups_list_groups(
-                        next_url=cursor,
-                    )
-                else:
-                    response = await self.external_users_client.groups_list_groups(
-                        top=cap,
-                        filter=OutlookAPIFields.GROUP_FILTER_ODATA,
-                        select=OutlookAPIFields.GROUP_FILTER_SELECT_FIELDS,
-                        orderby="displayName",
-                    )
-
-            if not response.success or not response.data:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=cap,
-                    has_more=False,
-                    message=response.error or "Failed to fetch groups",
-                )
-
-            # response.data is GroupCollectionResponse with .value containing list[Group]
-            group_data = response.data.value if response.data.value else []
-
-            group_options: list[FilterOption] = []
-            for group in group_data:
-                opt = self._graph_group_to_filter_option(group)
-                if opt:
-                    group_options.append(opt)
-
-            # Get next URL from response
-            next_url = response.data.odata_next_link if response.data.odata_next_link else None
-
-            has_more = bool(next_url)
-            out_cursor = str(next_url) if next_url else None
-
-            return FilterOptionsResponse(
-                success=True,
-                options=group_options,
-                page=page,
-                limit=cap,
-                has_more=has_more,
-                cursor=out_cursor,
-            )
-
-        except Exception as e:
-            self.logger.error("Failed to get group options: %s", e, exc_info=True)
+        if not self.external_users_client:
             return FilterOptionsResponse(
                 success=False,
                 options=[],
                 page=page,
                 limit=limit,
                 has_more=False,
-                message=f"Error fetching groups: {str(e)}",
+                message="Outlook connector is not initialized",
             )
+
+        cap = max(1, min(limit, OutlookSyncConfig.MAX_FOLDER_PAGE_SIZE))
+        search_term = search.strip() if search else None
+
+        if search_term:
+            if page > 1 and not cursor:
+                return FilterOptionsResponse(
+                    success=True,
+                    options=[],
+                    page=page,
+                    limit=cap,
+                    has_more=False,
+                    message="Paginated search requires the cursor from the previous response.",
+                )
+            if cursor:
+                response: UsersGroupsResponse = await self.external_users_client.groups_list_groups(
+                    next_url=cursor,
+                )
+            else:
+                esc = search_term.replace("\\", "\\\\").replace('"', '\\"')
+                graph_search = f'"displayName:{esc}" OR "mail:{esc}"'
+                response = await self.external_users_client.groups_list_groups(
+                    top=cap,
+                    search=graph_search,
+                    filter=OutlookAPIFields.GROUP_FILTER_ODATA,
+                    select=OutlookAPIFields.GROUP_FILTER_SELECT_FIELDS,
+                    headers={"ConsistencyLevel": "eventual"},
+                )
+        else:
+            if page > 1 and not cursor:
+                return FilterOptionsResponse(
+                    success=True,
+                    options=[],
+                    page=page,
+                    limit=cap,
+                    has_more=False,
+                    message="Paginated listing requires the cursor from the previous response.",
+                )
+            if cursor:
+                response = await self.external_users_client.groups_list_groups(
+                    next_url=cursor,
+                )
+            else:
+                response = await self.external_users_client.groups_list_groups(
+                    top=cap,
+                    filter=OutlookAPIFields.GROUP_FILTER_ODATA,
+                    select=OutlookAPIFields.GROUP_FILTER_SELECT_FIELDS,
+                    orderby="displayName",
+                )
+
+        if not response.success or not response.data:
+            return FilterOptionsResponse(
+                success=False,
+                options=[],
+                page=page,
+                limit=cap,
+                has_more=False,
+                message=response.error or "Failed to fetch groups",
+            )
+
+        # response.data is GroupCollectionResponse with .value containing list[Group]
+        group_data = response.data.value if response.data.value else []
+
+        group_options: list[FilterOption] = []
+        for group in group_data:
+            opt = self._graph_group_to_filter_option(group)
+            if opt:
+                group_options.append(opt)
+
+        # Get next URL from response
+        next_url = response.data.odata_next_link if response.data.odata_next_link else None
+
+        has_more = bool(next_url)
+        out_cursor = str(next_url) if next_url else None
+
+        return FilterOptionsResponse(
+            success=True,
+            options=group_options,
+            page=page,
+            limit=cap,
+            has_more=has_more,
+            cursor=out_cursor,
+        )
 
     async def _reindex_user_mailbox_records(
         self, records: list[Record]

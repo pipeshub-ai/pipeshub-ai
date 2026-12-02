@@ -477,7 +477,7 @@ async def test_a_check_reads_one_state_a_membership_swapped_after_the_gate_opens
     await w.nodes("groups", {"_key": "grp"})
     await w.nodes("records", rec("r"))
     await w.member("u", "grp")
-    gate, swapped = type(w.p)._gate, []
+    gate, swapped = type(w.p)._gate_rows, []
 
     async def swapped_after_the_gate(self, tx, org, user_key) -> tuple | None:
         out = await gate(self, tx, org, user_key)
@@ -489,9 +489,10 @@ async def test_a_check_reads_one_state_a_membership_swapped_after_the_gate_opens
             swapped.append(True)
             await _elsewhere(swap)
         return out
-    monkeypatch.setattr(type(w.p), "_gate", swapped_after_the_gate)
+    monkeypatch.setattr(type(w.p), "_gate_rows", swapped_after_the_gate)
     assert await w.allowed("u", "r") == set()                          # before: a member, no grant; after: a grant, no member
-    monkeypatch.setattr(type(w.p), "_gate", gate)
+    assert swapped, "the gate was not read through _gate_rows"
+    monkeypatch.setattr(type(w.p), "_gate_rows", gate)
     assert await w.allowed("u", "r") == set()
     await w.member("u", "grp")
     assert await w.allowed("u", "r") == {"r"}
