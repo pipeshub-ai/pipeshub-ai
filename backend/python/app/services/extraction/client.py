@@ -48,6 +48,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+# The code the extraction service answers a model call refused for budget with.
+BUDGET_REFUSED_CODE = "EXTRACTION_BUDGET_REFUSED"
+
+
 class ExtractionClientError(Exception):
     """Raised when an extraction request fails."""
 
@@ -55,6 +59,14 @@ class ExtractionClientError(Exception):
         super().__init__(message)
         self.message = message
         self.details: dict[str, Any] = details or {}
+
+
+class ExtractionBudgetRefusedError(ExtractionClientError):
+    """The service's model call was refused by the gateway for budget (``error_code`` ``EXTRACTION_BUDGET_REFUSED``).
+
+    The refusal itself stayed in the service; this says so for the caller, which parks the job (``is_budget_refusal``)."""
+
+    budget_refusal = True
 
 
 class ExtractionClient(BaseServiceClient):
@@ -137,6 +149,8 @@ class ExtractionClient(BaseServiceClient):
                 raise _unavailable_error(error_msg, body, response)
             if body.get("error_code") == ExtractionContentFilteredError.code:
                 raise ExtractionContentFilteredError
+            if body.get("error_code") == BUDGET_REFUSED_CODE:
+                raise ExtractionBudgetRefusedError(message=error_msg)
             raise ExtractionClientError(message=error_msg)
 
         classification_dict = body.get("classification")

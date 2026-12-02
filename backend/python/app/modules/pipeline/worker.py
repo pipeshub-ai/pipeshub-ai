@@ -27,6 +27,7 @@ from app.modules.pipeline.coordinator import Coordinator
 from app.modules.pipeline.followers import FOLLOWER_STAGES, FollowerPublisher
 from app.modules.pipeline.models import (
     FOREIGN_REASON,
+    MODEL_BUDGET,
     ForeignStatus,
     StageJob,
     StageOutcome,
@@ -60,6 +61,7 @@ from app.services.messaging.config import (
     compute_retry_backoff_seconds,
 )
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
+from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.messaging.precision_flip import precision_flip_in
 from app.services.spend_guard.retry_policy import clamp_retry_after
 from app.utils.error_class import log_failure, quotes_content
@@ -364,17 +366,25 @@ class StageJobHandler:
             await self._commit_sends(job, run_attempt, trace)
             raise
         except Exception as exc:
-            await self._commit_sends(job, run_attempt, trace)
-            # The consumer classifies it (retry or dead-letter); the reason stays for whoever looks next.
-            self._count(job.stage, "error")
-            if not await self._settle(job, ProgressStatus.QUEUED, attempt=run_attempt, reason=f"{type(exc).__name__}: {exc}"):
-                # Another run owns the job now; this line is the failure's only trace.
-                log_failure(
-                    self._logger, "stage.run_failed", exc, level=logging.WARNING, reason="superseded",
-                    include_error_text=not quotes_content(exc),
-                )
-                return
-            raise
+            if is_budget_refusal(exc):
+                # The gateway refused a model call of the stage for budget (the call itself, or a write that embeds): not a
+                # failure of this job. It waits for the budget like for any dependency that is down: backed off, no attempt
+                # spent, and ended by the pause wall with a reason that names the budget.
+                result = StageResult.paused_for_budget()
+            else:
+                await self._commit_sends(job, run_attempt, trace)
+                # The consumer classifies it (retry or dead-letter); the reason stays for whoever looks next.
+                self._count(job.stage, "error")
+                if not await self._settle(
+                    job, ProgressStatus.QUEUED, attempt=run_attempt, reason=f"{type(exc).__name__}: {exc}"
+                ):
+                    # Another run owns the job now; this line is the failure's only trace.
+                    log_failure(
+                        self._logger, "stage.run_failed", exc, level=logging.WARNING, reason="superseded",
+                        include_error_text=not quotes_content(exc),
+                    )
+                    return
+                raise
         if result.outcome is not StageOutcome.PAUSED or result.waited_for:
             # A PAUSED outcome for the model is committed by its verdict, from the counts it carries; every other one
             # commits what the run spent here. A pause for something else (``waited_for``) carries no counts, so the
@@ -571,7 +581,9 @@ class StageJobHandler:
             elif self._pause is not None:
                 delay += await self._pause.hold_jitter(result)
             # One WARNING per episode: a job that was already PAUSED and pauses again repeats what its first pause said.
-            raise StagePaused(
+            # A refusal for budget waits per message: the gateway may scope budgets by org or group, so one refused job says
+            # nothing of the others, and stopping the pod's claiming would hold back jobs the budget does not refuse.
+            raise (StageInBackoff if result.waited_for == MODEL_BUDGET else StagePaused)(
                 reason or f"stage {job.stage} is paused",
                 delay_s=delay,
                 log_level=logging.DEBUG if was_paused else logging.WARNING,

@@ -283,7 +283,7 @@ def test_values_duplicate_name() -> None:
 
 
 def test_values_lists_of_65_to_512_items_pass_the_pass_and_fail_the_dto() -> None:
-    """R6-2 coverage: the DTO bound must hold even though the pass only stops at 513."""
+    """coverage: the DTO bound must hold even though the pass only stops at 513."""
     for n in (65, 512):
         body = with_values({"p001": ["a"] * n})
         S.structure_pass(body, NAMES)
