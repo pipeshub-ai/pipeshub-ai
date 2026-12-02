@@ -655,7 +655,7 @@ class DataSourceEntitiesProcessor:
             return
 
         @functools.wraps(own)
-        async def initialize(self, *args: object, **kw: object) -> None:
+        async def initialize(self: "DataSourceEntitiesProcessor", *args: object, **kw: object) -> None:
             self._reads_licence = True
             await own(self, *args, **kw)
 
