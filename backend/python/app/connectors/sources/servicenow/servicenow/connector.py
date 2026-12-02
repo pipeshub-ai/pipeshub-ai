@@ -1560,7 +1560,8 @@ class ServiceNowConnector(BaseConnector):
             if quiet:
                 self.logger.info("Access is unchanged: reading user and organizational entity changes only")
                 await self._sync_organizational_entities()
-                await self._sync_users()
+                async with self.removing_listed_authenticator_link_on_failure():
+                    await self._sync_users()
                 await self._register_after_user_sync()
                 self._groups = {g.sys_id: g for g in await self._fetch_all_groups()}
             else:
@@ -2168,7 +2169,9 @@ class ServiceNowConnector(BaseConnector):
         await self._sync_organizational_entities()
 
         self.logger.info("Syncing users...")
-        await self._sync_users()
+        # A failed user step still removes the link of an authenticator a page of its listing named.
+        async with self.removing_listed_authenticator_link_on_failure():
+            await self._sync_users()
         await self._register_after_user_sync()
 
         self.logger.info("Syncing user groups...")

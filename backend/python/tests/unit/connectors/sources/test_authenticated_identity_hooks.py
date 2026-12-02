@@ -1462,6 +1462,33 @@ class TestJiraDataCenterSyncOrder:
         listing = conn.register_authenticated_source_user.await_args.kwargs["listing"]
         assert listing.presence("creator@corp.com") is Presence.UNKNOWN
 
+    async def test_a_page_that_named_the_authenticator_removes_their_link_when_a_later_page_fails(self) -> None:
+        conn = self._conn([], active_users=[MagicMock()])
+        for name in ("_fetch_users", "_fetch_all_jira_users_bulk", "_fetch_users_via_list", "_note_rows_read",
+                     "_safe_json_parse"):
+            setattr(conn, name, partial(getattr(JiraDataCenterConnector, name), conn))
+        conn.removing_listed_authenticator_link_on_failure = partial(
+            BaseConnector.removing_listed_authenticator_link_on_failure, conn,
+        )
+        conn._dc_profile = DcRestProfile(supported=True, user_list=True)
+        conn._user_list_rows_dropped = 0
+        conn.data_entities_processor.get_all_app_users = AsyncMock(return_value=[])
+        pages = [
+            SimpleNamespace(status=HttpStatusCode.OK.value, text=lambda: "", json=lambda: {
+                "values": [{"key": "k-creator", "emailAddress": "creator@corp.com", "active": True}],
+                "nextCursor": "c2", "isLast": False}),
+            SimpleNamespace(status=HttpStatusCode.INTERNAL_SERVER_ERROR.value, text=lambda: "boom", json=lambda: {}),
+        ]
+        conn._get_fresh_datasource = AsyncMock(return_value=MagicMock(get_user_list_v2=AsyncMock(side_effect=pages)))
+
+        with pytest.raises(Exception, match="user/list"):
+            await self._run(conn)
+
+        listing = conn.drop_authenticator_link_if_listed.await_args.args[0]
+        assert listing.presence("creator@corp.com") is Presence.PRESENT, "the page read before the failure counts"
+        assert listing.presence("someone@corp.com") is Presence.UNKNOWN, "an unfinished read proves nobody absent"
+        conn.register_authenticated_source_user.assert_not_awaited()
+
     async def test_the_account_is_read_early_and_registered_after_the_users_with_this_syncs_listing(self) -> None:
         order: list[str] = []
         conn = self._conn(order, active_users=[MagicMock()])

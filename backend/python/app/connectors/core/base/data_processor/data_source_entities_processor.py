@@ -4,7 +4,7 @@ import contextvars
 import functools
 import uuid
 from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import PurePosixPath
 from types import SimpleNamespace
@@ -179,6 +179,8 @@ class AuthenticatorLinkResult:
     outcome: AuthenticatorLink
     authenticator_user_id: str | None = None
     source_email: str | None = None
+    # The graph key of the user a link was written for this call (new or kept), for the check after the commit.
+    linked_key: str | None = field(default=None, compare=False, repr=False)
 
 
 class ReindexSuperseded(RuntimeError):
@@ -6044,12 +6046,34 @@ class DataSourceEntitiesProcessor:
                 record_listed=record_listed,
             )
 
+        if result.linked_key and await self._listed_since(connector_id, result.linked_key):
+            async with self.data_store_provider.transaction() as tx_store:
+                removed = await tx_store.remove_authenticated_as(connector_id)
+            result = AuthenticatorLinkResult(
+                AuthenticatorLink.UNLINKED if removed or result.outcome is AuthenticatorLink.LINKED
+                else AuthenticatorLink.UNCHANGED
+            )
+
         if result.outcome is not AuthenticatorLink.UNCHANGED:
             # Same drop a finished sync does, for the same reason: this connector's cached
             # per-user record maps were built under the old link, so until they go a search
             # misses the source account's records — or keeps serving them once it is gone.
             await notify_connector_sync_completed(connector_id, self.org_id)
         return result
+
+    async def _listed_since(self, connector_id: str, authenticator_key: str) -> bool:
+        """Whether the marker holds the user a link was just written for. The decision read the marker before
+        its transaction, and a sync of the same connector on another replica may have recorded them listed (and
+        removed the link) in between; it records before it removes, so a link committed before this read is
+        either seen here or removed by that sync. Unreadable counts as held: it blocks a link, as before."""
+        try:
+            return authenticator_key in await read_listed_authenticators(self.config_service, connector_id)
+        except Exception as e:
+            self.logger.warning(
+                "Connector %s: could not check the listed-authenticators marker again after linking; "
+                "the link is removed until a sync can read it: %s", connector_id, type(e).__name__,
+            )
+            return True
 
     async def _decide_authenticator_link(
         self,
@@ -6140,9 +6164,9 @@ class DataSourceEntitiesProcessor:
         )
         await tx_store.upsert_authenticated_as(authenticator_key, source_user.id, connector_id, self.org_id)
         if already:
-            return unchanged
+            return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED, linked_key=authenticator_key)
         self.logger.info(f"Connector {connector_id}: user {authenticated_by} authenticated as {email}")
-        return AuthenticatorLinkResult(AuthenticatorLink.LINKED, authenticated_by, email)
+        return AuthenticatorLinkResult(AuthenticatorLink.LINKED, authenticated_by, email, linked_key=authenticator_key)
 
     @staticmethod
     async def _has_app_relation(tx_store: TransactionStore, user_id: str, connector_id: str) -> bool:

@@ -303,6 +303,28 @@ class TestSyncOrder:
         assert order[-3:] == ["users", "register", "groups"]
         assert (sc._app_users, sc._email_by_source_id) == (None, None), "read again with the registered account"
 
+    @pytest.mark.parametrize("quiet", [False, True], ids=["full", "quiet"])
+    async def test_a_user_step_that_fails_still_applies_what_its_listing_showed(self, servicenow_connector, quiet) -> None:
+        sc = servicenow_connector
+        order: list[str] = []
+        self._wire(sc, order)
+        if quiet:
+            sc._read_access_state = AsyncMock(return_value=(None, False))
+        listing = SourceUserListing(includes_inactive=True)
+
+        async def users_then_fail() -> None:
+            sc._user_listing = listing
+            listing.add_row("admin@corp.com")  # an early page named them; a later one failed
+            raise RuntimeError("page 2 failed")
+
+        sc._sync_users = AsyncMock(side_effect=users_then_fail)
+
+        with pytest.raises(RuntimeError, match="page 2"):
+            await sc.run_sync()
+
+        assert sc.drop_authenticator_link_if_listed.await_args_list[-1].args == (listing,)
+        assert "register" not in order
+
     async def test_a_quiet_run_also_registers_right_after_the_users(self, servicenow_connector) -> None:
         sc = servicenow_connector
         order: list[str] = []

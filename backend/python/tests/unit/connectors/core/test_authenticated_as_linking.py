@@ -92,6 +92,55 @@ def _marked(proc: DataSourceEntitiesProcessor, *user_keys: str) -> None:
     proc.config_service.list_keys_in_directory = AsyncMock(return_value=[f"{LISTED_KEY}{k}" for k in user_keys])
 
 
+class TestTheMarkerAfterTheLink:
+    """The marker is read again once the link has committed: a sync of the same connector elsewhere may have
+    recorded the authenticator listed, and removed the link, between this call's read and its write."""
+
+    @pytest.mark.parametrize("links", [[], [OWN_LINK], [{"connectorId": CONNECTOR, "_to": "users/src-key"}]],
+                             ids=["new", "retargeted", "kept"])
+    async def test_a_listing_recorded_meanwhile_removes_the_link_just_written(self, links: list[dict]) -> None:
+        tx = _tx_store(source_user=SOURCE, links=links)
+        tx.remove_authenticated_as = AsyncMock(return_value=True)
+        proc = _processor(tx)
+        proc.config_service.list_keys_in_directory = AsyncMock(side_effect=[[], [CREATOR_MARK]])
+
+        result = await _link(proc)
+
+        tx.upsert_authenticated_as.assert_awaited_once()
+        tx.remove_authenticated_as.assert_awaited_once_with(CONNECTOR)
+        assert result.outcome is AuthenticatorLink.UNLINKED
+
+    async def test_a_marker_that_cannot_be_read_again_removes_the_link(self) -> None:
+        tx = _tx_store(source_user=SOURCE)
+        tx.remove_authenticated_as = AsyncMock(return_value=True)
+        proc = _processor(tx)
+        proc.config_service.list_keys_in_directory = AsyncMock(side_effect=[[], RuntimeError("kv down")])
+
+        result = await _link(proc)
+
+        tx.remove_authenticated_as.assert_awaited_once_with(CONNECTOR)
+        assert result.outcome is AuthenticatorLink.UNLINKED
+
+    async def test_another_users_entry_keeps_the_link(self) -> None:
+        tx = _tx_store(source_user=SOURCE)
+        proc = _processor(tx)
+        proc.config_service.list_keys_in_directory = AsyncMock(side_effect=[[], [f"{LISTED_KEY}other-key"]])
+
+        result = await _link(proc)
+
+        tx.remove_authenticated_as.assert_not_called()
+        assert result.outcome is AuthenticatorLink.LINKED
+        assert proc.config_service.list_keys_in_directory.await_count == 2
+
+    async def test_a_decision_that_links_nobody_reads_the_marker_once(self) -> None:
+        tx = _tx_store(creator_email="Darshan@PipesHub.com")
+        proc = _processor(tx)
+
+        await _link(proc)
+
+        assert proc.config_service.list_keys_in_directory.await_count == 1
+
+
 class TestLinkAuthenticatorToSourceUser:
     async def test_an_existing_source_user_without_this_connectors_relation_gets_one(self) -> None:
         # Another connector authenticated as the same account made its user: without this connector's own

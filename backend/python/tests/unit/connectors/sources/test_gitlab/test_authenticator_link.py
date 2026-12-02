@@ -440,6 +440,34 @@ class TestCreatorStub:
         assert "9" not in _app_user_ids(c)
 
 
+class TestUserStepFailure:
+    async def test_a_user_step_that_fails_still_applies_what_its_listing_showed(self) -> None:
+        c = make_mock_connector()
+        c.removing_listed_authenticator_link_on_failure = partial(
+            BaseConnector.removing_listed_authenticator_link_on_failure, c,
+        )
+        c.drop_authenticator_link_if_listed = AsyncMock()
+        c._register_authenticated_identity = AsyncMock()
+        c.authenticator_email = AsyncMock(return_value=CREATOR)
+        c._read_token_account = AsyncMock()
+        c.repos = MagicMock(cancel_timestamp_backfill=AsyncMock())
+        c.runtime.refresh_token_if_needed = AsyncMock()
+        listing = SourceUserListing(includes_inactive=True)
+
+        async def users_then_fail() -> None:
+            c._user_listing = listing
+            listing.add_row(CREATOR, "5")
+            raise RuntimeError("write failed")
+
+        c.users = MagicMock(sync_users=AsyncMock(side_effect=users_then_fail))
+        with patch("app.connectors.sources.gitlab.connector.load_connector_filters",
+                   AsyncMock(return_value=(MagicMock(), MagicMock()))), pytest.raises(RuntimeError, match="write failed"):
+            await GitLabConnector.run_sync.__wrapped__(c)
+
+        assert c.drop_authenticator_link_if_listed.await_args_list[-1].args == (listing,)
+        c._register_authenticated_identity.assert_not_awaited()
+
+
 class TestTokenAccount:
     async def test_the_full_pass_carries_the_listing(self) -> None:
         c = make_mock_connector()

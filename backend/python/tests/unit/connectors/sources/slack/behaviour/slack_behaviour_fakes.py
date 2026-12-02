@@ -455,6 +455,8 @@ class FakeSlackStore:
         self.leaves_unwritten: Callable[[Record], bool] = lambda record: False
         # Whether a full sync of the connector is in progress, as the processor tracks it.
         self.full_sync_in_progress = False
+        # The authenticators a listing showed, as the processor's listed-authenticators marker keeps them.
+        self.listed_authenticators: set[str] = set()
 
     async def on_new_app_users(self, users: list[Any]) -> None:
         for user in users:
@@ -482,7 +484,9 @@ class FakeSlackStore:
             # As the processor: what the listing shows about the authenticator it resolves decides.
             presence = listing.presence(self.authenticator_email)
         creator = (self.authenticator_email or "").strip().lower()
-        if creator and presence is Presence.PRESENT:
+        if creator and (presence is Presence.PRESENT or creator in self.listed_authenticators):
+            # Recorded as listed, as the processor's marker: never linked again, whatever later listings show.
+            self.listed_authenticators.add(creator)
             had, self.stored_link = self.stored_link, None
             return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if had else AuthenticatorLink.UNCHANGED)
         if not email or not source_user_id:

@@ -491,7 +491,9 @@ class GitLabConnector(BaseConnector):
             await self._read_token_account()
             self.logger.info("Starting sync of GitLab users")
             # Decides the creator's token view too (_decide_creator_token_view), once its listing is finished.
-            await self.users.sync_users()
+            # A failed user step still removes the link of an authenticator a page of its listing named.
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self.users.sync_users()
             await self._register_authenticated_identity()
             self.logger.info("Starting sync of GitLab projects")
             await self.projects.sync_all_projects()

@@ -1907,6 +1907,18 @@ class JiraDataCenterConnector(BaseConnector):
         await self._settle_authenticator(self._user_listing)
         return list(resolved.values())
 
+    def _note_rows_read(self, rows: list[dict[str, Any]]) -> None:
+        """Add a page's rows, as it arrives, to this read's listing, which stays unfinished until the read ends: it
+        can show a row's user PRESENT, never anyone ABSENT. A later page that fails then still lets the failure path
+        (``removing_listed_authenticator_link_on_failure``) remove the link of an authenticator an earlier page named.
+        The whole read's listing (``_listing_of``) replaces it once every page is in."""
+        if self._user_listing is None:
+            self._user_listing = SourceUserListing(includes_inactive=True)
+        for user in rows:
+            email = user.get("emailAddress") if isinstance(user, dict) else None
+            key = (user.get("accountId") or user.get("key") or user.get("name")) if isinstance(user, dict) else None
+            self._user_listing.add_row(email if isinstance(email, str) and email.strip() else None, key)
+
     def _listing_of(self, raw_jira_users: list[dict[str, Any]], resolved: dict[str, AppUser]) -> SourceUserListing:
         """The user read as a listing for the authenticator's link. /user/list lists every account, active or
         not; the search fallback (a release without /user/list) or a refused read may leave anyone out, so
@@ -2032,6 +2044,7 @@ class JiraDataCenterConnector(BaseConnector):
             batch_users, next_cursor = page
             self._user_list_rows_dropped += _non_user_rows(payload)
             users.extend(batch_users)
+            self._note_rows_read(batch_users)
             if not next_cursor:
                 is_last = payload.get("isLast") if isinstance(payload, dict) else None
                 if is_last is False:
@@ -2123,6 +2136,7 @@ class JiraDataCenterConnector(BaseConnector):
                 if user_key:
                     seen_keys.add(user_key)
                 users.append(user)
+                self._note_rows_read([user])
                 new_in_page += 1
 
             if new_in_page == 0:
