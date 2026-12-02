@@ -2117,11 +2117,11 @@ describe('ChatInput — the apps button dot', () => {
     expect(dot()).toBeNull();
   });
 
-  it('keeps the dot when tools are narrowed, which no chip shows', () => {
+  it('keeps the dot when tools are narrowed, and shows the picked tools as a chip', () => {
     set({ queryMode: 'agent' });
     useChatStore.setState({ universalAgentStreamTools: ['jira-a:jira.search'] });
     renderInput();
-    expect(screen.queryByRole('group', { name: 'Attachments' })).toBeNull();
+    expect(screen.getByRole('group', { name: 'Attachments' })).toBeTruthy();
     expect(dot()).not.toBeNull();
   });
 

@@ -65,7 +65,8 @@ class _LimitGraph:
         return [dict(a) for a in self.apps if not apply_access_limit or self._keeps(a, user_id, org_id)]
 
     async def get_user_connector_instances(self, collection: str, user_id: str, org_id: str, team_scope: str, personal_scope: str,
-                                           transaction: str | None = None, *, apply_access_limit: bool = False) -> list[dict]:
+                                           transaction: str | None = None, *, apply_access_limit: bool = False,
+                                           raise_on_error: bool = False) -> list[dict]:
         return self._listed(user_id, org_id, apply_access_limit)
 
     async def get_filtered_connector_instances(self, *, user_id: str, org_id: str, skip: int = 0, limit: int = 20,
