@@ -1487,6 +1487,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: QUERY_UVICORN_WORKERS
               value: {{ .Values.config.queryUvicornWorkers | quote }}
             {{- end }}
+            - name: CONNECTOR_SYNC_STALE_AFTER_SEC
+              value: {{ .Values.config.connectorSyncStaleAfterSec | quote }}
             - name: PIPESHUB_AGENT_TRANSPORT
               value: {{ .Values.config.agentTransport | quote }}
             - name: PIPESHUB_ACCESSIBLE_RECORDS_CACHE
@@ -1971,6 +1973,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.maxAuthRequestsPerMinute | default 10 | quote }}
             - name: ADDRESS_RATE_LIMIT_PER_MINUTE
               value: {{ .Values.addressRateLimitPerMinute | default 60 | quote }}
+            - name: DATA_EXPLORER_ENABLED
+              value: {{ (.Values.dataExplorer).enabled | default false | quote }}
+            - name: DATA_EXPLORER_SESSION_MAX_MINUTES
+              value: {{ (.Values.dataExplorer).sessionMaxMinutes | default 120 | quote }}
 {{- end }}
 
 {{/*
