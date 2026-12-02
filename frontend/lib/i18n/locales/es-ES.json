@@ -997,6 +997,10 @@
     "askAnything": "Pregunta lo que quieras...",
     "askOrSearchWorkspace": "Pregunta o busca lo que quieras en {{workspace}}...",
     "askAboutPaste": "Pregunta sobre el contenido pegado...",
+    "hints": {
+      "sources": "Escribe @ para buscar en una colección o app",
+      "commands": "Escribe / para ver los comandos"
+    },
     "sendMessage": "Enviar mensaje",
     "quick": "Rápido",
     "listening": "Escuchando...",

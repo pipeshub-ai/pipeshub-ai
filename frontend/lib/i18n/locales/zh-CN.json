@@ -1066,6 +1066,10 @@
     "askAnything": "随便问点什么…",
     "askOrSearchWorkspace": "在 {{workspace}} 中提问或搜索任何内容…",
     "askAboutPaste": "就粘贴的内容提问…",
+    "hints": {
+      "sources": "输入 @ 搜索集合或应用",
+      "commands": "输入 / 查看命令"
+    },
     "sendMessage": "发送消息",
     "quick": "快速",
     "listening": "正在聆听…",

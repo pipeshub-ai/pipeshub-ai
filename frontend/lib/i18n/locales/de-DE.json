@@ -980,6 +980,10 @@
     "askAnything": "Fragen Sie etwas...",
     "askOrSearchWorkspace": "Fragen oder suchen Sie alles in {{workspace}}...",
     "askAboutPaste": "Fragen Sie zum eingefügten Inhalt...",
+    "hints": {
+      "sources": "Mit @ eine Sammlung oder App durchsuchen",
+      "commands": "Mit / Befehle anzeigen"
+    },
     "quick": "Schnell",
     "listening": "Zuhören...",
     "voiceInputNotSupported": "Spracheingabe wird in diesem Browser nicht unterstützt",

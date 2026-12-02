@@ -1066,6 +1066,10 @@
     "askAnything": "무엇이든 물어보세요...",
     "askOrSearchWorkspace": "{{workspace}}에서 무엇이든 묻거나 검색하세요...",
     "askAboutPaste": "붙여넣은 내용에 대해 물어보세요...",
+    "hints": {
+      "sources": "@를 입력해 컬렉션이나 앱을 검색하세요",
+      "commands": "/를 입력해 명령을 확인하세요"
+    },
     "sendMessage": "메시지 보내기",
     "quick": "빠른 모드",
     "listening": "듣는 중...",

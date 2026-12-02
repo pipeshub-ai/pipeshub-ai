@@ -4,6 +4,7 @@ import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { useRouter } from 'next/navigation';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useComposerResizeAnimation } from '../hooks/use-composer-resize-animation';
+import { useRotatingHint } from '../hooks/use-rotating-hint';
 import { FileIcon } from '@/app/components/ui/file-icon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { Flex, Box, Text, Button, IconButton, Tooltip, Popover, VisuallyHidden } from '@radix-ui/themes';
@@ -2443,6 +2444,31 @@ export function ChatInput({
     uploadedFiles.some((f) => f.source === 'paste-text')
       ? t('chat.askAboutPaste')
       : resolvedPlaceholder;
+  // The empty chat box teaches what it takes, one hint at a time after its placeholder: `@` for sources while the
+  // field mentions them, an edition's own (people, agents, a shared chat's), and `/` while commands are on.
+  const editionHints = composerInput.hints;
+  const composerHints = useMemo(() => {
+    if (!useWorkspacePlaceholder) return [];
+    // Where `@` is off (an agent's or a project's own chat) only a list that replaces the plain chat's is taught.
+    const mentionHints = editionHints?.only
+      ? editionHints.list
+      : mentionsOff
+        ? []
+        : [t('chat.hints.sources'), ...(editionHints?.list ?? [])];
+    const commands = !editionHints?.only && harnessOn ? [t('chat.hints.commands')] : [];
+    return [...mentionHints, ...commands];
+  }, [useWorkspacePlaceholder, editionHints, mentionsOff, harnessOn, t]);
+  const hintList = useMemo(() => [fieldPlaceholder, ...composerHints], [fieldPlaceholder, composerHints]);
+  const rotatingPlaceholder = useRotatingHint(
+    hintList,
+    fieldPlaceholder === resolvedPlaceholder &&
+      !waitingForYou &&
+      !message &&
+      !interimTranscript &&
+      !isListening &&
+      !isActionMode &&
+      !quotedExcerpt,
+  );
   const hasContent = Boolean(message.trim()) || hasSendableAttachment || isListening || Boolean(quotedExcerpt);
   const hasUploadingAttachments = uploadedFiles.some((f) => f.status === 'uploading');
   const canSubmit =
@@ -3279,8 +3305,9 @@ export function ChatInput({
             onKeyDown={handleKeyDown}
             onFocus={() => setIsInputFocused(true)}
             onBlur={() => setIsInputFocused(false)}
-            placeholder={isListening ? t('chat.listening') : fieldPlaceholder}
+            placeholder={isListening ? t('chat.listening') : rotatingPlaceholder}
             ariaLabel={isListening ? t('chat.listening') : fieldPlaceholder}
+            ariaDescription={!isActionMode && composerHints.length > 0 ? composerHints.join('. ') : undefined}
             readOnly={isRegenerateMode}
             mentionParent={mentionParent}
             mentionSelection={mentionSelection}
