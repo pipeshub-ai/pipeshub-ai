@@ -416,8 +416,7 @@ async def test_a_withdrawn_user_gets_the_link_back_when_the_next_listing_shows_t
     from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 
     await member(w, "m", userId="um", email="m@x.com")
-    processor = DataSourceEntitiesProcessor(logging.getLogger("t"), GraphDataStore(logging.getLogger("t"), w.p),
-                                            MagicMock(list_keys_in_directory=AsyncMock(return_value=[])))      # no one listed
+    processor = DataSourceEntitiesProcessor(logging.getLogger("t"), GraphDataStore(logging.getLogger("t"), w.p), MagicMock())
     processor.org_id = w.org
     processor.messaging_producer = MagicMock(send_message=AsyncMock(return_value=True), send_messages=AsyncMock(return_value=[]))
     listed = app_user("m@x.com", "m")
@@ -527,7 +526,8 @@ async def test_the_configuring_user_reads_through_the_source_account_only_while_
     await w.nodes("records", rec("own"), rec("public"))
     await w.edge("permission", ("users", "sa"), ("records", "own"), type="USER", role="READER")
     await w.edge("permission", ("organizations", w.org), ("records", "public"), type="ORG", role="READER")
-    processor = DataSourceEntitiesProcessor(logging.getLogger("t"), GraphDataStore(logging.getLogger("t"), w.p), MagicMock())
+    processor = DataSourceEntitiesProcessor(logging.getLogger("t"), GraphDataStore(logging.getLogger("t"), w.p),
+                                            MagicMock(list_keys_in_directory=AsyncMock(return_value=[])))      # no one listed
     processor.org_id = w.org
     processor.messaging_producer = MagicMock(send_message=AsyncMock(return_value=True), send_messages=AsyncMock(return_value=[]))
     await processor.on_new_app_users([app_user("sa@x.com", "sa")])
