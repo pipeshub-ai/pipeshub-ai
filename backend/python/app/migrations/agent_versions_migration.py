@@ -64,7 +64,7 @@ async def _migrate_agent_versions(graph: IGraphDBProvider) -> dict[str, int]:
                     if await store.numbers(org, key):
                         counts["already"] += 1
                         continue
-                    agent = cast("dict[str, Any] | None", await graph.get_agent(key, org))  # pyright: ignore[reportUnknownMemberType]
+                    agent = cast("dict[str, Any] | None", await graph.get_agent(key, org, raise_on_error=True))  # pyright: ignore[reportUnknownMemberType]
                     if agent is None:
                         continue
                     _ = await store.current(org, key, agent)

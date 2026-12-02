@@ -1,6 +1,6 @@
 'use client';
 
-import { extractApiErrorCode, extractApiErrorDetails, extractApiErrorMessage } from './api-error';
+import { busyMessage, extractApiErrorCode, extractApiErrorDetails, extractApiErrorMessage } from './api-error';
 
 /**
  * What a person reads when a streamed request (chat, agent chat) fails. The
@@ -75,12 +75,6 @@ export class StreamDroppedError extends StreamError {
   }
 }
 
-export function busyStreamMessage(retryAfterSeconds?: number): string {
-  return retryAfterSeconds
-    ? `PipesHub is busy right now. Please try again in ${retryAfterSeconds} second${retryAfterSeconds === 1 ? '' : 's'}.`
-    : 'PipesHub is busy right now. Please try again in a few seconds.';
-}
-
 // Server text that is a raw error rather than a sentence for the user.
 const TECHNICAL_TEXT =
   /traceback|\b\w+(Error|Exception)\b|\[object Object\]|status code|NoneType|undefined|ECONN|socket|^\s*\d{3}\b|\{\s*"|'\w+'$/i;
@@ -116,7 +110,7 @@ export async function streamHttpError(
   const fail = (message: string, reasonCode?: string) => new StreamError(message, status, code, { details, reasonCode });
   if (status === 401) return fail(messages.sessionExpired);
   if (status === 429 || status === 503 || status === 504) {
-    return fail(busyStreamMessage(retryAfterSeconds(response)), reasonCodeOf(body));
+    return fail(busyMessage(retryAfterSeconds(response)), reasonCodeOf(body));
   }
   if (status >= 400 && status < 500) {
     const serverMessage = readableServerMessage(body);
