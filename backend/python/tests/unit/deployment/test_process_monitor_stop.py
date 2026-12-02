@@ -2,7 +2,7 @@
 it calls (TS2-1B).
 
 The app container's stop grace (60 s) covers the durable worker's and indexing's drains (DRAIN_WAIT_S 40 s, longer
-when SHUTDOWN_TASK_TIMEOUT asks) and Node's (8 s). Bash runs a trap only once its foreground command returns, so a SIGTERM that landed in the
+when SHUTDOWN_TASK_TIMEOUT asks) and Node's (up to 20 s). Bash runs a trap only once its foreground command returns, so a SIGTERM that landed in the
 monitoring loop's ``sleep "$CHECK_INTERVAL"`` began the drain up to 20 s late, past the grace for a full drain.
 
 The script runs here as the image runs it, with /app pointed at a temporary tree and the services replaced by stubs
@@ -18,17 +18,25 @@ import signal
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
 
 from app.services.messaging.config import messaging_env
 from app.services.messaging.consumer_concurrency import RELEASE_TIMEOUT_S
+from tests.cohesion.compose_files import (
+    compose_services,
+    effective_service,
+    is_fragment,
+    render_defaults,
+)
 from tests.support.settle import SETTLE_S
 
-DEPLOYMENT = Path(__file__).resolve().parents[5] / "deployment"
+REPO = Path(__file__).resolve().parents[5]
+DEPLOYMENT = REPO / "deployment"
 SCRIPT = DEPLOYMENT / "process_monitor.sh"
-COMPOSE = DEPLOYMENT / "docker-compose" / "docker-compose.yml"
+NODE_SHUTDOWN = REPO / "backend" / "nodejs" / "apps" / "src" / "libs" / "services" / "process-shutdown.ts"
 HELM_VALUES = DEPLOYMENT / "helm" / "pipeshub-ai" / "values.yaml"
 
 _STUB = """#!/bin/bash
@@ -168,20 +176,58 @@ def test_the_drain_wait_reads_shutdown_task_timeout_as_python_does(monkeypatch, 
     assert _drain_wait_s(raw) == max(40, int(messaging_env.shutdown_task_timeout) + 20)
 
 
-# Node drains its in-flight requests for up to this long once it is signalled (see docker-compose.yml).
-NODE_DRAIN_S = 8
+def _node_deadline_s() -> int:
+    """Node exits at this deadline once it is signalled, whatever its drain still holds."""
+    found = re.search(r"SHUTDOWN_DEADLINE_MS = ([\d_]+);", NODE_SHUTDOWN.read_text())
+    assert found, f"no `SHUTDOWN_DEADLINE_MS = <ms>;` in {NODE_SHUTDOWN}"
+    return int(found[1]) // 1000
+
+APP = "pipeshub-ai"
 
 
-def test_compose_indexings_drain_and_release_fit_the_wait_and_the_wait_fits_the_stop_grace(monkeypatch) -> None:
-    """Compose sets no SHUTDOWN_TASK_TIMEOUT: the default drain must end inside the 60 s stop grace."""
+def _runs_process_monitor(app: dict[str, Any]) -> bool:
+    """The root Dockerfile's CMD, which the published image keeps, unless an entrypoint or command replaces it."""
+    if "entrypoint" in app or "command" in app:
+        return "/app/process_monitor.sh" in f"{app.get('entrypoint')} {app.get('command')}"
+    return Path((app.get("build") or {}).get("dockerfile", "Dockerfile")).name == "Dockerfile"
+
+
+# Each file that defines the app service, or sets its grace; an overlay that does neither keeps its base file's.
+APP_FILES = sorted(
+    path.relative_to(DEPLOYMENT)
+    for path in DEPLOYMENT.rglob("docker-compose*.yml")
+    if not is_fragment(app := compose_services(path).get(APP, {})) or "stop_grace_period" in app
+)
+MONITORED = [file for file in APP_FILES if _runs_process_monitor(effective_service(DEPLOYMENT / file, APP))]
+
+
+def test_the_root_dockerfile_runs_the_process_monitor() -> None:
+    assert 'CMD ["/app/process_monitor.sh"]' in (REPO / "Dockerfile").read_text()
+
+
+def test_the_grace_check_covers_the_standalone_compose_files_and_not_hot_reload() -> None:
+    """hot-reload runs dev_process_monitor.sh, which stops everything at once: a grace cannot order its stop."""
+    names = {str(file) for file in MONITORED}
+
+    assert {"docker-compose/docker-compose.yml", "docker-compose/docker-compose.prod-legacy.yml",
+            "docker-compose/beta/docker-compose.build.neo4j.slim.yml",
+            "docker-compose/beta/docker-compose.build.opensearch.neo4j.yml"} <= names
+    assert not any(name.startswith("docker-compose/hot-reload/") for name in names)
+
+
+@pytest.mark.parametrize("file", MONITORED, ids=str)
+def test_every_compose_app_on_the_process_monitor_stops_inside_its_stop_grace(monkeypatch, file: Path) -> None:
+    """Without its own grace Docker kills the app after 10 s: indexing dies mid-drain and the records it held are
+    counted as crashes. Compose sets no SHUTDOWN_TASK_TIMEOUT, so the default drain must fit."""
     monkeypatch.delenv("SHUTDOWN_TASK_TIMEOUT", raising=False)
-    app = yaml.safe_load(COMPOSE.read_text())["services"]["pipeshub-ai"]
-    grace = int(re.fullmatch(r"(\d+)s", app["stop_grace_period"])[1])
+    app = effective_service(DEPLOYMENT / file, APP)
     assert "SHUTDOWN_TASK_TIMEOUT" not in str(app.get("environment", ""))
+    grace = re.fullmatch(r"(\d+)s", render_defaults(str(app.get("stop_grace_period"))))
+    assert grace, f"stop_grace_period {app.get('stop_grace_period')!r} is missing (Docker's 10 s) or unreadable"
     wait_s = _drain_wait_s(None)
 
     assert messaging_env.shutdown_task_timeout + RELEASE_TIMEOUT_S < wait_s
-    assert wait_s + NODE_DRAIN_S < grace
+    assert wait_s + _node_deadline_s() <= int(grace[1])
 
 
 def test_helm_indexings_drain_and_release_fit_the_wait_and_the_wait_fits_the_termination_grace() -> None:
@@ -191,4 +237,4 @@ def test_helm_indexings_drain_and_release_fit_the_wait_and_the_wait_fits_the_ter
     wait_s = _drain_wait_s(str(drain_s))
 
     assert drain_s + RELEASE_TIMEOUT_S < wait_s
-    assert wait_s + NODE_DRAIN_S < values["terminationGracePeriodSeconds"]
+    assert wait_s + _node_deadline_s() <= values["terminationGracePeriodSeconds"]

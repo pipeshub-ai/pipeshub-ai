@@ -739,7 +739,12 @@ async def _parse_file(
                     "error": {
                         "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
                         "message": "The model provider could not serve; retry later",
-                        "details": {"requestId": message_id, "error_type": type(exc).__name__},
+                        # ``sent`` as the extraction service's 424 carries it: a refusal before any request left (an open
+                        # circuit) is waited for by the indexer without counting a delivery, as in process.
+                        "details": {
+                            "requestId": message_id, "error_type": type(exc).__name__,
+                            "sent": exc.sent, "retry_after": exc.retry_after,
+                        },
                     },
                 },
             )

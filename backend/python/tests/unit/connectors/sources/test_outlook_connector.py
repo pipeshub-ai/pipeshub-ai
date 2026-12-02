@@ -4074,9 +4074,8 @@ class TestGetGroupOptions:
             side_effect=RuntimeError("connection timeout")
         )
 
-        result = await connector._get_group_options(1, 20, None)
-        assert result.success is False
-        assert "connection timeout" in result.message
+        with pytest.raises(RuntimeError, match="connection timeout"):
+            await connector._get_group_options(1, 20, None)
 
     @pytest.mark.asyncio
     async def test_has_more_with_next_link(self):
