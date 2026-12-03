@@ -167,7 +167,19 @@ async def test_service_account_sign_in_uses_delegated_tokens_and_writes_no_setti
     assert "credentials" not in ws.config
 
 
-async def test_the_admin_the_service_account_acts_as_is_registered_as_the_authenticated_account(ws: Workspace) -> None:
+async def test_a_listed_creator_is_never_linked_to_the_admin(ws: Workspace) -> None:
+    ws.records.authenticator_emails["admin-user"] = ALICE
+
+    await ws.sync()
+
+    assert ws.records.linked_authenticators == []
+    assert ws.records.authenticator_links == {}
+    assert ws.records.app_users[ADMIN].source_user_id == ws.world.users[ADMIN].user_id
+
+
+async def test_an_unlisted_creator_is_linked_to_the_admin(ws: Workspace) -> None:
+    ws.records.authenticator_emails["admin-user"] = "vendor@elsewhere.com"
+
     await ws.sync()
 
     admin_id = ws.world.users[ADMIN].user_id
@@ -175,9 +187,38 @@ async def test_the_admin_the_service_account_acts_as_is_registered_as_the_authen
     assert ws.records.app_users[ADMIN].source_user_id == admin_id
 
 
+async def test_a_stale_link_goes_on_the_next_sync(ws: Workspace) -> None:
+    ws.records.authenticator_emails["admin-user"] = ALICE
+    ws.records.authenticator_links[CONNECTOR_ID] = ("admin-user", ADMIN, ws.world.users[ADMIN].user_id)
+
+    await ws.sync()
+
+    assert ws.records.authenticator_links == {}
+
+
+async def test_an_alias_creator_is_not_linked(ws: Workspace) -> None:
+    ws.world.aliases["alice.a@example.com"] = ALICE
+    ws.records.authenticator_emails["admin-user"] = "Alice.A@example.com"
+
+    await ws.sync()
+
+    assert ws.records.linked_authenticators == []
+    assert ws.records.authenticator_links == {}
+
+
+async def test_an_admin_alias_creator_keeps_the_link(ws: Workspace) -> None:
+    ws.world.aliases["root@example.com"] = ADMIN
+    ws.records.authenticator_emails["admin-user"] = "root@example.com"
+
+    await ws.sync()
+
+    assert ws.records.authenticator_links[CONNECTOR_ID][1] == ADMIN
+
+
 async def test_an_admin_email_configured_as_an_alias_registers_the_primary_account(ws: Workspace) -> None:
     ws.world.aliases["it@example.com"] = ADMIN
     ws.config["auth"]["adminEmail"] = "it@example.com"
+    ws.records.authenticator_emails["admin-user"] = "vendor@elsewhere.com"
 
     await ws.sync()
 
@@ -7028,3 +7069,24 @@ async def test_a_parked_shared_drive_file_its_members_refuse_stays_undecided(ws:
     ws.http.fail("GET", "/drive/v3/files/f5", 403, "driveServiceDisabled", when=lambda r: r.identity != BOB)
     await ws.sync()
     assert "f5" in ws.records.records and _undecided_file_ids(ws) == {"f5"}
+
+
+async def test_a_run_writes_its_grants_then_the_collaborators_memberships_then_reaps(ws: Workspace) -> None:
+    """Drive writes a run's permissions (step 5), then the external collaborators' memberships (step 7), then reaps (step 8): no grant of
+    the run is written after its reaper, so none can wait behind the reaper's second pass. (A reindex cannot either: it commits only while
+    no sync of the connector runs or has started, unless_synced_since.)"""
+    outsider = "outsider@other.org"
+    ws.world.add_item("shared", "plan.txt", parent="root-alice", owner=ALICE, perms=[{"type": "user", "role": "reader", "emailAddress": outsider}])
+    order: list[str] = []
+    rec = ws.records
+    for name, label in (("on_new_records", "grants"), ("on_updated_record_permissions", "grants"), ("on_external_app_users", "membership"),
+                        ("reap_external_app_users", "reap")):
+        real = getattr(rec, name)
+
+        async def step(*a: object, _real: Any = real, _label: str = label, **k: object) -> Any:  # noqa: ANN401
+            order.append(_label)
+            return await _real(*a, **k)
+        setattr(rec, name, step)
+    await ws.sync()
+    assert outsider in rec.external_app_users
+    assert "grants" in order and order.index("membership") > max(i for i, s in enumerate(order) if s == "grants") and order[-1] == "reap"

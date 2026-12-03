@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import logging
 import os
 from collections.abc import Awaitable, Callable
@@ -17,8 +18,13 @@ from app.core.org_jobs import for_each_org
 from app.core.signed_url import SignedUrlConfig, SignedUrlHandler
 from app.edition_services import bootstrap_guard
 from app.health.health import Health
+from app.migrations.agent_org_id_backfill import run_agent_org_id_backfill
 from app.migrations.all_team_migration import run_all_team_migration
 from app.migrations.app_org_id_migration import run_app_org_id_migration
+from app.migrations.artifact_deleted_at_backfill import run_artifact_deleted_at_backfill
+from app.migrations.dangling_team_edges_migration import (
+    run_dangling_team_edges_migration,
+)
 from app.migrations.service_account_kind_migration import (
     run_service_account_kind_migration,
 )
@@ -29,11 +35,14 @@ from app.migrations.kh_listing_state_migration import (
     run_kh_children_order_migration,
     run_kh_listing_state_migration,
 )
+from app.migrations.local_repo_browse_migration import run_local_repo_browse_migration
 from app.migrations.node_relation_migration import run_node_relation_migration
 from app.migrations.record_link_migration import run_record_link_migration
 from app.migrations.redundant_group_edges_migration import run_redundant_group_edges_migration
+from app.modules.agents.chat_extension import get_chat_extension
 from app.services.graph_db.graph_db_provider_factory import GraphDBProviderFactory
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.messaging.config import Topic
 from app.services.notification.notification_service import (
     NotificationService,
 )
@@ -131,6 +140,15 @@ class ConnectorAppContainer(BaseAppContainer):
         config_service=config_service,
     )
 
+    # The org purge erases an org's record vectors from here; built on first use only. Its entity points go with
+    # each connector's and knowledge base's delete, in the indexing service.
+    collection_registry = providers.Resource(
+        container_utils.create_collection_registry,
+        logger=logger,
+        config_service=config_service,
+        vector_db_service=vector_db_service,
+    )
+
     # Connector-specific wiring configuration
     wiring_config = containers.WiringConfiguration(
         modules=[
@@ -176,6 +194,7 @@ async def _kh_graph_migrations(
     graph_provider: "IGraphDBProvider", config_service: ConfigurationService, logger: logging.Logger,
     *,
     kb_apps_done: bool,
+    publish_membership: "Callable[[list[dict]], Awaitable[object]] | None" = None,
 ) -> bool:
     """The graph migrations that can outlast the process monitor's start limit (120 s, after which it restarts
     the service in a loop), in order, each retried until it succeeds. Until they finish an old graph is listed
@@ -184,13 +203,17 @@ async def _kh_graph_migrations(
     steps = [
         ("Record link", run_record_link_migration, ()),
         ("Folder mimeType", run_folder_mime_type_migration, ()),
+        ("Artifact deletedAt backfill", run_artifact_deleted_at_backfill, ()),
+        ("Dangling team edges", run_dangling_team_edges_migration, ()),
+        ("Agent orgId backfill", run_agent_org_id_backfill, ()),
     ]
     if kb_apps_done:
         steps += [
             ("Hierarchy backfill", run_hierarchy_backfill_migration, ("Record link",)),
             ("Redundant group edges", run_redundant_group_edges_migration, ("Hierarchy backfill",)),
-            ("Knowledge hub listing state", run_kh_listing_state_migration, ("Redundant group edges",)),
-            ("Knowledge hub children order", run_kh_children_order_migration, ("Redundant group edges",)),
+            ("Local repository browse", functools.partial(run_local_repo_browse_migration, publish_membership=publish_membership), ("Redundant group edges",)),
+            ("Knowledge hub listing state", run_kh_listing_state_migration, ("Redundant group edges", "Local repository browse")),
+            ("Knowledge hub children order", run_kh_children_order_migration, ("Redundant group edges", "Local repository browse")),
         ]
     else:
         # The backfill would hang collection roots from the old KB groups the KB apps migration removes.
@@ -213,8 +236,11 @@ async def _kh_listing_background(
     graph_provider: "IGraphDBProvider", config_service: ConfigurationService, logger: logging.Logger,
     *,
     kb_apps_done: bool,
+    publish_membership: "Callable[[list[dict]], Awaitable[object]] | None" = None,
 ) -> None:
-    if not await _kh_graph_migrations(graph_provider, config_service, logger, kb_apps_done=kb_apps_done):
+    if not await _kh_graph_migrations(
+        graph_provider, config_service, logger, kb_apps_done=kb_apps_done, publish_membership=publish_membership,
+    ):
         return
     # While the scope listing is enabled, keep every connector stamped. While it is off this only reads the flag,
     # which is an org's own setting where orgs have their own, so it is read (and acted on) org by org.
@@ -288,6 +314,7 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
 
     logger.info("🚀 Initializing application resources")
     try:
+        get_chat_extension().install(container)
         await Health.system_health_check(container)
 
         if not bootstrap:
@@ -444,6 +471,13 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
             except Exception as e:
                 logger.error(f"❌ All team migration error: {e}")
 
+            try:
+                await get_chat_extension().run_startup_migrations(
+                    data_store.graph_provider, config_service, logger,
+                )
+            except Exception as e:
+                logger.error(f"Edition startup migrations error: {e}")
+
             # Run KB apps migration (legacy recordGroup-based KBs -> per-KB app
             # instances). Must run after the graph provider/schema are ready;
             # must complete before connectors_main.py's resume_sync_services()
@@ -485,7 +519,10 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                 logger.error(f"❌ Knowledge hub scope reset failed: {e}")
 
             _kh_scope_tasks.add(asyncio.get_running_loop().create_task(
-                _kh_listing_background(data_store.graph_provider, config_service, logger, kb_apps_done=kb_apps_done)))
+                _kh_listing_background(
+                    data_store.graph_provider, config_service, logger, kb_apps_done=kb_apps_done,
+                    # The producer is attached to this service once the process has started it; a publish before then fails the step, which is retried.
+                    publish_membership=functools.partial(container.kafka_service().publish_events, Topic.RECORD_EVENTS.value))))
             _kh_scope_tasks.add(asyncio.get_running_loop().create_task(
                 _kh_plan_keeper(data_store.graph_provider, config_service, logger)))
 

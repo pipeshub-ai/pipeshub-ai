@@ -277,6 +277,7 @@ def test_violations_in_the_catalog_view_fail_the_run(db):
         c.execute("CREATE SCHEMA loose; CREATE TABLE loose.t (org_id text NOT NULL, x int)")
     r = run_migrate(url)
     assert r.returncode == 4 and "VIOLATION" in r.stdout and "01 unregistered" in r.stdout
+    assert "VIOLATION" in r.stderr and "01 unregistered" in r.stderr, r.stderr      # also on stderr: a caller that keeps only stderr sees the cause
 
 
 # ---- lib.ddl ---------------------------------------------------------------------------------
@@ -543,6 +544,57 @@ def test_the_write_fences_refuse_only_an_org_whose_writes_are_held(db):
             assert c.execute("SELECT has_function_privilege(%s, 'kernel.org_writes_held(text)', 'EXECUTE')", (role,)).fetchone()[0] is False
 
 
+def test_the_owner_removes_rows_only_of_an_org_that_org_erase_allows_names_with_no_table_lock(db):
+    """Every org table carries org_erase for the owner role. Here kernel.org_erase_allows names no org, so the owner reaches no
+    org row; a body that names one org (as an extra migration location would plant) lets the owner delete that org's rows, with
+    the triggers writing that org's derived rows, under row security: no ACCESS EXCLUSIVE lock and nothing of another org."""
+    cluster, name = db
+    assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0
+    gone, kept = "a" * 24, "b" * 24
+    with connect(cluster, name) as c:
+        for org in (gone, kept):
+            c.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT %s, 'records', 'r' || i, '{}' FROM generate_series(1, 50) i", (org,))
+        missing = c.execute("SELECT g.rel::text FROM kernel.rls_registry g WHERE g.class IN ('org', 'lineage') AND NOT EXISTS "
+                            "(SELECT 1 FROM pg_policy p WHERE p.polrelid = g.rel AND p.polname = 'org_erase')").fetchall()
+        assert missing == []
+
+    def owner_delete(org: str) -> tuple[int, list]:
+        with connect(cluster, name, MIGRATE) as m:
+            m.autocommit = False
+            n = m.execute("DELETE FROM graph.nodes WHERE org_id = %s", (org,)).rowcount
+            modes = m.execute("SELECT DISTINCT mode FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'relation'").fetchall()
+            m.commit()
+            return n, sorted(x for (x,) in modes)
+
+    def erase_body(body: str) -> None:      # what an extra migration location's run does: the owner replaces the body
+        with connect(cluster, name) as c:
+            c.execute("SET ROLE pipeshub_owner")
+            c.execute(f"CREATE OR REPLACE FUNCTION kernel.org_erase_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE "
+                      f"SET search_path = pg_catalog, kernel, pg_temp AS $fn$ {body} $fn$")
+
+    assert owner_delete(gone)[0] == 0
+    erase_body(f"SELECT p_org = '{gone}'")
+    try:
+        assert owner_delete(kept)[0] == 0
+        n, modes = owner_delete(gone)
+        assert n == 50 and "AccessExclusiveLock" not in modes, modes
+        with connect(cluster, name) as c:
+            assert c.execute("SELECT count(*) FROM graph.nodes WHERE org_id = %s", (kept,)).fetchone()[0] == 50
+            assert c.execute("SELECT count(*) FROM kg.graph_changes WHERE org_id = %s", (gone,)).fetchone()[0] > 0     # the capture trigger ran
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):             # the owner writes nothing of another org
+                with connect(cluster, name, MIGRATE) as m:
+                    m.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES (%s, 'records', 'x', '{}')", (kept,))
+    finally:
+        erase_body("SELECT false")
+    with connect(cluster, name) as c, c.transaction(force_rollback=True):        # the check expects the policy on every org table
+        c.execute("DROP POLICY org_erase ON graph.edges")
+        assert ("142 org_erase policy is missing or differs", "graph.edges") in c.execute("SELECT rule, object FROM kernel.rls_violations").fetchall()
+    with connect(cluster, name) as c, c.transaction(force_rollback=True):        # and only in its own shape: for the owner alone
+        c.execute("ALTER POLICY org_erase ON graph.edges TO pipeshub_owner, pipeshub_node")
+        found = c.execute("SELECT rule, object FROM kernel.rls_violations").fetchall()
+        assert {("04 unexpected policy org_erase", "graph.edges"), ("142 org_erase policy is missing or differs", "graph.edges")} <= set(found)
+
+
 def test_a_hold_is_recorded_behind_the_fences_barriers_so_no_writer_in_flight_outlives_it(db):
     """The fences ask for the hold after they hold their install-wide barrier (7341 for the profile fence, 7340 for the document
     store's), shared to commit: whoever records a hold takes both exclusively first, so it cannot start while any writer is past its
@@ -599,10 +651,12 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
     grants = "SELECT table_name, privilege_type FROM information_schema.role_table_grants WHERE grantee = 'pipeshub_jobs' AND table_schema = 'identity' ORDER BY 1, 2"
     gauges = {"gauge_user_counts": ["org_id", "n"], "gauge_live_orgs": ["org_id", "account_type", "domain"], "gauge_auth_configs": ["org_id", "auth_steps"]}
     readable_before = ("users", "orgs", "org_auth_config")      # what identity_0004 left the jobs role and identity_0006 takes away
-    # identity_0007 (session families) gives the jobs role SELECT and DELETE on that one table, for the expiry sweep, under its own policy
-    families = [("session_families", "DELETE"), ("session_families", "SELECT")]
+    # identity_0007 (session families) and identity_0009 (used reset links) give the jobs role SELECT and DELETE on those tables, for the
+    # expiry sweep, each under its own policy
+    swept = ("session_families", "used_reset_links")
+    families = [(t, p) for t in swept for p in ("DELETE", "SELECT")]
 
-    def as_jobs(c, readable, n_tables):
+    def as_jobs(c, readable, n_tables, swept=swept):
         tables = [r[0] for r in c.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'identity' AND table_type = 'BASE TABLE'").fetchall()]
         assert len(tables) == n_tables
         c.execute("SET ROLE pipeshub_jobs")      # no app.org_id: the system context of the gauges
@@ -612,7 +666,7 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
         for t in tables:
             if t in readable:
                 assert len(c.execute(f"SELECT 1 FROM identity.{t}").fetchall()) == 2
-            elif t == "session_families":
+            elif t in swept:
                 assert c.execute(f"SELECT 1 FROM identity.{t}").fetchall() == []
             else:
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -624,9 +678,9 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
             c.execute("INSERT INTO identity.orgs (org_id, domain, contact_email, account_type, created_at, updated_at) VALUES (%s, 'x.test', 'a@x.test', 'business', now(), now())", (org,))
             c.execute("INSERT INTO identity.users (org_id, id, slug, email, created_at, updated_at) VALUES (%s, %s, 'user-1', 'a@x.test', now(), now())", (org, "a" * 24))
             c.execute("INSERT INTO identity.org_auth_config (org_id, id, auth_steps, created_at, updated_at) VALUES (%s, %s, '[1]', now(), now())", (org, "a" * 24))
-        assert c.execute(policies).fetchone()[0] == 1
+        assert c.execute(policies).fetchone()[0] == len(swept)
         assert [tuple(x) for x in c.execute(grants)] == families
-        as_jobs(c, (), 12)      # every identity table refused, the gauges still answer
+        as_jobs(c, (), 13)      # every identity table refused (identity_0008 adds org_slugs), the gauges still answer
         for fn in gauges:
             who = [r[0] for r in c.execute("SELECT r.rolname FROM pg_roles r WHERE has_function_privilege(r.oid, %s::regprocedure, 'EXECUTE') AND NOT r.rolsuper ORDER BY 1", (f"identity.{fn}()",))]
             assert who == ["pipeshub_jobs", "pipeshub_vetted_identity"], who      # the grant, and the owner
@@ -635,7 +689,7 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
     with connect(cluster, name) as c:      # the downgrade gives the jobs role back what identity_0005's code may still read
         assert [tuple(x) for x in c.execute(grants)] == [(t, "SELECT") for t in ("org_auth_config", "orgs", "users")]
         assert c.execute(policies).fetchone()[0] == 3
-        as_jobs(c, readable_before, 11)
+        as_jobs(c, readable_before, 11, swept=())      # identity_0009's sweep grant is gone; used_reset_links (identity_0002) stays
         assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
         c.execute("DELETE FROM identity.org_auth_config; DELETE FROM identity.users; DELETE FROM identity.orgs")
     r = run_migrate(url, "downgrade", "identity_0004", PG_MIGRATE_ALLOW_DOWNGRADE="1")
@@ -651,7 +705,7 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
     assert r.returncode == 0, r.stdout
     assert epochs(cluster, name) == BUILT_HEADS
     with connect(cluster, name) as c:      # the tables are found whatever the session's search_path is
-        assert c.execute(policies).fetchone()[0] == 1
+        assert c.execute(policies).fetchone()[0] == len(swept)
         assert [tuple(x) for x in c.execute(grants)] == families
         assert c.execute("SELECT count(*) FROM information_schema.routine_privileges WHERE grantee = 'pipeshub_jobs' AND routine_schema = 'identity'").fetchone()[0] == 3
         assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
@@ -1056,6 +1110,15 @@ KV_MATRIX = [
     *[("indexing", k, True, True) for k in ("/migrations/pdf_page_limit_audit", "/migrations/pdf_page_limit_audit_cursor",
                                             "/migrations/pdf_page_limit_audit_reruns")],      # the PDF page limit audit (platform_0013)
     ("kv", "/migrations/pdf_page_limit_audit", False, False), ("query", "/migrations/pdf_page_limit_audit", True, False),
+    ("indexing", "/services/vectorStorage/autotune/rebuildClaim", True, True),         # the autotuner's rebuild claim (platform_0016)
+    ("indexing", "/services/vectorStorage/autotune/rebuildClaimx", False, False), ("kv", "/services/vectorStorage/autotune/rebuildClaim", False, False),
+    ("connectors", "/services/janitor/heartbeat/state", True, True),                     # the janitor's task states (platform_0017)
+    ("query", "/services/janitor/heartbeat/state", True, False), ("indexing", "/services/janitor/heartbeat/state", False, False),
+    ("connectors", "/services/janitorx", True, False),
+    ("indexing", "/services/indexing/pointsRepair/o1", True, True),                       # points repair state (platform_0018)
+    ("connectors", "/services/indexing/pointsRepair/o1", True, True), ("kv", "/services/indexing/pointsRepair/o1", False, False),
+    ("indexing", "/services/janitor/orgPurge/requested/o1", True, False), ("indexing", "/services/janitor/orgPurge/results/o1", False, False),
+    ("indexing", "/services/indexing/pointsRepairx", False, False),
     *[("indexing", k, False, False) for k in ("/services/connectors/c1/config", "/services/connectors/c1/configx/metadataSchemas",
                                               "/services/oauth/jira", "/services/toolsets/i1/u1", "/services/mcp/credentials/i1/u1",
                                               "/services/api-toolsets/credentials/i1/u1", "/services/webSearch", "/services/smtp")],

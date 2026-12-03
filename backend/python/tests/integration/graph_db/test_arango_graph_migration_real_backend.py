@@ -2,7 +2,7 @@
 collection existed gets that edge definition on the next ``ensure_schema``,
 so deletes that list edge collections from the graph remove its edges.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait arango-graph-it
   cd backend/python && ARANGO_IT_URL=http://localhost:18529 \\
     pytest tests/integration/graph_db/test_arango_graph_migration_real_backend.py -m integration

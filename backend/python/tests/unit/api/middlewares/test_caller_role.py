@@ -102,7 +102,14 @@ class TestFetchCallerRole:
         assert result.status is CallerRoleStatus.REJECTED
         assert result.is_admin is False
 
-    @pytest.mark.parametrize("status", [400, 403, 404, 500, 503])
+    async def test_403_a_locked_account_is_a_refusal_not_an_unknown(self) -> None:
+        """Node answers 403 for a blocked credential. That is a refusal (401 to the caller), not "could not confirm"."""
+        with _node(lambda _: httpx.Response(403, json={"message": "blocked"})):
+            result = await fetch_caller_role(_request(_BEARER), _config_service())
+        assert result.status is CallerRoleStatus.REJECTED
+        assert result.is_admin is False
+
+    @pytest.mark.parametrize("status", [400, 404, 500, 503])
     async def test_other_statuses_fail_closed(self, status):
         with _node(lambda _: httpx.Response(status)):
             result = await fetch_caller_role(_request(_BEARER), _config_service())
@@ -200,6 +207,22 @@ class TestFetchCallerRole:
             await fetch_caller_role(_request(headers), _config_service())
 
         assert seen[0].headers["x-pipeshub-mcp-relay"] == "relay-1"
+
+    async def test_a_relay_header_outside_ascii_is_not_sent_on(self) -> None:
+        # The HTTP client cannot encode it; Node judges the call without it (a real relay header is a JWT, so ASCII).
+        seen = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json={"role": "member"})
+
+        headers = {"Authorization": "Bearer caller-token", "X-Pipeshub-Mcp-Relay": "caf\xe9"}
+        with _node(handler):
+            result = await fetch_caller_role(_request(headers), _config_service())
+
+        assert result.status is CallerRoleStatus.VALID
+        assert seen[0].headers["authorization"] == "Bearer caller-token"
+        assert "x-pipeshub-mcp-relay" not in seen[0].headers
 
     async def test_carries_a_caller_role_service_token_for_nodes_rate_limiter(self):
         seen: list = []

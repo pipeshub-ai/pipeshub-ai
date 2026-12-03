@@ -210,17 +210,23 @@ class _Flooding:
 
 
 async def test_sec_dos_02_the_engine_channel_throttles_a_flood_then_ends_its_stream_with_the_flood() -> None:
+    """The channel's throttle runs on the clock it is given, so the bound does not depend on how fast the host runs the loop: a stall of the
+    event loop (a loaded runner) moves no virtual time and lets no extra event through."""
     import asyncio
+    import time
 
     from harness_core.engines.jsonlines import JsonLinesChannel
 
     process = _Flooding(1_000_000)
+    clock = _Clock()
     got = 0
     ended: asyncio.Future[BaseException | None] = asyncio.get_running_loop().create_future()
 
     async def on_message(_message: object) -> None:
         nonlocal got
         got += 1
+        if got % 500 == 0:
+            time.sleep(0.05)      # the host stalls the loop; with a wall clock the bucket would refill meanwhile
 
     async def on_end(error: BaseException | None) -> None:
         ended.set_result(error)
@@ -230,10 +236,13 @@ async def test_sec_dos_02_the_engine_channel_throttles_a_flood_then_ends_its_str
         on_message,
         on_end,
         rate=EventRate(per_second=10_000, burst=1_000, max_throttled_s=0.2),
+        clock=clock,
+        sleep=clock.sleep,
     )
     channel.start()
     error = await asyncio.wait_for(ended, 10)
     await channel.close()
     assert isinstance(error, EngineEventFlood)
-    # The reader stopped reading: the million lines were never all taken in, nor queued.
-    assert got < 1_000 + 10_000 * 0.2 + 1_000 and process.read < 1_000_000
+    # The burst, plus what the throttle budget lets through at the rate: exact on a virtual clock. The reader stopped reading.
+    assert 1_000 + 10_000 * 0.2 - 100 <= got <= 1_000 + 10_000 * 0.2 + 100
+    assert process.read < 1_000_000

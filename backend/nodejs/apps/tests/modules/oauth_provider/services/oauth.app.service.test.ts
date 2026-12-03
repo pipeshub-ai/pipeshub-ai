@@ -109,7 +109,7 @@ describe('OAuthAppService', () => {
       stubServiceAccount({ isDisabled: false })
       const createStub = sinon
         .stub(OAuthApp, 'create')
-        .resolves({ _id: new Types.ObjectId(), slug: 'x' } as any)
+        .resolves({ _id: new Types.ObjectId(), slug: 'x', allowedScopes: ['org:read'] } as any)
 
       await service.createApp(fakeOrgId, fakeUserId, true, {
         name: 'Nightly export',
@@ -197,7 +197,7 @@ describe('OAuthAppService', () => {
     it('still lets a member create an authorization_code app', async () => {
       const createStub = sinon
         .stub(OAuthApp, 'create')
-        .resolves({ _id: new Types.ObjectId(), slug: 'x' } as any)
+        .resolves({ _id: new Types.ObjectId(), slug: 'x', allowedScopes: ['org:read'] } as any)
 
       await service.createApp(fakeOrgId, fakeUserId, false, {
         name: 'A normal app',
@@ -212,7 +212,7 @@ describe('OAuthAppService', () => {
     it('leaves authorization_code apps alone', async () => {
       const createStub = sinon
         .stub(OAuthApp, 'create')
-        .resolves({ _id: new Types.ObjectId(), slug: 'x' } as any)
+        .resolves({ _id: new Types.ObjectId(), slug: 'x', allowedScopes: ['org:read'] } as any)
 
       // No service account, and no complaint: this grant acts as the person
       // who authorised it, so there is nothing to inherit.
@@ -1102,6 +1102,7 @@ describe('OAuthAppService', () => {
       expect(mockApp.isDeleted).to.be.true
       expect(mockApp.deletedBy).to.deep.equal(new Types.ObjectId(fakeUserId))
       expect(mockApp.status).to.equal(OAuthAppStatus.REVOKED)
+      expect((mockApp as Record<string, unknown>).clientSecretEncrypted).to.equal('')
       expect(mockApp.save.calledTwice).to.be.true
     })
 
@@ -1317,6 +1318,23 @@ describe('OAuthAppService', () => {
       } catch (error) {
         expect(error).to.be.instanceOf(InvalidClientError)
       }
+    })
+
+    it('should refuse an app with no stored secret as invalid_client, without decrypting', async () => {
+      sinon.stub(OAuthApp, 'findOne').resolves({
+        _id: new Types.ObjectId(),
+        clientId: 'cid',
+        clientSecretEncrypted: '',
+        status: OAuthAppStatus.ACTIVE,
+      } as any)
+      mockEncryptionService.decrypt.resetHistory()
+      try {
+        await service.verifyClientCredentials('cid', 'any-secret')
+        expect.fail('Should have thrown')
+      } catch (error) {
+        expect(error).to.be.instanceOf(InvalidClientError)
+      }
+      expect(mockEncryptionService.decrypt.called).to.equal(false)
     })
 
     // Without the guard, hashing an absent secret throws a TypeError, which the endpoints answer as their own failure.

@@ -39,6 +39,7 @@ from app.connectors.api.router import (
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.models.entities import RecordType
+from app.utils.user_messages import action_failed, not_found
 from tests.support.record_access import InMemoryRecordAccess
 
 # ============================================================================
@@ -1246,6 +1247,28 @@ class TestDeleteRecord:
         assert result["success"] is True
         kafka.publish_event.assert_called_once()
 
+    async def test_a_never_indexed_file_takes_its_title_point_with_it(self) -> None:
+        """No virtual record means no deleteRecord, which is what removes the title point of an indexed one."""
+        from app.connectors.api.router import delete_record
+        from app.services.messaging.config import Topic
+
+        container = MagicMock()
+        container.logger = MagicMock(return_value=MagicMock())
+        for event_data, titles in ((None, 1), ({"eventType": "deleteRecord", "topic": "record-events", "payload": {"recordId": "rec-1"}}, 0)):
+            gp = AsyncMock()
+            InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+            gp.delete_record = AsyncMock(return_value={"success": True, "eventData": event_data, "connectorId": "kb-1"})
+            kafka = AsyncMock()
+            kafka.publish_event = AsyncMock()
+            kafka.publish_events = AsyncMock(return_value=[True])
+            result = await delete_record("rec-1", _mock_request(container=container), gp, kafka)
+            assert result["success"] is True
+            assert kafka.publish_events.await_count == titles
+            if titles:
+                topic, events = kafka.publish_events.await_args.args
+                assert topic == Topic.RECORD_TITLE_EVENTS.value
+                assert [e["payload"]["recordId"] for e in events] == ["rec-1"]
+
     async def test_failure_raises_with_code(self):
         from app.connectors.api.router import delete_record
 
@@ -2072,6 +2095,7 @@ class TestUpdateConnectorInstanceName:
         with pytest.raises(HTTPException) as exc_info:
             await update_connector_instance_name("c1", request, gp)
         assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc_info.value.detail == not_found("This connector")
 
     async def test_team_scope_non_admin_raises_403(self):
         from app.connectors.api.router import update_connector_instance_name
@@ -2116,7 +2140,7 @@ class TestUpdateConnectorInstanceName:
             await update_connector_instance_name("c1", request, gp)
         assert exc_info.value.status_code == HttpStatusCode.UNAUTHORIZED.value
 
-    async def test_update_failure_raises_500(self):
+    async def test_update_of_a_gone_connector_answers_404(self):
         from app.connectors.api.router import update_connector_instance_name
 
         registry = AsyncMock()
@@ -2141,7 +2165,8 @@ class TestUpdateConnectorInstanceName:
         with patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock):
             with pytest.raises(HTTPException) as exc_info:
                 await update_connector_instance_name("c1", request, gp)
-        assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc_info.value.detail == not_found("This connector")
 
     async def test_name_uniqueness_validation_error_raises_400(self):
         from app.connectors.api.router import update_connector_instance_name
@@ -2503,7 +2528,7 @@ class TestConvertBufferToPdfStream:
         with pytest.raises(HTTPException) as exc_info:
             await convert_buffer_to_pdf_stream(12345, "doc.pptx", "pptx")
         assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "Unsupported buffer type" in exc_info.value.detail
+        assert exc_info.value.detail == action_failed("open this file")
 
     async def test_response_with_empty_body_raises(self):
         from app.connectors.api.router import convert_buffer_to_pdf_stream
@@ -3084,14 +3109,14 @@ class TestStreamRecordInternal:
             "app.connectors.api.router.generate_jwt", new_callable=AsyncMock, return_value="jwt-tok"
         ) as mock_generate_jwt:
             with patch(
-                "app.connectors.api.router.make_api_call",
+                "app.connectors.api.router.relay_stored_file",
                 new_callable=AsyncMock,
-                return_value={"data": b"file-data"},
+                return_value=Response(content=b"file-data"),
             ):
                 result = await stream_record_internal(
                     request, "rec-1", gp, config_service, claims=self._CLAIMS
                 )
-        assert isinstance(result, Response)
+        assert isinstance(result, Response) and result.body == b"file-data"
         mock_generate_jwt.assert_awaited_once_with(
             config_service, {"orgId": "org-1", "scopes": ["storage:token"]}
         )
@@ -3504,7 +3529,7 @@ class TestStreamRecord:
             await stream_record(request, "rec-1", convertTo=None, version=None, graph_provider=gp, config_service=config_service)
         assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
 
-    async def test_no_access_raises_403(self):
+    async def test_no_access_raises_404(self) -> None:
         from app.connectors.api.router import stream_record
 
         record = _mock_record()
@@ -3521,7 +3546,7 @@ class TestStreamRecord:
 
         with pytest.raises(HTTPException) as exc_info:
             await stream_record(request, "rec-1", convertTo=None, version=None, graph_provider=gp, config_service=config_service)
-        assert exc_info.value.status_code == HttpStatusCode.FORBIDDEN.value
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
 
     async def test_connector_instance_not_found_raises_404(self):
         from app.connectors.api.router import stream_record

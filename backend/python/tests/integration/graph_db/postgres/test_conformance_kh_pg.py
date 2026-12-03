@@ -34,10 +34,12 @@ from tests.permissions.kh_layer import (
     listing,
 )
 from tests.permissions.kh_layer import _Config as _KhConfig
+from tests.permissions.kh_stub_worlds import WORLDS as STUB_WORLDS
 from tests.permissions.kh_worlds import (
     APPCHAIN,
     CHAIN,
     CHAINLINK,
+    DECLMEMBERSTUB,
     DECLPAG,
     FOLDERSTUB,
     KH_WORLDS,
@@ -53,8 +55,8 @@ from tests.permissions.kh_worlds import (
     UNPLACED,
     WIDE,
 )
-from tests.permissions.scenario import load_all
 
+from .pg_support import corpus, window_classes
 from .test_conformance import PgLayer
 from .test_kg_read import KgLayer, _admin, _hex, flip
 
@@ -190,7 +192,7 @@ def _bad(found: list[KhFinding]) -> list[KhFinding]:
 
 @pytest.mark.parametrize("kh_layer", ["current", "not_current", "copied"], indirect=True)
 async def test_golden_and_adversarial_worlds_list_what_the_viewer_may_read(kh_layer) -> None:
-    worlds = [*dict.fromkeys(s.final_world() for s in load_all()), *KH_WORLDS]
+    worlds = [*dict.fromkeys(s.final_world() for s in corpus()), *KH_WORLDS]
     bad: list[KhFinding] = []
     for start in range(0, len(worlds), CHUNK):
         chunk = worlds[start:start + CHUNK]
@@ -203,11 +205,33 @@ async def test_golden_and_adversarial_worlds_list_what_the_viewer_may_read(kh_la
     assert kh_layer.not_ready * 10 <= len(worlds), f"{kh_layer.not_ready} of {len(worlds)} worlds were refused as not copied"
 
 
+@pytest.mark.parametrize("kh_layer", ["current"], indirect=True)
+async def test_every_world_lists_the_same_when_each_window_is_decided_by_the_classes_it_holds(kh_layer, monkeypatch) -> None:
+    """The whole-connector class threshold at 0: every connector of every golden, adversarial and generated world is listed a window at a time, each window decided by
+    the classes it holds (``kh_listing.WindowClasses``), and every viewer's listing, paged to its end, is still exactly what the oracle admits, in the merge's order."""
+    from tests.permissions.gen import adversarial
+    monkeypatch.setattr(adversarial, "RULES", [r for r in adversarial.RULES if r != "INHERITED"])
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    seen = window_classes(monkeypatch)
+    worlds = [*dict.fromkeys(s.final_world() for s in corpus()), *KH_WORLDS, *(w for kind in sorted(gen.GENERATORS) for seed in gen.seeds()
+                                                                                 for w in gen.generate(kind, seed, int(os.environ.get("PERM_GEN_WORLDS", GENERATED_WORLDS))))]
+    bad: list[KhFinding] = []
+    for start in range(0, len(worlds), CHUNK):
+        chunk = worlds[start:start + CHUNK]
+        await kh_layer.preload(chunk)
+        for offset, world in enumerate(chunk):
+            bad += _bad(await check(kh_layer, world, f"world-{start + offset}"))
+        await kh_layer.release(chunk)
+    assert not bad, f"{kh_layer.name} by window classes\n{_describe(bad)}"
+    assert seen["windows"] > 0, seen
+    assert kh_layer.not_ready * 10 <= len(worlds), f"{kh_layer.not_ready} of {len(worlds)} worlds were refused as not copied"
+
+
 async def test_golden_and_adversarial_worlds_count_from_the_counters_what_the_viewer_may_read(pg_provider, pg_db, monkeypatch) -> None:
     """With the counters read (PG_KG_COUNTERS=1) an unfiltered total of a connector kg serves comes from kg.counts: every total, count and facet is still the oracle's."""
     monkeypatch.setenv("PG_KG_COUNTERS", "1")
     layer = KhPgLayer(pg_provider, pg_db, not_current=False)
-    worlds = [*dict.fromkeys(s.final_world() for s in load_all()), *KH_WORLDS]
+    worlds = [*dict.fromkeys(s.final_world() for s in corpus()), *KH_WORLDS]
     bad: list[KhFinding] = []
     seeded = 0
     try:
@@ -239,7 +263,7 @@ async def test_a_name_search_by_the_trigram_index_lists_what_the_walk_lists_in_e
 
     async def walked(self, *a, **kw) -> None:
         return None
-    worlds = [*dict.fromkeys(s.final_world() for s in load_all()), *KH_WORLDS]
+    worlds = [*dict.fromkeys(s.final_world() for s in corpus()), *KH_WORLDS]
     bad: list[str] = []
     for start in range(0, len(worlds), CHUNK):
         chunk = worlds[start:start + CHUNK]
@@ -308,7 +332,7 @@ async def test_the_root_listing_is_the_flat_listing_of_every_app_but_the_hidden_
     """The root listing (All Records) against the provider's flat listing of the same Apps, every viewer of the golden and KH worlds, with each world's first App hidden:
     the same rows in the same order, and none of the hidden App's."""
     kh_layer.hide_first_app = True
-    worlds = [*dict.fromkeys(s.final_world() for s in load_all()), *KH_WORLDS]
+    worlds = [*dict.fromkeys(s.final_world() for s in corpus()), *KH_WORLDS]
     bad: list[str] = []
     for start in range(0, len(worlds), CHUNK):
         chunk = worlds[start:start + CHUNK]
@@ -342,6 +366,26 @@ async def test_a_stub_is_listed_under_a_declaration_exactly_when_opening_it_list
     assert under_d is not None and ("s" in under_d) == bool(under_s), (under_d, under_s)
     assert under_d.get("s", False) == bool(under_s), (under_d, under_s)
     print(f"{kh_layer.name} STUBREACH: d lists {under_d}, s lists {under_s}")
+
+
+async def test_a_stub_filed_elsewhere_under_a_declared_group_is_listed_where_opening_it_lists_a_member(kh_layer) -> None:
+    """DECLMEMBERSTUB: d, a declared group u is granted below a seed, lists its stub s (filed in a group u cannot read) with an arrow, and opening s lists r."""
+    await kh_layer.preload([DECLMEMBERSTUB])
+    with bind(OrgContext((await kh_layer._ns(DECLMEMBERSTUB)).org, None, "job", "job:test", "t")):
+        bad = _bad(await check_world(kh_layer, DECLMEMBERSTUB, "declmemberstub", browse_apps=True))
+        assert await children_of(kh_layer, DECLMEMBERSTUB, "u", "d", "recordGroup") == {"s": True}
+        assert await children_of(kh_layer, DECLMEMBERSTUB, "u", "s", "record") == {"r": False}
+    assert not bad, _describe(bad)
+
+
+@pytest.mark.parametrize("name", sorted(STUB_WORLDS))
+async def test_a_stub_only_the_check_opens_is_listed_exactly_where_opening_it_lists_something(kh_layer, name) -> None:
+    """the worlds of `tests/permissions/kh_stub_worlds.py` held to the oracle on PostgreSQL, in the state of the copy this layer is in."""
+    world = STUB_WORLDS[name]
+    await kh_layer.preload([world])
+    bad = _bad(await check(kh_layer, world, f"stub-{name}"))
+    assert not bad, f"{kh_layer.name}\n{_describe(bad)}"
+    assert kh_layer.not_ready == 0, "the world was refused as not copied"
 
 
 async def test_a_connector_with_no_copy_is_refused_not_listed_as_empty(pg_provider, pg_db) -> None:
@@ -491,7 +535,7 @@ async def test_a_flatten_below_a_node_or_with_a_depth_lists_what_browsing_down_r
     """A flatten from a record group or a folder lists the rows browsing down from it reaches within the depth, each a hierarchy child the viewer may open (Neo4j's and
     ArangoDB's walk from the start), and refuses a start the browse refuses. From the App, a depth keeps the flatten's rows within that many hops (and the records the hierarchy
     does not place, one below their group). The same from kg and from the walk."""
-    worlds = [*KH_WORLDS, *dict.fromkeys(s.final_world() for s in load_all())][:40]
+    worlds = [*KH_WORLDS, *dict.fromkeys(s.final_world() for s in corpus())][:40]
     bad: list[str] = []
     asked = opened = 0
     for start in range(0, len(worlds), CHUNK):

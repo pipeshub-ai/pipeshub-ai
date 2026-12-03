@@ -4,8 +4,6 @@ import hashlib
 import json
 import logging
 import secrets
-import shutil
-import tempfile
 import uuid
 from enum import Enum
 from contextvars import ContextVar
@@ -13,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
 from logging import Logger
-from typing import TYPE_CHECKING, AsyncGenerator, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, AsyncGenerator, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
@@ -37,6 +35,7 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
 )
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     PERMISSION_HIERARCHY,
     DataSourceEntitiesProcessor,
@@ -74,6 +73,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.sources.google.common.apps import GoogleDriveTeamApp
+from app.connectors.sources.google.common.directory_listing import partial_directory_reason
 from app.connectors.core.base.source_metadata import (
     HELD_DRIVE_METADATA,
     DriveMetadata,
@@ -194,11 +194,13 @@ from app.sources.external.google.admin.admin import GoogleAdminDataSource
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     to_stream_error,
 )
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
+from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 
@@ -302,6 +304,14 @@ UNDECIDED_KEPT_KEY = f"{UNDECIDED_REMOVALS_SYNC_POINT_PREFIX}kept"
 KEPT_RECORDS_BATCH = 100
 # The ids of the items that failed in the listing this task is reading (each user's sync runs in its own task).
 _failed_items: ContextVar[set[str] | None] = ContextVar("drive_failed_items", default=None)
+# The grants the reindex this task runs has written (None outside a reindex): its outside collaborators need app
+# membership from it, as a sync gives them theirs.
+_reindex_grants: ContextVar[list[Permission] | None] = ContextVar("drive_reindex_grants", default=None)
+
+
+def _note_grants(permissions: Iterable[Permission]) -> None:
+    if (granted := _reindex_grants.get()) is not None:
+        granted.extend(permissions)
 class _Withdrawal(Enum):
     """What applying a deletion or removal did, recorded for the user's sync only from that outcome (never before
     it): `_record_withdrawal`."""
@@ -713,6 +723,9 @@ class GoogleDriveTeamConnector(BaseConnector):
         self._returning_emails: set[str] = set()
         # Whether this run's user listing was cut (an empty page before its end); see _sync_users.
         self._listing_cut = False
+        # This sync's user listing: each user's primary email and aliases (but the admin's aliases: a creator using
+        # one is the admin), so a creator the directory lists is never linked to the admin.
+        self._user_listing: SourceUserListing | None = None
 
         # Store synced users for use in batch processing
         self.synced_users: List[AppUser] = []
@@ -840,6 +853,8 @@ class GoogleDriveTeamConnector(BaseConnector):
         """Record which source account this connector is authenticated as, so a creator whose
         PipesHub email differs still resolves that account's permissions for this connector.
         The service account acts as the configured admin, so that admin is the account."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self._user_listing)
         admin_email = (((self.config or {}).get("credentials") or {}).get("auth") or {}).get("adminEmail")
         if not self.admin_data_source or not admin_email:
             return
@@ -850,7 +865,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         except Exception as e:
             self.logger.debug("Could not read the Google Workspace admin %s: %s", admin_email, e)
             return
-        await self.register_authenticated_source_user(email, source_user_id)
+        await self.register_authenticated_source_user(email, source_user_id, listing=self._user_listing)
 
     # The sync's source metadata reads, prepared once per sync (``source_metadata``).
     _drive_metadata: DriveMetadata = HELD_DRIVE_METADATA
@@ -903,6 +918,8 @@ class GoogleDriveTeamConnector(BaseConnector):
         if not complete:
             raise incomplete_run_error(self._sync_ledger)
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A run that left part of Drive unread must not have the links of what it did not see removed. Items it
         failed to read are kept as stored instead (keep_failed_items_linked)."""
@@ -933,6 +950,9 @@ class GoogleDriveTeamConnector(BaseConnector):
 
     async def _run_sync_steps(self) -> None:
         try:
+            # Needs nothing below, so a run that fails early still removes a link it should not keep.
+            await self.drop_authenticator_link_if_listed()
+
             self.logger.info("Starting Google Drive enterprise connector sync")
             self._shortcut_cache = {}
             await self._refresh_drive_metadata()
@@ -998,11 +1018,11 @@ class GoogleDriveTeamConnector(BaseConnector):
                     f"📁 Folder filter active with {len(self._folder_seed_ids)} seed folder(s)"
                 )
 
-            await self._register_authenticated_identity()
-
             # Step 1: Sync users
             self.logger.info("Syncing users...")
-            await self._sync_users()
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self._sync_users()
+            await self._register_authenticated_identity()
 
             # Step 2: Sync user groups and their members
             self.logger.info("Syncing user groups...")
@@ -1077,6 +1097,8 @@ class GoogleDriveTeamConnector(BaseConnector):
 
     async def _sync_users(self) -> None:
         """Sync all users from Google Workspace Admin API."""
+        # The directory lists suspended and archived users too.
+        listing = self._user_listing = SourceUserListing(includes_inactive=True)
         try:
             if not self.admin_data_source:
                 self.logger.error("Admin data source not initialized. Call init() first.")
@@ -1085,6 +1107,9 @@ class GoogleDriveTeamConnector(BaseConnector):
             self.logger.info("Fetching all users from Google Workspace Admin API...")
             all_users: List[AppUser] = []
             alias_domains: dict[str, set[str]] = {}
+            admin_address = (
+                (((self.config or {}).get("credentials") or {}).get("auth") or {}).get("adminEmail") or ""
+            ).strip().lower()
             page_token: Optional[str] = None
             listing_complete = True
             ambiguous_end = False
@@ -1121,7 +1146,9 @@ class GoogleDriveTeamConnector(BaseConnector):
                             email = user.get("primaryEmail") or user.get("email", "")
                             if not email:
                                 self.logger.warning(f"Skipping user without email: {user.get('id')}")
+                                listing.add_row(None, user.get("id"))
                                 continue
+                            listing.add_row(email, user.get("id"))
 
                             # Get full name
                             name_info = user.get("name", {})
@@ -1162,12 +1189,21 @@ class GoogleDriveTeamConnector(BaseConnector):
                                 source_created_at=source_created_at
                             )
                             all_users.append(app_user)
-                            alias_domains[email.lower()] = {
-                                _email_domain(a) for a in [*(user.get("aliases") or []), *(user.get("nonEditableAliases") or [])]
-                            }
+                            raw_aliases = [*(user.get("aliases") or []), *(user.get("nonEditableAliases") or [])]
+                            row_addresses = {a.strip().lower() for a in raw_aliases if isinstance(a, str) and a.strip()}
+                            alias_domains[email.lower()] = {_email_domain(a) for a in row_addresses}
+                            if any(not (isinstance(a, str) and a.strip()) for a in raw_aliases):
+                                # An alias it could not read may be the authenticator's address.
+                                listing.row_failed("a user alias that is not an address")
+                            # An alias of the source account itself means the creator is that account's owner.
+                            if admin_address not in {email.strip().lower(), *row_addresses}:
+                                for alias in row_addresses:
+                                    listing.add_row(alias, user.get("id"))
 
                         except Exception as e:
                             self.logger.error(f"Error processing user {user.get('id', 'unknown')}: {e}", exc_info=True)
+                            # The creator's own row may be the one lost, which would make them look unlisted.
+                            listing.row_failed(str(e))
                             continue
 
                     # Check for next page
@@ -1191,6 +1227,12 @@ class GoogleDriveTeamConnector(BaseConnector):
             else:
                 await self._user_status.forget_fingerprint()
             self._listing_cut = not listing_complete
+            if not listing_complete:
+                listing.cut("the user listing may be cut (an empty page before its end)")
+            elif partial := await partial_directory_reason(self.admin_data_source, admin_address, self.logger):
+                listing.cut(partial)
+            else:
+                listing.finish()
             if self._listing_cut:
                 self.logger.warning(
                     "The user listing may be cut (an empty page before its end); no account's status is changed on this run"
@@ -1639,30 +1681,32 @@ class GoogleDriveTeamConnector(BaseConnector):
         inactive = getattr(self, "_inactive_emails", ())
         return bool(email) and email.lower() in inactive
 
-    def _track_external_collaborator(self, entity_type: EntityType, email: Optional[str]) -> None:
-        """Note a user grant whose email is outside this Workspace domain.
+    def _external_collaborator(self, entity_type: EntityType, email: Optional[str]) -> Optional[str]:
+        """The normalized email of a user grant outside this Workspace domain, else None.
 
         Guarded on a non-empty membership set: an empty one means user sync produced
         nothing, and treating the whole domain as external would flag every member.
         """
-        if entity_type != EntityType.USER or not email:
-            return
-        if not self.synced_user_emails:
-            return
+        if entity_type != EntityType.USER or not email or not self.synced_user_emails:
+            return None
         normalized = email.lower()
-        if normalized not in self.synced_user_emails:
-            self._external_emails.add(normalized)
+        return None if normalized in self.synced_user_emails else normalized
 
-    async def _flush_external_app_users(self) -> None:
-        """Hand accumulated external collaborators to the processor for app membership.
+    def _track_external_collaborator(self, entity_type: EntityType, email: Optional[str]) -> None:
+        """Note a user grant whose email is outside this Workspace domain."""
+        if external := self._external_collaborator(entity_type, email):
+            self._external_emails.add(external)
+
+    async def _flush_external_app_users(self, emails: Optional[Iterable[str]] = None) -> None:
+        """Hand external collaborators (by default, those this sync accumulated) to the processor for app membership.
 
         Non-fatal: a sync that indexed every record should not be reported as failed
         because a visibility edge could not be written. The next run re-derives the set
         from source permissions and retries.
         """
-        if not self._external_emails:
+        emails = list(self._external_emails if emails is None else emails)
+        if not emails:
             return
-        emails = list(self._external_emails)
         if self._listing_cut:
             # A person missing from a cut listing looks external: those on a domain of the listed people, of the last
             # complete listing, or verified for the Workspace (an alias domain with no listed account) are held back
@@ -2701,6 +2745,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 best[email] = p
         if best:
             await self.data_entities_processor.add_permission_to_record(record, list(best.values()))
+            _note_grants(best.values())
         for group in held:
             if group.external_id not in kept_groups:
                 await self.data_entities_processor.delete_group_permission_from_record(
@@ -4559,6 +4604,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 ]
                 if named:
                     await self.data_entities_processor.add_permission_to_record(record, named)
+                    _note_grants(named)
             except Exception as e:
                 self.logger.warning(
                     f"The grants of {record.external_record_id} below limited folder {folder_id} could not be given "
@@ -5733,6 +5779,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                                 if _role_rank(p) > _role_rank(None, held.get((p.email or "").lower()))
                             ]:
                                 await self.data_entities_processor.add_permission_to_record(existing_record, raising)
+                                _note_grants(raising)
                         elif user_email and member_reads_through_drive and not keeps_own_grant:
                             # They reach it from the drive (a grant of their own, from an earlier sync, would outlast a
                             # limited folder): their own stored grant goes, everyone else's stays.
@@ -5964,6 +6011,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                         record_update.record,
                         record_update.new_permissions
                     )
+                    _note_grants(record_update.new_permissions or [])
 
                 if record_update.content_changed:
                     self.logger.info(f"Content changed for record: {record_update.record.record_name}")
@@ -7668,6 +7716,8 @@ class GoogleDriveTeamConnector(BaseConnector):
                                                      client_id=self._service_account_client_id())
             if message:
                 raise ConnectorInitError(message) from e
+            if is_source_outage(e):
+                raise
             return False
         if not (about or {}).get("user"):
             self.logger.error("❌ Google Drive connection test returned no account")
@@ -8044,7 +8094,7 @@ class GoogleDriveTeamConnector(BaseConnector):
 
             if wants_pdf:
                 self.logger.info(f"Converting file to PDF: {file_name}")
-                directory = tempfile.mkdtemp()
+                directory = owned_mkdtemp(CONVERSION_PREFIX, pin_while_alive=False)
                 try:
                     input_path = safe_conversion_input(directory, resolve_extension(file_metadata) or "bin")
                     try:
@@ -8072,8 +8122,8 @@ class GoogleDriveTeamConnector(BaseConnector):
                             )
                         raise
                     pdf_path = await self._convert_to_pdf(input_path, directory)
-                except Exception:
-                    shutil.rmtree(directory, ignore_errors=True)
+                except BaseException:  # cancellation too: a client that went away
+                    remove_owned(directory)
                     raise
 
                 async def file_iterator() -> AsyncGenerator[bytes, None]:
@@ -8082,7 +8132,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                             while chunk := await asyncio.to_thread(pdf_file.read, 1024 * 1024):
                                 yield chunk
                     finally:
-                        shutil.rmtree(directory, ignore_errors=True)
+                        remove_owned(directory)
 
                 return create_stream_record_response(
                     file_iterator(),
@@ -8121,6 +8171,9 @@ class GoogleDriveTeamConnector(BaseConnector):
 
     async def reindex_records(self, records: List[Record]) -> None:
         """Reindex records for Google Drive enterprise."""
+        # Every grant this reindex writes, on whichever path: see _note_grants.
+        granted: list[Permission] = []
+        token = _reindex_grants.set(granted)
         try:
             # Folder sharing may have changed since an earlier call cached it.
             self._parent_grant_cache = {}
@@ -8166,7 +8219,13 @@ class GoogleDriveTeamConnector(BaseConnector):
             # Update DB only for records that changed at source
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
+                _note_grants(p for _, permissions in updated_records for p in permissions)
                 self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+            # After the grants are committed: membership resolves the principals they created. Now, not at the next
+            # sync, whose reaper may also have judged a membership while these grants were being written.
+            await self._flush_external_app_users(
+                {e for p in granted if (e := self._external_collaborator(p.entity_type, p.email))}
+            )
 
             # Publish reindex events for non updated records
             if non_updated_records:
@@ -8175,6 +8234,8 @@ class GoogleDriveTeamConnector(BaseConnector):
         except Exception as e:
             self.logger.error(f"Error during Google Drive enterprise reindex: {e}", exc_info=True)
             raise
+        finally:
+            _reindex_grants.reset(token)
 
     async def _check_and_fetch_updated_record(
         self, org_id: str, record: Record

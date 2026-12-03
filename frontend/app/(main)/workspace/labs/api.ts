@@ -53,11 +53,15 @@ export interface AvailableFlag {
   key: string;
   label: string;
   description: string;
+  /** Translation key of the description, shown instead of it; its text can include `{{description}}`. */
+  descriptionKey?: string;
   defaultEnabled: boolean;
   /** Labs shows these only after "Show advanced feature flags" is opened. */
   advanced?: boolean;
   /** A switch of the agent harness, which is in beta; listed only where the install turned the harness on. */
   requiresAgentHarness?: boolean;
+  /** A feature in beta, whatever it needs (Scheduled runs, ADR-SCH-02): Labs marks it Beta. */
+  beta?: boolean;
 }
 
 export interface AvailableFlagsResponse {

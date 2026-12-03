@@ -33,6 +33,8 @@ import {
   WorkspaceRightPanel,
 } from '../../../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { Oauth2Api } from '../api';
 import { ServiceAccountsApi } from '../../../service-accounts/api';
@@ -360,10 +362,10 @@ export function ManageOAuthApplicationPanel({
             .filter((a) => !a.isDisabled)
             .map((a) => ({ id: a.id, fullName: a.fullName, email: a.email }))
         );
-      } catch {
+      } catch (err: unknown) {
         if (cancelled) return;
         setServiceAccountsError(
-          t('workspace.oauth2.create.serviceAccountLoadError')
+          loadFailureText(t('workspace.oauth2.create.serviceAccountLoadError'), err)
         );
       }
     })();
@@ -394,11 +396,8 @@ export function ManageOAuthApplicationPanel({
         title: t('workspace.oauth2.manageApplication.identityBound'),
       });
       onSaved?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.oauth2.manageApplication.identityBindFailed'),
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.oauth2.manageApplication.identityBindFailed'));
     } finally {
       setBindingIdentity(false);
     }
@@ -489,9 +488,9 @@ export function ManageOAuthApplicationPanel({
         );
         setScopesByCategory(scopesData.scopes ?? {});
         setScopesError(null);
-      } catch {
+      } catch (err: unknown) {
         if (!cancelled) {
-          setDetailError(t('workspace.oauth2.manageApplication.loadError'));
+          setDetailError(loadFailureText(t('workspace.oauth2.manageApplication.loadError'), err));
           setDetail(null);
           setBaseline(null);
         }
@@ -530,6 +529,7 @@ export function ManageOAuthApplicationPanel({
           duration: 2500,
         });
       } catch {
+        // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
         addToast({
           variant: 'error',
           title: t('workspace.oauth2.manageApplication.copyErrorTitle'),
@@ -759,12 +759,8 @@ export function ManageOAuthApplicationPanel({
       });
       onSaved?.();
       onOpenChange(false);
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.oauth2.manageApplication.saveErrorTitle'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.oauth2.manageApplication.saveErrorTitle'));
     } finally {
       setIsSaving(false);
     }
@@ -802,12 +798,8 @@ export function ManageOAuthApplicationPanel({
         description: res.message,
         duration: 6000,
       });
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.oauth2.manageApplication.regenerateErrorTitle'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.oauth2.manageApplication.regenerateErrorTitle'));
     } finally {
       setRegeneratingSecret(false);
     }
@@ -826,12 +818,8 @@ export function ManageOAuthApplicationPanel({
         duration: 5000,
       });
       onSaved?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.oauth2.manageApplication.revokeErrorTitle'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.oauth2.manageApplication.revokeErrorTitle'));
     } finally {
       setIsRevokingTokens(false);
     }
@@ -851,12 +839,8 @@ export function ManageOAuthApplicationPanel({
       });
       onOpenChange(false);
       onSaved?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.oauth2.manageApplication.deleteErrorTitle'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.oauth2.manageApplication.deleteErrorTitle'));
     } finally {
       setIsDeletingApp(false);
     }
@@ -875,12 +859,8 @@ export function ManageOAuthApplicationPanel({
         duration: 5000,
       });
       onSaved?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.oauth2.manageApplication.activateErrorTitle'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.oauth2.manageApplication.activateErrorTitle'));
     } finally {
       setStatusActionLoading(false);
     }
@@ -900,12 +880,8 @@ export function ManageOAuthApplicationPanel({
         duration: 5000,
       });
       onSaved?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.oauth2.manageApplication.suspendErrorTitle'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.oauth2.manageApplication.suspendErrorTitle'));
     } finally {
       setStatusActionLoading(false);
     }
@@ -1022,8 +998,8 @@ export function ManageOAuthApplicationPanel({
                     );
                     setScopesByCategory(scopesData.scopes ?? {});
                   })
-                  .catch(() => {
-                    setDetailError(t('workspace.oauth2.manageApplication.loadError'));
+                  .catch((err: unknown) => {
+                    setDetailError(loadFailureText(t('workspace.oauth2.manageApplication.loadError'), err));
                   })
                   .finally(() => setDetailLoading(false));
               }}
@@ -1497,8 +1473,8 @@ export function ManageOAuthApplicationPanel({
                           setScopesLoading(true);
                           void Oauth2Api.getScopes()
                             .then((data) => setScopesByCategory(data.scopes ?? {}))
-                            .catch(() =>
-                              setScopesError(t('workspace.oauth2.create.scopesLoadError'))
+                            .catch((err: unknown) =>
+                              setScopesError(loadFailureText(t('workspace.oauth2.create.scopesLoadError'), err))
                             )
                             .finally(() => setScopesLoading(false));
                         }}

@@ -9,7 +9,7 @@ httpx client a model holds: the **request** event marks "sent" and caps the conn
 **response** event records the status. Bedrock goes through botocore events. Hooks only read the
 contextvars and never raise, with one exception: a stage job's ``SendMeter`` refuses a request before it
 leaves once the job has no failed sends left (``SendAllowanceSpent``), so an SDK's own retries cannot take a
-job past its absolute cap.
+job past its send cap.
 
 Judging a finished call (``WireOutcome.judge``):
 
@@ -21,6 +21,7 @@ Judging a finished call (``WireOutcome.judge``):
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from contextvars import ContextVar
@@ -98,18 +99,37 @@ class SendMeter:
     """The failed sends of one stage job's run, and how many more it may make.
 
     A failed send is a request that did not bring back a usable answer: a failed attempt, or a request an SDK
-    retried. ``allowance`` is what the job's pause budget has left (``absolute cap - sends so far``); None is no
+    retried. ``allowance`` is what the job's pause budget has left (``send cap - sends so far``, at most one per run); None is no
     bound. The request hook refuses a request when this run's failed sends, plus the requests the current call
     has already made (each one an SDK retry would supersede), reach it.
     """
 
     allowance: int | None = None
     failed: int = 0
+    # Calls of this run that hold a slot for a request of their own (``LLMGateway`` takes one before an attempt): a request in
+    # flight is not yet a failure, but it may become one, so it is counted against the allowance. Without this, calls made
+    # concurrently in one run all pass the check before any of them fails and put more requests on the wire than the allowance.
+    inflight: int = 0
+    _released: asyncio.Event | None = field(default=None, repr=False, compare=False)
 
-    def remaining(self, in_call: int = 0) -> int | None:
+    def release_slot(self) -> None:
+        self.inflight -= 1
+        if self._released is not None:
+            self._released.set()
+
+    async def wait_for_release(self) -> None:
+        """Wait until a call of this run gives its slot back (a sibling finished, with an answer or a failure)."""
+        if self._released is None:
+            self._released = asyncio.Event()
+        self._released.clear()
+        await self._released.wait()
+
+    def remaining(self, in_call: int = 0, others: int = 0) -> int | None:
+        """What the allowance has left after this run's failures, the requests of other calls in flight (``others``) and the
+        requests the current call has already made (``in_call``)."""
         if self.allowance is None:
             return None
-        return max(0, self.allowance - self.failed - in_call)
+        return max(0, self.allowance - self.failed - others - in_call)
 
 
 _meter: ContextVar[SendMeter | None] = ContextVar("llm_send_meter", default=None)
@@ -125,6 +145,16 @@ def metered(meter: SendMeter) -> Iterator[SendMeter]:
         _meter.reset(token)
 
 
+@contextlib.contextmanager
+def unmetered() -> Iterator[None]:
+    """Requests made inside this block are not a stage job's sends (the gateway's own health probe)."""
+    token = _meter.set(None)
+    try:
+        yield
+    finally:
+        _meter.reset(token)
+
+
 def current_meter() -> SendMeter | None:
     return _meter.get()
 
@@ -135,7 +165,8 @@ def admit_request() -> None:
     if meter is None or meter.allowance is None:
         return
     outcome = _current.get()
-    if meter.remaining(outcome.requests if outcome is not None else 0) == 0:
+    # This call's own slot is one of ``inflight``; the others are its siblings' requests.
+    if meter.remaining(outcome.requests if outcome is not None else 0, max(0, meter.inflight - 1)) == 0:
         if outcome is not None:
             outcome.allowance_refused = True
         raise SendAllowanceSpent("the stage job has used its sends; this request was not sent")
@@ -454,6 +485,17 @@ def install_boto_hooks(client: Any) -> bool:  # noqa: ANN401 - botocore client
 
 # Models that make no network call, so there is no provider to be unavailable.
 LOCAL_PROVIDERS = frozenset({"default", "huggingFace", "sentenceTransformers"})
+
+
+def is_observable(model: object) -> bool:
+    """Whether the wire hooks see this model's requests: it has clients, and every one of them carries the hook. A client
+    that merely exists is not observed (a model built outside ``instrument_model``): its requests would be taken for
+    "never sent"."""
+    try:
+        clients = [*find_http_clients(model), *_boto_clients(model)]
+        return bool(clients) and all(has_wire_hook(c) for c in clients)
+    except Exception:  # an object graph that cannot be walked is not observable
+        return False
 
 
 def _is_chat_model(model: object) -> bool:

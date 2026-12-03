@@ -160,10 +160,10 @@ _MIME_ROLES: dict[str, frozenset[MimeRole]] = {
     "application/msword": _ALL | _roles("reconcile"),
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": _ALL | _roles("ooxml"),
     "application/vnd.ms-powerpoint": _ALL,
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": _ALL | _roles("ooxml"),
-    "application/vnd.ms-excel": _ALL,
-    "text/csv": _ALL,
-    "text/tab-separated-values": _ALL,
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": _ALL | _roles("reconcile", "ooxml"),
+    "application/vnd.ms-excel": _ALL | _roles("reconcile"),
+    "text/csv": _ALL | _roles("reconcile"),
+    "text/tab-separated-values": _ALL | _roles("reconcile"),
     "text/plain": _ALL | _roles("reconcile"),
     "text/markdown": _ALL,
     "text/mdx": _ALL,
@@ -380,24 +380,24 @@ FILE_TYPES: tuple[FileType, ...] = (
            legacy_parser=True, file_mime_map=True, upload=True),
     _offer(key="xlsx", format="xlsx", extensions=("xlsx",), mimes=(_XLSX, f"{_XLSX}+xml"),
            mime_indexable=True, tier="heavy", mime_tier="heavy", kind="excel_load",
-           mime_kind="excel_load", route=Route.XLSX, ooxml_container=True, legacy_parser=True,
+           mime_kind="excel_load", route=Route.XLSX, reconcile=True, ooxml_container=True, legacy_parser=True,
            file_mime_map=True, upload=True),
     _offer(key="xls", format="xls", extensions=("xls",),
            mimes=("application/vnd.ms-excel", "application/x-msexcel", "application/x-excel",
                   "application/excel", "application/xls", "application/x-xls",
                   "zz-application/zz-winassoc-xls"),
            mime_indexable=True, tier="heavy", mime_tier="heavy", kind="excel_load",
-           mime_kind="excel_load", route=Route.XLS, libreoffice_from="xls", legacy_parser=True,
+           mime_kind="excel_load", route=Route.XLS, reconcile=True, libreoffice_from="xls", legacy_parser=True,
            file_mime_map=True, upload=True),
     _offer(key="csv", format="csv", extensions=("csv",),
            mimes=("text/csv", "application/csv", "text/comma-separated-values",
                   "text/x-comma-separated-values", "text/x-csv"),
            mime_indexable=True, tier="light", mime_tier="light", kind="csv", mime_kind="csv",
-           route=Route.CSV, legacy_parser=True, file_mime_map=True, upload=True),
+           route=Route.CSV, reconcile=True, legacy_parser=True, file_mime_map=True, upload=True),
     _offer(key="tsv", format="tsv", extensions=("tsv",),
            mimes=("text/tab-separated-values", "text/tsv", "application/tsv"),
            mime_indexable=True, tier="light", mime_tier="light", kind="csv", mime_kind="csv",
-           route=Route.TSV, legacy_parser=True, file_mime_map=True, upload=True),
+           route=Route.TSV, reconcile=True, legacy_parser=True, file_mime_map=True, upload=True),
     _offer(key="txt", format="txt", extensions=("txt",),
            mimes=("text/plain", "text/x-text", "text/txt", "application/text", "application/txt"),
            mime_indexable=True, tier="light", mime_tier="light", kind="text", mime_kind="text",
@@ -894,12 +894,18 @@ _MAIN_CHAIN_EXTENSIONS: Final = {
 }
 
 
+# The table mimes a source can put on a log or config file (Jira keeps the uploader's label).
+_TABULAR_TEXT_MIMES: Final = frozenset(m for ft in FILE_TYPES if ft.route in (Route.CSV, Route.TSV) for m in ft.mimes)
+
+
 def _new_type_wins(ft: FileType, mime_type: object, *, is_code_file_record: bool = False) -> bool:
     """Whether a type the extension decides is read as itself rather than as its stored mime.
 
     Only where the dispatch read nothing before: a mime it had a branch for keeps that branch
     (a .log stored as application/json stays JSON), except text/plain for the packages whose raw
-    bytes were read as text. A CODE_FILE was judged on its extension and refused, so it is free.
+    bytes were read as text, and a table mime on a .log or .cfg: read as a table, every blank line
+    of a log opened a new table with its own model calls. A CODE_FILE was judged on its extension
+    and refused, so it is free.
     """
     if is_code_file_record or not isinstance(mime_type, str):
         return True
@@ -907,6 +913,8 @@ def _new_type_wins(ft: FileType, mime_type: object, *, is_code_file_record: bool
         return False
     if mime_type == "text/plain":
         return ft.wins_over_text_plain
+    if ft.route is Route.PLAIN_TEXT and mime_type in _TABULAR_TEXT_MIMES:
+        return True
     return mime_type not in _MAIN_CHAIN_MIMES
 
 

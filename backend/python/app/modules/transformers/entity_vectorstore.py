@@ -62,6 +62,7 @@ from app.config.constants.ai_models import DEFAULT_EMBEDDING_MODEL
 from app.config.constants.arangodb import QdrantCollectionNames
 from app.config.constants.service import config_node_constants
 from app.core import org_context
+from app.core.org_context import spawn_detached
 from app.exceptions.indexing_exceptions import (
     EmbeddingModelUnavailableError,
     VectorStoreError,
@@ -83,7 +84,6 @@ from app.services.vector_db.const.const import (
     RECORD_GROUP_IDS_FIELD,
 )
 from app.services.vector_db.models import (
-    CollectionConfig,
     FilterExpression,
     ScrollWindowExceededError,
     SearchResult,
@@ -99,11 +99,15 @@ from app.services.vector_db.rebuild_state import (
     RebuildJobLock,
     redis_from_config_service,
 )
-from app.services.vector_db.search_retry import query_nearest_points_with_retry
+from app.services.vector_db.search_retry import (
+    query_nearest_points_with_retry,
+    store_unavailable,
+)
 from app.services.vector_db.sparse_embeddings import (
     SparseEmbedder,
     get_default_sparse_embedder,
 )
+from app.services.vector_db.storage_layout import new_collection_config
 from app.telemetry.modules import entity_index_metrics
 from app.utils.aimodels import INDEXING_SDK_RETRIES, embedding_config_hash
 from app.utils.embedding_model_name import same_embedding_model
@@ -350,6 +354,9 @@ class EntityVectorStore:
         self._init_failed_at: float | None = None
         self._init_failed_hash: str | None = None
         self._init_lock = asyncio.Lock()
+        # One payload-index ensure per collection at a time, keyed with the drops this store has made (see _ensure_payload_indexes).
+        self._index_ensures: dict[tuple[str, int, asyncio.AbstractEventLoop], asyncio.Task[None]] = {}
+        self._drops = 0
         # ``embedding_config_hash`` of the config the model was built from.
         self._config_hash: str | None = None
         self._config_read_at: float | None = None
@@ -629,7 +636,7 @@ class EntityVectorStore:
             details={"collection": self.collection_name},
         )
 
-    async def _existing_collection(self, org_id: str) -> str | None:
+    async def existing_collection(self, org_id: str) -> str | None:
         """*org_id*'s collection, or None when it does not exist. For the
         paths that need no embeddings (deletes, paging): never creates one."""
         return self._collection_name_for(org_id) if await self.collection_exists(org_id) else None
@@ -685,11 +692,47 @@ class EntityVectorStore:
         (see ``_ensure_initialized``). Raises instead of dropping without
         ``recreate_on_dimension_mismatch``. Does nothing when the collection
         is missing, or for the shared collection, which
-        ``embedding_fingerprint`` handles."""
+        ``embedding_fingerprint`` handles. A provider with one embedding space
+        per org frees the org's space instead (``_free_stale_org_space``)."""
+        if getattr(self._capabilities, "spaces_per_org", False) is True:
+            await self._free_stale_org_space(org_id)
+            return
         if self._collection_name_for(org_id) == self.collection_name:
             return
         await self._ensure_initialized(recreate=True)
         await self._ensure_collection(self._collection_name_for(org_id), create=False, recreate=True)
+
+    async def _free_stale_org_space(self, org_id: str) -> None:
+        """Drop *org_id*'s entity points when they alone tie its embedding
+        space to another model.
+
+        Such a space takes one model, and a write of another replaces it only
+        while the org holds no point, so entity points embedded at the org's
+        creation (with the built-in model) would refuse every write and search
+        of the model an admin picks afterwards. They are a projection of the
+        graph that the rebuild writes again, and its next write re-pins the
+        space. Points of any other collection keep the space as it is: the
+        embedding-change guard refuses a change while they exist."""
+        if not self.recreate_on_dimension_mismatch:
+            return
+        await self._ensure_initialized(recreate=True)
+        vdb, name, fingerprint = self.vector_db_service, self._collection_name_for(org_id), self._fingerprint()
+        with org_context.for_org(org_id, job="entity_store"):
+            if not await vdb.org_holds_points() or await vdb.org_space_accepts(fingerprint, self._embedding_size, fingerprint):
+                return
+            if await vdb.org_holds_points(except_collection=name):
+                return
+            # The model is judged from this process's config cache: after a missed change notification, the points of
+            # the model saved since would look stale. Read the stored config, as ``_drop_and_create_under_lock`` does.
+            if await self._stored_config_hash() != self._config_hash:
+                self._config_read_at = None
+                self.logger.info("Entity points of org %s kept: the embedding model config changed; it is re-read on the next call", org_id)
+                return
+            self.logger.warning(
+                "Dropping the entity points of org %s: they tie its embedding space to another model than %s; "
+                "the rebuild embeds them again", org_id, fingerprint,
+            )
+            await vdb.delete_points(name, await vdb.filter_collection(must={"metadata.orgId": org_id}))
 
     async def _init_embeddings(self, embedding_configs: list[dict[str, Any]] | None = None) -> None:
         if not embedding_configs:
@@ -884,7 +927,10 @@ class EntityVectorStore:
         """Drop the collection's vectors between a new epoch and the confirmation of the drop (see ``CollectionEpochs``)."""
         epochs = CollectionPinStore(self.config_service, self.logger).epochs
         ticket = await epochs.begin_reset(name)
+        self._drops += 1
         await self.vector_db_service.delete_collection(name)
+        # Again once it is gone: an ensure that began during the deletion read the old schema, and the replacement must not join it.
+        self._drops += 1
         await epochs.confirm_reset(ticket)
 
     async def _create_collection(self, name: str) -> None:
@@ -893,9 +939,8 @@ class EntityVectorStore:
         try:
             await self.vector_db_service.create_collection(
                 collection_name=name,
-                config=CollectionConfig(
-                    embedding_size=self._embedding_size,
-                    enable_sparse=self._capabilities.supports_sparse_vectors,
+                config=new_collection_config(
+                    self._embedding_size, enable_sparse=self._capabilities.supports_sparse_vectors
                 ),
             )
         except Exception:
@@ -910,10 +955,33 @@ class EntityVectorStore:
         await self._ensure_payload_indexes(name)
 
     async def _ensure_payload_indexes(self, name: str) -> None:
-        """create_index is idempotent on every provider. connectorIds and
-        recordGroupIds are top-level payload siblings of metadata (not nested
-        in it) — see ``upsert_entities_batch``."""
-        for field, schema in [
+        """Create the payload indexes the collection lacks; one run per collection at a time.
+
+        Only the missing ones: creating an index that is there is an update on Qdrant that takes the collection's
+        segment locks, and this ran for all of them on every start. A provider that cannot read its schema gets every
+        create, which is idempotent on every provider. Callers that arrive during a run wait for it; a drop made by
+        this store starts a new key, so nobody joins the run of a collection that is gone."""
+        key = (name, self._drops, asyncio.get_running_loop())  # a task is awaited only on its own loop
+        ensures = self._index_ensures
+        running = ensures.get(key)
+        if running is None:
+            # Collection-level work shared by every caller: no one request's context (org, unit of work) goes with it.
+            running = spawn_detached(self._create_missing_payload_indexes(name), name="entity-index-ensure")
+            ensures[key] = running
+
+            def forget(done: "asyncio.Future[None]") -> None:
+                if ensures.get(key) is done:
+                    del ensures[key]
+                if not done.cancelled():
+                    done.exception()
+
+            running.add_done_callback(forget)
+        await asyncio.shield(running)
+
+    async def _create_missing_payload_indexes(self, name: str) -> None:
+        """connectorIds and recordGroupIds are top-level payload siblings of metadata (not nested in it), see
+        ``upsert_entities_batch``."""
+        wanted = [
             ("metadata.orgId", {"type": "keyword"}),
             ("metadata.entityType", {"type": "keyword"}),
             ("metadata.entityId", {"type": "keyword"}),
@@ -924,7 +992,20 @@ class EntityVectorStore:
             (EMBED_EPOCH_FIELD, {"type": "keyword"}),
             (CONNECTOR_IDS_FIELD, {"type": "keyword"}),
             (RECORD_GROUP_IDS_FIELD, {"type": "keyword"}),
-        ]:
+        ]
+        present: frozenset[str] = frozenset()
+        try:
+            read = await self.vector_db_service.existing_payload_indexes(name, dict(wanted))
+            present = frozenset(read) if isinstance(read, (set, frozenset)) else frozenset()
+        except Exception as e:
+            if store_unavailable(self.vector_db_service, e) is not None:
+                # Out of reach: every create after it would wait out the same timeout. Raised so the caller does not record the setup as done.
+                self.logger.warning("The entity indexes of %s could not be read, the store is unavailable: %s", name, e)
+                raise
+            self.logger.warning("Could not read the entity indexes of %s, creating them all: %s", name, e)
+        for field, schema in wanted:
+            if field in present:
+                continue
             try:
                 await self.vector_db_service.create_index(
                     collection_name=name,
@@ -935,6 +1016,9 @@ class EntityVectorStore:
                 # Redis reports a refused index instead of hiding it; the entity
                 # index keeps working without it, as it did before.
                 self.logger.warning("Failed to create entity index %s on %s: %s", field, name, e)
+                if store_unavailable(self.vector_db_service, e) is not None:
+                    # Raised, not returned: an ensure that stopped early is not a success, so initialization fails and retries.
+                    raise
 
     async def _collection_mismatch(self, name: str, info: VectorCollectionInfo) -> str | None:
         """Why the existing collection cannot serve this model, or None.
@@ -1622,25 +1706,23 @@ class EntityVectorStore:
         entity that happened to reuse the same graph-node key.
 
         Needs no embeddings, so a down or misconfigured embedding provider
-        cannot fail a record delete.
+        cannot fail a record delete. Raises on a store failure, so the caller
+        can retry.
         """
-        try:
-            collection = await self._existing_collection(org_id)
-            if collection is None:
-                return
-            filter_expr = await self.vector_db_service.filter_collection(
-                must={
-                    "metadata.entityId": entity_id,
-                    "metadata.entityType": entity_type,
-                    "metadata.orgId": org_id,
-                }
-            )
-            await self.vector_db_service.delete_points(collection, filter_expr)
-            self.logger.info(
-                "Deleted entity %s/%s from vector store", entity_type, entity_id
-            )
-        except Exception as exc:
-            self.logger.error("Failed to delete entity %s: %s", entity_id, exc)
+        collection = await self.existing_collection(org_id)
+        if collection is None:
+            return
+        filter_expr = await self.vector_db_service.filter_collection(
+            must={
+                "metadata.entityId": entity_id,
+                "metadata.entityType": entity_type,
+                "metadata.orgId": org_id,
+            }
+        )
+        await self.vector_db_service.delete_points(collection, filter_expr)
+        self.logger.info(
+            "Deleted entity %s/%s from vector store", entity_type, entity_id
+        )
 
     async def delete_entities(
         self, org_id: str, entity_type: str, entity_ids: list[str], *, precision: str | None = None,
@@ -1655,7 +1737,7 @@ class EntityVectorStore:
         # Providers drop empty filter values, which would widen the delete.
         if not org_id or not entity_type or not ids:
             return
-        collection = await self._existing_collection(org_id)
+        collection = await self.existing_collection(org_id)
         if collection is None:
             return
         await self.vector_db_service.delete_points(
@@ -1715,7 +1797,7 @@ class EntityVectorStore:
         the next (``None`` at the end). Needs no embeddings."""
         if not org_id:
             raise ValueError("page_entity_points needs an org")
-        collection = await self._existing_collection(org_id) if entity_types else None
+        collection = await self.existing_collection(org_id) if entity_types else None
         if collection is None:
             return [], None
         page = await self.vector_db_service.scroll(
@@ -1742,7 +1824,7 @@ class EntityVectorStore:
     async def delete_entities_for_org(self, org_id: str) -> None:
         """Remove ALL entity vectors for an organisation (e.g. on org deletion)."""
         try:
-            collection = await self._existing_collection(org_id)
+            collection = await self.existing_collection(org_id)
             if collection is None:
                 return
             filter_expr = await self.vector_db_service.filter_collection(
@@ -1778,7 +1860,7 @@ class EntityVectorStore:
         Raises on failure so the caller can report it and retry; a retry
         resumes where the previous attempt stopped. Needs no embeddings.
         """
-        collection = await self._existing_collection(org_id)
+        collection = await self.existing_collection(org_id)
         if collection is None:
             return
         await self._shrink_connector_membership(

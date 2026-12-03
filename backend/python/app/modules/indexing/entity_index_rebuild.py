@@ -11,8 +11,8 @@ projects what the graph already holds, with no extraction or LLM call:
   people, with membership read from the graph, deleting points no record
   reaches;
 - per org, every ``SWEEP_INTERVAL_MS``: a sweep deleting points whose node is
-  gone or belongs to another org (deleted record groups and users, rejected
-  stale winners).
+  gone, trashed (records) or belongs to another org (deleted records, record
+  groups and users, rejected stale winners).
 
 A document is done when its ``entityIndexState`` equals the current marker,
 ``v<version>:<embedding fingerprint>`` (``ENTITY_INDEX_VERSION`` for
@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import os
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -97,7 +98,8 @@ IDLE_INTERVAL_SECONDS = 60.0
 # switch. The check is a cache read; a switch ends the wait, so the leader's
 # next tick recreates a collection every other store refuses until it does.
 MODEL_CHECK_SECONDS = 5.0
-SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000
+# ENTITY_INDEX_SWEEP_INTERVAL_SECONDS shortens it for tests; never set in production.
+SWEEP_INTERVAL_MS = int(float(os.environ.get("ENTITY_INDEX_SWEEP_INTERVAL_SECONDS") or 24 * 60 * 60) * 1000)
 # A deleted connector's entity cleanup intent older than this, whose event
 # never cleared it, is run here; younger ones are left to the event.
 ENTITY_CLEANUP_GRACE_MS = 15 * 60 * 1000
@@ -144,6 +146,7 @@ _SWEPT_TYPES: tuple[str, ...] = (
     EntityType.RECORD_GROUP.value,
     EntityType.PERSON.value,
     EntityType.ORGANIZATION.value,
+    EntityType.RECORD.value,
 )
 # Node collection of a swept point; subcategories are resolved by level.
 _SWEPT_COLLECTIONS: dict[str, str] = {
@@ -154,9 +157,13 @@ _SWEPT_COLLECTIONS: dict[str, str] = {
     EntityType.RECORD_GROUP.value: _RECORD_GROUPS,
     EntityType.PERSON.value: _USERS,
     EntityType.ORGANIZATION.value: _ORGS,
+    EntityType.RECORD.value: _RECORDS,
 }
 # The field naming a swept node's org, where it is not orgId.
 _SWEPT_OWNER_FIELDS: dict[str, str] = {_ORGS: "parentOrgId"}
+# A node of these collections with the field set true counts as gone: a trashed
+# record keeps its node until the purge, but must not be found by title.
+_SWEPT_GONE_FLAGS: dict[str, str] = {_RECORDS: "isDeleted"}
 _SUBCATEGORY_COLLECTIONS: dict[str, str] = {
     kind.level: collection for collection, kind in KINDS_BY_COLLECTION.items() if kind.level
 }
@@ -279,6 +286,7 @@ class EntityIndexRebuilder:
         sweep_points_per_tick: int = SWEEP_POINTS_PER_TICK,
         config_service: ConfigurationService | None = None,
         now_ms: Callable[[], int] = get_epoch_timestamp_in_ms,
+        extra_swept_collections: dict[str, str] | None = None,
     ) -> None:
         self.logger = logger
         self.graph = graph_provider
@@ -290,6 +298,12 @@ class EntityIndexRebuilder:
         self.config_service = config_service
         self.now_ms = now_ms
         self._cleanup_checked_at: int | None = None
+        if extra_swept_collections is None:
+            from app.edition_services import entity_sweep_collections
+
+            extra_swept_collections = entity_sweep_collections()
+        self._swept_collections = {**_SWEPT_COLLECTIONS, **extra_swept_collections}
+        self._swept_types = (*_SWEPT_TYPES, *(t for t in extra_swept_collections if t not in _SWEPT_TYPES))
 
     async def tick(self) -> str:
         """``not_leader``, ``idle``, ``entity_cleanup``, ``connector``,
@@ -738,7 +752,7 @@ class EntityIndexRebuilder:
         refs: list[EntityPointRef] = []
         while len(refs) < self.sweep_points_per_tick:
             page, offset = await self.store.page_entity_points(
-                org_id, list(_SWEPT_TYPES), offset=offset,
+                org_id, list(self._swept_types), offset=offset,
                 limit=min(_SWEEP_LOOKUP_BATCH, self.sweep_points_per_tick - len(refs)),
             )
             refs.extend(page)
@@ -747,8 +761,8 @@ class EntityIndexRebuilder:
         return refs, offset
 
     async def _stale(self, org_id: str, refs: list[EntityPointRef]) -> dict[str, list[str]]:
-        """Points whose node is gone, merged into another, or belongs to
-        another org, by type.
+        """Points whose node is gone, trashed (records), merged into another,
+        or belongs to another org, by type.
 
         A node without an org is kept: departments are global, and legacy
         taxonomy nodes still carry records until they are migrated."""
@@ -757,7 +771,7 @@ class EntityIndexRebuilder:
             if ref.entity_type == EntityType.SUBCATEGORY.value:
                 collection = _SUBCATEGORY_COLLECTIONS.get(ref.level or "")
             else:
-                collection = _SWEPT_COLLECTIONS.get(ref.entity_type)
+                collection = self._swept_collections.get(ref.entity_type)
             if collection:
                 by_collection.setdefault(collection, []).append(ref)
 
@@ -766,12 +780,15 @@ class EntityIndexRebuilder:
             for start in range(0, len(group), _SWEEP_LOOKUP_BATCH):
                 batch = group[start:start + _SWEEP_LOOKUP_BATCH]
                 owner_field = _SWEPT_OWNER_FIELDS.get(collection, "orgId")
+                gone_flag = _SWEPT_GONE_FLAGS.get(collection)
                 rows = await self.graph.get_nodes_by_field_in(
                     collection, "id", sorted({r.entity_id for r in batch}),
-                    return_fields=["id", owner_field, "mergedInto"], raise_on_error=True,
+                    return_fields=["id", owner_field, "mergedInto", *([gone_flag] if gone_flag else [])],
+                    raise_on_error=True,
                 )
                 owner = {
-                    _key_of(row): row.get(owner_field) for row in rows or [] if not row.get("mergedInto")
+                    _key_of(row): row.get(owner_field) for row in rows or []
+                    if not row.get("mergedInto") and not (gone_flag and row.get(gone_flag) is True)
                 }
                 for ref in batch:
                     if ref.entity_id not in owner or owner[ref.entity_id] not in (None, org_id):

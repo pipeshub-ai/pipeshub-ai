@@ -3,16 +3,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
-import { Button, Dialog, Flex, Heading, Select, Text, TextField } from '@radix-ui/themes';
+import { Box, Button, Dialog, Flex, Heading, Select, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { isProcessedError } from '@/lib/api/api-error';
+import { serverReason } from '../../utils/failure-messages';
 import { UsersApi } from '@/app/(main)/workspace/users/api';
 import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
 import type { User } from '@/app/(main)/workspace/users/types';
+import { KnowledgeHubApi } from '@/knowledge-base/api';
+import { KB_MIN_SEARCH_QUERY_LENGTH } from '@/knowledge-base/utils';
+import { KbNodeNameIcon } from '@/knowledge-base/utils/kb-node-name-icon';
 import { ConnectorsApi } from '../../api';
 import type { AccessExplanation, AccessExplanationCode } from '../../types';
 
 const MAX_PEOPLE = 100;
+const RECORD_SEARCH_LIMIT = 10;
+const RECORD_SEARCH_DEBOUNCE_MS = 250;
 const NEXT_STEP: Partial<Record<AccessExplanationCode, true>> = {
   not_linked: true,
   no_grant: true,
@@ -29,8 +35,24 @@ const NEXT_STEP: Partial<Record<AccessExplanationCode, true>> = {
 type Phase =
   | { kind: 'idle' }
   | { kind: 'loading' }
-  | { kind: 'done'; who: string; recordId: string; result: AccessExplanation }
-  | { kind: 'error'; reason: 'failed' | 'notFound' | 'rateLimited' };
+  | { kind: 'done'; who: string; record: string; result: AccessExplanation }
+  /** `detail`: the server's own reason and reference for a failure we have no sentence of our own for. */
+  | { kind: 'error'; reason: 'failed' | 'notFound' | 'rateLimited'; detail?: string };
+
+interface RecordHit {
+  id: string;
+  name: string;
+  /** The folder or group it sits in, to tell same-named records apart. */
+  where?: string;
+  // For the icon, drawn as in the chat @ search.
+  connector?: string | null;
+  subType?: string | null;
+  mimeType?: string | null;
+  extension?: string | null;
+  isPlaceholder?: boolean;
+}
+
+type RecordSearch = { kind: 'idle' } | { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; hits: RecordHit[] };
 
 export interface AccessCheckDialogProps {
   connectorId: string;
@@ -40,6 +62,81 @@ export interface AccessCheckDialogProps {
 
 function userLabel(u: User): string {
   return u.name || u.email || u.userId;
+}
+
+function RecordIcon({ hit, size }: { hit: RecordHit; size: number }) {
+  return (
+    <span style={{ display: 'inline-flex', flexShrink: 0, alignItems: 'center', lineHeight: 0 }} aria-hidden>
+      <KbNodeNameIcon
+        isKnowledgeHub
+        nodeType="record"
+        connector={hit.connector || null}
+        subType={hit.subType}
+        mimeType={hit.mimeType}
+        extension={hit.extension}
+        name={hit.name}
+        size={size}
+        isPlaceholder={hit.isPlaceholder}
+      />
+    </span>
+  );
+}
+
+/** One match, laid out like a row of the chat @ search: icon, name, then where it sits. */
+function RecordMatch({ hit, onPick }: { hit: RecordHit; onPick: () => void }) {
+  const [hover, setHover] = useState(false);
+  return (
+    <button
+      type="button"
+      onClick={onPick}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onFocus={() => setHover(true)}
+      onBlur={() => setHover(false)}
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 'var(--space-2)',
+        width: '100%',
+        minHeight: '44px',
+        padding: '0 10px',
+        border: 'none',
+        borderRadius: 'var(--radius-2)',
+        background: hover ? 'var(--olive-3)' : 'transparent',
+        cursor: 'pointer',
+        textAlign: 'left',
+        font: 'inherit',
+        flexShrink: 0,
+        transition: 'background-color 0.12s',
+      }}
+    >
+      <RecordIcon hit={hit} size={18} />
+      <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
+        <Text
+          size="2"
+          weight="medium"
+          truncate
+          title={hit.name}
+          style={{
+            color: hover ? 'var(--slate-12)' : 'var(--slate-11)',
+            flexShrink: hit.where ? 0 : 1,
+            maxWidth: hit.where ? '65%' : undefined,
+            minWidth: 0,
+          }}
+        >
+          {hit.name}
+        </Text>
+        {hit.where ? (
+          <>
+            <Box aria-hidden style={{ width: 3, height: 3, borderRadius: '50%', background: 'var(--slate-8)', flexShrink: 0 }} />
+            <Text size="2" truncate title={hit.where} style={{ color: 'var(--slate-11)', minWidth: 0 }}>
+              {hit.where}
+            </Text>
+          </>
+        ) : null}
+      </Flex>
+    </button>
+  );
 }
 
 /** Org admins only (the caller decides): whether one person can read one record of a connector, and why not. */
@@ -59,8 +156,12 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
   );
   const people: User[] | null = peopleData?.users ?? null;
   const peopleFailed = peopleError !== undefined;
+  const peopleFailure = peopleFailed ? serverReason(peopleError) : '';
   const [userId, setUserId] = useState('');
-  const [recordId, setRecordId] = useState('');
+  // What the admin typed: a name to search for, or a pasted record id.
+  const [recordQuery, setRecordQuery] = useState('');
+  const [picked, setPicked] = useState<RecordHit | null>(null);
+  const [search, setSearch] = useState<RecordSearch>({ kind: 'idle' });
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const resultHeading = useRef<HTMLHeadingElement>(null);
   // Each check and each edit of the inputs takes a new number; a response that is not for the latest one is dropped.
@@ -71,29 +172,79 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
     latest.current += 1;
     setPhase({ kind: 'idle' });
     setUserId('');
-    setRecordId('');
+    setRecordQuery('');
+    setPicked(null);
   }, [connectorId]);
+
+  // Searches this connector's records by name. It finds only what the admin can read; any other record is checked by its id.
+  useEffect(() => {
+    const q = recordQuery.trim();
+    if (picked || q.length < KB_MIN_SEARCH_QUERY_LENGTH) {
+      setSearch({ kind: 'idle' });
+      return;
+    }
+    setSearch({ kind: 'loading' });
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      KnowledgeHubApi.searchNodes({
+        q,
+        parent: { nodeType: 'app', id: connectorId },
+        // Records only, so folders that match the name do not fill the page.
+        nodeTypes: 'record',
+        limit: RECORD_SEARCH_LIMIT,
+        signal: controller.signal,
+      })
+        .then((res) => {
+          // A late page for an earlier query must not replace the list for the text now in the field.
+          if (controller.signal.aborted) return;
+          const hits = res.items
+            .filter((n) => n.nodeType === 'record')
+            .map((n) => ({
+              id: n.id,
+              name: n.name,
+              where: n.parent?.name,
+              connector: n.connector,
+              subType: n.subType,
+              mimeType: n.mimeType,
+              extension: n.extension,
+              isPlaceholder: n.isPlaceholder,
+            }));
+          setSearch({ kind: 'ready', hits });
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setSearch({ kind: 'error' });
+        });
+    }, RECORD_SEARCH_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [connectorId, picked, recordQuery]);
 
   useEffect(() => {
     if (phase.kind === 'done' || phase.kind === 'error') resultHeading.current?.focus();
   }, [phase]);
 
-  const canCheck = userId !== '' && recordId.trim() !== '' && phase.kind !== 'loading';
+  const recordId = picked?.id ?? recordQuery.trim();
+  const canCheck = userId !== '' && recordId !== '' && phase.kind !== 'loading';
 
   const check = useCallback(async () => {
     const who = people?.find((u) => u.userId === userId);
-    const asked = recordId.trim();
+    const record = picked?.name ?? recordId;
     const mine = ++latest.current;
     setPhase({ kind: 'loading' });
     try {
-      const result = await ConnectorsApi.explainAccess(connectorId, userId, asked);
-      if (mine === latest.current) setPhase({ kind: 'done', who: who ? userLabel(who) : '', recordId: asked, result });
+      const result = await ConnectorsApi.explainAccess(connectorId, userId, recordId);
+      if (mine === latest.current) setPhase({ kind: 'done', who: who ? userLabel(who) : '', record, result });
     } catch (err: unknown) {
       if (mine !== latest.current) return;
       const status = isProcessedError(err) ? err.statusCode : undefined;
-      setPhase({ kind: 'error', reason: status === 404 ? 'notFound' : status === 429 ? 'rateLimited' : 'failed' });
+      const reason = status === 404 ? 'notFound' : status === 429 ? 'rateLimited' : 'failed';
+      // The call is quiet, so this dialog is the only place a refusal's reason (a 403, a 400) can be read.
+      const detail = reason === 'failed' ? serverReason(err, { refusalsOnly: true }) : '';
+      setPhase({ kind: 'error', reason, ...(detail ? { detail } : {}) });
     }
-  }, [connectorId, people, recordId, userId]);
+  }, [connectorId, people, picked, recordId, userId]);
 
   const changeInputs = (update: () => void): void => {
     latest.current += 1;
@@ -147,6 +298,11 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
                   ))}
                 </Select.Content>
               </Select.Root>
+              {peopleFailure ? (
+                <Text size="1" color="red">
+                  {peopleFailure}
+                </Text>
+              ) : null}
               {peopleFailed ? (
                 <Button type="button" variant="soft" size="1" style={{ alignSelf: 'flex-start' }} onClick={() => void retryPeople()}>
                   {t('workspace.connectors.accessCheck.peopleRetry')}
@@ -160,14 +316,62 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
               </Text>
               <TextField.Root
                 id="access-check-record"
-                value={recordId}
+                value={recordQuery}
                 maxLength={256}
+                autoComplete="off"
                 aria-describedby="access-check-record-hint"
-                onChange={(e) => changeInputs(() => setRecordId(e.target.value))}
-              />
+                onChange={(e) =>
+                  changeInputs(() => {
+                    setRecordQuery(e.target.value);
+                    setPicked(null);
+                  })
+                }
+              >
+                <TextField.Slot>
+                  {picked ? <RecordIcon hit={picked} size={16} /> : <MaterialIcon name="search" size={16} />}
+                </TextField.Slot>
+              </TextField.Root>
               <Text id="access-check-record-hint" size="1" color="gray">
                 {t('workspace.connectors.accessCheck.recordHint')}
               </Text>
+              {/* Always mounted, so a screen reader announces each change; not a `status`, which belongs to the check. */}
+              <Text aria-live="polite" size="1" color="gray">
+                {search.kind === 'loading'
+                  ? t('workspace.connectors.accessCheck.recordSearching')
+                  : search.kind === 'error'
+                    ? t('workspace.connectors.accessCheck.recordSearchFailed')
+                    : search.kind === 'ready' && search.hits.length === 0
+                      ? t('workspace.connectors.accessCheck.recordNoMatches')
+                      : null}
+              </Text>
+              {search.kind === 'ready' && search.hits.length > 0 ? (
+                <Flex
+                  role="group"
+                  aria-label={t('workspace.connectors.accessCheck.recordMatches')}
+                  direction="column"
+                  gap="1"
+                  p="1"
+                  style={{
+                    maxHeight: '14rem',
+                    overflowY: 'auto',
+                    border: '1px solid var(--olive-3)',
+                    borderRadius: 'var(--radius-2)',
+                  }}
+                >
+                  {search.hits.map((hit) => (
+                    <RecordMatch
+                      key={hit.id}
+                      hit={hit}
+                      onPick={() =>
+                        changeInputs(() => {
+                          setPicked(hit);
+                          setRecordQuery(hit.name);
+                        })
+                      }
+                    />
+                  ))}
+                </Flex>
+              ) : null}
             </Flex>
           </Flex>
 
@@ -195,9 +399,16 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
               <Heading as="h3" size="3" tabIndex={-1} ref={resultHeading} style={{ outline: 'none' }}>
                 {t('workspace.connectors.accessCheck.resultHeading')}
               </Heading>
-              <Text role="alert" size="2" color="red">
-                {t(`workspace.connectors.accessCheck.errors.${phase.reason}`)}
-              </Text>
+              <Flex direction="column" gap="1" role="alert">
+                <Text size="2" color="red">
+                  {t(`workspace.connectors.accessCheck.errors.${phase.reason}`)}
+                </Text>
+                {phase.detail ? (
+                  <Text size="2" color="red">
+                    {phase.detail}
+                  </Text>
+                ) : null}
+              </Flex>
             </>
           ) : null}
 
@@ -219,7 +430,7 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
                 </Flex>
               </Heading>
               <Text size="1" color="gray">
-                {t('workspace.connectors.accessCheck.askedAbout', { record: phase.recordId })}
+                {t('workspace.connectors.accessCheck.askedAbout', { record: phase.record })}
               </Text>
               <Text size="2">
                 {t(`workspace.connectors.accessCheck.reason.${phase.result.code}`, {

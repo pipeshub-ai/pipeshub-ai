@@ -376,6 +376,21 @@ class TestCreateCollection:
         connected_service.client.create_collection.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_create_collection_sets_small_wal(self, connected_service, monkeypatch) -> None:
+        monkeypatch.delenv("QDRANT_WAL_CAPACITY_MB", raising=False)
+        await connected_service.create_collection()
+        wal = connected_service.client.create_collection.call_args[1]["wal_config"]
+        assert wal.wal_capacity_mb == 32
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw, expected", [("128", 128), ("0", 32), ("abc", 32), ("5000", 32)])
+    async def test_create_collection_wal_env(self, connected_service, monkeypatch, raw, expected) -> None:
+        monkeypatch.setenv("QDRANT_WAL_CAPACITY_MB", raw)
+        await connected_service.create_collection()
+        wal = connected_service.client.create_collection.call_args[1]["wal_config"]
+        assert wal.wal_capacity_mb == expected
+
+    @pytest.mark.asyncio
     async def test_create_collection_not_connected(self, service):
         with pytest.raises(RuntimeError, match="not connected"):
             await service.create_collection()

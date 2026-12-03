@@ -9,7 +9,7 @@ import pytest
 
 from db import vetted_harness
 
-from .test_integration import connect, run_doctor
+from .test_integration import BUILT_HEADS, connect, run_doctor
 
 A, B = "a" * 24, "b" * 24
 NODE = "INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES (%s, %s, %s, %s::jsonb)"
@@ -97,6 +97,23 @@ def test_the_vetted_reads_list_organisations_and_connectors_across_organisations
         as_role(c, "pipeshub_indexing")
         assert [r[0] for r in c.execute("SELECT app_id FROM graph.system_apps(true, '', '', 10)")] == ["app-a", "app-b"]
         assert [r[0] for r in c.execute("SELECT org_id FROM graph.system_app('app-b')")] == [B]
+
+
+def test_the_cross_organisation_reads_answer_no_rows_to_a_unit_bound_to_an_organisation(rdb):
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        _seed(c, A, "organizations", A, '{"isActive": true}')
+        _seed(c, A, "apps", "app-a", '{"isActive": true}')
+        for role in ("pipeshub_connectors", "pipeshub_indexing"):
+            as_role(c, role, B)
+            assert c.execute("SELECT * FROM graph.system_orgs(true, false, '', '', 10)").fetchall() == []
+            assert c.execute("SELECT * FROM graph.system_apps(false, '', '', 10)").fetchall() == []
+            assert c.execute("SELECT * FROM graph.system_app('app-a')").fetchall() == []
+            as_role(c, role, A)                                                       # its own org too: these are system reads only
+            assert c.execute("SELECT * FROM graph.system_orgs(true, false, '', '', 10)").fetchall() == []
+            as_role(c, role)
+            assert [r[0] for r in c.execute("SELECT org_id FROM graph.system_orgs(true, false, '', '', 10)")] == [A]
+            assert [r[0] for r in c.execute("SELECT org_id FROM graph.system_app('app-a')")] == [A]
 
 
 def test_each_table_has_sixteen_hash_partitions_and_a_row_lands_in_one(rdb):
@@ -1136,6 +1153,26 @@ def test_a_node_by_external_id_is_the_one_of_its_collection_and_org(rdb):
         assert _ids(c, "SELECT node_id FROM graph.node_by_external('groups', 'c1', 'only-a')") == []
 
 
+def test_every_record_group_of_a_connector_with_an_external_id_is_read_each_copy_and_only_in_its_org(rdb):
+    """A record group stored twice (two writes of one group that raced) answers both copies, where node_by_external answers one."""
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        _seed_external(c)
+        for org in (A, B):
+            as_role(c, "pipeshub_connectors", org)
+            c.execute(NODE, (org, "recordGroups", "rg-copy", json.dumps({"connectorId": "c1", "externalGroupId": "e1"})))
+        for org in (A, B):
+            as_role(c, "pipeshub_connectors", org)
+            for conn, ext in (("c1", "e1"), ("c1", "E1"), ("c2", "e1"), ("c2", "e2"), ("c1", "only-a"), ("nope", "e1")):
+                old = _ids(c, "SELECT id FROM graph.nodes WHERE org_id = current_setting('app.org_id') AND coll = 'recordGroups' AND doc->>'externalGroupId' = %s "
+                              "AND doc->>'connectorId' = %s", ext, conn)
+                assert sorted(_ids(c, "SELECT node_id FROM graph.record_groups_by_external(%s, %s)", conn, ext)) == sorted(old), (org, conn, ext)
+        as_role(c, "pipeshub_connectors", A)
+        assert sorted(_ids(c, "SELECT node_id FROM graph.record_groups_by_external('c1', 'e1')")) == sorted(["rg0", "rg-copy"])
+        assert _ids(c, "SELECT node_id FROM graph.record_groups_by_external('c1', 'only-a')") == []        # only in the collection of groups
+        assert len(_ids(c, "SELECT node_id FROM graph.node_by_external('recordGroups', 'c1', 'e1')")) == 1
+
+
 def test_the_stage_sweeps_page_of_states_and_their_records(rdb):
     cluster, name = rdb
     page = """SELECT s.id FROM graph.nodes s WHERE s.org_id = current_setting('app.org_id') AND s.coll = 'stageStates' AND s.doc->>'connectorId' = %s AND s.doc->>'stage' = %s
@@ -1159,10 +1196,12 @@ def test_the_stage_sweeps_page_of_states_and_their_records(rdb):
 
 def test_the_external_and_stage_lookups_answer_nothing_without_an_org_refuse_bad_arguments_and_are_for_the_graph_services(rdb):
     cluster, name = rdb
-    calls = {"node_by_external": "('groups', 'c1', 'e1')", "stage_states_page": "('c1', 'indexing', 'PENDING', '', 10)", "records_by_revision": "('{v1}', '{1}')"}
+    calls = {"node_by_external": "('groups', 'c1', 'e1')", "stage_states_page": "('c1', 'indexing', 'PENDING', '', 10)", "records_by_revision": "('{v1}', '{1}')",
+             "record_groups_by_external": "('c1', 'e1')"}
     bad = [("node_by_external", "(%s, %s, %s)", a) for a in ((None, "c", "e"), ("other", "c", "e"), ("groups", None, "e"), ("groups", "", "e"), ("groups", "c" * 201, "e"), ("groups", "c", None), ("groups", "c", ""), ("groups", "c", "e" * 2001))] + [
         ("stage_states_page", "(%s, %s, %s, %s, %s)", a) for a in ((None, "s", "t", "", 1), ("c", "", "t", "", 1), ("c", "s", None, "", 1), ("c", "s", "t", None, 1), ("c", "s", "t", "x" * 201, 1), ("c", "s", "t", "", 0), ("c", "s", "t", "", 1001))] + [
-        ("records_by_revision", "(%s::text[], %s::text[])", a) for a in ((None, ["1"]), (["v"], None), ([None], ["1"]), ([""], ["1"]), (["v"], []), (["v" * 201], ["1"]), (["v"] * 1001, ["1"] * 1001))]
+        ("records_by_revision", "(%s::text[], %s::text[])", a) for a in ((None, ["1"]), (["v"], None), ([None], ["1"]), ([""], ["1"]), (["v"], []), (["v" * 201], ["1"]), (["v"] * 1001, ["1"] * 1001))] + [
+        ("record_groups_by_external", "(%s, %s)", a) for a in ((None, "e"), ("", "e"), ("c" * 201, "e"), ("c", None), ("c", ""), ("c", "e" * 2001))]
     with connect(cluster, name) as c:
         _seed_external(c)
         for org in ("", "c" * 24):
@@ -1197,6 +1236,7 @@ def test_the_external_and_stage_lookups_use_their_index_where_the_plain_statemen
             ("graph.node_by_external(%s, %s, %s)", ("groups", "c7", "e777"), "nodes_group_by_external"),
             ("graph.node_by_external(%s, %s, %s)", ("roles", "c7", "e777"), "nodes_role_by_external"),
             ("graph.node_by_external(%s, %s, %s)", ("recordGroups", "c7", "e777"), "externalGroupId"),                  # the baseline's index of this collection has a generated name
+            ("graph.record_groups_by_external(%s, %s)", ("c7", "e777"), "externalGroupId"),
             ("graph.stage_states_page(%s, %s, %s, %s, %s)", ("c1", "indexing", "PENDING", "s010000", 100), "nodes_stage_page"),
             ("graph.stage_states_page(%s, %s, %s, %s, %s)", ("c1", "indexing", "PENDING", "", 100), "nodes_stage_page"),
             ("graph.records_by_revision(%s::text[], %s::text[])", (["v7", "v77", "v777"], ["1", "1", "1"]), "nodes_record_virtual_rev"),
@@ -1583,6 +1623,7 @@ def test_the_address_and_site_lookups_read_their_keys_where_the_plain_statements
 # ---- indexes built and dropped outside the upgrade's transaction (db.migrate's online step) ------------------------------------------------
 ONLINE = ("nodes_record_ticket_url", "nodes_record_pending_vrid", "nodes_record_weburl", "nodes_record_ticket_site", "nodes_block_record_seek",
           "nodes_block_name_seek", "nodes_codefile_path_seek", "nodes_record_refresh_intent", "nodes_record_name_trgm")
+ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app")      # graph_0026, on graph.edges, which holds no rows here
 RETIRED = ("nodes_block_record", "nodes_block_name")
 _DDL = re.compile(r"^(CREATE (UNIQUE )?INDEX|DROP INDEX|ALTER INDEX|REINDEX)\b", re.I)
 
@@ -1601,11 +1642,11 @@ def _populate(c, n: int = 3000) -> str:
     return c.execute("SELECT DISTINCT tableoid::regclass::text FROM graph.nodes WHERE org_id = %s", (A,)).fetchone()[0]
 
 
-def _whole_and_valid(c, index: str) -> bool:
-    """An index on every table of graph.nodes' tree, the root included, and every one valid."""
+def _whole_and_valid(c, index: str, table: str = "graph.nodes") -> bool:
+    """An index on every table of the table's tree (graph.nodes by default), the root included, and every one valid."""
     n, ok = c.execute("SELECT count(*), bool_and(i.indisvalid) FROM pg_partition_tree(%s::regclass) t JOIN pg_index i ON i.indexrelid = t.relid",
                       (f"graph.{index}",)).fetchone()
-    return ok is True and n == c.execute("SELECT count(*) FROM pg_partition_tree('graph.nodes')").fetchone()[0]
+    return ok is True and n == c.execute("SELECT count(*) FROM pg_partition_tree(%s::regclass)", (table,)).fetchone()[0]
 
 
 def _exists(c, index: str) -> bool:
@@ -1619,7 +1660,7 @@ def _left_of(c, indexes) -> list[str]:
 
 
 def test_an_upgrade_builds_its_indexes_online_and_its_transaction_builds_and_drops_none(db, monkeypatch, capsys):
-    """From graph_0013 on a populated graph: every index of graph_0014..0022 is built before the upgrade's transaction, concurrently on the leaf
+    """From graph_0013 on a populated graph: every index of graph_0014..0026 is built before the upgrade's transaction, concurrently on the leaf
     that holds rows; the indexes graph_0020 retires go after the commit; the transaction itself runs no index statement at all (one there would
     keep the writers, or for a drop every reader, of graph.nodes waiting until the commit)."""
     from sqlalchemy import Engine, event
@@ -1634,7 +1675,7 @@ def test_an_upgrade_builds_its_indexes_online_and_its_transaction_builds_and_dro
     assert r.returncode == 0, r.stdout + r.stderr
     with connect(cluster, name) as c:
         leaf = _populate(c).split(".")[1]
-        assert not any(_exists(c, i) for i in ONLINE) and all(_exists(c, i) for i in RETIRED)
+        assert not any(_exists(c, i) for i in (*ONLINE, *ONLINE_EDGES)) and all(_exists(c, i) for i in RETIRED)
     seen: list[tuple[bool, str]] = []
 
     def spy(conn, _cursor, statement, *_):
@@ -1653,12 +1694,16 @@ def test_an_upgrade_builds_its_indexes_online_and_its_transaction_builds_and_dro
     for index in ONLINE:
         assert any(re.match(rf"CREATE INDEX CONCURRENTLY {leaf}_\w*_{index} ON graph\.{leaf} ", s) for s in online), (index, online)
         assert f"index graph.{index}: built in" in out
+    for index in ONLINE_EDGES:
+        assert any(re.match(rf"CREATE INDEX (IF NOT EXISTS )?\w*{index} ON ", s) for s in online), index      # empty leaves: built plainly, still online
+        assert f"index graph.{index}: built in" in out
     for index in RETIRED:
         assert f"DROP INDEX IF EXISTS graph.{index}" in online
     with connect(cluster, name) as c:
         assert all(_whole_and_valid(c, i) for i in ONLINE)
+        assert all(_whole_and_valid(c, i, "graph.edges") for i in ONLINE_EDGES)
         assert not any(_exists(c, i) for i in RETIRED) and _whole_and_valid(c, "nodes_codefile_path")
-        assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == (23, 0)
+        assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == BUILT_HEADS["graph"]
 
 
 def test_an_online_build_a_stopped_run_left_invalid_is_rebuilt(db):
@@ -1750,7 +1795,7 @@ def test_an_upgrade_that_raised_keeps_its_indexes_unless_it_did_not_commit(db, m
     assert ("committed although it raised" if outcome == "committed" else "could not tell whether the upgrade committed") in out, out
     with connect(cluster, name) as c:
         assert all(_whole_and_valid(c, i) for i in ONLINE)
-        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone()[0] == (23 if outcome == "committed" else 13)
+        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone()[0] == (BUILT_HEADS["graph"][0] if outcome == "committed" else 13)
     r = run_migrate(url)
     assert r.returncode == 0, r.stdout + r.stderr
     with connect(cluster, name) as c:
@@ -1782,7 +1827,7 @@ def test_a_retired_index_goes_after_the_commit_and_a_drop_that_had_to_wait_is_do
         assert f"WARNING index graph.{index} was not dropped" in r.stdout, r.stdout
     with connect(cluster, name) as c:
         assert all(_exists(c, i) for i in RETIRED)
-        assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == (23, 0)
+        assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == BUILT_HEADS["graph"]
     r = run_doctor(url)                                                 # the health check accepts them as the migrate run did
     assert r.returncode == 0 and "doctor: healthy" in r.stdout, r.stdout
     r = run_migrate(url)

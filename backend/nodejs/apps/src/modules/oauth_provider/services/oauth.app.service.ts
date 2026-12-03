@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { Logger } from '../../../libs/services/logger.service';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { ScopeValidatorService } from './scope.validator.service';
+import { withoutRetiredScopes } from '../config/scopes.config';
 import { OAuthTokenService } from './oauth_token.service';
 import {
   getOAuthAppRepository,
@@ -62,6 +63,15 @@ export function isInstanceApp(app: OAuthAppDto): boolean {
 /** An app issues tokens only for the workspace that created it; every workspace may use an instance app. */
 export function isAppUsableInOrg(app: OAuthAppDto, orgId: string): boolean {
   return isInstanceApp(app) || app.orgId === orgId;
+}
+
+function requireActive(app: OAuthAppDto): OAuthAppDto {
+  if (app.status !== OAuthAppStatus.ACTIVE) {
+    throw new InvalidClientError(`OAuth app is ${app.status}`, {
+      status: app.status,
+    });
+  }
+  return app;
 }
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -124,11 +134,30 @@ export function loopbackMatchesAnyPort(
   );
 }
 
-type WorkspaceMismatchDetails = (app: OAuthAppDto) => Record<string, string>;
+/** What an unknown client_id is told. A client the caller's workspace cannot use is told the same. */
+export const UNKNOWN_CLIENT_MESSAGE = 'Invalid client_id';
 
-let workspaceMismatchDetails: WorkspaceMismatchDetails = () => ({});
+/** The signed-in person asking to authorize a client. */
+export interface AuthorizeCaller {
+  userId: string;
+  orgId: string;
+  email: string;
+}
 
-/** Extra fields for the "app belongs to another workspace" answer; none by default. */
+/**
+ * Fields that let `caller` switch to the workspace that owns `app`, or null. Return
+ * fields only to someone who belongs to that workspace: anyone else gets the
+ * unknown-client answer, which says nothing about the client or who owns it.
+ */
+type WorkspaceMismatchDetails = (
+  app: OAuthAppDto,
+  caller: AuthorizeCaller,
+) => Promise<Record<string, string> | null>;
+
+let workspaceMismatchDetails: WorkspaceMismatchDetails = () =>
+  Promise.resolve(null);
+
+/** Lets a build name the owning workspace to a caller who may switch to it; none by default. */
 export function setWorkspaceMismatchDetails(
   fn: WorkspaceMismatchDetails,
 ): void {
@@ -137,8 +166,9 @@ export function setWorkspaceMismatchDetails(
 
 export function getWorkspaceMismatchDetails(
   app: OAuthAppDto,
-): Record<string, string> {
-  return workspaceMismatchDetails(app);
+  caller: AuthorizeCaller,
+): Promise<Record<string, string> | null> {
+  return workspaceMismatchDetails(app, caller);
 }
 
 @injectable()
@@ -498,16 +528,53 @@ export class OAuthAppService {
     const app = await getOAuthAppRepository().findLiveByClientId(clientId);
 
     if (!app) {
-      throw new InvalidClientError('Invalid client_id');
+      throw new InvalidClientError(UNKNOWN_CLIENT_MESSAGE);
     }
 
-    if (app.status !== OAuthAppStatus.ACTIVE) {
-      throw new InvalidClientError(`OAuth app is ${app.status}`, {
-        status: app.status,
+    return requireActive(app);
+  }
+
+  /**
+   * The client a person of `orgId` may authorize. A client their workspace cannot use
+   * is refused as an unknown client_id before its status or redirect URIs are read,
+   * so the answer does not tell them it exists.
+   */
+  async getAppForOrg(clientId: string, orgId: string): Promise<OAuthAppDto> {
+    const app = await getOAuthAppRepository().findLiveByClientId(clientId);
+
+    if (!app || !orgId || !isAppUsableInOrg(app, orgId)) {
+      throw new InvalidClientError(UNKNOWN_CLIENT_MESSAGE);
+    }
+
+    return requireActive(app);
+  }
+
+  /**
+   * For a client the caller's workspace cannot use: the fields the build adds so the
+   * caller can switch to the owning workspace, or null. A failure answers null, so
+   * the caller still gets the unknown-client answer.
+   */
+  async workspaceSwitchDetails(
+    clientId: string,
+    caller: AuthorizeCaller,
+  ): Promise<Record<string, string> | null> {
+    try {
+      const app = await getOAuthAppRepository().findLiveByClientId(clientId);
+      if (
+        !app ||
+        app.status !== OAuthAppStatus.ACTIVE ||
+        !caller.orgId ||
+        isAppUsableInOrg(app, caller.orgId)
+      ) {
+        return null;
+      }
+      return await getWorkspaceMismatchDetails(app, caller);
+    } catch (error) {
+      this.logger.warn('oauth.workspace_switch_lookup_failed', {
+        error_class: error instanceof Error ? error.name : typeof error,
       });
+      return null;
     }
-
-    return app;
   }
 
   /**
@@ -573,6 +640,15 @@ export class OAuthAppService {
 
     if (!app) {
       throw new NotFoundError('OAuth app not found');
+    }
+
+    // An app saved before config:write was retired may send it back; it is dropped
+    // rather than refused, so the app can still be edited.
+    if (data.allowedScopes) {
+      data = {
+        ...data,
+        allowedScopes: withoutRetiredScopes(data.allowedScopes),
+      };
     }
 
     // Validate scopes if provided
@@ -653,8 +729,15 @@ export class OAuthAppService {
     if (data.allowedGrantTypes !== undefined) {
       patch.allowedGrantTypes = data.allowedGrantTypes;
     }
-    if (data.allowedScopes !== undefined)
+    if (data.allowedScopes !== undefined) {
       patch.allowedScopes = data.allowedScopes;
+    } else if (
+      withoutRetiredScopes(app.allowedScopes).length !==
+      app.allowedScopes.length
+    ) {
+      const kept = withoutRetiredScopes(app.allowedScopes);
+      if (kept.length > 0) patch.allowedScopes = kept;
+    }
     if (data.homepageUrl !== undefined) {
       patch.homepageUrl = data.homepageUrl ?? undefined;
     }
@@ -728,7 +811,8 @@ export class OAuthAppService {
     // Tokens carry their scopes in the claim, and neither Node nor the Python
     // services compare that claim with the app on each request. Removing a
     // scope therefore only takes effect for tokens issued after the change.
-    const removedScopes = previousScopes.filter(
+    // Dropping a retired scope does not revoke tokens: they lose it when used.
+    const removedScopes = withoutRetiredScopes(previousScopes).filter(
       (scope) => !updated.allowedScopes.includes(scope),
     );
     if (removedScopes.length > 0 || limitNarrowed) {
@@ -783,9 +867,12 @@ export class OAuthAppService {
     }
     // Deleted only once its tokens are gone: a deleted app cannot be found again to retry.
     await this.setStatusAndRevokeTokens(orgId, found, OAuthAppStatus.REVOKED);
+    // A deleted app authenticates nobody, so its secret is not kept until the purge.
     const app = await repo.updateOwned(orgId, found.createdBy, appId, {
       isDeleted: true,
       deletedBy: userId,
+      deletedAt: Date.now(),
+      clientSecretEncrypted: '',
     });
     if (!app) {
       throw new NotFoundError('OAuth app not found');
@@ -945,6 +1032,10 @@ export class OAuthAppService {
       throw new InvalidClientError('client_secret is required');
     }
     const app = await this.getAppByClientId(clientId);
+    // A public client, or a deleted app whose secret was cleared, has none to match.
+    if (!app.clientSecretEncrypted) {
+      throw new InvalidClientError('Invalid client credentials');
+    }
 
     const storedSecret = this.encryptionService.decrypt(
       app.clientSecretEncrypted,
@@ -1130,7 +1221,7 @@ export class OAuthAppService {
       description: app.description,
       redirectUris: app.redirectUris,
       allowedGrantTypes: app.allowedGrantTypes,
-      allowedScopes: app.allowedScopes,
+      allowedScopes: withoutRetiredScopes(app.allowedScopes),
       status: app.status,
       logoUrl: app.logoUrl,
       homepageUrl: app.homepageUrl,

@@ -73,7 +73,7 @@ def size_class(estimated_tokens: int) -> str:
     return SMALL if estimated_tokens <= SMALL_CALL_TOKENS else LARGE
 
 
-INSTALL_SECRET_KEY = "/services/indexing/spendGuard/hmacKey"
+INSTALL_HMAC_KEY_PATH = "/services/indexing/spendGuard/hmacKey"
 _install_secret: bytes = b"unbound-install-secret"  # only a process that never bound one (a unit test) uses this
 
 
@@ -90,10 +90,10 @@ async def load_install_secret(config_service: Any) -> None:  # noqa: ANN401 - Co
     derives the same key digests. Raises when the store cannot be read: without the secret the breakers would not be shared."""
     import secrets
 
-    await config_service.create_config_if_absent(INSTALL_SECRET_KEY, secrets.token_hex(32))
-    value = await config_service.get_config(INSTALL_SECRET_KEY, use_cache=False, raise_on_error=True)
+    await config_service.create_config_if_absent(INSTALL_HMAC_KEY_PATH, secrets.token_hex(32))
+    value = await config_service.get_config(INSTALL_HMAC_KEY_PATH, use_cache=False, raise_on_error=True)
     if not isinstance(value, str) or len(value) < 32:
-        raise RuntimeError(f"the install secret at {INSTALL_SECRET_KEY} is missing or malformed")
+        raise RuntimeError(f"the install secret at {INSTALL_HMAC_KEY_PATH} is missing or malformed")
     bind_install_secret(value)
 
 

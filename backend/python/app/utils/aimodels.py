@@ -76,11 +76,17 @@ def _decorate_chat_model(model, provider, model_name, config):  # noqa: ANN001, 
     return decorate_chat_model(instrument_model(model, provider, config), provider, model_name, config)
 
 
-def _decorate_embeddings(embeddings, provider, model_name, config):  # noqa: ANN001, ANN202
+def _decorate_embeddings(
+    embeddings: Embeddings, provider: str, model_name: str | None, config: dict[str, Any]
+) -> Embeddings:
     from app.edition_services import decorate_embeddings
     from app.services.model_identity.transport.instrument import instrument_model
+    from app.utils.embedding_response_adapter import decode_embedding_responses
 
-    return decorate_embeddings(instrument_model(embeddings, provider, config), provider, model_name, config)
+    # Every OpenAI-protocol embeddings client decodes its responses off the event loop (see the adapter's docstring).
+    return decorate_embeddings(
+        instrument_model(decode_embedding_responses(embeddings), provider, config), provider, model_name, config
+    )
 
 def coerce_message_content_to_text(content: Any) -> str:
     """Normalize a LangChain message ``content`` value to plain text.
@@ -507,14 +513,27 @@ def _bedrock_client_config(sdk_retries: int | None = None) -> "BotocoreConfig":
     )
 
 
+_BEDROCK_KEYS_REQUIRED = "Enter an AWS access key and secret for this model."
+
+
+class CredentialsRequiredError(ValueError):
+    """The admin has to enter credentials; the message is safe to show them."""
+
+
+class ModelSettingsError(ValueError):
+    """A model's settings are missing a field or hold one that is not valid; the message is safe to show the admin."""
+
+
 def _create_bedrock_client(
-    configuration: dict[str, Any], service_name: str = "bedrock-runtime", sdk_retries: int | None = None,
+    configuration: Mapping[str, Any], *, allow_ambient: bool, service_name: str = "bedrock-runtime",
+    sdk_retries: int | None = None,
 ) -> BaseClient:
     """Create a boto3 Bedrock client with proper credential handling.
 
-    Tries credentials in this order:
-      1. Explicit keys from configuration (awsAccessKeyId / awsAccessSecretKey)
-      2. boto3 default credential chain (env vars, ~/.aws, EC2 IAM role, ECS task role)
+    Explicit keys from the configuration (awsAccessKeyId / awsAccessSecretKey)
+    are used when both are set. Otherwise, including when only one is set, the
+    boto3 default credential chain (env vars, ~/.aws, EC2 IAM role, ECS task role)
+    is used when the caller passes ``allow_ambient``; without it the model is refused.
     """
     import boto3
 
@@ -530,6 +549,10 @@ def _create_bedrock_client(
             region_name=region,
         )
     else:
+        if not allow_ambient:
+            raise CredentialsRequiredError(_BEDROCK_KEYS_REQUIRED)
+        if aws_access_key or aws_secret_key:
+            logger.warning("Only one of the AWS access key and secret is set for this Bedrock model.")
         logger.info(
             "No explicit AWS credentials provided for Bedrock; "
             "using default credential chain (env vars AWS_ACCESS_KEY_ID / "
@@ -538,6 +561,13 @@ def _create_bedrock_client(
         session = boto3.Session(region_name=region)
 
     return session.client(service_name, config=_bedrock_client_config(sdk_retries))
+
+
+_EMBEDDING_MODEL_NAME_MISSING = "Enter the embedding model's name, then try again."
+_VERTEX_KEY_FILE_INVALID = (
+    "The Vertex AI service account JSON isn't a valid service account key. "
+    "Upload the JSON key file downloaded from Google Cloud, then try again."
+)
 
 
 def _create_vertex_credentials(service_account_json: str) -> Any:
@@ -550,14 +580,23 @@ def _create_vertex_credentials(service_account_json: str) -> Any:
 
     from google.oauth2 import service_account
 
-    info = json.loads(service_account_json)
+    try:
+        info = json.loads(service_account_json)
+    except ValueError as e:
+        raise ModelSettingsError(_VERTEX_KEY_FILE_INVALID) from e
+    # A key file is a JSON object; `null`, a list or a string would fail inside google-auth with an AttributeError.
+    if not isinstance(info, dict):
+        raise ModelSettingsError(_VERTEX_KEY_FILE_INVALID)
     # google-auth sends the signed token request to the key file's own token_uri.
-    if isinstance(info, dict):
-        require_allowed_endpoint(info.get("token_uri"))
-    return service_account.Credentials.from_service_account_info(
-        info,
-        scopes=["https://www.googleapis.com/auth/cloud-platform"],
-    )
+    require_allowed_endpoint(info.get("token_uri"))
+    try:
+        return service_account.Credentials.from_service_account_info(
+            info,
+            scopes=["https://www.googleapis.com/auth/cloud-platform"],
+        )
+    except (ValueError, KeyError, TypeError) as e:
+        # google-auth's own text quotes the missing field names; the admin only needs to know the file is not a key.
+        raise ModelSettingsError(_VERTEX_KEY_FILE_INVALID) from e
 
 
 _VERTEX_LOCATION = re.compile(r"[a-z0-9-]+")
@@ -687,7 +726,7 @@ NON_KEY_PROVIDERS = frozenset(
 )
 _KEYLESS_PLACEHOLDER = "not-needed"
 # Multimodal providers whose SDKs read a key from the environment on a blank key.
-AMBIENT_MULTIMODAL_PROVIDERS = frozenset({"gemini", "cohere"})
+AMBIENT_MULTIMODAL_PROVIDERS = frozenset({"gemini", "cohere", "bedrock"})
 
 
 def _ambient_cloud_credentials_allowed(model_config: Mapping[str, Any]) -> bool:
@@ -769,7 +808,7 @@ def vetted_model_configuration(
     if provider in KEYLESS_PROVIDERS or (provider == "openAI" and leaves):
         result["apiKey"] = _KEYLESS_PLACEHOLDER
         return result
-    raise ValueError("Save an API key for this model.")
+    raise CredentialsRequiredError("Save an API key for this model.")
 
 
 def _ollama_client_kwargs(configuration: Mapping[str, Any]) -> dict[str, Any]:
@@ -813,6 +852,10 @@ def _get_embedding_model_impl(
     configuration = config['configuration']
     require_allowed_endpoint(configuration.get("endpoint"))
     is_default = config.get("isDefault")
+    if model_name is None and not iter_model_names(configuration):
+        # A saved or submitted config with no model name is the admin's to fix; the no-config default is
+        # `get_default_embedding_model`, which never comes here.
+        raise ModelSettingsError(_EMBEDDING_MODEL_NAME_MISSING)
     model_name = select_model_name(
         configuration,
         model_name,
@@ -967,7 +1010,9 @@ def _get_embedding_model_impl(
     elif provider == EmbeddingProvider.AWS_BEDROCK.value:
         from langchain_aws import BedrockEmbeddings
 
-        bedrock_client = _create_bedrock_client(configuration, sdk_retries=sdk_retries)
+        bedrock_client = _create_bedrock_client(
+            configuration, allow_ambient=_ambient_cloud_credentials_allowed(config), sdk_retries=sdk_retries,
+        )
         return BedrockEmbeddings(
             model_id=model_name,
             client=bedrock_client,
@@ -1059,13 +1104,13 @@ def _get_embedding_model_impl(
 
         sa_json = configuration.get("serviceAccountJson")
         if not sa_json:
-            raise ValueError(
+            raise ModelSettingsError(
                 "Vertex AI requires a service account JSON. "
                 "Please upload a valid service account JSON key file."
             )
         project = configuration.get("project")
         if not project:
-            raise ValueError(
+            raise ModelSettingsError(
                 "Vertex AI requires a GCP Project ID. "
                 "Please provide the Google Cloud project that hosts Vertex AI."
             )
@@ -1079,7 +1124,7 @@ def _get_embedding_model_impl(
         _set_embedding_dimensions_kwarg(vertex_emb_kwargs, dimensions, key="output_dimensionality")
         return GoogleGenerativeAIEmbeddings(**vertex_emb_kwargs)
 
-    raise ValueError(f"Unsupported embedding config type: {provider}")
+    raise ModelSettingsError("PipesHub doesn't support this embedding provider. Choose another provider, then try again.")
 
 # Bedrock/Anthropic snapshot suffixes (e.g. 20250219) are not x.y minors.
 _CLAUDE_SNAPSHOT_DATE_MIN = 100
@@ -2245,11 +2290,18 @@ def _get_generator_model_impl(
             additional_fields=additional_fields,
         )
 
-        bedrock_client = _create_bedrock_client(configuration, sdk_retries=sdk_retries)
+        allow_ambient = _ambient_cloud_credentials_allowed(config)
+        bedrock_client = _create_bedrock_client(configuration, allow_ambient=allow_ambient, sdk_retries=sdk_retries)
+        # Without this, langchain_aws builds its own control-plane client from the
+        # default credential chain to resolve inference profiles.
+        bedrock_control_client = _create_bedrock_client(
+            configuration, allow_ambient=allow_ambient, service_name="bedrock", sdk_retries=sdk_retries,
+        )
 
         bedrock_kwargs: Dict[str, Any] = dict(
             model_id=model_name,
             client=bedrock_client,
+            bedrock_client=bedrock_control_client,
             region_name=configuration.get("region"),
             provider=provider_in_bedrock,
         )
@@ -2598,13 +2650,13 @@ def _get_generator_model_impl(
 
         sa_json = configuration.get("serviceAccountJson")
         if not sa_json:
-            raise ValueError(
+            raise ModelSettingsError(
                 "Vertex AI requires a service account JSON. "
                 "Please upload a valid service account JSON key file."
             )
         project = configuration.get("project")
         if not project:
-            raise ValueError(
+            raise ModelSettingsError(
                 "Vertex AI requires a GCP Project ID. "
                 "Please provide the Google Cloud project that hosts Vertex AI."
             )
@@ -3549,6 +3601,35 @@ def get_tts_model(
 # ---------------------------------------------------------------------------
 
 
+# What a speech-to-text provider's 4xx means for the person who recorded: a key it rejected is the admin's to fix,
+# a request it could not read is the recording's fault.
+_STT_KEY_REJECTED_STATUSES = frozenset({401, 403})
+_STT_AUDIO_UNREADABLE_STATUSES = frozenset({400, 413, 415, 422})
+
+
+def stt_refusal_reason(status: int | None) -> str | None:
+    """``"key_rejected"`` or ``"audio_unreadable"`` for a speech-to-text provider's HTTP status, else ``None``."""
+    if status in _STT_KEY_REJECTED_STATUSES:
+        return "key_rejected"
+    if status in _STT_AUDIO_UNREADABLE_STATUSES:
+        return "audio_unreadable"
+    return None
+
+
+class SpeechToTextError(RuntimeError):
+    """A transcription the provider answered with an HTTP error, or audio that could not be decoded.
+
+    ``status_code`` is the provider's status when it answered. ``reason`` is ``"key_rejected"``,
+    ``"audio_unreadable"`` or ``None`` (any other failure). The message is for the log only: it may
+    quote the provider.
+    """
+
+    def __init__(self, message: str, *, status_code: int | None = None, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.reason = reason if reason is not None else stt_refusal_reason(status_code)
+
+
 class STTAdapter:
     """Thin wrapper around an STT provider SDK that returns a transcript."""
 
@@ -3763,9 +3844,10 @@ async def _transcode_to_wispr_wav(audio: bytes) -> bytes:
     stdout, stderr = await process.communicate(input=audio)
     if process.returncode != 0:
         err_msg = (stderr or b"").decode("utf-8", errors="replace").strip()
-        raise RuntimeError(
+        raise SpeechToTextError(
             f"ffmpeg failed to transcode audio for Wispr Flow (exit {process.returncode}): "
-            f"{err_msg or 'no stderr output'}"
+            f"{err_msg or 'no stderr output'}",
+            reason="audio_unreadable",
         )
     if not stdout:
         raise RuntimeError(
@@ -3847,9 +3929,10 @@ class _WisprFlowSTTAdapter(STTAdapter):
                 response.status_code,
                 response.text[:500],
             )
-            raise RuntimeError(
+            raise SpeechToTextError(
                 f"Wispr Flow transcription failed (upstream {response.status_code})"
-                + (f": {snippet}" if snippet else "")
+                + (f": {snippet}" if snippet else ""),
+                status_code=response.status_code,
             )
 
         try:
@@ -3914,6 +3997,11 @@ def _gemini_stt_mime(mime: str, filename: str | None = None) -> str:
         # Typical MediaRecorder default when the pipeline drops audio/*
         return "audio/webm"
     return _GEMINI_STT_MIME_MAP.get(normalized, normalized or "audio/mp3")
+
+
+def _gemini_key_invalid(status: int, message: str) -> bool:
+    """Gemini answers a wrong API key with 400 INVALID_ARGUMENT, which would otherwise read as unreadable audio."""
+    return status == 400 and "api key not valid" in message.lower()
 
 
 class _GeminiSTTAdapter(STTAdapter):
@@ -3988,9 +4076,11 @@ class _GeminiSTTAdapter(STTAdapter):
                 response.status_code,
                 response.text[:500],
             )
-            raise RuntimeError(
+            raise SpeechToTextError(
                 f"Gemini STT transcription failed (upstream {response.status_code})"
-                + (f": {snippet}" if snippet else "")
+                + (f": {snippet}" if snippet else ""),
+                status_code=response.status_code,
+                reason="key_rejected" if _gemini_key_invalid(response.status_code, snippet) else None,
             )
 
         try:
@@ -4121,9 +4211,10 @@ class _OpenRouterSTTAdapter(STTAdapter):
                 response.status_code,
                 response.text[:500],
             )
-            raise RuntimeError(
+            raise SpeechToTextError(
                 f"OpenRouter STT transcription failed (upstream {response.status_code})"
-                + (f": {snippet}" if snippet else "")
+                + (f": {snippet}" if snippet else ""),
+                status_code=response.status_code,
             )
 
         try:

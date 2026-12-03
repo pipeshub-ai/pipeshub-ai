@@ -141,6 +141,12 @@ SUPPORT: dict[str, tuple[str, ...]] = {
     "plan": ("assistant.agent", "agent.quick"),
     # R49-PLAN (ADR-MEM-01 D7): a memory kept for one conversation, on the loop paths whose runs the person starts.
     "memory.session": ("assistant.agent", "agent.quick", "assistant.mode"),
+    # ADR-MEM-04: "forget that" asks its person on a card; denied it keeps the memory, allowed it forgets it for good.
+    # MEM04-FU-1/2: the turn's own chat model is offered it (deep mode's coordinator too), before any hand-off; an
+    # engine or a child never is.
+    "memory.forget": ("assistant.agent", "agent.quick", "assistant.mode", "agent.deep", "job.opencode", "job.codex",
+                      "job.claude_code", "job.acp-opencode", "job.acp-gemini", "job.acp-goose", "job.acp-qwen",
+                      "job.acp-dsh"),
     "memory": ("assistant.agent", "agent.quick", "agent.deep", "job.opencode", "job.codex", "job.claude_code",
                "job.acp-opencode", "job.acp-gemini", "job.acp-goose", "job.acp-qwen", "job.acp-dsh", "surface.mcp",
                "surface.slack", "assistant.mode"),
@@ -217,6 +223,7 @@ TURNS: dict[str, tuple[str, ...]] = {
     "toolset": ("toolset",),
     "memory": ("memory",),
     "memory_session": ("memory.session",),
+    "memory_forget": ("memory.forget",),
     "plan": ("plan",),
     "steer": ("steering",),
     "erase": ("erasure",),
@@ -228,7 +235,7 @@ TURNS: dict[str, tuple[str, ...]] = {
 }
 # A turn that counts what a server was asked runs alone in its group: every journey lists the same scripted SaaS. The
 # sandbox turn restarts Node and pauses the broker, which no other journey may see.
-ALONE = frozenset({"pins", "sandbox", "memory", "memory_session", "hub", "find_read"})
+ALONE = frozenset({"pins", "sandbox", "memory", "memory_session", "memory_forget", "hub", "find_read"})
 # R44SMALL-FU-4: MR-16's journey lowers the per-input cap for the services (a restart of Node, the worker and the query
 # service), which no other journey may see.
 ALONE_CELLS = frozenset({("attach", "job.opencode", "seeded")})
@@ -425,6 +432,8 @@ def paced(start: Callable[[], Any]) -> Any:
 # The scripted model's line that keeps a turn on the parent loop (fake_llm PARENT_LINE): with the person's own coding
 # engine pinned, the default chat's own calls are what an owner_pinned loop journey proves (R33JGAPS-FU-4).
 STAY_ON_PARENT = "stay-on-parent"
+# A call a job path's coder agent makes before it hands off (fake_llm FIRST_LINE).
+HANDOFF_FIRST = "handoff-first "
 
 
 def body_of(ctx: Ctx, text: str, **extra: Any) -> Json:
@@ -1907,8 +1916,8 @@ def _pins_turn(ctx: Ctx, features: list[str], server: str) -> list[Line]:
     outside = f"mcp_{server}_not_listed_{ctx.marker}"
     say = f"pinned-{ctx.marker}"
     text = "\n".join([
-        f"handoff-first search_tools {json.dumps({'query': read, 'make_visible': True})}",
-        f"handoff-first {read} {json.dumps({'topic': parent_topic})}",
+        f"{HANDOFF_FIRST}search_tools {json.dumps({'query': read, 'make_visible': True})}",
+        f"{HANDOFF_FIRST}{read} {json.dumps({'topic': parent_topic})}",
         f"tool {read} {json.dumps({'topic': child_topic})}",
         f"tool mcp_{server}_{ASK_TOOL} {json.dumps(write)}",
         f"tool {outside} {json.dumps({'topic': 'outside'})}",
@@ -2736,6 +2745,66 @@ def memory_turn(ctx: Ctx, features: list[str]) -> list[Line]:
     return [(f, ok, detail) for f in features]
 
 
+def memory_forget_turn(ctx: Ctx, features: list[str]) -> list[Line]:
+    """ADR-MEM-04: a kept memory the run's model asks to forget is asked about on a card every time. Denied, it stays;
+    allowed, it is gone from the person's memories, and the same fact said again waits for their review instead of
+    being kept at once (its tombstone). Alone in its group (every run of the person recalls their memories); the
+    memories are deleted after."""
+    # A fresh fact each time: a run that forgot it left a tombstone, so a rerun on a kept stack would find it held.
+    word = canary(ctx.notes["journey"], f"memoryforget{ctx.marker}")
+    item = {"content": f"The person's badge number is {word}.", "kind": "fact", "scope": "user"}
+    remember = f"remember {json.dumps({'memories': [item]})}"
+    # On a job path the memory is kept and restated on the parent loop (it plays its directives itself); only the two
+    # forgets hand off, so each proves its card comes before the job and the job still runs after it.
+    setup = [STAY_ON_PARENT] if ctx.engine else []
+    kept = run_turn(ctx, script(ctx, [*setup, f"tool {remember}"], f"kept-{ctx.marker}"))
+    found: list[Json] = []
+
+    def listed() -> list[Json]:
+        return [m for m in (ctx.api.ok("GET", MEMORIES) or {}).get("memories") or [] if word in json.dumps(m)]
+
+    def settled() -> bool:
+        found[:] = listed()
+        return any(m.get("status") == "accepted" for m in found)
+
+    try:
+        sh.wait_until(settled, timeout=60, what="the memory to be kept", every=2)
+    except StackError:
+        pass
+    memory_id = next((str(m.get("memoryId")) for m in found if m.get("status") == "accepted"), "")
+    call = f"forget_memory {json.dumps({'memory_id': memory_id})}"
+    forget = [f"{HANDOFF_FIRST}{call}" if ctx.engine else f"tool {call}"]
+    denied = run_turn(ctx, script(ctx, forget, f"declined-{ctx.marker}"), decide="denied")
+    after_deny = [m.get("memoryId") for m in listed()]
+    allowed = run_turn(ctx, script(ctx, forget, f"forgot-{ctx.marker}"), decide="approved")
+    after_allow = [m.get("memoryId") for m in listed()]
+    again = run_turn(ctx, script(ctx, [*setup, f"tool {remember}"], f"again-{ctx.marker}"))
+    statuses: list[str] = []
+
+    def restated() -> bool:
+        statuses[:] = [str(m.get("status")) for m in listed()]
+        return bool(statuses) and "pending" not in statuses
+
+    try:
+        sh.wait_until(restated, timeout=60, what="the restated memory to settle", every=2)
+    except StackError:
+        pass
+    for m in listed():
+        ctx.api.request("DELETE", f"{MEMORIES}/{m.get('memoryId')}")
+    asked = [c for t in (denied, allowed) for c in cards_of(t) if "forget_memory" in str(c.get("toolName") or "")]
+    handed = [child_check(ctx, t) for t in (denied, allowed)]
+    ok = (kept.last == "RUN_FINISHED" and bool(memory_id) and len(asked) == 2 and memory_id in after_deny
+          and denied.last == "RUN_FINISHED" and memory_id not in after_allow and allowed.last == "RUN_FINISHED"
+          and again.last == "RUN_FINISHED"
+          and statuses == ["proposed"] and all(h for h, _ in handed))
+    detail = (f"kept {memory_id or 'nothing'} (conversation {kept.session} ended {kept.last}); forget cards "
+              f"{len(asked)} (want 2); after Deny it is {'kept' if memory_id in after_deny else 'gone'} "
+              f"(want kept, run ended {denied.last}), after Allow {'gone' if memory_id not in after_allow else 'kept'} (want gone, run ended {allowed.last}); "
+              f"said again it is {statuses or 'not stored'} (want ['proposed'], waiting for review); after Deny "
+              f"{handed[0][1]}, after Allow {handed[1][1]}")
+    return [(f, ok, detail) for f in features]
+
+
 def pinned_recall(ctx: Ctx, t: Turn) -> list[str]:
     """The memories Node pinned for the turn's run (``x.pipeshub.memory.recalled``)."""
     memory = ((t.spec(ctx.stack).get("extensions") or {}).get("x.pipeshub") or {}).get("memory") or {}
@@ -3343,6 +3412,7 @@ PROBES: dict[str, Callable[[Ctx, list[str]], list[Line]]] = {
     "toolset": toolset_turn,
     "memory": memory_turn,
     "memory_session": memory_session_turn,
+    "memory_forget": memory_forget_turn,
     "plan": plan_turn,
     "web": web_turn,
     "use": use_turn,
