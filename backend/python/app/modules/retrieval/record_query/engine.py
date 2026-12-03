@@ -201,7 +201,9 @@ async def run_record_query(
         admitted_rows.append({**row, "sortTs": k.sort_ts})
     undecided = any(k.id not in decided for k in found.keys)
     stopped = None
-    if len(admitted_rows) >= scan_cap and (over or found.capped or undecided):
+    # The admissions of every scan: one admitted by an earlier scan that has since left the candidates still
+    # stopped this scan at the cap, before every candidate was decided.
+    if admitted_count >= scan_cap and (over or found.capped or undecided):
         stopped = "limit"
     elif stopped_early or found.capped:
         stopped = "incomplete"

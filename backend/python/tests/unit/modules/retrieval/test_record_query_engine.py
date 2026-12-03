@@ -390,6 +390,28 @@ async def test_records_waiting_for_classification_are_handed_back_bounded(readab
                                                           if int(r["record_id"][1:]) % 2]
 
 
+class _RowLeavesAfterFirstScan(FakeProvider):
+    """A record deleted between the first scan and the rescan."""
+
+    def __init__(self, rows: list[dict[str, Any]], leaves: str) -> None:
+        super().__init__(rows)
+        self.leaves = leaves
+
+    async def get_record_query_candidates(self, org_id: str, **kw: Any) -> Any:  # noqa: ANN401
+        if self.scans == 1:
+            self.rows = [r for r in self.rows if r["_key"] != self.leaves]
+        return await super().get_record_query_candidates(org_id, **kw)
+
+
+async def test_an_admitted_record_that_leaves_before_the_rescan_still_marks_the_unchecked_rest(readable: set[str]) -> None:
+    rows = [_row(i, assignee="ravi") for i in range(4)]  # newest first: r003, r002, r001, r000
+    readable.update({"r003", "r001", "r000"})
+    result = await run_record_query(_RowLeavesAfterFirstScan(rows, "r003"), CONTEXT, q(), scan_cap=2, window=1)
+    # The rescan admitted r001 and stopped at the cap before r000 was checked: the total is a lower bound.
+    assert [r["record_id"] for r in result.rows] == ["r001"]
+    assert (result.approximate, result.stopped) == (True, "limit")
+
+
 _TWO_APPS = EntityAccessContext(
     org_id="org", user_key="u", app_level_app_ids=frozenset({"drive"}), record_level_app_ids=frozenset({"zd"}),
     record_group_ids=frozenset({"queue"}), app_names={"zd": "Zendesk", "drive": "Drive"},
