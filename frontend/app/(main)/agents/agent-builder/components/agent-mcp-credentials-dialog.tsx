@@ -6,6 +6,7 @@ import { Badge, Box, Button, Callout, Dialog, Flex, IconButton, Separator, Text,
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { isProcessedError } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { McpServersApi } from '../../../workspace/mcp-servers/api';
 import {
   buildMultiEnvAuthPayload,
@@ -27,8 +28,9 @@ import {
 import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
 
+/** The server's reason when it wrote one for a reader; never our own code's error text or a stack-trace line. */
 function extractErrorDetail(e: unknown): string | undefined {
-  return isProcessedError(e) ? e.message : e instanceof Error ? e.message : undefined;
+  return (isProcessedError(e) && getUserFacingErrorMessage(e, '')) || undefined;
 }
 
 export interface McpCredentialsDialogProps {

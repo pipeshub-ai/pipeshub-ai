@@ -9,9 +9,11 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { EntityEmptyState, ConfirmationDialog, EntityRowActionMenu } from '../components';
 import { isOwnerHandoverRefusal } from '../components/owner-handover';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
-import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '../components/settings-page-container';
+import { PAGE_PADDING_TOP, usePagePaddingTop } from '../components/settings-page-container';
 import { DelegationsApi, ServiceAccountsApi } from './api';
 import type { ServiceAccount } from './types';
 import { CreateServiceAccountPanel } from './components/create-service-account-panel';
@@ -23,6 +25,7 @@ function ServiceAccountsPageContent() {
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
   const addToast = useToastStore((s) => s.addToast);
   const isMobile = useIsMobile();
+  const pagePaddingTop = usePagePaddingTop(PAGE_PADDING_TOP);
 
   const [accounts, setAccounts] = useState<ServiceAccount[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -56,11 +59,7 @@ function ServiceAccountsPageContent() {
       const data = await ServiceAccountsApi.list();
       setAccounts(data.serviceAccounts ?? []);
     } catch (err: unknown) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : t('workspace.serviceAccounts.errorGeneric')
-      );
+      setError(loadFailureText(t('workspace.serviceAccounts.errorGeneric'), err));
     } finally {
       setIsLoading(false);
     }
@@ -111,12 +110,7 @@ function ServiceAccountsPageContent() {
         setDisableTarget(null);
         void fetchAccounts();
       } catch (err: unknown) {
-        addToast({
-          variant: 'error',
-          title: t('workspace.serviceAccounts.updateErrorTitle'),
-          description: err instanceof Error ? err.message : undefined,
-          duration: 4000,
-        });
+        toastApiFailure(err, t('workspace.serviceAccounts.updateErrorTitle'));
       } finally {
         setIsDisabling(false);
       }
@@ -137,16 +131,16 @@ function ServiceAccountsPageContent() {
       setDeleteTarget(null);
       void fetchAccounts();
     } catch (err: unknown) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.serviceAccounts.deleteErrorTitle'),
-        description: isOwnerHandoverRefusal(err)
-          ? t('workspace.serviceAccounts.deleteNoAdminForHandover')
-          : err instanceof Error
-            ? err.message
-            : undefined,
-        duration: isOwnerHandoverRefusal(err) ? 8000 : 4000,
-      });
+      if (isOwnerHandoverRefusal(err)) {
+        addToast({
+          variant: 'error',
+          title: t('workspace.serviceAccounts.deleteErrorTitle'),
+          description: t('workspace.serviceAccounts.deleteNoAdminForHandover'),
+          duration: 8000,
+        });
+      } else {
+        toastApiFailure(err, t('workspace.serviceAccounts.deleteErrorTitle'));
+      }
     } finally {
       setIsDeleting(false);
     }
@@ -172,7 +166,7 @@ function ServiceAccountsPageContent() {
         align="start"
         wrap="wrap"
         gap="3"
-        style={{ paddingTop: isMobile ? MOBILE_PAGE_PADDING_TOP : PAGE_PADDING_TOP, paddingBottom: 'var(--space-5)' }}
+        style={{ paddingTop: pagePaddingTop, paddingBottom: 'var(--space-5)' }}
       >
         <Flex direction="column" gap="2" style={{ flex: '1 1 240px', minWidth: 0 }}>
           <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>

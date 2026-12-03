@@ -68,7 +68,7 @@ class _Graph:
         return SimpleNamespace(
             external_record_id=page["id"], record_type=RecordType.CONFLUENCE_PAGE.value,
             record_name=page["title"], mime_type=MimeTypes.BLOCKS.value, parent_external_record_id=None,
-            external_record_group_id=SPACE_ID, external_revision_id=str(version),
+            external_record_group_id=SPACE_ID, external_revision_id=f"{version}:c1",
             is_dependent_node=False,
         )
 

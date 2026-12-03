@@ -379,7 +379,7 @@ async def ids_outside_scope(
         return []
     from app.modules.retrieval.selection_scope import resolve_user_key
 
-    user_key = await resolve_user_key(graph_provider, user_id)
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return list(record_ids)
     inside = await ids_within_scope(state, graph_provider, user_key, org_id, record_ids)
@@ -425,7 +425,7 @@ async def _catalog_fallback(state: "ChatState") -> KnowledgeScope | None:
 
         user_id = knowledge_user_id_of(state)
         org_id = state.get("org_id", "")
-        user = await graph_provider.get_user_by_user_id(user_id=user_id)
+        user = await graph_provider.get_user_by_user_id(user_id=user_id, org_id=org_id)
         user_key = (user.get("_key") or user.get("id")) if user else None
         if not user_key:
             return None
@@ -543,7 +543,7 @@ async def list_selected_nodes(
     filters: dict = state.get("filters") or {}
     if not _has_selection(filters):
         return None
-    user_key = await resolve_user_key(graph_provider, user_id) or ""
+    user_key = await resolve_user_key(graph_provider, user_id, org_id) or ""
     selected = {
         key: [i for i in filters.get(key) or [] if isinstance(i, str) and i and i != _NO_KB_SENTINEL]
         for key in ("apps", "kb", *SELECTION_FILTER_KEYS)
@@ -551,7 +551,11 @@ async def list_selected_nodes(
     bound_filters = {key: filters[key] for key in ALLOWED_FILTER_KEYS if key in filters}
     _, bounds = await resolve_request_scopes(graph_provider, user_key, org_id, bound_filters)
     lines: list[str] = []
-    for named in await readable_named_nodes(graph_provider, user_key, org_id, selected, bounds):
+    named_nodes = await readable_named_nodes(graph_provider, user_key, org_id, selected, bounds)
+    from app.modules.agents.privacy.ledger import note_shown
+
+    note_shown(nodes=[named.id for named in named_nodes if named.id])
+    for named in named_nodes:
         kind = _SELECTED_KINDS.get(named.key) or named.node_type
         alone = " (this item only, nothing under it)" if named.key == "recordsExact" else ""
         lines.append(f"- {named.name} [{kind}] id={named.id}{alone}")
@@ -573,7 +577,9 @@ async def list_selected_nodes(
     hint = (
         "Pass one of these ids to knowledgegraph__navigate to see what is inside it, "
         "to knowledgegraph__list_files(query=..., source_ids=[<id>]) to find something in it by name, "
-        "or use knowledgegraph__search to search inside all of them."
+        "or use knowledgegraph__search to search inside all of them; to search inside just one "
+        "record group, pass its id as entity_ids to knowledgegraph__search or "
+        "knowledgegraph__search_timeline."
     )
     if more or cursor:
         header = (
