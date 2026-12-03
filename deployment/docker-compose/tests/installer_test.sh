@@ -464,6 +464,7 @@ eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
 
 echo "== In-tree installer: damaged Redis append-only log (real function) =="
 eval "$(extract_fn repair_redis_aof "$INNER_INSTALLER")"
+eval "$(extract_fn redis_volume_unused "$INNER_INSTALLER")"
 redis_aof_case() { # args: logs flag_yes reply -> prints "rc=N" then the docker calls, one per line
   (
     PROJECT_NAME="pipeshub-ai" REDIS_AOF_HEAL_TRIED=false FLAG_YES="$2" BOLD="" RESET=""
@@ -475,6 +476,8 @@ redis_aof_case() { # args: logs flag_yes reply -> prints "rc=N" then the docker 
       case "$1" in
         ps)
           if [[ "$2" == -aq ]]; then echo r1; return 0; fi
+          # A container that starts on the volume while the operator answers shows up only after the copy.
+          if [[ -n "${HOLDER_AFTER_COPY:-}" ]] && grep -q 'entrypoint tar' "$CALLS"; then echo r2; return 0; fi
           [[ -z "${PS_FAIL:-}" ]] ;;
         logs) printf '%s\n' "$REDIS_LOGS"; return 0 ;;
         inspect)
@@ -513,6 +516,8 @@ out="$(redis_aof_case "$damaged" false "maybe")"
 if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "an answer that is not yes leaves the log as it is"; else fail "an answer that is not yes leaves the log as it is"; fi
 out="$(PS_FAIL=1 redis_aof_case "$damaged" false "")"
 if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "a failed check for other users of the volume leaves the log as it is"; else fail "a failed check for other users of the volume leaves the log as it is"; fi
+out="$(HOLDER_AFTER_COPY=1 redis_aof_case "$damaged" false "")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "a container that starts during the prompt stops the cut"; else fail "a container that starts during the prompt stops the cut"; fi
 out="$(redis_aof_case "$damaged" false "yes")"
 check "an explicit yes repairs the log" "$out" "rc=0"
 out="$(redis_aof_case "$damaged" false "")"
