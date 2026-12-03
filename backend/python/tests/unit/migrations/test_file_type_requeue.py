@@ -268,12 +268,13 @@ async def test_source_types_are_taken_back_at_version_4_by_the_extension_the_gat
         _file("r3", "node.idl", ext="unknown", record_type=RecordType.CODE_FILE),
         _file("r4", "plan.docm", ext="docm"),
         _file("r5", "other.markdown", ext=None),
+        _file("r6", "readme.zzqx", ext="markdown"),  # the stored extension decides, not the name
     ])
     config = FakeConfig({FLAG_KEY: {"version": 4, "skipped_disabled": []}})
 
     _, _, kafka = await _run(graph, config=config)
 
-    assert sorted(kafka.ids()) == ["r1", "r2", "r3"]
+    assert sorted(kafka.ids()) == ["r1", "r2", "r3", "r6"]
     assert graph.status("r4") == FTNS and graph.status("r5") == FTNS
 
 

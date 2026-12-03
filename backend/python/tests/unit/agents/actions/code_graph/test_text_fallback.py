@@ -267,52 +267,97 @@ def test_a_line_indented_past_a_window_keeps_its_indentation() -> None:
     assert windows[0][0] == 1
 
 
-_BOUNDED = ("rfind", "find", "index", "rindex", "startswith", "endswith", "join", "encode")  # take bounds, or read no string of the line
+_BOUNDED = ("rfind", "find", "index", "rindex", "startswith", "endswith", "join")  # take bounds, or read no string of the line
+_WHOLE_SCANS = ("max", "min", "sum", "any", "all", "sorted", "set", "frozenset", "list", "tuple", "bytes", "bytearray", "reversed")
 
 
-def _work(text: str) -> tuple[int, int, int]:
-    """``(windows, characters scanned by string methods, python lines run in the parser)`` for cutting *text* into windows."""
+def _work(text: str) -> tuple[int, int, int, int]:
+    """``(windows, characters scanned, python lines run, unsized scans)`` for cutting *text* into windows.
+
+    Characters scanned: every str or bytes method that reads its whole string (strip, isspace, split, count, encode, ...).
+    Unsized scans: calls that read their argument whole without a size we can see (a regex, max, any, sorted, ...) and ``in``
+    tests (``CONTAINS_OP``), counted by how many run."""
+    import dis
+    import re
     import sys
 
     from app.modules.parsers.text import plain_text_parser as parser
 
-    scanned = lines_run = 0
+    scanned = lines_run = unsized = 0
     parser_file = parser.__file__
+    contains = dis.opmap["CONTAINS_OP"]
 
     def profile(frame, event, arg) -> None:
-        nonlocal scanned
+        nonlocal scanned, unsized
+        if event != "c_call":
+            return
         owner = getattr(arg, "__self__", None)
-        if event == "c_call" and isinstance(owner, str) and arg.__name__ not in _BOUNDED:
-            scanned += len(owner)  # a str method that reads its whole string (strip, isspace, split, count, a regex over it, ...)
+        if isinstance(owner, (str, bytes, bytearray)) and arg.__name__ not in _BOUNDED:
+            scanned += len(owner)
+        elif isinstance(owner, re.Pattern) or (owner is None or type(owner).__module__ == "builtins") and getattr(arg, "__name__", "") in _WHOLE_SCANS:
+            unsized += 1
 
     def trace(frame, event, arg):  # noqa: ANN202
-        nonlocal lines_run
+        nonlocal lines_run, unsized
         if frame.f_code.co_filename != parser_file:
             return None
+        frame.f_trace_opcodes = True
         if event == "line":
             lines_run += 1
+        elif event == "opcode" and frame.f_code.co_code[frame.f_lasti] == contains:
+            unsized += 1
         return trace
 
+    outer_trace, outer_profile = sys.gettrace(), sys.getprofile()  # coverage or a debugger may be running: put it back
     sys.setprofile(profile)
     sys.settrace(trace)
     try:
         windows = parser._numbered_windows(text)
     finally:
-        sys.settrace(None)
-        sys.setprofile(None)
-    return len(windows), scanned, lines_run
+        sys.settrace(outer_trace)
+        sys.setprofile(outer_profile)
+    return len(windows), scanned, lines_run, unsized
 
 
 def test_cutting_a_long_line_does_work_linear_in_its_length() -> None:
-    """A scan of the whole line per window (strip, isspace, a regex, a Python loop over its characters) is quadratic: it fails here."""
+    """A scan of the whole line per window (strip, isspace, a regex, ``in``, max, a Python loop over its characters) is
+    quadratic: it fails here."""
     from app.modules.parsers.text import plain_text_parser as parser
 
     work = {}
     for windows in (25, 50, 100):
         text = " " * (parser.WINDOW_CHARS * windows) + "x\nnext\n"
-        count, scanned, lines_run = _work(text)
+        count, scanned, lines_run, unsized = _work(text)
         assert count > windows
-        work[windows] = (scanned / len(text), lines_run / windows)
+        work[windows] = (scanned / len(text), lines_run / windows, unsized / windows)
     # Per character scanned and per window cut, the work does not grow with the line: doubling the line doubles the work.
     assert work[100][0] <= work[25][0] * 1.5 and work[100][0] <= 12, work
     assert work[100][1] <= work[25][1] * 1.5 + 5, work
+    # Scans of unknown size are a handful per run, not one per window.
+    assert work[100][2] <= 0.1, work
+
+
+def test_the_work_counter_restores_a_trace_and_profile_hook_installed_before_it_even_when_the_parser_raises() -> None:
+    import sys
+    from unittest.mock import patch
+
+    from app.modules.parsers.text import plain_text_parser as parser
+
+    def outer_trace(frame, event, arg):  # noqa: ANN202
+        return outer_trace
+
+    def outer_profile(frame, event, arg) -> None:
+        return None
+
+    before = sys.gettrace(), sys.getprofile()
+    sys.settrace(outer_trace)
+    sys.setprofile(outer_profile)
+    try:
+        _work("a\nb\n")
+        assert (sys.gettrace(), sys.getprofile()) == (outer_trace, outer_profile)
+        with patch.object(parser, "_numbered_windows", side_effect=RuntimeError("boom")), pytest.raises(RuntimeError):
+            _work("a\n")
+        assert (sys.gettrace(), sys.getprofile()) == (outer_trace, outer_profile)
+    finally:
+        sys.settrace(before[0])
+        sys.setprofile(before[1])

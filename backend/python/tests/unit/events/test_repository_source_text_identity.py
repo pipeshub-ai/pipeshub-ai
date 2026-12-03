@@ -6,7 +6,7 @@ written only while ``RECORD_PARSER_IDENTITY_WRITE`` is on, and it is off by defa
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -252,11 +252,17 @@ def test_a_repository_log_or_cfg_is_labelled_as_read_by_the_lines_reader(connect
 
 
 @pytest.mark.asyncio
-async def test_an_unlabelled_repository_twin_whose_type_cannot_be_derived_is_not_shared_with_another_connectors_file(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("service", ["false", "true"])
+@pytest.mark.parametrize(("mine", "theirs"), [("GITHUB", "GITLAB"), ("GITLAB", "GITHUB"), ("LOCAL REPOSITORY", "GITHUB"), ("GITHUB", "LOCAL REPOSITORY")])
+@pytest.mark.parametrize(("name", "ext"), [("a.py", "py"), ("a.cc", "cc"), ("a.ts", "ts")])
+async def test_same_bytes_code_files_of_two_repository_connectors_still_share_a_copy_with_identity_writes_off(
+    monkeypatch: pytest.MonkeyPatch, service: str, mine: str, theirs: str, name: str, ext: str,
 ) -> None:
+    """A code file has no graph parser key by design, so an unlabelled code twin is no reason to index the file again."""
     monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "false")
-    world = World(node={"connectorName": "DRIVE", "origin": "CONNECTOR"})
-    twin = {**_twin(None), "mimeType": "application/x-unknown-thing", "recordName": "noext"}
-    with patch.object(pi, "graph_parser_key", return_value=None):
-        assert await world.ep._twin_shares_parser(world.state, twin) is False
+    monkeypatch.setenv("USE_PARSING_SERVICE", service)
+    record_type = "FILE" if mine == "LOCAL REPOSITORY" else "CODE_FILE"
+    world = _repo_world(mine, record_type, mime="text/plain", ext=ext, name=name)
+    twin = {**_twin(None, record_type="FILE" if theirs == "LOCAL REPOSITORY" else "CODE_FILE"),
+            "connectorName": theirs, "mimeType": "text/plain", "recordName": name}
+    assert await world.ep._twin_shares_parser(world.state, twin) is True
