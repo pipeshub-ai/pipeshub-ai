@@ -84,6 +84,9 @@ DEADLINE_SECONDS = 20.0
 _SERVER_GRACE_SECONDS = 2.0
 # A person id that names the user asking.
 SELF_ID = "me"
+# Names no node: a node key never holds a space. A person condition whose name matched no one carries it, so it
+# matches nothing while the conditions around it are still evaluated.
+NO_PERSON_ID = "no person"
 # Records one query hands to classification on first use, as one search does.
 MAX_TO_CLASSIFY = 50
 _FIRST_USE_FIELDS = ("_key", "virtualRecordId", "contentRev", "connectorId", "connectorName", "mimeType",
@@ -466,6 +469,6 @@ def row_view(row: Row) -> dict[str, Any]:
 
 
 __all__ = [
-    "DEADLINE_SECONDS", "MAX_TO_CLASSIFY", "SCAN_CAP", "SELF_ID", "TOO_BROAD_MENTION_MSG", "WINDOW",
+    "DEADLINE_SECONDS", "MAX_TO_CLASSIFY", "NO_PERSON_ID", "SCAN_CAP", "SELF_ID", "TOO_BROAD_MENTION_MSG", "WINDOW",
     "QueryNotRunnable", "resolve_mentions", "resolve_people", "row_view", "run_record_query",
 ]
