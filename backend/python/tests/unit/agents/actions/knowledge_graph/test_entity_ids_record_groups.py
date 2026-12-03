@@ -28,15 +28,15 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
     remember_record_groups,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import EntitySearchScope
-from app.agents.agent_loop.knowledge_graph_policy import (
-    KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
-    KnowledgeGraphMode,
-    KnowledgeGraphPolicy,
-)
 from app.agents.actions.knowledge_graph.ops.search import (
     SELECTION_IS_THE_SCOPE_NOTE,
     UNKNOWN_ENTITY_IDS_MESSAGE,
     execute_search,
+)
+from app.agents.agent_loop.knowledge_graph_policy import (
+    KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
+    KnowledgeGraphMode,
+    KnowledgeGraphPolicy,
 )
 from tests.unit.agents.actions.knowledge_graph.test_search import (
     _RENDER_PATCHES,

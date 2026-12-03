@@ -102,8 +102,8 @@ def _connector_ids(context: EntityAccessContext, query: RecordQuery) -> list[str
     clauses = [[e["id"]] for e in pushed.get("entities", []) if e["type"] == RECORD_GROUP_ENTITY_TYPE]
     clauses += [list(named) for named in pushed.get("containers", [])]
     connectors = set(context.app_ids)
-    for groups in clauses:
-        connectors &= {c for g in groups for c in context.connector_scope(RECORD_GROUP_ENTITY_TYPE, g)}
+    for clause in clauses:
+        connectors &= {c for g in clause for c in context.connector_scope(RECORD_GROUP_ENTITY_TYPE, g)}
     return sorted(connectors)
 
 

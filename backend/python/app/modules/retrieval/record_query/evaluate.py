@@ -20,7 +20,12 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.modules.retrieval.person_identity import group_people, person_key
-from app.modules.retrieval.record_fields import ROLE_EDGES, ROLE_OF_EDGE, SINGLE_PERSON_ROLES, FieldKind
+from app.modules.retrieval.record_fields import (
+    ROLE_EDGES,
+    ROLE_OF_EDGE,
+    SINGLE_PERSON_ROLES,
+    FieldKind,
+)
 from app.modules.retrieval.record_fields import field as field_spec
 from app.modules.retrieval.record_query.model import (
     AllOf,
