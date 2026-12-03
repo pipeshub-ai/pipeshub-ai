@@ -424,6 +424,18 @@ describe('a masked key in a provider refusal (D4: mask, do not drop)', () => {
       'Incorrect API key provided: test123. You can find your API key at https://platform.openai.com/account/api-keys.',
       'Incorrect API key provided. You can find your API key at https://platform.openai.com/account/api-keys.',
     ],
+    [
+      'a typed value with a quote inside it',
+      "Incorrect API key provided: test'123. Check the key.",
+      'Incorrect API key provided. Check the key.',
+    ],
+    [
+      'a typed value with dots inside it',
+      'Incorrect API key provided: my.key.v2. You can find your API key at https://platform.openai.com/account/api-keys.',
+      'Incorrect API key provided. You can find your API key at https://platform.openai.com/account/api-keys.',
+    ],
+    ['a typed value that ends the text', "Incorrect API key provided: test'123", 'Incorrect API key provided'],
+    ['a quoted masked value', "Incorrect API key provided: 'sk-****6789'. Check the key.", 'Incorrect API key provided. Check the key.'],
     ['a masked key inside a sentence', 'The key sk-proj-****abcd was refused by the provider', 'The key was refused by the provider'],
     ['a masked legacy key inside a sentence', 'The key sk-****************WXYZ was refused', 'The key was refused'],
     ['a masked key in quotes', "Key 'sk-****WXYZ' is not valid for this project.", 'Key is not valid for this project.'],

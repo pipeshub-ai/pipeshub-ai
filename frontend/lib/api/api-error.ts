@@ -478,8 +478,10 @@ const TECHNICAL_MESSAGE_PATTERNS: RegExp[] = [
 const MASKED_KEY = /(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]*\*{2,}[A-Za-z0-9_*-]*/;
 const MASKED_KEY_IN_TEXT = new RegExp(`(?:\\s*:)?\\s*([\`'"]?)${MASKED_KEY.source}\\1`, 'g');
 // OpenAI echoes what it was given after "Incorrect API key provided:", masked
-// when it is long and as typed when it is short: the value goes whatever its shape.
-const ECHOED_KEY = /(\bIncorrect API key provided)\s*:\s*[`'"]?[^\s`'"]*?[`'"]?(?=[.,;!?]*(?:\s|$|[`'")]))/gi;
+// when it is long and as typed when it is short: the value goes whatever its shape,
+// through its end (the last punctuation or closing quote before a space or the end
+// of the text), so a quote or dot inside a typed value does not leave its tail.
+const ECHOED_KEY = /(\bIncorrect API key provided)\s*:\s*[`'"]?\S*?[`'"]?(?=[.,;!?`'")]*(?:\s|$))/gi;
 
 /**
  * The sentence without the key fragment a provider echoed: "Incorrect API key
