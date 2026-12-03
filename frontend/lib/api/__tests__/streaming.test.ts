@@ -37,9 +37,8 @@ const {
   streamRequest,
   createStreamController,
   UploadHttpError,
-  UPLOAD_STALLED_MESSAGE,
 } = await import('../streaming');
-const { CHAT_STREAM_ERROR_MESSAGES, STREAM_ERROR_MESSAGES, StreamIdleError } = await import('../stream-errors');
+const { CHAT_STREAM_ERROR_MESSAGES, STREAM_ERROR_MESSAGES, StreamError, StreamIdleError } = await import('../stream-errors');
 const { busyMessage } = await import('../api-error');
 const { REFRESH_TOKEN_ENDPOINT } = await import('../token-refresh');
 
@@ -260,6 +259,33 @@ describe('token handshake before a stream', () => {
   });
 
   it.each([
+    ['streamRequest', (sink: ReturnType<typeof collect>) =>
+      streamRequest('/s', {}, { onChunk: vi.fn(), onComplete: vi.fn(), onError: sink.onError })],
+    ['streamSSERequest', (sink: ReturnType<typeof collect>) => streamSSERequest('/s', {}, sink)],
+    ['streamSSEUpload', (sink: ReturnType<typeof collect>) => streamSSEUpload('/s', new FormData(), sink)],
+    ['streamSSEGet', (sink: ReturnType<typeof collect>) => streamSSEGet('/s', sink)],
+  ])("%s reports a refused refresh as a session error, kind and all, in the reader's language", async (_name, start) => {
+    useAuthStore.setState({ accessToken: jwtExpiringIn(30) });
+    fetchMock.mockResolvedValueOnce(jsonResponse(401, {}));
+    const sink = collect();
+    await i18n.changeLanguage('de-DE');
+    try {
+      await start(sink);
+    } finally {
+      await i18n.changeLanguage('en-US');
+    }
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sink.errors).toHaveLength(1);
+    const [error] = sink.errors;
+    expect(error).toBeInstanceOf(StreamError);
+    expect((error as InstanceType<typeof StreamError>).kind).toBe('sessionExpired');
+    // No request went out, so there is no HTTP status: callers that read a status see none, as before.
+    expect((error as InstanceType<typeof StreamError>).status).toBeUndefined();
+    expect(error.message).toBe(deDE.apiError.stream.sessionExpired);
+  });
+
+  it.each([
     ['streamSSERequest', (sink: ReturnType<typeof collect>) => streamSSERequest('/s', {}, sink)],
     ['streamSSEUpload', (sink: ReturnType<typeof collect>) => streamSSEUpload('/s', new FormData(), sink)],
     ['streamSSEGet', (sink: ReturnType<typeof collect>) => streamSSEGet('/s', sink)],
@@ -424,7 +450,7 @@ describe('streamSSEUpload', () => {
     expect(sink.events.map((e) => e.event)).toEqual(['done']);
   });
 
-  it('fails instead of hanging when the server goes quiet mid-stream', async () => {
+  function quietUpload() {
     fetchMock.mockImplementationOnce(async (_url, init) => {
       const signal = init?.signal as AbortSignal;
       const body = new ReadableStream<Uint8Array>({
@@ -435,10 +461,28 @@ describe('streamSSEUpload', () => {
       });
       return new Response(body, { status: 200 });
     });
+  }
+
+  it('fails instead of hanging when the server goes quiet mid-stream', async () => {
+    quietUpload();
     const sink = collect();
     await streamSSEUpload('/u', form(), { ...sink, idleTimeoutMs: 30 });
     expect(sink.events).toHaveLength(1);
-    expect(sink.errors.map((e) => e.message)).toEqual([UPLOAD_STALLED_MESSAGE]);
+    expect(sink.errors.map((e) => e.message)).toEqual([
+      'PipesHub stopped responding before this upload finished. Please upload these files again.',
+    ]);
+  });
+
+  it("says the upload stalled in the reader's language", async () => {
+    quietUpload();
+    const sink = collect();
+    await i18n.changeLanguage('de-DE');
+    try {
+      await streamSSEUpload('/u', form(), { ...sink, idleTimeoutMs: 30 });
+    } finally {
+      await i18n.changeLanguage('en-US');
+    }
+    expect(sink.errors.map((e) => e.message)).toEqual([deDE.apiError.stream.uploadStalled]);
   });
 
   // Each message lands on every affected file's row in the upload tracker.
@@ -557,6 +601,19 @@ describe('streamSSEGet', () => {
     expect(sink.errors).toHaveLength(1);
     expect(sink.errors[0]).toBeInstanceOf(StreamIdleError);
     expect(sink.errors[0].message).toBe(STREAM_ERROR_MESSAGES.interrupted);
+  });
+
+  it("says an idle stream dropped in the reader's language", async () => {
+    quietAfter([sseFrame('progress', { pct: 1 })]);
+    const sink = collect();
+    await i18n.changeLanguage('de-DE');
+    try {
+      await streamSSEGet('/p', { ...sink, idleTimeoutMs: 30 });
+    } finally {
+      await i18n.changeLanguage('en-US');
+    }
+    expect(sink.errors[0]).toBeInstanceOf(StreamIdleError);
+    expect(sink.errors[0].message).toBe(deDE.apiError.stream.interrupted);
   });
 
   it('treats heartbeat comments as a live connection', async () => {

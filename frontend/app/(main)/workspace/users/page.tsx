@@ -687,11 +687,11 @@ function UsersPageContent() {
   }, [removeTarget]);
 
   // ── Row actions ────────────
-  const handleRemoveUser = useCallback(async (workspace: string) => {
+  const handleRemoveUser = useCallback(async (workspace: string, deleteData: boolean) => {
     if (!removeTarget) return;
     setIsRemoving(true);
     try {
-      await UsersApi.deleteUser(removeTarget.userId);
+      await UsersApi.deleteUser(removeTarget.userId, { deleteData });
       addToast({
         variant: 'success',
         title: t('workspace.users.actions.removeSuccess'),

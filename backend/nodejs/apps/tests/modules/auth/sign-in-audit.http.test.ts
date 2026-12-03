@@ -365,6 +365,7 @@ describe('auth audit lines (HTTP)', function () {
       record: async (a: Rec) => { if (a.activityType === 'PASSWORD CHANGED') lastPasswordChange = new Date(Date.now() + 1000); },
       latestSessionEnding: async () => sessionEnding,
       latestPasswordChange: async () => (lastPasswordChange ? { createdAt: lastPasswordChange } : null),
+      listSessionEndingSince: async () => [],
     } as any);
     sinon.stub(orgRepo, 'getOrgRepository').returns({
       isActive: async () => true,

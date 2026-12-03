@@ -1534,7 +1534,7 @@
         "failed": "Projekt konnte nicht gelöscht werden",
         "filesDeleted": "In das Projekt hochgeladene Dateien werden endgültig gelöscht.",
         "membersLoseAccess": "Alle, mit denen es geteilt ist, verlieren den Zugriff.",
-        "chatsKept": "Chats bleiben erhalten, gehören aber zu keinem Projekt mehr."
+        "chatsDeleted": "Die Chats aller Mitglieder im Projekt werden ebenfalls gelöscht."
       },
       "roles": {
         "owner": "Eigentümer",
@@ -2268,6 +2268,8 @@
         "removeUserThisOrg": "dieser Organisation",
         "removeUserErases": "Private Chats, hochgeladene Dateien, Arbeitsbereiche, Code-Sandboxes und Engine-Anmeldungen dieser Person werden gelöscht. Das lässt sich nicht rückgängig machen.",
         "removeUserSharedChats": "Chats, die die Person mit anderen geteilt hat, werden nicht gelöscht. Sie gehen an einen Admin über, damit die anderen sie behalten.",
+        "removeUserDeleteData": "Auch ihre Daten löschen",
+        "removeUserDeleteDataHint": "Wissensdatenbanken, Agenten, Vorlagen, Skills und Projekte, auf die nur diese Person zugreifen konnte, werden beim endgültigen Entfernen des Kontos gelöscht, statt an Sie überzugehen. Alles, was mit anderen geteilt wurde, geht weiterhin an einen Admin.",
         "removeButton": "Entfernen",
         "cancelButton": "Abbrechen",
         "removeSuccess": "Benutzer erfolgreich entfernt",
@@ -7678,7 +7680,17 @@
     "preconditionFailed": "Dies wurde geändert, seit Sie es geöffnet haben. Aktualisieren Sie die Seite und versuchen Sie es erneut.",
     "unsupportedMediaType": "Dieser Datei- oder Inhaltstyp wird nicht unterstützt.",
     "notImplemented": "Der Server unterstützt dies noch nicht.",
-    "uploadFailed": "Der Upload hat nicht geklappt. Bitte versuchen Sie es erneut; wenn es weiterhin fehlschlägt, wenden Sie sich an Ihren Administrator."
+    "uploadFailed": "Der Upload hat nicht geklappt. Bitte versuchen Sie es erneut; wenn es weiterhin fehlschlägt, wenden Sie sich an Ihren Administrator.",
+    "stream": {
+      "sessionExpired": "Ihre Sitzung ist abgelaufen. Melden Sie sich erneut an, um fortzufahren.",
+      "forbidden": "Sie haben keinen Zugriff darauf. Wenden Sie sich an einen Workspace-Administrator, wenn Sie ihn benötigen.",
+      "offline": "PipesHub ist nicht erreichbar. Prüfen Sie Ihre Internetverbindung und versuchen Sie es dann erneut.",
+      "interrupted": "Die Verbindung zu PipesHub ist abgebrochen, bevor der Vorgang abgeschlossen war. Bitte versuchen Sie es erneut.",
+      "unavailable": "PipesHub hat gerade Probleme. Bitte versuchen Sie es in einer Minute erneut.",
+      "chatInterrupted": "Die Antwort wurde unterbrochen, bevor sie fertig war. Klicken Sie auf „Neu generieren“ oder senden Sie Ihre Nachricht erneut.",
+      "chatUnavailable": "PipesHub konnte gerade nicht antworten. Bitte versuchen Sie es in einer Minute erneut.",
+      "uploadStalled": "PipesHub hat nicht mehr geantwortet, bevor dieser Upload abgeschlossen war. Bitte laden Sie diese Dateien erneut hoch."
+    }
   },
   "errorToast": {
     "reconnecting": "Verbindung wird wiederhergestellt …",
