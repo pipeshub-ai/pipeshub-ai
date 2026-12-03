@@ -158,6 +158,44 @@ describe('the session end the Python services read', () => {
       expect(stored.has(key)).to.equal(true)
     })
 
+    it('keeps a later time held while the earlier one is being written by a retry', async () => {
+      let mode: 'down' | 'gate' | 'after' = 'down'
+      let release: () => void = () => undefined
+      const stored = new Map<string, string>()
+      setSessionEndedReader(async (key) => stored.get(key) ?? null)
+      setSessionEndedWriter(async (key, v, expected) => {
+        if (mode === 'down') throw new Error('store down')
+        if (mode === 'gate') {
+          mode = 'after' // only the retry's write waits; a later record's write fails
+          await new Promise<void>((resolve) => { release = resolve })
+        } else {
+          throw new Error('store down')
+        }
+        if ((stored.get(key) ?? null) !== expected) return false
+        stored.set(key, v)
+        return true
+      })
+      const error = sinon.stub(Logger.prototype, 'error')
+      try {
+        const key = `${SESSION_ENDED_PREFIX}${ORG}/${USER}`
+        const first = at.getTime()
+        const later = first + 60_000
+        await markSessionsEnded([{ orgId: String(ORG), userId: String(USER) }], first)
+        expect(strandedCount()).to.equal(1)
+        mode = 'gate'
+        const retry = retryStrandedSessionEnds()
+        await new Promise((r) => setTimeout(r, 20))
+        // a newer end of the same account fails every try while the retry of the earlier one is awaited
+        await markSessionsEnded([{ orgId: String(ORG), userId: String(USER) }], later)
+        release()
+        expect(await retry).to.equal(1)
+        expect(strandedCount(), 'the later time is still held').to.equal(1)
+        expect(JSON.parse(stored.get(key) as string).at).to.equal(first)
+      } finally {
+        error.restore()
+      }
+    })
+
     it('counts a write that is under way as unsettled until it has finished', async () => {
       let release: () => void = () => undefined
       setSessionEndedReader(async () => null)

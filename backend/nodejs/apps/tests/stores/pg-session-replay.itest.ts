@@ -94,10 +94,22 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     it('leaves out an organisation removed before the window', async () => {
       const org = await world.newOrg();
       await inOrg(org, () => orgs.softDelete(org), await world.adminOf(org));
-      await stack.admin((c) => c.query("UPDATE identity.orgs SET updated_at = now() - interval '400 days' WHERE org_id = $1", [org]));
+      await stack.admin((c) => c.query("UPDATE identity.orgs SET updated_at = now() - interval '400 days', deleted_at = now() - interval '400 days' WHERE org_id = $1", [org]));
       kv.clear();
       await replaySessionEnds(WINDOW, deps);
       expect(keysOf(org)).to.deep.equal([]);
+    });
+
+    it('leaves out an organisation that was erased (its records go with the erase)', async () => {
+      const org = await world.newOrg();
+      await inOrg(org, () => orgs.softDelete(org), await world.adminOf(org));
+      await stack.admin((c) =>
+        c.query("UPDATE identity.orgs SET erase = jsonb_build_object('erasedAt', 1) WHERE org_id = $1", [org]),
+      );
+      kv.clear();
+      await replaySessionEnds(WINDOW, deps);
+      expect(keysOf(org)).to.deep.equal([]);
+      expect((await deps.identity.orgsForSessionEnds(new Date(0))).map((r) => r.orgId)).to.not.include(org);
     });
 
     it('the list of organisations returns ids, the removed flag and time only, for every live organisation', async () => {

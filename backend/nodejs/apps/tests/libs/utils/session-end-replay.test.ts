@@ -906,6 +906,50 @@ describe('session-end records rewritten at start-up', () => {
       expect(await refreshReplayRunning(first.instance)).to.equal(false);
     });
 
+    it('writes no renewal once the run has finished or given up', async () => {
+      let tick = T;
+      setSessionClockSource(async () => (tick += 1_000));
+      const stateWrites: unknown[] = [];
+      setSessionEndedWriter(async (key, value, expected) => {
+        if (key !== REPLAY_STATE_KEY) throw new TypeError('down');
+        if ((store.get(key) ?? null) !== expected) return false;
+        store.set(key, value);
+        stateWrites.push(JSON.parse(value));
+        return true;
+      });
+      const error = sinon.stub(Logger.prototype, 'error');
+      const deps = fakes({
+        orgs: [{ orgId: A, removedAt: null }],
+        activities: {
+          [A]: [
+            {
+              userId: U1,
+              activityType: 'LOGOUT',
+              createdAt: new Date(T - 1_000),
+            },
+          ],
+        },
+      });
+      await startSessionEndReplay({
+        windowMs: WINDOW,
+        deps,
+        pollMs: 5,
+        refreshMs: 10,
+        delaysMs: [],
+        doneWaitMs: 60,
+        recheckMs: 5,
+      });
+      error.restore();
+      clearStrandedSessionEnds();
+      const after = stateWrites.length;
+      const last = state();
+      await new Promise((r) => setTimeout(r, 120));
+      expect(stateWrites.length, 'nothing written after the run ended').to.equal(
+        after,
+      );
+      expect(state()).to.deep.equal(last);
+    });
+
     it('gives up leaving a later running in place when it does not finish in time', async () => {
       const error = sinon.stub(Logger.prototype, 'error');
       store.set(
