@@ -3542,10 +3542,13 @@ def service_agent(stack: Any, journeys: list[Json]) -> Iterator[None]:
         yield
     finally:
         SERVICE_AGENT.clear()
-        if key:
-            stack.api.request("DELETE", f"/api/v1/agents/{key}")
-        if account:
-            stack.api.request("DELETE", f"{SERVICE_ACCOUNTS}/{account}")
+        try:
+            if key:
+                stack.api.request("DELETE", f"/api/v1/agents/{key}")
+        finally:
+            # A failed agent delete must not leave the run's service account in the test organization.
+            if account:
+                stack.api.request("DELETE", f"{SERVICE_ACCOUNTS}/{account}")
 
 
 def share_collection(stack: Any, kb_id: str, user_id: str, wait_s: float = 60) -> None:
