@@ -91,14 +91,17 @@ _FIRST_USE_FIELDS = ("_key", "virtualRecordId", "contentRev", "connectorId", "co
 
 
 def _connector_ids(context: EntityAccessContext, query: RecordQuery) -> list[str]:
-    """As ``connector_scope``: a record group the user cannot reach lists only
-    app-level connectors' records, where app access alone grants them."""
+    """As ``connector_scope``, per condition: a record group the user cannot reach
+    lists only app-level connectors' records, where app access alone grants them.
+    The groups of one container condition are alternatives (their connectors add
+    up); every condition must hold (theirs intersect)."""
     pushed = pushdown(query)
-    groups_named = [e["id"] for e in pushed.get("entities", []) if e["type"] == RECORD_GROUP_ENTITY_TYPE]
-    groups_named += [g for named in pushed.get("containers", []) for g in named]
-    if any(g not in context.record_group_ids for g in groups_named):
-        return sorted(context.app_level_app_ids)
-    return sorted(context.app_ids)
+    clauses = [[e["id"]] for e in pushed.get("entities", []) if e["type"] == RECORD_GROUP_ENTITY_TYPE]
+    clauses += [list(named) for named in pushed.get("containers", [])]
+    connectors = set(context.app_ids)
+    for groups in clauses:
+        connectors &= {c for g in groups for c in context.connector_scope(RECORD_GROUP_ENTITY_TYPE, g)}
+    return sorted(connectors)
 
 
 async def run_record_query(
