@@ -1013,7 +1013,6 @@ export function KbListView({
     // display: contents keeps the header and body as the parent's flex children while the
     // column-width variables reach every cell inside.
     <div style={{ display: 'contents', ...columnWidthStyle }}>
-      {extraColumns?.host ?? null}
       {/* The table holds only its rows; the loading status and the pager sit outside it. */}
       <div role="table" style={{ display: 'contents' }}>
       {/* Table Header */}

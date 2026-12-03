@@ -1,0 +1,88 @@
+"""A function the table check allows by name must run as the built-in: the PostgreSQL path asks the database."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.utils.sql_table_guard import SqlTableGuard
+from app.utils.sql_tables import called_function_names
+
+
+class _Limiting(SqlTableGuard):
+    active = True
+
+
+def test_the_allowed_calls_are_listed_by_name() -> None:
+    names = called_function_names("SELECT lower(a), count(*), age(a), public.f(1), ts_stat('x') FROM t", "postgres")
+    assert names == ("age", "count", "lower")
+
+
+def test_a_text_that_is_not_read_lists_nothing() -> None:
+    assert called_function_names("SELECT 1 -- ;SELECT 2\\n", "postgres") == ()
+    assert called_function_names("SELECT lower(a) FROM t", "oracle") == ()
+
+
+def _client(probe_rows: list | Exception) -> MagicMock:
+    client = MagicMock()
+    client.resize_pool = MagicMock()
+    client.connect = AsyncMock()
+    client.close = AsyncMock()
+    client.get_connection_info.return_value = {"host": "h", "port": 5432, "database": "d", "user": "u"}
+
+    async def run(statement: str, **_kwargs: object) -> tuple[list[str], list[tuple]]:
+        if "pg_proc" in statement:
+            if isinstance(probe_rows, Exception):
+                raise probe_rows
+            return ["?column?"], probe_rows  # type: ignore[return-value]
+        return ["a"], [("x",)]
+
+    client.execute_query_raw = AsyncMock(side_effect=run)
+    return client
+
+
+async def _run(client: MagicMock, guard: SqlTableGuard, query: str = "SELECT lower(a) FROM t") -> dict:
+    from app.utils.execute_query import _execute_postgres_query
+
+    builder = MagicMock()
+    builder.get_client.return_value = client
+    with patch(
+        "app.sources.client.postgres.postgres.PostgreSQLClientBuilder.build_from_services",
+        new_callable=AsyncMock, return_value=builder,
+    ), patch("app.utils.sql_table_guard.get_sql_table_guard", return_value=guard):
+        return await _execute_postgres_query(query, MagicMock(), "conn-1")
+
+
+async def test_a_same_named_function_in_a_searched_schema_refuses_the_query() -> None:
+    client = _client([(1,)])
+    result = await _run(client, _Limiting())
+    assert result["ok"] is False
+    assert "same-named function" in result["error"]
+    statements = [c.args[0] for c in client.execute_query_raw.await_args_list]
+    assert len(statements) == 1 and "'lower'" in statements[0]
+
+
+async def test_a_database_without_one_runs_the_query() -> None:
+    result = await _run(_client([]), _Limiting())
+    assert result["ok"] is True
+
+
+async def test_a_failed_check_refuses_the_query() -> None:
+    result = await _run(_client(RuntimeError("boom")), _Limiting())
+    assert result["ok"] is False
+
+
+@pytest.mark.parametrize("query", ["SELECT a FROM t", "SELECT public.lower(a) FROM t"])
+async def test_a_query_with_no_allowed_call_by_name_is_not_probed(query: str) -> None:
+    client = _client([(1,)])
+    result = await _run(client, _Limiting(), query)
+    assert result["ok"] is True
+    assert all("pg_proc" not in c.args[0] for c in client.execute_query_raw.await_args_list)
+
+
+async def test_the_default_guard_costs_nothing() -> None:
+    client = _client([(1,)])
+    result = await _run(client, SqlTableGuard())
+    assert result["ok"] is True
+    assert client.execute_query_raw.await_count == 1

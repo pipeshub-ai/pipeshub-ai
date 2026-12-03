@@ -498,7 +498,6 @@ export function KbGridView({
     hasCollectionContext || !needsCollectionContext(item, action);
   return (
     <Flex direction="column" style={{ flex: 1, minHeight: 0 }}>
-      {extraColumns?.host ?? null}
       {/* Grid content area */}
       <Box
         className="no-scrollbar"

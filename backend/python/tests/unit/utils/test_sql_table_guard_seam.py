@@ -23,7 +23,7 @@ class _Recorder(SqlTableGuard):
         self.refusal = refusal
         self.calls: list[dict] = []
 
-    async def check(self, **kwargs) -> str | None:  # noqa: ANN003
+    async def check(self, **kwargs) -> str | None:
         self.calls.append(kwargs)
         return self.refusal
 
@@ -72,7 +72,9 @@ async def test_an_inactive_guard_is_never_called() -> None:
 
 
 class TestTheToolCallsTheGuard:
-    async def _invoke(self, guard: SqlTableGuard) -> tuple[dict, AsyncMock]:
+    async def _invoke(
+        self, guard: SqlTableGuard, query: str = "SELECT * FROM t", source_name: str = "PostgreSQL",
+    ) -> tuple[dict, AsyncMock]:
         from app.utils.execute_query import create_execute_query_tool
 
         impl = AsyncMock(return_value={"ok": True, "markdown_result": "|x|", "row_count": 1, "column_count": 1,
@@ -82,7 +84,7 @@ class TestTheToolCallsTheGuard:
                 patch("app.modules.agents.sql_extension.get_sql_extension") as extension:
             extension.return_value.keep_query_result = AsyncMock()
             tool = create_execute_query_tool(config_service=MagicMock(), **_reachable())
-            result = await tool.ainvoke({"query": "SELECT * FROM t", "source_name": "PostgreSQL", "connector_id": "conn-1"})
+            result = await tool.ainvoke({"query": query, "source_name": source_name, "connector_id": "conn-1"})
         return result, impl
 
     async def test_the_default_changes_nothing(self) -> None:
@@ -103,3 +105,14 @@ class TestTheToolCallsTheGuard:
         result, impl = await self._invoke(_Recorder(refusal))
         assert result == {"ok": False, "error": refusal}
         impl.assert_not_awaited()
+
+    async def test_the_guard_reads_the_statement_the_postgres_path_runs(self) -> None:
+        # The PostgreSQL path runs only the final ';'-separated statement of the text, so that is what is checked.
+        guard = _Recorder()
+        await self._invoke(guard, query="SELECT 1 -- ;SELECT amount FROM hr.salaries")
+        assert guard.calls[0]["query"] == "SELECT amount FROM hr.salaries"
+
+    async def test_other_dialects_are_checked_as_written(self) -> None:
+        guard = _Recorder()
+        await self._invoke(guard, query="SELECT 1 -- ;SELECT amount FROM hr.salaries", source_name="MariaDB")
+        assert guard.calls[0]["query"] == "SELECT 1 -- ;SELECT amount FROM hr.salaries"

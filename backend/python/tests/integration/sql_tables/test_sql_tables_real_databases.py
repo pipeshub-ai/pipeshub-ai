@@ -11,6 +11,7 @@ Needs ``SQLDB_PG_DSN`` (``postgresql://user:password@host:port/db``) and ``SQLDB
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 
 import pytest
@@ -60,7 +61,9 @@ def _check(label: str, source: str, query: str, rows: list[tuple] | None) -> Non
     parsed = parse_query_tables(query, source)
     if leaked:
         # The database read the table: the parser must have said so, or must not have read the text.
-        assert parsed is None or any(t.name == "salaries" for t in parsed.tables), (
+        assert parsed is None or any(
+            t.name.lower() == "salaries" and (t.schema or "").lower() == "hr" for t in parsed.tables
+        ), (
             f"{source} {label}: the database read hr.salaries and the guard saw {parsed}"
         )
 
@@ -132,10 +135,8 @@ def test_mariadb_runs_what_the_guard_read() -> None:
             except Exception:
                 rows = None
             finally:
-                try:
+                with contextlib.suppress(Exception):
                     cur.execute("COMMIT")
-                except Exception:
-                    pass
             results.append((label, query, rows))
         cur.execute("DROP DATABASE hr")
     finally:

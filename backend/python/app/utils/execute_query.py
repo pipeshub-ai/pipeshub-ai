@@ -369,6 +369,34 @@ def _results_to_markdown(columns: List[str], rows: List[tuple]) -> str:
     return result
 
 
+async def _calls_resolve_to_other_functions(client: Any, statement: str) -> bool:
+    """Whether a function ``statement`` calls by name could resolve to something other than the built-in.
+
+    Only when the installed table guard limits tables: it allows plain functions by name, and PostgreSQL resolves an
+    unqualified call through ``search_path``, so a database that holds a function of the same name in a schema on
+    that path (``lower(integer)``...) would run it instead. Fails closed: a failed check counts as a yes."""
+    from app.utils.sql_table_guard import get_sql_table_guard
+    from app.utils.sql_tables import called_function_names
+
+    if not get_sql_table_guard().active:
+        return False
+    names = [n for n in called_function_names(statement, "postgres") if re.fullmatch(r"[a-z_][a-z0-9_]*", n)]
+    if not names:
+        return False
+    listed = ", ".join("'" + n + "'" for n in names)
+    probe = (
+        "SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+        f"WHERE p.proname IN ({listed}) AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+        "AND n.nspname = ANY (current_schemas(false)) LIMIT 1"
+    )
+    try:
+        _columns, rows = await client.execute_query_raw(probe, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=1)
+    except Exception:
+        logger.warning("🔍 [_execute_postgres_query] The function check failed; refusing the query", exc_info=True)
+        return True
+    return bool(rows)
+
+
 async def _execute_postgres_query(
     query: str,
     config_service: "ConfigurationService",
@@ -419,6 +447,11 @@ async def _execute_postgres_query(
             )
         await client.connect()
         try:
+            if await _calls_resolve_to_other_functions(client, query_to_execute):
+                return {
+                    "ok": False,
+                    "error": "PostgreSQL query refused: a function it calls has a same-named function in the database that is not the built-in one.",
+                }
             columns, rows = await client.execute_query_raw(
                 query_to_execute, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=SQL_MAX_ROWS + 1
             )
@@ -914,9 +947,11 @@ def create_execute_query_tool(
             from app.utils.sql_table_guard import refuse_unlisted_tables
 
             # The installed guard may limit which tables this person's queries read (the default allows all).
+            # It reads the statement that will run: the PostgreSQL path keeps only the final statement of the text.
+            source_type = _detect_source_type(source_name)
             refusal = await refuse_unlisted_tables(
-                query=query,
-                source_type=_detect_source_type(source_name),
+                query=_last_sql_statement(query) if source_type == "postgres" else query,
+                source_type=source_type,
                 graph_provider=graph_provider,
                 org_id=org_id or "",
                 user_id=user_id or "",

@@ -108,7 +108,26 @@ def _name_of(part: object) -> str | None:
     return part.name if isinstance(part, exp.Identifier) else None
 
 
-def _visible_ctes(table: object) -> set[str]:
+def _identifier_key(identifier: object, source_type: str) -> str | None:
+    """What a name means to the database: an unquoted name is folded the way the dialect folds it (lower case in
+    PostgreSQL, upper case in Snowflake), a quoted name keeps its case. MariaDB table names may be case sensitive,
+    so there a name matches only itself. ``None`` for anything that is not a plain identifier."""
+    from sqlglot import exp
+
+    if not isinstance(identifier, exp.Identifier) or not isinstance(identifier.this, str):
+        return None
+    name = identifier.this
+    if identifier.args.get("quoted") or source_type == "mariadb":
+        return name
+    return name.upper() if source_type == "snowflake" else name.lower()
+
+
+def _cte_keys(ctes: list, source_type: str) -> set[str]:
+    keys = (_identifier_key(getattr(c.args.get("alias"), "this", None), source_type) for c in ctes)
+    return {k for k in keys if k is not None}
+
+
+def _visible_ctes(table: object, source_type: str) -> set[str]:
     """The ``WITH`` query names a reference can see, from where it stands: outer ``WITH`` clauses (all their
     queries when the reference is in the body they belong to, only the earlier ones when it is inside one of
     them, and the query itself only for ``RECURSIVE``)."""
@@ -122,11 +141,11 @@ def _visible_ctes(table: object) -> set[str]:
             ctes = parent.expressions
             position = ctes.index(node) if node in ctes else len(ctes)
             upto = position + 1 if parent.args.get("recursive") else position
-            names.update(c.alias_or_name.lower() for c in ctes[:upto])
+            names.update(_cte_keys(ctes[:upto], source_type))
         else:
             with_clause = parent.args.get("with") if hasattr(parent, "args") else None
             if isinstance(with_clause, exp.With) and node is not with_clause:
-                names.update(c.alias_or_name.lower() for c in with_clause.expressions)
+                names.update(_cte_keys(with_clause.expressions, source_type))
         node = parent
     return names
 
@@ -199,6 +218,31 @@ def lexes_unambiguously(query: str, source_type: str) -> bool:
     return True
 
 
+def called_function_names(query: str, source_type: str) -> tuple[str, ...]:
+    """The lower-case names of the unqualified function calls ``query`` makes that the allow-list accepts by name
+    (``lower``, ``count``...). A database resolves such a call through its own search path, so a caller that must
+    run only the built-in functions asks the database whether another function of that name is reachable.
+    Empty when the query is not read (``parse_query_tables`` is ``None``)."""
+    import sqlglot
+    from sqlglot import exp
+    from sqlglot.errors import SqlglotError
+
+    dialect = _DIALECTS.get(source_type)
+    if dialect is None or not isinstance(query, str) or not lexes_unambiguously(query, source_type):
+        return ()
+    try:
+        statements = [s for s in sqlglot.parse(query, read=dialect) if s is not None]
+    except (SqlglotError, RecursionError):
+        return ()
+    names = {
+        _function_label(f).lower()
+        for tree in statements
+        for f in tree.find_all(exp.Func)
+        if _refused_function(f) is None
+    }
+    return tuple(sorted(names))
+
+
 def parse_query_tables(query: str, source_type: str) -> ParsedQuery | None:
     """The tables and table-reading functions of ``query``, or ``None`` when it cannot be resolved (a text the
     databases and the parser could read differently counts as not resolved: see ``lexes_unambiguously``)."""
@@ -236,15 +280,13 @@ def parse_query_tables(query: str, source_type: str) -> ParsedQuery | None:
                 return None
             if any(n is not None and n.lower() in _SYSTEM_SCHEMAS for n in (schema_name, catalog_name)):
                 functions.append(f"{catalog_name + '.' if catalog_name else ''}{schema_name or ''}.{this.name}")
-            if schema is None and catalog is None and this.name.lower() in _visible_ctes(table):
-                continue
+            if schema is None and catalog is None and _identifier_key(this, source_type) in _visible_ctes(table, source_type):
+                continue  # a name of a ``WITH`` query in scope, by the database's own rules for names
             tables.append(TableName(name=this.name, schema=schema_name, catalog=catalog_name))
         # Row sources that are not ``Table`` nodes: Snowflake's ``TABLE(...)`` reads its argument as a relation
         # (a table name, ``RESULT_SCAN``, ``INFORMATION_SCHEMA.QUERY_HISTORY()``), so only a plain table function
         # may sit inside it.
-        for source in tree.find_all(exp.TableFromRows):
-            if not isinstance(source.this, table_functions):
-                functions.append("TABLE")
+        functions.extend("TABLE" for source in tree.find_all(exp.TableFromRows) if not isinstance(source.this, table_functions))
         for function in tree.find_all(exp.Func):
             refused = _refused_function(function)
             if refused:
