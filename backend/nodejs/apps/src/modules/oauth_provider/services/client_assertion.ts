@@ -1,6 +1,8 @@
-import { createPublicKey, KeyObject } from 'crypto';
+import { createHash, createPublicKey, KeyObject } from 'crypto';
 import jwt from 'jsonwebtoken';
 import { InvalidClientError } from '../../../libs/errors/oauth.errors';
+import { ICacheService } from '../../../libs/services/cache/cacheService.interface';
+import { withTimeout } from '../../../libs/services/cache/fail-fast-cache';
 import {
   CLIENT_ASSERTION_ALGORITHMS,
   ClientMetadataDocument,
@@ -38,19 +40,39 @@ interface CachedJwks {
 }
 const jwksCache = new Map<string, CachedJwks>();
 
-// Assertion ids already spent, by client, until they expire. shortcut: per process, so with several
-// backend replicas an assertion could be replayed once on each; it is still bound to the client's
-// own code (with PKCE) or refresh token, which are single-use across replicas.
+// Assertion ids already spent, by client, until they expire, in this process: a cheap first check,
+// and the only one when no shared store is set.
 const seenAssertions = new Map<string, Map<string, number>>();
 let seenCount = 0;
 let nextSweepS = 0;
 
-/** Tests start each case from empty caches. */
+// The store every replica records spent ids in (Redis, or PostgreSQL's cache table), so an assertion
+// spent on one replica is refused on the others.
+let sharedReplayStore: ICacheService | undefined;
+const REPLAY_STORE_NAMESPACE = 'oauth:client-assertion';
+// A hung store must not hold the token request for long.
+const REPLAY_STORE_TIMEOUT_MS = 1_000;
+
+/**
+ * The shared replay store could not answer. Its answer is needed to accept the assertion, so the
+ * request fails (503, the client retries) rather than skip the check and allow a replay.
+ */
+export class ClientAssertionReplayStoreError extends Error {}
+
+/** Set once at boot, with the cache every replica shares. */
+export function useClientAssertionReplayStore(
+  store: ICacheService | undefined,
+): void {
+  sharedReplayStore = store;
+}
+
+/** Tests start each case from empty caches and no shared store. */
 export function resetClientAssertionState(): void {
   jwksCache.clear();
   seenAssertions.clear();
   seenCount = 0;
   nextSweepS = 0;
+  sharedReplayStore = undefined;
 }
 
 /** The client a `client_assertion` names, read without verifying it, to find the client when the request carries no `client_id`. */
@@ -144,10 +166,41 @@ export async function verifyClientAssertion(
   if (typeof payload.jti !== 'string' || payload.jti === '') {
     throw new InvalidClientError('client_assertion must have a jti');
   }
-  spend(doc.client_id, payload.jti, payload.exp + CLOCK_TOLERANCE_S, nowS);
+  const untilS = payload.exp + CLOCK_TOLERANCE_S;
+  spendLocally(doc.client_id, payload.jti, untilS, nowS);
+  await spendShared(doc.client_id, payload.jti, untilS - nowS);
 }
 
-function spend(
+/** Records the id in the shared store, atomically: of two replicas given the same assertion, one wins. */
+async function spendShared(
+  clientId: string,
+  jti: string,
+  ttlS: number,
+): Promise<void> {
+  const store = sharedReplayStore;
+  if (store === undefined) return;
+  // Hashed: a client id is a URL and a jti any string; the key needs neither's length or characters.
+  const key = createHash('sha256').update(`${clientId}\n${jti}`).digest('hex');
+  let saved: boolean;
+  try {
+    saved = await withTimeout(
+      store.setIfAbsent(key, 1, {
+        namespace: REPLAY_STORE_NAMESPACE,
+        ttl: Math.max(1, ttlS),
+      }),
+      REPLAY_STORE_TIMEOUT_MS,
+    );
+  } catch (error) {
+    throw new ClientAssertionReplayStoreError(
+      `Could not record the client_assertion id: ${(error as Error).message}`,
+    );
+  }
+  if (!saved) {
+    throw new InvalidClientError('client_assertion has already been used');
+  }
+}
+
+function spendLocally(
   clientId: string,
   jti: string,
   untilS: number,

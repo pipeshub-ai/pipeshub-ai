@@ -57,7 +57,10 @@ import {
   ClientMetadataUnavailableError,
   isClientIdMetadataUrl,
 } from '../services/client_metadata_document';
-import { clientIdOfAssertion } from '../services/client_assertion';
+import {
+  ClientAssertionReplayStoreError,
+  clientIdOfAssertion,
+} from '../services/client_assertion';
 import { OAuthDeviceService } from '../services/oauth.device.service';
 import { AgentRegistrationService } from '../services/agent-registration.service';
 import {
@@ -1115,8 +1118,12 @@ export class OAuthProviderController {
 
   /** Answers a failed RFC 6749 endpoint: a refusal with its code, anything else as our failure. */
   private answerFailure(res: Response, error: unknown): void {
-    // The client's host being down is not the client's credentials being wrong: retry, keep the tokens.
-    if (error instanceof ClientMetadataUnavailableError) {
+    // The client's host, or our replay store, being down is not the client's credentials being
+    // wrong: retry, keep the tokens.
+    if (
+      error instanceof ClientMetadataUnavailableError ||
+      error instanceof ClientAssertionReplayStoreError
+    ) {
       answerOAuthServerFailure(this.logger, res, error, 503);
       return;
     }

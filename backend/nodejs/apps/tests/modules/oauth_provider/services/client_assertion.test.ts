@@ -5,10 +5,14 @@ import jwt from 'jsonwebtoken'
 import sinon from 'sinon'
 import {
   CLIENT_ASSERTION_TYPE,
+  ClientAssertionReplayStoreError,
   clientIdOfAssertion,
   resetClientAssertionState,
+  useClientAssertionReplayStore,
   verifyClientAssertion,
 } from '../../../../src/modules/oauth_provider/services/client_assertion'
+import { InProcessCacheService } from '../../../../src/libs/services/redis.service'
+import type { ICacheService } from '../../../../src/libs/services/cache/cacheService.interface'
 import {
   ClientMetadataDocument,
   ClientMetadataUnavailableError,
@@ -141,6 +145,47 @@ describe('client_assertion (private_key_jwt for metadata document clients)', () 
     await verifyClientAssertion(doc, request(assertion), AUDIENCES)
     const err = await rejection(verifyClientAssertion(doc, request(assertion), AUDIENCES))
     expect(err.message).to.include('already been used')
+  })
+
+  describe('the replay store shared by replicas', () => {
+    // Another replica: its own process state, the same shared store.
+    const onAnotherReplica = (store: ICacheService) => {
+      resetClientAssertionState()
+      useClientAssertionReplayStore(store)
+    }
+
+    it('refuses on one replica an assertion spent on another', async () => {
+      const shared = new InProcessCacheService()
+      useClientAssertionReplayStore(shared)
+      const assertion = sign()
+      await verifyClientAssertion(doc, request(assertion), AUDIENCES)
+      onAnotherReplica(shared)
+      const err = await rejection(verifyClientAssertion(doc, request(assertion), AUDIENCES))
+      expect(err).to.be.instanceOf(InvalidClientError)
+      expect(err.message).to.include('already been used')
+      // A fresh assertion from the same client is still accepted there.
+      await verifyClientAssertion(doc, request(sign()), AUDIENCES)
+    })
+
+    it('keeps the id as long as the assertion lives, plus the clock tolerance', async () => {
+      const shared = new InProcessCacheService()
+      const setIfAbsent = sinon.spy(shared, 'setIfAbsent')
+      useClientAssertionReplayStore(shared)
+      const now = Math.floor(Date.now() / 1000)
+      await verifyClientAssertion(doc, request(sign({ iat: now, exp: now + 300 })), AUDIENCES)
+      const options = setIfAbsent.firstCall.args[2]
+      expect(options?.namespace).to.equal('oauth:client-assertion')
+      expect(options?.ttl).to.be.within(359, 361)
+    })
+
+    it('fails closed, as a store failure, when the store cannot answer', async () => {
+      const broken = new InProcessCacheService()
+      sinon.stub(broken, 'setIfAbsent').rejects(new Error('connection lost'))
+      useClientAssertionReplayStore(broken)
+      const err = await rejection(verifyClientAssertion(doc, request(sign()), AUDIENCES))
+      expect(err).to.be.instanceOf(ClientAssertionReplayStoreError)
+      expect(err).not.to.be.instanceOf(InvalidClientError)
+    })
   })
 
   it('refuses a request without the jwt-bearer assertion type', async () => {
