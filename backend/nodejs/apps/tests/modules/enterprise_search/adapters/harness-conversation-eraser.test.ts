@@ -21,9 +21,12 @@ const citationId = (n: number) =>
 describe('HarnessConversationEraser', () => {
   afterEach(() => sinon.restore());
 
-  const stubWorld = (messages: unknown[], closures = 0) => {
+  // `inUse`: the messages of other conversations that cite this one's citations (the citation in-use check).
+  const stubWorld = (messages: unknown[], closures = 0, inUse: unknown[] = []) => {
     const read = sinon.stub().returns({ lean: sinon.stub().resolves(messages) });
-    const find = sinon.stub(ChatSessionMessage, 'find').returns({ read } as never);
+    const find = sinon
+      .stub(ChatSessionMessage, 'find')
+      .returns({ read, lean: sinon.stub().resolves(inUse) } as never);
     const citations = sinon
       .stub(Citation, 'deleteMany')
       .callsFake(((filter: { _id: { $in: unknown[] } }) =>
@@ -98,6 +101,8 @@ describe('HarnessConversationEraser', () => {
       expect(String(filter.orgId)).to.equal(ORG);
       expect(options).to.deep.equal(MAJORITY);
     }
+    // A restore that raced the erasure keeps its session row.
+    expect((world.removeSession.firstCall.args[0] as unknown as Record<string, unknown>).isDeleted).to.equal(true);
     // CLEANUP-3: a scheduled run's inbox notice links to the conversation by id.
     const [noticeFilter, noticeOptions] = world.notices.firstCall.args as unknown as [
       { orgId: Types.ObjectId; 'payload.conversationId': string },
@@ -139,9 +144,24 @@ describe('HarnessConversationEraser', () => {
     expect(world.citations.callCount).to.equal(3);
     const sizes = world.citations
       .getCalls()
-      .map((call) => (call.args[0] as { _id: { $in: unknown[] } })._id.$in.length);
+      .map((call) => (call.args[0] as unknown as { _id: { $in: unknown[] } })._id.$in.length);
     expect(sizes).to.deep.equal([1_000, 1_000, 1]);
     expect(counts.citations).to.equal(2_001);
+  });
+
+  it('keeps a citation another conversation still cites', async () => {
+    const shared = citationId(1);
+    const world = stubWorld(
+      [{ citations: [{ citationId: shared }, { citationId: citationId(2) }] }],
+      0,
+      [{ citations: [{ citationId: shared }] }],
+    );
+
+    const counts = await new HarnessConversationEraser(new FakeChatAttachments()).erase(ORG, SESSION);
+
+    const [filter] = world.citations.firstCall.args as unknown as [{ _id: { $in: unknown[] } }];
+    expect(filter._id.$in.map(String)).to.deep.equal([String(citationId(2))]);
+    expect(counts.citations).to.equal(1);
   });
 
   it('issues no citation delete when the messages cite nothing', async () => {

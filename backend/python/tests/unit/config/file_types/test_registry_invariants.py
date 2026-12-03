@@ -90,7 +90,9 @@ def test_the_import_time_checks_pass() -> None:
 def test_the_registry_version_is_the_one_that_made_the_newest_type_indexable() -> None:
     """A type made indexable or routed under a new version bumps REGISTRY_VERSION: the file-type
     re-queue runs once per version, and is what takes back the records the gate refused before."""
-    assert max(max(ft.since, ft.route_since) for ft in _TYPES) == file_types.REGISTRY_VERSION
+    assert max(*(max(ft.since, ft.route_since) for ft in _TYPES), *file_types.EXTENSION_ADDED_IN.values()) == file_types.REGISTRY_VERSION
+    for ext in file_types.EXTENSION_ADDED_IN:
+        assert any(ext in ft.extensions for ft in _TYPES), ext
 
 
 def test_an_indexable_type_has_a_registered_parser_and_a_route() -> None:
@@ -133,6 +135,7 @@ def test_only_the_repository_text_types_are_offered_to_repositories_alone() -> N
     assert repository == {
         "vue", "svelte", "pl", "pm", "r", "ex", "exs", "erl", "hs", "clj", "cljs", "zsh", "fish", "ps1",
         "scss", "sass", "less", "proto", "graphql", "gql", "tf", "tfvars", "css", "sql",
+        "objc", "objcpp", "gn", "mojom", "idl", "pdl", "grdp",
     }
     for ft in _TYPES:
         if ft.filter is FilterRole.OFFER_REPOSITORY:
@@ -205,3 +208,25 @@ def test_the_import_time_checks_catch_a_type_offered_to_repositories_that_is_not
     for broken in (indexable, not_repository):
         monkeypatch.setattr(file_types, "FILE_TYPES", (*_TYPES, broken))
         assert list(file_types._problems()) == [f"{broken.key}: offered to repositories, but not a repository-only type"]
+
+
+def test_every_extension_the_gate_now_accepts_that_the_first_gate_refused_and_this_version_added_is_in_the_requeue_scope() -> None:
+    """Every (extension, record type, mime) the first gate refused and today's accepts, for the types this version added."""
+    from app.migrations.file_type_requeue import gate_v1
+
+    scope = file_types.requeue_extensions_since(4)
+    assert scope is not None
+    changed = set()
+    for ft in _TYPES:
+        for ext in ft.extensions:
+            if not (ft.code_language or ext == "markdown"):
+                continue
+            for mime in ("unknown", "text/plain", "application/octet-stream"):
+                for code in (False, True):
+                    name = f"f.{ext}"
+                    if gate_v1.supported(extension=ext, mime=mime, record_name=name, is_code_file=code) is False and \
+                            file_types.gate_decision(mime=mime, extension=ext, record_name=name, is_code_file=code,
+                                                     code_file_extension=ext if code else None).supported:
+                        changed.add(ext)
+    assert {"markdown", "mojom", "pdl", "grdp"} <= changed
+    assert changed <= scope, sorted(changed - scope)

@@ -62,6 +62,33 @@ describe('Connector routes over HTTP', () => {
       })
     }
 
+    // A-11: a 2xx without a usable body is relayed, not turned into "not found".
+    it('relays an empty 204 from the connector service as 204', async () => {
+      h.backend.on('POST', '/api/v1/connectors/vector-store/cleanup', { status: 204, raw: '' })
+
+      const r = await call(h, 'POST', '/vector-store/cleanup', sessionToken(h, admin))
+
+      expect(r.status).to.equal(204)
+      expect(r.body).to.deep.equal({})
+    })
+
+    it('relays a JSON `false` from the connector service as 200 false', async () => {
+      h.backend.on('POST', '/api/v1/connectors/vector-store/cleanup', { status: 200, body: false })
+
+      const r = await call(h, 'POST', '/vector-store/cleanup', sessionToken(h, admin))
+
+      expect(r.status).to.equal(200)
+      expect(r.body).to.equal(false)
+    })
+
+    it('still answers 404 for a 200 whose JSON is null', async () => {
+      h.backend.on('POST', '/api/v1/connectors/vector-store/cleanup', { status: 200, body: null })
+
+      const r = await call(h, 'POST', '/vector-store/cleanup', sessionToken(h, admin))
+
+      expect(r.status).to.equal(404)
+    })
+
     it('refuses an admin OAuth app token that lacks the connector:sync scope', async () => {
       const r = await call(h, 'POST', '/vector-store/cleanup', oauthToken(h, admin, 'connector:read'))
 
