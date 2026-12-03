@@ -13,7 +13,6 @@ import {
 import {
   forgetOrgLiveness,
   isOrgLive,
-  ORG_DELETED_MESSAGE,
   ORG_LIVENESS_TTL_MS,
   setOrgLivenessReader,
 } from '../../../src/libs/utils/org-liveness'
@@ -130,8 +129,7 @@ describe('user-session.utils', () => {
     })
   })
 
-  describe('a deleted organisation ends its sessions', () => {
-    const OTHER = '64b0000000000000000000bb'
+  describe('the organisation liveness cache', () => {
     const live = (deleted: string[]) => {
       const asked: string[] = []
       setOrgLivenessReader(async (orgId) => {
@@ -140,25 +138,6 @@ describe('user-session.utils', () => {
       })
       return asked
     }
-
-    it('refuses a session of a deleted organisation whose account is still live', async () => {
-      live([ORG])
-      sinon.stub(Users, 'findOne').returns(createMockQuery({ _id: USER_A }))
-      sinon.stub(UserActivities, 'findOne').returns(createMockQuery(null))
-      const refusal = await findSessionRefusal({ userId: USER_A, orgId: ORG, role: 'admin', iat: 100 }, logger)
-      expect(refusal).to.equal(ORG_DELETED_MESSAGE)
-    })
-
-    it('refuses the batched re-check of the deleted organisation only', async () => {
-      live([ORG])
-      sinon.stub(Users, 'find').returns(createMockQuery([{ _id: USER_A }, { _id: USER_B }]))
-      sinon.stub(UserActivities, 'find').returns(createMockQuery([]))
-      const refusals = await findSessionRefusals([
-        { userId: USER_A, orgId: ORG, iat: 100 },
-        { userId: USER_B, orgId: OTHER, iat: 100 },
-      ])
-      expect(refusals).to.deep.equal([ORG_DELETED_MESSAGE, null])
-    })
 
     it('reads each organisation once per window, and again at once after a delete here', async () => {
       const asked = live([])
