@@ -13,7 +13,12 @@ import logging
 from difflib import get_close_matches
 from typing import TYPE_CHECKING
 
-from app.modules.record_index.catalog import MAX_MATCHES, AttributeMatch, CatalogCache, closest_by_spelling
+from app.modules.record_index.catalog import (
+    MAX_MATCHES,
+    AttributeMatch,
+    CatalogCache,
+    closest_by_spelling,
+)
 from app.modules.record_index.packs import pack_registry
 from app.modules.record_index.stores import ConfigCatalogStore
 from app.modules.retrieval.record_fields import FIELDS

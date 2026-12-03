@@ -150,7 +150,7 @@ def _closest_by_full_ratio(text: str, definitions: list[AttributeDefinition], li
 
 @pytest.mark.parametrize("text", ["alpah bravo", "budjet quarter", "severty", "region levle 12", "zzz", "cost"])
 def test_the_closest_spellings_are_the_ones_a_full_comparison_finds(text: str) -> None:
-    definitions = _five_thousand()[:600] + [_definition("jira-1", "cf", "Budget", aliases=("Quarter budget",))]
+    definitions = [*_five_thousand()[:600], _definition("jira-1", "cf", "Budget", aliases=("Quarter budget",))]
     found = [(m.definition.key, m.score) for m in cat.closest_by_spelling(text, definitions, limit=cat.MAX_MATCHES)]
     assert found == _closest_by_full_ratio(text, definitions, cat.MAX_MATCHES)
 
