@@ -1313,11 +1313,10 @@ async def test_an_edge_for_a_record_the_store_cannot_read_is_never_written_witho
     assert (await g.graph.get_role_carriers(g.org, [app]))[app] == before
 
 
+@pytest.mark.arango_only  # a Neo4j transaction is not registered per collection
 async def test_a_transaction_the_client_no_longer_tracks_still_notes_the_pair(seeded: Graph) -> None:
     # ArangoDB's client forgets a transaction it began once too many are open; a write to apps in it would be refused.
     g = seeded
-    if isinstance(g.graph, Neo4jProvider):
-        pytest.skip("not applicable on Neo4j: a transaction there is not registered per collection")
     app = g.connectors[SALESFORCE]
     before = await _backfilled(g, app)
     txn = await g.graph.begin_transaction(read=[], write=[C.RECORDS.value, C.DEALS.value, C.IS_OF_TYPE.value, C.ENTITY_RELATIONS.value])
@@ -1333,10 +1332,9 @@ async def test_a_transaction_the_client_no_longer_tracks_still_notes_the_pair(se
     assert (await g.graph.get_role_carriers(g.org, [app]))[app] == before | {"DEAL:REVIEWED_BY"}
 
 
+@pytest.mark.neo4j_only  # on ArangoDB the page is served by the records collection's own indexes
 async def test_the_page_query_of_the_backfill_seeks_the_connector_id_index(seeded: Graph) -> None:
     g = seeded
-    if not isinstance(g.graph, Neo4jProvider):
-        pytest.skip("not applicable on ArangoDB: its page is served by the records collection's own indexes")
     rows = await g.graph.client.execute_query(
         "SHOW INDEXES YIELD name, properties WHERE name = 'record_connector_id_key' RETURN properties")
     assert rows == [{"properties": ["connectorId", "id"]}]
