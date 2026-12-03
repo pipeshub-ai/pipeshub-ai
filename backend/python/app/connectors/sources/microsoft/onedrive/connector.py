@@ -3219,6 +3219,8 @@ class OneDriveConnector(BaseConnector):
         finally:
             await self._collect_action_items()
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped a stored drive, item or group it could not note kept did
         not see it, so nothing is unlinked after it. A skipped node that could be noted kept

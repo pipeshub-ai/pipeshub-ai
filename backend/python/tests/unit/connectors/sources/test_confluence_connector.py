@@ -56,6 +56,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.modules.transformers.block_container_validator import BlockContainerValidator
+from app.utils.api_call import ApiCallError
 
 # ===========================================================================
 # Helpers
@@ -1812,7 +1813,7 @@ class TestTransformToWebpageRecord:
         assert result.record_name == "Test Page"
         assert result.external_record_id == "page-1"
         assert result.parent_external_record_id == "parent-1"
-        assert result.external_revision_id == "5"
+        assert result.external_revision_id == "5:c1"
         assert result.version == 0
 
     def test_v2_format(self):
@@ -1864,7 +1865,7 @@ class TestTransformToWebpageRecord:
         existing = MagicMock()
         existing.id = "existing-id"
         existing.version = 2
-        existing.external_revision_id = "5"  # same as data
+        existing.external_revision_id = "5:c1"  # same as data, comments indexed
         data = self._page_data()
         result = c._transform_to_webpage_record(
             data, RecordType.CONFLUENCE_PAGE, existing_record=existing
@@ -2743,7 +2744,7 @@ class TestGetSpaceOptionsBasic:
         mock_ds = MagicMock()
         mock_ds.get_spaces = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_space_options(1, 20, None, None)
 
 
@@ -2783,7 +2784,7 @@ class TestGetPageOptionsBasic:
         mock_ds = MagicMock()
         mock_ds.get_pages = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_page_options(1, 20, None, None)
 
 
@@ -2818,7 +2819,7 @@ class TestGetBlogpostOptionsBasic:
         mock_ds = MagicMock()
         mock_ds.get_blog_posts = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_blogpost_options(1, 20, None, None)
 
 
@@ -3713,7 +3714,7 @@ class TestTransformToWebpageRecordFullCoverage:
         existing = MagicMock()
         existing.id = "existing-id"
         existing.version = 2
-        existing.external_revision_id = "4"
+        existing.external_revision_id = "4:c1"
         data = {"id": "p1", "title": "Page", "version": {"number": 4}, "spaceId": 1, "_links": {}}
         rec = c._transform_to_webpage_record(data, RecordType.CONFLUENCE_PAGE, existing)
         assert rec.version == 2
@@ -7080,21 +7081,21 @@ class TestGetSpaceOptions:
         assert len(result.options) == 1
 
     @pytest.mark.asyncio
-    async def test_failed_search_raises_runtime_error(self):
+    async def test_failed_search_raises_with_the_status(self):
         c = _mk_connector()
         ds = MagicMock()
         ds.search_spaces_cql = AsyncMock(return_value=_mk_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_space_options(1, 20, "Test", None)
 
     @pytest.mark.asyncio
-    async def test_failed_list_raises_runtime_error(self):
+    async def test_failed_list_raises_with_the_status(self):
         c = _mk_connector()
         ds = MagicMock()
         ds.get_spaces = AsyncMock(return_value=_mk_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_space_options(1, 20, None, None)
 
     @pytest.mark.asyncio
@@ -7162,21 +7163,21 @@ class TestGetPageOptions:
         assert len(result.options) == 1
 
     @pytest.mark.asyncio
-    async def test_failed_search_raises_runtime_error(self):
+    async def test_failed_search_raises_with_the_status(self):
         c = _mk_connector()
         ds = MagicMock()
         ds.search_pages_cql = AsyncMock(return_value=_mk_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_page_options(1, 20, "foo", None)
 
     @pytest.mark.asyncio
-    async def test_failed_list_raises_runtime_error(self):
+    async def test_failed_list_raises_with_the_status(self):
         c = _mk_connector()
         ds = MagicMock()
         ds.get_pages = AsyncMock(return_value=_mk_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_page_options(1, 20, None, None)
 
     @pytest.mark.asyncio
@@ -7247,21 +7248,21 @@ class TestGetBlogpostOptions:
         assert len(result.options) == 1
 
     @pytest.mark.asyncio
-    async def test_failed_search_raises_runtime_error(self):
+    async def test_failed_search_raises_with_the_status(self):
         c = _mk_connector()
         ds = MagicMock()
         ds.search_blogposts_cql = AsyncMock(return_value=_mk_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_blogpost_options(1, 20, "foo", None)
 
     @pytest.mark.asyncio
-    async def test_failed_list_raises_runtime_error(self):
+    async def test_failed_list_raises_with_the_status(self):
         c = _mk_connector()
         ds = MagicMock()
         ds.get_blog_posts = AsyncMock(return_value=_mk_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_blogpost_options(1, 20, None, None)
 
     @pytest.mark.asyncio

@@ -177,6 +177,7 @@ from app.sources.client.confluence.confluence import (
 from app.sources.client.http.http_retry import is_retryable_status
 from app.sources.external.common.atlassian import AtlassianMultiSiteError
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from app.utils.api_call import ApiCallError
 from app.utils.streaming import create_stream_record_response
 
 # Confluence Cloud OAuth URLs
@@ -869,7 +870,8 @@ class ConfluenceConnector(BaseConnector):
             self.logger.info("✅ Confluence connector connection test passed")
             return True
         self.logger.error(f"Connection test failed with status: {status if status else 'No response'}")
-        raise ConnectorInitError(await self._connection_error_message(status, response))
+        message = await self._connection_error_message(status, response)
+        raise ConnectorInitError(message) from ApiCallError(message, status_code=status)
 
     def _site_url_for_messages(self) -> str:
         """The site this connector talks to, for error messages."""
@@ -1067,6 +1069,8 @@ class ConfluenceConnector(BaseConnector):
         policy = self._client_policy
         if policy and policy.quota_reset_at and policy.quota_reset_at > time.time():
             self._quota_hit_in_run = True
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that left part of Confluence unread unlinks nothing it did not see."""
@@ -5023,11 +5027,35 @@ class ConfluenceConnector(BaseConnector):
             self.logger.error(f"❌ Failed to transform space: {e}")
             return None
 
+    @staticmethod
+    def _page_revision(version_number: object, *, comments_indexed: bool) -> str | None:
+        """A page's revision: its Confluence version plus whether its comments are indexed, so turning that setting
+        on or off reads as a content change and the page is indexed again."""
+        return f"{version_number}:c{int(comments_indexed)}" if version_number else None
+
+    @staticmethod
+    def _same_revision(stored: str | None, version_number: object, revision: str | None) -> bool:
+        """Whether the stored revision is this one. A revision stored before the comment setting was part of it
+        (the bare version) counts as the same while comments are indexed, the setting's default, so an upgrade does
+        not index every page again."""
+        return bool(stored) and (
+            stored == revision or (bool(version_number) and stored == str(version_number) and revision == f"{version_number}:c1")
+        )
+
+    def _comments_setting(self, record_type: RecordType) -> bool:
+        key = (
+            IndexingFilterKey.PAGE_COMMENTS if record_type == RecordType.CONFLUENCE_PAGE
+            else IndexingFilterKey.BLOGPOST_COMMENTS
+        )
+        return self.indexing_filters.is_enabled(key)
+
     def _transform_to_webpage_record(
         self,
         data: dict[str, Any],
         record_type: RecordType,
-        existing_record: Record | None = None
+        existing_record: Record | None = None,
+        *,
+        comments_indexed: bool | None = None,
     ) -> WebpageRecord | None:
         """
         Unified transform for page/blogpost data to WebpageRecord.
@@ -5036,6 +5064,7 @@ class ConfluenceConnector(BaseConnector):
             data: Raw data from Confluence API
             record_type: RecordType.CONFLUENCE_PAGE or RecordType.CONFLUENCE_BLOGPOST
             existing_record: Optional existing record to check for updates
+            comments_indexed: The comment setting for the revision; None reads the loaded indexing filters
 
         Returns:
             WebpageRecord object or None if transformation fails
@@ -5155,12 +5184,19 @@ class ConfluenceConnector(BaseConnector):
             # Determine record ID and version
             is_new = existing_record is None
             record_id = str(uuid.uuid4()) if is_new else existing_record.id
+            revision = self._page_revision(
+                version_number,
+                comments_indexed=self._comments_setting(record_type) if comments_indexed is None else comments_indexed,
+            )
+            if not is_new and self._same_revision(existing_record.external_revision_id, version_number, revision):
+                # Kept as stored: the record processor indexes again on any change of it.
+                revision = existing_record.external_revision_id
 
             # Calculate version based on changes
             record_version = 0
             if not is_new:
                 # Check if content changed (version number changed)
-                if str(version_number) != existing_record.external_revision_id:
+                if revision != existing_record.external_revision_id:
                     record_version = existing_record.version + 1
                 else:
                     record_version = existing_record.version
@@ -5168,7 +5204,7 @@ class ConfluenceConnector(BaseConnector):
             mime_type = (
                 existing_record.mime_type
                 if not is_new and isinstance(existing_record.mime_type, str) and existing_record.mime_type
-                and str(version_number) == existing_record.external_revision_id
+                and revision == existing_record.external_revision_id
                 else MimeTypes.BLOCKS.value
             )
             if (
@@ -5183,7 +5219,7 @@ class ConfluenceConnector(BaseConnector):
                 record_name=item_title,
                 record_type=record_type,
                 external_record_id=item_id,
-                external_revision_id=str(version_number) if version_number else None,
+                external_revision_id=revision,
                 version=record_version,
                 origin=OriginTypes.CONNECTOR,
                 connector_name=Connectors.CONFLUENCE,
@@ -7573,7 +7609,8 @@ class ConfluenceConnector(BaseConnector):
                 return None
 
             # Compare versions
-            if record.external_revision_id and str(current_version) == record.external_revision_id:
+            comments_indexed = await self._comments_indexed(RecordType.CONFLUENCE_PAGE)
+            if self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
                 self.logger.debug(f"Page {page_id} has not changed at source (version {current_version})")
                 return None
 
@@ -7583,7 +7620,8 @@ class ConfluenceConnector(BaseConnector):
             webpage_record = self._transform_to_webpage_record(
                 page_data,
                 RecordType.CONFLUENCE_PAGE,
-                existing_record=record
+                existing_record=record,
+                comments_indexed=comments_indexed,
             )
             if not webpage_record:
                 return None
@@ -7638,7 +7676,8 @@ class ConfluenceConnector(BaseConnector):
                 return None
 
             # Compare versions
-            if record.external_revision_id and str(current_version) == record.external_revision_id:
+            comments_indexed = await self._comments_indexed(RecordType.CONFLUENCE_BLOGPOST)
+            if self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
                 self.logger.debug(f"Blogpost {blogpost_id} has not changed at source (version {current_version})")
                 return None
 
@@ -7648,7 +7687,8 @@ class ConfluenceConnector(BaseConnector):
             webpage_record = self._transform_to_webpage_record(
                 blogpost_data,
                 RecordType.CONFLUENCE_BLOGPOST,
-                existing_record=record
+                existing_record=record,
+                comments_indexed=comments_indexed,
             )
             if not webpage_record:
                 return None
@@ -7838,8 +7878,9 @@ class ConfluenceConnector(BaseConnector):
             )
 
             if not spaces_response or spaces_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search spaces: HTTP {spaces_response.status if spaces_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search spaces: HTTP {spaces_response.status if spaces_response else 'No response'}",
+                    status_code=spaces_response.status if spaces_response else None,
                 )
 
             response_data = spaces_response.json()
@@ -7877,8 +7918,9 @@ class ConfluenceConnector(BaseConnector):
             )
 
             if not spaces_response or spaces_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch spaces: HTTP {spaces_response.status if spaces_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch spaces: HTTP {spaces_response.status if spaces_response else 'No response'}",
+                    status_code=spaces_response.status if spaces_response else None,
                 )
 
             response_data = spaces_response.json()
@@ -7946,8 +7988,9 @@ class ConfluenceConnector(BaseConnector):
             )
 
             if not pages_response or pages_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search pages: HTTP {pages_response.status if pages_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search pages: HTTP {pages_response.status if pages_response else 'No response'}",
+                    status_code=pages_response.status if pages_response else None,
                 )
 
             response_data = pages_response.json()
@@ -7976,8 +8019,9 @@ class ConfluenceConnector(BaseConnector):
             )
 
             if not pages_response or pages_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch pages: HTTP {pages_response.status if pages_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch pages: HTTP {pages_response.status if pages_response else 'No response'}",
+                    status_code=pages_response.status if pages_response else None,
                 )
 
             response_data = pages_response.json()
@@ -8043,8 +8087,9 @@ class ConfluenceConnector(BaseConnector):
             )
 
             if not blogposts_response or blogposts_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}",
+                    status_code=blogposts_response.status if blogposts_response else None,
                 )
 
             response_data = blogposts_response.json()
@@ -8073,8 +8118,9 @@ class ConfluenceConnector(BaseConnector):
             )
 
             if not blogposts_response or blogposts_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}",
+                    status_code=blogposts_response.status if blogposts_response else None,
                 )
 
             response_data = blogposts_response.json()

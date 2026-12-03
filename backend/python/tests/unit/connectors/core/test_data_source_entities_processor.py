@@ -5570,6 +5570,163 @@ class TestOnRecordsDetachedFromParent:
         proc.data_store_provider.transaction.assert_not_called()
 
 
+def _tree_record(key: str, ext: str, parent_ext: str | None, *, deleted: bool = False, group: str = "rg-1") -> MagicMock:
+    return MagicMock(
+        id=key, external_record_id=ext, parent_external_record_id=parent_ext, record_group_id=group,
+        is_deleted=deleted, is_placeholder=False,
+    )
+
+
+class TestDetachLiveChildrenOfTrashed:
+    """A live child holds its trashed parent from the purge; detaching re-points it
+    the way a hard delete of the parent would."""
+
+    @staticmethod
+    def _store(*, parent_doc: dict | None, above: dict[str, MagicMock], live: list[MagicMock]) -> MagicMock:
+        tx_store = _make_tx_store()
+        tx_store.get_record_by_key = AsyncMock(return_value=parent_doc)
+        tx_store.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, external_id: above.get(external_id)
+        )
+        tx_store.get_records_by_parent = AsyncMock(return_value=live)
+        tx_store.batch_update_nodes = AsyncMock(return_value=True)
+        # c-1 inherited from the trashed parent.
+        tx_store.get_edge = AsyncMock(side_effect=lambda frm, *_: {"_from": frm} if frm == "c-1" else None)
+        tx_store.create_inherit_permissions_relation_record = AsyncMock()
+        tx_store.delete_inherit_permissions_relation_record = AsyncMock()
+        return tx_store
+
+    @staticmethod
+    def _trashed_parent(parent_ext: str | None = "ext-grand") -> dict:
+        return {
+            "_key": "p-1", "orgId": "org-1", "connectorId": "conn-1", "externalRecordId": "ext-p",
+            "externalParentId": parent_ext, "recordGroupId": "rg-1", "isDeleted": True,
+        }
+
+    @staticmethod
+    def _hierarchy(tx_store) -> list[tuple[str, str]]:
+        return [
+            (e["from_id"], e["to_id"])
+            for c in tx_store.batch_create_edges.await_args_list
+            if c.kwargs.get("collection") == CollectionNames.NODE_RELATIONS.value
+            for e in c.args[0]
+        ]
+
+    @pytest.mark.asyncio
+    async def test_live_children_go_under_the_nearest_live_ancestor(self) -> None:
+        proc = _make_processor()
+        proc.org_id = ""  # the purge runs it org-agnostic: the org comes from the parent
+        live = [_tree_record("c-1", "ext-c1", "ext-p"), _tree_record("c-2", "ext-c2", "ext-p")]
+        above = {
+            "ext-grand": _tree_record("g-1", "ext-grand", "ext-top", deleted=True),
+            "ext-top": _tree_record("t-1", "ext-top", None),
+        }
+        tx_store = self._store(parent_doc=self._trashed_parent(), above=above, live=live)
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        with patch(f"{DataSourceEntitiesProcessor.__module__}.notify_kb_records_changed", AsyncMock()) as notify:
+            out = await proc.detach_live_children_of_trashed(["p-1", "p-1"])
+
+        assert out == {"parents": 1, "children": 2}
+        tx_store.get_records_by_parent.assert_awaited_once_with(
+            "conn-1", "ext-p", visibility=RecordVisibility.LIVE,
+        )
+        assert [c.args for c in tx_store.delete_edge.await_args_list] == [
+            ("p-1", CollectionNames.RECORDS.value, cid, CollectionNames.RECORDS.value, CollectionNames.NODE_RELATIONS.value)
+            for cid in ("c-1", "c-2")
+        ]
+        assert self._hierarchy(tx_store) == [("t-1", "c-1"), ("t-1", "c-2")]
+        tx_store.create_inherit_permissions_relation_record.assert_awaited_once_with("c-1", "t-1")
+        assert tx_store.batch_update_nodes.await_args_list[-1].args[0] == [
+            {"id": "c-1", "externalParentId": "ext-top"}, {"id": "c-2", "externalParentId": "ext-top"},
+        ]
+        notify.assert_awaited_once_with("conn-1", "org-1")
+
+    @pytest.mark.asyncio
+    async def test_with_every_ancestor_trashed_children_fall_back_to_their_group(self) -> None:
+        proc = _make_processor()
+        above = {"ext-grand": _tree_record("g-1", "ext-grand", None, deleted=True)}
+        tx_store = self._store(
+            parent_doc=self._trashed_parent(), above=above, live=[_tree_record("c-1", "ext-c1", "ext-p")],
+        )
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        with patch(f"{DataSourceEntitiesProcessor.__module__}.notify_kb_records_changed", AsyncMock()):
+            assert await proc.detach_live_children_of_trashed(["p-1"]) == {"parents": 1, "children": 1}
+
+        assert self._hierarchy(tx_store) == [("rg-1", "c-1")]
+        tx_store.create_inherit_permissions_relation_record_group.assert_awaited_once_with("c-1", "rg-1")
+        tx_store.batch_update_nodes.assert_awaited_once_with(
+            [{"id": "c-1", "externalParentId": None}], CollectionNames.RECORDS.value,
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_knowledge_base_item_with_every_folder_above_trashed_goes_to_the_root(self) -> None:
+        proc = _make_processor()
+        above = {"ext-grand": _tree_record("g-1", "ext-grand", None, deleted=True)}
+        child = _tree_record("c-1", "ext-c1", "ext-p", group=None)
+        child.origin = OriginTypes.UPLOAD
+        tx_store = self._store(parent_doc=self._trashed_parent(), above=above, live=[child])
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        with patch(f"{DataSourceEntitiesProcessor.__module__}.notify_kb_records_changed", AsyncMock()):
+            assert await proc.detach_live_children_of_trashed(["p-1"]) == {"parents": 1, "children": 1}
+
+        # Under the knowledge base's app, as its root items are; it inherits from the app already.
+        assert self._hierarchy(tx_store) == [("conn-1", "c-1")]
+        edge = tx_store.batch_create_edges.await_args.args[0][0]
+        assert edge["from_collection"] == CollectionNames.APPS.value
+        tx_store.create_inherit_permissions_relation_record.assert_not_awaited()
+        tx_store.create_inherit_permissions_relation_record_group.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_child_with_its_own_acl_inherits_nothing_new(self) -> None:
+        proc = _make_processor()
+        above = {"ext-grand": _tree_record("g-1", "ext-grand", None)}
+        tx_store = self._store(
+            parent_doc=self._trashed_parent(), above=above, live=[_tree_record("c-2", "ext-c2", "ext-p")],
+        )
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        with patch(f"{DataSourceEntitiesProcessor.__module__}.notify_kb_records_changed", AsyncMock()):
+            await proc.detach_live_children_of_trashed(["p-1"])
+
+        assert self._hierarchy(tx_store) == [("g-1", "c-2")]
+        tx_store.create_inherit_permissions_relation_record.assert_not_awaited()
+        tx_store.create_inherit_permissions_relation_record_group.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("parent_doc", [
+        None,
+        {"_key": "p-1", "connectorId": "conn-1", "externalRecordId": "ext-p", "isDeleted": False},
+        {"_key": "p-1", "connectorId": "conn-1", "isDeleted": True},
+    ], ids=["gone", "restored", "no-external-id"])
+    async def test_a_parent_that_is_not_trashed_is_left_alone(self, parent_doc: dict | None) -> None:
+        proc = _make_processor()
+        tx_store = self._store(parent_doc=parent_doc, above={}, live=[_tree_record("c-1", "ext-c1", "ext-p")])
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        with patch(f"{DataSourceEntitiesProcessor.__module__}.notify_kb_records_changed", AsyncMock()) as notify:
+            assert await proc.detach_live_children_of_trashed(["p-1"]) == {"parents": 0, "children": 0}
+
+        tx_store.get_records_by_parent.assert_not_awaited()
+        tx_store.delete_edge.assert_not_awaited()
+        tx_store.batch_update_nodes.assert_not_awaited()
+        notify.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_parent_link_write_raises(self) -> None:
+        proc = _make_processor()
+        tx_store = self._store(
+            parent_doc=self._trashed_parent(None), above={}, live=[_tree_record("c-1", "ext-c1", "ext-p")],
+        )
+        tx_store.batch_update_nodes = AsyncMock(return_value=False)
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        with pytest.raises(RuntimeError):
+            await proc.detach_live_children_of_trashed(["p-1"])
+
+
 class TestOnRecordsAttachedToParent:
     @pytest.mark.asyncio
     async def test_moves_each_record_from_its_group_to_the_parent(self) -> None:

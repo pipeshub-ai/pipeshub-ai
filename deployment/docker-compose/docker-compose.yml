@@ -612,6 +612,9 @@ services:
       # See docs/indexing-service.md.
       - EMBED_POINT_POLICY=${EMBED_POINT_POLICY:-A}
       - EMBED_SENTENCE_POINTS_PER_BLOCK=${EMBED_SENTENCE_POINTS_PER_BLOCK:-}
+      # Under A, a block with more sentences than this (default 256) has them packed
+      # into that many windows; no text is dropped.
+      - EMBED_SENTENCE_POINTS_CAP=${EMBED_SENTENCE_POINTS_CAP:-}
       # Vector storage layout, traffic and self-correction; empty means the built-in default
       # (docs/deployment/vector-storage-autotune.md, docs/indexing-service.md knob table).
       - VECTOR_STORAGE_PRESET=${VECTOR_STORAGE_PRESET:-}
@@ -777,6 +780,9 @@ services:
       - CODE_FILE_CLASSIFICATION=${CODE_FILE_CLASSIFICATION:-true}
 
       - VECTOR_COLLECTION_STRATEGY=${VECTOR_COLLECTION_STRATEGY:-single}
+
+      # Pushed repository mirrors, on the data volume so a recreated container keeps them (the home folder is not a volume).
+      - PIPESHUB_LOCAL_REPO_STORE=${PIPESHUB_LOCAL_REPO_STORE:-/data/pipeshub/local-repos}
 
     depends_on:
       qdrant:

@@ -32,8 +32,13 @@ UNENCRYPTED_KEYS = (
     config_node_constants.PRECISION_VERDICT.value,
 )
 # Directories whose keys are all plaintext: Node reads them without the Python encryption
-# (the artifact-rollout membership entries, which hold no secret).
-UNENCRYPTED_PREFIXES = ("/services/platform/artifactRollout/membership/",)
+# (the artifact-rollout membership entries and the janitor's task states, which hold no secret).
+# The sign-out times Node records (see `SESSION_ENDED_PREFIX` in the Node API): a timestamp, no secret.
+UNENCRYPTED_PREFIXES = (
+    "/services/platform/artifactRollout/membership/",
+    "/services/platform/sessionEnded/",
+    "/services/janitor/",
+)
 
 
 def is_unencrypted_key(key: str) -> bool:
