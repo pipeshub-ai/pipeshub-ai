@@ -233,6 +233,17 @@ export function startSessionEndReplay(
     try {
       const windowMs = options.windowMs ?? replayWindowMs();
       if (windowMs === 0) return;
+      const lifetimeMs = refreshTokenLifetimeMs();
+      if (windowMs < lifetimeMs) {
+        // A session can outlive the window: a record older than it is not written again.
+        logger().warn(
+          'session_end_replay.window_shorter_than_session_lifetime',
+          {
+            window_hours: Math.round(windowMs / HOUR_MS),
+            lifetime_hours: Math.round(lifetimeMs / HOUR_MS),
+          },
+        );
+      }
       const delays = options.delaysMs ?? RETRY_DELAYS_MS;
       for (let attempt = 0; ; attempt++) {
         const r = await replaySessionEnds(windowMs, options.deps);

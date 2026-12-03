@@ -87,40 +87,44 @@ export class MongoActivityRepository implements ActivityRepository {
     ) {
       return { rows: [], next: null };
     }
-    // The organisation's own entries only: matched on its id, through the orgId prefix of the existing indexes.
-    const rows = await UserActivities.aggregate<{
-      _id: Types.ObjectId;
-      activityType: string;
-      createdAt: Date;
-    }>([
-      {
-        $match: {
-          orgId: new Types.ObjectId(orgId),
-          isDeleted: false,
-          activityType: { $in: [...SESSION_INVALIDATING_ACTIVITIES] },
-          createdAt: { $gte: since },
-          userId:
-            after === null ? { $ne: null } : { $gt: new Types.ObjectId(after) },
-        },
-      },
-      { $sort: { userId: 1, createdAt: -1, _id: -1 } },
-      {
-        $group: {
-          _id: '$userId',
-          activityType: { $first: '$activityType' },
-          createdAt: { $first: '$createdAt' },
-        },
-      },
-      { $sort: { _id: 1 } },
-      { $limit: limit },
-    ]).exec();
+    // This organisation's entries only, in person-id order through the org_session_ending_scan index (orgId, then userId, newest
+    // first), so the read stops once the page holds `limit` people instead of working through every remaining match.
+    const cursor = UserActivities.find({
+      orgId: new Types.ObjectId(orgId),
+      isDeleted: false,
+      activityType: { $in: [...SESSION_INVALIDATING_ACTIVITIES] },
+      createdAt: { $gte: since },
+      userId:
+        after === null ? { $ne: null } : { $gt: new Types.ObjectId(after) },
+    })
+      .select('userId activityType createdAt')
+      .sort({ userId: 1, createdAt: -1, _id: -1 })
+      .lean<
+        Array<{ userId: Types.ObjectId; activityType: string; createdAt: Date }>
+      >()
+      .cursor();
+    const rows: SessionEndingPage['rows'] = [];
+    try {
+      let last = '';
+      for await (const r of cursor) {
+        const person = String(r.userId);
+        // the newest entry of a person comes first; the later ones of the same person are older
+        if (person === last) continue;
+        last = person;
+        rows.push({
+          userId: person,
+          activityType: r.activityType,
+          createdAt: r.createdAt,
+        });
+        if (rows.length === limit) break;
+      }
+    } finally {
+      await cursor.close();
+    }
     return {
-      rows: rows.map((r) => ({
-        userId: String(r._id),
-        activityType: r.activityType,
-        createdAt: r.createdAt,
-      })),
-      next: rows.length === limit ? String(rows[rows.length - 1]?._id) : null,
+      rows,
+      next:
+        rows.length === limit ? (rows[rows.length - 1]?.userId ?? null) : null,
     };
   }
 

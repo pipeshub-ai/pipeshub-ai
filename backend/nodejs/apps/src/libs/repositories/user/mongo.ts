@@ -866,7 +866,8 @@ export class MongoUserRepository implements UserRepository {
     ) {
       return { rows: [], next: null };
     }
-    // This organisation's rows only, through the orgId prefix of the existing index.
+    // This organisation's rows only: the orgId prefix of the existing index finds them, and the few that match are sorted by id
+    // in memory (removed accounts are few).
     const rows = await Users.find({
       orgId,
       isDeleted: true,
