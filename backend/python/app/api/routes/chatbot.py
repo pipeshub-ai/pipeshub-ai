@@ -89,7 +89,10 @@ from app.modules.retrieval.selection_scope import (
 )
 from app.modules.transformers.blob_storage import BlobStorage
 from app.modules.transformers.graphdb import GraphDBTransformer
-from app.modules.transformers.sink_orchestrator import SinkOrchestrator
+from app.modules.transformers.sink_orchestrator import (
+    SinkOrchestrator,
+    collecting_late_writes,
+)
 from app.modules.transformers.transformer import (
     IMAGE_DESCRIPTION_BUDGET_S,
     TransformContext,
@@ -775,6 +778,56 @@ async def _rollback_attachment_records(
             )
 
 
+# How long an undone upload waits for a store write that outlasted its cancel. A write still running then is
+# cancelled and the upload undone anyway: the bound keeps a stalled store from holding a task for ever.
+_LATE_WRITE_UNDO_BOUND_S = 120.0
+
+# Holds each late undo until it ends: the event loop keeps only a weak reference to a task.
+_late_undos: set[asyncio.Task[None]] = set()
+
+
+def _undo_after_late_writes(
+    writes: list[asyncio.Task[Any]],
+    graph_provider: IGraphDBProvider,
+    record_ids: list[str],
+    blob_storage: BlobStorage,
+    org_id: str,
+    stored: list[tuple[str, str]],
+) -> None:
+    """Undo a cancelled upload once more, off the request, after the store writes its first undo could not wait for.
+
+    Such a write is still in the store's hands, so what it lands comes after the rollback and purge already run;
+    nothing else names these records or documents again. It outlives the request yet keeps its context: the deletes
+    are scoped to the request's org.
+    """
+    undo = spawn_in_request(
+        _undo_once_settled(writes, graph_provider, record_ids, blob_storage, org_id, stored),
+        name="chat-attachment-late-undo",
+    )
+    _late_undos.add(undo)
+    undo.add_done_callback(_late_undos.discard)
+
+
+async def _undo_once_settled(
+    writes: list[asyncio.Task[Any]],
+    graph_provider: IGraphDBProvider,
+    record_ids: list[str],
+    blob_storage: BlobStorage,
+    org_id: str,
+    stored: list[tuple[str, str]],
+) -> None:
+    _, pending = await asyncio.wait(writes, timeout=_LATE_WRITE_UNDO_BOUND_S)
+    for write in pending:
+        write.cancel()
+    await _rollback_attachment_records(graph_provider, record_ids)
+    await _purge_stored_attachments(blob_storage, org_id, stored)
+    logger.log(
+        logging.WARNING if pending else logging.INFO,
+        "chat_attachment.late_undo",
+        extra={"writes": len(writes), "outlasted_bound": len(pending), "bound_s": _LATE_WRITE_UNDO_BOUND_S},
+    )
+
+
 # Node's conversation routes (conversation:chat) and agent conversation routes
 # (agent:execute) both forward here with the caller's token.
 @router.post(
@@ -930,6 +983,7 @@ async def _upload_chat_attachments(
     # Bytes are stored before the request can fail (an unreadable file, a graph write): a failed upload purges
     # what it stored, or nothing would ever name those documents again (CLEANUP-G5).
     stored: list[tuple[str, str]] = []
+    late_writes: list[asyncio.Task[Any]] = []
     try:
         for item in payload.attachments:
             if not _is_supported_attachment_mime(item.mimeType):
@@ -1184,24 +1238,25 @@ async def _upload_chat_attachments(
             describe_deadline = min(
                 loop.time() + _CHAT_ATTACHMENT_IMAGE_DESCRIPTION_BUDGET_S, upload_deadline
             )
-            for record_doc in record_docs:
-                record_id = record_doc.get("_key") or record_doc.get("id")
-                block_containers = parsed_blocks_by_record.get(record_id)
-                if block_containers is None:
-                    continue
+            with collecting_late_writes() as late_writes:
+                for record_doc in record_docs:
+                    record_id = record_doc.get("_key") or record_doc.get("id")
+                    block_containers = parsed_blocks_by_record.get(record_id)
+                    if block_containers is None:
+                        continue
 
-                record = convert_record_dict_to_record(record_doc)
-                record.block_containers = block_containers
-                record.virtual_record_id = record_doc.get("virtualRecordId")
-                ctx = TransformContext(
-                    record=record,
-                    settings={
-                        "sink_only": True,
-                        "skip_vector_store": True,
-                        IMAGE_DESCRIPTION_BUDGET_S: max(describe_deadline - loop.time(), 0.0),
-                    },
-                )
-                await sink_orchestrator.index(ctx)
+                    record = convert_record_dict_to_record(record_doc)
+                    record.block_containers = block_containers
+                    record.virtual_record_id = record_doc.get("virtualRecordId")
+                    ctx = TransformContext(
+                        record=record,
+                        settings={
+                            "sink_only": True,
+                            "skip_vector_store": True,
+                            IMAGE_DESCRIPTION_BUDGET_S: max(describe_deadline - loop.time(), 0.0),
+                        },
+                    )
+                    await sink_orchestrator.index(ctx)
         except BaseException:
             # A cancelled upload (its caller went away) is undone too: nobody will ever name these records.
             await _rollback_attachment_records(
@@ -1211,6 +1266,10 @@ async def _upload_chat_attachments(
 
     except BaseException:
         await _purge_stored_attachments(blob_storage, org_id, stored)
+        if late_writes:
+            _undo_after_late_writes(
+                late_writes, graph_provider, [rd["_key"] for rd in record_docs], blob_storage, org_id, list(stored),
+            )
         raise
 
     return {
