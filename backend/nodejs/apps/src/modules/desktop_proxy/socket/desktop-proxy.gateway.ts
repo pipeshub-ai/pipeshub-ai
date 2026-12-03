@@ -32,8 +32,8 @@ import {
 type RestProxySocketData = {
   userId: string;
   orgId: string;
-  /** `iat` and `email` of the handshake token, for re-checking the session later. */
-  issuedAt?: number;
+  /** `sst` (when the session began) and `email` of the handshake token, for re-checking the session later. */
+  sessionStart?: number;
   email?: string;
   deviceId?: string;
   deviceName?: string;
@@ -291,8 +291,8 @@ export class DesktopProxySocketGateway {
 
     socket.data.userId = userId;
     socket.data.orgId = orgId;
-    socket.data.issuedAt =
-      typeof decoded.iat === 'number' ? decoded.iat : undefined;
+    socket.data.sessionStart =
+      typeof decoded.sst === 'number' ? decoded.sst : undefined;
     socket.data.email =
       typeof decoded.email === 'string' ? decoded.email : undefined;
     return undefined;
@@ -316,7 +316,7 @@ export class DesktopProxySocketGateway {
         sockets.map((socket) => ({
           userId: socket.data.userId,
           orgId: socket.data.orgId,
-          iat: socket.data.issuedAt,
+          sst: socket.data.sessionStart,
           email: socket.data.email,
         })),
       );

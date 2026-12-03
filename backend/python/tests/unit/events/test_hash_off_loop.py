@@ -101,3 +101,32 @@ def test_pieces_of_every_boundary_size_hash_like_the_bytes(spool, size: int) -> 
     data = os.urandom(size)
     handle = handle_of(spool, data)
     assert handle.hash_file(hashlib.md5) == hashlib.md5(data).hexdigest()
+
+
+async def test_a_repository_file_is_hashed_as_its_bytes_whether_spooled_or_not(spool) -> None:  # noqa: F811
+    """Two repository files that differ in any byte never share a hash, on the spool path as on the bytes path."""
+    ep, *_ = _make_event_processor()
+    pairs = [
+        (b"<html><script>a(1)</script><p>x</p></html>\n", b"<html><script>b(2)</script><p>x</p></html>\n", "text/html"),
+        (b'{"a": 1, "b": 2}\n', b'{"b": 2, "a": 1}\n', "application/json"),
+    ]
+    for first, second, mime in pairs:
+        hashes = []
+        for data in (first, second):
+            handle = handle_of(spool, data)
+            spooled = await ep._spooled_md5(handle, "FILE", mime, "GITHUB")
+            assert spooled == ep._hash_for_dedup(data, "FILE", mime, "GITHUB")
+            hashes.append(spooled)
+            handle.release()
+        assert hashes[0] != hashes[1]
+    empty = handle_of(spool, b"")
+    assert await ep._spooled_md5(empty, "FILE", "text/plain", "GITHUB") is None
+    empty.release()
+
+
+async def test_a_whitespace_only_repository_file_hashes_alike_spooled_or_not(spool) -> None:  # noqa: F811
+    ep, *_ = _make_event_processor()
+    for data in (b" \n\t" * 50_000, b"\n"):
+        handle = handle_of(spool, data)
+        assert await ep._spooled_md5(handle, "FILE", "text/plain", "GITLAB") == ep._hash_for_dedup(data, "FILE", "text/plain", "GITLAB")
+        handle.release()

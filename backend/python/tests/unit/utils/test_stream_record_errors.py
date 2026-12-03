@@ -20,6 +20,7 @@ from app.connectors.core.base.error.stream_errors import (
     connection_failure,
     connector_not_ready,
     extract_source_status,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     not_found_at_source,
@@ -670,3 +671,39 @@ class TestOutageStatusFor:
         error = self._wrapped(None)
         error.__context__ = _httpx_status(503)
         assert outage_status_for(error) is None
+
+
+class TestIsSourceOutage:
+    """A failed connection test that says nothing about the credentials: re-raised instead of answering False."""
+
+    @pytest.mark.parametrize("source_status", [429, 500, 502, 503, 504, 408])
+    def test_rate_limit_server_error_and_timeout_status(self, source_status: int) -> None:
+        assert is_source_outage(_httpx_status(source_status))
+
+    @pytest.mark.parametrize(
+        "error",
+        [asyncio.TimeoutError(), ConnectionRefusedError(111, "refused"), _httpx_status(403, {"X-RateLimit-Remaining": "0"})],
+        ids=["timeout", "unreachable", "rate-limited-403"],
+    )
+    def test_no_status_or_a_rate_limited_403(self, error: BaseException) -> None:
+        assert is_source_outage(error)
+
+    def test_a_status_on_the_house_error(self) -> None:
+        from app.utils.api_call import ApiCallError
+
+        assert is_source_outage(ApiCallError("listing spaces returned 503", status_code=503))
+        assert not is_source_outage(ApiCallError("listing spaces returned 401", status_code=401))
+        assert not is_source_outage(ApiCallError("no response", status_code=None))
+
+    @pytest.mark.parametrize("source_status", [400, 401, 403, 404, 422])
+    def test_a_refusal_or_an_item_answer_is_not_an_outage(self, source_status: int) -> None:
+        assert not is_source_outage(_httpx_status(source_status))
+
+    def test_words_written_for_people_and_bugs_are_not_an_outage(self) -> None:
+        from app.connectors.core.base.connector.connector_service import (
+            ConnectorInitError,
+        )
+
+        assert not is_source_outage(ConnectorInitError("Check the site URL."))
+        assert not is_source_outage(HTTPException(503, "x"))
+        assert not is_source_outage(KeyError("token-abc"))

@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from logging import Logger
 from typing import TYPE_CHECKING, Any
 
+from app.agents.agent_purge import stores_agent_org_id
 from app.agents.openapi import attachments as api_toolset_attachments
 from app.agents.openapi.service import ApiToolsetError
 from app.agents.openapi.store import ApiToolsetStore
@@ -23,6 +24,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
     ensure_written,
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
+from app.core.org_context import bound_org_id
 from app.harness.tool_identity.settings import instance_tool_ids_enabled
 from app.modules.agents.knowledge_scope import (
     UnreadableSourceLimitError,
@@ -44,6 +46,12 @@ SPLIT_PATH_EXPECTED_PARTS = 2  # Expected parts when splitting path with "/" sep
 
 
 _SUPPORTED_WEB_SEARCH_PROVIDERS = frozenset(WEB_SEARCH_PROVIDERS)
+
+
+def _in_org(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """New agent nodes carry the request's org, so an org's agents can be found without walking their creators."""
+    org_id = bound_org_id()
+    return [{**node, "orgId": org_id} for node in nodes] if org_id and stores_agent_org_id() else nodes
 
 
 def sa_forces_org_sharing() -> bool:
@@ -361,7 +369,7 @@ async def _create_toolset_edges(
 
     # Batch create all toolset nodes
     result = await graph_provider.batch_upsert_nodes(
-        toolset_nodes, CollectionNames.AGENT_TOOLSETS.value, transaction=transaction
+        _in_org(toolset_nodes), CollectionNames.AGENT_TOOLSETS.value, transaction=transaction
     )
     if not result:
         return created_toolsets, [{"name": "all", "error": "Failed to create toolset nodes"}]
@@ -413,7 +421,7 @@ async def _create_toolset_edges(
     # silently even when the referenced node was never created.
     if tool_nodes:
         result = await graph_provider.batch_upsert_nodes(
-            tool_nodes, CollectionNames.AGENT_TOOLS.value, transaction=transaction
+            _in_org(tool_nodes), CollectionNames.AGENT_TOOLS.value, transaction=transaction
         )
         if not result:
             raise RuntimeError("Failed to create tool nodes")
@@ -884,7 +892,7 @@ async def _create_mcp_server_edges(
 
     # Batch create all MCP server nodes
     result = await graph_provider.batch_upsert_nodes(
-        mcp_server_nodes, CollectionNames.AGENT_MCP_SERVERS.value, transaction=transaction
+        _in_org(mcp_server_nodes), CollectionNames.AGENT_MCP_SERVERS.value, transaction=transaction
     )
     if not result:
         if raise_on_failure:
@@ -938,7 +946,7 @@ async def _create_mcp_server_edges(
     # silently even when the referenced node was never created.
     if tool_nodes:
         result = await graph_provider.batch_upsert_nodes(
-            tool_nodes, CollectionNames.AGENT_TOOLS.value, transaction=transaction
+            _in_org(tool_nodes), CollectionNames.AGENT_TOOLS.value, transaction=transaction
         )
         if not result:
             raise RuntimeError("Failed to create MCP tool nodes")
@@ -1140,7 +1148,7 @@ async def _create_knowledge_edges(
     # Raise, as the toolset and MCP helpers do: returning quietly reported success
     # for an agent whose previous knowledge update_agent had just removed.
     result = await graph_provider.batch_upsert_nodes(
-        knowledge_nodes, CollectionNames.AGENT_KNOWLEDGE.value, transaction=transaction
+        _in_org(knowledge_nodes), CollectionNames.AGENT_KNOWLEDGE.value, transaction=transaction
     )
     if not result:
         raise RuntimeError("Failed to create knowledge nodes")
