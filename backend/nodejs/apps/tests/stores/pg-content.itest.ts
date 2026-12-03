@@ -201,10 +201,12 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             listWithLinkedKbForMember: 0,
             removeUserFromAll: 0,
             listAccessibleIds: 0,
+            bumpAclVersion: 0,
             listPurgeable: 0,
             dateUndatedDeletes: 0,
             purge: 0,
           }),
+          aclVersions: false,
           connectors: scoped(new PgConnectorsConfigRepository(), ledger, {
             find: 0,
             enable: 0,

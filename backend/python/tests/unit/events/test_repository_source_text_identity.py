@@ -154,6 +154,7 @@ async def test_a_repository_file_takes_only_a_twin_copy_built_as_its_lines(
     ep.sync_vector_membership = AsyncMock()
     ep._sync_entities_for_attached_copy = AsyncMock()
     ep._vrid_has_stored_content = AsyncMock(return_value=True)
+    ep._vrid_has_points_in = AsyncMock(return_value=True)
     ep.update_record_fields = AsyncMock(side_effect=lambda doc, fields, **_k: world.state.update(fields) or True)
     decision = await ep._reuse_finished_duplicate(
         world.state, DuplicateMatch(record=_twin(identity), same_collection=True, is_processed=True),
