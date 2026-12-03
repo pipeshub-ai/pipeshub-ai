@@ -19,6 +19,7 @@ import {
 // Extensions the registry has added to the upload table since the snapshot in the fixture.
 const ADDED_SINCE_MAIN: Record<string, string> = {
   cfg: 'text/x-cfg',
+  markdown: 'text/markdown',
   docm: 'application/vnd.ms-word.document.macroEnabled.12',
   dotx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.template',
   potx: 'application/vnd.openxmlformats-officedocument.presentationml.template',

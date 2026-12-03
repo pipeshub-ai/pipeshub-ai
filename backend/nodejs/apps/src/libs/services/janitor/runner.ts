@@ -37,6 +37,14 @@ const DEFAULT_TICK_MS = 60_000;
 const BACKOFF_BASE_MS = 60_000;
 // A run skipped on unreadable settings is tried again this soon, not a whole interval later: it may be a walk half done.
 export const SETTINGS_RETRY_MS = 60_000;
+
+/** Thrown by a settings store when there is nothing to read yet (no org set up): skipped quietly, not an error. */
+export class JanitorNotSetUpError extends Error {
+  constructor(message = 'not set up yet: no organisation exists') {
+    super(message);
+    this.name = 'JanitorNotSetUpError';
+  }
+}
 const COUNT_KEYS = ['processed', 'deleted', 'skipped', 'failed'] as const;
 
 export interface JanitorRunnerOptions {
@@ -244,7 +252,12 @@ export class JanitorRunner {
       const settingsStore = await this.opts.settingsStore();
       settings = await (this.opts.readSettings ?? readRetention)(settingsStore);
     } catch (error) {
-      this.opts.logger.error(
+      // Before setup there are no settings and nothing to clean: logged at debug, so a fresh install logs no error.
+      const log =
+        error instanceof JanitorNotSetUpError
+          ? this.opts.logger.debug.bind(this.opts.logger)
+          : this.opts.logger.error.bind(this.opts.logger);
+      log(
         'Janitor task skipped: the data retention settings could not be read',
         {
           task: task.name,

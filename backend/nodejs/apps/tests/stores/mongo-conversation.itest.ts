@@ -15,7 +15,7 @@ import { Conversation } from '../../src/modules/enterprise_search/schema/convers
 import { AgentConversation } from '../../src/modules/enterprise_search/schema/agent.conversation.schema';
 import { MongoService } from '../../src/libs/services/mongo.service';
 import { MongoUnitOfWork } from '../../src/libs/repositories/mongo';
-import { MongoConversationRepository } from '../../src/libs/repositories/conversation/mongo';
+import { MongoConversationRepository, UNLINK_BATCH } from '../../src/libs/repositories/conversation/mongo';
 import { describeConversationContract } from './contract/conversation.contract';
 import {
   Fold,
@@ -58,7 +58,8 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     repo: new MongoConversationRepository(),
     uow: new MongoUnitOfWork(rsAvailable),
     transactional: rsAvailable,
-    answerShares: true,
+    editionPolicies: true,
+    aclVersions: true,
     newId: () => new mongoose.Types.ObjectId().toHexString(),
   });
 
@@ -79,6 +80,44 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     const stored = await ChatSession.findById(s._id).lean();
     expect(stored).to.not.have.property('shareLink');
     expect(stored!.isShared).to.equal(false);
+  });
+
+  it('unlinks a project in batches, writing and returning only the chats still linked when each batch is written', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId();
+    const user = new mongoose.Types.ObjectId();
+    const project = new mongoose.Types.ObjectId();
+    const elsewhere = new mongoose.Types.ObjectId();
+    const docs = Array.from({ length: UNLINK_BATCH + 2 }, () => ({
+      orgId: org, userId: user, initiator: user, projectId: project, sessionType: 'chat', status: 'Complete', lastActivityAt: 1,
+    }));
+    const all = (await ChatSession.insertMany(docs)).map((d) => String(d._id));
+    // Between the first batch's read and its write, one chat moves to another project and one is removed.
+    const realFind = ChatSession.find.bind(ChatSession);
+    let moved = '', removed = '';
+    const find = sinon.stub(ChatSession, 'find').callsFake(((...args: Parameters<typeof ChatSession.find>) => {
+      const query = realFind(...args);
+      if (find.callCount !== 1) return query;
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        const rows = (await exec()) as Array<{ _id: unknown }>;
+        [moved, removed] = [String(rows[0]!._id), String(rows[1]!._id)];
+        await ChatSession.collection.updateOne({ _id: rows[0]!._id as never }, { $set: { projectId: elsewhere } });
+        await ChatSession.collection.deleteOne({ _id: rows[1]!._id as never });
+        return rows;
+      }) as never;
+      return query;
+    }) as never);
+    try {
+      const unlinked = await repo.unlinkProject(String(project));
+      expect(find.callCount, 'more than one batch').to.be.greaterThan(2);
+      expect(unlinked).to.have.length(all.length - 2);
+      expect(unlinked).to.have.members(all.filter((id) => id !== moved && id !== removed));
+    } finally {
+      find.restore();
+    }
+    expect(await ChatSession.countDocuments({ projectId: project })).to.equal(0);
+    expect(String((await ChatSession.findById(moved).lean())!.projectId)).to.equal(String(elsewhere));
   });
 
   it('reads a page of sessions\' messages with one query', async () => {

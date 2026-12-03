@@ -23,6 +23,7 @@ from app.modules.parsers.pptx.chat_presentation import (
 )
 from app.services.chat_attachments import presentations
 from tests.support import presentation_decks as decks
+from tests.support.log_capture import assert_text_free
 
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 _ENCRYPTED_PPTX = Path(__file__).resolve().parents[3] / "support" / "encrypted_office" / "encrypted.pptx"
@@ -401,23 +402,36 @@ async def test_a_deck_that_cannot_get_a_worker_in_time_is_told_the_service_is_bu
 
 
 @pytest.mark.asyncio
-async def test_a_deck_waits_for_a_worker_while_the_deadline_leaves_room_to_read_it() -> None:
+async def test_a_deck_waits_for_a_worker_while_the_deadline_leaves_room_to_read_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     gate = presentations._gate()
     for _ in range(presentations._POOL.workers):
         await gate.acquire()
+    attempted = asyncio.Event()
+    acquire = gate.acquire
+
+    async def watched_acquire() -> bool:
+        attempted.set()
+        return await acquire()
+
+    monkeypatch.setattr(gate, "acquire", watched_acquire)
 
     async def submit(*_args: Any, **_kwargs: Any) -> BlocksContainer:  # noqa: ANN401
         return _blocks()
 
     upload = _Upload()
-    task = asyncio.create_task(upload(
-        _request(_item("deck.pptx", decks.text_deck(1))),
-        **{"app.services.chat_attachments.presentations.parse_pool.submit_dedicated": submit},
-    ))
-    await asyncio.sleep(0.3)
-    assert not task.done()
-    for _ in range(presentations._POOL.workers):
-        gate.release()
+    try:
+        task = asyncio.create_task(upload(
+            _request(_item("deck.pptx", decks.text_deck(1))),
+            **{"app.services.chat_attachments.presentations.parse_pool.submit_dedicated": submit},
+        ))
+        await asyncio.wait_for(attempted.wait(), 5)
+        await _pump()
+        assert not task.done()
+    finally:
+        for _ in range(presentations._POOL.workers):
+            gate.release()
 
     out = await asyncio.wait_for(task, 5)
 
@@ -448,7 +462,7 @@ async def test_a_failed_read_logs_its_phase_and_record_but_not_the_file(caplog: 
     assert (failed["outcome"], level) == ("crashed", logging.INFO)
     assert failed["record_id"] == preflight[0]["record_id"]
     assert isinstance(failed["duration_ms"], int)
-    assert all("secret-plans" not in r.getMessage() and "secret-plans" not in str(log_record_fields(r)) for r in records)
+    assert_text_free(records, "secret-plans")
 
 
 def test_a_deck_is_a_document_both_attachment_readers_render() -> None:
@@ -703,21 +717,43 @@ async def test_a_deck_still_waiting_for_capacity_near_the_deadline_is_told_the_s
     assert wait is not None and wait <= 1.0
 
 
+async def _pump() -> None:
+    """Let every ready callback run, so a cancel just sent has reached whatever it reaches."""
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+
+def _watch_settling() -> tuple[asyncio.Event, dict[str, Any]]:
+    """An event set when the upload starts waiting for a write a cancel interrupted, and the patch that sets it."""
+    from app.api.routes import chatbot
+
+    settling = asyncio.Event()
+    settled = chatbot._settled
+
+    async def watched(task: asyncio.Task[Any]) -> None:
+        settling.set()
+        await settled(task)
+
+    return settling, {"app.api.routes.chatbot._settled": watched}
+
+
 @pytest.mark.asyncio
 async def test_a_cancelled_upload_undoes_its_graph_writes_only_after_they_land() -> None:
     """A write the store already received commits whether or not its caller is still waiting: the undo must come
     after it, or it deletes nothing and the write lands afterwards."""
     order: list[str] = []
     started = asyncio.Event()
+    release = asyncio.Event()
+    in_store: list[asyncio.Task[None]] = []
 
     async def write(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
         async def statement_in_the_store() -> None:
-            await asyncio.sleep(0.2)
+            await release.wait()
             order.append("written")
 
-        in_store = asyncio.get_running_loop().create_task(statement_in_the_store())
+        in_store.append(asyncio.get_running_loop().create_task(statement_in_the_store()))
         started.set()
-        await asyncio.wait({in_store})
+        await asyncio.wait(in_store)
 
     async def rollback(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
         order.append("rolled back")
@@ -725,6 +761,7 @@ async def test_a_cancelled_upload_undoes_its_graph_writes_only_after_they_land()
     async def submit(*_args: Any, **_kwargs: Any) -> BlocksContainer:  # noqa: ANN401
         return _blocks()
 
+    settling, watch = _watch_settling()
     upload = _Upload()
     task = asyncio.create_task(upload(
         _request(_item("deck.pptx", decks.text_deck(1))),
@@ -732,47 +769,62 @@ async def test_a_cancelled_upload_undoes_its_graph_writes_only_after_they_land()
             "app.services.chat_attachments.presentations.parse_pool.submit_dedicated": submit,
             "app.api.routes.chatbot.write_attachment_graph": write,
             "app.api.routes.chatbot._rollback_attachment_records": rollback,
+            **watch,
         },
     ))
-    await asyncio.wait_for(started.wait(), 5)
-    task.cancel()
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        await asyncio.wait_for(settling.wait(), 5)
+        assert order == [] and not task.done()
+        release.set()
 
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    await asyncio.sleep(0.3)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        await asyncio.wait_for(asyncio.gather(*in_store), 5)
+    finally:
+        release.set()
 
     assert order == ["written", "rolled back"]
     upload.blob.purge_document.assert_awaited_once()
 
 
-async def _cancel_twice(task: asyncio.Task[Any], started: asyncio.Event) -> None:
-    """A cancel during the write, then another while the upload waits for it (a shutdown after a disconnect)."""
-    await asyncio.wait_for(started.wait(), 5)
-    task.cancel()
-    await asyncio.sleep(0.05)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    await asyncio.sleep(0.3)
+async def _cancel_twice(task: asyncio.Task[Any], started: asyncio.Event, settling: asyncio.Event,
+                        release: asyncio.Event) -> None:
+    """A cancel during the write, then another once the upload waits for it (a shutdown after a disconnect)."""
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        await asyncio.wait_for(settling.wait(), 5)
+        task.cancel()
+        await _pump()
+        assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+    finally:
+        release.set()
 
 
 @pytest.mark.asyncio
 async def test_a_second_cancel_does_not_lose_a_stored_file_from_the_purge() -> None:
     started = asyncio.Event()
+    release = asyncio.Event()
 
     async def save(**_kwargs: Any) -> tuple[str, None]:  # noqa: ANN401
         started.set()
-        await asyncio.sleep(0.2)
+        await release.wait()
         return "doc-1", None
 
+    settling, watch = _watch_settling()
     upload = _Upload()
     upload.blob.save_binary_to_storage = AsyncMock(side_effect=save)
     task = asyncio.create_task(upload(
         _request(_item("deck.pptx", decks.text_deck(1))),
-        **{"app.services.chat_attachments.presentations.parse_pool.submit_dedicated": AsyncMock()},
+        **{"app.services.chat_attachments.presentations.parse_pool.submit_dedicated": AsyncMock(), **watch},
     ))
 
-    await _cancel_twice(task, started)
+    await _cancel_twice(task, started, settling, release)
 
     upload.blob.purge_document.assert_awaited_once()
     assert "doc-1" in str(upload.blob.purge_document.await_args)
@@ -782,10 +834,11 @@ async def test_a_second_cancel_does_not_lose_a_stored_file_from_the_purge() -> N
 async def test_a_second_cancel_still_undoes_the_graph_writes_after_they_land() -> None:
     order: list[str] = []
     started = asyncio.Event()
+    release = asyncio.Event()
 
     async def write(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
         started.set()
-        await asyncio.sleep(0.2)
+        await release.wait()
         order.append("written")
 
     async def rollback(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
@@ -794,6 +847,7 @@ async def test_a_second_cancel_still_undoes_the_graph_writes_after_they_land() -
     async def submit(*_args: Any, **_kwargs: Any) -> BlocksContainer:  # noqa: ANN401
         return _blocks()
 
+    settling, watch = _watch_settling()
     upload = _Upload()
     task = asyncio.create_task(upload(
         _request(_item("deck.pptx", decks.text_deck(1))),
@@ -801,10 +855,11 @@ async def test_a_second_cancel_still_undoes_the_graph_writes_after_they_land() -
             "app.services.chat_attachments.presentations.parse_pool.submit_dedicated": submit,
             "app.api.routes.chatbot.write_attachment_graph": write,
             "app.api.routes.chatbot._rollback_attachment_records": rollback,
+            **watch,
         },
     ))
 
-    await _cancel_twice(task, started)
+    await _cancel_twice(task, started, settling, release)
 
     assert order == ["written", "rolled back"]
 
@@ -833,15 +888,17 @@ async def test_a_cancelled_upload_undoes_a_sink_write_only_after_it_lands() -> N
     of the parsed-block documents must follow it, or the write lands after them and nothing removes it."""
     order: list[str] = []
     started = asyncio.Event()
+    release = asyncio.Event()
+    in_store: list[asyncio.Task[None]] = []
 
     async def blob_write(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
         async def write_in_the_store() -> None:
-            await asyncio.sleep(0.2)
+            await release.wait()
             order.append("written")
 
-        in_store = asyncio.get_running_loop().create_task(write_in_the_store())
+        in_store.append(asyncio.get_running_loop().create_task(write_in_the_store()))
         started.set()
-        await asyncio.wait({in_store})
+        await asyncio.wait(in_store)
 
     async def rollback(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
         order.append("rolled back")
@@ -857,12 +914,18 @@ async def test_a_cancelled_upload_undoes_a_sink_write_only_after_it_lands() -> N
         **_real_sink(upload),
         **{"app.api.routes.chatbot._rollback_attachment_records": rollback},
     ))
-    await asyncio.wait_for(started.wait(), 5)
-    task.cancel()
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        await _pump()
+        assert order == [] and not task.done()
+        release.set()
 
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    await asyncio.sleep(0.3)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        await asyncio.wait_for(asyncio.gather(*in_store), 5)
+    finally:
+        release.set()
 
     assert order == ["written", "rolled back", "purged"]
     upload.blob.purge_document.assert_awaited_once()
@@ -878,7 +941,7 @@ async def test_a_cancel_during_an_image_description_stops_it_at_once() -> None:
     async def describe(_self: object, _ctx: Any) -> None:  # noqa: ANN401
         describing.set()
         try:
-            await asyncio.sleep(30)
+            await asyncio.Event().wait()  # a vision call that has not answered
         except asyncio.CancelledError:
             ended.append("cancelled")
             raise
@@ -963,7 +1026,4 @@ async def test_a_busy_refusal_names_the_file_in_the_answer_and_nowhere_in_the_re
     assert "roadmap.pptx" in response.json()["detail"]
     [end] = [r for r in caplog.records if r.getMessage() == EVENT]
     assert log_record_fields(end)["outcome"] == "failure"
-    assert all(
-        "roadmap" not in r.getMessage() and "roadmap" not in str(log_record_fields(r)) and "roadmap" not in (r.exc_text or "")
-        for r in caplog.records
-    )
+    assert_text_free(caplog.records, "roadmap")

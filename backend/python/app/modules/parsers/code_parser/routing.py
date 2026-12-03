@@ -13,6 +13,7 @@ import codecs
 from dataclasses import dataclass
 from enum import Enum
 
+from app.config import file_types
 from app.config.constants.arangodb import ExtensionTypes
 from app.modules.parsers.code_parser import engine
 from app.modules.parsers.code_parser.file_role import (
@@ -28,7 +29,7 @@ from app.utils.user_errors import (
     unsupported_file_type,
 )
 
-__all__ = ["CodeFilePlan", "CodeFileRoute", "SkipCause", "plan_code_file"]
+__all__ = ["CodeFilePlan", "CodeFileRoute", "SkipCause", "plan_code_file", "repository_text_skip", "skipped_by_name"]
 
 
 class CodeFileRoute(str, Enum):
@@ -151,6 +152,16 @@ def plan_code_file(
         grammar_extension, cfg = grammar
         return CodeFilePlan(CodeFileRoute.CODE, parser=cfg.name, extension=grammar_extension)
 
+    lines = next(
+        ((e, lang) for e in candidates if e and (lang := file_types.CODE_LANGUAGE_BY_EXTENSION.get(e))), None
+    )
+    if lines and repository_file:
+        if size > limit:
+            return _skip(SkipCause.TOO_LARGE, too_large)
+        if _looks_binary(content):
+            return _skip(SkipCause.BINARY, BINARY_FILE_SKIPPED)
+        return CodeFilePlan(CodeFileRoute.CODE, parser=lines[1], extension=lines[0])
+
     ext = next((ext for ext in candidates if ext), "")
     if ext in _DELIMITED:
         return CodeFilePlan(CodeFileRoute.DELIMITED, parser=_DELIMITED[ext])
@@ -160,8 +171,24 @@ def plan_code_file(
         return CodeFilePlan(CodeFileRoute.TEXT)
     if ext in _DATA_WITHOUT_A_PARSER:
         return _skip(SkipCause.NO_PARSER, unsupported_file_type(ext))
+    return repository_text_skip(content) or CodeFilePlan(CodeFileRoute.TEXT)
+
+
+def skipped_by_name(record_name: str | None) -> bool:
+    """Whether a repository file is skipped by its name alone (a lock file, a minified bundle, a line-delimited data file)."""
+    name = record_name or ""
+    return is_generated_file_name(name) or _extension(name) in _DATA_WITHOUT_A_PARSER
+
+
+def repository_text_skip(content: bytes) -> CodeFilePlan | None:
+    """The skip for a repository file read as text that is over the code size limit or binary, else None.
+
+    The text fallback applies it, and so does a data file (JSON, YAML) a repository indexes as its own lines.
+    """
+    size = len(content)
+    limit = engine.MAX_FILE_SIZE_BYTES
     if size > limit:
-        return _skip(SkipCause.TOO_LARGE, too_large)
+        return _skip(SkipCause.TOO_LARGE, text_file_too_large(size, limit, repository_file=True))
     if _looks_binary(content):
         return _skip(SkipCause.BINARY, BINARY_FILE_SKIPPED)
-    return CodeFilePlan(CodeFileRoute.TEXT)
+    return None
