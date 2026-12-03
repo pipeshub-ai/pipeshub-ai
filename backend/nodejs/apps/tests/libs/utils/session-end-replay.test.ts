@@ -134,7 +134,9 @@ describe('session-end records rewritten at start-up', () => {
   it('reads rows no older than the window', async () => {
     const seen: Seen[] = []
     await replaySessionEnds(WINDOW, fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen))
-    expect(seen.every((s) => s.since === T - WINDOW)).to.equal(true)
+    // the shared clock runs on from the time it was read, so allow the few milliseconds the pass took
+    expect(seen.every((s) => Math.abs(s.since - (T - WINDOW)) < 5_000)).to.equal(true)
+    expect(seen).to.not.be.empty
   })
 
   it('writes an organisation that was removed once, and reads none of its members', async () => {
@@ -326,6 +328,60 @@ describe('session-end records rewritten at start-up', () => {
       } finally {
         clock.restore()
         info.restore()
+      }
+    })
+
+    it('runs the pass again after each wait: three passes for two delays, then gives up', async () => {
+      const error = sinon.stub(Logger.prototype, 'error')
+      let calls = 0
+      const deps = fakes({ orgs: [] })
+      deps.identity.orgsForSessionEnds = async () => {
+        calls++
+        throw new TypeError('down')
+      }
+      await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [1, 1] })
+      expect(calls).to.equal(3)
+      expect(error.getCalls().filter((c) => c.args[0] === 'session_end_replay.gave_up')).to.have.length(1)
+      error.restore()
+    })
+
+    it('stops repeating once a pass completes', async () => {
+      const info = sinon.stub(Logger.prototype, 'info')
+      const error = sinon.stub(Logger.prototype, 'error')
+      let calls = 0
+      const deps = fakes({ orgs: [{ orgId: A, removedAt: null }], activities: { [A]: [{ userId: U1, activityType: 'LOGOUT', createdAt: new Date(T) }] } })
+      const inner = deps.identity.orgsForSessionEnds
+      deps.identity.orgsForSessionEnds = async (since) => {
+        calls++
+        if (calls === 1) throw new TypeError('down')
+        return inner(since)
+      }
+      await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [1, 1, 1] })
+      expect(calls).to.equal(2)
+      expect(keys()).to.deep.equal([sessionEndedKey(A, U1)])
+      expect(info.getCalls().some((c) => c.args[0] === 'session_end_replay.done')).to.equal(true)
+      info.restore()
+      error.restore()
+    })
+
+    it('says once, without ids, when the window is shorter than a session can live', async () => {
+      const warn = sinon.stub(Logger.prototype, 'warn')
+      const old = process.env.REFRESH_TOKEN_EXPIRY
+      try {
+        process.env.REFRESH_TOKEN_EXPIRY = '5000h'
+        await startSessionEndReplay({ deps: fakes({ orgs: [] }) })
+        const lines = warn.getCalls().filter((c) => c.args[0] === 'session_end_replay.window_shorter_than_session_lifetime')
+        expect(lines).to.have.length(1)
+        expect(lines[0]!.args[1]).to.deep.equal({ window_hours: 2160, lifetime_hours: 5000 })
+        warn.resetHistory()
+        resetSessionEndReplay()
+        process.env.REFRESH_TOKEN_EXPIRY = '720h'
+        await startSessionEndReplay({ deps: fakes({ orgs: [] }) })
+        expect(warn.getCalls().filter((c) => c.args[0] === 'session_end_replay.window_shorter_than_session_lifetime')).to.have.length(0)
+      } finally {
+        if (old === undefined) delete process.env.REFRESH_TOKEN_EXPIRY
+        else process.env.REFRESH_TOKEN_EXPIRY = old
+        warn.restore()
       }
     })
 

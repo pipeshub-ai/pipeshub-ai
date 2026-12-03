@@ -167,4 +167,17 @@ describe('Identity repositories against a real MongoDB', function () {
       findOne.restore();
     }
   });
+
+  it('the start-up rewrite reads an organisation\'s entries through the org_session_ending_scan index, in person order, without a sort stage', async () => {
+    const org = new mongoose.Types.ObjectId();
+    const user = new mongoose.Types.ObjectId();
+    await UserActivities.create({ orgId: org, userId: user, activityType: 'LOGOUT', ipAddress: 'ip' });
+    const plan = await UserActivities.collection
+      .find({ orgId: org, isDeleted: false, activityType: { $in: ['LOGOUT'] }, createdAt: { $gte: new Date(0) }, userId: { $ne: null } })
+      .sort({ userId: 1, createdAt: -1, _id: -1 })
+      .explain('queryPlanner');
+    const text = JSON.stringify(plan);
+    expect(text).to.contain('org_session_ending_scan');
+    expect(text).to.not.contain('"stage":"SORT"');
+  });
 });
