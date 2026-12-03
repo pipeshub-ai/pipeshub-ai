@@ -181,6 +181,38 @@ class TestSyncFilters:
         assert indexed(db, writes) == {"k1", "t1"}
 
 
+class TestStageReRuns:
+    """The stage re-runs and the re-queue send what the check before them lets through, with no file read of their
+    own: that check applies the saved date and file-type filters too."""
+
+    @pytest.mark.parametrize("mode", ["stage_by_field", "stage_by_state", "requeue"])
+    async def test_a_file_type_left_out_is_not_sent(
+        self, connector: SharePointConnector, db: Any, mode: str,  # noqa: ANN401
+    ) -> None:
+        saved(connector, sync={"file_extensions": {"operator": "in", "type": "multiselect", "value": ["pdf"]}})
+        writes = len(db.record_batches)
+
+        await reindex(connector, db, mode, ["n1", "k1"])
+
+        assert "n1" not in indexed(db, writes)
+        assert "k1" in indexed(db, writes)
+
+    @pytest.mark.parametrize("mode", EVERY_MODE)
+    @pytest.mark.parametrize(("operator", "kept"), [("is_after", False), ("is_before", True)])
+    async def test_a_page_is_checked_against_the_saved_dates(
+        self, connector: SharePointConnector, db: Any, mode: str, operator: str, kept: bool,  # noqa: ANN401
+    ) -> None:
+        """Home was created in January 2024: "created after June 2024" leaves it out, "before" keeps it."""
+        start, end = (JUNE_2024, None) if operator == "is_after" else (None, JUNE_2024)
+        saved(connector, sync={"created": {"operator": operator, "type": "datetime",
+                                           "value": {"start": start, "end": end}}})
+        writes = len(db.record_batches)
+
+        await reindex(connector, db, mode, [HOME])
+
+        assert (HOME in indexed(db, writes)) is kept
+
+
 class TestIndexingSwitches:
     @pytest.mark.parametrize("mode", EVERY_MODE)
     async def test_documents_switched_off_are_not_indexed_and_keep_their_status(

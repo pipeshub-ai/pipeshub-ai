@@ -570,11 +570,13 @@ class TestCheckAndFetchUpdatedFileRecord:
         connector._handle_record_updates = AsyncMock()
 
         record = _make_file_record()
-        result = await connector._check_and_fetch_updated_file_record(record, [])
+        with patch("app.connectors.sources.microsoft.sharepoint_online.connector.remove_contents_first", new=AsyncMock()) as removed:
+            result = await connector._check_and_fetch_updated_file_record(record, [])
         # Gone at the source: removed as the sync removes it, and not sent for indexing.
         assert result is NOT_REINDEXED
-        (update,), _ = connector._handle_record_updates.await_args
-        assert update.is_deleted and update.external_record_id == record.external_record_id
+        # The record alone, once nothing is stored under it: no cascade through stored children.
+        assert removed.await_args.args[2] == [record]
+        connector._handle_record_updates.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_item_updated_at_source(self):

@@ -101,7 +101,7 @@ def creator_keys(created_by: object) -> tuple[str, ...]:
     return (by_email,) if by_email else ()
 
 
-def _is_drive_file(item: object) -> bool:
+def is_drive_file(item: object) -> bool:
     return (
         getattr(item, "root", None) is None
         and getattr(item, "folder", None) is None
@@ -254,7 +254,7 @@ class CreatedByScope:
 
     def outcome(self, item: object) -> ScopeOutcome:
         """KEEP or SKIP for a driveItem read at the source; anything but a file is KEEP."""
-        if self.is_everything or not _is_drive_file(item):
+        if self.is_everything or not is_drive_file(item):
             return ScopeOutcome.KEEP
         named = bool(self.matched.intersection(creator_keys(getattr(item, "created_by", None))))
         return ScopeOutcome.KEEP if named is not self.exclude else ScopeOutcome.SKIP
@@ -279,7 +279,7 @@ async def resolved_key(config_service: ConfigurationService, connector_id: str) 
     return value if isinstance(value, str) else None
 
 
-async def save_resolved_key(config_service: ConfigurationService, connector_id: str, key: str) -> bool:
+async def save_resolved_key(config_service: ConfigurationService, connector_id: str, key: str | None) -> bool:
     return bool(await config_service.set_config(_resolved_path(connector_id), {"resolved": key}, keep_in_cache=False))
 
 

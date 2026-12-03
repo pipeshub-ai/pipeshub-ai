@@ -327,3 +327,22 @@ class TestReindexReads:
 
         assert "k1" in stored(db)
         assert "k" not in published(db)
+
+    async def test_a_folder_gone_at_the_source_keeps_what_the_store_still_has_under_it_when_reindexed(
+        self, connector: SharePointConnector, library: Library, db: Any,  # noqa: ANN401
+    ) -> None:
+        """keep.pdf moved to the root, then Keep was deleted; the store still has keep.pdf under Keep. Reindexing Keep
+        leaves both for the sync, which places keep.pdf, and does not send Keep. A folder with nothing under it goes."""
+        await reindexed_world(connector, db)
+        library.serve("k", graph_error(404, "itemNotFound"))
+        library.serve("k1", read_of(file("k1", "keep.pdf", ROOT, etag="e2")))
+
+        await connector.reindex_records([db.records["k"]])
+
+        assert {"k", "k1"} <= stored(db)
+        assert "k" not in published(db)
+
+        del db.records["k1"]
+        await connector.reindex_records([db.records["k"]])
+
+        assert "k" not in stored(db) and "k" not in published(db)

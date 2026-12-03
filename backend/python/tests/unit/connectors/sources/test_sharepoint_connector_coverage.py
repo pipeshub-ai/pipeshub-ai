@@ -1779,9 +1779,13 @@ class TestSharePointCheckUpdatedFileRecordDeleted:
         item.deleted = MagicMock()
         c._safe_api_call = AsyncMock(return_value=item)
         c._handle_record_updates = AsyncMock()
-        assert await c._check_and_fetch_updated_file_record(record, []) is NOT_REINDEXED
-        (update,), _ = c._handle_record_updates.await_args
-        assert update.is_deleted and update.external_record_id == "item-1"
+        with patch(
+            "app.connectors.sources.microsoft.sharepoint_online.connector.remove_contents_first", new=AsyncMock(),
+        ) as removed:
+            assert await c._check_and_fetch_updated_file_record(record, []) is NOT_REINDEXED
+        # The record alone, once nothing is stored under it: no cascade through stored children.
+        assert removed.await_args.args[2] == [record]
+        c._handle_record_updates.assert_not_awaited()
 
 
 class TestSharePointDocumentLibraryFilterBranches:

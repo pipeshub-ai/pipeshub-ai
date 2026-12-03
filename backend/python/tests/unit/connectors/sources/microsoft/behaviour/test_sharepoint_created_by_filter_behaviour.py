@@ -742,14 +742,19 @@ class TestFilterChanges:
         real = db.on_record_deleted
         b1_id = db.records["b1"].id
 
+        refused: list[str] = []
+
         async def refuse_b1(record_id: str, **kw: Any) -> None:  # noqa: ANN401
             if record_id == b1_id:
+                refused.append(record_id)
                 raise RuntimeError("store refused")
             await real(record_id, **kw)
 
         db.on_record_deleted = refuse_b1
-        with contextlib.suppress(Exception):  # only what was stored and marked is checked
+        # A file the filter leaves out is still stored: the run says it is not complete.
+        with pytest.raises(SharePointSyncIncomplete):
             await sync(connector)
+        assert refused == [b1_id]
         assert "b1" in stored(db)
         assert mark(connector) != {"applied": key_of(BOB, operator="not_in")}
         db.on_record_deleted = real
@@ -914,6 +919,20 @@ class TestReindexMore:
         assert "a1" not in stored(db) and "a1" not in published(db)
         assert "b1" in published(db)
 
+    async def test_a_sign_in_name_a_sync_resolved_counts_before_the_filter_is_applied(
+        self, connector: SharePointConnector, db: Any,  # noqa: ANN401
+    ) -> None:
+        """A sync saved what Ana's sign-in name resolves to and stopped before it marked the filter applied. The store
+        keeps her mail only: the reindex still finds her by what was saved, so her file is not sent."""
+        await reindexed_world(connector, db, applied=False)
+        set_filter(connector, ANA_UPN, operator="not_in")
+        connector.config_service.values[RESOLVED] = {"resolved": key_of(ANA_UPN, operator="not_in")}
+
+        await run_reindex(connector, db, "status", ["a1", "b1"])
+
+        assert "a1" in stored(db) and "a1" not in published(db)
+        assert "b1" in published(db)
+
     async def test_while_an_in_user_is_no_longer_stored_nothing_is_removed(
         self, connector: SharePointConnector, db: Any,  # noqa: ANN401
     ) -> None:
@@ -1023,6 +1042,42 @@ class TestCutListing:
         assert library.full_listings() == listings, "the next complete run listed every library in full"
         assert mark(connector) == applied
 
+    async def test_a_first_sync_under_not_in_writes_no_file_by_someone_a_cut_listing_left_out(
+        self, connector: SharePointConnector, api: Any, db: Any,  # noqa: ANN401
+    ) -> None:
+        """Not in Ana's sign-in name from the first run, whose listing is cut and leaves Ana out: her sign-in name
+        names nobody yet, and any creator the listing did not name may be her. Their new files wait for a complete
+        listing; files by Bob, an app or no one are written. The next complete run lists in full and applies it."""
+        set_filter(connector, ANA_UPN, operator="not_in")
+        cut_listing(api, BOB_ROW)
+
+        await sync_cut(connector)
+
+        assert not ANA_FILES & stored(db), "a cut listing let files by the excluded person in"
+        assert {"b1", "s1", "s2", "n1"} <= stored(db)
+        assert mark(connector) in ("absent", {"applied": None})
+
+        serve_users(api, ANA_ROW, BOB_ROW)
+        await sync(connector)
+
+        assert not ANA_FILES & stored(db)
+        assert {"b1", "s1", "s2", "n1"} <= stored(db)
+        assert mark(connector) == {"applied": key_of(ANA_UPN, operator="not_in")}
+
+    async def test_after_a_cut_listing_a_file_by_someone_unlisted_is_written_once_the_listing_is_complete(
+        self, connector: SharePointConnector, api: Any, db: Any,  # noqa: ANN401
+    ) -> None:
+        """Not in a sign-in name nobody has: the cut run leaves Ana's new files out, the complete run writes them."""
+        set_filter(connector, "nobody@contoso.onmicrosoft.com", operator="not_in")
+        cut_listing(api, BOB_ROW)
+        await sync_cut(connector)
+        assert not ANA_FILES & stored(db)
+
+        serve_users(api, ANA_ROW, BOB_ROW)
+        await sync(connector)
+
+        assert ANA_FILES <= stored(db)
+
     async def test_in_by_sign_in_name_does_not_hold_and_a_new_file_by_the_person_is_written(
         self, connector: SharePointConnector, api: Any, library: Library, db: Any,  # noqa: ANN401
     ) -> None:
@@ -1129,6 +1184,24 @@ class TestKeptResolution:
         assert ANA_FILES <= stored(db), "a changed filter resolves afresh: the old sign-in name names nobody"
         assert "b1" not in stored(db)
         assert len(sent(connector, "were not found")) == 1
+
+    async def test_clearing_the_filter_and_setting_it_again_resolves_afresh(
+        self, connector: SharePointConnector, api: Any, db: Any,  # noqa: ANN401
+    ) -> None:
+        """Cleared, then the same filter set again: that is a change too, so a sign-in name Ana no longer has names
+        nobody, and her files come back."""
+        set_filter(connector, ANA_UPN, operator="not_in")
+        await sync(connector)
+        assert not ANA_FILES & stored(db)
+        set_filter(connector)
+        await sync(connector)
+        assert connector.config_service.values.get(RESOLVED, {}).get("resolved") is None
+        serve_users(api, {**ANA_ROW, "userPrincipalName": "ana.l@contoso.onmicrosoft.com"}, BOB_ROW)
+        set_filter(connector, ANA_UPN, operator="not_in")
+
+        await sync(connector)
+
+        assert ANA_FILES <= stored(db), "the resolution kept from before the filter was cleared still names Ana"
 
     async def test_a_run_that_stops_midway_keeps_what_was_resolved(
         self, connector: SharePointConnector, api: Any, library: Library, db: Any,  # noqa: ANN401

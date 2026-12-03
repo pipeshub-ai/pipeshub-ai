@@ -787,7 +787,9 @@ class TestMoves:
         api.on("GET", Library.children_path("y"), graph_error(status, "accessDenied" if status == 403 else "generalException"))
         library.changes["d1"] = ([moved], "d2")
 
-        await sync(connector)
+        # What is under y is missing until the next run: the run says it is not complete.
+        with pytest.raises(SharePointSyncIncomplete):
+            await sync(connector)
         assert "y" in stored(db) and "y1" not in stored(db)
         assert checkpoints.values_for(f"{SITE_ID}/{DRIVE_ID}") is None, "the library is listed in full next"
 
@@ -1305,6 +1307,22 @@ class TestReindex:
         assert "t1" in published(db)
 
     @pytest.mark.parametrize("mode", MODES)
+    async def test_a_file_that_cannot_be_read_is_neither_removed_nor_published_by_where_it_was_stored(
+        self, connector: SharePointConnector, library: Library, db: Any, mode: str,  # noqa: ANN401
+    ) -> None:
+        """x1 is stored under Excluded and k1 under Keep; each may have moved since, and Graph answers 503 for both.
+        Where the store has them decides neither: x1 is not trashed, k1 is not sent."""
+        await reindexed_world(connector, db)
+        library.serve("x1", graph_error(503, "serviceNotAvailable"))
+        library.serve("k1", graph_error(503, "serviceNotAvailable"))
+
+        await run_reindex(connector, db, mode, ["x1", "k1", "t1"])
+
+        assert {"x1", "k1"} <= stored(db)
+        assert not {"x1", "k1"} & set(published(db))
+        assert "t1" in published(db)
+
+    @pytest.mark.parametrize("mode", MODES)
     async def test_a_file_under_a_folder_moved_into_the_excluded_folder_since_the_sync_is_out_in_every_mode(
         self, connector: SharePointConnector, library: Library, db: Any, mode: str,  # noqa: ANN401
     ) -> None:
@@ -1601,6 +1619,77 @@ class TestInclude:
 
         assert stored(db) == {ROOT_RECORD, "x", "x1", "y", "n", "n1"}
         assert db.records["y"].parent_external_record_id == ROOT_RECORD
+        assert token(checkpoints) == "d2"
+
+
+    async def test_a_folder_kept_only_for_a_chosen_one_moved_into_another_chosen_one_is_listed(
+        self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        """In [Sub, Keep]: Excluded is stored only as the folder above Sub, x1 is not. Excluded moves under Keep, and
+        delta reports Excluded alone: all in it is in scope now, so it is listed and x1 is written."""
+        set_filter(connector, SUB, f"{DRIVE_ID}:k", operator="in")
+        await sync(connector)
+        assert "x" in stored(db) and "x1" not in stored(db)
+        moved = folder("x", "Excluded", "k", children=2)
+        add_item(library, moved, "/Keep")
+        library.changes["d1"] = ([moved], "d2")
+
+        await sync(connector)
+
+        assert {"x", "x1", "y", "y1", "k", "k1"} <= stored(db)
+        assert token(checkpoints) == "d2"
+
+    async def test_a_folder_above_a_chosen_one_moved_since_the_last_sync_brings_its_new_parent(
+        self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        """In [Sub]: Excluded, above Sub, moves under a new folder Q. The path to Sub is located at the source, not
+        where the store still has Excluded, so Q is kept for its access although delta reports it before Excluded."""
+        set_filter(connector, SUB, operator="in")
+        await sync(connector)
+        add_item(library, folder("q", "Q"), "")
+        moved = folder("x", "Excluded", "q", children=2)
+        add_item(library, moved, "/Q")
+        library.changes["d1"] = ([library.items["q"], moved], "d2")
+
+        await sync(connector)
+
+        assert {"q", "x", "y", "y1"} <= stored(db)
+        assert not db.records["q"].is_placeholder
+        assert db.records["x"].parent_external_record_id == "q"
+        assert token(checkpoints) == "d2"
+
+    async def test_a_folder_above_a_chosen_one_moved_after_the_run_located_it_keeps_the_token(
+        self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """In [Sub]: the run locates Sub under Excluded at the root; before it reads the changes, Excluded moves under
+        a new folder Q. Q is not on the located path, so the run does not write Excluded and keeps its token; the next
+        run locates the path again and writes both."""
+        set_filter(connector, SUB, operator="in")
+        await sync(connector)
+        locate = connector._folder_filter_held
+
+        async def then_moved(scope: FolderIdScope) -> bool:
+            held = await locate(scope)
+            if "q" not in library.items:
+                add_item(library, folder("q", "Q"), "")
+                moved = folder("x", "Excluded", "q", children=2)
+                add_item(library, moved, "/Q")
+                library.changes["d1"] = ([library.items["q"], moved], "d2")
+            return held
+
+        monkeypatch.setattr(connector, "_folder_filter_held", then_moved)
+
+        with pytest.raises(SharePointSyncIncomplete):
+            await sync(connector)
+        assert token(checkpoints) == "d1"
+        assert db.records["x"].parent_external_record_id != "q"
+
+        await sync(connector)
+
+        assert {"q", "x", "y", "y1"} <= stored(db)
+        assert not db.records["q"].is_placeholder
+        assert db.records["x"].parent_external_record_id == "q"
         assert token(checkpoints) == "d2"
 
 
@@ -2429,7 +2518,7 @@ class TestListingFaults:
             return served(folder_id, request)
 
         api.on("GET", Library.children_path("m"), page_two_fails)
-        await sync(connector)
+        await held_sync(connector)
         assert checkpoints.values_for(f"{SITE_ID}/{DRIVE_ID}") is None, "the library is listed in full next"
         assert not UNDER_EXCLUDED & stored(db)
         api.on("GET", Library.children_path("m"), lambda request: served("m", request))
@@ -2451,7 +2540,7 @@ class TestListingFaults:
         throttled = httpx.Response(429, headers={"Retry-After": "0"},
                                    json={"error": {"code": "TooManyRequests", "message": "slow down"}})
         api.on("GET", Library.children_path("o"), throttled)
-        await sync(connector)
+        await held_sync(connector)
         assert "o1" not in stored(db)
         assert checkpoints.values_for(f"{SITE_ID}/{DRIVE_ID}") is None
         library.serve("o", read_of(library.items["o"], "/Moved/Nested"))

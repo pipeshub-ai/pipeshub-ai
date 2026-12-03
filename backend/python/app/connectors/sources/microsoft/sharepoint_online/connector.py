@@ -139,10 +139,13 @@ from app.connectors.sources.microsoft.sharepoint_online.created_by_scope import 
     CREATED_BY_FILTER,
     CreatedByScope,
     applied_key,
+    creator_keys,
+    is_drive_file,
     entry_positions,
     resolved_key,
     save_applied_key,
     save_resolved_key,
+    user_keys,
 )
 from app.connectors.sources.microsoft.sharepoint_online.created_by_scope import (
     value_problems as created_by_value_problems,
@@ -1880,8 +1883,9 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                         yield written
                     if listing.unlisted:
                         # Before the folder is written: a run that stops after the write still lists the library in
-                        # full.
+                        # full. What was not listed is missing until then, so the run is not complete.
                         relist = True
+                        self._health.skipped(f"what is under folder {item.id} of library {drive_id}", "not listed")
                         await self._forget_library(site_id, drive_id)
                     elif listing.failed:
                         # The folder is written only after what is under it: left unwritten, it is listed again by
@@ -1904,8 +1908,12 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
 
             yield DRIVE_CHECKPOINT
             if self._created_by_outside and not await self._remove_left_out_by_created_by():
-                # Delta reports these changes again from the token kept, and what is left goes then.
+                # Delta reports these changes again from the token kept, and what is left goes then. The run says it
+                # is not complete: a file the filter leaves out is still stored.
                 item_failed = True
+                self._health.skipped(
+                    f"removal of files the Created by filter leaves out in library {drive_id}", "not all removed",
+                )
             # A folder kept only as it holds a chosen one (PASS_THROUGH, under In) and moved may hold what is now out
             # of scope: the removal looks below it too.
             removes = any(
@@ -2049,8 +2057,10 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         is kept up to date. The admin is told once which entries were not found."""
         if scope.is_everything:
             return False
-        # Every folder above a chosen one, read to the root of its library: no folder stops the walk up.
-        above = self._new_folder_places(FolderIdScope())
+        # Every folder above a chosen one, read at the source to the root of its library: no folder stops the walk up,
+        # and none is trusted where the store has it. A folder moved since the last sync (a parent of the chosen one
+        # now under a new folder) would otherwise leave that new folder out of the kept path, and its access unwritten.
+        above = self._new_folder_places(FolderIdScope(), afresh=True)
         found: dict[str, Ancestry | None] = {}
         self._chosen_libraries = []
         chosen = self.sync_filters.get(self.folder_scope_filter)
@@ -2171,6 +2181,11 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         external_id = self._delta_external_id(item, drive_id)
         place = await places.place_item(drive_id, item)
         outcome = scope.outcome(place)
+        if outcome.in_scope and self._moved_since_located(item, drive_id, place):
+            # The kept path was located before this run read its changes: a folder on it now sits elsewhere, and a
+            # new folder above it was left out as SKIP. Not written, so the token stays and the next run, which
+            # locates the path again, writes both.
+            raise FolderNotPlaced("a folder on the path to a chosen one moved after the run located that path")
         if outcome is not ScopeOutcome.SKIP:
             found_outside.pop(external_id, None)
         if outcome is ScopeOutcome.KEEP:
@@ -2201,6 +2216,19 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         found_outside[external_id] = (stored, place)
         return True
 
+    def _moved_since_located(self, item: DriveItem, drive_id: str, place: Ancestry) -> bool:
+        """Whether a chosen folder, or a folder above one, is now under another folder than where the run located it
+        (``_folder_filter_held``, under In)."""
+        scope = self._folder_scope
+        own = place.folder_id
+        if scope.exclude or not scope.located or own is None or getattr(item, 'root', None) is not None:
+            return False
+        known, parent = scope.located_parent(own)
+        if not known:
+            return False
+        parent_id = getattr(getattr(item, 'parent_reference', None), 'id', None)
+        return parent != (match_key(folder_value(drive_id, parent_id)) if parent_id else None)
+
     async def _may_hold_unlisted_records(
         self, item: DriveItem, drive_id: str, record_update: RecordUpdate, places: FolderPlaces,
         stored_places: FolderPlaces,
@@ -2211,6 +2239,8 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         - So may one stored only as a stand-in: something under it was written before it.
         - So may one stored under an excluded folder: a run that held the filter wrote it there, and left out what
           was new under it (_left_out_by_folder_filter).
+        - So may one stored only as a folder above a chosen one (PASS_THROUGH, under In) that is now in a chosen
+          folder: what else it holds was left out until now.
 
         Where it is stored is read by the store alone. A folder the store does not place in scope is listed, so a
         doubt costs a listing, never content. One that holds nothing has nothing to miss, and one not written in
@@ -2222,7 +2252,8 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         ):
             return False
         scope = self._folder_scope
-        if not scope.outcome(await places.place_item(drive_id, item)).in_scope:
+        now = scope.outcome(await places.place_item(drive_id, item))
+        if not now.in_scope:
             # Written where the filter leaves it out, while the filter holds: what is under it stays out too.
             return False
         if record_update.is_new:
@@ -2232,7 +2263,8 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         )
         if stored is None or stored.is_placeholder:
             return True
-        return not scope.outcome(await stored_places.place_record(stored)).in_scope
+        before = scope.outcome(await stored_places.place_record(stored))
+        return not before.in_scope or (before is ScopeOutcome.PASS_THROUGH and now is ScopeOutcome.KEEP)
 
     async def _list_below(
         self, folder: DriveItem, site_id: str, drive_id: str, users: list[AppUser], places: FolderPlaces,
@@ -2404,14 +2436,17 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         the stage re-runs and the re-queue read nothing else at the source.
 
         A file is read at the source and placed with every folder above it read afresh, so one moved into an
-        excluded folder since the last sync, or under a folder moved there, is out of scope in each mode. One that
-        cannot be read now is placed by its stored parents, as one Graph says is gone (the modes that read the
-        source remove that one). Nothing is outside until a sync applied this filter, having found every entry;
+        excluded folder since the last sync, or under a folder moved there, is out of scope in each mode. One Graph
+        says is gone is placed by its stored parents (the modes that read the source remove it); one that cannot be
+        read now is unsure (``_place_now``). Nothing is outside until a sync applied this filter, having found every entry;
         until then (an entry mistyped, a run that held, or the filter not synced yet) those records are unsure. The
-        Created by filter is checked on the same reads, under the same rule (``_created_by_check``)."""
+        Created by filter is checked on the same reads, under the same rule (``_created_by_check``), and so are the
+        date and file-type filters (``_file_filter_check``): the stage re-runs send what passes without the file
+        check a reindex makes."""
         scope = self.folder_scope(sync_filters)
         created_by, created_by_applied = await self._reindex_created_by_scope(sync_filters)
-        if scope.is_everything and created_by.is_everything:
+        by_file = self._narrows_files(sync_filters)
+        if scope.is_everything and created_by.is_everything and not by_file:
             return SyncFilterCheck()
         reads: dict[str, DriveItem] = {}
         places: FolderPlaces | None = None
@@ -2428,6 +2463,10 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             by_creator = await self._created_by_check(records, created_by, reads, applied=created_by_applied)
             outside = check.outside | by_creator.outside
             check = SyncFilterCheck(outside, (check.unsure | by_creator.unsure) - outside)
+        if by_file:
+            by_dates = await self._file_filter_check(records, sync_filters, reads)
+            outside = check.outside | by_dates.outside
+            check = SyncFilterCheck(outside, (check.unsure | by_dates.unsure) - outside)
         _REINDEX_READS.set(reads)
         _REINDEX_PLACES.set(places)
         return check
@@ -2446,16 +2485,20 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         return {r.id for r in records if getattr(r.record_type, "value", r.record_type) in off} if off else set()
 
     async def _place_now(self, record: Record, places: FolderPlaces, reads: dict[str, DriveItem]) -> Ancestry:
-        """Where a stored record is now: a file as read at the source, kept in ``reads``; else by its stored parents."""
+        """Where a stored record is now: a file as read at the source, kept in ``reads``; one Graph says is gone, by
+        its stored parents (the modes that read the source remove it). A file whose read failed otherwise is not
+        placed: it may have moved since it was stored, so its stored parents decide neither a removal nor a send."""
         drive_id = record.external_record_group_id
         item_id = (record.external_record_id or "").split(":root:")[-1]
         if getattr(record.record_type, "value", record.record_type) == RecordType.FILE.value and drive_id and item_id:
-            _, item = await self._graph_probe(
+            gone, item = await self._graph_probe(
                 lambda: self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get()
             )
             if item is not None and getattr(item, 'deleted', None) is None:
                 reads[record.id] = item
                 return await places.place_item(drive_id, item)
+            if not gone and item is None:
+                return Ancestry(None, (), complete=False)
         return await places.place_record(record)
 
     # ---- the Created by filter (created_by) ---------------------------------------------------------------------
@@ -2477,6 +2520,13 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         self._created_by_removed = 0
         # Sign-in names by object ID from this run's user listing: the store keeps a user's mail only.
         self._principal_names: dict[str, str] = {}
+        # Whether this run's user listing was complete (``_sync_users``).
+        self._users_complete = True
+        # Under Not in, while a value names nobody and the user listing was cut: every key of the users known. A
+        # creator outside them may be the person the value names.
+        self._known_creators: frozenset[str] | None = None
+        # A new file left out for that reason: the next run lists every library in full.
+        self._created_by_owes_listing = False
 
     async def _load_created_by_scope(self, sync_filters: FilterCollection) -> CreatedByScope:
         """The Created by filter, read strictly: a value that is neither a user ID nor an email stops the sync."""
@@ -2513,16 +2563,29 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
 
         A value keeps every user it resolved to under this filter (D-14): what this run's listing resolves is added to
         what earlier runs kept, never put in its place, so a cut listing, a rename or a person no longer listed never
-        narrows Not in, holds In, or lists in full. What is kept is saved before anything is written."""
+        narrows Not in, holds In, or lists in full. What is kept is saved before anything is written, and forgotten
+        once the filter is cleared."""
         scope = self._created_by
         applied = await applied_key(self.config_service, self.connector_id)
         if not scope.is_everything:
             kept = await resolved_key(self.config_service, self.connector_id)
-            scope = scope.located(await self._creator_users(), self._principal_names)
+            users = await self._creator_users()
+            scope = scope.located(users, self._principal_names)
             scope = self._created_by = scope.kept_with(scope.as_applied(kept) or scope.as_applied(applied))
             if scope.key() != kept and not await save_resolved_key(self.config_service, self.connector_id, scope.key()):
                 raise FilterSettingsUnavailableError(
                     f"What the Created by filter of connector {self.connector_id} resolved to could not be saved"
+                )
+            if scope.exclude and scope.unmatched and not self._users_complete:
+                self._known_creators = frozenset(
+                    key for user in users
+                    for key in user_keys(user, self._principal_names.get(getattr(user, "source_user_id", None) or ""))
+                )
+        elif await resolved_key(self.config_service, self.connector_id) is not None:
+            # Cleared: a filter set again later is a change, and resolves afresh (a value may name someone else now).
+            if not await save_resolved_key(self.config_service, self.connector_id, None):
+                raise FilterSettingsUnavailableError(
+                    f"What the Created by filter of connector {self.connector_id} resolved to could not be cleared"
                 )
         await self._tell_creators_not_found(scope)
         if scope.held:
@@ -2552,7 +2615,14 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         external_id = self._delta_external_id(item, drive_id)
         if getattr(item, 'deleted', None) is not None or scope.outcome(item) is not ScopeOutcome.SKIP:
             self._created_by_outside.pop(external_id, None)
-            return False
+            if getattr(item, 'deleted', None) is not None or not self._creator_maybe_unlisted(item):
+                return False
+            if await self.data_entities_processor.get_record_by_external_id(
+                self.connector_id, external_id, raise_on_error=True
+            ) is not None:
+                return False
+            await self._owe_created_by_listing()
+            return True
         stored = await self.data_entities_processor.get_record_by_external_id(
             self.connector_id, external_id, raise_on_error=True
         )
@@ -2562,6 +2632,29 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             return False
         self._created_by_outside[external_id] = stored
         return True
+
+    def _creator_maybe_unlisted(self, item: DriveItem) -> bool:
+        """Under Not in, after a cut user listing that left a value naming nobody: whether this file's creator is a
+        user the listing did not name, who may be the person that value names."""
+        known = self._known_creators
+        if known is None or not is_drive_file(item):
+            return False
+        keys = creator_keys(getattr(item, 'created_by', None))
+        return bool(keys) and not known.intersection(keys)
+
+    async def _owe_created_by_listing(self) -> None:
+        """A new file was left out only because the user listing was cut: the mark is cleared before the run's token
+        moves past it, so the next run lists every library in full and decides it then."""
+        self._created_by_unfinished = True
+        if self._created_by_owes_listing:
+            return
+        if not await save_applied_key(self.config_service, self.connector_id, None):
+            raise FilterSettingsUnavailableError(
+                f"The Created by filter connector {self.connector_id} last applied could not be cleared"
+            )
+        self._created_by_owes_listing = True
+        log_event(self.logger, "sharepoint.created_by.unlisted_creator", level=logging.WARNING,
+                  connector_id=self.connector_id)
 
     async def _remove_left_out_by_created_by(self) -> bool:
         """Remove the stored files this page found left out by the Created by filter; False when some are left."""
@@ -2648,15 +2741,62 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
 
         Once applied, it is resolved as that sync resolved it (the mark holds the resolution), so the reindex leaves
         out what the sync did; it is not applied while a value under In no longer names a stored user (held). Before,
-        it is resolved among the stored users, and what it leaves out is only unsure."""
+        it is resolved among the stored users and what a sync resolved so far, and what it leaves out is only
+        unsure."""
         scope = CreatedByScope.from_filters(sync_filters)
         if scope.is_everything:
             return scope, True
         users = await self._creator_users()
         applied = scope.as_applied(await applied_key(self.config_service, self.connector_id))
         if applied is None:
-            return scope.located(users), False
+            # What a sync resolved so far counts too: it found sign-in names the store does not keep.
+            kept = scope.as_applied(await resolved_key(self.config_service, self.connector_id))
+            return scope.located(users).kept_with(kept), False
         return applied, applied.found_among(users)
+
+    @staticmethod
+    def _narrows_files(sync_filters: FilterCollection) -> bool:
+        """Whether a date or file-type filter is saved."""
+        return any(
+            (f := sync_filters.get(key)) is not None and not f.is_empty()
+            for key in (SyncFilterKey.CREATED, SyncFilterKey.MODIFIED, SyncFilterKey.FILE_EXTENSIONS)
+        )
+
+    async def _file_filter_check(
+        self, records: list[Record], sync_filters: FilterCollection, reads: dict[str, DriveItem],
+    ) -> SyncFilterCheck:
+        """The date and file-type filters' answer for records about to be reindexed, as a sync applies them (it
+        removes what they leave out). A file is checked as read at the source now (kept in ``reads``): one that
+        cannot be read is unsure, one Graph says is gone is left to the reindex. A page is checked by the dates
+        stored for it: a page changed since is read again by the sync."""
+        outside: set[str] = set()
+        unsure: set[str] = set()
+        for record in records:
+            kind = getattr(record.record_type, "value", record.record_type)
+            if kind == RecordType.SHAREPOINT_PAGE.value:
+                if not self._dates_pass(record.source_created_at, record.source_updated_at, sync_filters):
+                    outside.add(record.id)
+                continue
+            drive_id = record.external_record_group_id
+            item_id = (record.external_record_id or "").split(":root:")[-1]
+            if kind != RecordType.FILE.value or record.mime_type == MimeTypes.FOLDER.value or not (
+                drive_id and item_id
+            ):
+                continue
+            item = reads.get(record.id)
+            if item is None:
+                gone, item = await self._graph_probe(
+                    lambda d=drive_id, i=item_id: self.client.drives.by_drive_id(d).items.by_drive_item_id(i).get()
+                )
+                if gone or (item is not None and getattr(item, 'deleted', None) is not None):
+                    continue
+                if item is None:
+                    unsure.add(record.id)
+                    continue
+                reads[record.id] = item
+            if self._drive_item_out_of_scope(item, sync_filters):
+                outside.add(record.id)
+        return SyncFilterCheck(frozenset(outside), frozenset(unsure))
 
     async def _created_by_check(
         self, records: list[Record], scope: CreatedByScope, reads: dict[str, DriveItem], *, applied: bool,
@@ -3491,47 +3631,25 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             self.logger.debug(f"❌ Error creating page record: {e}")
             return None
 
-    def _pass_page_date_filters(self, page: SitePage) -> bool:
-        """
-        Checks if the SitePage passes the configured CREATED and MODIFIED date filters.
-        Client-side filtering since SharePoint Pages API may have limited $filter support.
+    def _pass_page_date_filters(self, page: SitePage, filters: FilterCollection | None = None) -> bool:
+        """Whether the SitePage passes the CREATED and MODIFIED date filters (the run's own unless ``filters`` are
+        given). Client-side filtering since SharePoint Pages API may have limited $filter support."""
+        return self._dates_pass(
+            self._parse_datetime(getattr(page, 'created_date_time', None)),
+            self._parse_datetime(getattr(page, 'last_modified_date_time', None)),
+            filters if filters is not None else self.sync_filters,
+        )
 
-        Args:
-            page: SitePage object from Microsoft Graph API
-
-        Returns:
-            bool: True if page passes all date filters, False otherwise
-        """
-        # 1. Check Created Date Filter
-        created_filter = self.sync_filters.get(SyncFilterKey.CREATED)
-        if created_filter:
-            created_after_iso, created_before_iso = created_filter.get_datetime_iso()
-
-            item_ts = self._parse_datetime(getattr(page, 'created_date_time', None))
-            start_ts = self._parse_datetime(created_after_iso)
-            end_ts = self._parse_datetime(created_before_iso)
-
-            if item_ts is not None:
-                if start_ts and item_ts < start_ts:
-                    return False
-                if end_ts and item_ts > end_ts:
-                    return False
-
-        # 2. Check Modified Date Filter
-        modified_filter = self.sync_filters.get(SyncFilterKey.MODIFIED)
-        if modified_filter:
-            modified_after_iso, modified_before_iso = modified_filter.get_datetime_iso()
-
-            item_ts = self._parse_datetime(getattr(page, 'last_modified_date_time', None))
-            start_ts = self._parse_datetime(modified_after_iso)
-            end_ts = self._parse_datetime(modified_before_iso)
-
-            if item_ts is not None:
-                if start_ts and item_ts < start_ts:
-                    return False
-                if end_ts and item_ts > end_ts:
-                    return False
-
+    def _dates_pass(self, created_ms: int | None, modified_ms: int | None, filters: FilterCollection) -> bool:
+        """Whether these creation and modification times (epoch ms) pass the date filters; an unknown one passes."""
+        for key, ts in ((SyncFilterKey.CREATED, created_ms), (SyncFilterKey.MODIFIED, modified_ms)):
+            date_filter = filters.get(key)
+            if not date_filter or ts is None:
+                continue
+            after_iso, before_iso = date_filter.get_datetime_iso()
+            start_ts, end_ts = self._parse_datetime(after_iso), self._parse_datetime(before_iso)
+            if (start_ts and ts < start_ts) or (end_ts and ts > end_ts):
+                return False
         return True
 
     def _pass_site_ids_filters(self, site_id: str) -> bool:
@@ -4857,6 +4975,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             raise
         await self.data_entities_processor.on_new_app_users(users)
         self._principal_names = dict(getattr(users, "principal_names", None) or {})
+        self._users_complete = bool(getattr(users, "complete", True))
         self._confirmed_active_emails = {u.email.lower() for u in users if u.email and u.is_active is not False}
         trusted = getattr(users, "complete", True) and await self._withdraw_unlisted_app_users(users)
         stored = await self.user_sync_point.read_sync_point(INACTIVE_USERS_SYNC_POINT_KEY)
@@ -5625,13 +5744,12 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             return None
 
     async def _remove_reindexed_record(self, record: Record) -> tuple[str]:
-        """Remove a record the reindex found gone or out of scope, as the sync removes one: with what is under it.
-        A removal that fails leaves it for the next sync; either way it is not sent for indexing."""
+        """Remove a record the reindex found gone or out of scope: the record alone, once nothing is stored under it.
+        What is stored under a folder may have moved out of it before it was deleted, and only the sync places that;
+        so a folder that still holds records is left for the sync, as a delta consumer waits for a folder to be
+        empty. A removal that fails leaves it for the next sync; either way it is not sent for indexing."""
         try:
-            await self._handle_record_updates(RecordUpdate(
-                record=None, external_record_id=record.external_record_id, is_new=False, is_updated=False,
-                is_deleted=True, metadata_changed=False, content_changed=False, permissions_changed=False,
-            ))
+            await remove_contents_first(self.data_entities_processor, self.connector_id, [record], self.logger)
         except Exception as e:
             error_class.log_failure(self.logger, "sharepoint.reindex_remove_failed", e, level=logging.WARNING,
                                     include_error_text=False, record_id=record.id)
