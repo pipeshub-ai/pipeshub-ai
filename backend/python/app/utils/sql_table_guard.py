@@ -76,6 +76,20 @@ class SqlTableGuard:
         errors kept from the person. A guard that cannot tell answers ``True``. Default: no limits."""
         return False
 
+    async def qualify_tables(
+        self,
+        *,
+        graph_provider: IGraphDBProvider | None,
+        org_id: str,
+        user_id: str,
+        connector_id: str,
+        query: str,
+    ) -> str | None:
+        """``query`` with the schema written in front of every table it names without one, for a connector whose queries
+        run with no schema on the search path; ``None`` when a table cannot be placed in exactly one schema. Default:
+        the text as it is."""
+        return query
+
     async def visible_table_ids(
         self,
         *,

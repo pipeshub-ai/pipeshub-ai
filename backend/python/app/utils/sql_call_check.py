@@ -1,14 +1,15 @@
-"""Whether the functions and operators a query calls are the database's own, for a connector that limits tables.
+"""How the functions a query calls are kept to the database's own, for a connector that limits tables.
 
-The table check allows plain functions by name. A database resolves a name that is not one of its built-ins, or an
-operator, to whatever the connection's role can reach (a schema on the search path, the default database). So on a
-connector that limits tables, the names the query text writes are checked here, before the query runs. A connector with no limits runs
+The table check allows plain functions by name. A database resolves a name that is not one of its built-ins to whatever
+the connection's role can reach (a schema on the search path, the default database). So on a connector that limits
+tables, the query runs only where its names resolve to the database's own objects. A connector with no limits runs
 every query as before and never comes through here.
 
-* PostgreSQL: one parameterised statement, run in the query's own read-only transaction (``precheck`` of the client),
-  refuses when the database holds a function or operator of a name the text writes in a schema on the search path other
-  than ``pg_catalog`` and ``information_schema``, or any cast that runs a function outside ``pg_catalog`` (an
-  implicit cast calls user code under no name). Refusing such a database on a limited connector is accepted.
+* PostgreSQL: the query runs with ``search_path`` set to ``pg_catalog`` (and the session's own temporary schema), in
+  its own read-only transaction, so every unqualified function, operator, type and domain it names resolves from
+  ``pg_catalog`` and from nothing a role can write to. The tables are written with their schema for that reason (the
+  guard does it). A check in the same transaction also refuses a database that holds a cast whose function is outside
+  ``pg_catalog`` (a cast calls its function under no name).
 * MariaDB: a called name must be a MariaDB built-in written with the ``(`` right after it (with a space, the server
   reads a built-in's name as a stored function of the default database).
 * Snowflake: a called name must be a standard SQL name. Snowflake's own rules for a user function of the same name as a
@@ -19,7 +20,10 @@ from __future__ import annotations
 
 from app.utils.sql_tables import QueryCalls, called_names
 
-__all__ = ["CALLS_REFUSED", "GENERIC_ERROR", "POSTGRES_CALL_CHECK", "postgres_call_check", "refused_calls", "safe_error_text"]
+__all__ = [
+    "CALLS_REFUSED", "GENERIC_ERROR", "POSTGRES_CAST_CHECK", "POSTGRES_PRECHECK", "POSTGRES_SEARCH_PATH",
+    "UNQUALIFIED_TABLES", "refused_calls", "safe_error_text",
+]
 
 CALLS_REFUSED = "The query was not run: it calls a function or operator that is not one of the database's own."
 GENERIC_ERROR = "The query could not be run. Check the query and try again."
@@ -76,15 +80,12 @@ MARIADB_BUILTINS = _MARIADB_PROBED | _MARIADB_LISTED
 SQL_SYNTAX_WORDS = frozenset({
     "in", "values", "exists", "and", "or", "not", "select", "from", "where", "on", "using", "over", "as", "when", "then",
     "else", "case", "join", "union", "intersect", "except", "by", "having", "limit", "offset", "with", "between", "like",
-    "ilike", "is", "any", "all", "some", "partition", "order", "group", "distinct", "within", "filter", "table", "set",
-    "end", "recursive", "lateral", "unnest", "array", "returning", "cross", "inner", "outer", "natural", "full", "escape",
-    "similar", "to", "asc", "desc", "nulls", "rows", "range", "unbounded", "preceding", "following", "current",
-})
+    "is", "any", "all", "some", "partition", "order", "group", "distinct", "within", "table", "set",
+    "end", "recursive", "returning", "cross", "inner", "outer", "natural",     "to", "asc", "desc", "rows", "range", "unbounded", "preceding", "following", })
 # Type names that take a size or precision (``CAST(x AS decimal(10, 2))``): a type, not a call.
 SQL_TYPE_WORDS = frozenset({
     "decimal", "dec", "numeric", "number", "varchar", "char", "nchar", "varbinary", "binary", "float", "double", "real", "int",
-    "integer", "bigint", "smallint", "tinyint", "mediumint", "bit", "datetime", "time", "timestamp", "timestamp_ntz",
-    "timestamp_ltz", "timestamp_tz", "string", "text",
+    "integer", "bigint", "smallint", "tinyint", "mediumint", "bit", "datetime", "time", "timestamp",     "text",
 })
 # Names SQL itself defines (and the syntax forms that look like calls). Snowflake runs these as its own.
 SNOWFLAKE_STANDARD = frozenset({
@@ -130,51 +131,55 @@ def refused_calls(statement: str, source_type: str) -> str | None:
     return CALLS_REFUSED if refused else None
 
 
-# One statement, run on the query's own connection and transaction: $1 the called names, $2 the operators. A true
-# answer means refuse: a function or operator of a written name outside the system schemas on the search path, or a
-# cast whose function is outside ``pg_catalog``.
-POSTGRES_CALL_CHECK = (
+# Run in the query's own transaction before it: a true answer means refuse. Casts go through no search path.
+POSTGRES_CAST_CHECK = (
     "SELECT EXISTS ("
-    "SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
-    "WHERE p.proname = ANY($1::text[]) AND n.nspname = ANY(pg_catalog.current_schemas(true)) "
-    "AND n.nspname NOT IN ('pg_catalog', 'information_schema')"
-    ") OR EXISTS ("
-    "SELECT 1 FROM pg_catalog.pg_operator o JOIN pg_catalog.pg_namespace n ON n.oid = o.oprnamespace "
-    "WHERE o.oprname = ANY($2::text[]) AND n.nspname = ANY(pg_catalog.current_schemas(true)) "
-    "AND n.nspname NOT IN ('pg_catalog', 'information_schema')"
-    ") OR EXISTS ("
     "SELECT 1 FROM pg_catalog.pg_cast c JOIN pg_catalog.pg_proc p ON p.oid = c.castfunc "
     "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
     "WHERE c.castfunc <> 0 AND n.nspname NOT IN ('pg_catalog', 'information_schema')"
     ")"
 )
+POSTGRES_SEARCH_PATH = "pg_catalog, pg_temp"
+POSTGRES_PRECHECK: tuple[str, tuple[()]] = (POSTGRES_CAST_CHECK, ())
+UNQUALIFIED_TABLES = "Write each table with its schema, for example schema.table."
 
 
-def postgres_call_check(statement: str) -> tuple[str, tuple[list[str], list[str]]] | None:
-    """The statement and parameters (names, operators) of the check for ``statement``, or ``None`` when the text cannot
-    be listed: the caller refuses it."""
-    calls = called_names(statement, "postgres")
-    if calls is None:
-        return None
-    return POSTGRES_CALL_CHECK, (sorted(calls.names), sorted(calls.operators))
-
-
-# What a limited connector's error text may carry. Any other error (a function's own message, a data exception) is not
-# passed on: it could hold what code the person's text ran has read.
-_POSTGRES_SAFE_STATES = frozenset({"42601", "42703", "42P01", "42883", "42702", "42804", "42P10", "42803", "42501"})
-_MARIADB_SAFE_ERRNOS = frozenset({1064, 1054, 1146, 1052, 1111, 1582, 1305, 1630})
+# What a limited connector's person is told about a failed query: a fixed text of ours per class of error, never the
+# server's text, which code the query runs could write (its class and message are both its own to choose).
+_POSTGRES_MESSAGES = {
+    "42601": "The query has a syntax error.",
+    "42703": "The query uses a column that does not exist.",
+    "42P01": "The query uses a table or view that does not exist.",
+    "42883": "The query calls a function that does not exist for those argument types.",
+    "42702": "The query uses a column name that is ambiguous.",
+    "42804": "The query combines values of types that do not match.",
+    "42846": "The query casts a value to a type it cannot become.",
+    "42803": "The query groups its columns incorrectly.",
+    "42P10": "The query refers to a column position that does not exist.",
+    "42501": "The query reads something the connector's account may not read.",
+    "57014": "The query took too long and was stopped.",
+}
+_MARIADB_MESSAGES = {
+    1064: "The query has a syntax error.",
+    1054: "The query uses a column that does not exist.",
+    1146: "The query uses a table or view that does not exist.",
+    1052: "The query uses a column name that is ambiguous.",
+    1305: "The query calls a function that does not exist.",
+    1582: "The query calls a function with the wrong number of arguments.",
+    1142: "The query reads something the connector's account may not read.",
+    1143: "The query reads something the connector's account may not read.",
+}
 
 
 def safe_error_text(error: BaseException, source_type: str) -> str | None:
-    """The database's own message when it is a plain mistake in the query (syntax, an unknown column or table...), which
-    the model corrects; ``None`` for every other error."""
-    if source_type == "postgres" and getattr(error, "sqlstate", None) in _POSTGRES_SAFE_STATES:
-        return str(error)
+    """Our own text for the class of ``error``, or ``None`` for a class that has none (the caller then says only that the
+    query could not be run). The text of ``error`` is never used."""
+    if source_type == "postgres":
+        return _POSTGRES_MESSAGES.get(str(getattr(error, "sqlstate", "") or ""))
     if source_type == "mariadb":
         errno = getattr(error, "errno", None)
         args = getattr(error, "args", ())
         if errno is None and args and isinstance(args[0], int):
             errno = args[0]
-        if errno in _MARIADB_SAFE_ERRNOS:
-            return str(error)
+        return _MARIADB_MESSAGES.get(errno) if isinstance(errno, int) else None
     return None

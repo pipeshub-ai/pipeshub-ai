@@ -372,12 +372,12 @@ def _results_to_markdown(columns: List[str], rows: List[tuple]) -> str:
 
 def _limited_failure(label: str, error: BaseException, source_type: str) -> Dict[str, Any]:
     """The answer to a failed query on a connector that limits tables: the error class is logged, not its text, and the
-    person is shown the database's own text only for a plain mistake in the query (syntax, an unknown column...)."""
+    person is shown a fixed text of ours for that class, never the database's text."""
     from app.utils.sql_call_check import GENERIC_ERROR, safe_error_text
 
     logger.error("%s query execution failed: %s", label, type(error).__name__)
     safe = safe_error_text(error, source_type)
-    return {"ok": False, "error": f"{label} query failed: {friendly_sql_error(safe)}" if safe else GENERIC_ERROR}
+    return {"ok": False, "error": f"{label} query failed: {safe}" if safe else GENERIC_ERROR}
 
 
 async def _execute_postgres_query(
@@ -395,8 +395,8 @@ async def _execute_postgres_query(
         config_service: Configuration service for retrieving connection details
         connector_instance_id: Optional connector instance ID
         public_only: Connect to public addresses only (a personal connector)
-        limited: The connector limits which tables a person may read: the functions and operators the text writes are
-            checked in the query's own transaction, and database errors are kept from the person
+        limited: The connector limits which tables a person may read: the query runs with only ``pg_catalog`` on its
+            search path (its tables carry their schema), and database errors are kept from the person
         
     Returns:
         Dict with 'ok', 'columns', 'rows' or 'error'
@@ -431,18 +431,17 @@ async def _execute_postgres_query(
                 "🔍 [_execute_postgres_query] Multi-statement query detected; "
                 "executing only the final statement"
             )
-        precheck = None
+        limits: dict[str, Any] = {}
         if limited:
-            from app.utils.sql_call_check import CALLS_REFUSED, postgres_call_check
+            from app.utils.sql_call_check import POSTGRES_PRECHECK, POSTGRES_SEARCH_PATH
 
-            precheck = postgres_call_check(query_to_execute)
-            if precheck is None:
-                return {"ok": False, "error": CALLS_REFUSED}
+            # Names the text leaves without a schema resolve from pg_catalog only; the tables carry their schema.
+            limits = {"precheck": POSTGRES_PRECHECK, "search_path": POSTGRES_SEARCH_PATH}
         await client.connect()
         try:
             columns, rows = await client.execute_query_raw(
                 query_to_execute, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=SQL_MAX_ROWS + 1,
-                **({"precheck": precheck} if precheck is not None else {}),
+                **limits,
             )
         finally:
             await client.close()
@@ -988,11 +987,23 @@ def create_execute_query_tool(
             from app.modules.agents.privacy.ledger import note_shown
             from app.utils.sql_table_guard import get_sql_table_guard
 
-            # A connector with limits has the functions and operators its queries call checked; one with none runs as before.
+            # A connector with limits runs its queries with the names they call checked and its tables written with their schema;
+            # one with none runs as before.
             guard = get_sql_table_guard()
             limited = guard.active and await guard.limits_tables(
                 graph_provider=graph_provider, org_id=org_id or "", user_id=user_id or "", connector_id=connector_id,
             )
+
+            if limited and _detect_source_type(source_name) == "postgres":
+                from app.utils.sql_call_check import UNQUALIFIED_TABLES
+
+                qualified = await guard.qualify_tables(
+                    graph_provider=graph_provider, org_id=org_id or "", user_id=user_id or "", connector_id=connector_id,
+                    query=_last_sql_statement(query),
+                )
+                if qualified is None:
+                    return {"ok": False, "error": UNQUALIFIED_TABLES}
+                query = qualified
 
             # Live rows read with the connector's own credentials: whoever may reach the connector may see them.
             note_shown(nodes=[connector_id])
