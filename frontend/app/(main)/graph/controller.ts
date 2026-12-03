@@ -97,6 +97,8 @@ export class ExplorerController {
   private filterSeq = 0;
   /** Group reads that failed beside ones that worked, by anchors and group: the view stays partial until they load. */
   private unresolved = new Map<string, { anchors: NodeId[]; read: GroupRead }>();
+  /** The filters the view on screen was read with: a failed filter change puts the controls back to these. */
+  private drawnFilters: Required<FilterPatch> | null = null;
   /** Expands in flight, by anchors and cursor: a second click for the same page waits for the first. */
   private inFlight = new Set<string>();
 
@@ -171,12 +173,11 @@ export class ExplorerController {
     const { direction, edgeTypes, includeTests } = store;
     const seq = ++this.filterSeq;
     store.setFilters(patch);
-    const pending = run();
-    const generation = this.generation;
-    const ok = await pending;
-    // A later filter change or a later open has taken over: what is drawn read the current filters, so nothing goes back.
-    if (ok || seq !== this.filterSeq || generation !== this.generation) return ok;
-    useGraphStore.getState().setFilters({ direction, edgeTypes, includeTests });
+    const ok = await run();
+    // A later filter change settles the controls itself. Otherwise they go back to what is drawn: a later open that
+    // worked read the new filters (nothing changes), and one that failed too left the view read before them.
+    if (ok || seq !== this.filterSeq) return ok;
+    useGraphStore.getState().setFilters(this.drawnFilters ?? { direction, edgeTypes, includeTests });
     return ok;
   }
 
@@ -332,7 +333,7 @@ export class ExplorerController {
    * old one only if some group answered; groups that failed beside ones that worked leave a retry offer.
    */
   private async readGroups(anchors: NodeId[], fresh: boolean, only?: GroupRead[]): Promise<boolean> {
-    const { direction, edgeTypes } = useGraphStore.getState();
+    const { direction, edgeTypes, includeTests } = useGraphStore.getState();
     const generation = this.generation;
     if (!fresh && nodeTotal(this.snapshot.model) >= MAX_MODEL_NODES) {
       this.set({ failure: 'full' });
@@ -352,8 +353,9 @@ export class ExplorerController {
       if (generation !== this.generation) return false;
       const failures = settled.flatMap((r) => (r.status === 'rejected' ? [r.reason as ProcessedError] : []));
       if (failures.length === settled.length) {
-        // A failed read is never an empty graph: what was on screen stays, and the view says so.
-        this.set({ failure: classifyGraphFailure(failures[0]) });
+        // A failed read is never an empty graph: what was on screen stays, and the view says so. A retry of groups
+        // that are still missing leaves the view partial, so the next Retry reads them again.
+        this.set({ failure: only && this.unresolved.size ? 'partial' : classifyGraphFailure(failures[0]) });
         return false;
       }
       const base = fresh ? emptyModel() : this.snapshot.model;
@@ -363,6 +365,7 @@ export class ExplorerController {
       });
       merged = this.withoutRevoked(merged, startEpoch);
       if (fresh) merged.view = ++this.views;
+      if (fresh) this.drawnFilters = { direction, edgeTypes, includeTests };
       if (fresh) this.unresolved.clear();
       settled.forEach((result, i) => {
         const at = `${anchors.join(',')}|${reads[i].side}|${reads[i].family}`;

@@ -25,14 +25,16 @@ export interface TableTwinProps {
 /** Rows drawn at a time; the rest come with "Show more rows", so a view of thousands stays quick. */
 export const TABLE_PAGE = 200;
 
-/** The link between the centre and `id`, read from `id`'s side: "calls Disposable", "called by Disposable". */
-function linkToCentre(model: GraphModel, centre: NodeId, id: NodeId): { edge: GraphEdge; side: 'in' | 'out' } | null {
+/**
+ * Every loaded link between the centre and `id`, read from `id`'s side ("calls Disposable", "called by Disposable"):
+ * A and B can call each other, and each link is one to inspect. The group `id` was read in comes first.
+ */
+function linksToCentre(model: GraphModel, centre: NodeId, id: NodeId): { edge: GraphEdge; side: 'in' | 'out' }[] {
   const group = groupOfMember(model, centre, id);
-  const edges = Object.values(model.edges);
-  const toCentre = edges.find((e) => e.from === id && e.to === centre && (!group || familyOf(e.type) === group.family));
-  if (toCentre) return { edge: toCentre, side: 'out' };
-  const fromCentre = edges.find((e) => e.from === centre && e.to === id && (!group || familyOf(e.type) === group.family));
-  return fromCentre ? { edge: fromCentre, side: 'in' } : null;
+  return Object.values(model.edges)
+    .filter((e) => (e.from === id && e.to === centre) || (e.from === centre && e.to === id))
+    .map((edge) => ({ edge, side: edge.from === id ? ('out' as const) : ('in' as const) }))
+    .sort((a, b) => Number(familyOf(b.edge.type) === group?.family) - Number(familyOf(a.edge.type) === group?.family));
 }
 
 /**
@@ -66,8 +68,7 @@ export function TableTwin({ model, selection, focus = null, onSelect, onOpen, on
         </Table.Header>
         <Table.Body>
           {rows.map((node) => {
-            const link = focus && node.id !== focus ? linkToCentre(model, focus, node.id) : null;
-            const family = link ? familyOf(link.edge.type) : null;
+            const links = focus && node.id !== focus ? linksToCentre(model, focus, node.id) : [];
             return (
               <Table.Row
                 key={node.id}
@@ -90,21 +91,26 @@ export function TableTwin({ model, selection, focus = null, onSelect, onOpen, on
                   </Flex>
                 </Table.RowHeaderCell>
                 <Table.Cell>
-                  {link && family && focus ? (
-                    <Button
-                      size="1"
-                      variant="ghost"
-                      color="gray"
-                      highContrast
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onSelectEdge?.(link.edge.id);
-                      }}
-                      style={{ textAlign: 'start', height: 'auto' }}
-                    >
-                      <span aria-hidden="true" style={{ width: 14, flex: 'none', borderTop: `3px ${link.edge.confidence === 'INFERRED' ? 'dashed' : 'solid'} var(--${FAMILY_HUE[family]}-10)` }} />
-                      {t(linkWordKey(link.edge.type, link.side))} {names[focus]}
-                    </Button>
+                  {focus && links.length ? (
+                    <Flex direction="column" gap="2" align="start">
+                      {links.map((link) => (
+                        <Button
+                          key={link.edge.id}
+                          size="1"
+                          variant="ghost"
+                          color="gray"
+                          highContrast
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onSelectEdge?.(link.edge.id);
+                          }}
+                          style={{ textAlign: 'start', height: 'auto' }}
+                        >
+                          <span aria-hidden="true" style={{ width: 14, flex: 'none', borderTop: `3px ${link.edge.confidence === 'INFERRED' ? 'dashed' : 'solid'} var(--${FAMILY_HUE[familyOf(link.edge.type) ?? 'calls']}-10)` }} />
+                          {t(linkWordKey(link.edge.type, link.side))} {names[focus]}
+                        </Button>
+                      ))}
+                    </Flex>
                   ) : null}
                 </Table.Cell>
                 <Table.Cell>{node.kind ? <Badge color="gray" highContrast>{node.kind}</Badge> : null}</Table.Cell>

@@ -89,6 +89,16 @@ describe('TableTwin', () => {
     fireEvent.click(subAgain.getByRole('button', { name: 'extends main' }));
     expect(onSelectEdge).toHaveBeenCalledWith('e:2');
     expect(h.onSelect).not.toHaveBeenCalled();
+    // Two symbols that call each other: each direction is a link of its own to inspect.
+    cleanup();
+    const both = built();
+    both.edges['e:back'] = { id: 'e:back', from: 'block:lib', to: 'block:main', type: 'CALLS', confidence: 'EXTRACTED' };
+    ui(<TableTwin model={both} selection={null} focus="block:main" {...h} onSelectEdge={onSelectEdge} />);
+    const mutual = within(screen.getByRole('rowheader', { name: /^lib/ }).closest('tr')!);
+    fireEvent.click(mutual.getByRole('button', { name: 'calls main' }));
+    fireEvent.click(mutual.getByRole('button', { name: 'called by main' }));
+    expect(onSelectEdge).toHaveBeenCalledWith('e:back');
+    expect(onSelectEdge).toHaveBeenCalledWith('e:1');
     // The centre has been read and is the centre: neither action is offered on it.
     const main = within(screen.getByRole('rowheader', { name: /^main/ }).closest('tr')!);
     expect(main.queryByRole('button')).toBeNull();

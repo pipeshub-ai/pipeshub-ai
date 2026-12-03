@@ -149,6 +149,40 @@ describe('ExplorerController', () => {
     expect(controller.getSnapshot().failure).toBeNull();
   });
 
+  it('puts the controls back to what is drawn when a filter change and a later open both fail', async () => {
+    let fail = false;
+    const real = fakeExpand(MIXED);
+    const { controller } = setup(async (req) => {
+      if (fail) throw failure(503);
+      return real(req);
+    });
+    await controller.open('block:a');
+    fail = true;
+    const change = controller.applyFilters({ direction: 'inbound', edgeTypes: ['CALLS'] });
+    const later = controller.open('block:caller');
+    expect(await change).toBe(false);
+    expect(await later).toBe(false);
+    expect(useGraphStore.getState()).toMatchObject({ direction: 'any', edgeTypes: [] });
+  });
+
+  it('keeps a failed retry partial, so the next Retry reads the missing groups and not the last page', async () => {
+    let down = true;
+    const real = fakeExpand([...MIXED, ...callers('block:a', 15)]);
+    const { controller, api } = setup(async (req) => {
+      if (down && req.edgeTypes?.includes('INHERITS')) throw failure(503);
+      return real(req);
+    });
+    await controller.open('block:a');
+    await controller.showMore(groupKey('block:a', 'in', 'calls'));
+    await controller.retry();
+    expect(controller.getSnapshot().failure).toBe('partial');
+    down = false;
+    api.expand.mockClear();
+    await controller.retry();
+    expect(reads(api).every((r) => r.edgeTypes?.includes('INHERITS') && !r.cursor)).toBe(true);
+    expect(controller.getSnapshot().failure).toBeNull();
+  });
+
   it('puts filters back when a filtered open fails, but not when a later open took over', async () => {
     let fail = true;
     const real = fakeExpand(MIXED);

@@ -346,6 +346,11 @@ export function GraphExplorer() {
     },
     [controller],
   );
+  // As the canvas's link pick does: a new pick clears the "selection is gone" note.
+  const selectEdge = useCallback((id: string) => {
+    useGraphStore.getState().selectEdge(id);
+    controller.acknowledgeSelection();
+  }, [controller]);
   const selectNode = useCallback((id: NodeId) => {
     useGraphStore.getState().select(id);
     controller.acknowledgeSelection();
@@ -414,7 +419,7 @@ export function GraphExplorer() {
             <Notices notices={notices} onAction={onAction} />
           </div>
           {tableOnly ? (
-            <TableTwin model={model} selection={store.selection} focus={model.centre ?? store.node} onSelect={select} onOpen={open} onExpand={expand} onShowMore={showMore} onSelectEdge={(id) => useGraphStore.getState().selectEdge(id)} />
+            <TableTwin model={model} selection={store.selection} focus={model.centre ?? store.node} onSelect={select} onOpen={open} onExpand={expand} onShowMore={showMore} onSelectEdge={selectEdge} />
           ) : (
             <>
               {/* The picture is for the eyes; this line is for everything else, and points at the way in. */}
