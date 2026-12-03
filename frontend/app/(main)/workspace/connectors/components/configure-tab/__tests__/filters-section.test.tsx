@@ -642,6 +642,93 @@ describe('FiltersSection — single choice from a live list', () => {
   });
 });
 
+describe('FiltersSection — labels of saved values', () => {
+  const owners: FilterSchemaField = {
+    name: 'owner_ids',
+    displayName: 'Owners',
+    filterType: 'list',
+    operators: ['in', 'not_in'],
+    optionSourceType: 'dynamic',
+  };
+  const lookupsOf = (key: string) =>
+    getFilterFieldOptions.mock.calls.filter(([, k, params]) => k === key && params && 'ids' in params);
+
+  it('looks saved values up once and shows their labels, marking one that names nothing any more', async () => {
+    getFilterFieldOptions.mockResolvedValue(
+      page([{ id: '7', label: 'Ann Lee (ann@acme.test)' }, { id: '101', label: 'Finance / 2026 — ann@acme.test' }], {
+        missing: ['gone@acme.test'],
+      }),
+    );
+    setup({
+      sync: [owners],
+      syncValues: {
+        owner_ids: { operator: 'in', value: ['7', { id: '101', label: 'Finance' }, 'gone@acme.test'] },
+      },
+    });
+
+    // Both the picker and the section's summary show them.
+    await waitFor(() => expect(screen.getAllByText('Ann Lee (ann@acme.test)')).toHaveLength(2));
+    expect(screen.getAllByText('Finance / 2026 — ann@acme.test')).toHaveLength(2);
+    expect(screen.getAllByText('gone@acme.test (not found)')).toHaveLength(2);
+    expect(screen.queryByText('Finance')).toBeNull();
+    expect(lookupsOf('owner_ids')).toEqual([
+      ['conn-1', 'owner_ids', { ids: ['7', '101', 'gone@acme.test'], limit: 20 }],
+    ]);
+    // Display only: what is saved is left as it was.
+    expect(syncValue('owner_ids')).toEqual({
+      operator: 'in',
+      value: ['7', { id: '101', label: 'Finance' }, 'gone@acme.test'],
+    });
+  });
+
+  it('keeps the saved labels when the connector cannot look its values up', async () => {
+    getFilterFieldOptions.mockResolvedValue(page([]));
+    setup({ sync: [owners], syncValues: { owner_ids: { operator: 'in', value: [{ id: '7', label: 'Ann' }] } } });
+
+    await waitFor(() => expect(lookupsOf('owner_ids')).toHaveLength(1));
+    await act(async () => {});
+    expect(screen.getAllByText('Ann')).toHaveLength(2);
+    expect(screen.queryByText(/not found/)).toBeNull();
+  });
+
+  it('keeps the saved labels when the lookup fails', async () => {
+    getFilterFieldOptions.mockRejectedValue(new Error('Network Error'));
+    setup({ sync: [owners], syncValues: { owner_ids: { operator: 'in', value: [{ id: '7', label: 'Ann' }] } } });
+
+    await waitFor(() => expect(lookupsOf('owner_ids')).toHaveLength(1));
+    await act(async () => {});
+    expect(screen.getAllByText('Ann')).toHaveLength(2);
+  });
+
+  it('does not look up a value just picked from the list', async () => {
+    getFilterFieldOptions.mockImplementation(async (_c, _k, params) =>
+      params && 'ids' in params ? page([], { missing: [] }) : page([{ id: '8', label: 'Bo Kim (bo@acme.test)' }]),
+    );
+    setup({ sync: [{ ...owners, required: true }], syncValues: { owner_ids: { operator: 'in', value: [] } } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Owners' }));
+    fireEvent.click(await screen.findByText('Bo Kim (bo@acme.test)'));
+
+    expect(syncValue('owner_ids')).toEqual({
+      operator: 'in',
+      value: [{ id: '8', label: 'Bo Kim (bo@acme.test)' }],
+      type: 'list',
+    });
+    expect(lookupsOf('owner_ids')).toEqual([]);
+  });
+
+  it('shows the current label of a saved single choice', async () => {
+    getFilterFieldOptions.mockResolvedValue(page([{ id: 's1', label: 'Design (renamed)' }], { missing: [] }));
+    setup({
+      sync: [{ name: 'space', displayName: 'Space', filterType: 'select', optionSourceType: 'dynamic', required: true }],
+      syncValues: { space: { operator: 'is', value: [{ id: 's1', label: 'Design' }] } },
+    });
+
+    await waitFor(() => expect(screen.getAllByText(/Design \(renamed\)/).length).toBeGreaterThan(0));
+    expect(screen.queryByText(/^Design$/)).toBeNull();
+  });
+});
+
 describe('FiltersSection — dates', () => {
   it('explains that a rolling window has no dates to pick', () => {
     setup({ sync: [modified], syncValues: { modified: { operator: 'last_7_days', value: null } } });

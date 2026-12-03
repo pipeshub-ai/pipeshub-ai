@@ -113,10 +113,12 @@ def value_problems(sync_values: Mapping[str, Any]) -> list[str]:
         raw = entry.get("value") if isinstance(entry, dict) else None
         items = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
         for n, value in enumerate(items, start=1):
-            # Only text: the sync reads the saved list strictly as strings, so an object entry would stop every run.
-            if isinstance(value, str) and not value.strip():
+            # The form saves a picked option as {id, label}; the sync reads its id (FilterCollection), so the id is
+            # what is checked. Any other object is refused: the sync would read it as text that names nothing.
+            saved = value["id"] if isinstance(value, dict) and "id" in value else value
+            if isinstance(saved, str) and not saved.strip():
                 continue
-            if parse(value) is None:
+            if parse(saved) is None:
                 problems.append(f"{display}: entry {n} is not {kind}.")
     return problems
 

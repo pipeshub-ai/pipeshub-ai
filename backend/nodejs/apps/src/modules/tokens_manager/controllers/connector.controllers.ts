@@ -1162,7 +1162,7 @@ export const getFilterFieldOptions =
   ): Promise<void> => {
     try {
       const { connectorId, filterKey } = req.params;
-      const { page, limit, search, cursor, contextGroupPath, excludeContextGroupPath } = req.query;
+      const { page, limit, search, cursor, contextGroupPath, excludeContextGroupPath, ids } = req.query;
 
       if (!connectorId) {
         throw new BadRequestError('Connector ID is required');
@@ -1197,6 +1197,9 @@ export const getFilterFieldOptions =
         excludeContextGroupPath.trim()
       ) {
         queryParams.append('excludeContextGroupPath', excludeContextGroupPath.trim());
+      }
+      for (const id of Array.isArray(ids) ? ids : [ids]) {
+        if (typeof id === 'string' && id.trim()) queryParams.append('ids', id);
       }
       const queryString = queryParams.toString() ? `?${queryParams.toString()}` : '';
 

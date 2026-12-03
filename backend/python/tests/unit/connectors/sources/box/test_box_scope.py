@@ -85,16 +85,28 @@ def test_saved_values_are_checked_by_position_never_quoted() -> None:
     assert not any("Finance" in p or "secret-person" in p for p in problems)
 
 
-def test_an_object_entry_is_refused_at_save_as_the_sync_cannot_read_it() -> None:
-    """The sync loads saved values strictly as strings, so a folder saved as an object would stop every run."""
+def test_a_picked_entry_is_saved_and_read_as_its_id() -> None:
+    """The pickers save {id, label}; the save check and the sync both read its id, so it means what the id means."""
+    saved = {
+        "folder_ids": {"operator": "not_in", "type": "list", "value": ["101", {"id": "123", "label": "Team / Q1 — a@x"}]},
+        "owner_ids": {"operator": "in", "type": "list", "value": ["ann@acme.test", {"id": "8", "label": "Bo (bo@x)"}]},
+    }
+
+    assert value_problems(saved) == []
+    read = BoxScope.from_filters(FilterCollection.from_dict(saved, strict=True))
+    assert read.key() == scope(folder_ids=("not_in", ["101", "123"]), owner_ids=("in", ["ann@acme.test", "8"])).key()
+
+
+def test_a_picked_entry_whose_id_names_nothing_is_still_refused() -> None:
     problems = value_problems({
-        "folder_ids": {"operator": "not_in", "type": "list", "value": ["101", {"id": "123", "label": "Team"}]},
-        "owner_ids": {"operator": "in", "type": "list", "value": ["7", {"id": "8"}]},
+        "folder_ids": {"operator": "not_in", "type": "list", "value": [{"id": "Team", "label": "Team"}, {"label": "x"}]},
+        "owner_ids": {"operator": "in", "type": "list", "value": [{"id": "ann", "label": "Ann"}]},
     })
 
     assert problems == [
+        "Folders: entry 1 is not a Box folder ID or a folder link (app.box.com/folder/<ID>).",
         "Folders: entry 2 is not a Box folder ID or a folder link (app.box.com/folder/<ID>).",
-        "Owners: entry 2 is not a Box user ID or a login email.",
+        "Owners: entry 1 is not a Box user ID or a login email.",
     ]
 
 

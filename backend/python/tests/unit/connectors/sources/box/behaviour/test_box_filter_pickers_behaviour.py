@@ -1,0 +1,361 @@
+"""The Box folder and owner pickers (``BoxConnector.get_filter_options``, ``box/pickers.py``).
+
+The real connector, ``BoxDataSource`` and Box SDK run over ``FakeBoxApi``; the graph is ``FakeBoxRecordsDb``. Ann (7)
+owns Finance / 2026 (101 / 102); Bo (8) owns Legal (201). Ann set up the connector.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
+import pytest
+from box_behaviour_fakes import (
+    CONNECTOR_ID,
+    FakeBoxApi,
+    FakeBoxRecordsDb,
+    FakeCheckpointStore,
+    ready_connector,
+)
+
+from app.config.constants.arangodb import Connectors
+from app.connectors.core.registry.filters import SyncFilterKey
+from app.connectors.sources.box.pickers import TYPE_MORE, PickerCallFailed
+from app.models.entities import AppUser, Record, RecordType
+
+if TYPE_CHECKING:
+    from app.connectors.sources.box.connector import BoxConnector
+
+pytestmark = pytest.mark.asyncio
+
+FOLDERS = SyncFilterKey.FOLDER_IDS.value
+OWNERS = SyncFilterKey.OWNER_IDS.value
+
+
+def _user(box_id: str, login: str, name: str) -> AppUser:
+    return AppUser(app_name=Connectors.BOX, connector_id=CONNECTOR_ID, source_user_id=box_id, email=login, full_name=name)
+
+
+@pytest.fixture
+def world(box_api: FakeBoxApi, db: FakeBoxRecordsDb) -> FakeBoxApi:
+    box_api.add_user("7", "ann@acme.test", "Ann Lee")
+    box_api.add_user("8", "bo@acme.test", "Bo Kim")
+    box_api.add_folder("101", "Finance", owner="7")
+    box_api.add_folder("102", "2026", owner="7", parent="101")
+    box_api.add_folder("201", "Legal", owner="8")
+    for user in (_user("7", "ann@acme.test", "Ann Lee"), _user("8", "Bo@Acme.test", "Bo Kim"), _user("9", "cy@acme.test", "")):
+        db.app_users[user.email.lower()] = user
+    db.creator = SimpleNamespace(email="ann@acme.test")
+    return box_api
+
+
+async def _connector(db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore) -> BoxConnector:
+    return await ready_connector(db, checkpoints)
+
+
+def _box_reads(api: FakeBoxApi) -> list[tuple[str, str | None]]:
+    return [(r.path, r.as_user) for r in api.requests if r.path != "/oauth2/token" and r.path != "/2.0/users/me"]
+
+
+def _options(response: object) -> list[tuple[str, str]]:
+    return [(o.id, o.label) for o in response.options]  # type: ignore[attr-defined]
+
+
+# ---- owners -----------------------------------------------------------------------------------------------------------
+
+
+async def test_owner_options_are_the_synced_users_matched_on_name_login_or_id_with_no_box_call(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    connector = await _connector(db, checkpoints)
+    before = len(_box_reads(world))
+
+    everyone = await connector.get_filter_options(OWNERS, search=None)
+    by_name = await connector.get_filter_options(OWNERS, search="  kim ")
+    by_login = await connector.get_filter_options(OWNERS, search="ANN@acme")
+    by_id = await connector.get_filter_options(OWNERS, search="9")
+
+    assert _options(everyone) == [("7", "Ann Lee (ann@acme.test)"), ("8", "Bo Kim (Bo@Acme.test)"), ("9", "cy@acme.test")]
+    assert _options(by_name) == [("8", "Bo Kim (Bo@Acme.test)")]
+    assert _options(by_login) == [("7", "Ann Lee (ann@acme.test)")]
+    assert _options(by_id) == [("9", "cy@acme.test")]
+    assert len(_box_reads(world)) == before
+
+
+async def test_owner_options_page_without_overlap(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    connector = await _connector(db, checkpoints)
+
+    first = await connector.get_filter_options(OWNERS, page=1, limit=2)
+    second = await connector.get_filter_options(OWNERS, page=2, limit=2)
+
+    assert [o.id for o in first.options] == ["7", "8"] and first.has_more
+    assert [o.id for o in second.options] == ["9"] and not second.has_more
+
+
+async def test_owner_options_raise_when_the_graph_cannot_answer(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    connector = await _connector(db, checkpoints)
+    db.failing.add("get_all_app_users")
+
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        await connector.get_filter_options(OWNERS)
+
+
+# ---- folders: typed ---------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("typed", ["102", " https://app.box.com/folder/102 ", "acme.app.box.com/folder/102?s=x"])
+async def test_a_typed_folder_id_or_link_is_the_one_option_labelled_with_its_path_and_owner(
+    typed: str, world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    db.records["102"] = Record(
+        id="rec-102", org_id="org-1", record_name="2026", record_type=RecordType.FILE, external_record_id="102",
+        external_record_group_id="7", version=0, origin="CONNECTOR", connector_name=Connectors.BOX,
+        connector_id=CONNECTOR_ID, mime_type="application/vnd.folder",
+    )
+    connector = await _connector(db, checkpoints)
+
+    got = await connector.get_filter_options(FOLDERS, search=typed)
+
+    assert _options(got) == [("102", "Finance / 2026 — ann@acme.test")] and not got.has_more
+    # Read as its owner, whom the synced record names: the service account cannot see Ann's folder.
+    assert ("/2.0/folders/102", "7") in _box_reads(world)
+
+
+async def test_a_typed_id_with_no_record_is_read_as_the_service_account(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    world.add_folder("301", "Shared drive", owner="svc-1")
+    connector = await _connector(db, checkpoints)
+
+    got = await connector.get_filter_options(FOLDERS, search="301")
+
+    assert _options(got) == [("301", "Shared drive — svc-1@box.test")]
+
+
+async def test_an_owner_path_is_walked_as_that_owner(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    connector = await _connector(db, checkpoints)
+
+    got = await connector.get_filter_options(FOLDERS, search="ANN@acme.test:/finance/ 2026 /")
+
+    assert _options(got) == [("102", "Finance / 2026 — ann@acme.test")]
+    reads = _box_reads(world)
+    assert ("/2.0/folders/0/items", "7") in reads and ("/2.0/folders/101/items", "7") in reads
+
+
+@pytest.mark.parametrize("typed", ["app.box.com/folder/999", "ann@acme.test:/Finance/2025",
+                                   "nobody@acme.test:/Finance", "ann@acme.test:/"])
+async def test_what_names_no_folder_answers_no_option(
+    typed: str, world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    connector = await _connector(db, checkpoints)
+
+    got = await connector.get_filter_options(FOLDERS, search=typed)
+
+    assert got.success and got.options == [] and not got.has_more
+
+
+async def test_a_trashed_folder_is_not_offered(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    world.trash("201")
+    connector = await _connector(db, checkpoints)
+
+    assert (await connector.get_filter_options(FOLDERS, search="201")).options == []
+    assert (await connector.get_filter_options(FOLDERS, search="legal")).options == []
+
+
+async def test_no_text_asks_for_some_and_calls_nothing(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    connector = await _connector(db, checkpoints)
+    before = len(_box_reads(world))
+
+    got = await connector.get_filter_options(FOLDERS, search="  ")
+
+    assert got.options == [] and got.message == TYPE_MORE
+    assert len(_box_reads(world)) == before
+
+
+async def test_a_number_that_is_no_folder_id_is_searched_as_a_name(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    connector = await _connector(db, checkpoints)
+
+    assert _options(await connector.get_filter_options(FOLDERS, search="2026")) == [
+        ("102", "Finance / 2026 — ann@acme.test"),
+    ]
+    assert (await connector.get_filter_options(FOLDERS, search="999")).options == []
+    assert [r.query["query"] for r in world.calls("GET", "/2.0/search")] == ["2026", "999"]
+
+
+# ---- folders: search --------------------------------------------------------------------------------------------------
+
+
+async def test_a_name_is_searched_across_the_enterprise(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    world.add_file("501", "Finance report.pdf", owner="7", parent="101")
+    connector = await _connector(db, checkpoints)
+
+    got = await connector.get_filter_options(FOLDERS, search="fin")
+
+    assert _options(got) == [("101", "Finance — ann@acme.test")]
+    search = world.calls("GET", "/2.0/search")
+    assert [(r.query["scope"], r.query["type"], r.as_user) for r in search] == [("enterprise_content", "folder", None)]
+
+
+async def test_search_refused_for_the_enterprise_searches_as_the_connectors_admin(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    world.enterprise_search = False
+    connector = await _connector(db, checkpoints)
+
+    first = await connector.get_filter_options(FOLDERS, search="2026")
+    again = await connector.get_filter_options(FOLDERS, search="legal")
+
+    assert _options(first) == [("102", "Finance / 2026 — ann@acme.test")]
+    assert again.options == []  # Bo's folder: Ann cannot see it, nor can the service account
+    asked = [(r.query["scope"], r.as_user) for r in world.calls("GET", "/2.0/search")]
+    # The refusal is remembered: the second search does not ask for the enterprise again. An answer with no hits is
+    # an answer: the service account is asked only when the admin's search cannot be made.
+    assert asked == [("enterprise_content", None), ("user_content", "7"), ("user_content", "7")]
+
+
+async def test_with_no_admin_account_search_falls_back_to_the_service_account(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    world.enterprise_search = False
+    world.add_folder("301", "Shared 2026", owner="svc-1")
+    db.creator = SimpleNamespace(email="someone-else@acme.test")
+    connector = await _connector(db, checkpoints)
+
+    got = await connector.get_filter_options(FOLDERS, search="2026")
+
+    assert _options(got) == [("301", "Shared 2026 — svc-1@box.test")]
+    assert [(r.query["scope"], r.as_user) for r in world.calls("GET", "/2.0/search")] == [
+        ("enterprise_content", None), ("user_content", None),
+    ]
+
+
+async def test_search_pages_by_offset(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    for n in range(5):
+        world.add_folder(f"60{n}", f"Team {n}", owner="8")
+    connector = await _connector(db, checkpoints)
+
+    pages = [await connector.get_filter_options(FOLDERS, page=p, limit=2, search="team") for p in (1, 2, 3)]
+
+    assert [[o.id for o in p.options] for p in pages] == [["600", "601"], ["602", "603"], ["604"]]
+    assert [p.has_more for p in pages] == [True, True, False]
+    assert [r.query["offset"] for r in world.calls("GET", "/2.0/search")] == ["0", "2", "4"]
+
+
+async def test_a_box_failure_is_raised_with_its_status_not_read_as_no_folders(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    connector = await _connector(db, checkpoints)
+    world.fail("GET", "/2.0/search", 500, times=10)
+
+    with pytest.raises(PickerCallFailed) as raised:
+        await connector.get_filter_options(FOLDERS, search="finance")
+
+    assert raised.value.status == 500
+
+
+async def test_every_picker_call_is_interactive_and_none_is_bulk(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    connector = await _connector(db, checkpoints)
+    before = dict(connector.governor.snapshot()["by_class"])
+
+    await connector.get_filter_options(FOLDERS, search="102")
+    await connector.get_filter_options(FOLDERS, search="ann@acme.test:/Finance/2026")
+    await connector.get_filter_options(FOLDERS, search="finance")
+
+    after = connector.governor.snapshot()["by_class"]
+    grown = {cls: after.get(cls, 0) - before.get(cls, 0) for cls in after}
+    assert grown.get("interactive", 0) >= 5
+    assert {cls: n for cls, n in grown.items() if cls != "interactive" and n} == {}
+
+
+async def test_a_400_about_the_request_alone_does_not_turn_enterprise_search_off(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    """Box answers 400 for a bad request too (an offset past what it pages to): that says nothing about the scope."""
+    connector = await _connector(db, checkpoints)
+    world.fail("GET", "/2.0/search", 400, query={"scope": "enterprise_content"}, code="bad_request")
+    with pytest.raises(PickerCallFailed) as raised:
+        await connector.get_filter_options(FOLDERS, search="finance")
+    assert raised.value.status == 400
+
+    later = await connector.get_filter_options(FOLDERS, search="legal")
+
+    assert [o.id for o in later.options] == ["201"]
+    assert world.calls("GET", "/2.0/search")[-1].query["scope"] == "enterprise_content"
+
+
+async def test_a_400_that_names_the_scope_turns_enterprise_search_off(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    connector = await _connector(db, checkpoints)
+    world.fail("GET", "/2.0/search", 400, query={"scope": "enterprise_content"}, code="invalid_scope")
+    await connector.get_filter_options(FOLDERS, search="finance")
+
+    await connector.get_filter_options(FOLDERS, search="legal")
+
+    assert [r.query["scope"] for r in world.calls("GET", "/2.0/search")] == [
+        "enterprise_content", "user_content", "user_content",
+    ]
+
+
+@pytest.mark.parametrize("status", [429, 500, 503])
+async def test_the_admins_search_failing_raises_not_no_folders(
+    status: int, world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    world.enterprise_search = False
+    connector = await _connector(db, checkpoints)
+    world.fail("GET", "/2.0/search", status, times=50, as_user="7")
+
+    with pytest.raises(PickerCallFailed) as raised:
+        await connector.get_filter_options(FOLDERS, search="finance")
+
+    assert raised.value.status == status
+
+
+@pytest.mark.parametrize("status", [429, 500, 503])
+async def test_a_failed_label_read_fails_the_lookup_not_reports_the_value_missing(
+    status: int, world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    world.add_folder("301", "Shared 2026", owner="svc-1")
+    connector = await _connector(db, checkpoints)
+    world.fail("GET", "/2.0/folders/301", status, times=50)
+
+    with pytest.raises(PickerCallFailed) as raised:
+        await connector.get_filter_option_labels(FOLDERS, ["301"])
+    with pytest.raises(PickerCallFailed):
+        await connector.get_filter_options(FOLDERS, search="app.box.com/folder/301")
+
+    assert raised.value.status == status
+
+
+async def test_every_label_lookup_and_people_call_is_interactive(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    connector = await _connector(db, checkpoints)
+    before = dict(connector.governor.snapshot()["by_class"])
+
+    await connector.get_filter_option_labels(FOLDERS, ["101", "102", "999", "app.box.com/folder/201"])
+    await connector.get_filter_option_labels(OWNERS, ["7", "bo@acme.test"])
+    await connector.get_filter_options(OWNERS, search="ann")
+
+    after = connector.governor.snapshot()["by_class"]
+    grown = {cls: after.get(cls, 0) - before.get(cls, 0) for cls in after}
+    assert grown.get("interactive", 0) >= 4
+    assert {cls: n for cls, n in grown.items() if cls != "interactive" and n} == {}
