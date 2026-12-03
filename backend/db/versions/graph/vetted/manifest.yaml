@@ -849,3 +849,28 @@ functions:
     body: |
       RETURN QUERY SELECT n.coll, n.id FROM graph.nodes n WHERE n.org_id = v_org AND n.coll IN ('records', 'recordGroups') AND n.doc->>'connectorId' = p_connector_id
         AND (coalesce(n.doc->>'name', '') || ' ' || coalesce(n.doc->>'recordName', '') || ' ' || coalesce(n.doc->>'groupName', '')) ILIKE p_pattern LIMIT p_limit;
+
+# ---- which virtual records a record holds (graph_0029) ------------------------------------------------------------------------------------
+# Of the given virtual record ids, those a record of the org holds: by its virtualRecordId, or by its pendingVirtualRecordId while it is indexing into it
+# (IN_PROGRESS, QUEUED or NOT_STARTED), as get_virtual_record_ids_in_use reads them. p_visibility: 0 any record, 1 live ones, 2 trashed ones (a json
+# compare: an isDeleted that is not true is live). Row-level security keeps both keys out of the index conditions of a plain statement (`->>` is not leakproof), so it
+# read every record of the org per call; here each distinct id is two index probes (nodes_record_vrid, nodes_record_pending_vrid).
+  - name: graph.virtual_record_ids_in_use
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_vrids, type: "text[]", max_items: 1000, item_not_null: true, item_length: [1, 200]}
+      - {name: p_visibility, type: int, range: [0, 2]}
+    returns: "TABLE (virtual_record_id text)"
+    reads: [graph.nodes]
+    custom_plan: true
+    body: |
+      -- A lateral read with a LIMIT per id: as EXISTS the planner may hash an arm instead, reading the whole leaf once per call to save the probes.
+      RETURN QUERY SELECT k.v FROM (SELECT DISTINCT v FROM unnest(p_vrids) v) k
+        CROSS JOIN LATERAL ((SELECT 1 FROM graph.nodes n WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'virtualRecordId' = k.v
+            AND (p_visibility = 0 OR (n.doc @> '{"isDeleted": true}') = (p_visibility = 2)) LIMIT 1)
+          UNION ALL (SELECT 1 FROM graph.nodes n WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc ? 'pendingVirtualRecordId'
+            AND n.doc->>'pendingVirtualRecordId' = k.v AND n.doc->>'indexingStatus' IN ('IN_PROGRESS', 'QUEUED', 'NOT_STARTED')
+            AND (p_visibility = 0 OR (n.doc @> '{"isDeleted": true}') = (p_visibility = 2)) LIMIT 1) LIMIT 1) m
+        LIMIT 1000;

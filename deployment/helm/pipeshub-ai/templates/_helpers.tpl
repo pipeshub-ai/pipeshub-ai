@@ -1948,7 +1948,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                   "VECTOR_SEARCH_CONCURRENCY" $vdb.searchConcurrency
                   "VECTOR_SLOW_CALL_SECONDS" $vdb.slowCallSeconds
                   "QDRANT_OVERSAMPLING" $vdb.qdrantOversampling
-                  "QDRANT_WAL_CAPACITY_MB" $vdb.qdrantWalCapacityMb }}
+                  "QDRANT_WAL_CAPACITY_MB" $vdb.qdrantWalCapacityMb
+                  "QDRANT_DENSE_DATATYPE" $vdb.qdrantDenseDatatype }}
             {{- range $name, $value := $vectorEnv }}
             {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
             - name: {{ $name }}
@@ -1958,6 +1959,12 @@ adds what is specific to its role after it (the main pod: Node and the agent har
 
             - name: HOME
               value: /home/user
+            {{- if .Values.persistence.enabled }}
+            # Pushed repository mirrors: their connectors and records outlive the
+            # pod, so the files must too (HOME is an emptyDir).
+            - name: PIPESHUB_LOCAL_REPO_STORE
+              value: /data/pipeshub/local-repos
+            {{- end }}
             # Chromium is installed into /root during the image build. HOME is
             # /home/user, and that path is an emptyDir, so Playwright would
             # look for a browser that is not there.

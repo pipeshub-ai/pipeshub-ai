@@ -108,7 +108,9 @@ def Connector(
     config: dict[str, Any] | None = None,
     connector_scopes: list[ConnectorScope] | None = None,
     connector_info: str | None = None,
-    resilience_config: dict[str, Any] | None = None
+    resilience_config: dict[str, Any] | None = None,
+    *,
+    is_code_repository: bool = False,
 ) -> Callable[[type], type]:
     """
     Decorator to register a connector with metadata and configuration schema.
@@ -124,6 +126,7 @@ def Connector(
         connector_scopes: List of scopes the connector supports ("personal", "team")
         connector_info: Optional info text to display on the frontend connector page
         resilience_config: Rate limit and retry budget, from ConnectorBuilder.with_resilience_config
+        is_code_repository: the connector syncs a code repository (its files are indexed as their own lines)
     Returns:
         Decorator function that marks a class as a connector
 
@@ -161,7 +164,8 @@ def Connector(
             "config": config or {},
             "connectorScopes": connector_scopes or [ConnectorScope.PERSONAL],  # Default to personal only
             "connectorInfo": connector_info,
-            "resilienceConfig": resilience_config or {}
+            "resilienceConfig": resilience_config or {},
+            "isCodeRepository": is_code_repository,
         }
 
         # Mark class as a connector
