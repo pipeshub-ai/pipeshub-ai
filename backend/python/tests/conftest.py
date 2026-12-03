@@ -562,6 +562,17 @@ def _reset_log_once() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_loop_lag_monitor_left_registered() -> Iterator[None]:
+    """A started ``LoopLagMonitor`` registers for its loop's thread; one a test never stopped must not answer
+    ``loop_held_seconds`` in the next test on that thread."""
+    yield
+    loop_lag_monitor = sys.modules.get("app.utils.loop_lag_monitor")
+    if loop_lag_monitor is not None:
+        with loop_lag_monitor._monitors_lock:
+            loop_lag_monitor._monitors.clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_dns_for_model_endpoints(monkeypatch):
     """A model health check looks its endpoint's name up before calling it; unit tests must
     not reach a resolver, so every name resolves to a public address. Tests of the lookup
