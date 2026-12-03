@@ -5,6 +5,7 @@ import { Box, Flex, Text, Badge, Button } from '@radix-ui/themes';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import {
   WorkspaceRightPanel,
@@ -65,12 +66,9 @@ export function TeamDetailSidebar({
           }),
           duration: 3000,
         }),
-      deleteFailed: () =>
-        addToast({
-          variant: 'error',
-          title: i18n.t('workspace.teams.edit.deleteError', 'Failed to delete team'),
-          duration: 5000,
-        }),
+      deleteFailed: (error: unknown) => {
+        toastApiFailure(error, i18n.t('workspace.teams.edit.deleteError', 'Failed to delete team'));
+      },
     }),
     [addToast, i18n]
   );

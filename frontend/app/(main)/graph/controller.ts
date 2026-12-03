@@ -1,4 +1,5 @@
 import type { ProcessedError } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { GraphApi } from './api';
 import { classifyGraphFailure, type GraphFailure } from './errors';
 import { applyVisible, emptyModel, mergeExpand, pruneOrphans, removeNodes, type GraphModel } from './model/graph-model';
@@ -23,6 +24,11 @@ export interface ExplorerApi {
 export interface ExplorerSnapshot {
   model: GraphModel;
   failure: GraphFailure | null;
+  /**
+   * The server's own words on the failure, when they were written for a reader: for an ambiguous
+   * address (409) they name the repositories that match. Null when there are none to show.
+   */
+  failureDetail: string | null;
   /** Nodes the last Expand or Show more added: 0 means "nothing new", null that it was not one. */
   lastAdded: number | null;
   /** The selected node was taken away by an access re-check; cleared by the next selection or view. */
@@ -49,7 +55,7 @@ const nodeTotal = (model: GraphModel): number => Object.keys(model.nodes).length
  * answer is in, and the trail and the filters move only when that worked.
  */
 export class ExplorerController {
-  private snapshot: ExplorerSnapshot = { model: emptyModel(), failure: null, lastAdded: null, selectionGone: false, loading: false, moving: false };
+  private snapshot: ExplorerSnapshot = { model: emptyModel(), failure: null, failureDetail: null, lastAdded: null, selectionGone: false, loading: false, moving: false };
   private listeners = new Set<() => void>();
   /** Bumped by every new view, so an answer to a question asked before it is ignored. */
   private generation = 0;
@@ -106,7 +112,7 @@ export class ExplorerController {
     try {
       ({ nodeId } = await this.api.resolve(request));
     } catch (error) {
-      if (generation === this.generation) this.set({ failure: classifyGraphFailure(error as ProcessedError) });
+      if (generation === this.generation) this.fail(error, classifyGraphFailure(error as ProcessedError));
       return false;
     } finally {
       this.end();
@@ -299,7 +305,7 @@ export class ExplorerController {
         return ok;
       }
       // A failed read is never an empty graph: what was on screen stays, and the view says so.
-      this.set({ failure });
+      this.fail(error, failure);
       return false;
     } finally {
       // A stale answer must not release the guard of a newer request for the same page.
@@ -341,8 +347,20 @@ export class ExplorerController {
     if (this.pending === 0) this.set({ loading: false });
   }
 
+  /**
+   * A failed call: what kind, and the server's words with it where they add to the notice. A 409 says
+   * which repositories share the name; any other client refusal says why. A 5xx or network failure
+   * keeps only the notice (the server's words there are not written for a reader).
+   */
+  private fail(error: unknown, failure: GraphFailure): void {
+    const detail = failure === 'ambiguous' || failure === 'unexpected' ? getUserFacingErrorMessage(error, '') : '';
+    this.set({ failure, failureDetail: detail || null });
+  }
+
   private set(patch: Partial<ExplorerSnapshot>): void {
-    this.snapshot = { ...this.snapshot, ...patch };
+    // A new failure state (or none) drops the words of the last one unless they come with it.
+    const reset = 'failure' in patch && !('failureDetail' in patch) ? { failureDetail: null } : {};
+    this.snapshot = { ...this.snapshot, ...reset, ...patch };
     for (const listener of this.listeners) listener();
   }
 }

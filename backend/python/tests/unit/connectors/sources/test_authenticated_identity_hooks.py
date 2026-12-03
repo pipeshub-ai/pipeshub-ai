@@ -2519,6 +2519,7 @@ class TestUserSyncRaisesNoFullPass:
         conn.data_entities_processor = MagicMock(org_id="org")
         conn.repos.timestamps.cancel = AsyncMock()
         conn.runtime.refresh_token_if_needed = AsyncMock()
+        conn.runtime.log_rate_budget = AsyncMock()
         conn.drop_authenticator_link_if_listed = step("drop")
         conn.users.sync_users = step("users", error=RuntimeError("org discovery failed"))
         conn._register_authenticated_identity = step("register")

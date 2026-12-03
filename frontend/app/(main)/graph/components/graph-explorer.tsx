@@ -36,7 +36,7 @@ export function GraphExplorer() {
   const params = useSearchParams();
   const store = useGraphStore();
   const controller = useMemo(() => new ExplorerController(GraphApi), []);
-  const { model, failure, loading, lastAdded, selectionGone, moving } = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+  const { model, failure, failureDetail, loading, lastAdded, selectionGone, moving } = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
 
   const [caps, setCaps] = useState<Capabilities | null>(null);
   const [tableView, setTableView] = useState(false);
@@ -292,6 +292,7 @@ export function GraphExplorer() {
     incomplete: model.incomplete,
     verify: store.verify,
     failure,
+    failureDetail,
     simplified: store.qualityStep > 0,
     nodeCount: Object.keys(model.nodes).length,
     softCap: quality?.softCap,

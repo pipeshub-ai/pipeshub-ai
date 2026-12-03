@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Box, Button, Dialog, Flex, Heading, Select, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { isProcessedError } from '@/lib/api/api-error';
+import { serverReason } from '../../utils/failure-messages';
 import { UsersApi } from '@/app/(main)/workspace/users/api';
 import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
 import type { User } from '@/app/(main)/workspace/users/types';
@@ -35,7 +36,8 @@ type Phase =
   | { kind: 'idle' }
   | { kind: 'loading' }
   | { kind: 'done'; who: string; record: string; result: AccessExplanation }
-  | { kind: 'error'; reason: 'failed' | 'notFound' | 'rateLimited' };
+  /** `detail`: the server's own reason and reference for a failure we have no sentence of our own for. */
+  | { kind: 'error'; reason: 'failed' | 'notFound' | 'rateLimited'; detail?: string };
 
 interface RecordHit {
   id: string;
@@ -154,6 +156,7 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
   );
   const people: User[] | null = peopleData?.users ?? null;
   const peopleFailed = peopleError !== undefined;
+  const peopleFailure = peopleFailed ? serverReason(peopleError) : '';
   const [userId, setUserId] = useState('');
   // What the admin typed: a name to search for, or a pasted record id.
   const [recordQuery, setRecordQuery] = useState('');
@@ -236,7 +239,10 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
     } catch (err: unknown) {
       if (mine !== latest.current) return;
       const status = isProcessedError(err) ? err.statusCode : undefined;
-      setPhase({ kind: 'error', reason: status === 404 ? 'notFound' : status === 429 ? 'rateLimited' : 'failed' });
+      const reason = status === 404 ? 'notFound' : status === 429 ? 'rateLimited' : 'failed';
+      // The call is quiet, so this dialog is the only place a refusal's reason (a 403, a 400) can be read.
+      const detail = reason === 'failed' ? serverReason(err, { refusalsOnly: true }) : '';
+      setPhase({ kind: 'error', reason, ...(detail ? { detail } : {}) });
     }
   }, [connectorId, people, picked, recordId, userId]);
 
@@ -292,6 +298,11 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
                   ))}
                 </Select.Content>
               </Select.Root>
+              {peopleFailure ? (
+                <Text size="1" color="red">
+                  {peopleFailure}
+                </Text>
+              ) : null}
               {peopleFailed ? (
                 <Button type="button" variant="soft" size="1" style={{ alignSelf: 'flex-start' }} onClick={() => void retryPeople()}>
                   {t('workspace.connectors.accessCheck.peopleRetry')}
@@ -388,9 +399,16 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
               <Heading as="h3" size="3" tabIndex={-1} ref={resultHeading} style={{ outline: 'none' }}>
                 {t('workspace.connectors.accessCheck.resultHeading')}
               </Heading>
-              <Text role="alert" size="2" color="red">
-                {t(`workspace.connectors.accessCheck.errors.${phase.reason}`)}
-              </Text>
+              <Flex direction="column" gap="1" role="alert">
+                <Text size="2" color="red">
+                  {t(`workspace.connectors.accessCheck.errors.${phase.reason}`)}
+                </Text>
+                {phase.detail ? (
+                  <Text size="2" color="red">
+                    {phase.detail}
+                  </Text>
+                ) : null}
+              </Flex>
             </>
           ) : null}
 

@@ -11,6 +11,7 @@ import {
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { EntityEmptyState, EntityPagination } from '../../components';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { Oauth2Api } from './api';
 import type { OAuthClient, OAuthClientsPagination } from './types';
 import { Oauth2PageHeader } from './components/oauth2-page-header';
@@ -66,9 +67,7 @@ function Oauth2PageContent() {
         }
       );
     } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : t('workspace.oauth2.errorGeneric');
-      setError(message);
+      setError(loadFailureText(t('workspace.oauth2.errorGeneric'), err));
     } finally {
       setIsLoading(false);
     }

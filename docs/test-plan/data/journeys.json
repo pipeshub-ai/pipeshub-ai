@@ -3921,18 +3921,6 @@
    "shapes": [],
    "why": "R49-PLAN's conversation-memory probe runs where the person starts a loop turn in the web app (assistant.agent, agent.quick, assistant.mode). A job proposes through code_task's remember and a surface's run through the same pin, so session scope reaches them too; the probe does not drive them yet.",
    "waitsOn": "buildable now (the probe on the job and surface paths), then Docker lane"
-  },
-  {
-   "id": "MEM04-FU-2",
-   "features": [
-    "memory.forget"
-   ],
-   "paths": [
-    "agent.deep"
-   ],
-   "shapes": [],
-   "why": "Deep mode cannot forget a memory from chat. Its coordinator, the model the person talks to, is offered only its planning tools (create_plan, critique_plan, spawn_agent, …), so it is not offered forget_memory; the sub-agents that do the work are offered remember but never forget_memory (ADR-MEM-04: a child never is). The 2026-11-30 lane run showed it: no forget card, the memory kept.",
-   "waitsOn": "product decision: offer forget_memory to deep mode's coordinator (recommended: the forget is the person's request, not a step of the plan), then the probe on agent.deep and the Docker lane"
   }
  ],
  "mustRun": [

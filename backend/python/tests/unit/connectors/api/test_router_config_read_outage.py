@@ -266,14 +266,13 @@ async def _save_app(config: ConfigurationService, app_id: str | None) -> str | N
 
 
 @pytest.mark.usefixtures("_app_patches")
-async def test_updating_an_app_whose_list_read_fails_saves_nothing(
+async def test_updating_an_app_whose_list_read_fails_raises_and_saves_nothing(
     kv: FlakyKV, config: ConfigurationService, apps_path: str,
 ) -> None:
     await kv.create_key(apps_path, APPS)
     kv.fail_reads[apps_path] = {1}
-    saved_id = await _save_app(config, "app-x")
+    assert isinstance(await _refusal(_save_app(config, "app-x")), ConnectionError)
     assert kv.saved(apps_path) == APPS
-    assert saved_id is None
 
 
 @pytest.mark.usefixtures("_app_patches")

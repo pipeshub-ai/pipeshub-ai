@@ -2,6 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
+import { nodeError, serverRefusal } from '@/lib/api/__tests__/server-refusal';
 
 const h = vi.hoisted(() => ({
   push: vi.fn(),
@@ -173,6 +174,22 @@ describe('fork button on a message', () => {
     expect(h.updateSlot).not.toHaveBeenCalled();
   });
 
+  it("says why a fork was refused, in the server's words", async () => {
+    h.forkConversation.mockRejectedValue(
+      serverRefusal(409, nodeError('HTTP_CONFLICT', 'Wait for the answer to finish before forking', 'req-fk-1')),
+    );
+    renderActions('msg-2');
+
+    fireEvent.click(screen.getByLabelText('chat.forkFromHere'));
+
+    await waitFor(() =>
+      expect(h.toastError).toHaveBeenCalledWith('chat.toasts.forkError', {
+        description: 'Wait for the answer to finish before forking. Reference: req-fk-1',
+        showCloseButton: true,
+      }),
+    );
+  });
+
   it('forks an agent chat through the agent route and stays on that agent', async () => {
     h.slot.threadAgentId = 'agent-7';
     h.forkAgentConversation.mockResolvedValue({ id: 'fork-3', title: 'Fork of A', forkedFrom: {}, messageCount: 4 });
@@ -216,7 +233,7 @@ describe('fork button on a message', () => {
 
     fireEvent.click(screen.getByLabelText('chat.forkFromHere'));
 
-    await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('chat.toasts.forkError'));
+    await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('chat.toasts.forkError', expect.anything()));
     expect(h.push).not.toHaveBeenCalled();
     expect(h.insert).not.toHaveBeenCalled();
   });

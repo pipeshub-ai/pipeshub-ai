@@ -38,6 +38,7 @@ import {
 import { ListSkeleton } from '../ui/list-skeleton';
 import { useDeferredLoading } from '../ui/use-deferred-loading';
 import { toast } from '@/lib/store/toast-store';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 
 /** What the remove confirmation names when the adapter gives no item name. */
 const REMOVE_TARGET_KEYS: Partial<Record<ShareEntityType, string>> = {
@@ -95,7 +96,10 @@ export function ShareSidebar({
   const [suggestedTeams, setSuggestedTeams] = useState<ShareTeam[]>([]);
   const [nonPaginatedUsers, setNonPaginatedUsers] = useState<ShareUser[]>([]);
   const [existingMembers, setExistingMembers] = useState<SharedMember[]>([]);
-  const [membersLoadFailed, setMembersLoadFailed] = useState(false);
+  // What the member list's load threw, so the list says it failed instead of looking empty.
+  const [membersLoadFailure, setMembersLoadFailure] = useState<{ cause: unknown } | null>(null);
+  // Bumped by "Try again" to load the lists again.
+  const [reloadKey, setReloadKey] = useState(0);
   const membersScrollRef = useRef<HTMLDivElement>(null);
   // Each members read gets a number; an older answer must not replace a newer list.
   const membersRead = useRef(0);
@@ -151,20 +155,20 @@ export function ShareSidebar({
     setIsChecking(true);
     checkSelection(selectedItems)
       .then((next) => current && setChecks(next))
-      .catch(() =>
-        current &&
-        setChecks(
-          Object.fromEntries(
-            selectedItems.map((s) => [s.id, { status: 'blocked' as const, message: t('shareSidebar.checkFailed') }])
-          )
-        )
-      )
+      .catch((error: unknown) => {
+        if (!current) return;
+        // The server's reason when it wrote one for a reader; otherwise our own line.
+        const message = getUserFacingErrorMessage(error, t('shareSidebar.checkFailed'));
+        setChecks(Object.fromEntries(selectedItems.map((s) => [s.id, { status: 'blocked' as const, message }])));
+      })
       .finally(() => current && setIsChecking(false));
     return () => {
       current = false;
     };
   }, [checkSelection, selectedItems, t]);
   const blockedByCheck = isChecking || Object.values(checks).some((c) => c.status === 'blocked');
+  // The server's reason for the failed member load, when it wrote one for a reader.
+  const membersLoadReason = membersLoadFailure ? getUserFacingErrorMessage(membersLoadFailure.cause, '') : '';
 
   // Reset state when sidebar closes
   useEffect(() => {
@@ -193,53 +197,54 @@ export function ShareSidebar({
 
     const fetchData = async () => {
       setIsLoading(true);
-      setMembersLoadFailed(false);
+      setMembersLoadFailure(null);
       setExistingMembers([]);
-      try {
-        // Some adapters silence the global toast for this call, so the list itself has to say it failed.
-        // Stored as soon as they arrive, so a failed users or teams read does not hide them.
-        const members = adapter.getSharedMembers().then(
-          (list) => {
-            if (latest()) setExistingMembers(list);
-            return list;
-          },
-          (error) => {
-            if (latest()) setMembersLoadFailed(true);
-            throw error;
-          },
+      // Stored as soon as they arrive. Some adapters silence the global toast for this call, so the list itself has
+      // to say it failed: an empty list would read as "shared with no one".
+      const members = adapter.getSharedMembers().then(
+        (list) => {
+          if (latest()) setExistingMembers(list);
+          return list;
+        },
+        (error: unknown) => {
+          if (latest()) setMembersLoadFailure({ cause: error });
+          throw error;
+        },
+      );
+      const promises: Promise<unknown>[] = [members];
+      // Each list is kept as it arrives: a failed suggestions list must not hide who already has access.
+      // Remove-only (canAdd false) shows no suggestions, so the people and team reads are skipped.
+      if (canAdd && !isPaginatedMode) {
+        const users = adapter.getSharingUsers ? adapter.getSharingUsers() : ShareCommonApi.getAllUsers();
+        promises.push(
+          users.then((list) => {
+            if (!stale) setNonPaginatedUsers(list);
+          }),
         );
-        const promises: Promise<unknown>[] = [members];
-        const readsUsers = canAdd && !isPaginatedMode;
-        const readsTeams = canAdd && !!adapter.supportsTeams;
-        if (readsUsers) {
-          promises.push(adapter.getSharingUsers ? adapter.getSharingUsers() : ShareCommonApi.getAllUsers());
-        }
-        if (readsTeams) {
-          promises.push(ShareCommonApi.listUserTeams());
-        }
+      }
+      if (canAdd && adapter.supportsTeams) {
+        promises.push(
+          ShareCommonApi.listUserTeams().then((teams) => {
+            if (!stale && teams) setSuggestedTeams(teams);
+          }),
+        );
+      }
 
-        const results = await Promise.all(promises);
-        if (stale) return;
-        let idx = 1;
-        if (readsUsers) {
-          setNonPaginatedUsers(results[idx] as ShareUser[]);
-          idx += 1;
-        }
-        if (readsTeams && results[idx]) {
-          setSuggestedTeams(results[idx] as ShareTeam[]);
-        }
+      try {
+        await Promise.all(promises);
       } catch {
-        // Users and teams errors are toasted by the global interceptor
+        // The members failure shows in the list; users and teams errors are toasted by the global interceptor.
       } finally {
+        // Ends on the first failure too, so a failed suggestions list does not hold up sharing.
         if (!stale) setIsLoading(false);
       }
     };
 
-    fetchData();
+    void fetchData();
     return () => {
       stale = true;
     };
-  }, [open, adapter, isPaginatedMode, canAdd]);
+  }, [open, adapter, isPaginatedMode, canAdd, reloadKey]);
 
   // Infinite scroll handler — hook's loadMore is a no-op when not paginated
   const handleUsersScroll = useCallback(() => {
@@ -348,14 +353,14 @@ export function ShareSidebar({
       if (sharedFrom === membersRead.current) {
         const read = ++membersRead.current;
         // It replaces any read still pending, so its failure is the one the list must show.
-        const updatedMembers = await adapter.getSharedMembers().catch((error) => {
-          if (read === membersRead.current) setMembersLoadFailed(true);
+        const updatedMembers = await adapter.getSharedMembers().catch((error: unknown) => {
+          if (read === membersRead.current) setMembersLoadFailure({ cause: error });
           throw error;
         });
         // Reopened for another item while this ran: its list is not this one.
         if (read === membersRead.current) {
           setExistingMembers(updatedMembers);
-          setMembersLoadFailed(false);
+          setMembersLoadFailure(null);
         }
       }
 
@@ -370,10 +375,11 @@ export function ShareSidebar({
       onShareSuccess?.();
     } catch (error) {
       if (error instanceof ShareFeedbackShownError) return;
-      // Error is already processed by apiClient interceptor
-      const processedError = error as { message?: string };
-      const message = processedError?.message ?? t('shareSidebar.shareError');
-      toast.error(t('shareSidebar.shareFailed'), { description: message });
+      // The adapters keep the API client quiet on this call, so this is the one toast: the
+      // server's reason when it wrote one for a reader, otherwise our own line.
+      toast.error(t('shareSidebar.shareFailed'), {
+        description: getUserFacingErrorMessage(error, t('shareSidebar.shareError')),
+      });
     } finally {
       setIsSubmitting(false);
     }
@@ -403,10 +409,9 @@ export function ShareSidebar({
         });
       } catch (error) {
         if (error instanceof ShareFeedbackShownError) return;
-        // Error is already processed by apiClient interceptor
-        const processedError = error as { message?: string };
-        const message = processedError?.message ?? t('shareSidebar.roleError');
-        toast.error(t('shareSidebar.roleFailed'), { description: message });
+        toast.error(t('shareSidebar.roleFailed'), {
+          description: getUserFacingErrorMessage(error, t('shareSidebar.roleError')),
+        });
       }
     },
     [adapter, existingMembers, t]
@@ -435,10 +440,9 @@ export function ShareSidebar({
         onShareSuccess?.();
       } catch (error) {
         if (error instanceof ShareFeedbackShownError) return;
-        // Error is already processed by apiClient interceptor
-        const processedError = error as { message?: string };
-        const message = processedError?.message ?? t('shareSidebar.revokeError');
-        toast.error(t('shareSidebar.revokeFailed'), { description: message });
+        toast.error(t('shareSidebar.revokeFailed'), {
+          description: getUserFacingErrorMessage(error, t('shareSidebar.revokeError')),
+        });
       }
     },
     [adapter, existingMembers, onShareSuccess, t]
@@ -835,10 +839,27 @@ export function ShareSidebar({
                     </>
                   )}
 
-                  {membersLoadFailed && (
-                    <Text size="2" role="alert" style={{ color: 'var(--red-11)', marginTop: 16, display: 'block' }}>
-                      {t('shareSidebar.membersLoadError')}
-                    </Text>
+                  {/* The member list did not load: say so, with the reason, and offer to load it again. */}
+                  {membersLoadFailure && (
+                    <Flex
+                      direction="column"
+                      align="start"
+                      gap="2"
+                      role="alert"
+                      style={{ marginTop: 16, padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', background: 'var(--red-a2)' }}
+                    >
+                      <Text size="2" weight="medium" style={{ color: 'var(--red-11)' }}>
+                        {t('shareSidebar.membersLoadFailed')}
+                      </Text>
+                      {membersLoadReason && (
+                        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                          {membersLoadReason}
+                        </Text>
+                      )}
+                      <Button size="2" variant="soft" onClick={() => setReloadKey((k) => k + 1)}>
+                        {t('shareSidebar.membersRetry')}
+                      </Button>
+                    </Flex>
                   )}
 
                   {/* Existing members */}
@@ -902,10 +923,10 @@ export function ShareSidebar({
                   )}
 
                   {/* Empty state */}
-                  {!membersLoadFailed &&
-                    filteredTeams.length === 0 &&
+                  {filteredTeams.length === 0 &&
                     filteredMembers.length === 0 &&
-                    existingMembers.length === 0 && (
+                    existingMembers.length === 0 &&
+                    !membersLoadFailure && (
                       <Flex
                         align="center"
                         justify="center"

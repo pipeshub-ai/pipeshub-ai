@@ -4,6 +4,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Box, Button, Callout, Dialog, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { isProcessedError } from '@/lib/api/api-error';
+import { describeFailure } from '@/lib/api/error-description';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
 import {
@@ -30,11 +32,13 @@ const readText = (file: File): Promise<string> =>
     reader.readAsText(file);
   });
 
-/** The server's own words on a refused import (Node's `{error: {message}}`), else null. */
+/**
+ * The server's own words on a refused import, whatever shape it answered in, when they were written for a
+ * reader (with the reference an admin can find it by); else null. Only for an API failure: our own errors'
+ * text is not for the person.
+ */
 function refusalMessage(error: unknown): string | null {
-  const original = (error as { originalError?: { response?: { data?: { error?: { message?: unknown } } } } })?.originalError;
-  const message = original?.response?.data?.error?.message;
-  return typeof message === 'string' && message.trim() !== '' ? message : null;
+  return isProcessedError(error) ? describeFailure(error) || null : null;
 }
 
 /**

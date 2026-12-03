@@ -1,4 +1,4 @@
-import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { getUserFacingErrorMessage, withoutIds } from '@/lib/api/api-error';
 
 /** Microsoft appends these to every error_description; none of it is for the person signing in. */
 const DIAGNOSTIC_TAIL = /\s*(Trace ID|Correlation ID|Timestamp)\s*:[\s\S]*$/i;
@@ -26,7 +26,11 @@ export function microsoftErrorReason(error: unknown): string {
   if (/^[a-z0-9_]+$/i.test(text)) return '';
   const firstSentence = (text.split(/(?<=[.!?])\s+|\r?\n/)[0] ?? '').trim();
   if (!firstSentence || firstSentence.length > MAX_REASON_CHARS) return '';
-  // The shared filter drops ids, UUIDs, exception names and the like.
+  // An id in Microsoft's sentence names an app or tenant registration (a
+  // configuration problem for an admin, not the person signing in). The shared
+  // filter would only mask it and keep the rest, so the sentence goes whole.
+  if (withoutIds(firstSentence) !== firstSentence) return '';
+  // The shared filter drops exception names, paths, URLs to internal hosts and the like.
   return getUserFacingErrorMessage({ message: firstSentence }, '');
 }
 

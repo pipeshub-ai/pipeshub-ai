@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 
@@ -28,6 +28,9 @@ vi.mock('../api', () => ({
 
 import { BotConfigPanel } from '../components/bot-config-panel';
 import { useBotsStore } from '../store';
+import { BotsApi } from '../api';
+import { useToastStore } from '@/lib/store/toast-store';
+import { refusal } from '../../__tests__/refusal';
 
 const config = (agentId: string | null) => ({
   id: 'bot-1',
@@ -99,5 +102,51 @@ describe('BotConfigPanel — the agent a saved bot is linked to', () => {
     openEditing(null, [{ id: 'agent-1', name: 'Other agent' }]);
 
     expect(screen.getByRole('combobox').textContent).toContain('Default assistant');
+  });
+});
+
+describe('BotConfigPanel — a refused save', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    useBotsStore.getState().reset();
+    useToastStore.getState().clearAll();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    cleanup();
+    useBotsStore.getState().reset();
+  });
+
+  it("shows the server's reason, not 'check your credentials', for a refusal that has nothing to do with them", async () => {
+    vi.mocked(BotsApi.updateSlackBotConfig).mockRejectedValue(
+      refusal(
+        409,
+        'Someone else changed the Slack bot settings at the same time, so your change was not saved. Reload the page and save again.',
+      ),
+    );
+    openEditing(null, [], true);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(
+        useToastStore
+          .getState()
+          .toasts.filter((t) => !t.isExiting)
+          .map((t) => [t.variant, t.title, t.description]),
+      ).toEqual([
+        [
+          'error',
+          'Failed to update bot',
+          'Someone else changed the Slack bot settings at the same time, so your change was not saved. Reload the page and save again. Reference: req-e9e',
+        ],
+      ]),
+    );
   });
 });
