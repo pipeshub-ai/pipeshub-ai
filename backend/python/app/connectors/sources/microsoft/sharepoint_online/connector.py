@@ -767,8 +767,9 @@ class CountryToRegionMapper:
             name=CREATED_BY_FILTER,
             display_name="Created by",
             description=(
-                "Sync only the files these people created (In), or leave them out (Not in). Type each person's "
-                "sign-in name, email or Entra user object ID. Only files are filtered: folders and pages are kept. "
+                "Sync only the files these people created (In), or leave them out (Not in). Pick people from the "
+                "synced users, or type a sign-in name, email or Entra user object ID. Only files are filtered: "
+                "folders and pages are kept. "
                 "A file created by an app or the System Account, or with no creator, matches nobody. Content "
                 "already synced that the filter leaves out is removed."
             ),
@@ -777,7 +778,7 @@ class CountryToRegionMapper:
             default_value=[],
             default_operator=FilterOperator.IN,
             allowed_operators=[FilterOperator.IN, FilterOperator.NOT_IN],
-            option_source_type=OptionSourceType.MANUAL
+            option_source_type=OptionSourceType.DYNAMIC
         ))
         .add_filter_field(CommonFields.file_extension_filter())
         .add_filter_field(CommonFields.modified_date_filter("Filter pages and blogposts by modification date."))
