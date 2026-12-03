@@ -33,9 +33,10 @@ from app.connectors.core.registry.people_options import (
 )
 from app.connectors.sources.box.governor import CallClass, call_class
 from app.connectors.sources.box.scope import ROOT_ID, box_folder_id
+from app.core.org_context import spawn_in_request
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Callable, Coroutine
 
     from app.connectors.sources.box.connector import BoxConnector
     from app.sources.client.box.box import BoxResponse
@@ -96,13 +97,14 @@ def _enterprise_search_refused(response: BoxResponse) -> bool:
 class _Once:
     """An awaitable made on first use and shared by every later await (one graph read for a whole lookup)."""
 
-    def __init__(self, make: Callable[[], Awaitable[str | None]]) -> None:
+    def __init__(self, make: Callable[[], Coroutine[Any, Any, str | None]]) -> None:
         self._make = make
         self._task: asyncio.Future[str | None] | None = None
 
     async def __call__(self) -> str | None:
         if self._task is None:
-            self._task = asyncio.ensure_future(self._make())
+            # Request-scoped: one shared read inside this lookup, in the caller's org context.
+            self._task = spawn_in_request(self._make())
         return await self._task
 
 
