@@ -22,6 +22,8 @@ export interface ProcessedError {
   statusCode?: number;
   /** Machine-readable code from a nested `error.code`; undefined for string `error` bodies. */
   code?: string;
+  /** Finer machine reason under the status (`error.reasonCode`), e.g. an MCP server's `unreachable`. */
+  reasonCode?: string;
   details?: Record<string, unknown>;
   /** Reference the server logged this failure under, shown so it can be quoted. */
   requestId?: string;
@@ -32,6 +34,7 @@ export interface ProcessedError {
 
 interface NestedApiError {
   code?: string;
+  reasonCode?: unknown;
   message?: string;
   /** Node error middleware: another service's reason in words, beside our own message. */
   reason?: string;
@@ -394,8 +397,10 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
 
   // The reference rides beside the message, never inside it: a client that
   // filters technical-looking text would otherwise drop the whole sentence.
+  const reasonCode = nestedError(data)?.reasonCode;
   const withCode = code ? { ...processed, code } : processed;
-  const withRequestId = requestId ? { ...withCode, requestId } : withCode;
+  const withReason = typeof reasonCode === 'string' && reasonCode ? { ...withCode, reasonCode } : withCode;
+  const withRequestId = requestId ? { ...withReason, requestId } : withReason;
   const fieldErrors = extractApiFieldErrors(data);
   return fieldErrors ? { ...withRequestId, fieldErrors } : withRequestId;
 }
