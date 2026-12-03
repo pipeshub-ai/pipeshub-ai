@@ -242,6 +242,7 @@ KB_METHOD_CLASS: dict[str, Literal["write", "read", "exempt"]] = {
     "create_knowledge_base": "exempt",
     "delete_knowledge_base": "exempt",
     "finish_delete": "exempt",
+    "delete_unchecked": "exempt",
     "abandon_uploads": "exempt",
 }
 

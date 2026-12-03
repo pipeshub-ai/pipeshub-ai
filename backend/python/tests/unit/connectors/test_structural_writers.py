@@ -660,6 +660,7 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/services/principal_lifecycle/org_purge.py", "delete_org_data_page"): "erases the deleted organisation's graph, connectors included",
     ("app/agents/agent_loop/skills/graph_store.py", "batch_create_edges"): "the heir's owner edge on a skill, not a record",
     ("app/services/principal_lifecycle/user_purge.py", "delete_nodes_and_edges"): "the purged user's own node, not a record or group",
+    ("app/services/principal_lifecycle/user_purge.py", "update_node"): "soft-deletes a removed user's private agent or template, not a record or group",
     ("app/connectors/core/registry/connector_registry.py", "batch_create_edges"): "the organisation-to-app edge of a new connector instance",
     # the text is a docstring that names batch_create_edges; the edges it describes are permission and type edges
     ("app/agents/agent_loop/artifact_store.py", "batch_create_edges"): "a docstring; the edges are permission and is-of-type edges",

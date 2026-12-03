@@ -101,6 +101,19 @@ def compose(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     return done
 
 
+def pull(*profiles: str, services: tuple[str, ...] = (), attempts: int = 4) -> None:
+    """Pulls the images `up` will start, tried again: the session's fixture starts them once, so one dropped pull
+    (an EOF from a registry) would fail every test that needs them."""
+    for attempt in range(1, attempts + 1):
+        try:
+            compose(*profiles, "pull", "--quiet", *services)
+            return
+        except RuntimeError:
+            if attempt == attempts:
+                raise
+            time.sleep(10 * attempt)
+
+
 def network_name() -> str:
     return f"{PROJECT}-rig"
 
@@ -113,6 +126,7 @@ def infrastructure_up(broker: str) -> None:
 
     create_rig_network(docker.from_env(), network_name(), labels={"pipeshub.harness.owner": PROJECT})
     profiles = ["--profile", "kafka"] if broker == "kafka" else []
+    pull(*profiles)
     compose(*profiles, "up", "-d", "--wait", "--wait-timeout", "240")
 
 
