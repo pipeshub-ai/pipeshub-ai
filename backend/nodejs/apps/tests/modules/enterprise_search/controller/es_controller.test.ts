@@ -94,6 +94,7 @@ import { installSessionDocRegistry, registerSessionDoc } from '../utils/doc-back
 import * as followUpTurn from '../../../../src/modules/enterprise_search/utils/follow-up-turn'
 import { CHAT_ERROR_MESSAGES } from '../../../../src/modules/enterprise_search/utils/chat-error-messages'
 import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../../src/libs/errors/backend-error'
+import { serverFailureMessage } from '../../../../src/libs/errors/reader-friendly'
 import { withOwnerGrant } from '../helpers/conversation-grant'
 import { noContentAccess, testAcl } from '../helpers/test-extensions'
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
@@ -4477,6 +4478,7 @@ describe('Enterprise Search Controller', () => {
         statusCode: 200,
         data: { deleted: true },
       } as any)
+      const updateMany = sinon.stub(ChatSession, 'updateMany').resolves({ modifiedCount: 1 } as any)
 
       const req = createMockRequest({
         params: { agentKey: 'agent-1' },
@@ -4490,6 +4492,7 @@ describe('Enterprise Search Controller', () => {
       if (!next.called) {
         expect(res.status.calledWith(200)).to.be.true
       }
+      expect(updateMany.firstCall.args[0]).to.deep.include({ agentKey: 'agent-1' })
     })
 
     it('should call next on error', async () => {
@@ -14649,7 +14652,8 @@ describe('Enterprise Search Controller', () => {
           expect(fetchStub.called, 'fetch reached').to.equal(false)
           expect(next.calledOnce).to.equal(true)
           expect(next.firstCall.args[0]).to.be.instanceOf(InternalServerError)
-          expect(next.firstCall.args[0].message).to.include(reason)
+          expect(next.firstCall.args[0].message).to.equal(serverFailureMessage('reach one of its services'))
+          expect(next.firstCall.args[0].cause.reason).to.include(reason)
           expect(res.status.called).to.equal(false)
         })
       }

@@ -115,4 +115,37 @@ export class PgSessionFamilyRepository implements SessionFamilyRepository {
       return (rowCount ?? 0) === 1;
     });
   }
+
+  async revokeForUser(
+    orgId: string,
+    userId: string,
+    reason: string,
+    at: Date,
+  ): Promise<number> {
+    const [o, u, why] = stripNul(
+      [orgId, userId, reason],
+      'session-family',
+      'key',
+    );
+    return inOrgUnit(o, undefined, true, async (k) => {
+      const { rowCount } = await k.query(
+        `/* pipeshub:identity.session_family_revoke_user */ UPDATE identity.session_families f
+           SET revoked_at = $3, revoked_reason = $4, updated_at = $3, version = f.version + 1
+           WHERE f.org_id = $1 AND f.user_id = $2 AND f.revoked_at IS NULL`,
+        [k.orgId, u, at, why],
+      );
+      return rowCount ?? 0;
+    });
+  }
+
+  async deleteForUser(orgId: string, userId: string): Promise<number> {
+    const [o, u] = stripNul([orgId, userId], 'session-family', 'key');
+    return inOrgUnit(o, undefined, true, async (k) => {
+      const { rowCount } = await k.query(
+        '/* pipeshub:identity.session_family_delete_user */ DELETE FROM identity.session_families WHERE org_id = $1 AND user_id = $2',
+        [k.orgId, u],
+      );
+      return rowCount ?? 0;
+    });
+  }
 }

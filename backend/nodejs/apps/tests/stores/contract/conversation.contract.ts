@@ -452,6 +452,56 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(after).to.not.have.property('projectId');
       expect(after).to.not.have.property('projectVisibility');
     });
+
+    it('softDeleteByAgent deletes every user\'s live chats of that agent in the org only', async () => {
+      const org = fx.newId(), other = fx.newId(), u1 = fx.newId(), u2 = fx.newId(), admin = fx.newId();
+      const withAgent = (key: string) => ({ sessionType: 'agent' as const, agentKey: key, conversationSource: 'agent_chat' as const });
+      const a1 = await open(org, u1, withAgent('ag'));
+      const a2 = await open(org, u2, withAgent('ag'));
+      const keep = await open(org, u1, withAgent('other'));
+      const plain = await open(org, u1);
+      const elsewhere = await open(other, u1, withAgent('ag'));
+      const gone = await open(org, u1, withAgent('ag'));
+      await repo.softDeleteAgent(gone._id, u1);
+      expect(await repo.softDeleteByAgent(org, 'ag', admin)).to.equal(2);
+      for (const s of [a1, a2]) expect(await repo.findById(s._id)).to.include({ isDeleted: true, deletedBy: admin });
+      const due = (await repo.listPurgeable(Number.MAX_SAFE_INTEGER, null, 10_000)).filter((r) => r.orgId === org);
+      expect(due.map((r) => r.id)).to.include.members([a1._id, a2._id]);
+      expect(await repo.findById(gone._id)).to.include({ deletedBy: u1 });
+      for (const s of [keep, plain, elsewhere]) expect((await repo.findById(s._id))!.isDeleted).to.not.equal(true);
+      expect(await repo.softDeleteByAgent(org, 'ag', admin)).to.equal(0);
+      expect(await repo.softDeleteByAgent(org, '', admin)).to.equal(0);
+      const byJob = await open(org, u2, withAgent('ag2'));
+      expect(await repo.softDeleteByAgent(org, 'ag2', null)).to.equal(1);
+      expect((await repo.findById(byJob._id))!.isDeleted).to.equal(true);
+    });
+
+    it('softDeleteByProject deletes every member\'s live chats of that project, private ones included', async () => {
+      const org = fx.newId(), u1 = fx.newId(), u2 = fx.newId(), p1 = fx.newId(), p2 = fx.newId();
+      const shared = await open(org, u1, { projectId: p1, projectVisibility: 'project' });
+      const own = await open(org, u2, { projectId: p1, projectVisibility: 'private' });
+      const keep = await open(org, u1, { projectId: p2 });
+      const plain = await open(org, u1);
+      expect(await repo.softDeleteByProject(org, p1, u1)).to.equal(2);
+      for (const s of [shared, own]) expect(await repo.findById(s._id)).to.include({ isDeleted: true, deletedBy: u1 });
+      const due = (await repo.listPurgeable(Number.MAX_SAFE_INTEGER, null, 10_000)).filter((r) => r.orgId === org);
+      expect(due.map((r) => r.id)).to.include.members([shared._id, own._id]);
+      for (const s of [keep, plain]) expect((await repo.findById(s._id))!.isDeleted).to.not.equal(true);
+      expect((await repo.countByProject(org, u2, [p1])).get(p1)).to.equal(undefined);
+      expect(await repo.softDeleteByProject(org, p1, u1)).to.equal(0);
+    });
+
+    it("softDeleteByOwner deletes the person's live chats dated as given, and nobody else's", async () => {
+      const org = fx.newId(), u1 = fx.newId(), u2 = fx.newId();
+      const mine = await open(org, u1);
+      const theirs = await open(org, u2);
+      expect(await repo.softDeleteByOwner(org, u1, 1_000)).to.equal(1);
+      expect(await repo.findById(mine._id)).to.include({ isDeleted: true });
+      const due = (await repo.listPurgeable(2_000, null, 10_000)).filter((r) => r.orgId === org);
+      expect(due.map((r) => r.id)).to.deep.equal([mine._id]);
+      expect((await repo.findById(theirs._id))!.isDeleted).to.not.equal(true);
+      expect(await repo.softDeleteByOwner(org, u1, 1_000)).to.equal(0);
+    });
   });
 
   describe('run lease', () => {
@@ -1426,6 +1476,76 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.deleteOrgCitations(org, 2)).to.equal(2);
       expect(await repo.deleteOrgCitations(org, 2)).to.equal(1);
       expect(await repo.deleteOrgCitations(org, 2)).to.equal(0);
+    });
+  });
+
+  describe('chat lifecycle (deleted chats)', () => {
+    const FAR = Number.MAX_SAFE_INTEGER;
+    const mine = <T extends { orgId: string }>(org: string, rows: T[]): T[] => rows.filter((r) => r.orgId === org);
+
+    it('softDelete dates the delete, lists it as purgeable after its time only, and owes revocation until marked', async () => {
+      const org = fx.newId(), user = fx.newId(), other = fx.newId();
+      const s = await open(org, user);
+      await repo.setSharing(CHAT, s._id, { isShared: true, sharedWith: [{ userId: other, accessLevel: 'read' }] });
+      await repo.softDelete(s._id, actor(org, user));
+      const [row] = mine(org, await repo.listPurgeable(FAR, null, 10_000));
+      expect(row).to.deep.include({ id: s._id, ownerId: user, sharedWithUserIds: [other] });
+      expect(row).to.not.have.property('accessRevokedAt');
+      expect(mine(org, await repo.listPurgeable(row!.deletedAt - 1, null, 10_000))).to.deep.equal([]);
+      expect(mine(org, await repo.listRevocationOwed(null, 10_000)).map((r) => r.id)).to.deep.equal([s._id]);
+      await repo.markAccessRevoked(org, s._id, 123);
+      expect(mine(org, await repo.listRevocationOwed(null, 10_000))).to.deep.equal([]);
+      expect(mine(org, await repo.listPurgeable(FAR, null, 10_000))[0]).to.include({ accessRevokedAt: 123 });
+    });
+
+    it('lists by (deletedAt, id) after the cursor, never a live session', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const a = await open(org, user);
+      const b = await open(org, user);
+      await open(org, user);
+      await repo.softDelete(a._id, actor(org, user));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await repo.softDelete(b._id, actor(org, user));
+      const all = mine(org, await repo.listPurgeable(FAR, null, 10_000));
+      expect(all.map((r) => r.id)).to.deep.equal([a._id, b._id]);
+      const after = { deletedAt: all[0]!.deletedAt, id: all[0]!.id };
+      expect(mine(org, await repo.listPurgeable(FAR, after, 10_000)).map((r) => r.id)).to.deep.equal([b._id]);
+    });
+
+    it('markAccessRevoked leaves a live session alone', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      await repo.markAccessRevoked(org, s._id, 1);
+      expect(await repo.findOwned(CHAT, s._id, actor(org, user))).to.not.equal(null);
+      expect(mine(org, await repo.listPurgeable(FAR, null, 10_000))).to.deep.equal([]);
+    });
+
+    it('markEphemeral hides its owner session only and makes it purgeable at once', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      expect(await repo.markEphemeral(org, s._id, fx.newId())).to.equal(false);
+      expect(await repo.markEphemeral(org, s._id, user)).to.equal(true);
+      expect(await repo.findOwned(CHAT, s._id, actor(org, user))).to.equal(null);
+      const [row] = mine(org, await repo.listPurgeable(0, null, 10_000));
+      expect(row).to.include({ id: s._id, deletedAt: 0 });
+      expect(row!.accessRevokedAt).to.be.a('number');
+      expect(mine(org, await repo.listRevocationOwed(null, 10_000))).to.deep.equal([]);
+    });
+
+    it('lists a session attachment refs once, and which records the org messages carry, deleted sessions included', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user, {}, { ...userMsg('q'), attachments: [{ recordId: 'r1', virtualRecordId: 'v1' }, { recordId: 'r2' }] });
+      await repo.appendMessages(s._id, org, [{ ...userMsg('again'), attachments: [{ recordId: 'r1', virtualRecordId: 'v1' }] }]);
+      const refs = await repo.listSessionAttachmentRefs(org, s._id);
+      expect([...refs].sort((x, y) => x.recordId.localeCompare(y.recordId))).to.deep.equal([
+        { recordId: 'r1', virtualRecordId: 'v1' },
+        { recordId: 'r2' },
+      ]);
+      await repo.softDelete(s._id, actor(org, user));
+      expect((await repo.listCarriedAttachments(org, ['r1', 'r2', 'r3'])).sort()).to.deep.equal(['r1', 'r2']);
+      expect(await repo.listCarriedAttachments(org, ['r1'], s._id)).to.deep.equal([]);
+      expect(await repo.listCarriedAttachments(fx.newId(), ['r1'])).to.deep.equal([]);
+      expect(await repo.listSessionAttachmentRefs(fx.newId(), s._id)).to.deep.equal([]);
     });
   });
 }

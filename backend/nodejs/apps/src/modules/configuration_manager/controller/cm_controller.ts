@@ -6,6 +6,7 @@ import {
 } from '../../../libs/middlewares/types';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { Logger } from '../../../libs/services/logger.service';
+import { readJanitorStatus } from '../../../libs/services/janitor/status';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import { configPaths } from '../paths/paths';
 import {
@@ -64,6 +65,7 @@ import {
   orgHarnessTurnedOn,
 } from '../../agent-harness/config';
 import { engineRunsServed } from '../../../libs/repositories/agent-harness/engine-runs-probe';
+import { dataExplorerEnabled } from '../../data_explorer/switch';
 import { EnvFlagEnvironment } from '../../../libs/utils/env-flags';
 
 import {
@@ -876,6 +878,28 @@ const updateSlackBotStoreWithCAS = async <T>(
   );
 };
 
+/**
+ * A purged agent leaves no Slack bot answering as it: its bots answer as one saved with no agent does. Writes only
+ * when a bot names the agent; how many bots it changed.
+ */
+export const detachAgentFromSlackBots = async (
+  keyValueStoreService: KeyValueStoreService,
+  agentKey: string,
+): Promise<number> => {
+  const names = (store: SlackBotStore): SlackBotStore['configs'] =>
+    store.configs.filter((config) => config.agentId === agentKey);
+  if (names(await getSlackBotStore(keyValueStoreService)).length === 0)
+    return 0;
+  return updateSlackBotStoreWithCAS(keyValueStoreService, (store) => {
+    const bots = names(store);
+    for (const config of bots) {
+      delete config.agentId;
+      config.updatedAt = new Date().toISOString();
+    }
+    return bots.length;
+  });
+};
+
 /** Admin-facing shape. Credentials are masked; an edit re-submitting the
  * placeholder is restored from storage by mergeSlackBotConfigPlaceholders. */
 const slackBotConfig = (config: SlackBotConfigEntry, reveal = false) => {
@@ -1109,6 +1133,7 @@ const labsDecision = (save: {
   featureFlags?: Record<string, unknown>;
   notices?: unknown;
   agentHarness?: unknown;
+  dataRetention?: unknown;
 }): { decided: Record<string, unknown>; paths: string[] } => {
   const decided = Object.fromEntries(
     Object.entries(save).filter(([, value]) => value !== undefined),
@@ -1139,6 +1164,7 @@ export const setPlatformSettings =
         featureFlags,
         notices,
         agentHarness,
+        dataRetention,
         expected,
       } = req.body as PlatformSettingsSave;
       if (
@@ -1178,6 +1204,7 @@ export const setPlatformSettings =
         featureFlags,
         notices,
         agentHarness,
+        dataRetention,
       });
       const { result } = await controlPlane.run(
         { orgId, actor: actorRefOfUser(String(req.user?.userId)) },
@@ -1190,6 +1217,7 @@ export const setPlatformSettings =
                 featureFlags,
                 notices,
                 agentHarness,
+                dataRetention,
                 expected,
               }),
             ),
@@ -1267,6 +1295,29 @@ export const getPlatformSettings =
     }
   };
 
+/** Each janitor task's last run (both services), read from the saved task states. */
+export const getJanitorStatus =
+  (
+    keyValueStoreService: Pick<
+      KeyValueStoreService,
+      'get' | 'listKeysInDirectory'
+    >,
+  ) =>
+  async (
+    _req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      res
+        .status(200)
+        .json(await readJanitorStatus(keyValueStoreService))
+        .end();
+    } catch (error: unknown) {
+      next(error);
+    }
+  };
+
 export const getAvailablePlatformFeatureFlags =
   (env: EnvFlagEnvironment = process.env) =>
   async (
@@ -1317,6 +1368,7 @@ export const getEffectivePlatformFeatureFlags =
             harnessReconcile: false,
             continuePrivately: false,
             engineRuns: false,
+            dataExplorer: dataExplorerEnabled(env),
           })
           .end();
         return;
@@ -1347,6 +1399,8 @@ export const getEffectivePlatformFeatureFlags =
           harnessReconcile,
           continuePrivately,
           engineRuns: engineRunsOn,
+          // The server switch only: the page and the routes still check that the caller is an admin.
+          dataExplorer: dataExplorerEnabled(env),
         })
         .end();
     } catch (error: any) {

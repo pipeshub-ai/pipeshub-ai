@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import mongoose from 'mongoose';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
+import { getProjectRepository } from '../../../../src/libs/repositories/project';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { readFilter } from '../../../../src/modules/enterprise_search/services/conversation/http/default-conversation-guards';
 import { matchesFilter } from '../../enterprise_search/controller/chat-test-harness';
@@ -835,6 +836,105 @@ describe('ProjectService', () => {
     });
   });
 
+  describe('purgeDeleted', () => {
+    const stubFind = (ids: string[]) => {
+      const exec = sinon.stub().resolves(ids.map((id) => ({ _id: id })));
+      const chain: any = {
+        sort: sinon.stub().returnsThis(),
+        limit: sinon.stub().returnsThis(),
+        lean: sinon.stub().returnsThis(),
+        exec,
+      };
+      return sinon.stub(Project, 'find').returns(chain);
+    };
+    const window = (over: Record<string, unknown> = {}) => ({
+      deletedBefore: new Date(1_000_000),
+      deletedSince: new Date(500_000),
+      limit: 2,
+      dryRun: false,
+      ...over,
+    });
+
+    it('marks the chats deleted, then removes each project that is still deleted', async () => {
+      const ids = [
+        new mongoose.Types.ObjectId().toString(),
+        new mongoose.Types.ObjectId().toString(),
+      ];
+      stubFind(ids);
+      const chats = sinon
+        .stub(ChatSession, 'updateMany')
+        .resolves({ modifiedCount: 1 } as any);
+      const del = sinon
+        .stub(Project, 'deleteOne')
+        .onFirstCall()
+        .resolves({ deletedCount: 1 } as any)
+        .onSecondCall()
+        .resolves({ deletedCount: 0 } as any);
+
+      const result = await ProjectService.purgeDeleted(ORG_ID, window());
+
+      expect(result).to.deep.equal({ found: 2, purged: 1, more: true });
+      expect(chats.callCount).to.equal(2);
+      expect(chats.firstCall.calledBefore(del.firstCall)).to.equal(true);
+      expect(del.firstCall.args[0]).to.deep.include({ isDeleted: true });
+    });
+
+    it('selects deleted projects by their recorded delete time, never by their last write', async () => {
+      const find = stubFind([]);
+      const dated = sinon
+        .stub(Project, 'updateMany')
+        .resolves({ modifiedCount: 0 } as any);
+
+      await ProjectService.purgeDeleted(ORG_ID, window());
+      const bounded = find.firstCall.args[0] as any;
+      expect(bounded.isDeleted).to.equal(true);
+      expect(bounded.updatedAt).to.equal(undefined);
+      expect(bounded.deletedAt).to.deep.equal({ $lte: 1_000_000, $gte: 500_000 });
+      expect(dated.called).to.equal(false);
+    });
+
+    it('dates undated deletes only on a live run that takes the earlier ones, so they wait a grace window', async () => {
+      const find = stubFind([]);
+      const dated = sinon
+        .stub(Project, 'updateMany')
+        .resolves({ modifiedCount: 3 } as any);
+
+      await ProjectService.purgeDeleted(ORG_ID, window({ deletedSince: null, dryRun: true }));
+      expect(dated.called).to.equal(false);
+
+      await ProjectService.purgeDeleted(ORG_ID, window({ deletedSince: null }));
+      const [filter, update, options] = dated.firstCall.args as any[];
+      expect(filter).to.deep.include({ isDeleted: true, deletedAt: { $exists: false } });
+      expect(update.$set.deletedAt).to.be.a('number');
+      expect(options).to.deep.equal({ timestamps: false });
+      expect(dated.calledBefore(find.secondCall as never)).to.equal(true);
+      expect((find.secondCall.args[0] as any).deletedAt).to.deep.equal({ $lte: 1_000_000 });
+    });
+
+    it('stamps the delete time when a project is deleted', async () => {
+      const project = makeProjectDoc();
+      sinon.stub(Project, 'findOne').resolves(project);
+      await getProjectRepository().markDeleted(project._id.toString(), OWNER_ID);
+      expect(project.deletedAt).to.be.a('number');
+      expect(project.save.called).to.equal(true);
+    });
+
+    it('only counts on a dry run', async () => {
+      stubFind([new mongoose.Types.ObjectId().toString()]);
+      const chats = sinon.stub(ChatSession, 'updateMany');
+      const del = sinon.stub(Project, 'deleteOne');
+
+      const result = await ProjectService.purgeDeleted(
+        ORG_ID,
+        window({ dryRun: true }),
+      );
+
+      expect(result).to.deep.equal({ found: 1, purged: 0, more: false });
+      expect(chats.called).to.equal(false);
+      expect(del.called).to.equal(false);
+    });
+  });
+
   describe('isDeletedByOwner', () => {
     it('is true only for the owner of a deleted project', async () => {
       const project = makeProjectDoc({ isDeleted: true });
@@ -874,7 +974,7 @@ describe('ProjectService', () => {
       expect(updateManyStub.called).to.equal(false);
     });
 
-    it('unlinks sessions before marking the project deleted (non-replica-set path)', async () => {
+    it('soft-deletes the project\'s chats instead of unlinking them, before marking the project deleted (non-replica-set path)', async () => {
       const project = makeProjectDoc();
       sinon.stub(Project, 'findOne').resolves(project);
       const chatId = new mongoose.Types.ObjectId();
@@ -883,13 +983,18 @@ describe('ProjectService', () => {
 
       await ProjectService.softDelete(ORG_ID, OWNER_ID, project._id.toString());
 
-      const [unlink, chatBump] = bumps.chat.getCalls();
-      expect(unlink?.calledBefore(project.save.firstCall)).to.equal(true);
-      expect(unlink?.args.slice(0, 2)).to.deep.equal([
-        { projectId: new mongoose.Types.ObjectId(project._id) },
-        { $unset: { projectId: '', projectVisibility: '' } },
-      ]);
-      // The access versions move after the change: the project's chats (read before the unlink), then the project.
+      const [softDelete, chatBump] = bumps.chat.getCalls();
+      expect(softDelete?.calledBefore(project.save.firstCall)).to.equal(true);
+      expect(softDelete?.args[0]).to.deep.equal({
+        orgId: new mongoose.Types.ObjectId(ORG_ID),
+        projectId: new mongoose.Types.ObjectId(project._id),
+        isDeleted: { $ne: true },
+      });
+      const update = softDelete?.args[1] as { $set: Record<string, unknown> };
+      expect(update.$set).to.include({ isDeleted: true });
+      expect(String(update.$set.deletedBy)).to.equal(OWNER_ID);
+      expect(update.$set.lastActivityAt).to.be.a('number');
+      // The access versions move after the change: the project's chats (read before the delete), then the project.
       expect(chatBump?.args).to.deep.equal([{ _id: { $in: [chatId] } }, BUMP]);
       expect(project.save.calledBefore(bumps.project)).to.equal(true);
       expect(bumps.project.firstCall.args).to.deep.equal([{ _id: project._id.toString() }, BUMP]);
@@ -1380,7 +1485,7 @@ describe('ProjectService', () => {
       const updateOneStub = sinon.stub(Project, 'updateOne').resolves({} as any);
       const projectId = new mongoose.Types.ObjectId().toString();
       await ProjectService.touchActivity(projectId);
-      const filter = updateOneStub.firstCall.args[0] as { _id: unknown };
+      const filter = updateOneStub.firstCall.args[0] as unknown as { _id: unknown };
       expect(filter._id).to.be.instanceOf(mongoose.Types.ObjectId);
       expect((filter._id as mongoose.Types.ObjectId).toString()).to.equal(projectId);
     });

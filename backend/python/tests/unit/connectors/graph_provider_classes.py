@@ -16,7 +16,12 @@ A method added to the interface fails `test_every_provider_method_is_classified`
 """
 
 READS = frozenset("""
+    explorer_collection_counts explorer_edge_counts explorer_find_nodes explorer_neighbours
     kh_pages_read_grants kh_refresh_plans
+    get_records_without_grants get_unseen_records_to_keep plan_nodes_missed_by_full_sync
+    keys_with_edges edge_neighbors list_node_collections collect_connector_entities
+    kh_refresh_plans
+    count_org_nodes
     check_access check_agent_permission check_api_toolset_in_use check_collection_has_document check_connector_in_use
     check_connector_name_exists check_connector_name_uniqueness check_edge_exists check_mcp_instance_in_use
     check_record_access_with_details check_toolset_instance_in_use count_active_apps_by_type count_connector_instances_by_scope
@@ -30,7 +35,7 @@ READS = frozenset("""
     get_agents_by_model_key get_agents_by_web_search_provider get_all_documents get_all_orgs get_app_creator_user
     get_app_needing_vector_membership_backfill get_app_role_by_external_id get_app_user_by_email get_app_user_links get_app_users
     get_artifact_detail get_child_record_ids_by_relation_type get_connector_instances_with_filters get_connector_stats
-    get_departments get_descendant_virtual_record_ids get_document get_documents_by_status get_documents_paginated
+    get_departments get_descendant_virtual_record_ids get_document get_linked_document_ids get_documents_by_status get_documents_paginated
     get_drive_sync_state get_due_named_entity_persist_retries get_edge get_edge_rollup_by_file_prefix get_edges_by_target_keys
     get_edges_from_node get_edges_from_node_with_target_name get_edges_to_node get_entity_access_context
     get_entity_candidate_records get_entity_id_by_email get_entity_index_candidate get_existing_keys get_existing_record_keys
@@ -76,7 +81,8 @@ READS = frozenset("""
 
 HARMLESS = frozenset("""
     ensure_record_group_walk_index drop_record_group_walk_index
-    stamp_external_org_parents relink_classified_departments
+    stamp_external_org_parents
+    stamp_external_org_parents delete_unlinked_taxonomy_nodes relink_classified_departments
     delete_agent delete_agent_template update_agent update_agent_template
     add_named_entity_aliases add_taxonomy_aliases add_user_to_all_team apply_verified_user_email backfill_app_org_ids
     backfill_block_name_folded backfill_code_path_scope backfill_indexed_copy_flags batch_create_entity_relations batch_create_user_app_edges
@@ -94,7 +100,8 @@ HARMLESS = frozenset("""
     name_knowledge_hub_parents normalize_folder_mime_types organization_exists page_entity_index_source
     page_records_for_vector_membership_backfill permission_hierarchy_view permission_stamp_graph store_time
     lock_external_app_memberships lock_grant_apps reap_stale_external_app_relations restore_external_memberships stash_external_memberships external_memberships_kept record_purge_failure records_accept_indexed_copy reindex_record_group_records
-    reindex_single_record remove_authenticated_as remove_listed_authenticator_links remove_kb_permission remove_sync_point
+    reap_stale_external_app_relations record_purge_failure reset_stuck_purges backfill_trash_timestamps records_accept_indexed_copy reindex_record_group_records
+    reindex_single_record remove_authenticated_as remove_listed_authenticator_links remove_dangling_team_edges remove_kb_permission remove_sync_point
     replace_named_entity_values reset_indexing_status_for_connector retag_push_record rollback_transaction
     schedule_named_entity_persist_retry schedule_named_entity_reextract schedule_named_entity_reproject set_record_properties
     stage_state_compare_and_set stage_state_create stage_state_get stage_states_delete_for_virtual_records
@@ -105,6 +112,7 @@ HARMLESS = frozenset("""
 """.split())
 
 STRUCTURAL = frozenset("""
+    delete_orphan_nodes delete_org_data_page delete_nodes_if delete_edges_of_nodes delete_dangling_edges
     backfill_hierarchy batch_create_edges batch_delete_edges batch_upsert_node_relations batch_upsert_record_groups
     batch_upsert_record_permissions batch_upsert_records create_edges_if_absent create_inherit_permissions_relation_record_group
     create_record_group_relation create_record_groups_relation create_record_relation delete_all_edges_for_node
@@ -123,7 +131,44 @@ STRUCTURAL = frozenset("""
 """.split())
 
 PATCH = frozenset("""
-    batch_update_nodes batch_upsert_nodes compare_and_set_record_fields update_node update_node_fields_if
+    batch_update_nodes batch_upsert_nodes compare_and_set_record_fields update_node update_node_fields_if update_nodes_if
     update_node_fields_if_match update_node_if_match update_nodes_fields_if_match
     remove_nodes_by_field
 """.split())
+
+# ---- cleanup rules that live once, in shared code (the architecture guard of test_shared_cleanup_defaults.py) ---------------------
+
+#: Interface methods whose body is a cleanup rule in ``app/services/graph_db/common/`` running on the generic primitives. A provider
+#: does not override one unless it is listed in ALLOWED_OVERRIDES.
+SHARED_DEFAULTS = frozenset("""
+    delete_orphan_nodes delete_org_data_page count_org_nodes plan_nodes_missed_by_full_sync get_unseen_records_to_keep
+    get_records_without_grants reset_stuck_purges backfill_trash_timestamps get_linked_document_ids
+    unlink_nodes_missed_by_full_sync delete_unlinked_taxonomy_nodes
+""".split())
+
+_PG = "app.services.graph_db.postgres.delete.DeleteMixin"   # the PostgreSQL provider's delete mixin
+
+#: (the overriding class's ``module.qualname``, method) -> (why the override is kept, the contract scenario it must pass). Keyed by the
+#: class that defines the override, so a subclass elsewhere that overrides the same method is not covered by this entry. An override is
+#: kept only when the shared default is more than 3x slower on that backend at CLEANUP_CONTRACT_SCALE=big, and it passes the same contract.
+ALLOWED_OVERRIDES: dict[tuple[str, str], tuple[str, str]] = {
+    (_PG, "delete_org_data_page"): (
+        "the store keeps an org in its own partition: the page deletes the partition's nodes in key order, the org node last, then its "
+        "edges no node holds; the shared sweep was 2.6x to 14x slower in paired runs at scale big (38-48 s against 3-18 s)",
+        "org_erase"),
+    (_PG, "count_org_nodes"): (
+        "the nodes left in the org's partition in one statement: the set the partition page removes",
+        "org_count_nodes_only"),
+}
+
+
+def shared_rule_overrides(classes: list[type]) -> set[tuple[str, str]]:
+    """``(module.qualname of the class that defines it, method)`` for every SHARED_DEFAULTS method a class between one of
+    ``classes`` and the interface defines itself (a mixin, a subclass, an assignment)."""
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+    return {
+        (f"{base.__module__}.{base.__qualname__}", name)
+        for cls in classes for name in SHARED_DEFAULTS
+        for base in cls.__mro__ if base not in IGraphDBProvider.__mro__ and name in vars(base)
+    }

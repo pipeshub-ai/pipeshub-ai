@@ -82,6 +82,19 @@ export class PgIdentityPort implements IdentityPort, Importable {
     });
   }
 
+  async nextOrgId(
+    after: string | null,
+    includeDeleted: boolean,
+  ): Promise<string | null> {
+    return inPreOrgUnit({ write: false }, async (k) => {
+      const { rows } = await k.query<{ id: string | null }>(
+        '/* pipeshub:identity.next_org */ SELECT identity.next_org($1, $2) AS id',
+        [after ?? '', includeDeleted],
+      );
+      return rows[0]?.id ?? null;
+    });
+  }
+
   recordPreOrgActivity(entry: PreOrgActivity): Promise<void> {
     return recordBeforeOrg(entry);
   }

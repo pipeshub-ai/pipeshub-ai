@@ -127,7 +127,7 @@ jobs:
         env:
           TS_NODE_PROJECT: tsconfig.test.json
         run: >-
-          npx mocha --no-config --require reflect-metadata --require ts-node/register --timeout 120000
+          npx mocha --no-config --require reflect-metadata --require ts-node/register --require ./tests/helpers/org-liveness-hooks.ts --timeout 120000
           'tests/modules/agent-harness/contracts/*.test.ts' 'tests/modules/control-plane/**/*.test.ts'
           tests/cohesion/cp-layering.test.ts
 
