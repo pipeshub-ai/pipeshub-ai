@@ -24,6 +24,7 @@ import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { PAGE_PADDING_X } from '@/app/components/ui/responsive';
 import { kbCol, kbColMin, useKbColumnWidths } from './kb-column-widths';
 import { KbPaginationFooter } from './kb-pagination';
+import { apiErrorStatus } from '@/lib/api/caught-api-error';
 
 // Union type for items that can be displayed
 type TableItem = KnowledgeBaseItem | KnowledgeHubNode | AllRecordItem;
@@ -228,13 +229,9 @@ function KbDataTableBody({
       // Error toast is already handled in the store action.
       // Close the dialog on permission-denied responses so users aren't stuck
       // with an action they cannot perform.
-      const err = error as {
-        statusCode?: number;
-        response?: { status?: number; data?: { message?: string } };
-        message?: string;
-      };
-      const status = err.statusCode ?? err.response?.status;
-      const message = (err.response?.data?.message ?? err.message ?? '').toLowerCase();
+      const status = apiErrorStatus(error);
+      const rawMessage = (error as { message?: unknown } | null)?.message;
+      const message = typeof rawMessage === 'string' ? rawMessage.toLowerCase() : '';
       const isPermissionDenied = status === 403 || message.includes('permission');
       if (isPermissionDenied) {
         setDeleteDialogOpen(false);
