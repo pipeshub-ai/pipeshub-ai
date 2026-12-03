@@ -29,7 +29,9 @@ describe('writes that end a session all go through the models the Python service
       lines.forEach((line, i) => {
         // Any such write, not only one whose update names the removal flag on a nearby line: a multi-line operations
         // array can set it far from the call.
-        if (around.test(line) && !line.trim().startsWith('//') && !line.trim().startsWith('*')) {
+        // A write reviewed as never ending a session says so on the line above: `// session-end-writes: <why>`.
+        const reviewed = /\/\/ session-end-writes: \S/.test(lines[i - 1] ?? '')
+        if (around.test(line) && !reviewed && !line.trim().startsWith('//') && !line.trim().startsWith('*')) {
           offending.push(`${path.relative(SRC, file)}:${i + 1}: ${line.trim()}`)
         }
       })
