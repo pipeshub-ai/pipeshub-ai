@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import { generateKeyPairSync, KeyObject } from 'crypto'
 import jwt from 'jsonwebtoken'
+import sinon from 'sinon'
 import {
   CLIENT_ASSERTION_TYPE,
   clientIdOfAssertion,
@@ -150,6 +151,34 @@ describe('client_assertion (private_key_jwt for metadata document clients)', () 
     serve({}, [{ ...privateKey.export({ format: 'jwk' }), kid: 'k1' }])
     const err = await rejection(verifyClientAssertion(doc, request(sign()), AUDIENCES))
     expect(err.message).to.include('private key')
+  })
+
+  it('refuses a public key that carries any private member, not only d', async () => {
+    const { n, e, p, q, dp, dq, qi } = privateKey.export({ format: 'jwk' })
+    for (const [name, member] of Object.entries({ p, q, dp, dq, qi, oth: [], k: 'c2VjcmV0' })) {
+      resetClientAssertionState()
+      serve({}, [{ kty: 'RSA', n, e, [name]: member, kid: 'k1', use: 'sig' }])
+      const err = await rejection(verifyClientAssertion(doc, request(sign()), AUDIENCES))
+      expect(err.message, name).to.include('private key')
+    }
+  })
+
+  it('checks expiry at the time the key set arrived, not when the request came in', async () => {
+    const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+    try {
+      const now = Math.floor(Date.now() / 1000)
+      const assertion = sign({ iat: now, exp: now + 30 })
+      served[JWKS_URI] = { keys: [jwkOf(publicKey, 'k1')] }
+      setClientMetadataGetter(async (url) => {
+        // A slow jwks_uri: the assertion expires (past the clock tolerance) while it is fetched.
+        clock.tick(120_000)
+        return JSON.stringify(served[url.href])
+      })
+      const err = await rejection(verifyClientAssertion(doc, request(assertion), AUDIENCES))
+      expect(err.message).to.include('expired')
+    } finally {
+      clock.restore()
+    }
   })
 
   it('reads the client id from an assertion without trusting it', () => {

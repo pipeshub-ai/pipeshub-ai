@@ -102,7 +102,11 @@ export async function verifyClientAssertion(
     );
   }
 
+  const fetchStarted = Date.now();
   const key = await signingKey(doc, kid, now);
+  // The checks below use the time after the key arrived: a slow jwks_uri must not let an assertion
+  // that expired meanwhile pass, after its spent id was swept.
+  const checkedAt = now + (Date.now() - fetchStarted);
   let payload: jwt.JwtPayload;
   try {
     payload = jwt.verify(assertion, key, {
@@ -111,7 +115,7 @@ export async function verifyClientAssertion(
       subject: doc.client_id,
       audience: audiences,
       clockTolerance: CLOCK_TOLERANCE_S,
-      clockTimestamp: Math.floor(now / 1000),
+      clockTimestamp: Math.floor(checkedAt / 1000),
     }) as jwt.JwtPayload;
   } catch (error) {
     throw new InvalidClientError(
@@ -119,7 +123,7 @@ export async function verifyClientAssertion(
     );
   }
 
-  const nowS = Math.floor(now / 1000);
+  const nowS = Math.floor(checkedAt / 1000);
   if (typeof payload.exp !== 'number') {
     throw new InvalidClientError('client_assertion must have an exp');
   }
@@ -183,6 +187,18 @@ function forgetExpired(
   if (seen.size === 0) seenAssertions.delete(clientId);
 }
 
+// RFC 7518 section 6: any of these is private (or, for k, secret) key material, which a client must never publish.
+const PRIVATE_JWK_MEMBERS = [
+  'd',
+  'p',
+  'q',
+  'dp',
+  'dq',
+  'qi',
+  'oth',
+  'k',
+] as const;
+
 async function signingKey(
   doc: ClientMetadataDocument,
   kid: string | undefined,
@@ -229,7 +245,7 @@ async function signingKey(
     );
   }
   const [jwk] = candidates as [Record<string, unknown>];
-  if ('d' in jwk) {
+  if (PRIVATE_JWK_MEMBERS.some((member) => member in jwk)) {
     throw new InvalidClientError('The client published a private key');
   }
   try {
