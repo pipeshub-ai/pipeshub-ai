@@ -22,6 +22,10 @@ def _tables(query: str, source: str) -> set[str]:
         ("WITH SALARIES AS (SELECT 1) SELECT * FROM salaries", "postgres", set()),
         ('WITH "salaries" AS (SELECT 1) SELECT * FROM SALARIES', "postgres", set()),
         ('WITH "S" AS (SELECT 1) SELECT * FROM "S"', "postgres", set()),
+        # The database folds only ASCII letters here: the Kelvin sign (U+212A) is not a K, so it never shadows bank.
+        ("WITH ban\u212a AS (SELECT 1) SELECT * FROM bank", "postgres", {"bank"}),
+        ("WITH bank AS (SELECT 1) SELECT * FROM ban\u212a", "postgres", {"ban\u212a"}),
+        ("WITH ban\u212a AS (SELECT 1) SELECT * FROM bank", "snowflake", {"bank"}),
         # Snowflake folds an unquoted name to upper case.
         ('WITH "salaries" AS (SELECT 1) SELECT * FROM salaries', "snowflake", {"salaries"}),
         ("WITH salaries AS (SELECT 1) SELECT * FROM SALARIES", "snowflake", set()),

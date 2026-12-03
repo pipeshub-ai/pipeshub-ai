@@ -111,7 +111,8 @@ def _name_of(part: object) -> str | None:
 def _identifier_key(identifier: object, source_type: str) -> str | None:
     """What a name means to the database: an unquoted name is folded the way the dialect folds it (lower case in
     PostgreSQL, upper case in Snowflake), a quoted name keeps its case. MariaDB table names may be case sensitive,
-    so there a name matches only itself. ``None`` for anything that is not a plain identifier."""
+    so there a name matches only itself. ``None`` for anything that is not a plain identifier, and for an unquoted
+    name with a non-ASCII letter (it then shadows nothing, and a reference to it is reported)."""
     from sqlglot import exp
 
     if not isinstance(identifier, exp.Identifier) or not isinstance(identifier.this, str):
@@ -119,6 +120,8 @@ def _identifier_key(identifier: object, source_type: str) -> str | None:
     name = identifier.this
     if identifier.args.get("quoted") or source_type == "mariadb":
         return name
+    if not name.isascii():
+        return None  # the database folds only ASCII letters in a multibyte encoding: never treat it as the same name
     return name.upper() if source_type == "snowflake" else name.lower()
 
 
@@ -220,8 +223,9 @@ def lexes_unambiguously(query: str, source_type: str) -> bool:
 
 def called_function_names(query: str, source_type: str) -> tuple[str, ...]:
     """The lower-case names of the unqualified function calls ``query`` makes that the allow-list accepts by name
-    (``lower``, ``count``...). A database resolves such a call through its own search path, so a caller that must
-    run only the built-in functions asks the database whether another function of that name is reachable.
+    (``lower``, ``count``...), under every name the database may know each by. A database resolves such a call through
+    its own search path, so a caller that must run only the built-in functions asks the database whether another
+    function of that name is reachable.
     Empty when the query is not read (``parse_query_tables`` is ``None``)."""
     import sqlglot
     from sqlglot import exp
@@ -234,12 +238,17 @@ def called_function_names(query: str, source_type: str) -> tuple[str, ...]:
         statements = [s for s in sqlglot.parse(query, read=dialect) if s is not None]
     except (SqlglotError, RecursionError):
         return ()
-    names = {
-        _function_label(f).lower()
-        for tree in statements
-        for f in tree.find_all(exp.Func)
-        if _refused_function(f) is None
-    }
+    names: set[str] = set()
+    for tree in statements:
+        for f in tree.find_all(exp.Func):
+            if _refused_function(f) is not None:
+                continue
+            if isinstance(f, exp.Anonymous):
+                names.add(str(f.name).lower())
+            else:
+                # Every name the database may know the call by (``char_length`` is ``length``, ``ceiling`` is ``ceil``).
+                names.update(n.lower() for n in type(f).sql_names())
+                names.add(_function_label(f).lower())
     return tuple(sorted(names))
 
 

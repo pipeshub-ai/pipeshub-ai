@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.utils.sql_table_guard import SqlTableGuard
-from app.utils.sql_tables import called_function_names
+from app.utils.sql_tables import called_function_names, parse_query_tables
 
 
 class _Limiting(SqlTableGuard):
@@ -16,12 +16,31 @@ class _Limiting(SqlTableGuard):
 
 def test_the_allowed_calls_are_listed_by_name() -> None:
     names = called_function_names("SELECT lower(a), count(*), age(a), public.f(1), ts_stat('x') FROM t", "postgres")
-    assert names == ("age", "count", "lower")
+    assert {"age", "count", "lower"} <= set(names)
+    assert not {"f", "ts_stat"} & set(names)
+
+
+@pytest.mark.parametrize(
+    ("query", "written"),
+    [
+        ("SELECT char_length(5)", "char_length"),
+        ("SELECT ceiling(5)", "ceiling"),
+        ("SELECT pow(5, 2)", "pow"),
+    ],
+)
+def test_a_call_is_listed_under_the_name_it_was_written_with(query: str, written: str) -> None:
+    assert written in called_function_names(query, "postgres")
 
 
 def test_a_text_that_is_not_read_lists_nothing() -> None:
     assert called_function_names("SELECT 1 -- ;SELECT 2\\n", "postgres") == ()
     assert called_function_names("SELECT lower(a) FROM t", "oracle") == ()
+
+
+def test_a_quoted_call_is_refused_by_the_allow_list_not_probed() -> None:
+    parsed = parse_query_tables('SELECT "Age"(a) FROM t', "postgres")
+    assert parsed is not None and parsed.functions == ("Age",)
+    assert called_function_names('SELECT "Age"(a) FROM t', "postgres") == ()
 
 
 def _client(probe_rows: list | Exception) -> MagicMock:

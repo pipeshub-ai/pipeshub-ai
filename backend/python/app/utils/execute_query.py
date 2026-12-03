@@ -381,19 +381,21 @@ async def _calls_resolve_to_other_functions(client: "PostgreSQLClient", statemen
 
     if not get_sql_table_guard().active:
         return False
-    names = [n for n in called_function_names(statement, "postgres") if re.fullmatch(r"[a-z_][a-z0-9_]*", n)]
+    names = called_function_names(statement, "postgres")
     if not names:
         return False
+    if not all(re.fullmatch(r"[a-z_][a-z0-9_]*", n) for n in names):
+        return True  # a name that cannot be listed safely cannot be checked
     listed = ", ".join("'" + n + "'" for n in names)
     probe = (
         "SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
-        f"WHERE p.proname IN ({listed}) AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+        f"WHERE lower(p.proname) IN ({listed}) AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
         "AND n.nspname = ANY (current_schemas(false)) LIMIT 1"
     )
     try:
         _columns, rows = await client.execute_read_only_query(probe, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=1)
     except Exception:
-        logger.warning("🔍 [_execute_postgres_query] The function check failed; refusing the query", exc_info=True)
+        logger.warning("[_execute_postgres_query] The function check failed; refusing the query", exc_info=True)
         return True
     return bool(rows)
 
@@ -959,7 +961,7 @@ def create_execute_query_tool(
                 connector_id=connector_id,
             )
             if refusal:
-                logger.warning("🔍 [execute_sql_query_tool] Query refused by the table check for connector=%s", connector_id)
+                logger.warning("[execute_sql_query_tool] Query refused by the table check for connector=%s", connector_id)
                 return {"ok": False, "error": refusal}
 
             from app.modules.agents.privacy.ledger import note_shown
