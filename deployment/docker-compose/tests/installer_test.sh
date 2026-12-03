@@ -462,6 +462,87 @@ eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
   if [[ "$out" == *redis* ]]; then fail "must ignore containers under threshold"; else pass "ignores containers under threshold"; fi
 )
 
+echo "== In-tree installer: damaged Redis append-only log (real function) =="
+eval "$(extract_fn repair_redis_aof "$INNER_INSTALLER")"
+eval "$(extract_fn redis_volume_unused "$INNER_INSTALLER")"
+redis_aof_case() { # args: logs flag_yes reply -> prints "rc=N" then the docker calls, one per line
+  (
+    PROJECT_NAME="pipeshub-ai" REDIS_AOF_HEAL_TRIED=false FLAG_YES="$2" BOLD="" RESET=""
+    REDIS_AOF_MANIFEST=/data/appendonlydir/appendonly.aof.manifest MONGO_BACKUP_DIR="$TMP_ROOT/redis-backups"
+    REDIS_LOGS="$1" CALLS="$TMP_ROOT/redis-calls"; : >"$CALLS"
+    warn() { :; }; success() { :; }; info() { :; }
+    docker() {
+      echo "$*" >>"$CALLS"
+      case "$1" in
+        ps)
+          if [[ "$2" == -aq ]]; then echo r1; return 0; fi
+          # A container that starts on the volume while the operator answers shows up only after the copy.
+          if [[ -n "${HOLDER_AFTER_COPY:-}" ]] && grep -q 'entrypoint tar' "$CALLS"; then echo r2; return 0; fi
+          [[ -z "${PS_FAIL:-}" ]] ;;
+        logs) printf '%s\n' "$REDIS_LOGS"; return 0 ;;
+        inspect)
+          case "$*" in
+            *StartedAt*) echo 2026-12-02T12:00:00Z ;; *Mounts*) echo pipeshub-ai_redis_data ;; *) echo redis:7.4.12-bookworm ;;
+          esac
+          return 0 ;;
+        stop) return 0 ;;
+        run)
+          if [[ "$*" == *--fix* ]]; then echo "fix-stdin=$(cat)" >>"$CALLS"; return 0; fi
+          if [[ "$*" == *tar* ]]; then echo backup-bytes; return 0; fi
+          echo "AOF analyzed: filename=appendonly.aof.100.incr.aof, size=40497152, ok_up_to=40495624, ok_up_to_line=3582685, diff=1528"
+          return 1 ;;
+      esac
+    }
+    # "<closed>" stands for no terminal: stdin at end of file, so read fails.
+    rc=0
+    if [[ "$3" == "<closed>" ]]; then repair_redis_aof </dev/null >/dev/null || rc=$?
+    else repair_redis_aof <<<"$3" >/dev/null || rc=$?; fi
+    echo "rc=$rc"; cat "$CALLS"
+  )
+}
+damaged="Bad file format reading the append only file appendonly.aof.100.incr.aof: make a backup of your AOF file"
+out="$(redis_aof_case "Ready to accept connections tcp" false "")"
+check "a healthy Redis log is left alone" "$out" "rc=1"
+if [[ "$out" == *stop* || "$out" == *run* ]]; then fail "a healthy Redis is neither stopped nor checked"; else pass "a healthy Redis is neither stopped nor checked"; fi
+out="$(redis_aof_case "$damaged" true "")"
+check "only the log since Redis last started is read" "$out" "logs --since 2026-12-02T12:00:00Z r1"
+check "--yes does not cut the log" "$out" "rc=1"
+if [[ "$out" == *--fix* ]]; then fail "--yes never runs --fix"; else pass "--yes never runs --fix"; fi
+out="$(redis_aof_case "$damaged" false "n")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "declining leaves the log as it is"; else fail "declining leaves the log as it is"; fi
+out="$(redis_aof_case "$damaged" false "<closed>")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "no terminal to answer leaves the log as it is"; else fail "no terminal to answer leaves the log as it is"; fi
+out="$(redis_aof_case "$damaged" false "maybe")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "an answer that is not yes leaves the log as it is"; else fail "an answer that is not yes leaves the log as it is"; fi
+out="$(PS_FAIL=1 redis_aof_case "$damaged" false "")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "a failed check for other users of the volume leaves the log as it is"; else fail "a failed check for other users of the volume leaves the log as it is"; fi
+out="$(HOLDER_AFTER_COPY=1 redis_aof_case "$damaged" false "")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "a container that starts during the prompt stops the cut"; else fail "a container that starts during the prompt stops the cut"; fi
+out="$(redis_aof_case "$damaged" false "yes")"
+check "an explicit yes repairs the log" "$out" "rc=0"
+out="$(redis_aof_case "$damaged" false "")"
+check "accepting repairs the log" "$out" "rc=0"
+check "the log is copied before it is cut" "$(grep -n 'entrypoint tar\|--fix' <<<"$out" | head -1)" "--entrypoint tar"
+check "the copy mounts the volume read-only" "$out" "pipeshub-ai_redis_data:/data:ro"
+check "--fix is answered yes" "$out" "fix-stdin=y"
+backups=("$TMP_ROOT"/redis-backups/redis-aof-pipeshub-ai-*.tar)
+check "the copy is kept in the backups folder" "$(cat "${backups[0]}" 2>/dev/null)" "backup-bytes"
+
+eval "$(extract_fn compose_up_with_mongo_heal "$INNER_INSTALLER")"
+(
+  # MongoDB's tunable is applied and the stack still fails: Redis's repair is offered before giving up.
+  UPS=0
+  compose_up() { UPS=$(( UPS + 1 )); echo "up#${UPS}:$*"; (( UPS >= 3 )); }
+  apply_mongo_rseq_tunable() { return 0; }
+  repair_redis_aof() { echo "redis-repair-offered"; return 0; }
+  compose_logs_tail() { :; }; error() { :; }; warn() { :; }; success() { :; }
+  rc=0; out="$(compose_up_with_mongo_heal "up --build" --build)" || rc=$?
+  check "after MongoDB's tunable, a damaged Redis is still repaired" "$out" "redis-repair-offered"
+  check_exact "and the stack starts on the retry" "$rc" "0"
+  check "the retry after MongoDB's tunable still builds" "$out" "up#2:--build"
+  check "the retry after Redis's repair still builds" "$out" "up#3:--build"
+)
+
 # --stop must tear down ALL profile-gated containers (not just the active
 # profile) so leftover graph/broker containers do not block network removal.
 stop_block="$(awk '/if \$FLAG_STOP; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")"

@@ -35,11 +35,6 @@ vi.mock('@/lib/api', () => ({
   },
 }));
 
-vi.mock('@/lib/api/api-error', () => ({
-  extractApiErrorMessage: () => '',
-  processError: () => ({ message: 'error' }),
-}));
-
 // One `t` for every render, as i18next gives; a new one each render re-runs the page's load effect.
 const t = (key: string, opts?: Record<string, string>) => {
   const parts = key.split('.');
@@ -55,6 +50,8 @@ const t = (key: string, opts?: Record<string, string>) => {
     : key;
 };
 vi.mock('react-i18next', () => ({
+  // lib/i18n (reached through lib/api) registers itself with this plugin.
+  initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({ t }),
 }));
 

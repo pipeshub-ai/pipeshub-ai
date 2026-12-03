@@ -4,8 +4,6 @@ import hashlib
 import json
 import logging
 import secrets
-import shutil
-import tempfile
 import uuid
 from enum import Enum
 from contextvars import ContextVar
@@ -37,6 +35,7 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
 )
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     PERMISSION_HIERARCHY,
     DataSourceEntitiesProcessor,
@@ -74,6 +73,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.sources.google.common.apps import GoogleDriveTeamApp
+from app.connectors.sources.google.common.directory_listing import partial_directory_reason
 from app.connectors.core.base.source_metadata import (
     HELD_DRIVE_METADATA,
     DriveMetadata,
@@ -194,11 +194,13 @@ from app.sources.external.google.admin.admin import GoogleAdminDataSource
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     to_stream_error,
 )
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
+from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 
@@ -721,6 +723,9 @@ class GoogleDriveTeamConnector(BaseConnector):
         self._returning_emails: set[str] = set()
         # Whether this run's user listing was cut (an empty page before its end); see _sync_users.
         self._listing_cut = False
+        # This sync's user listing: each user's primary email and aliases (but the admin's aliases: a creator using
+        # one is the admin), so a creator the directory lists is never linked to the admin.
+        self._user_listing: SourceUserListing | None = None
 
         # Store synced users for use in batch processing
         self.synced_users: List[AppUser] = []
@@ -848,6 +853,8 @@ class GoogleDriveTeamConnector(BaseConnector):
         """Record which source account this connector is authenticated as, so a creator whose
         PipesHub email differs still resolves that account's permissions for this connector.
         The service account acts as the configured admin, so that admin is the account."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self._user_listing)
         admin_email = (((self.config or {}).get("credentials") or {}).get("auth") or {}).get("adminEmail")
         if not self.admin_data_source or not admin_email:
             return
@@ -858,7 +865,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         except Exception as e:
             self.logger.debug("Could not read the Google Workspace admin %s: %s", admin_email, e)
             return
-        await self.register_authenticated_source_user(email, source_user_id)
+        await self.register_authenticated_source_user(email, source_user_id, listing=self._user_listing)
 
     # The sync's source metadata reads, prepared once per sync (``source_metadata``).
     _drive_metadata: DriveMetadata = HELD_DRIVE_METADATA
@@ -911,6 +918,8 @@ class GoogleDriveTeamConnector(BaseConnector):
         if not complete:
             raise incomplete_run_error(self._sync_ledger)
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A run that left part of Drive unread must not have the links of what it did not see removed. Items it
         failed to read are kept as stored instead (keep_failed_items_linked)."""
@@ -941,6 +950,9 @@ class GoogleDriveTeamConnector(BaseConnector):
 
     async def _run_sync_steps(self) -> None:
         try:
+            # Needs nothing below, so a run that fails early still removes a link it should not keep.
+            await self.drop_authenticator_link_if_listed()
+
             self.logger.info("Starting Google Drive enterprise connector sync")
             self._shortcut_cache = {}
             await self._refresh_drive_metadata()
@@ -1006,11 +1018,11 @@ class GoogleDriveTeamConnector(BaseConnector):
                     f"📁 Folder filter active with {len(self._folder_seed_ids)} seed folder(s)"
                 )
 
-            await self._register_authenticated_identity()
-
             # Step 1: Sync users
             self.logger.info("Syncing users...")
-            await self._sync_users()
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self._sync_users()
+            await self._register_authenticated_identity()
 
             # Step 2: Sync user groups and their members
             self.logger.info("Syncing user groups...")
@@ -1085,6 +1097,8 @@ class GoogleDriveTeamConnector(BaseConnector):
 
     async def _sync_users(self) -> None:
         """Sync all users from Google Workspace Admin API."""
+        # The directory lists suspended and archived users too.
+        listing = self._user_listing = SourceUserListing(includes_inactive=True)
         try:
             if not self.admin_data_source:
                 self.logger.error("Admin data source not initialized. Call init() first.")
@@ -1093,6 +1107,9 @@ class GoogleDriveTeamConnector(BaseConnector):
             self.logger.info("Fetching all users from Google Workspace Admin API...")
             all_users: List[AppUser] = []
             alias_domains: dict[str, set[str]] = {}
+            admin_address = (
+                (((self.config or {}).get("credentials") or {}).get("auth") or {}).get("adminEmail") or ""
+            ).strip().lower()
             page_token: Optional[str] = None
             listing_complete = True
             ambiguous_end = False
@@ -1129,7 +1146,9 @@ class GoogleDriveTeamConnector(BaseConnector):
                             email = user.get("primaryEmail") or user.get("email", "")
                             if not email:
                                 self.logger.warning(f"Skipping user without email: {user.get('id')}")
+                                listing.add_row(None, user.get("id"))
                                 continue
+                            listing.add_row(email, user.get("id"))
 
                             # Get full name
                             name_info = user.get("name", {})
@@ -1170,12 +1189,21 @@ class GoogleDriveTeamConnector(BaseConnector):
                                 source_created_at=source_created_at
                             )
                             all_users.append(app_user)
-                            alias_domains[email.lower()] = {
-                                _email_domain(a) for a in [*(user.get("aliases") or []), *(user.get("nonEditableAliases") or [])]
-                            }
+                            raw_aliases = [*(user.get("aliases") or []), *(user.get("nonEditableAliases") or [])]
+                            row_addresses = {a.strip().lower() for a in raw_aliases if isinstance(a, str) and a.strip()}
+                            alias_domains[email.lower()] = {_email_domain(a) for a in row_addresses}
+                            if any(not (isinstance(a, str) and a.strip()) for a in raw_aliases):
+                                # An alias it could not read may be the authenticator's address.
+                                listing.row_failed("a user alias that is not an address")
+                            # An alias of the source account itself means the creator is that account's owner.
+                            if admin_address not in {email.strip().lower(), *row_addresses}:
+                                for alias in row_addresses:
+                                    listing.add_row(alias, user.get("id"))
 
                         except Exception as e:
                             self.logger.error(f"Error processing user {user.get('id', 'unknown')}: {e}", exc_info=True)
+                            # The creator's own row may be the one lost, which would make them look unlisted.
+                            listing.row_failed(str(e))
                             continue
 
                     # Check for next page
@@ -1199,6 +1227,12 @@ class GoogleDriveTeamConnector(BaseConnector):
             else:
                 await self._user_status.forget_fingerprint()
             self._listing_cut = not listing_complete
+            if not listing_complete:
+                listing.cut("the user listing may be cut (an empty page before its end)")
+            elif partial := await partial_directory_reason(self.admin_data_source, admin_address, self.logger):
+                listing.cut(partial)
+            else:
+                listing.finish()
             if self._listing_cut:
                 self.logger.warning(
                     "The user listing may be cut (an empty page before its end); no account's status is changed on this run"
@@ -7682,6 +7716,8 @@ class GoogleDriveTeamConnector(BaseConnector):
                                                      client_id=self._service_account_client_id())
             if message:
                 raise ConnectorInitError(message) from e
+            if is_source_outage(e):
+                raise
             return False
         if not (about or {}).get("user"):
             self.logger.error("❌ Google Drive connection test returned no account")
@@ -8058,7 +8094,7 @@ class GoogleDriveTeamConnector(BaseConnector):
 
             if wants_pdf:
                 self.logger.info(f"Converting file to PDF: {file_name}")
-                directory = tempfile.mkdtemp()
+                directory = owned_mkdtemp(CONVERSION_PREFIX, pin_while_alive=False)
                 try:
                     input_path = safe_conversion_input(directory, resolve_extension(file_metadata) or "bin")
                     try:
@@ -8086,8 +8122,8 @@ class GoogleDriveTeamConnector(BaseConnector):
                             )
                         raise
                     pdf_path = await self._convert_to_pdf(input_path, directory)
-                except Exception:
-                    shutil.rmtree(directory, ignore_errors=True)
+                except BaseException:  # cancellation too: a client that went away
+                    remove_owned(directory)
                     raise
 
                 async def file_iterator() -> AsyncGenerator[bytes, None]:
@@ -8096,7 +8132,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                             while chunk := await asyncio.to_thread(pdf_file.read, 1024 * 1024):
                                 yield chunk
                     finally:
-                        shutil.rmtree(directory, ignore_errors=True)
+                        remove_owned(directory)
 
                 return create_stream_record_response(
                     file_iterator(),

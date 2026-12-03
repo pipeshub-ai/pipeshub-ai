@@ -829,6 +829,36 @@ class TestPurgeConnectorByMembership:
         assert first["success"] is True
         assert second["success"] is True
 
+    @pytest.mark.asyncio
+    async def test_a_layout_with_a_collection_per_org_reads_only_the_orgs_collections(self) -> None:
+        """Where each org has a records collection of its own, the purge touches that one and any collection the layout
+        does not narrow (here a shared one, and one the managed list does not describe), never another org's."""
+        from app.services.vector_db.collection_manifest import ManagedCollection
+        from app.services.vector_db.strategies.single import SingleCollectionStrategy
+
+        class OwnCollectionPerOrg(SingleCollectionStrategy):
+            def collections_by_org(self, org_ids, collection_type, managed) -> dict[str, list[str]]:
+                names = {m.name for m in managed if m.collection_type == collection_type.value}
+                shared = sorted(n for n in names if not n.endswith("_records"))
+                return {o: sorted({f"{o}_records"} & names) + shared for o in org_ids}
+
+        names = ["org-1_records", "org-2_records", "org-3_records", "records", "undescribed"]
+        pipeline = self._pipeline(collections=names)
+        pipeline.collection_registry.strategy = OwnCollectionPerOrg()
+        pipeline.collection_registry.list_managed_collections = AsyncMock(return_value=[
+            ManagedCollection(name=n, collection_type="records", embedding_dimension=8, strategy_name="s")
+            for n in names[:4]
+        ])
+        _scroll_pages(pipeline, [[]])
+
+        result = await pipeline.purge_connector(self._ctx())
+
+        touched = {c.kwargs["collection_name"] for c in pipeline.vector_db_service.delete_points.await_args_list}
+        scanned = {c.kwargs["collection_name"] for c in pipeline.vector_db_service.scroll.await_args_list}
+        assert touched == {"org-1_records", "records", "undescribed"}
+        assert scanned <= {"org-1_records", "records", "undescribed"} and scanned
+        assert result["collections"] == ["org-1_records", "records", "undescribed"]
+
 
 class TestConcurrentConnectorPurgesDoNotLoseMembership:
     """Two connectors deleted at once can share a virtual record.

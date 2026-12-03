@@ -1,7 +1,8 @@
 """Consumer for ``MESSAGE_BROKER=postgres``: simple (entity, sync, config events) and indexing (record events) in one class.
 
 A claim counts a delivery attempt and hides the row for ``claim_min_idle_ms``; a heartbeat keeps the rows this consumer is still working
-on hidden, so a long record is not handed to a second consumer, while a crashed consumer's rows reappear after the idle time. A
+on hidden, so a long record is not handed to a second consumer, while a crashed consumer's rows reappear after the idle time with the
+attempt counted. A planned stop gives back the attempts of the claims it cut, so restarts do not use up a message's attempts. A
 transient failure makes the row visible again after a backoff; a delivery that reaches ``MAX_DELIVERY_ATTEMPTS`` (or fails
 terminally) is marked dead, after telling the disposition sink so the record it names is left in a terminal status.
 
@@ -58,6 +59,7 @@ from app.services.messaging.config import (
     messaging_env,
 )
 from app.services.messaging.consumer_concurrency import (
+    RELEASE_TIMEOUT_S,
     ProgressRequeue,
     RequeueWithoutAttempt,
     backstop_give_up_reason,
@@ -249,6 +251,9 @@ class PgMessagingConsumer(IMessagingConsumer):
         self._loop_task: asyncio.Task | None = None
         self._beat_task: asyncio.Task | None = None
         self._held: dict[tuple[str, int], Delivery] = {}
+        # Deliveries that sent a refunding nack: from then on their row may be another consumer's claim at the same attempt count,
+        # so a stop must not give it back.
+        self._refunding: set[tuple[str, int]] = set()
         self._wake: asyncio.Event | None = None
         self._beat_wake = asyncio.Event()
         self._ordered = False
@@ -337,6 +342,8 @@ class PgMessagingConsumer(IMessagingConsumer):
             t.cancel()
         # The heartbeat outlives them: a cancelled delivery keeps its lease and claim renewed while its handler cleans up.
         await asyncio.gather(*deliveries, return_exceptions=True)
+        await self._give_back(list(self._held.values()))
+        self._held.clear()
         if self._beat_task is not None:
             self._beat_task.cancel()
             await asyncio.gather(self._beat_task, return_exceptions=True)
@@ -473,9 +480,11 @@ class PgMessagingConsumer(IMessagingConsumer):
                         self.config.group_id, held, self._visibility_s
                     )
                 await self._renew_leases()
-                if self.config.broadcast:
+                sweep_due = time.monotonic() - self._last_sweep > _SWEEP_EVERY_S
+                # a durable group is refreshed too, less often: the janitor drops one nobody has read for weeks
+                if self.config.broadcast or sweep_due:
                     await self.queue.touch(self.config.group_id, self.config.topics)
-                if time.monotonic() - self._last_sweep > _SWEEP_EVERY_S:
+                if sweep_due:
                     self._last_sweep = time.monotonic()
                     await self.queue.sweep()
                     if self._handback_log:
@@ -491,10 +500,14 @@ class PgMessagingConsumer(IMessagingConsumer):
 
     # -- one delivery --------------------------------------------------------------------------------------------
     async def _run_one(self, d: Delivery) -> None:
+        key = (d.topic, d.message_id)
+        cut = False
         try:
             await self._settle(d)
         except asyncio.CancelledError:
-            raise  # left claimed: it is handed out again when the claim expires
+            # Our stop: stop() gives the claim back. A crash runs none of this, so its claim stays counted.
+            cut = not self.running and key not in self._refunding
+            raise
         except Exception as e:
             self.logger.error(
                 "Unexpected error settling message %s: %s",
@@ -503,7 +516,9 @@ class PgMessagingConsumer(IMessagingConsumer):
                 exc_info=True,
             )
         finally:
-            self._held.pop((d.topic, d.message_id), None)
+            self._refunding.discard(key)
+            if not cut:
+                self._held.pop(key, None)
             # A hand-back or a retry sets a due time and sends no notification: an idle loop must re-read the next due time, or it
             # sleeps until the claim it was waiting on would have expired.
             if self._wake is not None:
@@ -532,7 +547,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             timing.note(reason="claim_lost")
             outcome = "requeued"
         except asyncio.CancelledError:
-            timing.note(reason="cancelled")  # shutdown: left claimed and handed out again, as Redis and Kafka say it
+            timing.note(reason="cancelled")  # shutdown: its claim is given back by stop() and handed out again, as Redis and Kafka say it
             raise
         finally:
             timeline.mark(timing.RELEASED)
@@ -764,7 +779,33 @@ class PgMessagingConsumer(IMessagingConsumer):
             stamp = await new_admission(d.topic, self.config.group_id, d.message_id, message)
             if stamp is not None:
                 kwargs["admission"] = stamp
+        if refund:
+            self._refunding.add((d.topic, d.message_id))  # kept even if it raises: the write may have committed
         return await self.queue.nack(self.config.group_id, d, delay, error, refund=refund, **kwargs)
+
+    async def _give_back(self, cut: list[Delivery]) -> None:
+        """Give back the attempts of the claims a planned stop cut (the deliveries it cancelled and those it claimed and never started),
+        visible again at once. Each nack applies only while the claim is still this one, so a row that settled first is left as it is.
+        Bounded by ``RELEASE_TIMEOUT_S``: a database that is going away leaves them counted, as after a crash."""
+        if not cut:
+            return
+        group = self.config.group_id
+        try:
+            async with asyncio.timeout(RELEASE_TIMEOUT_S):
+                results = await asyncio.gather(
+                    *(self.queue.nack(group, d, 0.0, "stopped before it finished", refund=True) for d in cut), return_exceptions=True
+                )
+            failed = [r for r in results if isinstance(r, BaseException)]
+            cause = type(failed[0]).__name__ if failed else ""
+        except TimeoutError:
+            failed, cause = cut, "TimeoutError"  # a nack cut by the timeout may have committed: "may stay counted"
+        if failed:
+            self.logger.warning(
+                "Could not give back %d of the %d claim(s) the stop cut short (%s); their attempts may stay counted",
+                len(failed),
+                len(cut),
+                cause,
+            )
 
     async def _open[T](self, d: Delivery, raw: dict, opener: "Callable[[bool], Coroutine[Any, Any, T]]", *, record: bool = True) -> T:
         """Open a delivery's message, judging its age only if no admission covers it, and record the admission before anything runs.
@@ -1133,7 +1174,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                 self._leases.add(slot)
                 return slot
             await asyncio.sleep(0.5)
-        raise asyncio.CancelledError  # stopping: leave the message claimed, it is handed out again
+        raise asyncio.CancelledError  # stopping: stop() gives the claim back, it is handed out again
 
     async def _take_record_lease(self, parsed: StreamMessage, fallback_key: str) -> tuple[str, str] | None:
         """``record:<id>`` (a stage job: ``record:job:<id>``, which the stage sweeper reads as proof the job is running). A stage that rewrites

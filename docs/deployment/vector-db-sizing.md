@@ -61,7 +61,9 @@ dimensions:
 | **Total** | **about 11.5 GiB** | |
 
 The full-precision vectors of the same collection took 31 GiB, and the whole
-collection 46 GiB on disk; neither number decides speed.
+collection 46 GiB on disk; neither number decides speed. Those vectors were
+float32; new collections store them as float16 by default, half that size (see
+[dense vector datatype](#dense-vector-datatype)).
 
 ### Memory needed by corpus size
 
@@ -182,6 +184,56 @@ With telemetry on, the same figures are gauges:
 `pipeshub_vector_db_memory_available_bytes` (labelled with its `source`),
 `pipeshub_vector_db_memory_points` and `pipeshub_vector_db_memory_insufficient`
 (1 while short), each labelled with the `store`.
+
+## Write-ahead log
+
+Qdrant keeps a write-ahead log (WAL) on disk for every shard of every
+collection, in segments of a fixed size: the segment it is writing, the next
+one, and the last closed one. The files are sparse, so a shard that has taken
+few writes uses little. Once it has taken a few segments of writes it keeps
+about 1.2 to 1.6 times the segment size for as long as it exists. A collection
+uses that once per shard, and once per replica on a cluster.
+
+| Segment size | Shards | WAL on disk after 600 MB of writes (Qdrant 1.20.2) |
+| --- | --- | --- |
+| 256 MB | 1 | 322 MB |
+| 32 MB | 1 | 38 MB |
+| 32 MB | 2 | 101 MB (49 + 52) |
+
+PipesHub creates every collection with 32 MB segments (Qdrant's own default).
+Set `QDRANT_WAL_CAPACITY_MB` (1-1024; anything else falls back to 32 with a
+warning) on the PipesHub services to change it: in the Compose `.env`, or
+`vectorDb.qdrantWalCapacityMb` in Helm. It replaces the Qdrant server's
+`QDRANT__STORAGE__WAL__WAL_CAPACITY_MB`, which no longer applies to collections
+PipesHub creates.
+
+Qdrant fixes a collection's WAL size when it creates the collection, and has no
+API to change it: an update that sets it answers `ok` and changes nothing, also
+after a restart. Collections created before this setting keep their old size
+(256 MB segments on earlier installs) until they are created again, for example
+by a new embedding model or a rebuild of the vector store.
+
+## Dense vector datatype
+
+By default PipesHub creates every new collection with its dense vectors stored as float16 (2 bytes per dimension) instead of
+Qdrant's default float32 (4 bytes). The full-precision vectors are usually most of a collection's disk, so they take
+half as much: at 3072 dimensions that was about 40% less disk for the whole collection, measured on a 249k-point code
+index and on a document set. In the same measurement search results did not change beyond rebuild noise
+(code queries: hybrid hit@1 -0.3 points over 640 queries; documents: the same top result for all 820 queries). The
+quantized copy, the HNSW graph and the memory needed for fast search (above) do not change, unless the
+full-precision vectors are part of the working set (`cached` originals, or no quantization): then they count at half.
+
+Set `QDRANT_DENSE_DATATYPE` on the PipesHub services to `float16` (the default) or `float32`; any other value is
+ignored with a warning and gives float16. In Helm it is `vectorDb.qdrantDenseDatatype`. PipesHub's search already
+requires Qdrant 1.10 or later, and every such release supports float16.
+
+Qdrant fixes a collection's datatype when it creates the collection and has no way to change it. The setting applies
+to collections created after it is set; existing collections keep their datatype until they are created again, for
+example by a new embedding model or by "Clean up embeddings" and a reindex. Qdrant's size thresholds (when a segment
+gets an HNSW index, when a filtered search scans instead of walking the graph) are in kilobytes of vectors, so with
+float16 they are reached at about twice as many points. Without quantization a scan near the threshold reads about
+the same bytes; with quantization it reads the quantized copy, which float16 does not shrink, so up to about twice
+as many bytes.
 
 ## Disk and io_uring
 

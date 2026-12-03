@@ -1,7 +1,6 @@
 import type { TurnLabel } from '../../../../agent-harness/domain/turn-labels';
 import type { RunCommand } from '../../../../agent-harness/domain/commands';
 import { Response } from 'express';
-import { ClientSession, Types } from 'mongoose';
 import { AuthenticatedUserRequest } from '../../../../../libs/middlewares/types';
 import type { ProjectDto } from '../../../../projects/types/project.interfaces';
 import { AppConfig } from '../../../../tokens_manager/config/config';
@@ -9,8 +8,7 @@ import {
   AIServiceResponse,
   IAIResponse,
   IChatAttachmentRef,
-  IChatSessionDocument,
-  IChatSessionMessageDocument,
+  TurnSession,
   IMessage,
   IMessagePart,
 } from '../../../types/conversation.interfaces';
@@ -20,6 +18,14 @@ import type { RunLimits } from '../../../utils/turn-stream';
 import { TurnGate } from './turn-gate';
 import { TurnRun } from './turn-run';
 import { ConversationTurnDeps } from './turn-deps';
+import type { MessageDto } from '../../../../../libs/repositories/conversation';
+import type { Tx } from '../../../../../libs/repositories/uow';
+
+/** An id as a request or a stored row carries it. */
+type Id = { toString(): string } | string;
+
+/** A stored question as a turn holds it: the repository's row, with the fields of a message an edition stores on it. */
+export type TurnRow = MessageDto & Omit<Partial<IMessage>, keyof MessageDto>;
 
 /** Who answers one turn, and where its AI-backend request goes. The session's own identity never changes. */
 export interface TurnResponder {
@@ -48,8 +54,8 @@ export interface FirstTurnInput {
   deps: ConversationTurnDeps;
   req: AuthenticatedUserRequest;
   target: ChatTarget;
-  userId: Types.ObjectId | string;
-  orgId: Types.ObjectId | string;
+  userId: Id;
+  orgId: Id;
   body: TurnBody;
   attachments?: IChatAttachmentRef[];
   link: ResolvedProjectLink;
@@ -61,8 +67,8 @@ export interface FirstTurnInput {
 export interface FollowUpAppendInput {
   req: AuthenticatedUserRequest;
   target: ChatTarget;
-  userId: Types.ObjectId | string;
-  orgId: Types.ObjectId | string;
+  userId: Id;
+  orgId: Id;
   body: TurnBody;
   attachments?: IChatAttachmentRef[];
   gate: TurnGate;
@@ -71,8 +77,8 @@ export interface FollowUpAppendInput {
 }
 
 export interface AppendedTurn {
-  conversation: IChatSessionDocument;
-  userRow: IChatSessionMessageDocument;
+  conversation: TurnSession;
+  userRow: TurnRow;
   run: TurnRun;
 }
 
@@ -99,7 +105,7 @@ export interface NoRunReply {
 
 /** The run whose answer row is being saved. */
 export interface TurnAnswerContext {
-  conversation: IChatSessionDocument;
+  conversation: TurnSession;
   run?: TurnRun;
 }
 
@@ -113,8 +119,8 @@ export interface TurnAnswerHooks {
   prepare(row: IMessage, context: TurnAnswerContext): Promise<IMessage>;
   /** Runs in the answer's write: a throw fails the write. */
   stored(
-    row: IChatSessionMessageDocument,
-    context: TurnAnswerContext & { dbSession: ClientSession | null },
+    row: MessageDto,
+    context: TurnAnswerContext & { tx: Tx | null },
   ): Promise<void>;
   /**
    * What a run stopped before its answer arrived saves of what streamed (it gets no `prepare`, and
@@ -197,14 +203,11 @@ export interface TurnStreamExtension {
     run: TurnRun,
   ): Promise<Record<string, unknown> | undefined>;
   /** When the server ends this run if its AI backend stalls. */
-  runLimits(run: TurnRun, conversation: IChatSessionDocument): RunLimits;
+  runLimits(run: TurnRun, conversation: TurnSession): RunLimits;
   /** One per request; absent, the answer is saved as the AI backend gave it. */
   answer?: TurnAnswerHooks;
   /** Absent, or undefined for this run: nobody else sees the answer before it is saved. */
-  liveAnswer?(
-    run: TurnRun,
-    conversation: IChatSessionDocument,
-  ): LiveAnswer | undefined;
+  liveAnswer?(run: TurnRun, conversation: TurnSession): LiveAnswer | undefined;
   /** Fields the final frame's result carries for this request, from the answer the AI backend sent. Absent: none. */
   finalFrameFields?(answer: IAIResponse): Record<string, unknown>;
 }
@@ -248,7 +251,7 @@ export interface TurnExtension {
   regenerationContext(args: {
     req: AuthenticatedUserRequest;
     deps: ConversationTurnDeps;
-    conversation: IChatSessionDocument;
+    conversation: TurnSession;
     question: IMessage;
     history: IMessage[];
     /** `history` as stored, before the filters that shaped it for the asker; absent, `history` is taken as stored. */
@@ -261,7 +264,7 @@ export interface TurnExtension {
   /** Extra fields of the `conversation_created` frame and of a non-streaming reply. */
   createdFrameFields(req: AuthenticatedUserRequest): Record<string, unknown>;
   /** Fields every AI-backend request for this conversation carries. */
-  aiPayloadFields(conversation: IChatSessionDocument): Record<string, unknown>;
+  aiPayloadFields(conversation: TurnSession): Record<string, unknown>;
   /**
    * Stops a run the caller named. Null when there is nothing to cancel; otherwise the AI backend's
    * answer.

@@ -8,8 +8,8 @@
 #
 # Needs Docker Compose v2.24.4 or later (!override, !reset), a repository checkout (the PostgreSQL and migration images are built
 # from ./postgres and backend/db/Dockerfile) and, by hand, the nine PG_*_PASSWORD values in .env (see env.template). The postgres, pgbouncer and pipeshub-migrate services start without
-# their profiles. Start order: postgres healthy, pgbouncer healthy, pipeshub-migrate exits 0, then the placement and fold workers
-# and the app; if the migration fails the app never starts (see postgres/README.md).
+# their profiles. Start order: postgres healthy, pgbouncer healthy, pipeshub-migrate exits 0, then the placement, fold and upkeep
+# workers and the app; if the migration fails the app never starts (see postgres/README.md).
 # The PostgreSQL metrics exporters keep their `postgres-metrics` profile here too: install.sh adds it (PIPESHUB_PG_METRICS=off leaves it
 # out); by hand, add it to COMPOSE_PROFILES with PG_MONITOR_PASSWORD in .env.
 services:
@@ -77,6 +77,32 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
+      - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub
+    depends_on:
+      pipeshub-migrate:
+        condition: service_completed_successfully
+    restart: always
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          pids: 512
+    networks:
+      - pipeshub
+
+  # Purges the vector rows of deleted collections, collects empty groups and runs the nightly tombstone purge; see backend/db/README.md.
+  pipeshub-upkeep:
+    image: ${PIPESHUB_MIGRATE_IMAGE:-pipeshubai/pipeshub-migrate}:${IMAGE_TAG:-latest}
+    pull_policy: build
+    build:
+      context: ../..
+      dockerfile: backend/db/Dockerfile
+    command: ["python", "-m", "db.maintain", "upkeep", "--watch"]
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - PG_MIGRATE_URL=postgresql+psycopg://pipeshub_migrate:${PG_MIGRATE_PASSWORD:?PG_MIGRATE_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub
       - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub
     depends_on:
       pipeshub-migrate:
