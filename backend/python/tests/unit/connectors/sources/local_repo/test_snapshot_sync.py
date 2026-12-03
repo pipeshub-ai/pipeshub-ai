@@ -768,3 +768,38 @@ def test_an_io_error_while_a_removed_repositorys_database_is_opened_is_a_missing
     monkeypatch.setattr(manifest_db.ManifestDB, "_connect_existing", lambda self, timeout=60: Gone())
     with pytest.raises(FileNotFoundError):
         db._open()
+
+
+def _aged_skeleton(tmp_path, name="a" * 32, org="org-1", user="u1"):
+    import os
+    import time
+
+    d = tmp_path / org / user / name
+    (d / "generations").mkdir(parents=True)
+    (d / ".repo.lock").write_text("")
+    old = time.time() - 2 * store.SKELETON_GRACE_SECONDS
+    for p in (d / "generations", d / ".repo.lock", d):
+        os.utime(p, (old, old))
+    return d
+
+
+def test_the_skeleton_sweep_leaves_hidden_folders_and_does_nothing_while_the_store_is_migrating(tmp_path):
+    hidden = _aged_skeleton(tmp_path, org=".org-1.moving")  # a copy in progress
+    migrating = _aged_skeleton(tmp_path, org="org-2")
+    assert store._remove_skeletons(tmp_path) == 1 and hidden.exists() and not migrating.exists()
+    again = _aged_skeleton(tmp_path, org="org-3")
+    (tmp_path / ".migrating").write_text("")
+    assert store._remove_skeletons(tmp_path) == 0 and again.exists()
+
+
+def test_the_skeleton_sweep_does_not_remove_a_folder_whose_registration_finished_before_it_got_the_lock(tmp_path, monkeypatch):
+    d = _aged_skeleton(tmp_path)
+    real = store._RepoLock.__enter__
+
+    def registration_finishes_first(self):
+        result = real(self)
+        (d / "repo.json").write_text("{}")  # the registration that held the lock wrote its repo.json before the sweep got in
+        return result
+
+    monkeypatch.setattr(store._RepoLock, "__enter__", registration_finishes_first)
+    assert store._remove_skeletons(tmp_path) == 0 and d.exists()

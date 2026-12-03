@@ -2246,19 +2246,35 @@ SKELETON_GRACE_SECONDS = 600.0  # a folder with no repo.json is a registration i
 def _remove_skeletons(root: Path) -> int:
     """Remove the folders of repositories that have no ``repo.json`` and have not been touched for ``SKELETON_GRACE_SECONDS``: what a write racing a
     removal leaves behind (a lock file, an empty ``generations``). A repository being registered has a ``repo.json`` within moments, and one that is
-    written to is touched, so neither is taken."""
+    written to is touched, so neither is taken.
+
+    Not while the store is being migrated (``.migrating``), and never a hidden folder (``.<org>.moving`` is a copy in progress). Each folder is looked
+    at again under its own repository lock before it goes: a registration that finished, or began, since the first look is left alone."""
+    if (root / ".migrating").exists():
+        return 0
     removed = 0
     cutoff = time.time() - SKELETON_GRACE_SECONDS
-    for d in root.glob("*/*/*"):
-        try:
-            if not d.is_dir() or (d / "repo.json").exists():
-                continue
-            newest = max([d.stat().st_mtime, *(p.stat().st_mtime for p in d.rglob("*"))])
-            if newest < cutoff:
-                shutil.rmtree(d)
-                removed += 1
-        except OSError:
-            continue  # gone, or in use: the next run decides
+
+    def newest(d: Path) -> float:
+        return max([d.stat().st_mtime, *(p.stat().st_mtime for p in d.rglob("*"))])
+
+    try:
+        orgs = _org_dirs(root)
+    except OSError:
+        return 0
+    for org in orgs:
+        for user in _org_dirs(org):
+            for d in sorted(user.iterdir()):
+                try:
+                    if d.name.startswith(".") or not d.is_dir() or d.is_symlink() or (d / "repo.json").exists() or newest(d) >= cutoff:
+                        continue
+                    with _RepoLock(str(d), d):  # the lock a registration holds while it writes: its folder is not taken from under it
+                        if (d / "repo.json").exists() or newest(d) >= cutoff:
+                            continue
+                        shutil.rmtree(d)
+                        removed += 1
+                except (OSError, StoreError):
+                    continue  # gone, in use or busy: the next run decides
     return removed
 
 
