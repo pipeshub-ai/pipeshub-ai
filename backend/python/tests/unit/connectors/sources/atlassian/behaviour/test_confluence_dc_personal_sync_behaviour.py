@@ -41,6 +41,7 @@ from app.models.entities import (
 )
 from app.sources.client.confluence.confluence import ConfluenceRESTClientViaToken
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from app.utils.api_call import ApiCallError
 
 CONNECTOR_ID = "conf-dc-personal-1"
 BASE = "https://confluence.example.com"
@@ -1031,8 +1032,9 @@ class TestFilterOptions:
     async def test_options_error_is_raised_not_hidden(self, atlassian_api, records_db, checkpoints) -> None:
         connector = await make_connector(atlassian_api, records_db, checkpoints)
         atlassian_api.on("GET", f"{API}/space", json_response({}, status=500))
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError) as raised:
             await connector.get_filter_options("space_keys")
+        assert raised.value.status_code == 500
         with pytest.raises(ValueError):
             await connector.get_filter_options("labels")
 

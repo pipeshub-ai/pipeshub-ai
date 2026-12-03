@@ -38,6 +38,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.utils.api_call import ApiCallError
 
 
 def _make_logger() -> logging.Logger:
@@ -206,8 +207,9 @@ async def test_get_project_options_bad_http():
     ds.list_projects_get_v2 = AsyncMock(return_value=bad)
 
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
-        with pytest.raises(RuntimeError, match="Failed to fetch project options"):
+        with pytest.raises(ApiCallError, match="Failed to fetch projects: HTTP 500") as raised:
             await conn._get_project_options(1, 10, None)
+    assert raised.value.status_code == 500
 
 
 @pytest.mark.asyncio
@@ -221,7 +223,7 @@ async def test_get_project_options_json_parse_none():
 
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
         with patch.object(conn, "_safe_json_parse", return_value=None):
-            with pytest.raises(RuntimeError, match="Failed to fetch project options"):
+            with pytest.raises(RuntimeError, match="Failed to parse project list response"):
                 await conn._get_project_options(1, 10, None)
 
 
@@ -236,7 +238,7 @@ async def test_get_project_options_unexpected_json_shape():
 
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
         with patch.object(conn, "_safe_json_parse", return_value={"not": "a list"}):
-            with pytest.raises(RuntimeError, match="Failed to fetch project options"):
+            with pytest.raises(RuntimeError, match="Unexpected project list shape"):
                 await conn._get_project_options(1, 10, None)
 
 

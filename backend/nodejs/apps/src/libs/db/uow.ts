@@ -179,7 +179,7 @@ class Attempt {
 export class Tx {
   private active = true;
   /** @internal run by the runtime after COMMIT, outside the unit; dropped when the attempt rolls back */
-  readonly committedHooks: Array<() => void> = [];
+  readonly committedHooks: Array<() => void | Promise<void>> = [];
   constructor(
     private readonly client: PgClient,
     private readonly run: Attempt,
@@ -198,8 +198,12 @@ export class Tx {
     return this.active;
   }
 
-  /** Run `fn` once this unit has committed, after its connection is released; never if it rolls back. A throw is logged, not raised. */
-  afterCommit(fn: () => void): void {
+  /**
+   * Run `fn` once this unit has committed, after its connection is released; never if it rolls back, nor for an
+   * attempt that a retry replaces. An async `fn` is awaited before the unit returns, so what it records is in place
+   * when the caller answers. A throw or rejection is logged, not raised.
+   */
+  afterCommit(fn: () => void | Promise<void>): void {
     this.committedHooks.push(fn);
   }
 
@@ -516,7 +520,7 @@ export class PgRuntime {
     // the unit has committed: a failing hook is logged, never the unit's failure (a caller would retry and write twice)
     for (const hook of tx.committedHooks) {
       try {
-        hook();
+        await hook();
       } catch (e) {
         Logger.getInstance({ service: 'PgUow' }).warn(
           'uow.after_commit_failed',

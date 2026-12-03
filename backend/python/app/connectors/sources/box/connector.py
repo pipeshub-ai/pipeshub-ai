@@ -47,6 +47,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     raise_for_stream_fetch,
@@ -181,6 +182,7 @@ from app.sources.client.box.box import (
 )
 from app.sources.external.box.box import BoxDataSource
 from app.utils import error_class
+from app.utils.api_call import ApiCallError
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -4659,9 +4661,18 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             return False
         try:
             response = await self.data_source.get_current_user()
+            if not response.success:
+                # BoxResponse keeps Box's status: raised, so an outage escapes below and anything else answers False.
+                raise ApiCallError(
+                    response.error or "Box refused the connection test",
+                    status_code=response.status,
+                    retry_after_seconds=response.retry_after,
+                )
             self.logger.info("Box connection test successful.")
-            return response.success
+            return True
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Box connection test failed: {e}", exc_info=True)
             return False
 

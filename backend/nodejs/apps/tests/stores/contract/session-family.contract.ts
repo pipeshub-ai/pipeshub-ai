@@ -71,4 +71,29 @@ export function describeSessionFamilyContract(fx: SessionFamilyFixture): void {
     expect(await fx.repo.rotate(other, f.familyId, 't1', 't2', new Date())).to.equal(false);
     expect(await fx.repo.revoke(other, f.familyId, 'x', new Date())).to.equal(false);
   });
+
+  it("ends and then removes every family of one person, and no one else's", async () => {
+    const f = await start();
+    const second = fx.newId();
+    const base = { userId: f.userId, currentTokenId: 't1', previousTokenId: null, rotatedAt: null, expiresAt: f.expiresAt };
+    await fx.repo.start({ ...base, orgId: f.orgId, familyId: second });
+    const colleague = fx.newId();
+    await fx.repo.start({ ...base, orgId: f.orgId, familyId: colleague, userId: fx.newId() });
+    const other = await fx.newOrg();
+    await fx.repo.start({ ...base, orgId: other, familyId: fx.newId() });          // the same person id in another org
+    expect(await fx.repo.revoke(f.orgId, second, 'refresh_reuse', new Date())).to.equal(true);
+    const at = new Date();
+    expect(await fx.repo.revokeForUser(other, fx.newId(), 'user_removed', at)).to.equal(0);
+    expect(await fx.repo.revokeForUser(f.orgId, f.userId, 'user_removed', at)).to.equal(1);   // the live one; the ended one keeps its reason
+    expect(await fx.repo.revokeForUser(f.orgId, f.userId, 'user_removed', at)).to.equal(0);
+    expect((await fx.repo.get(f.orgId, f.familyId))?.revokedReason).to.equal('user_removed');
+    expect((await fx.repo.get(f.orgId, second))?.revokedReason).to.equal('refresh_reuse');
+    expect(await fx.repo.rotate(f.orgId, f.familyId, 't1', 't2', new Date())).to.equal(false);
+    expect((await fx.repo.get(f.orgId, colleague))?.revokedAt).to.equal(null);
+    expect(await fx.repo.deleteForUser(f.orgId, f.userId)).to.equal(2);
+    expect(await fx.repo.get(f.orgId, f.familyId)).to.equal(null);
+    expect(await fx.repo.get(f.orgId, second)).to.equal(null);
+    expect(await fx.repo.get(f.orgId, colleague)).to.not.equal(null);
+    expect(await fx.repo.deleteForUser(f.orgId, f.userId)).to.equal(0);
+  });
 }
