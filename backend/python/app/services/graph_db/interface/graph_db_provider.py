@@ -8337,6 +8337,15 @@ class IGraphDBProvider(ABC):
         linked from several organizations is left alone and counted."""
         raise NotImplementedError
 
+    async def relink_classified_departments(self, org_id: str, batch_size: int = 500) -> dict:
+        """Write the ``belongsToDepartment`` edges the org's classified records lack, from the department names their current
+        revision's classification kept, for records classified while the org had no departments. Returns ``{"linked": n, "pending": m}``:
+        ``pending`` counts the edges it wrote whose record is being classified again, which a later call settles; the relink is
+        complete when it is zero.
+        Only PostgreSQL ever classified without them (it seeded none before ``app.services.graph_db.departments``); the
+        other stores seed them in ``ensure_schema``, so their callers catch NotImplementedError and skip."""
+        raise NotImplementedError
+
     async def split_link_edges(self, batch_size: int = 1000) -> dict:
         """Move link edges off the hierarchy edge type. Returns
         ``{"migrated": n}``."""

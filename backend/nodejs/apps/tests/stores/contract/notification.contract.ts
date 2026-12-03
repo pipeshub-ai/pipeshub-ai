@@ -46,6 +46,25 @@ export function describeNotificationContract(fx: NotificationFixture): void {
     expect(JSON.parse(JSON.stringify(rows[0])).assignedTo).to.equal(a);
   });
 
+  it('invalidPaths names the fields this store would refuse, and nothing for a valid row', () => {
+    const org = fx.newId();
+    const user = fx.newId();
+    expect(repo.invalidPaths(mk(org, user, { severity: 'info', originService: 'AI Service' }))).to.deep.equal([]);
+    expect(
+      repo
+        .invalidPaths(
+          mk(org, 'not-an-id', {
+            type: '',
+            severity: 'loud',
+            status: 'gone',
+            originService: 'Elsewhere',
+            visibleAt: 'never',
+          }),
+        )
+        .sort(),
+    ).to.deep.equal(['assignedTo', 'originService', 'severity', 'status', 'type', 'visibleAt']);
+  });
+
   it('insert stores one row and returns it with string ids', async () => {
     const org = fx.newId();
     const user = fx.newId();

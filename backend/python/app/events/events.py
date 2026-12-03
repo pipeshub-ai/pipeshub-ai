@@ -94,12 +94,22 @@ from app.modules.parse_engine.inspection import (
     inspect_facts,
     wants_inspection,
 )
-from app.modules.parsers.code_parser.routing import CodeFileRoute, plan_code_file
+from app.modules.parsers.code_parser.routing import (
+    CodeFileRoute,
+    plan_code_file,
+    repository_text_skip,
+)
 from app.modules.parsers.code_parser.secret_scan import redact_secrets_bytes
 from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.file_prep import bound_text, needs_preparing, prepare_file
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untrusted_pdf
 from app.modules.parsers.push_origin import record_is_push_origin
+from app.modules.parsers.text.source_text import (
+    is_document_name,
+    is_repository_connector,
+    reads_as_source_text,
+)
+from app.modules.parsers.text_decoding import decode_text
 from app.modules.parsers.worker_verdict import worker_gave_up_on
 from app.modules.pipeline import parser_identity
 from app.modules.pipeline.connector_gate import connector_gone
@@ -394,6 +404,32 @@ class EventProcessor:
             parser_identity.PIPELINE_SERVICE if self._use_service_pipeline() else parser_identity.PIPELINE_IN_PROCESS
         )
 
+    @classmethod
+    def _reads_as_lines(
+        cls, connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
+        event_data: Mapping[str, Any], content: object,
+    ) -> bool:
+        """Whether a repository file is indexed as its own lines: no reader of the parsing service is involved."""
+        return bool(content) and (
+            reads_as_source_text(connector, route, record_name)
+            or cls._repository_code_file_as_lines(connector, route, record_name, code_ext, extension, event_data, content)
+        )
+
+    @staticmethod
+    def _repository_code_file_as_lines(
+        connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
+        event_data: Mapping[str, Any], content: object,
+    ) -> bool:
+        """Whether a repository file read on the code path (a CODE_FILE, which GitHub and GitLab store as ``text/plain``) is a data or
+        text file with no grammar: it takes the lines route whatever its stored mime, as its parser label says.
+
+        Generated, LFS-pointer and line-delimited files stay on the code path, which skips them with their reason."""
+        if route is not Route.CODE or not is_repository_connector(connector) or is_document_name(record_name):
+            return False
+        data = content.encode("utf-8") if isinstance(content, str) else bytes(content)  # type: ignore[call-overload]
+        plan = plan_code_file(record_name, event_data.get("filePath"), extension, data, repository_file=True)
+        return plan.route in (CodeFileRoute.STRUCTURED, CodeFileRoute.TEXT)
+
     async def _files_document(self, record_key: str) -> dict[str, Any] | None:
         """The ``files`` document of a record: the graph keeps the file's extension there, not on the ``records`` node."""
         return await self.graph_provider.get_document(record_key, CollectionNames.FILES.value, raise_on_error=True)
@@ -411,7 +447,8 @@ class EventProcessor:
         """
         if not parser_identity.identity_write_enabled():
             # Off: no identity is written, so a stored one cannot be kept current (a run that rebuilds the copy leaves it stale and
-            # nothing re-stamps it). Stored identities are ignored: the skip is the one the same bytes alone give.
+            # nothing re-stamps it). Stored identities are ignored: the skip is the one the same bytes alone give, as before
+            # (a repository file's old copy is rebuilt by a re-index, which is never a same-bytes skip).
             return True, None
         if event_labels is not None and parser_identity.path_decides(*event_labels, service=self._use_service_pipeline()):
             # The event's file path decides the parser and the graph holds no path: the copy cannot be judged from the record,
@@ -437,9 +474,27 @@ class EventProcessor:
             untracked = parser_identity.graph_untracked_key(record, file_doc, service=self._use_service_pipeline())
             return (known is not None and parser_identity.key_of(known) == untracked), None
         if not has_stored:
+            if parser_identity.is_source_text_key(key):
+                return False, None  # an unlabelled copy of a repository file is the old rendering: rebuilt, not adopted
             return True, f"{self._pipeline_label()}:{key}"
         known = parser_identity.known_identity(record)
         return (known is not None and parser_identity.key_of(known) == key), None
+
+    def _source_text_key(self) -> str:
+        return f"{parser_identity.SOURCE_TEXT_ROUTE}@{parser_identity.PARSER_ROUTE_REV.get(parser_identity.SOURCE_TEXT_ROUTE, 1)}"
+
+    async def _reads_as_source_text_now(self, record: Mapping[str, Any], record_id: str) -> bool:
+        """Whether the record, as the graph holds it, is a repository file read as its own lines (a graph read only for those)."""
+        if not is_repository_connector(record.get("connectorName")):
+            return False
+        try:
+            key = parser_identity.graph_parser_key(
+                record, await self._files_document(record_id), service=self._use_service_pipeline(),
+            )
+        except Exception as exc:
+            self.logger.warning("Record %s: its parser could not be checked (%s); running it in full", record_id, type(exc).__name__)
+            return True
+        return parser_identity.is_source_text_key(key)
 
     async def _adopt_parser_identity(self, record: Mapping[str, Any], record_id: str, identity: str) -> None:
         """Label an unlabelled copy with the parser the record reads as now, once, only while nothing has moved."""
@@ -470,7 +525,21 @@ class EventProcessor:
         unknown or in-flight twin by its own graph type. A graph read that fails raises (the event is retried).
         """
         if not parser_identity.identity_write_enabled():
-            return True
+            # Only a repository file read as its own lines is judged: a twin is shared when its copy is labelled as built so.
+            if not await self._reads_as_source_text_now(doc, _record_key(doc)):
+                # Another connector's file keeps its own reader: a copy labelled as a repository file's lines is not its copy.
+                known = parser_identity.known_identity(twin)
+                if known is not None:
+                    return not parser_identity.is_source_text_key(parser_identity.key_of(known))
+                # No label (none is written while identity writes are off): the graph type of a repository twin says how its copy
+                # was built. Any other twin was never read as lines, so nothing is read for it.
+                if not is_repository_connector(twin.get("connectorName")):
+                    return True
+                twin_key = parser_identity.graph_parser_key(
+                    twin, await self._files_document(_record_key(twin)), service=self._use_service_pipeline(),
+                )
+                return not parser_identity.is_source_text_key(twin_key)
+            return parser_identity.twin_may_share(self._source_text_key(), twin, None)
         if parser_identity.run_path_decided():
             # This record's own file path decides its parser and the graph holds no path: the graph keys cannot say whether
             # the copy is the same parser's, whatever they are.
@@ -571,10 +640,14 @@ class EventProcessor:
                 fields["parsingStatus"] = ProgressStatus.COMPLETED.value
             if content or spool is not None:  # as `_check_duplicate_by_md5`: no bytes, no checksum
                 if spool is not None:
-                    md5 = await self._spooled_md5(spool, record.get("recordType"), record.get("mimeType"))
+                    md5 = await self._spooled_md5(
+                        spool, record.get("recordType"), record.get("mimeType"), record.get("connectorName"),
+                    )
                 else:
                     data = content.encode("utf-8") if isinstance(content, str) else content
-                    md5 = await offload_if_large(self._hash_for_dedup, data, record.get("recordType"), record.get("mimeType"))
+                    md5 = await offload_if_large(
+                        self._hash_for_dedup, data, record.get("recordType"), record.get("mimeType"), record.get("connectorName"),
+                    )
                 if md5 and record.get("md5Checksum") != md5:
                     fields["md5Checksum"] = md5
             if not fields:
@@ -1462,7 +1535,9 @@ class EventProcessor:
             and not self._use_service_pipeline()
         )
 
-    async def _spooled_md5(self, spool: SpoolHandle, record_type: str | None, mime_type: str | None) -> str | None:
+    async def _spooled_md5(
+        self, spool: SpoolHandle, record_type: str | None, mime_type: str | None, connector_name: str | None = None,
+    ) -> str | None:
         """``_hash_for_dedup`` of the spool file's bytes, taken in a thread in pieces: the same value, no whole-file
         buffer for the content that is not normalised first (everything but HTML and a JSON object)."""
         record_type_html = record_type in {"CONFLUENCE_PAGE", "CONFLUENCE_BLOGPOST", "COMMENT", "INLINE_COMMENT"}
@@ -1470,6 +1545,9 @@ class EventProcessor:
         def work() -> str | None:
             head = spool.read_head(_JSON_PROBE_BYTES)
             first = _first_non_space_byte(spool.path)
+            if is_repository_connector(connector_name):
+                # A repository file is hashed as its bytes (see ``_hash_for_dedup``), streamed from the file.
+                return None if spool.size == 0 else spool.hash_file(hashlib.md5)
             # A JSON object after any amount of leading space, or a file of nothing but space, is what the normaliser
             # rewrites (or empties): hashing the raw file would give the spool path a different value from the bytes.
             starts_object = first in (b"{", b"")
@@ -1487,11 +1565,16 @@ class EventProcessor:
         content: bytes,
         record_type: str | None = None,
         mime_type: str | None = None,
+        connector_name: str | None = None,
     ) -> str | None:
         """Normalise then hash, as one synchronous unit for ``offload_if_large``.
 
         ``None`` when nothing is left to compare: every blank page would otherwise share one hash, and so one virtual record.
+        A file of a repository connector is hashed as its bytes: its copy holds its own lines, so two files that differ in
+        any byte (a script, an id, the order of keys) must never share one.
         """
+        if is_repository_connector(connector_name):
+            return hashlib.md5(content).hexdigest() if content else None
         normalized = self._normalize_content_for_dedup(content=content, record_type=record_type, mime_type=mime_type)
         if not normalized:
             return None
@@ -1909,9 +1992,11 @@ class EventProcessor:
             if md5:
                 md5_checksum = md5
             elif spool is not None:
-                md5_checksum = await self._spooled_md5(spool, record_type, mime_type)
+                md5_checksum = await self._spooled_md5(spool, record_type, mime_type, doc.get("connectorName"))
             else:
-                md5_checksum = await offload_if_large(self._hash_for_dedup, content, record_type, mime_type)
+                md5_checksum = await offload_if_large(
+                    self._hash_for_dedup, content, record_type, mime_type, doc.get("connectorName"),
+                )
             if md5_checksum and existing_md5_checksum != md5_checksum:
                 success = await self.update_record_fields(
                     doc,
@@ -2807,7 +2892,7 @@ class EventProcessor:
             if not store_only:
                 parser_identity.begin_run_identity(parser_identity.parser_identity(
                     mime_type, extension, record_name, record_type, pipeline=self._pipeline_label(),
-                    file_path=event_data.get("filePath"),
+                    file_path=event_data.get("filePath"), connector_name=connector or doc.get("connectorName"),
                 ))
 
             # Fail fast, before writing IN_PROGRESS, if the parsing service's
@@ -2816,7 +2901,12 @@ class EventProcessor:
             # stops every incoming record from being written to IN_PROGRESS
             # and burning a parsing-semaphore slot on a service we already
             # know is down.
-            if self._use_service_pipeline() and self.parsing_client.circuit_open:
+            # A repository file indexed as its own lines never calls the parsing service, so its outage does not stop it.
+            lines_route = self._reads_as_lines(
+                connector or doc.get("connectorName"), dispatch.route if dispatch is not None else None, record_name,
+                code_ext, extension, event_data, file_content,
+            )
+            if self._use_service_pipeline() and not lines_route and self.parsing_client.circuit_open:
                 raise ServiceUnavailableError(
                     "Parsing service circuit breaker is open; failing fast",
                     status_code=503,
@@ -3136,7 +3226,7 @@ class EventProcessor:
                 file_content = await self._redact_code_secrets(doc, record_name, file_content)
 
             route = dispatch.route if dispatch is not None else None
-            if dispatch is not None and needs_preparing(dispatch.file_type):
+            if dispatch is not None and not lines_route and needs_preparing(dispatch.file_type):
                 # Ahead of both pipelines: the password check reads the file as it arrived, and
                 # each pipeline then parses the plain package or the decoded text.
                 prepared = await prepare_file(
@@ -3152,11 +3242,39 @@ class EventProcessor:
                     yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                     return
                 file_content, extension, mime_type = prepared.content, prepared.extension, prepared.mime_type
-            elif route in _TEXT_ROUTES and file_types.is_bounded_text(code_ext) and file_content:
+            elif route in _TEXT_ROUTES and not lines_route and file_types.is_bounded_text(code_ext) and file_content:
                 # A .log/.cfg read as text (the text path, Markdown, the code parser) has the same
                 # cap, so its embedding cost is bounded. One whose content is a PDF, an image, JSON
-                # and so on reaches its own parser with its own bytes; the hard limit bounds it.
+                # and so on reaches its own parser with its own bytes; the hard limit bounds it. A repository file read as
+                # lines is kept whole (its line numbers are the file's) and held to the code size limit below instead.
                 file_content, _truncated = await bound_text(file_content)
+
+            if self._reads_as_lines(connector or doc.get("connectorName"), route, record_name, code_ext, extension, event_data, file_content):
+                # A repository's file is source: its lines are kept as they are, whichever reader its type names.
+                # Like any repository text file, it is held to the code size limit and refused when binary.
+                lines_bytes = file_content.encode("utf-8") if isinstance(file_content, str) else bytes(file_content)
+                if (skip := repository_text_skip(lines_bytes)) is not None:
+                    async for event in self.processor._skip_code_file(
+                        record_name, record_id, len(lines_bytes), skip.skip_cause.value, skip.skip_reason,
+                        org_id=org_id, virtual_record_id=virtual_record_id,
+                    ):
+                        if event.event == IndexingEvent.PARSING_COMPLETE:
+                            file_content = content_bytes = lines_bytes = None
+                        yield event
+                    return
+                lines_bytes = None  # the copy made for the check is not held through the parse
+                async for event in self.processor.process_plain_text_document(
+                    recordName=record_name,
+                    recordId=record_id,
+                    text_binary=decode_text(file_content) if isinstance(file_content, (bytes, bytearray)) else file_content,
+                    virtual_record_id=virtual_record_id,
+                    event_type=event_type,
+                    prev_virtual_record_id=prev_virtual_record_id,
+                ):
+                    if event.event == IndexingEvent.PARSING_COMPLETE:
+                        file_content = content_bytes = None
+                    yield event
+                return
 
             # ── New service pipeline (opt-in via USE_PARSING_SERVICE=true) ──
             if self._use_service_pipeline():
@@ -3203,6 +3321,9 @@ class EventProcessor:
                         # was chosen by is what makes the service pick the code
                         # parser over the text one a text/plain mime implies.
                         service_extension = plan.extension
+                        if service_extension in file_types.CODE_LANGUAGE_BY_EXTENSION:
+                            # No grammar: the extension alone would also decide another connector's file.
+                            service_extension = file_types.LINE_SPAN_SERVICE_EXTENSION
 
                 async for event in self._orchestrate_via_services(
                     record_id=record_id,

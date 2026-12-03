@@ -12,7 +12,9 @@ import { Logger } from '../../../libs/services/logger.service';
 import { withCause } from '../../../libs/errors/base.error';
 import {
   BadRequestError,
+  ConflictError,
   InternalServerError,
+  NotFoundError,
 } from '../../../libs/errors/http.errors';
 import { CrawlingScheduleType } from '../schema/enums';
 import { inject, injectable } from 'inversify';
@@ -298,7 +300,7 @@ export class CrawlingSchedulerService {
     orgId: string,
     userId: string,
     options: ScheduleJobOptions = {},
-  ): Promise<Job<CrawlingJobData>> {
+  ): Promise<Job<CrawlingJobData> | null> {
     const jobId = this.buildJobId(connector, connectorId, orgId);
 
     this.logger.debug('Scheduling crawling job', {
@@ -312,9 +314,8 @@ export class CrawlingSchedulerService {
 
     // A disabled schedule clears the existing one and creates nothing.
     if (!scheduleConfig.isEnabled) {
-      await this.removeJobInternal(connector, connectorId, orgId);
-      this.pausedJobs.delete(jobId);
-      throw new BadRequestError('Cannot schedule a disabled job');
+      await this.removeJob(connector, connectorId, orgId);
+      return null;
     }
 
     const jobData: CrawlingJobData = {
@@ -517,10 +518,13 @@ export class CrawlingSchedulerService {
       }
     }
     const stillHoldingId: Job<CrawlingJobData>[] = [];
+    let holderStillRunning = false;
     for (const job of onceIdHolders) {
       if (!(await this.removeJobInstance(job))) {
-        if ((await this.readState(job)) !== 'unknown') {
+        const state = await this.readState(job);
+        if (state !== 'unknown') {
           stillHoldingId.push(job);
+          holderStillRunning ||= state === 'active';
         }
       }
     }
@@ -534,7 +538,9 @@ export class CrawlingSchedulerService {
       });
     }
     if (stillHoldingId.length > 0) {
-      throw new InternalServerError(ONCE_ID_TAKEN_MESSAGE, {
+      // A run still going is the connector's state (409); one we failed to clear is our queue failing (500).
+      const Refusal = holderStillRunning ? ConflictError : InternalServerError;
+      throw new Refusal(ONCE_ID_TAKEN_MESSAGE, {
         jobIds: stillHoldingId.map((job) => job.id),
       });
     }
@@ -1016,11 +1022,11 @@ export class CrawlingSchedulerService {
     );
 
     if (!currentJobStatus) {
-      throw new BadRequestError('No active job found to pause');
+      throw new NotFoundError('No active job found to pause');
     }
 
     if (currentJobStatus.state === 'paused') {
-      throw new BadRequestError('Job is already paused');
+      throw new ConflictError('Job is already paused');
     }
 
     // Store the job configuration for later resume
@@ -1070,7 +1076,7 @@ export class CrawlingSchedulerService {
     const pausedJobInfo = this.pausedJobs.get(jobId);
 
     if (!pausedJobInfo) {
-      throw new BadRequestError('No paused job found to resume');
+      throw new ConflictError('No paused job found to resume');
     }
 
     // Create a new job with the stored configuration

@@ -3620,9 +3620,16 @@ async def cleanup_vector_store(
     kafka_service: KafkaService = Depends(get_kafka_service),
 ) -> dict:
     """Drop and recreate the shared records vector collection. Admin only."""
-    return await _accept_vector_store_job(
-        request, operation="cleanup", kafka_service=kafka_service
-    )
+    try:
+        return await _accept_vector_store_job(
+            request, operation="cleanup", kafka_service=kafka_service
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("start the search index cleanup")
+        ) from e
 
 
 @router.post(
@@ -3639,9 +3646,16 @@ async def reindex_vector_store(
     kafka_service: KafkaService = Depends(get_kafka_service),
 ) -> dict:
     """Re-embed every connector from blob storage. Admin only. Does not drop the collection."""
-    return await _accept_vector_store_job(
-        request, operation="reindex", kafka_service=kafka_service
-    )
+    try:
+        return await _accept_vector_store_job(
+            request, operation="reindex", kafka_service=kafka_service
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("start the search index rebuild")
+        ) from e
 
 
 @router.post("/api/v1/connectors/{connector_id}/reindex", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC, OAuthScopes.KB_WRITE)), Depends(require_connector_not_locked)])
@@ -11379,8 +11393,15 @@ async def get_permission_status(
     connector_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
 ) -> dict[str, Any]:
     """Admin only (`_admin_connector_app`)."""
-    app = await _admin_connector_app(request, connector_id, graph_provider)
-    return access_status.status(app, reach_minutes=await _sync_interval_minutes(request, connector_id), store_time=await store_now(graph_provider))
+    try:
+        app = await _admin_connector_app(request, connector_id, graph_provider)
+        return access_status.status(app, reach_minutes=await _sync_interval_minutes(request, connector_id), store_time=await store_now(graph_provider))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("load this connector's permission status")
+        ) from e
 
 
 class PermissionFilterRequest(BaseModel):
@@ -11394,13 +11415,20 @@ async def set_permission_filter(
     """Admin only (`_admin_connector_app`). Sets the connector's own permission filter mode and answers with its `filter` status. `scopes` is
     refused (409, with the blockers) when this deployment cannot search any connector with the scope filter; `legacy` and `inherit` are always
     accepted, so a rollback never depends on the state it rolls back from."""
-    app = await _admin_connector_app(request, connector_id, graph_provider)
-    default, store_serves = AclFilterMode.from_env(), access_status.store_serves_scope_filter()
-    if body.mode == "scopes" and (found := access_status.blockers(default, store_serves=store_serves)):
-        raise HTTPException(status_code=HttpStatusCode.CONFLICT.value, detail={"error": "not_switchable", "blockers": found})
-    # the app document is the one record of the mode: the serving plan reads it (`currency.switched_connectors`), so there is nothing to keep in step
-    if not await graph_provider.update_node(connector_id, CollectionNames.APPS.value, {MODE_KEY: body.mode}):
-        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
-    logger.info("audit: permission filter of connector %s set from %s to %s by user %s",
-                connector_id, chosen_mode(app), body.mode, request.state.user.get("userId"))
-    return access_status.filter_state({**app, MODE_KEY: body.mode}, default, store_serves=store_serves)
+    try:
+        app = await _admin_connector_app(request, connector_id, graph_provider)
+        default, store_serves = AclFilterMode.from_env(), access_status.store_serves_scope_filter()
+        if body.mode == "scopes" and (found := access_status.blockers(default, store_serves=store_serves)):
+            raise HTTPException(status_code=HttpStatusCode.CONFLICT.value, detail={"error": "not_switchable", "blockers": found})
+        # the app document is the one record of the mode: the serving plan reads it (`currency.switched_connectors`), so there is nothing to keep in step
+        if not await graph_provider.update_node(connector_id, CollectionNames.APPS.value, {MODE_KEY: body.mode}):
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
+        logger.info("audit: permission filter of connector %s set from %s to %s by user %s",
+                    connector_id, chosen_mode(app), body.mode, request.state.user.get("userId"))
+        return access_status.filter_state({**app, MODE_KEY: body.mode}, default, store_serves=store_serves)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("change this connector's permission filter")
+        ) from e
