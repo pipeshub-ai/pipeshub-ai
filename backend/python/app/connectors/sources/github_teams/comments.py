@@ -93,6 +93,38 @@ def _count(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+EMPTY_BLOB_SHA = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"  # git's blob id for empty content
+
+
+def _no_diff_label(file: object) -> str | None:
+    """What a pull request file GitHub lists without ``patch`` is, from the listing alone.
+
+    GitHub counts a binary's lines as 0/0, so counted lines mean the diff was too
+    large to show; 0/0 is a binary, an empty file, a mode change or a pure rename.
+    None: nothing to say beyond the rename or copy line.
+    """
+    additions = _count(getattr(file, "additions", None))
+    deletions = _count(getattr(file, "deletions", None))
+    if additions or deletions:
+        return "Diff too large to show."
+    if additions is None or deletions is None:
+        return "(no textual diff available — binary or too large)"
+    status = getattr(file, "status", "")
+    sha = getattr(file, "sha", None)
+    if status in ("renamed", "copied"):
+        return None
+    if status == "changed":
+        return "File mode or type changed."
+    if status == "modified":
+        # A mode-only change and an edited binary look the same here.
+        return "Binary content or file mode changed."
+    if status == "added" and sha == EMPTY_BLOB_SHA:
+        return "Empty file."
+    if status == "added" and sha:
+        return "Binary file."
+    return "Binary or empty file."
+
+
 def _image_format_from_bytes(image_bytes: bytes) -> str | None:
     """MIME subtype sniffed from the image's magic bytes.
 
@@ -912,9 +944,7 @@ class CommentsHelper:
                 continue
             status = getattr(file, "status", "")
             diff = getattr(file, "patch", None)
-            patch = redact_secrets(diff or "(no textual diff available — binary or too large)").text
-            line_changes = (getattr(file, "additions", 0) or 0) + (getattr(file, "deletions", 0) or 0)
-            changed = line_changes > 0 or status in ("added", "modified")
+            patch = redact_secrets(diff).text if diff else ""
             diff_over_budget = False
             if diff:
                 diff_bytes = len(patch.encode("utf-8"))
@@ -931,12 +961,7 @@ class CommentsHelper:
             previous = getattr(file, "previous_filename", None)
             if previous and status in ("renamed", "copied"):
                 data_parts.append(f"{status.capitalize()} from {previous}.")
-            # No diff: say only what the listing shows; the file is not fetched.
-            # GitHub counts a binary's lines as 0/0 even when its bytes
-            # changed, so "no changes" is never claimed for a rename or copy.
-            if not diff and not changed and status == "changed":
-                data_parts.append("File mode or type changed.")
-            elif diff_over_budget:
+            if diff_over_budget:
                 data_parts.append(
                     f"Diff: omitted ({getattr(file, 'additions', 0) or 0} lines added, "
                     f"{getattr(file, 'deletions', 0) or 0} removed; {over_budget_note})"
@@ -945,8 +970,9 @@ class CommentsHelper:
                 # Bare, a diff is read as markdown: removed lines become list
                 # items, and indented context lines code blocks or headings.
                 data_parts.append(f"Diff:\n{fenced_code(patch, 'diff')}")
-            elif changed or status not in ("renamed", "copied"):
-                data_parts.append(f"Diff:\n{patch}")
+            # No diff: say only what the listing shows; the file is not fetched.
+            elif label := _no_diff_label(file):
+                data_parts.append(label)
             sections = review_comment_sections.get(filename)
             if sections:
                 data_parts.append("Review comments on this file:")
