@@ -6,7 +6,8 @@ state, its classes and their anchors, and its counter rows. :func:`run` removes 
 - :func:`purge_apps`: a connector whose node is gone, with no change of it left in the log and no kg row naming its key except its own state, classes and counters, loses
   those and its key, in one unit.
 - :func:`sweep`: the org's node keys in pages of ``PAGE`` (a cursor kept in memory; a restart begins again), dropping the key of every node that the graph no longer holds
-  and that no kg row names. A page that drops keys is followed by the next at once; otherwise the sweep waits ``IDLE_S`` before its next page.
+  and that no kg row names. After a connector is purged the sweep runs every pass until it has been over every key once; otherwise a page that drops nothing is
+  followed by the next only ``IDLE_S`` later, so a steady org costs one page a minute.
 
 Why dropping such a key is safe: kg joins on keys, and every row that could name one is checked in the same statement (the key itself, a parent, a group or a connector
 of a record, a link's end, a grant's principal or node, a closure's user or principal, an access list, a class's group or anchor). The stamps' ``path`` and a grant's
@@ -72,6 +73,7 @@ COUNTS = "/* pipeshub:kg.gone_counts */ SELECT id FROM kg.counts WHERE org_id = 
 
 _cursor: dict[str, int] = {}          # per org: the last key swept
 _due: dict[str, float] = {}           # per org: when the next page is due (monotonic seconds)
+_fast: set[str] = set()               # orgs whose sweep runs every pass until it ends (a connector of theirs was just purged)
 
 
 async def _locked(tx: Tx, org: str, *, counts: bool) -> bool:
@@ -129,17 +131,21 @@ async def sweep(db: KernelDB, org: str) -> tuple[int, bool] | None:
 async def run(db: KernelDB, org: str, *, stop: asyncio.Event | None = None) -> int:
     """One pass over an org: purge its gone connectors, then up to ``PAGES_PER_PASS`` pages of the sweep when one is due. The connectors purged plus the keys dropped."""
     with bind(_ctx(org)):
-        done = purged = await purge_apps(db, org)
-        if purged:
-            _due[org] = 0.0                   # a connector just went: its nodes' keys are free now
+        done = await purge_apps(db, org)
+        if done:
+            _fast.add(org)                    # a connector just went: the keys of its nodes are free now, wherever the cursor is
         for _ in range(PAGES_PER_PASS):
-            if (stop is not None and stop.is_set()) or time.monotonic() < _due.get(org, 0.0):
+            if (stop is not None and stop.is_set()) or (org not in _fast and time.monotonic() < _due.get(org, 0.0)):
                 break
             got = await sweep(db, org)
             if got is None:
                 break
             n, full = got
             done += n
-            if not n or not full:
+            if not full:                      # every key seen once
+                _fast.discard(org)
+                _due[org] = time.monotonic() + IDLE_S
+                break
+            if not n and org not in _fast:
                 _due[org] = time.monotonic() + IDLE_S
     return done
