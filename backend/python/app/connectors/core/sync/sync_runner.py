@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import time
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -39,6 +40,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
 )
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSyncSeen
+from app.connectors.core.sync.full_sync_delete import delete_what_full_sync_missed
 from app.connectors.core.sync.run_context import (
     GraphTimeoutBudget,
     SyncRunStats,
@@ -333,17 +335,59 @@ def resumes_interrupted_full_sync(app: dict | None) -> bool:
     )
 
 
-async def _deleting_or_gone(
-    graph_provider: IGraphDBProvider, logger: logging.Logger, connector_id: str
-) -> bool:
-    try:
-        doc = await graph_provider.get_document(
-            document_key=connector_id, collection=CollectionNames.APPS.value
-        )
-    except Exception as e:
-        error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="deleting_check")
-        return False
+# Waits between attempts at the end-of-run status write. A graph restart takes
+# tens of seconds; a run that gives up leaves the connector showing a sync that
+# no longer runs, and the next one refused, until the service restarts.
+_IDLE_WRITE_RETRY_DELAYS_S: tuple[float, ...] = (1.0, 2.0, 5.0, 10.0, 20.0, 30.0)
+
+
+async def _deleting_or_gone(graph_provider: IGraphDBProvider, connector_id: str) -> bool:
+    """Raises when the app cannot be read: a graph that cannot be reached must not read as a delete."""
+    doc = await graph_provider.get_document(
+        document_key=connector_id, collection=CollectionNames.APPS.value, raise_on_error=True
+    )
     return not doc or doc.get("status") == "DELETING"
+
+
+async def _write_idle(
+    graph_provider: IGraphDBProvider,
+    logger: logging.Logger,
+    connector_id: str,
+    lease: SyncLease | None,
+    org_id: str | None,
+    fields: dict[str, Any],
+) -> None:
+    """The run's IDLE write, retried while the graph cannot be reached."""
+    from app.services.cache.invalidation_hooks import notify_principals_changed
+
+    delays = iter(_IDLE_WRITE_RETRY_DELAYS_S)
+    while True:
+        try:
+            # Not over a delete: the status is an upsert, so writing it after the
+            # delete removed the doc resurrected a ghost App node, and writing it
+            # during one let a second DELETE through the "already deleting" guard.
+            if await _deleting_or_gone(graph_provider, connector_id):
+                logger.info("Not writing IDLE: the connector is being deleted")
+                return
+            # A served search reads this connector with the stamps once it is IDLE, so what the sync wrote is in the cached viewer scopes first:
+            # the version moves before the status does (the call after dispose stays, for the record caches).
+            await notify_principals_changed(org_id)
+            # An update, not the upsert write_app_status does: it cannot create
+            # the node if a delete landed since the read.
+            await graph_provider.update_node(connector_id, CollectionNames.APPS.value, fields)
+            return
+        except Exception as e:
+            delay = next(delays, None)
+            error_class.log_failure(
+                logger, "sync_step.failed", e, level=logging.ERROR, step="idle_write",
+                retry_in_s=delay,
+            )
+            if delay is None:
+                return
+        await asyncio.sleep(delay)
+        # Someone else owns the connector now; its status is not ours to write.
+        if lease is not None and lease.lost.is_set():
+            return
 
 
 async def _finalize(
@@ -428,29 +472,12 @@ async def _finalize(
     if isinstance(action_items, list):
         ended[ConnectorStateKeys.ACTION_ITEMS] = action_items_json(action_items)
     if not superseded and (lease is None or not lease.lost.is_set()):
-        # Not over a delete: the status is an upsert, so writing it after the
-        # delete removed the doc resurrected a ghost App node, and writing it
-        # during one let a second DELETE through the "already deleting" guard.
-        if await _deleting_or_gone(graph_provider, logger, connector_id):
-            logger.info("Not writing IDLE: the connector is being deleted")
-        else:
-            # A served search reads this connector with the stamps once it is IDLE, so what the sync wrote is in the cached viewer scopes first:
-            # the version moves before the status does (the call after dispose stays, for the record caches).
-            from app.services.cache.invalidation_hooks import notify_principals_changed
-
-            await notify_principals_changed(org_id)
-            # An update, not the upsert write_app_status does: it cannot create
-            # the node if the read above failed or a delete landed since.
-            try:
-                await graph_provider.update_node(
-                    connector_id,
-                    CollectionNames.APPS.value,
-                    {"status": AppStatus.IDLE.value,
-                     "updatedAtTimestamp": finished_at,
-                     **owed, **still_requested, **ended},
-                )
-            except Exception as e:
-                error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="idle_write")
+        await _write_idle(
+            graph_provider, logger, connector_id, lease, org_id,
+            {"status": AppStatus.IDLE.value,
+             "updatedAtTimestamp": finished_at,
+             **owed, **still_requested, **ended},
+        )
     elif owed:
         # The new owner's status is not ours to write, but the debt is: whatever
         # it runs next must be a full sync. Only ever set, so it cannot undo
@@ -897,6 +924,10 @@ async def _unlink_what_full_sync_missed(
         return True
     if not await _finish_full_sync_memberships(connector, connector_id, graph_provider, logger, seen):
         return False
+    # The unlink below recomputes, so it only touches what this left: kept, outside the window, valve, dry-run.
+    if not await delete_what_full_sync_missed(connector, connector_id, graph_provider, logger, seen, coverage):
+        await note_structure_change(graph_provider, connector_id, logger)
+        return False
     try:
         processor = getattr(connector, "data_entities_processor", None)
         if isinstance(processor, DataSourceEntitiesProcessor):
@@ -951,6 +982,28 @@ async def _lift_access_limit(
         error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="lift_access_limit")
 
 
+async def _finish_then_finalize(
+    on_finished: Callable[[str | None], Awaitable[None]] | None,
+    failure_reason: str | None,
+    graph_provider: IGraphDBProvider,
+    logger: logging.Logger,
+    connector_id: str,
+    *finalize_args: Any,  # noqa: ANN401 - passed through to _finalize unchanged
+    **finalize_kwargs: Any,  # noqa: ANN401 - passed through to _finalize unchanged
+) -> None:
+    # Ahead of _finalize: that releases the lease and re-issues a pending
+    # resync, which must already see what the caller records about this run.
+    try:
+        if on_finished is not None:
+            try:
+                await on_finished(failure_reason)
+            except Exception as e:
+                error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="completion_hook")
+    finally:
+        # A hook that is itself cancelled must not leave the connector SYNCING and its lease held.
+        await _finalize(graph_provider, logger, connector_id, *finalize_args, **finalize_kwargs)
+
+
 async def _note_full_sync_unlinked(connector: "BaseConnector", logger: logging.Logger) -> None:
     """Tell the connector that a full sync of it ran to the end and its unlink ran: every node still linked was written or
     kept as stored by that run. Only here is that known; a connector that keeps evidence of it does so in ``full_sync_unlinked``. Its failure
@@ -1003,8 +1056,11 @@ async def run_sync_task(
     coordinator: SyncCoordinator | None = None,
     close_connector: bool = False,
     resync_spec: object | None = None,
+    on_finished: Callable[[str | None], Awaitable[None]] | None = None,
     sync_points_reset: bool = True,
 ) -> None:
+    """``on_finished`` is awaited once the run ends, with None after a run that succeeded, or a short reason:
+    why a stopped run stopped ("lease_lost", "requested", "shutdown", "cancelled"), the skip code, or "sync failed"."""
     start = time.monotonic()
     stopped = False
     failed = False
@@ -1209,8 +1265,16 @@ async def run_sync_task(
         # request, appDisabled, shutdown) aimed at this task must not be able to
         # kill the IDLE write and leave the connector stuck SYNCING, nor skip
         # the lease release and leave it un-startable for a full TTL.
+        # From the outcome, as the end line and the finalizer read it: a lost lease ends the run without raising.
+        failure_reason = {
+            SyncRunOutcome.SUCCEEDED: None,
+            SyncRunOutcome.SKIPPED: skipped_code,
+            SyncRunOutcome.FAILED: "sync failed",
+        }.get(outcome, stop_cause)
         cleanup = asyncio.get_running_loop().create_task(
-            _finalize(
+            _finish_then_finalize(
+                on_finished,
+                failure_reason,
                 graph_provider,
                 logger,
                 connector_id,

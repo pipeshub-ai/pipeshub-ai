@@ -94,7 +94,12 @@ describe('identity importers: documents become rows', () => {
 
   it('user: lower-cased address, defaults, and the documents that cannot be stored', async () => {
     const d = { _id: U, orgId: O, slug: 'user-1', email: 'Ada@X.Example', createdAt: T }
-    expect(userRow(d)).to.include({ email: 'ada@x.example', kind: 'human', role: 'member', has_logged_in: false, version: 0, updated_at: T })
+    // A user stored without `hasLoggedIn` is one every MongoDB list reads as signed in (`$ne: false`): the share picker lists
+    // them. The copy keeps that, so the picker lists them on PostgreSQL too; an explicit false stays false.
+    expect(userRow(d)).to.include({ email: 'ada@x.example', kind: 'human', role: 'member', has_logged_in: true, version: 0, updated_at: T })
+    expect(userRow({ ...d, hasLoggedIn: false })).to.include({ has_logged_in: false })
+    const mapped = MAPPINGS.find((m) => m.collection === 'users')!.fields.find((f) => f.col === 'has_logged_in')!
+    expect(mapped.readAbsentAs, 'verify reads an absent field as the copy wrote it').to.equal(true)
     expect(() => userRow({ ...d, orgId: undefined })).to.throw('no usable orgId')
     expect(() => userRow({ ...d, slug: 1 })).to.throw('no slug')
     const { tx, writes } = capture()

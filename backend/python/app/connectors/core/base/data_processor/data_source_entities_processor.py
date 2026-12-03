@@ -3,7 +3,7 @@ import contextlib
 import contextvars
 import functools
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Collection, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import PurePosixPath
@@ -45,6 +45,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import gated a
 from app.connectors.core.base.data_processor.permission_sync_gate import note_limited
 from app.connectors.core.base.data_processor.permission_sync_gate import permission_sync_licensed
 from app.connectors.core.base.data_processor.pr_links import Linked, write_modifies
+from app.connectors.core.base.data_processor.indexing_off_deindex import DeindexScope, load_deindex_scope
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
 from app.connectors.core.base.data_processor.system_files import is_office_lock_file, is_system_file_name
 from app.connectors.core.base.data_store.data_store import (
@@ -145,6 +146,7 @@ from app.services.messaging.record_titles import (
 from app.schema.node_validator import SchemaValidationError
 from app.telemetry.modules.schema_metrics import record_schema_rejection
 from app.telemetry.modules.soft_delete_metrics import record_restored, record_soft_deleted
+from app.telemetry.modules.sync_cleanup_metrics import record_deindex
 from app.services.messaging.utils import MessagingUtils
 from app.services.vector_db.membership import record_group_id_from_edge, remaining_record_keys
 from app.utils.retry import retry_async
@@ -343,6 +345,8 @@ class UserGroupWithMembers:
 
 
 _DELETE_CONFLICT_ATTEMPTS = 3
+# Bounds the walk up a chain of trashed ancestors; a longer or cyclic chain falls back to the group.
+_MAX_ANCESTOR_HOPS = 32
 
 # Records written per transaction by on_new_records: one commit per slice rather
 # than per statement, bounded so a slice stays inside the transaction timeout.
@@ -2293,7 +2297,8 @@ class DataSourceEntitiesProcessor:
 
     async def _reparent_orphans(self, tx_store: TransactionStore, orphans: list[dict]) -> None:
         """Re-point the children of a deleted record at what it hung under: the
-        record in ``parent`` when the entry has one, their record group otherwise.
+        record in ``parent`` when the entry has one, their record group otherwise,
+        else the app in ``app_id`` (a knowledge base, whose items have no group).
 
         The delete takes the hierarchy and inheritance edges that pointed at the
         record, so a survivor left alone would be visible only to its direct
@@ -2310,7 +2315,14 @@ class DataSourceEntitiesProcessor:
             record_id = orphan.get("record_id")
             record_group_id = orphan.get("record_group_id")
             parent: Record | None = orphan.get("parent")
-            if not record_id or not (record_group_id or parent):
+            app_id = orphan.get("app_id")
+            if not record_id or not (record_group_id or parent or app_id):
+                continue
+            if parent is None and not record_group_id:
+                # A knowledge base item inherits from its app already; only its place in the tree is missing.
+                await self._create_hierarchy_edge(
+                    tx_store, app_id, CollectionNames.APPS.value, record_id, CollectionNames.RECORDS.value,
+                )
                 continue
             inherits = orphan.get("inherits", False)
             if parent is not None:
@@ -2347,13 +2359,13 @@ class DataSourceEntitiesProcessor:
 
     async def _cut_from_parent(
         self, tx_store: TransactionStore, record_id: str, record_group_id: str | None, parent_id: str,
-        *, new_parent: Record | None = None, keep_listed: bool = False,
+        *, new_parent: Record | None = None, keep_listed: bool = False, app_id: str | None = None,
     ) -> dict | None:
         """Remove a record's inheritance edge to its parent record and, unless
         ``keep_listed``, the hierarchy edge from it.
 
         Returns the entry ``_reparent_orphans`` takes, or None when the record has
-        neither ``new_parent`` nor a group to fall back to.
+        neither ``new_parent``, a group nor ``app_id`` to fall back to.
         """
         inherits = await tx_store.get_edge(
             record_id, CollectionNames.RECORDS.value,
@@ -2367,11 +2379,11 @@ class DataSourceEntitiesProcessor:
                 CollectionNames.NODE_RELATIONS.value,
             )
         await tx_store.delete_inherit_permissions_relation_record(record_id, parent_id)
-        if not record_group_id and new_parent is None:
+        if not record_group_id and new_parent is None and not app_id:
             return None
         return {
             "record_id": record_id, "record_group_id": record_group_id,
-            "inherits": inherits, "parent": new_parent,
+            "inherits": inherits, "parent": new_parent, "app_id": app_id,
         }
 
     async def _collect_orphans(
@@ -3415,6 +3427,7 @@ class DataSourceEntitiesProcessor:
         permissions_fetched: bool = False,
         replace_permissions: bool = False,
         title_changes: dict[str, Record] | None = None,
+        deindex: DeindexScope | None = None,
     ) -> tuple[Record | None, list[PendingMove]]:
         """Upsert a record and its edges (see ``_process_record_body``). A record that names an access
         group (``Record.access_group_external_id``) takes its access from that group alone (see
@@ -3424,6 +3437,7 @@ class DataSourceEntitiesProcessor:
             self._process_record_body, record, permissions, tx_store, moved_virtual_record_ids,
             publishes_event=publishes_event, pre_old_path=pre_old_path, narrowed_connectors=narrowed_connectors,
             permissions_fetched=permissions_fetched, replace_permissions=replace_permissions, title_changes=title_changes,
+            deindex=deindex,
         )
         if await self.skips_permission_writes(record.connector_id):
             # Unlicensed: the record's access stays as stored. Its stored access group is kept and counted as seen (no
@@ -3559,8 +3573,12 @@ class DataSourceEntitiesProcessor:
         permissions_fetched: bool = False,
         replace_permissions: bool = False,
         title_changes: dict[str, Record] | None = None,
+        deindex: DeindexScope | None = None,
     ) -> tuple[Record | None, list[PendingMove]]:
         """Upsert a record and its edges.
+
+        ``deindex``: the records of a sync write that an indexing filter change now leaves out (see
+        ``indexing_off_deindex``); such a record is de-indexed instead of keeping its stored outcome.
 
         ``title_changes`` collects, by id, the records whose name or group this call
         created or changed; the caller publishes them once its transaction commits
@@ -3794,15 +3812,31 @@ class DataSourceEntitiesProcessor:
             #       the new URL on every sync, and
             #   (b) leave a placeholder's empty `weburl=""` in place when
             #       the real parent record arrives to fill it in.
-            saved = self._saved_indexing(record, existing_record, reindex_restored=reindex_restored)
-            keeps_stored_indexing = saved.keeps
-            if keeps_stored_indexing and record.origin != OriginTypes.UPLOAD:
-                # Indexing owns these fields and, with nothing to re-index, may
-                # never write them again: left at the model defaults the upsert
-                # would erase them. They come from this row, the one whose status
-                # decides the skip.
-                self._preserve_indexing_state(record, existing_record)
-            record.indexing_status = saved.status
+            deindexes = (
+                deindex is not None and record.origin != OriginTypes.UPLOAD and not reindex_restored
+                and deindex.applies(
+                    record, existing_record.indexing_status, existing_record.virtual_record_id,
+                    indexed_statuses=INDEXING_OUTCOME_STATUSES | INDEXING_PENDING_STATUSES,
+                )
+            )
+            if deindexes and deindex.dry_run:
+                deindex.would += 1
+                deindexes = False
+            if deindexes:
+                # The save writes AUTO_INDEX_OFF; the event's handler removes the index and detaches the virtual record id.
+                deindex.add(record, existing_record.virtual_record_id)
+                keeps_stored_indexing = False
+                record.indexing_status = self._new_record_status(record.indexing_status)
+            else:
+                saved = self._saved_indexing(record, existing_record, reindex_restored=reindex_restored)
+                keeps_stored_indexing = saved.keeps
+                if keeps_stored_indexing and record.origin != OriginTypes.UPLOAD:
+                    # Indexing owns these fields and, with nothing to re-index, may
+                    # never write them again: left at the model defaults the upsert
+                    # would erase them. They come from this row, the one whose status
+                    # decides the skip.
+                    self._preserve_indexing_state(record, existing_record)
+                record.indexing_status = saved.status
             if not record.weburl:
                 record.weburl = existing_record.weburl
                 # The stored link keeps its stored visibility: a record sent without a link must not show a hidden one.
@@ -4055,11 +4089,12 @@ class DataSourceEntitiesProcessor:
         pending_moves: list[PendingMove],
         moved_virtual_record_ids: list[tuple[str, str | None]],
         title_changes: dict[str, Record] | None = None,
+        deindex_events: list[tuple[str, dict]] | None = None,
         *,
         published: bool = False,
     ) -> None:
-        """Move the blobs, publish the indexing events (unless the slice's transaction carried them: ``published``) and
-        send the membership refreshes of one committed slice of ``on_new_records``."""
+        """Move the blobs, publish the indexing and de-index events (unless the slice's transaction carried them:
+        ``published``) and send the membership refreshes of one committed slice of ``on_new_records``."""
         # Before the indexing events and for every record, AUTO_INDEX_OFF ones included:
         # the filters below are about whether there is anything to index.
         await self._publish_record_titles((title_changes or {}).values())
@@ -4085,6 +4120,14 @@ class DataSourceEntitiesProcessor:
                 [r.id for r, ok in zip(publishable, acked) if ok]
             )
 
+        if deindex_events and not published:
+            acked = await self.messaging_producer.send_messages("record-events", deindex_events)
+            lost = sum(1 for ok in acked if not ok)
+            if lost:
+                # Each such record stays AUTO_INDEX_OFF with its virtual record id set, which the next sync re-sends.
+                self.logger.warning("deindex: %d of %d event(s) not published; the next sync retries them", lost, len(deindex_events))
+                record_deindex("publish_failed", lost)
+
         await self._publish_membership_sync(moved_virtual_record_ids)
 
     async def _write_records_slice(
@@ -4093,7 +4136,7 @@ class DataSourceEntitiesProcessor:
         narrowed_connectors: set[str],
         *,
         replace_permissions: bool,
-    ) -> tuple[list[Record], list[PendingMove], list[tuple[str, str | None]], dict[str, Record], bool]:
+    ) -> tuple[list[Record], list[PendingMove], list[tuple[str, str | None]], dict[str, Record], list[tuple[str, dict]], bool]:
         """Write one slice of records in one transaction; returns what to publish once it committed, and whether its
         indexing events went out with the commit."""
         records_to_publish: list[Record] = []
@@ -4112,6 +4155,9 @@ class DataSourceEntitiesProcessor:
             # Per slice, not for the whole batch: the slices before this one
             # have moved their blobs, so the stored paths are where they are.
             old_path_map = await self._snapshot_old_paths(batch_slice, tx_store)
+            deindex = await load_deindex_scope(
+                getattr(self.data_store_provider, "graph_provider", None), self.config_service, batch_slice, self.logger,
+            )
             for record, permissions in batch_slice:
                 pre_old_path = old_path_map.get(
                     record.external_record_id, _NO_OLD_PATH,
@@ -4124,6 +4170,7 @@ class DataSourceEntitiesProcessor:
                     permissions_fetched=True,
                     replace_permissions=replace,
                     title_changes=title_changes,
+                    deindex=deindex,
                 )
                 pending_moves.extend(moves)
 
@@ -4131,13 +4178,19 @@ class DataSourceEntitiesProcessor:
                     records_to_publish.append(processed_record)
             # shortcut: a slice that moves stored files publishes after the commit and the moves, as before, so indexing finds them
             # moved (lost to a crash in between, until the stranded-record sweep); upgrade if the moves become part of the transaction.
+            deindex_events = deindex.events if deindex is not None else []
             published = not pending_moves and await self._publish_with_commit(store, [
                 (r.id, self._record_event(r, "newRecord")) for r in records_to_publish if _requests_index_event(r)
-            ])
+            ] + deindex_events)
+        if deindex is not None and (deindex.events or deindex.would):
+            outcome = "deindexed" if deindex.events else "dry_run"
+            count = len(deindex.events) or deindex.would
+            self.logger.info("deindex records=%d dry_run=%s", count, outcome == "dry_run")
+            record_deindex(outcome, count)
         # Committed: the slice may have rewritten its records' grants, and a saved verdict on them must not wait for
         # the end of the sync to stop being used.
         await notify_connector_slice_committed((record.connector_id for record, _ in batch_slice), self.org_id or None)
-        return records_to_publish, pending_moves, moved_virtual_record_ids, title_changes, published
+        return records_to_publish, pending_moves, moved_virtual_record_ids, title_changes, deindex_events, published
 
     def _quarantine_record(self, record: Record, error: SchemaValidationError) -> None:
         """Skip a record whose write the schema refused: it cannot succeed on a re-run."""
@@ -5232,6 +5285,73 @@ class DataSourceEntitiesProcessor:
             if updated is False:
                 raise RuntimeError(f"Could not detach {len(record_ids)} records from their deleted parent")
             await self._reparent_orphans(tx_store, orphans)
+
+    async def detach_live_children_of_trashed(self, parent_ids: list[str]) -> dict[str, int]:
+        """Re-point the live PARENT_CHILD children of trashed records at the nearest
+        live record above, or their group, the way a hard delete of the parent does.
+
+        A live child would otherwise hold its trashed parent from the purge for
+        ever. Each parent goes in its own transaction, which re-reads it and skips
+        it when a restore brought it back. Returns ``{"parents": n, "children": m}``.
+        """
+        parents = children = 0
+        touched: set[tuple[str, Optional[str]]] = set()
+        for parent_id in dict.fromkeys(parent_ids):
+            moved, connector_id, org_id = await self._detach_live_children(parent_id)
+            if moved:
+                parents += 1
+                children += moved
+                touched.add((connector_id, org_id))
+        for connector_id, org_id in touched:
+            await notify_kb_records_changed(connector_id, org_id)
+        return {"parents": parents, "children": children}
+
+    @retry_on_deadlock()
+    async def _detach_live_children(self, parent_id: str) -> tuple[int, Optional[str], Optional[str]]:
+        records = CollectionNames.RECORDS.value
+        async with self.data_store_provider.transaction(explicit=True) as tx_store:
+            doc = await tx_store.get_record_by_key(parent_id, raise_on_error=True)
+            if not doc or is_live_record(doc):
+                return 0, None, None
+            connector_id = doc.get("connectorId")
+            external_id = doc.get("externalRecordId")
+            if not connector_id or not external_id:
+                return 0, None, None
+            live = await tx_store.get_records_by_parent(
+                connector_id, external_id, visibility=RecordVisibility.LIVE,
+            )
+            if not live:
+                return 0, None, None
+            new_parent = await self._nearest_live_above(tx_store, connector_id, doc.get("externalParentId"))
+            orphans = [
+                orphan for child in live
+                if (orphan := await self._cut_from_parent(
+                    tx_store, child.id, child.record_group_id, parent_id, new_parent=new_parent,
+                    # A knowledge base item with no live folder above goes to the root, under the app.
+                    app_id=connector_id if child.origin == OriginTypes.UPLOAD else None,
+                ))
+            ]
+            updated = await tx_store.batch_update_nodes(
+                [{"id": child.id, "externalParentId": None} for child in live], records,
+            )
+            if updated is False:
+                raise RuntimeError(f"Could not detach {len(live)} live records from trashed parent {parent_id}")
+            await self._reparent_orphans(tx_store, orphans)
+        self.logger.info(
+            "Detached %d live record(s) from trashed parent %s so it can be purged", len(live), parent_id,
+        )
+        return len(live), connector_id, doc.get("orgId") or self.org_id
+
+    async def _nearest_live_above(
+        self, tx_store: TransactionStore, connector_id: str, parent_external_id: Optional[str],
+    ) -> Optional[Record]:
+        """The nearest live record up the chain from ``parent_external_id``, or None for the group."""
+        for _ in range(_MAX_ANCESTOR_HOPS):
+            above = await self._record_above(tx_store, connector_id, parent_external_id)
+            if above is None or is_live_record(above):
+                return above
+            parent_external_id = above.parent_external_record_id
+        return None
 
     async def _records_above_survivors(
         self, tx_store: TransactionStore, record_ids: list[str], connector_id: str,
@@ -8356,6 +8476,27 @@ class DataSourceEntitiesProcessor:
             await self._access_changed([connector_id])
             await self._publish_membership_sync(refreshes)
         return len(refreshes)
+
+    async def delete_unseen_record_groups(
+        self, connector_id: str, external_ids: dict[str, str], seen: FullSyncSeen, keep: Collection[str] = (),
+    ) -> bool:
+        """Delete the record groups (id -> external id) a complete full sync did not see, each with its subtree,
+        unless a group or record of that subtree was seen or is in ``keep`` (trashed, uploaded):
+        ``on_record_group_deleted`` would take those too. False when a delete failed, so another full sync is owed."""
+        for group_id, external_id in external_ids.items():
+            async with self.data_store_provider.transaction() as tx_store:
+                # A group under one deleted earlier in this loop went with it.
+                if not await tx_store.get_record_group_by_external_id(connector_id=connector_id, external_id=external_id):
+                    continue
+                group_ids, record_ids, _ = await self._collect_group_subtree(tx_store, group_id)
+            if any(seen.has(CollectionNames.RECORD_GROUPS.value, g) for g in group_ids) or any(
+                seen.has(CollectionNames.RECORDS.value, r) or r in keep for r in record_ids
+            ):
+                self.logger.info("Full sync delete: record group %s kept, part of it was seen", group_id)
+                continue
+            if not await self.on_record_group_deleted(external_id, connector_id):
+                return False
+        return True
 
     @staticmethod
     async def _collect_group_subtree(

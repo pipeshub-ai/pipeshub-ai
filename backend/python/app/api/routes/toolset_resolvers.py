@@ -12,7 +12,8 @@ from app.agents.toolset_store import (
     assert_public_addresses,
     find_personal_instance,
 )
-from app.api.middlewares.caller_role import fetch_caller_role
+from app.api.middlewares.auth import unconfirmed_caller
+from app.api.middlewares.caller_role import CallerRoleStatus, fetch_caller_role
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.redaction import (
@@ -179,7 +180,8 @@ async def check_user_is_admin(
     config_service: ConfigurationService,
 ) -> bool:
     """Whether the caller is an org admin, from the live role Node reports for the
-    caller's own token.
+    caller's own token. When Node gives no answer this raises the sign-in 503: "not an
+    administrator" would be wrong for an administrator during a Node blip.
 
     ``user_id``/``org_id`` stay for the edition seam's signature; the token identifies
     the user, so no other user's status can be checked instead.
@@ -187,7 +189,10 @@ async def check_user_is_admin(
     del user_id, org_id
     if request is None:
         return False
-    return (await fetch_caller_role(request, config_service)).is_admin
+    caller = await fetch_caller_role(request, config_service)
+    if caller.status is CallerRoleStatus.UNKNOWN:
+        raise unconfirmed_caller()
+    return caller.is_admin
 
 
 async def resolve_inherited_from_org_id(

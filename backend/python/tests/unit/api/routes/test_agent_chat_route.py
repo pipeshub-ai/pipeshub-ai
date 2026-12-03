@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.agents.actions.storage_search.storage_search import StoragePatternMatch
+from app.agents.agent_loop.error_classification import classify_exception
 from app.agents.agent_loop.protocol.formatter import AGUI_FORMATTER
 from app.harness.credentials.sources import ToolsetSecretSource
 from app.harness.credentials.tool_credentials import (
@@ -30,6 +31,7 @@ from app.harness.credentials.tool_credentials import (
     scope_of,
     toolset_reference,
 )
+from app.utils.llm import LLM_MISSING_FOR_CHAT
 from app.utils.logger import log_record_fields
 from tests.support.agent_routes import (
     AGENTS,
@@ -224,6 +226,43 @@ class TestChatStreamInput:
         c, _ = make_client(graph)
         response = _stream(c, "private", "alice", {"limit": 3})
         assert response.status_code == 400
+
+
+class TestChatFailuresBeforeTheAnswer:
+    """What the person is told when the run cannot start: no chat model, or a failure of ours before the stream."""
+
+    @pytest.fixture
+    def no_model(self, monkeypatch, loop) -> FakeLoop:
+        async def none(*_a: object, **_k: object) -> None:
+            return None
+        monkeypatch.setattr("app.api.routes.agent.get_llm_for_chat", none)
+        return loop
+
+    def test_no_chat_model_ends_the_stream_with_its_own_code(self, graph, no_model) -> None:
+        c, _ = make_client(graph)
+        response = _stream(c, "private", "alice")
+        assert response.status_code == 200      # the headers were already out
+        error = _run_error(response)
+        assert (error["code"], error["message"]) == ("llm_not_configured", LLM_MISSING_FOR_CHAT)
+        assert not no_model.calls
+
+    def test_no_chat_model_without_streaming_is_a_424_with_its_code(self, graph, no_model) -> None:
+        c, _ = make_client(graph)
+        response = c.post("/api/v1/agent/private/chat", headers=as_user("alice"), json={"query": "hi"})
+        assert response.status_code == 424
+        body = response.json()
+        assert (body["code"], body["message"]) == ("llm_not_configured", LLM_MISSING_FOR_CHAT)
+
+    def test_an_unexpected_failure_before_the_stream_is_a_500_without_its_text(self, graph, loop, monkeypatch) -> None:
+        async def broken(*_a: object, **_k: object) -> NoReturn:
+            raise RuntimeError("vector store at 10.0.0.7 refused key sk-internal")
+        monkeypatch.setattr("app.api.routes.agent.load_entity_vector_store", broken)
+        c, _ = make_client(graph)
+        response = _stream(c, "private", "alice")
+        assert response.status_code == 500
+        assert response.json()["detail"] == classify_exception(RuntimeError())[1]
+        assert "10.0.0.7" not in response.text and "sk-internal" not in response.text
+        assert not loop.calls
 
 
 class TestChatStreamToolsets:

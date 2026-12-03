@@ -7,6 +7,7 @@ import {
 } from '../../../libs/errors/http.errors';
 import {
   ActivityPanelDisabledError,
+  AgentNotVisibleError,
   ConversationDeletedError,
   HarnessApprovalsRefusedError,
   HarnessConflictError,
@@ -111,6 +112,9 @@ export function transportError(error: unknown): unknown {
         ...(error.layer !== undefined ? { layer: error.layer } : {}),
       },
     );
+  }
+  if (error instanceof AgentNotVisibleError) {
+    return new NotFoundError(error.message);
   }
   if (error instanceof HarnessForbiddenError) {
     return new ForbiddenError(error.message);
