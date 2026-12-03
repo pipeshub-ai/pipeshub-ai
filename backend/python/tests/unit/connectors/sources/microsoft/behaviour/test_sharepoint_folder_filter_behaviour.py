@@ -775,6 +775,22 @@ class TestMoves:
         assert db.records["y"].is_placeholder is False
         assert token(checkpoints) == "d2"
 
+    async def test_a_folder_back_from_the_trash_is_listed_and_what_was_in_it_comes_back(
+        self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        """Keep and keep.pdf went to the trash; Keep is restored where it was, and delta reports Keep alone. It is in
+        scope where it is stored too, but its stored record is in the trash: it is listed, and keep.pdf comes back."""
+        set_filter(connector, EXCLUDED)
+        await sync(connector)
+        db.records["k"].is_deleted = True
+        del db.records["k1"]
+        library.changes["d1"] = ([library.items["k"]], "d2")
+
+        await sync(connector)
+
+        assert "k1" in stored(db)
+        assert token(checkpoints) == "d2"
+
     @pytest.mark.parametrize("status", [403, 500])
     async def test_a_folder_whose_children_cannot_be_listed_is_listed_with_its_library_next_run(
         self, connector: SharePointConnector, api: Any, library: Library, db: Any, checkpoints: Any, status: int,  # noqa: ANN401

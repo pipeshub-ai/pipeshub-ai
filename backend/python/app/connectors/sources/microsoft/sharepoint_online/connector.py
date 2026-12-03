@@ -2261,7 +2261,8 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         stored = await self.data_entities_processor.get_record_by_external_id(
             self.connector_id, item.id, raise_on_error=True
         )
-        if stored is None or stored.is_placeholder:
+        if stored is None or stored.is_placeholder or stored.is_deleted:
+            # In the trash, what was under it may be too: the listing writes it back.
             return True
         before = scope.outcome(await stored_places.place_record(stored))
         return not before.in_scope or (before is ScopeOutcome.PASS_THROUGH and now is ScopeOutcome.KEEP)
@@ -2766,15 +2767,30 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         self, records: list[Record], sync_filters: FilterCollection, reads: dict[str, DriveItem],
     ) -> SyncFilterCheck:
         """The date and file-type filters' answer for records about to be reindexed, as a sync applies them (it
-        removes what they leave out). A file is checked as read at the source now (kept in ``reads``): one that
-        cannot be read is unsure, one Graph says is gone is left to the reindex. A page is checked by the dates
-        stored for it: a page changed since is read again by the sync."""
+        removes what they leave out). A file, and a page while a date filter is saved, is checked as read at the source
+        now (a file's read kept in ``reads``): one that cannot be read is unsure, one Graph says is gone is left to
+        the reindex."""
         outside: set[str] = set()
         unsure: set[str] = set()
+        by_date = any(
+            (f := sync_filters.get(key)) is not None and not f.is_empty()
+            for key in (SyncFilterKey.CREATED, SyncFilterKey.MODIFIED)
+        )
         for record in records:
             kind = getattr(record.record_type, "value", record.record_type)
             if kind == RecordType.SHAREPOINT_PAGE.value:
-                if not self._dates_pass(record.source_created_at, record.source_updated_at, sync_filters):
+                if not by_date or not (record.external_record_group_id and record.external_record_id):
+                    continue
+                gone, page = await self._graph_probe(
+                    lambda s=record.external_record_group_id, p=record.external_record_id: self.client.sites.by_site_id(
+                        self._construct_site_url(s)
+                    ).pages.by_base_site_page_id(p).get()
+                )
+                if gone:
+                    continue
+                if page is None:
+                    unsure.add(record.id)
+                elif not self._pass_page_date_filters(page, sync_filters):
                     outside.add(record.id)
                 continue
             drive_id = record.external_record_group_id
@@ -5642,7 +5658,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             if record_type == RecordType.FILE:
                 return await self._check_and_fetch_updated_file_record(record, users, within=within, read=read)
             elif record_type == RecordType.SHAREPOINT_PAGE:
-                return await self._check_and_fetch_updated_page_record(record)
+                return await self._check_and_fetch_updated_page_record(record, within=within)
             elif record_type == RecordType.SHAREPOINT_LIST_ITEM:
                 return await self._check_and_fetch_updated_list_item_record(record)
             else:
@@ -5781,9 +5797,10 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         return NOT_REINDEXED
 
     async def _check_and_fetch_updated_page_record(
-        self, record: Record
-    ) -> Optional[Tuple[Record, List[Permission]]]:
-        """Check and fetch updated page record from SharePoint."""
+        self, record: Record, *, within: "_ReindexFilters | None" = None,
+    ) -> Optional[Tuple[Record, List[Permission]]] | tuple[str]:
+        """Check and fetch updated page record from SharePoint. A page the saved date filters (``within``) leave out
+        as it is now is removed, not sent, as the sync removes it."""
         try:
             site_id = record.external_record_group_id
             page_id = record.external_record_id
@@ -5809,6 +5826,10 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             if not page:
                 self.logger.warning(f"Page {page_id} not found at source")
                 return None
+
+            saved = await within.get() if within is not None else None
+            if saved is not None and not self._pass_page_date_filters(page, saved.sync_filters):
+                return await self._remove_reindexed_record(record)
 
             # Check for changes using eTag
             current_etag = getattr(page, 'e_tag', None)
@@ -5854,6 +5875,8 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
 
             return (page_record, permissions)
 
+        except FilterSettingsUnavailableError:
+            raise
         except Exception as e:
             self.logger.error(f"Error checking SharePoint page record {record.id} at source: {e}")
             return None

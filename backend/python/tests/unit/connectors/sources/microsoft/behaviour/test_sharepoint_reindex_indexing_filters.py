@@ -57,6 +57,13 @@ BATCH_MODE = {"record": "folder", "record_group": "record_group", "connector": "
 HOME = "pg1"
 FEB_2024 = int(datetime(2024, 2, 1, tzinfo=timezone.utc).timestamp() * 1000)
 JUNE_2024 = int(datetime(2024, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)
+JAN_2025 = int(datetime(2025, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def home_page(modified: str = MODIFIED) -> dict[str, Any]:
+    return {"id": HOME, "name": "home.aspx", "title": "Home", "eTag": "pe1", "webUrl": f"{SITE_URL}/SitePages/home.aspx",
+            "createdDateTime": CREATED, "lastModifiedDateTime": modified,
+            "createdBy": {"user": {"displayName": "Ana"}}}
 
 
 @pytest.fixture(autouse=True)
@@ -68,9 +75,8 @@ def fresh_notice_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
 def api(cloud: Any, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
     route_sharepoint_http(monkeypatch, cloud)
     serve_site(cloud)
-    cloud.on("GET", PAGES, page([{"id": HOME, "name": "home.aspx", "title": "Home", "eTag": "pe1",
-                                  "webUrl": f"{SITE_URL}/SitePages/home.aspx", "createdDateTime": CREATED,
-                                  "lastModifiedDateTime": MODIFIED, "createdBy": {"user": {"displayName": "Ana"}}}]))
+    cloud.on("GET", PAGES, page([home_page()]))
+    cloud.on("GET", f"{PAGES}/{HOME}", home_page())
     return cloud
 
 
@@ -211,6 +217,42 @@ class TestStageReRuns:
         await reindex(connector, db, mode, [HOME])
 
         assert (HOME in indexed(db, writes)) is kept
+
+
+    @pytest.mark.parametrize("mode", EVERY_MODE)
+    @pytest.mark.parametrize(("operator", "kept"), [("is_before", False), ("is_after", True)])
+    async def test_a_page_is_judged_by_its_dates_now_not_the_stored_ones(
+        self, connector: SharePointConnector, api: Any, db: Any, mode: str, operator: str, kept: bool,  # noqa: ANN401
+    ) -> None:
+        """Home is stored as modified in May 2024 and was edited in 2026 since. "Modified before 2025" leaves it out,
+        "after 2025" keeps it: what the reindex would write is judged, not what is stored."""
+        api.on("GET", f"{PAGES}/{HOME}", home_page("2026-01-15T00:00:00Z"))
+        start, end = (None, JAN_2025) if operator == "is_before" else (JAN_2025, None)
+        saved(connector, sync={"modified": {"operator": operator, "type": "datetime",
+                                            "value": {"start": start, "end": end}}})
+        writes = len(db.record_batches)
+
+        await reindex(connector, db, mode, [HOME])
+
+        assert (HOME in indexed(db, writes)) is kept
+
+
+    @pytest.mark.parametrize("mode", MODES)
+    async def test_a_page_edited_between_the_check_and_its_refresh_is_judged_again(
+        self, connector: SharePointConnector, api: Any, db: Any, mode: str,  # noqa: ANN401
+    ) -> None:
+        """The check reads Home as modified in May 2024; the refresh reads it edited in 2026, with a new eTag. Under
+        "modified before 2025" the refreshed version is removed, not sent."""
+        reads = iter([home_page(), {**home_page("2026-01-15T00:00:00Z"), "eTag": "pe2"}])
+        api.on("GET", f"{PAGES}/{HOME}", lambda request: api._render(next(reads, None) or home_page(
+            "2026-01-15T00:00:00Z"), request))
+        saved(connector, sync={"modified": {"operator": "is_before", "type": "datetime",
+                                            "value": {"start": None, "end": JAN_2025}}})
+        writes = len(db.record_batches)
+
+        await reindex(connector, db, mode, [HOME])
+
+        assert HOME not in indexed(db, writes)
 
 
 class TestIndexingSwitches:
