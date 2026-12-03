@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { Flex, Text, TextField, Button, Spinner, Select, AlertDialog, Box } from '@radix-ui/themes';
+import { Flex, Text, TextField, Button, Spinner, Select, AlertDialog, Box, Checkbox } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore, GuestGuard } from '@/config';
 import { isValidEmail, validatePassword } from '@/lib/utils/validators';
@@ -20,6 +20,8 @@ import FormPanel from '../components/form-panel';
 import AuthTitleSection from '../components/auth-title-section';
 import { PasswordField } from '../forms/form-components';
 import { AuthApi } from '../api';
+
+const TELEMETRY_DOCS_URL = 'https://docs.pipeshub.com/security-and-privacy#telemetry';
 
 const LANGUAGES = Object.values(SUPPORTED_LANGUAGES) as { value: Language; menuName: string }[];
 
@@ -47,18 +49,21 @@ export default function SignUpPage() {
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({}); 
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
+  const [showTelemetryNotice, setShowTelemetryNotice] = useState(false);
+  const [contactOptOut, setContactOptOut] = useState(false);
 
   useEffect(() => {
     if (!isHydrated) return;
     let cancelled = false;
 
     void getOrgExists()
-      .then(({ exists }) => {
+      .then(({ exists, telemetry }) => {
         if (cancelled) return;
         if (exists) {
           router.replace('/login');
           return;
         }
+        setShowTelemetryNotice(telemetry === true);
         setOrgAllowsSignUp(true);
       })
       .catch(() => {
@@ -121,6 +126,7 @@ export default function SignUpPage() {
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         registeredName: registeredName.trim(),
+        contactOptOut: showTelemetryNotice && contactOptOut,
       });
     } catch (err: unknown) {
       const msg = getUserFacingErrorMessage(err, t('auth.signUp.failToast'));
@@ -409,6 +415,31 @@ export default function SignUpPage() {
                     </Select.Content>
                   </Select.Root>
                 </Flex>
+
+                {showTelemetryNotice && (
+                  <Flex direction="column" gap="2">
+                    <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: '18px' }}>
+                      {t('auth.signUp.telemetryNotice')}
+                    </Text>
+                    <Flex align="center" gap="3" wrap="wrap">
+                      <Text as="label" size="1" style={{ color: 'var(--gray-12)', cursor: 'pointer' }}>
+                        <Flex align="center" gap="2">
+                          <Checkbox
+                            checked={contactOptOut}
+                            onCheckedChange={(c) => setContactOptOut(c === true)}
+                            disabled={loading}
+                          />
+                          {t('auth.signUp.telemetryOptOut')}
+                        </Flex>
+                      </Text>
+                      <Text size="1">
+                        <a href={TELEMETRY_DOCS_URL} target="_blank" rel="noopener noreferrer">
+                          {t('auth.signUp.telemetryLearnMore')}
+                        </a>
+                      </Text>
+                    </Flex>
+                  </Flex>
+                )}
 
                 {/* Submit */}
                 <Button
