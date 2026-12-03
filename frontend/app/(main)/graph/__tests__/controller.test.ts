@@ -165,6 +165,29 @@ describe('ExplorerController', () => {
     expect(useGraphStore.getState()).toMatchObject({ direction: 'any', edgeTypes: [] });
   });
 
+  it('leaves the new filters when a filter change fails while a later open is still loading, and that open works', async () => {
+    let fail = false;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const real = fakeExpand(MIXED);
+    const { controller } = setup(async (req) => {
+      if (req.nodeIds.includes('block:caller')) await held;
+      if (fail) throw failure(503);
+      return real(req);
+    });
+    await controller.open('block:a');
+    fail = true;
+    const change = controller.applyFilters({ direction: 'inbound', edgeTypes: ['CALLS'] });
+    fail = false;
+    const later = controller.open('block:caller');
+    // The filter read settles first (it lost to the later open); the controls must not go back yet.
+    expect(await change).toBe(false);
+    expect(useGraphStore.getState()).toMatchObject({ direction: 'inbound', edgeTypes: ['CALLS'] });
+    release();
+    expect(await later).toBe(true);
+    expect(useGraphStore.getState()).toMatchObject({ direction: 'inbound', edgeTypes: ['CALLS'] });
+  });
+
   it('keeps a failed retry partial, so the next Retry reads the missing groups and not the last page', async () => {
     let down = true;
     const real = fakeExpand([...MIXED, ...callers('block:a', 15)]);

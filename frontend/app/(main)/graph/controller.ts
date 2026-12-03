@@ -173,10 +173,12 @@ export class ExplorerController {
     const { direction, edgeTypes, includeTests } = store;
     const seq = ++this.filterSeq;
     store.setFilters(patch);
-    const ok = await run();
-    // A later filter change settles the controls itself. Otherwise they go back to what is drawn: a later open that
-    // worked read the new filters (nothing changes), and one that failed too left the view read before them.
-    if (ok || seq !== this.filterSeq) return ok;
+    const pending = run();
+    const generation = this.generation;
+    const ok = await pending;
+    // Only the newest navigation settles the controls. A later filter change or open (done or still loading) decides
+    // them itself: one that worked read the new filters, and a new view that fails puts them back to what is drawn.
+    if (ok || seq !== this.filterSeq || generation !== this.generation) return ok;
     useGraphStore.getState().setFilters(this.drawnFilters ?? { direction, edgeTypes, includeTests });
     return ok;
   }
@@ -356,6 +358,9 @@ export class ExplorerController {
         // A failed read is never an empty graph: what was on screen stays, and the view says so. A retry of groups
         // that are still missing leaves the view partial, so the next Retry reads them again.
         this.set({ failure: only && this.unresolved.size ? 'partial' : classifyGraphFailure(failures[0]) });
+        // This is the newest navigation (a stale one returned above): its view did not replace the drawn one, so the
+        // controls go back to the filters that one was read with, whichever change moved them.
+        if (fresh && this.drawnFilters) useGraphStore.getState().setFilters(this.drawnFilters);
         return false;
       }
       const base = fresh ? emptyModel() : this.snapshot.model;
