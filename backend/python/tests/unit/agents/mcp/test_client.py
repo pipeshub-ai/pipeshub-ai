@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -380,6 +381,21 @@ class TestStderrHelpers:
         from app.agents.mcp.client import _new_stderr_capture_path
 
         assert _new_stderr_capture_path(_http_config()) is None
+
+    def test_a_stdio_capture_file_is_marked_for_the_temp_sweep_and_removed_with_its_marker(self) -> None:
+        import fnmatch
+
+        from app.agents.mcp.client import (
+            _cleanup_stderr_capture_path,
+            _new_stderr_capture_path,
+        )
+        from app.utils.temp_sweep import MARKER_SUFFIX, SWEEP_PATTERNS
+
+        path = _new_stderr_capture_path(_config())
+        assert any(fnmatch.fnmatchcase(path.name, p) for p in SWEEP_PATTERNS)
+        assert os.path.exists(str(path) + MARKER_SUFFIX)
+        _cleanup_stderr_capture_path(path)
+        assert not path.exists() and not os.path.exists(str(path) + MARKER_SUFFIX)
 
     def test_cleanup_stderr_capture_path_noop_for_none(self) -> None:
         from app.agents.mcp.client import _cleanup_stderr_capture_path

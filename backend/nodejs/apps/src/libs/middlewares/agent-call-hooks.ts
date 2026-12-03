@@ -50,3 +50,26 @@ export function markScopeDenied(req: object): void {
 export function wasScopeDenied(req: object): boolean {
   return scopeDenied.has(req);
 }
+
+/** Removes what a recorder kept about one person in one org; called when that person is erased (the user purge). */
+export type AgentCallEraser = (
+  orgId: string,
+  userId: string,
+) => Promise<unknown>;
+
+const eraseNothing: AgentCallEraser = () => Promise.resolve();
+
+let eraser: AgentCallEraser = eraseNothing;
+
+/** Installs the eraser `eraseAgentCallsForUser` calls; none (the default) erases nothing, since nothing was recorded. */
+export function setAgentCallEraser(next?: AgentCallEraser): void {
+  eraser = next ?? eraseNothing;
+}
+
+/** A failure rejects, so the purge that called it stops and retries, as for the person's other data. */
+export async function eraseAgentCallsForUser(
+  orgId: string,
+  userId: string,
+): Promise<void> {
+  await eraser(orgId, userId);
+}

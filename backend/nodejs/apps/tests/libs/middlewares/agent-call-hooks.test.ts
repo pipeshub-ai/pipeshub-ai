@@ -8,8 +8,10 @@ import rateLimit from 'express-rate-limit'
 import { AuthMiddleware } from '../../../src/libs/middlewares/auth.middleware'
 import { requireScopes } from '../../../src/libs/middlewares/require-scopes.middleware'
 import {
+  eraseAgentCallsForUser,
   markScopeDenied,
   recordAgentCall,
+  setAgentCallEraser,
   setAgentCallRecorder,
   wasScopeDenied,
 } from '../../../src/libs/middlewares/agent-call-hooks'
@@ -32,6 +34,7 @@ describe('Agent call hooks', () => {
   afterEach(async () => {
     sinon.restore()
     setAgentCallRecorder()
+    setAgentCallEraser()
     if (server) await new Promise<void>((r) => server!.close(() => r()))
     server = undefined
   })
@@ -69,6 +72,27 @@ describe('Agent call hooks', () => {
       })
       expect(() => recordAgentCall(bearerRequest(), fakeResponse())).to.not.throw()
       expect(warn.calledOnce).to.equal(true)
+    })
+  })
+
+  describe('setAgentCallEraser', () => {
+    it('erases nothing by default, and hands the org and person to an installed eraser', async () => {
+      await eraseAgentCallsForUser('org1', 'u1')
+      const erase = sinon.stub().resolves(2)
+      setAgentCallEraser(erase)
+      await eraseAgentCallsForUser('org1', 'u1')
+      expect(erase.calledOnceWithExactly('org1', 'u1')).to.equal(true)
+    })
+
+    it('a failing eraser rejects, so the purge that called it retries', async () => {
+      setAgentCallEraser(() => Promise.reject(new Error('store is down')))
+      let failed = false
+      try {
+        await eraseAgentCallsForUser('org1', 'u1')
+      } catch {
+        failed = true
+      }
+      expect(failed).to.equal(true)
     })
   })
 

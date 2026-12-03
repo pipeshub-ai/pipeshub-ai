@@ -479,6 +479,8 @@ export interface IChatSession {
   }>;
   isDeleted?: boolean;
   deletedBy?: Types.ObjectId;
+  deletedAt?: number;
+  accessRevokedAt?: number;
   /** When a delete of this release asked for erasure (E7B); absent on deletions from before it. */
   erasureRequestedAt?: number;
   /** ADR-UI-01 D2: when each person last opened the session, by user id (ms); never selected with the session. */

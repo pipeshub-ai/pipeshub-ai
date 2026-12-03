@@ -17,6 +17,7 @@ import {
 } from '../repositories/activity';
 import { getUserRepository } from '../repositories/user';
 import { findSessionRefusal } from '../utils/user-session.utils';
+import { resetLinkRefusal } from '../utils/reset-link-account';
 import { TokenScopes } from '../enums/token-scopes.enum';
 import { OAuthTokenService } from '../../modules/oauth_provider/services/oauth_token.service';
 import { parseScopeString } from '../../modules/oauth_provider/services/scope.validator.service';
@@ -314,6 +315,16 @@ export class AuthMiddleware {
       throw new UnauthorizedError('OAuth token missing user identity');
     }
 
+    // The organisation a token names must still exist. A personal access token or an OAuth app's token outlives the removal of
+    // its organisation (the people and the tokens stay in place), and would go on reading its models and writing into it.
+    if (
+      !(await this.asVerified(orgId, userId, 'oauth', () =>
+        getOrgRepository().isActive(orgId),
+      ))
+    ) {
+      throw new UnauthorizedError('Organization not found or has been removed');
+    }
+
     let email: string | undefined;
     let role: 'admin' | 'member' | undefined;
     const user = await this.asVerified(orgId, userId, 'oauth', () =>
@@ -494,6 +505,29 @@ export class AuthMiddleware {
                 'link_used',
               );
             }
+          }
+        }
+
+        // A lookup error propagates: a removed account's link must not work while it fails.
+        if (userId && orgId && scope === TokenScopes.PASSWORD_RESET) {
+          const refusal = await this.asVerified(
+            orgId,
+            userId,
+            'scoped_jwt',
+            async () =>
+              resetLinkRefusal(
+                await getUserRepository().getLive(orgId, userId),
+                userId,
+                decoded.iat as number | undefined,
+              ),
+          );
+          if (refusal) {
+            throw authRefusal(
+              new UnauthorizedError(
+                'Password reset link expired, please request for a new link',
+              ),
+              refusal,
+            );
           }
         }
 
