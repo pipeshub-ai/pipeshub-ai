@@ -64,6 +64,7 @@ VARIANTS=(
   "local-etcd|${LOCAL[*]} --set etcd.enabled=true --set config.kvStoreType=etcd"
   "local-redis-cluster-external|${LOCAL[*]} --set redis.enabled=false --set redis.external.enabled=true --set redis.mode=cluster --set redis.external.clusterEndpoints=redis-0:6379 --set celery.brokerUrl=redis://celery:6379/0"
   "local-metrics|${LOCAL[*]}"
+  "local-no-persistence|${LOCAL[*]} --set persistence.enabled=false"
   "local-postgres-exporter|${LOCAL[*]} --set postgresExporter.enabled=true --set postgresExporter.dataSource=pg.example:5432/pipeshub?sslmode=require --set postgresExporter.passwordSecret.name=pg-monitor"
   "local-metrics-bind|${LOCAL[*]} --set metrics.bind=0.0.0.0"
   "local-extras|${LOCAL[*]} --set networkPolicy.enabled=true ${INGRESS[*]}"
@@ -162,6 +163,13 @@ if [[ -f "$OUT/hardened-dind.yaml" ]]; then
   expect hardened-dind 'value: "true"' present 'name: PIPESHUB_HARDENED'
   expect hardened-dind 'INTERNAL:SASL_PLAINTEXT,EXTERNAL:SASL_PLAINTEXT' present
   expect hardened-dind 'chown 999:999 /keyfile/keyfile' absent
+fi
+# Pushed repository mirrors sit on the data volume when there is one, and stay in HOME (an emptyDir) when there is not.
+if [[ -f "$OUT/local-metrics.yaml" ]]; then
+  expect local-metrics 'value: /data/pipeshub/local-repos' present 'name: PIPESHUB_LOCAL_REPO_STORE'
+fi
+if [[ -f "$OUT/local-no-persistence.yaml" ]]; then
+  expect local-no-persistence 'PIPESHUB_LOCAL_REPO_STORE' absent
 fi
 # An image older than ai.pipeshub.capabilities (image.capabilities=none) gets what the upstream chart rendered for it:
 # SECRET_KEY as a variable, docker code execution and no broker even when hardened, the harness off.

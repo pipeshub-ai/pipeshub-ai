@@ -123,6 +123,7 @@ from app.sources.client.dropbox.endpoint import dropbox_api_base_url
 from app.sources.external.dropbox.dropbox_ import DropboxDataSource
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     not_downloadable,
     not_found_at_source,
     raise_for_stream_fetch,
@@ -1887,6 +1888,8 @@ class DropboxConnector(BaseConnector):
                     )
         return app_users
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A run that skipped part of Dropbox did not see everything, so a full sync must remove nothing."""
         return FullSyncCoverage(complete=self._health.complete)
@@ -3333,6 +3336,8 @@ class DropboxConnector(BaseConnector):
         try:
             response = await self.data_source.team_token_get_authenticated_admin()
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Dropbox connection test failed: {e}", exc_info=True)
             return False
         if not response.success:

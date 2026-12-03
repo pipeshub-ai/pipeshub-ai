@@ -251,17 +251,53 @@ def test_vrid_orgs_names_the_orgs_holding_a_vrid_for_the_indexing_role_only(rdb)
             c.execute(q, ([a],))                                          # no other service can read across orgs
 
 
-def test_the_connectors_role_has_no_privilege_on_the_vector_tables_but_reads_the_catalog(rdb):
+CONNECTORS_GRANTS = sorted([*((f"retrieval.{t}", p) for t in ("points", "point_text", "postings") for p in ("SELECT", "DELETE")),
+                           ("retrieval.points", "UPDATE"),                                  # the delete's row lock (FOR UPDATE) needs it
+                           ("retrieval.point_groups", "SELECT"), ("retrieval.group_members", "SELECT"),
+                           ("retrieval.point_tombstones", "SELECT"), ("retrieval.point_tombstones", "INSERT"),
+                           ("retrieval.lexical_df_delta", "INSERT"), ("retrieval.lexical_term_delta", "INSERT")])
+
+
+def test_the_connectors_role_reads_and_deletes_its_orgs_points_for_the_cleanup_sweeps_and_inserts_none(rdb):
+    """The orphan-point sweep and the org purge run in the connectors service: they scroll an org's points and delete them in the shape
+    of writes.delete_batch. It holds nothing else on the vector tables, and row security keeps it to its org."""
     cluster, name = rdb
     with cluster.admin(name) as c:
         tables = [r[0] for r in c.execute("SELECT format('%I.%I', schemaname, tablename) FROM pg_tables WHERE schemaname = 'retrieval'")]
-        held = [(t, p) for t in tables for p in ("SELECT", "INSERT", "UPDATE", "DELETE")
-                if c.execute("SELECT has_table_privilege('pipeshub_connectors', %s, %s)", (t, p)).fetchone()[0]]
-    assert held == []
-    with connect_as(cluster, name, "pipeshub_connectors_login") as c, uow(c, "pipeshub_connectors", ORG_A):
-        c.execute("SELECT * FROM retrieval.collection_list()").fetchall()                  # the health check
-        with pytest.raises(pg.InsufficientPrivilege):
-            c.execute("SELECT count(*) FROM retrieval.points")
+        held = sorted((t, p) for t in tables for p in ("SELECT", "INSERT", "UPDATE", "DELETE")
+                      if c.execute("SELECT has_table_privilege('pipeshub_connectors', %s, %s)", (t, p)).fetchone()[0])
+    assert held == CONNECTORS_GRANTS
+    adopt(cluster, name, ORG_A)
+    adopt(cluster, name, ORG_B)
+    a, a2, b = ("c0000000-0000-0000-0000-00000000000a", "c0000000-0000-0000-0000-0000000000a2", "c0000000-0000-0000-0000-00000000000b")
+    with connect_as(cluster, name, "pipeshub_indexing_login") as c:
+        with uow(c, "pipeshub_indexing", ORG_A):
+            put(c, ORG_A, a)
+            put(c, ORG_A, a2)
+        with uow(c, "pipeshub_indexing", ORG_B):
+            put(c, ORG_B, b)
+    with connect_as(cluster, name, "pipeshub_connectors_login") as c:
+        with uow(c, "pipeshub_connectors", ORG_A):
+            c.execute("SELECT * FROM retrieval.collection_list()").fetchall()              # the health check
+            rows = c.execute("SELECT p.point_sk, p.point_id::text FROM retrieval.points p LEFT JOIN retrieval.point_text x USING (org_id, point_sk) "
+                             "LEFT JOIN retrieval.point_groups g ON g.org_id = p.org_id AND g.collection_id = p.collection_id AND g.group_key = p.group_key "
+                             "WHERE NOT EXISTS (SELECT 1 FROM retrieval.point_tombstones t WHERE t.org_id = p.org_id AND t.point_sk = p.point_sk) "
+                             "ORDER BY p.point_sk FOR UPDATE OF p").fetchall()
+            assert sorted(r[1] for r in rows) == [a, a2]                                   # its org's points only
+            sk = {pid: s for s, pid in rows}
+            assert c.execute("DELETE FROM retrieval.points WHERE org_id = %s AND point_sk = %s", (ORG_A, sk[a])).rowcount == 1
+            c.execute("DELETE FROM retrieval.point_text WHERE org_id = %s AND point_sk = %s", (ORG_A, sk[a]))
+            c.execute("DELETE FROM retrieval.postings WHERE org_id = %s AND point_sk = %s", (ORG_A, sk[a]))
+            c.execute("INSERT INTO retrieval.point_tombstones (org_id, point_sk) VALUES (%s, %s)", (ORG_A, sk[a2]))   # HNSW safe mode
+            c.execute("INSERT INTO retrieval.lexical_df_delta (org_id, collection_id, space_id, term, d) VALUES (%s, 1, 1, -1, -1)", (ORG_A,))
+            assert c.execute("DELETE FROM retrieval.points WHERE org_id = %s", (ORG_B,)).rowcount == 0          # another org: not seen
+        with uow(c, "pipeshub_connectors", ORG_A), pytest.raises(pg.InsufficientPrivilege):
+            put(c, ORG_A, "c0000000-0000-0000-0000-0000000000a3")                           # writes no point
+        with uow(c, "pipeshub_connectors", ORG_A), pytest.raises(pg.InsufficientPrivilege):
+            c.execute("INSERT INTO retrieval.point_text (org_id, point_sk, payload) VALUES (%s, 1, '{}')", (ORG_A,))
+    with cluster.admin(name) as c:
+        assert c.execute("SELECT org_id, point_id::text FROM retrieval.points WHERE point_id IN (%s, %s, %s) ORDER BY 1",
+                         (a, a2, b)).fetchall() == [(ORG_A, a2), (ORG_B, b)]
 
 
 def test_the_collection_stamp_is_set_once_and_read_by_every_service(rdb):
@@ -1028,7 +1064,7 @@ def test_a_space_check_is_written_and_read_by_its_own_org_only_and_the_lock_clas
     with connect_as(cluster, name, "pipeshub_node_login") as c, uow(c, "pipeshub_node", ORG_A), pytest.raises(pg.InsufficientPrivilege):
         c.execute("SELECT 1 FROM retrieval.space_checks")
     with cluster.admin(name) as c:
-        assert {r[0] for r in c.execute("SELECT class_id FROM kernel.lock_keys")} >= {7361, 7362, 7363, 7366, 7370}
+        assert {r[0] for r in c.execute("SELECT class_id FROM kernel.lock_keys")} >= {7361, 7362, 7363, 7366, 7367, 7370}
 
 
 def test_an_upgrade_without_pgvector_stops_with_a_message_and_changes_nothing(db):
