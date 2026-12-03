@@ -13,6 +13,8 @@ is not plain, ``TABLE(...)``, and any table of a system schema (``information_sc
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from app.utils.sql_table_guard import ParsedQuery, TableName
 
 # The SQL tool's source types, and the sqlglot dialect each one is parsed with.
@@ -221,35 +223,124 @@ def lexes_unambiguously(query: str, source_type: str) -> bool:
     return True
 
 
-def called_function_names(query: str, source_type: str) -> tuple[str, ...]:
-    """The lower-case names of the unqualified function calls ``query`` makes that the allow-list accepts by name
-    (``lower``, ``count``...), under every name the database may know each by. A database resolves such a call through
-    its own search path, so a caller that must run only the built-in functions asks the database whether another
-    function of that name is reachable.
-    Empty when the query is not read (``parse_query_tables`` is ``None``)."""
-    import sqlglot
-    from sqlglot import exp
-    from sqlglot.errors import SqlglotError
+@dataclass(frozen=True)
+class QueryCalls:
+    """What a query's text calls, read from the text itself and not from the parse tree.
 
+    ``names``: every identifier followed by ``(``, quoted or not, in the case the database compares it in (PostgreSQL
+    folds an unquoted name to lower case, Snowflake to upper case, MariaDB compares function names without case).
+    ``spaced``: the names among them that have white space or a comment before the ``(``. ``quoted``: the names
+    written quoted. ``operators``: every operator the text may use, written (``||``, ``=``, ``<>``...) or implied by a
+    keyword (``LIKE`` uses ``~~``, ``BETWEEN`` uses ``>=`` and ``<=``...), PostgreSQL only."""
+
+    names: frozenset[str] = frozenset()
+    spaced: frozenset[str] = frozenset()
+    quoted: frozenset[str] = frozenset()
+    operators: frozenset[str] = frozenset()
+
+
+_OPERATOR_CHARS = frozenset("+-*/<>=~!@#%^&|?")
+_MAX_OPERATOR_RUN = 24
+# An operator a keyword stands for: ``a LIKE b`` calls the operator ``~~``, ``a BETWEEN b AND c`` calls ``>=`` and ``<=``...
+_KEYWORD_OPERATORS = {
+    "like": ("~~", "!~~"), "ilike": ("~~*", "!~~*"), "similar": ("~", "!~"), "between": (">=", "<=", "<", ">"),
+    "in": ("=",), "case": ("=",), "distinct": ("=", "<>"), "any": ("=",), "all": ("=",), "some": ("=",),
+}
+
+
+def _fold(name: str, source_type: str) -> str:
+    """An unquoted name as the database compares it. Only ASCII letters fold (a multibyte encoding folds no others)."""
+    table = {c: c + 32 for c in range(65, 91)} if source_type != "snowflake" else {c: c - 32 for c in range(97, 123)}
+    return name.translate(table)
+
+
+def called_names(query: str, source_type: str) -> QueryCalls | None:
+    """The function names and operators ``query`` writes, read with a lexer of its own over the text.
+
+    The text must lex the plain way (``lexes_unambiguously``), so one scan of strings, quoted names and comments is the
+    reading every database gives it. ``None`` when the text is not read that way, for ``OPERATOR(...)`` (a call that
+    names its schema) and for an operator written too long to list: a caller must then refuse."""
     dialect = _DIALECTS.get(source_type)
     if dialect is None or not isinstance(query, str) or not lexes_unambiguously(query, source_type):
-        return ()
-    try:
-        statements = [s for s in sqlglot.parse(query, read=dialect) if s is not None]
-    except (SqlglotError, RecursionError):
-        return ()
-    names: set[str] = set()
-    for tree in statements:
-        for f in tree.find_all(exp.Func):
-            if _refused_function(f) is not None:
-                continue
-            if isinstance(f, exp.Anonymous):
-                names.add(str(f.name).lower())
+        return None
+    n = len(query)
+    tokens: list[tuple[str, str, int, int]] = []  # (kind, value, start, end); kind: word, quoted, op, punct
+    i = 0
+    while i < n:
+        c = query[i]
+        if c.isspace():
+            i += 1
+        elif c == "-" and query.startswith("--", i):
+            end = query.find("\n", i)
+            i = n if end < 0 else end
+        elif c == "/" and query.startswith("/*", i):
+            i = query.index("*/", i + 2) + 2  # lexes_unambiguously: closed, not nested
+        elif c in "'\"`":
+            j = i + 1
+            while True:
+                j = query.find(c, j)
+                if query.startswith(c, j + 1):
+                    j += 2
+                    continue
+                break
+            if c != "'":
+                tokens.append(("quoted", query[i + 1:j].replace(c + c, c), i, j + 1))
             else:
-                # Every name the database may know the call by (``char_length`` is ``length``, ``ceiling`` is ``ceil``).
-                names.update(n.lower() for n in type(f).sql_names())
-                names.add(_function_label(f).lower())
-    return tuple(sorted(names))
+                tokens.append(("string", "", i, j + 1))
+            i = j + 1
+        elif c.isalpha() or c == "_" or ord(c) > 127:
+            j = i + 1
+            while j < n and (query[j].isalnum() or query[j] in "_$" or ord(query[j]) > 127):
+                j += 1
+            tokens.append(("word", query[i:j], i, j))
+            i = j
+        elif c.isdigit() or (c == "." and i + 1 < n and query[i + 1].isdigit()):
+            j = i + 1
+            while j < n and (query[j].isalnum() or query[j] in "._" or (query[j] in "+-" and query[j - 1].lower() == "e")):
+                j += 1
+            tokens.append(("number", query[i:j], i, j))
+            i = j
+        elif c in _OPERATOR_CHARS:
+            j = i + 1
+            while j < n and query[j] in _OPERATOR_CHARS and not query.startswith(("--", "/*"), j):
+                j += 1
+            tokens.append(("op", query[i:j], i, j))
+            i = j
+        else:
+            tokens.append(("punct", c, i, i + 1))
+            i += 1
+
+    names: set[str] = set()
+    spaced: set[str] = set()
+    quoted: set[str] = set()
+    operators: set[str] = set()
+    for k, (kind, value, _start, end) in enumerate(tokens):
+        after = tokens[k + 1] if k + 1 < len(tokens) else None
+        if kind in ("word", "quoted"):
+            word = _fold(value, source_type) if kind == "word" else value
+            if source_type == "mariadb" and kind == "word":
+                word = word.lower()
+            if kind == "word":
+                for op in _KEYWORD_OPERATORS.get(word.lower(), ()):
+                    operators.add(op)
+            if after is not None and after[0] == "punct" and after[1] == "(":
+                if word.lower() == "operator" and kind == "word":
+                    return None
+                names.add(word)
+                if kind == "quoted":
+                    quoted.add(word)
+                if after[2] != end:
+                    spaced.add(word)
+        elif kind == "op" and source_type == "postgres":
+            if len(value) > _MAX_OPERATOR_RUN:
+                return None
+            # The database cuts a run into operators by its own rules: list every piece the run could be.
+            for a in range(len(value)):
+                for b in range(a + 1, len(value) + 1):
+                    operators.add(value[a:b])
+            if "!=" in value:
+                operators.add("<>")
+    return QueryCalls(frozenset(names), frozenset(spaced), frozenset(quoted), frozenset(operators))
 
 
 def parse_query_tables(query: str, source_type: str) -> ParsedQuery | None:
