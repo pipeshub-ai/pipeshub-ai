@@ -2908,9 +2908,15 @@ export class PgConversationRepository
     closures: AnswerClosureDoc[],
   ): Promise<void> {
     // Only a closure of one of the org's chats is kept: it goes with its chat. One without is made again when read.
-    const kept = closures.filter(
-      (c) => c.orgId === orgId && c.sessionId && oidOf(c.sessionId),
-    );
+    // One entry per key (the last): a batch that names a key twice would otherwise fail the whole upsert, as one
+    // statement may not update the same row twice.
+    const kept = [
+      ...new Map(
+        closures
+          .filter((c) => c.orgId === orgId && c.sessionId && oidOf(c.sessionId))
+          .map((c) => [c._id, c] as const),
+      ).values(),
+    ];
     if (!kept.length) return;
     // A cache: written in a unit of its own, so a failed write never fails the read that made it. A chat that is not
     // there (yet, or any more) keeps none.
