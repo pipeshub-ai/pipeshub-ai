@@ -42,6 +42,7 @@ ACCEPTED_SERVICE_SCOPES: Final[frozenset[str]] = frozenset(
         TokenScopes.ENTITY_USER_WRITE.value,  # Node verified-email change -> connectors graph
         TokenScopes.PRINCIPAL_ERASE.value,  # Node user and org deletion -> connectors personal instances (C-14)
         TokenScopes.USER_NODE_ENSURE.value,  # query -> connectors: a new caller's graph user
+        TokenScopes.KNOWLEDGE_HUB_BROWSE.value,  # Node service-token picker -> connectors knowledge hub, as the account
     }
 )
 

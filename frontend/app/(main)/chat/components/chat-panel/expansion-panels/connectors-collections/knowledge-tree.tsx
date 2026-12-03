@@ -7,6 +7,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useDeferredLoading } from '@/app/components/ui/use-deferred-loading';
 import { KnowledgeHubApi } from '@/app/(main)/knowledge-base/api';
+import { useKnowledgeHubViewer } from '@/app/(main)/knowledge-base/knowledge-hub-viewer';
 import { KB_MIN_SEARCH_QUERY_LENGTH } from '@/app/(main)/knowledge-base/utils';
 import type { KnowledgeHubNode, NodeType } from '@/app/(main)/knowledge-base/types';
 import { KbNodeNameIcon } from '@/app/(main)/knowledge-base/utils/kb-node-name-icon';
@@ -228,6 +229,7 @@ const NO_CHILDREN: ChildrenState = { items: [], nextCursor: null, status: 'loadi
  * any other node.
  */
 export function useNodeChildren(nodeType: string, nodeId: string) {
+  const viewer = useKnowledgeHubViewer();
   const [state, setState] = useState<ChildrenState>(NO_CHILDREN);
   const currentRef = useRef(nodeId);
 
@@ -243,6 +245,7 @@ export function useNodeChildren(nodeType: string, nodeId: string) {
           ...(cursor ? { cursor } : {}),
           // The row shows the failure; a node the user cannot open is not a toast.
           quiet: true,
+          ...(viewer ? { asServiceAccount: viewer } : {}),
         });
         if (currentRef.current !== nodeId) return;
         setState((s) => {
@@ -261,7 +264,7 @@ export function useNodeChildren(nodeType: string, nodeId: string) {
         setState((s) => (cursor ? { ...s, loadingMore: false } : { ...s, status: 'error' }));
       }
     },
-    [nodeType, nodeId]
+    [nodeType, nodeId, viewer]
   );
 
   useEffect(() => {
@@ -492,11 +495,14 @@ onSessionEnd(() => {
  * record is a 400.
  */
 export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): void {
+  // Asked per viewer: a service account may reach what its administrator cannot.
+  const viewer = useKnowledgeHubViewer();
+  const askedAs = useCallback((id: string) => `${viewer ?? ''}\u0000${id}`, [viewer]);
   const metaCache = useChatStore((s) => s.collectionMetaCache);
   const setCollectionMetaCache = useChatStore((s) => s.setCollectionMetaCache);
   const [retryTick, setRetryTick] = useState(0);
   const unplaced = nodes
-    .filter(({ id }) => !metaCache[id]?.ancestorIds && !placeAsked.has(id))
+    .filter(({ id }) => !metaCache[id]?.ancestorIds && !placeAsked.has(askedAs(id)))
     .slice(0, MAX_PLACE_LOOKUPS)
     .map(({ id, nodeType }) => `${id}:${nodeType}`)
     .join(',');
@@ -504,8 +510,8 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): v
   useEffect(() => {
     for (const entry of unplaced ? unplaced.split(',') : []) {
       const [id, typeHint] = entry.split(':');
-      if (!id || placeAsked.has(id)) continue;
-      placeAsked.add(id);
+      if (!id || placeAsked.has(askedAs(id))) continue;
+      placeAsked.add(askedAs(id));
       const cachedType = useChatStore.getState().collectionMetaCache[id]?.nodeType;
       void KnowledgeHubApi.getNodeChildren((typeHint || cachedType || 'record') as NodeType, id, {
         onlyContainers: false,
@@ -513,6 +519,7 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): v
         include: 'breadcrumbs',
         // A node deleted or no longer readable is not an error the user can act on here.
         quiet: true,
+        ...(viewer ? { asServiceAccount: viewer } : {}),
       })
         .then((res) => {
           const path = res.breadcrumbs ?? [];
@@ -544,6 +551,10 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): v
         .catch((err: { statusCode?: number }) => {
           // Not found or not readable: a pill that says so, never its raw id.
           const status = err?.statusCode ?? 0;
+          // A place is the same for everyone, but whether a node can be opened
+          // is not: what a service account cannot open is left unmarked, since
+          // the mark is shared with the administrator's own chat.
+          if (status >= 400 && status < 500 && viewer) return;
           if (status >= 400 && status < 500) {
             const known = useChatStore.getState().collectionMetaCache[id];
             setCollectionMetaCache({
@@ -557,16 +568,16 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): v
             });
             return;
           }
-          const attempts = (placeAttempts.get(id) ?? 0) + 1;
-          placeAttempts.set(id, attempts);
+          const attempts = (placeAttempts.get(askedAs(id)) ?? 0) + 1;
+          placeAttempts.set(askedAs(id), attempts);
           if (attempts >= MAX_PLACE_ATTEMPTS) return;
           setTimeout(() => {
-            placeAsked.delete(id);
+            placeAsked.delete(askedAs(id));
             setRetryTick((n) => n + 1);
           }, PLACE_RETRY_MS * attempts);
         });
     }
-  }, [unplaced, retryTick, setCollectionMetaCache]);
+  }, [unplaced, retryTick, viewer, askedAs, setCollectionMetaCache]);
 }
 
 export function useSelectionPlaces(filters: ChatKnowledgeFilters): void {
@@ -781,6 +792,7 @@ function mergeUnique(kept: KnowledgeHubNode[], more: KnowledgeHubNode[]): Knowle
 }
 
 function useKnowledgeSearch(query: string, scope: KnowledgeSearchScope) {
+  const viewer = useKnowledgeHubViewer();
   const [state, setState] = useState<SearchState>(IDLE_SEARCH);
   // Roots given but none listed means nowhere to look, never everywhere.
   const rootsKey =
@@ -793,7 +805,7 @@ function useKnowledgeSearch(query: string, scope: KnowledgeSearchScope) {
   const fetchPages = useCallback(
     async (pages: Array<{ parent?: SearchParent; cursor?: string }>, signal: AbortSignal) => {
       const results = await inBatches(pages, ({ parent, cursor }) =>
-        KnowledgeHubApi.searchNodes({ q: query, parent, origins, limit: SEARCH_PAGE_SIZE, cursor, signal }).then(
+        KnowledgeHubApi.searchNodes({ q: query, parent, origins, limit: SEARCH_PAGE_SIZE, cursor, signal, ...(viewer ? { asServiceAccount: viewer } : {}) }).then(
           (page) => ({ parent, items: page.items, cursor: page.pagination?.nextCursor ?? null })
         )
       );
@@ -802,7 +814,7 @@ function useKnowledgeSearch(query: string, scope: KnowledgeSearchScope) {
         more: results.flatMap(({ parent, cursor }) => (cursor ? [{ parent, cursor }] : [])),
       };
     },
-    [query, origins]
+    [query, origins, viewer]
   );
 
   useEffect(() => {

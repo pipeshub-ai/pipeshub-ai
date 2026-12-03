@@ -21,6 +21,11 @@ import {
   SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
 } from '../constants/constants';
 import { getUserRepository } from '../../../libs/repositories/user';
+import type { KnowledgeLimit } from '../types/oauth.types';
+import {
+  isKnowledgeLimitWithin,
+  knowledgeLimitSize,
+} from '../types/knowledge_limit';
 import { audit } from '../../../libs/services/audit';
 import { userRefusal } from '../../user_management/utils/user-audit';
 
@@ -66,6 +71,11 @@ export interface CreateServiceTokenRequest {
   name: string;
   scopes: string[];
   expiryDays?: number;
+  /**
+   * What the token may see, within what the service account can see. Absent:
+   * everything the account can. Changeable later without replacing the token.
+   */
+  knowledgeLimit?: KnowledgeLimit;
 }
 
 export interface ServiceTokenListItem {
@@ -76,6 +86,8 @@ export interface ServiceTokenListItem {
   createdAt: Date;
   expiresAt: Date;
   lastUsedAt?: Date;
+  /** Absent: everything the service account can see. */
+  knowledgeLimit?: KnowledgeLimit;
 }
 
 export interface ServiceTokenWithSecret
@@ -104,6 +116,9 @@ function serviceTokenClientId(orgId: string): string {
  *     nobody is watching;
  *   - `agent:execute` is refused, which is what makes version one read-only;
  *   - it always expires.
+ *
+ * Like a personal access token, it may be limited to some of what its account
+ * can see, and that limit can be changed later without replacing the token.
  */
 @injectable()
 export class ServiceTokenService {
@@ -314,6 +329,7 @@ export class ServiceTokenService {
       {
         accessTokenLifetimeOverrideSeconds: lifetimeSeconds,
         name: request.name,
+        knowledgeLimit: request.knowledgeLimit,
       },
     );
 
@@ -359,6 +375,7 @@ export class ServiceTokenService {
       createdAt: new Date(),
       expiresAt: new Date(Date.now() + lifetimeSeconds * 1000),
       accessToken: `${SERVICE_TOKEN_PREFIX}${tokens.accessToken}`,
+      knowledgeLimit: request.knowledgeLimit,
     };
   }
 
@@ -393,7 +410,130 @@ export class ServiceTokenService {
       createdAt: t.createdAt,
       expiresAt: t.expiresAt,
       lastUsedAt: t.lastUsedAt,
+      knowledgeLimit: t.knowledgeLimit,
     }));
+  }
+
+  /**
+   * The service account an administrator is browsing the knowledge hub as,
+   * to pick what one of its tokens may see. A disabled account is allowed,
+   * as for changing a token's limit; anything that is not one of this org's
+   * service accounts is not found.
+   */
+  async findAccountToBrowseAs(
+    orgId: string,
+    serviceAccountId: string,
+  ): Promise<string> {
+    const account = await this.findServiceAccount(orgId, serviceAccountId, {
+      mustBeEnabled: false,
+    });
+    return account.id;
+  }
+
+  /**
+   * Change what one of a service account's tokens may see; null lets it see
+   * everything the account can. The token and its secret stay the same, so
+   * the integration using it does not change: the limit is read from storage
+   * on every request the token makes.
+   *
+   * Allowed while the account is disabled, like revoking: narrowing a token
+   * is exactly what an administrator may want to do before enabling it again.
+   *
+   * Only the account's own tokens are reachable. A delegated token is stored
+   * against the person it speaks as, so it cannot be widened from here.
+   */
+  async updateKnowledgeLimit(
+    orgId: string,
+    serviceAccountId: string,
+    tokenId: string,
+    knowledgeLimit: KnowledgeLimit | null,
+    assertLimitAllowed?: (
+      accountId: string,
+      limit: KnowledgeLimit,
+    ) => Promise<void>,
+  ): Promise<ServiceTokenListItem> {
+    const account = await this.findServiceAccount(orgId, serviceAccountId, {
+      mustBeEnabled: false,
+    });
+    const clientId = serviceTokenClientId(orgId);
+    const app = await getOAuthAppRepository().findByClientId(clientId);
+    if (!app) {
+      throw userRefusal(
+        new NotFoundError('Service token not found'),
+        'not_found',
+      );
+    }
+
+    // What the token could see before, to tell a narrowing from a widening.
+    const before = (
+      await this.oauthTokenService.listAccessTokensForUser(
+        clientId,
+        account.id,
+        SERVICE_TOKEN_LIST_LIMIT,
+      )
+    ).find((listed) => listed.id === tokenId);
+    // Not found comes before the limit is judged, so a token of another
+    // account is 404 whatever the limit names. The listing is complete: an
+    // account holds at most SERVICE_TOKEN_MAX_ACTIVE live tokens.
+    if (!before) {
+      throw userRefusal(
+        new NotFoundError('Service token not found'),
+        'not_found',
+      );
+    }
+    if (knowledgeLimit && assertLimitAllowed) {
+      await assertLimitAllowed(account.id, knowledgeLimit);
+    }
+
+    const t = await this.oauthTokenService.setAccessTokenKnowledgeLimit(
+      tokenId,
+      clientId,
+      account.id,
+      knowledgeLimit,
+    );
+    if (!t) {
+      throw userRefusal(
+        new NotFoundError('Service token not found'),
+        'not_found',
+      );
+    }
+
+    // A token this one was exchanged for (acting as a person) copied its limit
+    // when it was issued, and is stored against that person, so the change
+    // above does not reach it. It lives five minutes, but a narrowing has to
+    // hold now, so the account's delegated tokens are revoked; the integration
+    // exchanges again and gets the new limit. They are not linked to the
+    // service token they came from, so all of the account's go. A widening
+    // leaves them alone: they see no more than they were given.
+    if (!isKnowledgeLimitWithin(before.knowledgeLimit, knowledgeLimit)) {
+      await this.revokeDelegatedTokensForServiceAccount(orgId, account.id);
+    }
+
+    audit('service_account.token.access_change', {
+      target: account.id,
+      targetIsUser: true,
+      key: tokenId,
+      outcome: 'success',
+    });
+    // Items are counted, never named.
+    this.logger.info('Service token knowledge limit changed', {
+      org_id: orgId,
+      service_account_id: account.id,
+      token_id: tokenId,
+      limited: knowledgeLimit !== null,
+      item_count: knowledgeLimitSize(knowledgeLimit),
+    });
+
+    return {
+      id: t.id,
+      name: t.name ?? '(unnamed token)',
+      serviceAccountId: account.id,
+      scopes: t.scopes,
+      createdAt: t.createdAt,
+      expiresAt: t.expiresAt,
+      lastUsedAt: t.lastUsedAt,
+      knowledgeLimit: t.knowledgeLimit,
+    };
   }
 
   /**

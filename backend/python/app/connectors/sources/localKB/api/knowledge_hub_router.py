@@ -14,7 +14,7 @@ from app.api.connection_limit import (
 )
 from app.api.middlewares.auth import connection_limit, is_request_admin, require_scopes
 from app.config.constants.arangodb import ProgressStatus
-from app.config.constants.service import OAuthScopes
+from app.config.constants.service import OAuthScopes, TokenScopes
 from app.connectors.sources.localKB.api.knowledge_hub_models import (
     CountItem,
     CountsInfo,
@@ -233,7 +233,9 @@ def _serialized(result: object) -> object:
         500: {"model": KnowledgeHubErrorResponse},
         503: {"model": KnowledgeHubErrorResponse},
     },
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
+    # An administrator choosing what a service token may see browses as that
+    # service account, through Node, with a short-lived service token.
+    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ, service_scopes=[TokenScopes.KNOWLEDGE_HUB_BROWSE]))],
 )
 async def get_knowledge_hub_root_nodes(
     request: Request,
@@ -295,7 +297,9 @@ async def get_knowledge_hub_root_nodes(
         500: {"model": KnowledgeHubErrorResponse},
         503: {"model": KnowledgeHubErrorResponse},
     },
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
+    # An administrator choosing what a service token may see browses as that
+    # service account, through Node, with a short-lived service token.
+    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ, service_scopes=[TokenScopes.KNOWLEDGE_HUB_BROWSE]))],
 )
 async def get_knowledge_hub_children_nodes(
     request: Request,

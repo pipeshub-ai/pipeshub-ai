@@ -6217,7 +6217,14 @@
         "revokeTitle": "撤销此令牌？",
         "revokeDescription": "「{{name}}」会立即停止工作且无法恢复。仍在使用它的一切都会开始失败。如果您正在轮换，请先创建替代令牌并将集成切换过去。",
         "selectAllScopes": "全选",
-        "clearAllScopes": "全部清除"
+        "clearAllScopes": "全部清除",
+        "knowledgeLimitLaterHint": "之后可以更改，无需替换令牌。",
+        "changeAccess": "更改访问权限",
+        "changeAccessAria": "更改 {{name}} 可见的内容",
+        "accessIntro": "令牌会继续有效，更改从其下一次请求开始生效，因此无需更新任何使用它的内容。",
+        "accessSave": "保存",
+        "accessSavedTitle": "访问权限已更改",
+        "accessErrorTitle": "无法更改访问权限"
       },
       "disableTitle": "停用此服务账号？",
       "disableDescription": "{{name}} 会立即停止工作——包括它已持有的所有令牌，而不只是等到下次登录。在您重新启用之前，使用这些令牌的一切都会持续失败。",
@@ -7612,6 +7619,12 @@
         "remove": "移除限制",
         "removeToSave": "要使用 client_credentials，请在“细粒度权限”标签页中移除知识限制。"
       }
+    },
+    "serviceAccount": {
+      "help": "它只能搜索和读取你在此选择的内容，且永远不会超出服务账号可见的范围。列表显示的是服务账号可见的内容。",
+      "everything": "服务账号可见的全部内容",
+      "everythingHint": "包括它之后获得访问权限的来源。",
+      "canSeeEverything": "可见：服务账号可见的全部内容"
     },
     "appLimited_other": "{{appName}} 只能查看其创建者选择的 {{count}} 个项目，且仅限您可见的部分。"
   },

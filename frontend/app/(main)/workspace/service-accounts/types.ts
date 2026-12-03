@@ -1,3 +1,5 @@
+import type { KnowledgeLimit } from '@/app/components/knowledge-limit';
+
 /**
  * Service accounts and the tokens they hold.
  *
@@ -45,6 +47,8 @@ export interface ServiceToken {
   createdAt: string;
   expiresAt: string;
   lastUsedAt?: string;
+  /** Absent: everything the service account can see. */
+  knowledgeLimit?: KnowledgeLimit;
 }
 
 export interface ServiceTokenListApiResponse {
@@ -75,6 +79,13 @@ export interface CreateServiceTokenPayload {
   /** Required and non-empty: these never default to every scope. */
   scopes: string[];
   expiryDays?: number;
+  /** Absent: everything the service account can see. */
+  knowledgeLimit?: KnowledgeLimit;
+}
+
+/** PATCH /api/v1/service-tokens/:tokenId?serviceAccountId= */
+export interface UpdateServiceTokenKnowledgeLimitApiResponse {
+  token: ServiceToken;
 }
 
 /**

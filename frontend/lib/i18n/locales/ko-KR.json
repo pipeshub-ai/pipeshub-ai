@@ -6217,7 +6217,14 @@
         "revokeTitle": "이 토큰을 취소할까요?",
         "revokeDescription": "\"{{name}}\"은(는) 즉시 작동을 멈추며 되돌릴 수 없습니다. 이를 사용하던 모든 것이 실패하기 시작합니다. 교체 중이라면 먼저 대체 토큰을 만들고 통합을 옮기세요.",
         "selectAllScopes": "모두 선택",
-        "clearAllScopes": "모두 해제"
+        "clearAllScopes": "모두 해제",
+        "knowledgeLimitLaterHint": "토큰을 교체하지 않고 나중에 변경할 수 있습니다.",
+        "changeAccess": "접근 권한 변경",
+        "changeAccessAria": "{{name}}이(가) 볼 수 있는 항목 변경",
+        "accessIntro": "토큰은 계속 작동하며 변경 사항은 다음 요청부터 적용되므로 이 토큰을 사용하는 항목을 업데이트할 필요가 없습니다.",
+        "accessSave": "저장",
+        "accessSavedTitle": "접근 권한이 변경됨",
+        "accessErrorTitle": "접근 권한을 변경할 수 없습니다"
       },
       "disableTitle": "이 서비스 계정을 사용 중지할까요?",
       "disableDescription": "{{name}}은(는) 즉시 작동을 멈춥니다. 다음 로그인 때가 아니라 이미 보유한 모든 토큰이 함께 중지됩니다. 다시 사용 설정할 때까지 그 토큰을 사용하는 모든 것이 실패합니다.",
@@ -7612,6 +7619,12 @@
         "remove": "제한 제거",
         "removeToSave": "client_credentials를 사용하려면 세부 권한 탭에서 지식 제한을 제거하세요."
       }
+    },
+    "serviceAccount": {
+      "help": "여기서 선택한 항목만 검색하고 읽을 수 있으며, 서비스 계정이 볼 수 있는 범위를 넘지 않습니다. 목록에는 서비스 계정이 볼 수 있는 항목이 표시됩니다.",
+      "everything": "서비스 계정이 볼 수 있는 모든 항목",
+      "everythingHint": "나중에 접근 권한을 얻는 소스도 포함됩니다.",
+      "canSeeEverything": "볼 수 있는 항목: 서비스 계정이 볼 수 있는 모든 항목"
     },
     "appLimited_other": "{{appName}}은(는) 작성자가 선택한 {{count}}개 항목 중 회원님이 볼 수 있는 항목만 볼 수 있습니다."
   },

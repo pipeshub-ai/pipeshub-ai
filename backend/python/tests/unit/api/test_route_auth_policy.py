@@ -101,6 +101,9 @@ _SERVICE_TOKEN_ROUTES = {
     ("entity", "POST", "/api/v1/entity/internal/personal-instances/erase"): {"principal:erase"},
     ("entity", "POST", "/api/v1/entity/internal/user-node"): {"entity:user:ensure"},
     ("extraction", "POST", "/api/v1/extract/entities"): {"document:classify"},
+    # Node, for an administrator picking what a service token may see.
+    ("knowledge_hub", "GET", "/api/v1/knowledge-hub/nodes"): {"knowledge_hub:browse"},
+    ("knowledge_hub", "GET", "/api/v1/knowledge-hub/nodes/{parent_type}/{parent_id}"): {"knowledge_hub:browse"},
 }
 
 

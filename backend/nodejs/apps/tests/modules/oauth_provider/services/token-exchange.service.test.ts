@@ -167,6 +167,27 @@ describe('TokenExchangeService', () => {
       expect(opts.actorUserId).to.equal(serviceAccountId);
     });
 
+    it("keeps the service token's limit on the delegated token, so exchanging cannot shed it", async () => {
+      const limit = { apps: ['a'], recordGroups: [], records: [] };
+      const { service, tokens } = makeService({ payload: servicePayload({ knowledgeLimit: limit }) });
+      await service.exchange({
+        subjectToken: 'phsvc_abc',
+        requestedSubject: 'person@example.com',
+      });
+
+      expect(tokens.generateTokens.firstCall.args[7].knowledgeLimit).to.deep.equal(limit);
+    });
+
+    it('leaves the delegated token unlimited when the service token is', async () => {
+      const { service, tokens } = makeService();
+      await service.exchange({
+        subjectToken: 'phsvc_abc',
+        requestedSubject: 'person@example.com',
+      });
+
+      expect(tokens.generateTokens.firstCall.args[7].knowledgeLimit).to.equal(undefined);
+    });
+
     it('gives the token minutes, not days', async () => {
       const { service, tokens } = makeService();
       await service.exchange({

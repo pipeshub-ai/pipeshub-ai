@@ -16,7 +16,7 @@ import {
   SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
   SERVICE_TOKEN_PREFIX,
 } from '../constants/constants';
-import { TokenResponse } from '../types/oauth.types';
+import { KnowledgeLimit, TokenResponse } from '../types/oauth.types';
 import { withoutRetiredScopes } from '../config/scopes.config';
 import { oauthPrincipalKind } from '../utils/principal-kind';
 
@@ -193,6 +193,10 @@ export class TokenExchangeService {
         accessTokenLifetimeOverrideSeconds: DELEGATED_TOKEN_LIFETIME_SECONDS,
         actorUserId: actor.serviceAccountId,
         name: delegatedTokenName(subject.email),
+        // A limited service token must not shed its limit by being exchanged:
+        // the delegated token sees no more than the service token could, and
+        // no more than the person it speaks as.
+        knowledgeLimit: actor.knowledgeLimit,
       },
     );
 
@@ -241,6 +245,7 @@ export class TokenExchangeService {
     orgId: string;
     clientId: string;
     scopes: string[];
+    knowledgeLimit: KnowledgeLimit | undefined;
   }> {
     if (subjectToken.trim() === '') {
       throw new TokenExchangeError(
@@ -368,6 +373,9 @@ export class TokenExchangeService {
       scopes: withoutRetiredScopes(
         payload.scope.split(' ').filter((s) => s !== ''),
       ),
+      // As stored now, not as signed: verifyAccessToken reads a service
+      // token's limit from storage, because an administrator can change it.
+      knowledgeLimit: payload.knowledgeLimit,
     };
   }
 

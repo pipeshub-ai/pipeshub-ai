@@ -93,8 +93,13 @@ describe('TokenScopes', () => {
     expect(TokenScopes.PROJECT_PURGE).to.equal('project:purge');
   });
 
-  it('should have exactly 28 scopes', () => {
-    expect(Object.keys(TokenScopes)).to.have.lengthOf(28);
+  it('should have KNOWLEDGE_HUB_BROWSE as "knowledge_hub:browse"', () => {
+    // The Python services admit it on the knowledge hub's browse routes only.
+    expect(TokenScopes.KNOWLEDGE_HUB_BROWSE).to.equal('knowledge_hub:browse');
+  });
+
+  it('should have exactly 29 scopes', () => {
+    expect(Object.keys(TokenScopes)).to.have.lengthOf(29);
   });
 
   it('should contain only the expected keys', () => {
@@ -127,6 +132,7 @@ describe('TokenScopes', () => {
       'CONVERSATION_ATTACHMENT_REFS',
       'CONVERSATION_PURGE',
       'PROJECT_PURGE',
+      'KNOWLEDGE_HUB_BROWSE',
     ];
     expect(Object.keys(TokenScopes)).to.have.members(expectedKeys);
   });
@@ -177,6 +183,7 @@ describe('isUserActionScope', () => {
       TokenScopes.CONVERSATION_ATTACHMENT_REFS,
       TokenScopes.CONVERSATION_PURGE,
       TokenScopes.PROJECT_PURGE,
+      TokenScopes.KNOWLEDGE_HUB_BROWSE,
       'not:a:scope',
     ].forEach((scope) => expect(isUserActionScope(scope)).to.be.false);
   });

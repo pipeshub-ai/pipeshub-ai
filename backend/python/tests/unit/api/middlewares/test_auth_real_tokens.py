@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from app.api.middlewares import auth as auth_module
 from app.api.middlewares.auth import (
     authMiddleware,
+    connection_limit,
     deny_service_tokens,
     require_scopes,
     require_service_token,
@@ -76,6 +77,22 @@ def _build_app() -> FastAPI:
     )
     async def slack_chat_route() -> dict:
         return {"ok": True}
+
+    # Shaped like the knowledge hub's browse routes.
+    @app.get(
+        "/hub",
+        dependencies=[
+            Depends(
+                require_scopes(
+                    OAuthScopes.KB_READ,
+                    service_scopes=(TokenScopes.KNOWLEDGE_HUB_BROWSE,),
+                )
+            )
+        ],
+    )
+    async def hub_route(request: Request) -> dict:
+        user = request.state.user
+        return {"userId": user.get("userId"), "role": user.get("role"), "limit": connection_limit(user)}
 
     @app.get("/internal")
     async def internal_route(
@@ -228,3 +245,41 @@ def test_unsigned_token_is_rejected(client):
 
 def test_missing_authorization_header_is_rejected(client):
     assert client.get("/user").status_code == 401
+
+
+def test_knowledge_hub_browse_token_lists_as_the_account_it_names(client: TestClient) -> None:
+    """Node browses as a service account for an administrator picking a token's
+    limit: the listing is the account's, with no limit and no admin rights,
+    whatever else the token claims."""
+    token = _sign(
+        {
+            "userId": "svc-account-1",
+            "orgId": "org-1",
+            "scopes": ["knowledge_hub:browse"],
+            "role": "admin",
+            "knowledgeLimit": {"apps": ["a"], "recordGroups": [], "records": []},
+        },
+        SCOPED_SECRET,
+    )
+    response = client.get("/hub", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200
+    assert response.json() == {"userId": "svc-account-1", "role": "member", "limit": None}
+
+
+def test_knowledge_hub_browse_token_reaches_nothing_else(client: TestClient) -> None:
+    token = _sign({**_USER_CLAIMS, "scopes": ["knowledge_hub:browse"]}, SCOPED_SECRET)
+    assert _status(client, "/user", token) == 403
+    assert _status(client, "/open", token) == 403
+    assert _status(client, "/slack-chat", token) == 403
+    assert _status(client, "/internal", token) == 403
+
+
+def test_other_service_tokens_cannot_browse_the_knowledge_hub(client: TestClient) -> None:
+    for scope in ("conversation:create", "fetch:config", "conversation:permissions"):
+        token = _sign({**_USER_CLAIMS, "scopes": [scope]}, SCOPED_SECRET)
+        assert _status(client, "/hub", token) == 403, scope
+
+
+def test_knowledge_hub_browse_scope_from_a_user_held_key_is_rejected(client: TestClient) -> None:
+    token = _sign({**_USER_CLAIMS, "scopes": ["knowledge_hub:browse"]}, _node_user_action_secret(SCOPED_SECRET))
+    assert _status(client, "/hub", token) == 401

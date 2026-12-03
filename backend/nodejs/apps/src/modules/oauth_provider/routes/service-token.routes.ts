@@ -14,7 +14,15 @@ import {
   createServiceTokenSchema,
   listServiceTokensQuerySchema,
   revokeServiceTokenSchema,
+  updateServiceTokenKnowledgeLimitSchema,
+  browseKnowledgeHubAsSchema,
+  browseKnowledgeHubChildrenAsSchema,
 } from '../validators/service-token.validators';
+import { getKnowledgeHubNodes } from '../../knowledge_base/controllers/kb_controllers';
+import {
+  browseTokenMinter,
+  unreachableLimitIdsVia,
+} from '../utils/knowledge-limit-reach';
 
 export function createServiceTokenRouter(container: Container): Router {
   const router = Router();
@@ -45,6 +53,15 @@ export function createServiceTokenRouter(container: Container): Router {
   // reach than the PAT itself has.
   router.use(userAdminCheck);
 
+  // Browsing as a service account, with a two-minute token that only the
+  // knowledge hub's browse routes take: how an administrator picks what a
+  // token may see, and how a saved pick is held to the account's view.
+  const mintBrowseToken = browseTokenMinter(appConfig);
+  const findUnreachable = unreachableLimitIdsVia(
+    appConfig.connectorBackend,
+    mintBrowseToken,
+  );
+
   router.get(
     '/',
     requireScopes(OAuthScopeNames.USER_READ),
@@ -59,13 +76,46 @@ export function createServiceTokenRouter(container: Container): Router {
     requireSessionAuth,
     requireScopes(OAuthScopeNames.USER_INVITE),
     ValidationMiddleware.validate(createServiceTokenSchema),
-    (req, res, next) => controller.createToken(req, res, next),
+    (req, res, next) => controller.createToken(req, res, next, findUnreachable),
   );
 
   router.get(
     '/scopes',
     requireScopes(OAuthScopeNames.USER_READ),
     (req, res, next) => controller.listScopes(req, res, next),
+  );
+
+  // Picking what a token may see, from what its service account can see: the
+  // knowledge hub's browse routes, answered as the account. In person only,
+  // since it shows an administrator the account's view.
+  const browse = getKnowledgeHubNodes(appConfig);
+  router.get(
+    '/knowledge-hub/nodes',
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.USER_READ),
+    ValidationMiddleware.validate(browseKnowledgeHubAsSchema),
+    (req, res, next) =>
+      controller.browseKnowledgeHubAs(req, res, next, mintBrowseToken, browse),
+  );
+  router.get(
+    '/knowledge-hub/nodes/:parentType/:parentId',
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.USER_READ),
+    ValidationMiddleware.validate(browseKnowledgeHubChildrenAsSchema),
+    (req, res, next) =>
+      controller.browseKnowledgeHubAs(req, res, next, mintBrowseToken, browse),
+  );
+
+  // Changing what a token can see may widen it, which is granting access the
+  // same way minting is, so it takes the minting scope, and an interactive
+  // session so that no token can widen another.
+  router.patch(
+    '/:tokenId',
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.USER_INVITE),
+    ValidationMiddleware.validate(updateServiceTokenKnowledgeLimitSchema),
+    (req, res, next) =>
+      controller.updateKnowledgeLimit(req, res, next, findUnreachable),
   );
 
   router.delete(

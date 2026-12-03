@@ -6167,7 +6167,14 @@
         "revokeTitle": "Dieses Token widerrufen?",
         "revokeDescription": "„{{name}}“ funktioniert sofort nicht mehr und kann nicht wiederhergestellt werden. Alles, was es noch verwendet, schlägt anschließend fehl. Wenn Sie rotieren, erstellen Sie zuerst den Ersatz und stellen Sie die Integration darauf um.",
         "selectAllScopes": "Alle auswählen",
-        "clearAllScopes": "Auswahl aufheben"
+        "clearAllScopes": "Auswahl aufheben",
+        "knowledgeLimitLaterHint": "Sie können dies später ändern, ohne das Token zu ersetzen.",
+        "changeAccess": "Zugriff ändern",
+        "changeAccessAria": "Ändern, was {{name}} sehen kann",
+        "accessIntro": "Das Token funktioniert weiter, und die Änderung gilt ab seiner nächsten Anfrage. Sie müssen also nichts aktualisieren, das es verwendet.",
+        "accessSave": "Speichern",
+        "accessSavedTitle": "Zugriff geändert",
+        "accessErrorTitle": "Zugriff konnte nicht geändert werden"
       },
       "disableTitle": "Dieses Dienstkonto deaktivieren?",
       "disableDescription": "{{name}} funktioniert sofort nicht mehr – einschließlich aller bereits vorhandenen Tokens, nicht erst bei der nächsten Anmeldung. Alles, was eines dieser Tokens verwendet, schlägt fehl, bis Sie das Konto wieder aktivieren.",
@@ -7574,6 +7581,12 @@
         "remove": "Beschränkung entfernen",
         "removeToSave": "Entfernen Sie die Wissensbeschränkung auf dem Tab „Granulare Berechtigungen“, um client_credentials zu verwenden."
       }
+    },
+    "serviceAccount": {
+      "help": "Es kann nur durchsuchen und lesen, was Sie hier auswählen, und nie mehr, als das Dienstkonto sehen kann. Die Liste zeigt, was das Dienstkonto sehen kann.",
+      "everything": "Alles, was das Dienstkonto sehen kann",
+      "everythingHint": "Einschließlich Quellen, auf die es später Zugriff erhält.",
+      "canSeeEverything": "Kann sehen: alles, was das Dienstkonto sehen kann"
     },
     "appLimited_one": "{{appName}} kann nur {{count}} vom Ersteller ausgewähltes Element sehen, und nur, wenn Sie es sehen können.",
     "appLimited_other": "{{appName}} kann nur {{count}} vom Ersteller ausgewählte Elemente sehen, und nur die, die Sie sehen können."

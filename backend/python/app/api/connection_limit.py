@@ -1,5 +1,6 @@
-"""Keeps a connected app (an OAuth app or a personal access token) to what its
-user let it see, on the routes that reach a node by id or list nodes."""
+"""Keeps a connected app (an OAuth app, a personal access token or a service
+token) to what it was allowed to see, on the routes that reach a node by id or
+list nodes."""
 
 from collections.abc import Awaitable, Iterable, Sequence
 from typing import Any, TypeVar

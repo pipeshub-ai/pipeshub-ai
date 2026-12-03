@@ -46,6 +46,7 @@ class TestAcceptedServiceScopes:
                 # Node user and org deletion (C-14): the principal's personal toolset and MCP instances.
                 "principal:erase",
                 "entity:user:ensure",
+                "knowledge_hub:browse",
             }
         )
 

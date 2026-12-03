@@ -3,8 +3,9 @@
  * chat store. At session end both are forgotten, so the next person (maybe
  * sharing the same collections) looks the places up again.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import React from 'react';
+import { act, cleanup, renderHook } from '@testing-library/react';
 
 const hub = vi.hoisted(() => ({ getNodeChildren: vi.fn() }));
 vi.mock('@/app/(main)/knowledge-base/api', async (importOriginal) => ({
@@ -14,8 +15,13 @@ vi.mock('@/app/(main)/knowledge-base/api', async (importOriginal) => ({
 
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { useNodePlaces } from '../knowledge-tree';
+import { useChatStore } from '@/chat/store';
+import { KnowledgeHubViewerContext } from '@/app/(main)/knowledge-base/knowledge-hub-viewer';
 
 const node = [{ id: 'folder-1', nodeType: 'folder' }];
+
+// A hook left mounted by an earlier test would ask again once the session cache is cleared.
+afterEach(cleanup);
 
 beforeEach(() => {
   clearSessionCache();
@@ -44,5 +50,41 @@ describe('node places at session end', () => {
     await act(async () => {});
 
     expect(hub.getNodeChildren).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('node places while browsing as a service account', () => {
+  const asAccount = ({ children }: { children: React.ReactNode }) => (
+    <KnowledgeHubViewerContext.Provider value="svc-1">{children}</KnowledgeHubViewerContext.Provider>
+  );
+
+  it('looks the place up as the account, even when it was already asked as yourself', async () => {
+    // An answer that places nothing, so nothing is cached or retried.
+    hub.getNodeChildren.mockResolvedValue({ breadcrumbs: [] });
+    renderHook(() => useNodePlaces([{ id: 'folder-9', nodeType: 'folder' }]));
+    await act(async () => {});
+    renderHook(() => useNodePlaces([{ id: 'folder-9', nodeType: 'folder' }]), { wrapper: asAccount });
+    await act(async () => {});
+
+    expect(hub.getNodeChildren).toHaveBeenCalledTimes(2);
+    expect(hub.getNodeChildren.mock.lastCall?.[2]).toMatchObject({ asServiceAccount: 'svc-1' });
+  });
+
+  it("does not mark a node the account cannot open as one you cannot open", async () => {
+    // The mark is kept with the chat store, which your own chat reads.
+    hub.getNodeChildren.mockRejectedValue({ statusCode: 404 });
+    renderHook(() => useNodePlaces([{ id: 'folder-404', nodeType: 'folder' }]), { wrapper: asAccount });
+    await act(async () => {});
+
+    expect(hub.getNodeChildren).toHaveBeenCalledTimes(1);
+    expect(useChatStore.getState().collectionMetaCache['folder-404']?.unavailable).toBeUndefined();
+  });
+
+  it('still marks one you cannot open yourself', async () => {
+    hub.getNodeChildren.mockRejectedValue({ statusCode: 404 });
+    renderHook(() => useNodePlaces([{ id: 'folder-405', nodeType: 'folder' }]));
+    await act(async () => {});
+
+    expect(useChatStore.getState().collectionMetaCache['folder-405']?.unavailable).toBe(true);
   });
 });

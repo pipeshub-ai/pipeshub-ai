@@ -51,6 +51,7 @@ function makeService(overrides: { mcpScopes?: string[] } = {}) {
     revokeAllTokensForApp: sinon.stub().resolves(),
     countActiveAccessTokensForUser: sinon.stub().resolves(0),
     revokeDelegatedTokensForActor: sinon.stub().resolves(0),
+    setAccessTokenKnowledgeLimit: sinon.stub().resolves(null),
   };
   const scopeValidator = { validateScopesForApp: sinon.stub() };
   const delegations = {
@@ -222,6 +223,281 @@ describe('ServiceTokenService', () => {
         expect(
           tokens.generateTokens.lastCall.args[7].accessTokenLifetimeOverrideSeconds,
         ).to.equal(days * 86400);
+      }
+    });
+  });
+
+  describe('what a token can see', () => {
+    const limit = { apps: ['3f1c2a4e-9b7d-4c1a-8e2f-5a6b7c8d9e0f'], recordGroups: [], records: [] };
+
+    beforeEach(() => {
+      stubServiceAccount({ fullName: 'Nightly sync', isDisabled: false });
+      sinon.stub(OAuthApp, 'findOne').resolves({ clientId: 'x' } as any);
+    });
+
+    it('mints a limited token with the limit it was given, and returns it', async () => {
+      const { service, tokens } = makeService();
+      const token = await service.createToken(orgId, adminId, {
+        serviceAccountId: accountId,
+        name: 'nightly',
+        scopes: ['kb:read'],
+        knowledgeLimit: limit,
+      });
+
+      expect(tokens.generateTokens.firstCall.args[7].knowledgeLimit).to.deep.equal(limit);
+      expect(token.knowledgeLimit).to.deep.equal(limit);
+    });
+
+    it('mints an unlimited token when no limit is given, as before', async () => {
+      const { service, tokens } = makeService();
+      const token = await service.createToken(orgId, adminId, {
+        serviceAccountId: accountId,
+        name: 'nightly',
+        scopes: ['kb:read'],
+      });
+
+      expect(tokens.generateTokens.firstCall.args[7].knowledgeLimit).to.equal(undefined);
+      expect(token.knowledgeLimit).to.equal(undefined);
+    });
+
+    it('lists each token with its limit', async () => {
+      const { service, tokens } = makeService();
+      tokens.listAccessTokensForUser.resolves([
+        { id: 't1', name: 'limited', scopes: ['kb:read'], createdAt: new Date(), expiresAt: new Date(), knowledgeLimit: limit },
+        { id: 't2', name: 'open', scopes: ['kb:read'], createdAt: new Date(), expiresAt: new Date() },
+      ]);
+
+      const list = await service.listTokens(orgId, accountId);
+
+      expect(list[0].knowledgeLimit).to.deep.equal(limit);
+      expect(list[1].knowledgeLimit).to.equal(undefined);
+    });
+
+    it("changes a token's limit in place, on the service-token client and the account's own tokens only", async () => {
+      const { service, tokens } = makeService();
+      tokens.listAccessTokensForUser.resolves([
+        { id: 't1', name: 'nightly', scopes: ['kb:read'], createdAt: new Date(), expiresAt: new Date() },
+      ]);
+      tokens.setAccessTokenKnowledgeLimit.resolves({
+        id: 't1', name: 'nightly', scopes: ['kb:read'], createdAt: new Date(), expiresAt: new Date(), knowledgeLimit: limit,
+      });
+
+      const token = await service.updateKnowledgeLimit(orgId, accountId, 't1', limit);
+
+      // Keyed by the account, so a delegated token (stored against the person
+      // it speaks as) can never be reached from here.
+      expect(tokens.setAccessTokenKnowledgeLimit.firstCall.args).to.deep.equal([
+        't1', `svc-system:${orgId}`, accountId, limit,
+      ]);
+      expect(token).to.include({ id: 't1', serviceAccountId: accountId });
+      expect(token.knowledgeLimit).to.deep.equal(limit);
+    });
+
+    it('lifts the limit with null', async () => {
+      const { service, tokens } = makeService();
+      tokens.listAccessTokensForUser.resolves([
+        { id: 't1', name: 'nightly', scopes: ['kb:read'], createdAt: new Date(), expiresAt: new Date() },
+      ]);
+      tokens.setAccessTokenKnowledgeLimit.resolves({
+        id: 't1', name: 'nightly', scopes: ['kb:read'], createdAt: new Date(), expiresAt: new Date(),
+      });
+
+      const token = await service.updateKnowledgeLimit(orgId, accountId, 't1', null);
+
+      expect(tokens.setAccessTokenKnowledgeLimit.firstCall.args[3]).to.equal(null);
+      expect(token.knowledgeLimit).to.equal(undefined);
+    });
+
+    describe('a token that is not one of the account\'s live tokens', () => {
+      it('is not found before the limit is checked, and nothing is saved', async () => {
+        const { service, tokens } = makeService();
+        tokens.listAccessTokensForUser.resolves([
+          { id: 't2', name: 'other', scopes: ['kb:read'], createdAt: new Date(), expiresAt: new Date() },
+        ]);
+        const assertAllowed = sinon.stub().rejects(new Error('limit refused'));
+
+        let caught: unknown;
+        try {
+          await service.updateKnowledgeLimit(orgId, accountId, 't1', limit, assertAllowed);
+        } catch (err) {
+          caught = err;
+        }
+
+        expect(caught).to.have.property('statusCode', 404);
+        expect(assertAllowed.called).to.equal(false);
+        expect(tokens.setAccessTokenKnowledgeLimit.called).to.equal(false);
+      });
+
+      it("checks the limit as the account once the token is found, before saving", async () => {
+        const { service, tokens } = makeService();
+        tokens.listAccessTokensForUser.resolves([
+          { id: 't1', name: 'nightly', scopes: ['kb:read'], createdAt: new Date(), expiresAt: new Date() },
+        ]);
+        tokens.setAccessTokenKnowledgeLimit.resolves({
+          id: 't1', name: 'nightly', scopes: ['kb:read'], createdAt: new Date(), expiresAt: new Date(), knowledgeLimit: limit,
+        });
+        const assertAllowed = sinon.stub().resolves();
+
+        await service.updateKnowledgeLimit(orgId, accountId, 't1', limit, assertAllowed);
+
+        expect(assertAllowed.calledOnceWithExactly(accountId, limit)).to.equal(true);
+        expect(assertAllowed.calledBefore(tokens.setAccessTokenKnowledgeLimit)).to.equal(true);
+      });
+
+      it('does not check a lifted limit', async () => {
+        const { service, tokens } = makeService();
+        tokens.listAccessTokensForUser.resolves([
+          { id: 't1', name: 'nightly', scopes: ['kb:read'], createdAt: new Date(), expiresAt: new Date() },
+        ]);
+        tokens.setAccessTokenKnowledgeLimit.resolves({
+          id: 't1', name: 'nightly', scopes: ['kb:read'], createdAt: new Date(), expiresAt: new Date(),
+        });
+        const assertAllowed = sinon.stub().resolves();
+
+        await service.updateKnowledgeLimit(orgId, accountId, 't1', null, assertAllowed);
+
+        expect(assertAllowed.called).to.equal(false);
+      });
+    });
+
+    describe('tokens it was exchanged for', () => {
+      const other = { apps: ['8a7b6c5d-4e3f-4a1b-9c8d-7e6f5a4b3c2d'], recordGroups: [], records: [] };
+      const listed = (knowledgeLimit?: typeof limit) => [
+        { id: 't1', name: 'nightly', scopes: ['kb:read'], createdAt: new Date(), expiresAt: new Date(), ...(knowledgeLimit ? { knowledgeLimit } : {}) },
+      ];
+      const saved = (knowledgeLimit: typeof limit | null) => ({
+        id: 't1', name: 'nightly', scopes: ['kb:read'], createdAt: new Date(), expiresAt: new Date(),
+        ...(knowledgeLimit ? { knowledgeLimit } : {}),
+      });
+
+      // A delegated token copied the limit when it was issued and is stored
+      // against the person it acts as, so only revoking it makes a narrowing
+      // hold before it expires.
+      it('revokes them when a token that could see everything is limited', async () => {
+        const { service, tokens } = makeService();
+        tokens.listAccessTokensForUser.resolves(listed());
+        tokens.setAccessTokenKnowledgeLimit.resolves(saved(limit));
+
+        await service.updateKnowledgeLimit(orgId, accountId, 't1', limit);
+
+        expect(tokens.revokeDelegatedTokensForActor.calledOnceWithExactly(accountId)).to.equal(true);
+      });
+
+      it('revokes them when a limit is swapped for one that is not wider', async () => {
+        const { service, tokens } = makeService();
+        tokens.listAccessTokensForUser.resolves(listed(limit));
+        tokens.setAccessTokenKnowledgeLimit.resolves(saved(other));
+
+        await service.updateKnowledgeLimit(orgId, accountId, 't1', other);
+
+        expect(tokens.revokeDelegatedTokensForActor.calledOnce).to.equal(true);
+      });
+
+      it('leaves them alone when the limit is lifted, since they see no more than before', async () => {
+        const { service, tokens } = makeService();
+        tokens.listAccessTokensForUser.resolves(listed(limit));
+        tokens.setAccessTokenKnowledgeLimit.resolves(saved(null));
+
+        await service.updateKnowledgeLimit(orgId, accountId, 't1', null);
+
+        expect(tokens.revokeDelegatedTokensForActor.called).to.equal(false);
+      });
+
+      it('leaves them alone when the limit only gains items', async () => {
+        const { service, tokens } = makeService();
+        const wider = { ...limit, apps: [...limit.apps, ...other.apps] };
+        tokens.listAccessTokensForUser.resolves(listed(limit));
+        tokens.setAccessTokenKnowledgeLimit.resolves(saved(wider));
+
+        await service.updateKnowledgeLimit(orgId, accountId, 't1', wider);
+
+        expect(tokens.revokeDelegatedTokensForActor.called).to.equal(false);
+      });
+
+      it('revokes nothing when the token is not found', async () => {
+        const { service, tokens } = makeService();
+        try {
+          await service.updateKnowledgeLimit(orgId, accountId, 't-unknown', limit);
+          expect.fail('expected an unknown token to be refused');
+        } catch (error) {
+          expect((error as Error).message).to.equal('Service token not found');
+        }
+        expect(tokens.revokeDelegatedTokensForActor.called).to.equal(false);
+      });
+    });
+
+    it('answers not found for a token the account does not hold, or one revoked or expired', async () => {
+      const { service } = makeService();
+      try {
+        await service.updateKnowledgeLimit(orgId, accountId, 't-unknown', limit);
+        expect.fail('expected an unknown token to be refused');
+      } catch (error) {
+        expect((error as Error).message).to.equal('Service token not found');
+      }
+    });
+  });
+
+  describe('changing what a token can see, on accounts that are not live', () => {
+    const limit = { apps: ['3f1c2a4e-9b7d-4c1a-8e2f-5a6b7c8d9e0f'], recordGroups: [], records: [] };
+
+    it('works while the account is disabled, like revoking', async () => {
+      stubServiceAccount({ fullName: 'Old job', isDisabled: true });
+      sinon.stub(OAuthApp, 'findOne').resolves({ clientId: 'x' } as any);
+      const { service, tokens } = makeService();
+      tokens.listAccessTokensForUser.resolves([
+        { id: 't1', name: 'nightly', scopes: ['kb:read'], createdAt: new Date(), expiresAt: new Date() },
+      ]);
+      tokens.setAccessTokenKnowledgeLimit.resolves({
+        id: 't1', name: 'nightly', scopes: ['kb:read'], createdAt: new Date(), expiresAt: new Date(), knowledgeLimit: limit,
+      });
+
+      const token = await service.updateKnowledgeLimit(orgId, accountId, 't1', limit);
+
+      expect(token.knowledgeLimit).to.deep.equal(limit);
+    });
+
+    it('will not touch the tokens of a colleague passed as the account', async () => {
+      // findOne is asked for a service account; a person is not one.
+      stubServiceAccount(null);
+      sinon.stub(OAuthApp, 'findOne').resolves({ clientId: 'x' } as any);
+      const { service, tokens } = makeService();
+
+      try {
+        await service.updateKnowledgeLimit(orgId, accountId, 't1', null);
+        expect.fail('expected a non-service account to be refused');
+      } catch (error) {
+        expect((error as Error).message).to.equal('Service account not found');
+      }
+      expect(tokens.setAccessTokenKnowledgeLimit.called).to.equal(false);
+    });
+  });
+
+  describe('browsing the knowledge hub as an account', () => {
+    it('names the account when it is one of the org\'s service accounts, even disabled', async () => {
+      stubServiceAccount({ fullName: 'Old job', isDisabled: true });
+      const { service } = makeService();
+
+      expect(await service.findAccountToBrowseAs(orgId, accountId)).to.equal(accountId);
+    });
+
+    it('refuses anyone who is not a service account', async () => {
+      stubServiceAccount(null);
+      const { service } = makeService();
+      try {
+        await service.findAccountToBrowseAs(orgId, accountId);
+        expect.fail('expected a person to be refused');
+      } catch (error) {
+        expect((error as Error).message).to.equal('Service account not found');
+      }
+    });
+
+    it('refuses an id that is not one', async () => {
+      const { service } = makeService();
+      try {
+        await service.findAccountToBrowseAs(orgId, 'not-an-id');
+        expect.fail('expected a malformed id to be refused');
+      } catch (error) {
+        expect((error as Error).message).to.equal('Service account not found');
       }
     });
   });

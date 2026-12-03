@@ -15,6 +15,15 @@ import {
 import { useTranslation } from 'react-i18next';
 import type { CheckedState } from '@radix-ui/react-checkbox';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import {
+  KnowledgeLimitChoice,
+  KnowledgeLimitSummary,
+  isKnowledgeLimitValid,
+  knowledgeLimitForApi,
+  sameKnowledgeLimit,
+  selectionFromLimit,
+  type KnowledgeLimitValue,
+} from '@/app/components/knowledge-limit';
 import { ConfirmationDialog, FormField, FormFieldTextField, WorkspaceRightPanel } from '../../components';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
@@ -43,6 +52,13 @@ function parseCustomDays(value: string): number | null {
   const days = Number(value.trim());
   return days >= 1 && days <= MAX_EXPIRY_DAYS ? days : null;
 }
+
+const LIMIT_CARD: React.CSSProperties = {
+  backgroundColor: 'var(--olive-2)',
+  border: '1px solid var(--olive-3)',
+  borderRadius: 'var(--radius-2)',
+  padding: 'var(--space-3)',
+};
 
 const CREDENTIAL_MONO: React.CSSProperties = {
   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
@@ -104,6 +120,12 @@ export function ServiceAccountTokensPanel({
   const [copied, setCopied] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ServiceToken | null>(null);
   const [isRevoking, setIsRevoking] = useState(false);
+  // What a new token can see: null for everything the account can.
+  const [knowledgeLimit, setKnowledgeLimit] = useState<KnowledgeLimitValue>(null);
+  // The token whose access is being changed, and the choice being made for it.
+  const [accessTargetId, setAccessTargetId] = useState<string | null>(null);
+  const [accessValue, setAccessValue] = useState<KnowledgeLimitValue>(null);
+  const [isSavingAccess, setIsSavingAccess] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!account) return;
@@ -132,6 +154,8 @@ export function ServiceAccountTokensPanel({
       setCustomDays('');
       setCopied(false);
       setRevokeTarget(null);
+      setKnowledgeLimit(null);
+      setAccessTargetId(null);
       return;
     }
     void refresh();
@@ -156,18 +180,58 @@ export function ServiceAccountTokensPanel({
         name: tokenName.trim(),
         scopes: selectedScopes,
         expiryDays,
+        knowledgeLimit: knowledgeLimitForApi(knowledgeLimit),
       });
       setIssuedToken(result.token.accessToken);
       setShowMintForm(false);
       setTokenName('');
       setSelectedScopes([]);
+      setKnowledgeLimit(null);
       void refresh();
     } catch (err: unknown) {
       toastApiFailure(err, t('workspace.serviceAccounts.tokens.mintErrorTitle'));
     } finally {
       setIsMinting(false);
     }
-  }, [account, tokenName, selectedScopes, expiryDays, refresh, addToast, t]);
+  }, [account, tokenName, selectedScopes, expiryDays, knowledgeLimit, refresh, addToast, t]);
+
+  const accessTarget = useMemo(
+    () => tokens.find((token) => token.id === accessTargetId) ?? null,
+    [tokens, accessTargetId]
+  );
+  const accessChanged =
+    accessTarget !== null &&
+    !sameKnowledgeLimit(knowledgeLimitForApi(accessValue), accessTarget.knowledgeLimit);
+
+  const openAccess = useCallback((token: ServiceToken) => {
+    setAccessTargetId(token.id);
+    setAccessValue(selectionFromLimit(token.knowledgeLimit));
+  }, []);
+
+  const handleSaveAccess = useCallback(async () => {
+    if (!account || !accessTarget) return;
+    setIsSavingAccess(true);
+    try {
+      const { token: updated } = await ServiceTokensApi.updateKnowledgeLimit(
+        accessTarget.id,
+        account.id,
+        knowledgeLimitForApi(accessValue) ?? null
+      );
+      setTokens((current) => current.map((token) => (token.id === updated.id ? updated : token)));
+      setAccessTargetId(null);
+      addToast({
+        variant: 'success',
+        title: t('workspace.serviceAccounts.tokens.accessSavedTitle'),
+        duration: 3000,
+      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.serviceAccounts.tokens.accessErrorTitle'));
+      // The change may have landed; show the tokens as the server has them.
+      void refresh();
+    } finally {
+      setIsSavingAccess(false);
+    }
+  }, [account, accessTarget, accessValue, addToast, refresh, t]);
 
   const handleRevoke = useCallback(
     async (token: ServiceToken) => {
@@ -254,7 +318,10 @@ export function ServiceAccountTokensPanel({
   }, [availableScopeNames]);
 
   const canMint =
-    tokenName.trim().length > 0 && selectedScopes.length > 0 && expiryDays !== null;
+    tokenName.trim().length > 0 &&
+    selectedScopes.length > 0 &&
+    expiryDays !== null &&
+    isKnowledgeLimitValid(knowledgeLimit);
   const customDaysInvalid = expiryChoice === 'custom' && customDays.trim() !== '' && expiryDays === null;
   const customDaysMessageId = useId();
 
@@ -515,6 +582,19 @@ export function ServiceAccountTokensPanel({
               )}
             </FormField>
 
+            <Box style={LIMIT_CARD}>
+              <KnowledgeLimitChoice
+                appName={t('knowledgeLimit.thisToken')}
+                value={knowledgeLimit}
+                onChange={setKnowledgeLimit}
+                idPrefix="service-token"
+                serviceAccountId={account?.id}
+              />
+              <Text as="p" size="1" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-3)' }}>
+                {t('workspace.serviceAccounts.tokens.knowledgeLimitLaterHint')}
+              </Text>
+            </Box>
+
             <Flex gap="2" justify="end">
               <Button
                 size="2"
@@ -558,11 +638,11 @@ export function ServiceAccountTokensPanel({
             const remaining = daysUntil(token.expiresAt);
             const soon = remaining <= EXPIRING_SOON_DAYS;
             const lastUsed = formatDate(token.lastUsedAt, i18n.language);
+            const editingAccess = accessTargetId === token.id;
             return (
               <Flex
                 key={token.id}
-                align="center"
-                justify="between"
+                direction="column"
                 gap="3"
                 style={{
                   border: '1px solid var(--olive-3)',
@@ -570,6 +650,7 @@ export function ServiceAccountTokensPanel({
                   padding: 'var(--space-3)',
                 }}
               >
+              <Flex align="center" justify="between" gap="3">
                 <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
                   <Flex align="center" gap="2">
                     <Text size="2" weight="medium">
@@ -597,17 +678,67 @@ export function ServiceAccountTokensPanel({
                       date: formatDate(token.expiresAt, i18n.language) ?? '',
                     })}
                   </Text>
+                  <KnowledgeLimitSummary limit={token.knowledgeLimit} forServiceAccount />
                 </Flex>
-                <IconButton
-                  size="2"
-                  variant="ghost"
-                  color="red"
-                  style={{ cursor: 'pointer' }}
-                  aria-label={t('workspace.serviceAccounts.tokens.revoke')}
-                  onClick={() => setRevokeTarget(token)}
-                >
-                  <MaterialIcon name="delete" size={16} />
-                </IconButton>
+                <Flex align="center" gap="3" style={{ flexShrink: 0 }}>
+                  <IconButton
+                    size="2"
+                    variant="ghost"
+                    color="gray"
+                    style={{ cursor: 'pointer' }}
+                    aria-label={t('workspace.serviceAccounts.tokens.changeAccessAria', { name: token.name })}
+                    aria-expanded={editingAccess}
+                    title={t('workspace.serviceAccounts.tokens.changeAccess')}
+                    onClick={() => (editingAccess ? setAccessTargetId(null) : openAccess(token))}
+                  >
+                    <MaterialIcon name="tune" size={16} />
+                  </IconButton>
+                  <IconButton
+                    size="2"
+                    variant="ghost"
+                    color="red"
+                    style={{ cursor: 'pointer' }}
+                    aria-label={t('workspace.serviceAccounts.tokens.revoke')}
+                    onClick={() => setRevokeTarget(token)}
+                  >
+                    <MaterialIcon name="delete" size={16} />
+                  </IconButton>
+                </Flex>
+              </Flex>
+              {editingAccess && (
+                <Flex direction="column" gap="3" style={LIMIT_CARD}>
+                  <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                    {t('workspace.serviceAccounts.tokens.accessIntro')}
+                  </Text>
+                  <KnowledgeLimitChoice
+                    key={token.id}
+                    appName={token.name}
+                    value={accessValue}
+                    onChange={setAccessValue}
+                    idPrefix={`service-token-access-${token.id}`}
+                    serviceAccountId={account?.id}
+                  />
+                  <Flex gap="2" justify="end">
+                    <Button
+                      size="2"
+                      variant="soft"
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => setAccessTargetId(null)}
+                    >
+                      {t('common.cancel')}
+                    </Button>
+                    <Button
+                      size="2"
+                      style={{ cursor: 'pointer' }}
+                      disabled={!accessChanged || !isKnowledgeLimitValid(accessValue)}
+                      loading={isSavingAccess}
+                      onClick={() => void handleSaveAccess()}
+                    >
+                      {t('workspace.serviceAccounts.tokens.accessSave')}
+                    </Button>
+                  </Flex>
+                </Flex>
+              )}
               </Flex>
             );
           })}

@@ -22,6 +22,7 @@ vi.mock('@/chat/hooks/use-main-chat-connector-default-hint', () => ({
 }));
 
 import { CollectionsTab } from '../chat-panel/expansion-panels/connectors-collections/collections-tab';
+import { KnowledgeHubViewerContext } from '@/app/(main)/knowledge-base/knowledge-hub-viewer';
 
 const EMPTY: ChatKnowledgeFilters = { apps: [], kb: [] };
 
@@ -468,5 +469,38 @@ describe('Picker tree — collections and connectors tabs', () => {
     answerConnectors({ knowledgeBases: [root('jira', 'Jira', true, 'CONNECTOR')], nextCursor: null });
     await waitFor(() => expect(screen.queryByText('Jira')).toBeNull());
     expect(screen.getByText('GS-Alpha')).toBeTruthy();
+  });
+});
+
+describe('Picker tree — browsing as a service account', () => {
+  // An administrator picking what a service token may see browses as its
+  // account: every listing, expansion and search goes out as that account.
+  const asAccount = (ui: React.ReactElement) => (
+    <KnowledgeHubViewerContext.Provider value="svc-1">{ui}</KnowledgeHubViewerContext.Provider>
+  );
+
+  it('lists, expands and searches as the account', async () => {
+    api.searchNodes.mockResolvedValue(page([]));
+    render(asAccount(<Host />));
+    await screen.findByText('GS-Alpha');
+    expect(api.listCollectionsForChat.mock.calls.every(([params]) => params.asServiceAccount === 'svc-1')).toBe(true);
+
+    expand('GS-Alpha');
+    await screen.findByText('root.md');
+    expect(api.getNodeChildren).toHaveBeenCalledWith('app', 'alpha', expect.objectContaining({ asServiceAccount: 'svc-1' }));
+
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'budget' } });
+    await waitFor(() => expect(api.searchNodes).toHaveBeenCalled());
+    expect(api.searchNodes.mock.lastCall?.[0]).toMatchObject({ q: 'budget', asServiceAccount: 'svc-1' });
+  });
+
+  it('names no account when browsing as yourself', async () => {
+    render(<Host />);
+    await screen.findByText('GS-Alpha');
+    expand('GS-Alpha');
+    await screen.findByText('root.md');
+
+    expect(api.listCollectionsForChat.mock.calls.some(([params]) => 'asServiceAccount' in params)).toBe(false);
+    expect(api.getNodeChildren.mock.calls.some(([, , params]) => 'asServiceAccount' in params)).toBe(false);
   });
 });
