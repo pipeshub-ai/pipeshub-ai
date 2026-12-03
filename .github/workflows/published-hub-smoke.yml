@@ -69,14 +69,17 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      # A GitHub-hosted runner starts with about 20 GB free; the stack's images need more.
-      - name: Reclaim disk space
+      # GitHub-hosted runners have had about 87 GB free, plenty for the stack's images; on a runner with
+      # less than 40 GB, free the preinstalled toolchains first.
+      - name: Free disk space if low
         run: |
           set -uo pipefail
           before=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                      /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}" || true
-          sudo docker image prune -af || true
+          if [ "$before" -lt 40 ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                        /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}" || true
+            sudo docker image prune -af || true
+          fi
           after=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
           echo "free disk: ${before}G -> ${after}G"
 
@@ -117,14 +120,17 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
 
-      # A GitHub-hosted runner starts with about 20 GB free; the stack's images need more.
-      - name: Reclaim disk space
+      # GitHub-hosted runners have had about 87 GB free, plenty for the stack's images; on a runner with
+      # less than 40 GB, free the preinstalled toolchains first.
+      - name: Free disk space if low
         run: |
           set -uo pipefail
           before=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                      /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}" || true
-          sudo docker image prune -af || true
+          if [ "$before" -lt 40 ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                        /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}" || true
+            sudo docker image prune -af || true
+          fi
           after=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
           echo "free disk: ${before}G -> ${after}G"
 
@@ -163,14 +169,17 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      # A GitHub-hosted runner starts with about 20 GB free; the stack's images need more.
-      - name: Reclaim disk space
+      # GitHub-hosted runners have had about 87 GB free, plenty for the stack's images; on a runner with
+      # less than 40 GB, free the preinstalled toolchains first.
+      - name: Free disk space if low
         run: |
           set -uo pipefail
           before=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                      /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}" || true
-          sudo docker image prune -af || true
+          if [ "$before" -lt 40 ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                        /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}" || true
+            sudo docker image prune -af || true
+          fi
           after=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
           echo "free disk: ${before}G -> ${after}G"
 
@@ -209,14 +218,17 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
 
-      # A GitHub-hosted runner starts with about 20 GB free; the stack's images need more.
-      - name: Reclaim disk space
+      # GitHub-hosted runners have had about 87 GB free, plenty for the stack's images; on a runner with
+      # less than 40 GB, free the preinstalled toolchains first.
+      - name: Free disk space if low
         run: |
           set -uo pipefail
           before=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                      /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}" || true
-          sudo docker image prune -af || true
+          if [ "$before" -lt 40 ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                        /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}" || true
+            sudo docker image prune -af || true
+          fi
           after=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
           echo "free disk: ${before}G -> ${after}G"
 
