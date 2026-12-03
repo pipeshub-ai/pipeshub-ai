@@ -1,7 +1,8 @@
 """How long a large embeddings reply holds the event loop, with and without the response adapter.
 
 A unit test must not gate on a scheduling limit (a descheduled test process, or a machine that decodes the fixture quickly, fails it for
-nothing); where the decode runs is asserted there by thread identity. This measures the stall itself.
+nothing); where the decode runs is asserted there by thread identity. This measures the stall itself (the unit file's former wall-clock checks, a 50 x 3072 float reply
+through the client with no stretch of 20 ms in which the loop could not run, are read from this output).
 
 Run from backend/python, on a quiet machine:
 

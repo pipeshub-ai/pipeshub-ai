@@ -334,7 +334,7 @@ class TestStoredFireworksEndpointsKeepWorking:  # values that were ignored until
         config = {"isDefault": True, "configuration": {"model": "m", "apiKey": "k", "endpoint": stored}}
         assert str(get_embedding_model("fireworks", config).client.base_url) == self.STOCK
 
-    @pytest.mark.parametrize("stored", ["http://[abc", "https://[::1", "http://[bad]/x"])
+    @pytest.mark.parametrize("stored", ["http://[abc", "https://[::1", "http://[bad]/x", "https://gateway.example:bad/inference/v1", "https://gateway.example:99999/v1", "https://gate\x00way.example/v1"])
     def test_a_value_that_does_not_parse_as_a_url_falls_back_to_the_stock_endpoint(self, stored: str) -> None:
         config = {"isDefault": True, "configuration": {"model": "m", "apiKey": "k", "endpoint": stored}}
         assert str(get_embedding_model("fireworks", config).client.base_url) == self.STOCK
@@ -391,3 +391,10 @@ class TestStoredFireworksEndpointsKeepWorking:  # values that were ignored until
         config = {"isDefault": True, "configuration": {"model": "m", "apiKey": "k", "endpoint": ""}}
         get_embedding_model("fireworks", config)
         assert ("limits", aimodels.FIREWORKS_BASE_URL) in seen and ("guard", aimodels.FIREWORKS_BASE_URL) in seen
+
+
+class TestStoredFireworksEndpointsKeepTheirAccepted:  # what was usable stays so
+    @pytest.mark.parametrize("stored", ["  https://gateway.example:8443/v1  ", "https://gateway.example:8443/v1/embeddings"])
+    def test_a_valid_custom_host_and_port_is_used_as_given(self, stored: str) -> None:
+        config = {"isDefault": True, "configuration": {"model": "m", "apiKey": "k", "endpoint": stored}}
+        assert str(get_embedding_model("fireworks", config).client.base_url) == "https://gateway.example:8443/v1/"

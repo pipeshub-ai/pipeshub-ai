@@ -11,12 +11,13 @@ import socket
 from enum import Enum
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, Dict, Mapping, TypeVar
-from urllib.parse import urlparse
+from urllib.parse import ParseResult, urlparse
 
 if TYPE_CHECKING:
     from botocore.client import BaseClient
     from botocore.config import Config as BotocoreConfig
 
+import httpx
 from langchain_core.embeddings.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -819,11 +820,25 @@ def openai_async_client_kwargs(configuration: Mapping[str, Any]) -> dict[str, An
 FIREWORKS_BASE_URL = "https://api.fireworks.ai/inference/v1"
 
 
+def _parse_http_url(value: str) -> ParseResult | None:
+    """``value`` parsed, or None when it is not an http(s) URL the HTTP client would accept: no scheme or host, an unclosed bracket, a
+    non-numeric port, a control character. The port and the HTTP client's own parse are read here because ``urlparse`` checks neither."""
+    try:
+        parsed = urlparse(value)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
+            return None
+        parsed.port  # noqa: B018 - reading it is the check: a bad port raises ValueError here
+        httpx.URL(value)
+    except (ValueError, httpx.InvalidURL):
+        return None
+    return parsed
+
+
 def _fireworks_base_url(endpoint: object) -> str:
     """The base URL a Fireworks embeddings client dials, from the stored ``endpoint``.
 
     Before the endpoint was honoured the stored value was ignored, so installs hold values nobody validated. None of
-    them may stop working on upgrade: a blank, non-text or scheme-less value falls back to the stock base URL (with a
+    them may stop working on upgrade: a blank, non-text or unusable value (no scheme or host, a bad port or bracket, a control character) falls back to the stock base URL (with a
     warning for the scheme-less one, which is a mistake the admin should fix), and a value on Fireworks' own host
     (the bare host, a trailing ``/embeddings``, a trailing slash) is reduced to the ``/inference/v1`` base. A value on
     another host is used as given, minus a trailing ``/embeddings``.
@@ -831,11 +846,8 @@ def _fireworks_base_url(endpoint: object) -> str:
     if not isinstance(endpoint, str) or not endpoint.strip():
         return FIREWORKS_BASE_URL
     value = endpoint.strip().rstrip("/")
-    try:
-        parsed = urlparse(value)
-    except ValueError:  # e.g. an unclosed IPv6 bracket: a mistake like a scheme-less value, not a reason to fail the build
-        parsed = None
-    if parsed is None or parsed.scheme not in ("http", "https") or not parsed.netloc:
+    parsed = _parse_http_url(value)
+    if parsed is None:
         logger.warning(
             "Fireworks embedding endpoint %r is not an http(s) URL; using %s. Set it to a full URL such as %s",
             value, FIREWORKS_BASE_URL, FIREWORKS_BASE_URL,
@@ -843,7 +855,7 @@ def _fireworks_base_url(endpoint: object) -> str:
         return FIREWORKS_BASE_URL
     if value.endswith("/embeddings"):
         value = value[: -len("/embeddings")].rstrip("/")
-        parsed = urlparse(value)
+        parsed = _parse_http_url(value) or parsed
     if (parsed.hostname or "").lower() == "api.fireworks.ai" and parsed.path in ("", "/inference", "/inference/v1"):
         return FIREWORKS_BASE_URL
     return value
