@@ -1589,6 +1589,7 @@ export function ManageOAuthApplicationPanel({
                       value={knowledgeLimit}
                       onChange={setKnowledgeLimit}
                       idPrefix="oauth-app-manage"
+                      serviceAccountId={tokenIdentityUserId || undefined}
                     />
                   ) : (
                     <KnowledgeLimitChoice

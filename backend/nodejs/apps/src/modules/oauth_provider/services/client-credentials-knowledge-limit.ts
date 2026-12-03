@@ -18,10 +18,18 @@ export const CLIENT_CREDENTIALS_UNREADABLE_LIMIT_MESSAGE =
   "This application's knowledge limit could not be read. Remove the limit " +
   'from the application, or save it again, to get a token.';
 
+/** The account an application's client_credentials tokens act as, once saved. */
+export interface ClientCredentialsSaveContext {
+  orgId: string;
+  identityUserId: string;
+  /** Whether this save points the application at a different account. */
+  identityChanged: boolean;
+}
+
 /** What an application that uses client_credentials does with a knowledge limit. */
 export interface ClientCredentialsKnowledgeLimit {
   /**
-   * Throws when the application may not be saved with `next`. `previous` is
+   * Rejects when the application may not be saved with `next`. `previous` is
    * the stored limit, and `hadClientCredentials` whether the stored
    * application already allowed the grant.
    */
@@ -29,7 +37,8 @@ export interface ClientCredentialsKnowledgeLimit {
     next: KnowledgeLimit | undefined,
     previous: KnowledgeLimit | undefined,
     hadClientCredentials: boolean,
-  ): void;
+    context: ClientCredentialsSaveContext,
+  ): Promise<void>;
   /**
    * The limit a client_credentials token carries, given the stored one;
    * throws when no token may be issued. `stored` is absent (everything) or
@@ -51,10 +60,13 @@ export const clientCredentialsKnowledgeLimitDefault: ClientCredentialsKnowledgeL
         knowledgeLimitSize(next) > 0 &&
         (!hadClientCredentials || !sameKnowledgeLimit(next, previous))
       ) {
-        throw new ForbiddenError(
-          CLIENT_CREDENTIALS_KNOWLEDGE_LIMIT_UNAVAILABLE_MESSAGE,
+        return Promise.reject(
+          new ForbiddenError(
+            CLIENT_CREDENTIALS_KNOWLEDGE_LIMIT_UNAVAILABLE_MESSAGE,
+          ),
         );
       }
+      return Promise.resolve();
     },
     tokenLimit(stored) {
       if (knowledgeLimitSize(stored) > 0) {
