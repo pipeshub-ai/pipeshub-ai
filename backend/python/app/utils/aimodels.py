@@ -563,6 +563,7 @@ def _create_bedrock_client(
     return session.client(service_name, config=_bedrock_client_config(sdk_retries))
 
 
+_EMBEDDING_MODEL_NAME_MISSING = "Enter the embedding model's name, then try again."
 _VERTEX_KEY_FILE_INVALID = (
     "The Vertex AI service account JSON isn't a valid service account key. "
     "Upload the JSON key file downloaded from Google Cloud, then try again."
@@ -583,9 +584,11 @@ def _create_vertex_credentials(service_account_json: str) -> Any:
         info = json.loads(service_account_json)
     except ValueError as e:
         raise ModelSettingsError(_VERTEX_KEY_FILE_INVALID) from e
+    # A key file is a JSON object; `null`, a list or a string would fail inside google-auth with an AttributeError.
+    if not isinstance(info, dict):
+        raise ModelSettingsError(_VERTEX_KEY_FILE_INVALID)
     # google-auth sends the signed token request to the key file's own token_uri.
-    if isinstance(info, dict):
-        require_allowed_endpoint(info.get("token_uri"))
+    require_allowed_endpoint(info.get("token_uri"))
     try:
         return service_account.Credentials.from_service_account_info(
             info,
@@ -849,6 +852,10 @@ def _get_embedding_model_impl(
     configuration = config['configuration']
     require_allowed_endpoint(configuration.get("endpoint"))
     is_default = config.get("isDefault")
+    if model_name is None and not iter_model_names(configuration):
+        # A saved or submitted config with no model name is the admin's to fix; the no-config default is
+        # `get_default_embedding_model`, which never comes here.
+        raise ModelSettingsError(_EMBEDDING_MODEL_NAME_MISSING)
     model_name = select_model_name(
         configuration,
         model_name,

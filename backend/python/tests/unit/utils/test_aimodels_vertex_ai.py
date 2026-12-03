@@ -52,6 +52,11 @@ class TestCreateVertexCredentials:
             _create_vertex_credentials("not json {")
         assert isinstance(exc_info.value.__cause__, json.JSONDecodeError)
 
+    @pytest.mark.parametrize("key_file", ["null", "[]", "42", '"text"'])
+    def test_json_that_is_not_an_object_raises_settings_error(self, key_file: str) -> None:
+        with pytest.raises(ModelSettingsError, match="isn't a valid service account key"):
+            _create_vertex_credentials(key_file)
+
     def test_incomplete_service_account_raises(self):
         bad = json.dumps({"type": "service_account", "project_id": "x"})
         with pytest.raises(ModelSettingsError, match="isn't a valid service account key") as exc_info:

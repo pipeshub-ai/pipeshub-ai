@@ -74,6 +74,32 @@ class TestEmbeddingSettings:
         assert "isn't a valid service account key" in _body(response)["message"]
         _assert_clean(response)
 
+    async def test_explicit_config_without_a_model_name_is_a_settings_error(self) -> None:
+        config = {"provider": "openAI", "isDefault": True, "configuration": {"model": "", "apiKey": "k"}}
+
+        response = await health.embedding_health_check(_request(), [config])
+
+        assert response.status_code == 400
+        body = _body(response)
+        assert body["details"]["error_code"] == "invalid_settings"
+        assert body["message"] == "Enter the embedding model's name, then try again."
+        _assert_clean(response)
+
+    @pytest.mark.parametrize("key_file", ["null", "[]", '"' + _SENTINEL + '"'])
+    async def test_vertex_key_file_that_is_not_an_object_is_a_settings_error(self, key_file: str) -> None:
+        config = {
+            "provider": "vertexAI",
+            "isDefault": True,
+            "configuration": {"model": "text-embedding-005", "project": "p", "serviceAccountJson": key_file},
+        }
+
+        response = await health.embedding_health_check(_request(), [config])
+
+        assert response.status_code == 400
+        assert "isn't a valid service account key" in _body(response)["message"]
+        _assert_clean(response)
+        assert "AttributeError" not in response.body.decode()
+
     async def test_a_server_fault_while_building_stays_500(self) -> None:
         config = {"provider": "openAI", "isDefault": True, "configuration": {"model": "m", "apiKey": "k"}}
         with patch.object(health, "get_embedding_model", side_effect=RuntimeError(_SENTINEL)):
