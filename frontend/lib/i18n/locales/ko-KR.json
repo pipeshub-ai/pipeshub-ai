@@ -1623,7 +1623,7 @@
         "failed": "프로젝트를 삭제하지 못했습니다",
         "filesDeleted": "프로젝트에 업로드한 파일이 영구적으로 삭제됩니다.",
         "membersLoseAccess": "공유된 모든 사람이 액세스 권한을 잃습니다.",
-        "chatsKept": "채팅은 유지되지만 더 이상 프로젝트에 속하지 않습니다."
+        "chatsDeleted": "프로젝트에 있는 모든 사용자의 채팅도 삭제됩니다."
       },
       "roles": {
         "owner": "소유자",
@@ -2344,6 +2344,8 @@
         "removeUserThisOrg": "이 조직",
         "removeUserErases": "이 사용자의 비공개 채팅, 업로드한 파일, 워크스페이스, 코드 샌드박스, 엔진 로그인이 삭제됩니다. 되돌릴 수 없습니다.",
         "removeUserSharedChats": "다른 사람과 공유한 채팅은 삭제되지 않습니다. 관리자에게 넘어가므로 공유받은 사람은 계속 볼 수 있습니다.",
+        "removeUserDeleteData": "데이터도 함께 삭제",
+        "removeUserDeleteDataHint": "해당 사용자만 접근할 수 있던 지식 베이스, 에이전트, 템플릿, 스킬, 프로젝트는 계정이 영구 삭제될 때 관리자에게 넘어가지 않고 삭제됩니다. 다른 사람과 공유한 항목은 계속 관리자에게 넘어갑니다.",
         "removeButton": "제거",
         "cancelButton": "취소",
         "removeSuccess": "사용자가 성공적으로 제거되었습니다",
@@ -7625,7 +7627,17 @@
     "preconditionFailed": "연 이후에 변경되었습니다. 새로고침한 후 다시 시도하세요.",
     "unsupportedMediaType": "지원되지 않는 파일 또는 콘텐츠 형식입니다.",
     "notImplemented": "서버에서 아직 지원하지 않습니다.",
-    "uploadFailed": "업로드가 완료되지 않았습니다. 다시 시도하고, 계속 실패하면 관리자에게 문의하세요."
+    "uploadFailed": "업로드가 완료되지 않았습니다. 다시 시도하고, 계속 실패하면 관리자에게 문의하세요.",
+    "stream": {
+      "sessionExpired": "세션이 만료되었습니다. 계속하려면 다시 로그인하세요.",
+      "forbidden": "이 항목에 대한 액세스 권한이 없습니다. 필요하면 워크스페이스 관리자에게 요청하세요.",
+      "offline": "PipesHub에 연결할 수 없습니다. 인터넷 연결을 확인한 후 다시 시도하세요.",
+      "interrupted": "작업이 끝나기 전에 PipesHub와의 연결이 끊어졌습니다. 다시 시도해 주세요.",
+      "unavailable": "PipesHub에 지금 문제가 있습니다. 1분 후에 다시 시도해 주세요.",
+      "chatInterrupted": "답변이 끝나기 전에 중단되었습니다. 다시 생성을 클릭하거나 메시지를 다시 보내세요.",
+      "chatUnavailable": "PipesHub가 지금 답변할 수 없습니다. 1분 후에 다시 시도해 주세요.",
+      "uploadStalled": "이 업로드가 끝나기 전에 PipesHub가 응답을 멈췄습니다. 이 파일들을 다시 업로드해 주세요."
+    }
   },
   "errorToast": {
     "reconnecting": "다시 연결하는 중…",
@@ -10642,5 +10654,168 @@
     "deniedTitle": "연결되지 않았습니다",
     "deniedLine": "링크가 취소되었습니다. 이 페이지를 닫아도 됩니다.",
     "otherOrg": "이 링크는 다른 조직용입니다. 링크를 보낸 Slack 봇이 속한 조직의 PipesHub 계정으로 로그인하세요."
+  },
+  "dataExplorer": {
+    "title": "데이터 탐색기",
+    "readOnly": "읽기 전용",
+    "clear": "보기 비우기",
+    "dismiss": "닫기",
+    "gate": {
+      "offTitle": "데이터 탐색기가 꺼져 있습니다",
+      "offBody": "서버 운영자가 DATA_EXPLORER_ENABLED로 켤 수 있습니다. 조직 관리자가 자기 조직에 저장된 데이터를 살펴볼 수 있습니다.",
+      "adminTitle": "관리자 전용",
+      "adminBody": "데이터 탐색기는 조직에 저장된 모든 레코드를 보여 주므로 조직 관리자만 열 수 있습니다."
+    },
+    "session": {
+      "subtitle": "조직에 저장된 그래프를 살펴봅니다: 컬렉션, 노드, 그리고 그 사이의 엣지.",
+      "expired": "탐색기 세션이 끝났습니다. 계속하려면 새 세션을 시작하세요.",
+      "refused": "서버가 탐색기 세션을 받아들이지 않았습니다. 새 세션을 시작하세요.",
+      "ended": "탐색기 세션을 끝냈습니다.",
+      "reasonLabel": "왜 살펴보나요?",
+      "lengthLabel": "세션 길이",
+      "minutes": "{{n}}분",
+      "start": "세션 시작",
+      "startFailed": "세션을 시작하지 못했습니다. 다시 시도하세요.",
+      "notice": "모든 세션과 모든 읽기는 이름과 선택한 이유와 함께 감사 로그에 기록됩니다. 비밀 값은 가려지며 여기서는 어떤 데이터도 바꿀 수 없습니다.",
+      "timerHint": "이 탐색기 세션의 남은 시간",
+      "end": "세션 끝내기"
+    },
+    "reasons": {
+      "debugging": "디버깅",
+      "debuggingHint": "제품에서 뭔가 이상해 보임",
+      "incident": "장애",
+      "incidentHint": "지금 처리 중인 장애나 데이터 문제",
+      "support": "지원",
+      "supportHint": "조직 구성원의 질문에 답하기",
+      "development": "개발",
+      "developmentHint": "기능을 만들거나 테스트하기"
+    },
+    "sidebar": {
+      "title": "컬렉션",
+      "refresh": "개수 새로 고침",
+      "filter": "컬렉션 필터",
+      "nodes": "노드 컬렉션",
+      "edges": "엣지 컬렉션",
+      "none": "없음",
+      "openHint": "{{name}} 샘플 불러오기"
+    },
+    "query": {
+      "collection": "컬렉션",
+      "field": "필드",
+      "op": "비교",
+      "ops": {
+        "eq": "같음",
+        "prefix": "로 시작",
+        "contains": "포함"
+      },
+      "value": "값 (비우면 샘플을 불러옵니다)",
+      "search": "검색",
+      "sample": "샘플 불러오기",
+      "history": "최근 검색",
+      "loadMore": "더 불러오기",
+      "filterToggle": "필드 필터",
+      "fieldsDeclared": "필드",
+      "fieldsSeen": "불러온 노드에서 본 필드",
+      "fieldOther": "다른 필드…",
+      "pickField": "목록에서 선택"
+    },
+    "views": {
+      "graph": "그래프",
+      "table": "표",
+      "raw": "원본"
+    },
+    "errors": {
+      "session": "탐색기 세션이 끝났습니다.",
+      "refused": "더 이상 데이터 탐색기에 접근할 수 없습니다.",
+      "off": "이 서버에서 데이터 탐색기가 꺼졌습니다.",
+      "notFound": "이 컬렉션에 해당 id의 노드가 없습니다.",
+      "tooSlow": "읽기가 너무 오래 걸렸습니다. 필터로 범위를 좁히세요.",
+      "rateLimited": "1분 동안 읽기가 너무 많습니다. 잠시 후 다시 시도하세요.",
+      "unavailable": "저장소가 응답하지 않았습니다. 바뀐 것은 없습니다. 다시 시도하세요.",
+      "invalid": "요청이 올바르지 않습니다. 보기를 비우고 다시 검색하세요.",
+      "full": "보기가 그릴 수 있는 최대 노드 수(50,000)에 도달했습니다. 노드를 숨기거나 보기를 비운 뒤 더 불러오세요."
+    },
+    "inspector": {
+      "empty": "노드를 클릭하면 속성이 보입니다. 두 번 클릭하면 이웃 노드를 불러옵니다.",
+      "group": "그룹",
+      "missing": "없음",
+      "close": "닫기",
+      "groupBody": "{{edge}} 이웃 {{total}}개 중 {{loaded}}개가 그려졌습니다. 한 페이지씩 불러오세요.",
+      "loadMore": "다음 페이지 불러오기",
+      "expandAll": "모두 펼치기",
+      "focus": "초점 맞추기",
+      "hide": "숨기기",
+      "edges": "엣지",
+      "noEdges": "이 노드에는 엣지가 없습니다.",
+      "out": "나가는",
+      "in": "들어오는",
+      "expand": "펼치기",
+      "properties": "속성",
+      "noProps": "저장된 속성이 없습니다.",
+      "copied": "복사됨",
+      "copyId": "id 복사",
+      "redacted": "숨김",
+      "pending": "아직 그리지 않음",
+      "pendingCount": "{{total}}개 중 {{loaded}}개 불러옴",
+      "edgeBadge": "관계",
+      "from": "시작",
+      "to": "끝"
+    },
+    "table": {
+      "collection": "컬렉션",
+      "label": "레이블",
+      "key": "키",
+      "edge": "엣지",
+      "from": "시작",
+      "to": "끝",
+      "nodes": "노드",
+      "edges": "엣지",
+      "rows": "{{n}}행",
+      "empty": "아직 보기에 아무것도 없습니다."
+    },
+    "raw": {
+      "empty": "아직 응답이 없습니다.",
+      "cut": "{{n}}자가 더 있으나 표시하지 않음",
+      "copy": "JSON 복사"
+    },
+    "canvas": {
+      "label": "노드 {{nodes}}개와 엣지 {{edges}}개의 그래프",
+      "emptyTitle": "컬렉션에서 시작하세요",
+      "emptyBody": "왼쪽에서 컬렉션을 고르거나 필드로 노드를 검색하세요. 노드를 두 번 클릭하면 펼쳐집니다.",
+      "zoomIn": "확대",
+      "zoomOut": "축소",
+      "fit": "화면에 맞추기",
+      "relayout": "다시 배치",
+      "counts": "노드 {{nodes}} · 엣지 {{edges}}",
+      "large": "큰 보기",
+      "largeHint": "큰 그래프를 움직이는 동안에는 부드럽게 보이도록 엣지와 레이블을 숨깁니다.",
+      "keys": {
+        "title": "단축키",
+        "expand": "펼치기",
+        "hide": "숨기기",
+        "fit": "화면에 맞추기",
+        "clear": "선택 해제",
+        "find": "보기에서 찾기",
+        "panels": "사이드 패널 숨기기/표시"
+      },
+      "noWebglTitle": "이 브라우저는 그래프를 그릴 수 없습니다",
+      "noWebglBody": "큰 그래프를 부드럽게 그리려면 WebGL 2가 필요한데, 이 브라우저나 기기는 지원하지 않습니다(그래픽 가속 없음). 나머지는 모두 작동합니다. 표에서 같은 노드와 엣지를 볼 수 있습니다.",
+      "openTable": "표 열기",
+      "inView": "보기의 엣지: {{n}}"
+    },
+    "find": {
+      "placeholder": "보기에서 찾기",
+      "count": "{{total}}개 중 {{at}}",
+      "none": "일치 항목 없음",
+      "previous": "이전 항목",
+      "next": "다음 항목",
+      "clear": "지우기"
+    },
+    "panels": {
+      "hideCollections": "컬렉션 숨기기",
+      "showCollections": "컬렉션 표시",
+      "hideDetails": "세부 정보 숨기기",
+      "showDetails": "세부 정보 표시"
+    }
   }
 }

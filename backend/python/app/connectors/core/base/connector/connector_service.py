@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager, contextmanager
 import copy
 import json
 from logging import Logger
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, ClassVar, Dict, List, Literal, Optional
 import weakref
 
 from fastapi.responses import StreamingResponse
@@ -477,6 +477,11 @@ class BaseConnector(ABC):
     async def full_sync_unlinked(self) -> None:
         """Called once a full sync of this connector ran to the end and the platform unlinked every node it did not see,
         so every node still linked was written or kept as stored by that run. Nothing by default."""
+
+    #: Whether a complete full sync deletes the records, record groups, user groups and roles it no longer saw,
+    #: instead of only unlinking them. Only for a connector whose ``full_sync_coverage`` reports ``complete``
+    #: from real tracking of what it skipped: a sync that drops part of the source silently would delete it.
+    full_sync_deletes_unseen: ClassVar[bool] = False
 
     @abstractmethod
     def handle_webhook_notification(self, notification: Dict) -> None:

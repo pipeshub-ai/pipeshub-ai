@@ -202,7 +202,7 @@ class TestEntityEventService:
             {"id": "dept1", "orgId": None},
             {"id": "dept2", "orgId": None},
         ])
-        svc.graph_provider.batch_create_edges = AsyncMock(return_value=True)
+        svc.graph_provider.create_edges_if_absent = AsyncMock(return_value=None)
         svc._create_kb_connector_app_instance = AsyncMock(return_value=None)
 
         payload = {
@@ -213,8 +213,8 @@ class TestEntityEventService:
 
         result = await svc.process_event("orgCreated", payload)
         assert result is True
-        # batch_create_edges should be called for department relations
-        svc.graph_provider.batch_create_edges.assert_awaited()
+        # the org is linked to its departments, a link it has left as it is
+        svc.graph_provider.create_edges_if_absent.assert_awaited()
 
     @pytest.mark.asyncio
     async def test_org_created_exception_raises(self):

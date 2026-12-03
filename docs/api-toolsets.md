@@ -136,6 +136,9 @@ private address (in the integration compose stack it is the `openapi-fixture` se
 - YAML aliases are refused, so a small spec can't expand into a huge one.
 - An answer larger than 256 KB is cut before the model sees it.
 - An OAuth sign-in can be finished only by the person who started it, once, within 10 minutes.
+  It is saved only if the toolset still has the scheme and the hosts it was started with
+  (`credentials_still_apply`): an edit that changes them, or a delete, while it is in progress
+  refuses it, and the member signs in again.
 - A toolset an agent uses can't be deleted; remove it from the agents first. If PipesHub can't
   tell which agents use it, nothing is deleted.
 
@@ -146,6 +149,8 @@ private address (in the integration compose stack it is the `openapi-fixture` se
   URL), so it must be an address the member's browser can open.
 - Swagger 2.0, form and multipart bodies, file uploads, OpenID Connect and mutual TLS are not
   supported.
+- The configuration store has no compare-and-set, so a sign-in that finishes at the same moment
+  as such an edit is saved can still be stored. Disconnecting removes it.
 
 ## Design
 

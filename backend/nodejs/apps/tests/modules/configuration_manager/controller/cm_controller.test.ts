@@ -1059,6 +1059,26 @@ describe('ConfigurationManager Controller', () => {
       expect(body.agentHarness).to.deep.equal(ORG_OFF)
     })
 
+    it('reports dataExplorer from the server switch alone, with the harness on or off', async () => {
+      const rollout = { decide: sinon.stub(), decideForOrg: sinon.stub().resolves(null) }
+      for (const [harness, explorer, expected] of [
+        [HARNESS_OFF, 'true', true],
+        [HARNESS_OFF, '', false],
+        [{}, 'on', true],
+        [{}, 'false', false],
+      ] as const) {
+        const handler = getEffectivePlatformFeatureFlags(
+          createMockKeyValueStore(),
+          rollout as never,
+          { ...harness, DATA_EXPLORER_ENABLED: explorer },
+          async () => false,
+        )
+        const res = createMockResponse()
+        await handler(createMockRequest(), res, createMockNext())
+        expect(res.json.firstCall.args[0].dataExplorer, `${JSON.stringify(harness)} ${explorer}`).to.equal(expected)
+      }
+    })
+
     // R50-OFF (ADR-OPS-06): with the harness switched off the browser is told nothing of it.
     it('with the harness switched off (the opt-out) answers no harness flag, rollout or surface', async () => {
       const decideForOrg = sinon.stub().resolves({ useHarness: true, reason: 'enabled', resumeInFlightRuns: true })
@@ -5665,6 +5685,7 @@ describe('ConfigurationManager Controller', () => {
       )
       expect(next.calledOnce).to.be.true
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
       expect(kvs.compareAndSet.called).to.be.false
     })
 
@@ -5677,6 +5698,7 @@ describe('ConfigurationManager Controller', () => {
         next,
       )
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
     })
 
     it('rejects updating a bot to another bot\'s credentials', async () => {
@@ -5691,6 +5713,7 @@ describe('ConfigurationManager Controller', () => {
         next,
       )
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
     })
 
     it('allows updating a bot with its own unchanged credentials', async () => {
