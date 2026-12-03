@@ -318,6 +318,15 @@ class _Clock:
 
 
 class TestCallerRoleCache:
+    async def test_a_fresh_answer_can_be_required_and_is_still_kept(self):
+        cache = CallerRoleCache(ttl_seconds=30.0, max_entries=10)
+        lookup = AsyncMock(side_effect=[_LIVE, _ENDED, _LIVE])
+
+        assert await cache.get("tok", lookup) == _LIVE
+        assert await cache.get("tok", lookup, use_cached=False) == _ENDED  # asked again though a fresh answer is held
+        assert await cache.get("tok", lookup) == _ENDED  # and the newer answer is the one kept
+        assert lookup.await_count == 2
+
     async def test_answer_is_reused_until_it_expires(self):
         clock = _Clock()
         cache = CallerRoleCache(ttl_seconds=2.0, max_entries=10, clock=clock)

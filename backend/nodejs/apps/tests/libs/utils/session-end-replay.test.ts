@@ -13,12 +13,18 @@ import {
   sessionEndedKey,
   setSessionEndedReader,
   setSessionEndedWriter,
+  setSessionEndStoreReady,
   strandedCount,
+  REPLAY_STATE_KEY,
+  parseReplayState,
+  markReplayDone,
+  markReplayRunning,
 } from '../../../src/libs/utils/session-ended-marker'
 import { setSessionClockSource } from '../../../src/libs/utils/session-clock'
 import { Logger } from '../../../src/libs/services/logger.service'
 import {
   type ReplayDeps,
+  announceSessionEndReplay,
   replaySessionEnds,
   replayWindowMs,
   resetSessionEndReplay,
@@ -93,12 +99,14 @@ describe('session-end records rewritten at start-up', () => {
   afterEach(() => {
     setSessionEndedWriter()
     setSessionEndedReader()
+    setSessionEndStoreReady()
     setSessionClockSource(async () => Date.now())
     clearStrandedSessionEnds()
     sinon.restore()
   })
 
-  const keys = (): string[] => writes.map(([k]) => k).sort()
+  const keys = (): string[] => writes.map(([k]) => k).filter((k) => k !== REPLAY_STATE_KEY).sort()
+  const state = () => parseReplayState(store.get(REPLAY_STATE_KEY))
 
   it('keys each record by its own organisation, read as that organisation (two organisations, one person id in both)', async () => {
     const seen: Seen[] = []
@@ -250,8 +258,8 @@ describe('session-end records rewritten at start-up', () => {
     }
   })
 
-  it('does nothing and reports an unfinished pass while the store is not connected', async () => {
-    setSessionEndedWriter()
+  it('does nothing and reports an unfinished pass while the store is not ready', async () => {
+    setSessionEndStoreReady(() => false)
     const seen: Seen[] = []
     const r = await replaySessionEnds(WINDOW, fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen))
     expect(r.complete).to.equal(false)
@@ -308,27 +316,21 @@ describe('session-end records rewritten at start-up', () => {
       expect(seen).to.have.length(first)
     })
 
-    it('gives up after its delays while the store is not connected, and never rejects', async () => {
-      const info = sinon.stub(Logger.prototype, 'info')
+    it('gives up after waiting for a store that is not ready, reading nothing, and never rejects', async () => {
+      const error = sinon.stub(Logger.prototype, 'error')
       let calls = 0
-      const seen: Seen[] = []
-      const deps = fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen)
-      setSessionEndedWriter()
+      const deps = fakes({ orgs: [{ orgId: A, removedAt: null }] })
       const original = deps.identity.orgsForSessionEnds
       deps.identity.orgsForSessionEnds = async (s) => {
         calls++
         return original(s)
       }
-      const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] })
-      try {
-        const run = startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [10, 10] })
-        await clock.tickAsync(100)
-        await run
-        expect(calls).to.equal(0) // the store never connected: nothing was read, and it gave up after its delays
-      } finally {
-        clock.restore()
-        info.restore()
-      }
+      setSessionEndStoreReady(() => false)
+      await startSessionEndReplay({ windowMs: WINDOW, deps, pollMs: 1, storeWaitMs: 20 })
+      expect(calls).to.equal(0)
+      expect(error.getCalls().some((c) => c.args[0] === 'session_end_replay.gave_up')).to.equal(true)
+      expect(store.has(REPLAY_STATE_KEY)).to.equal(false)
+      error.restore()
     })
 
     it('runs the pass again after each wait: three passes for two delays, then gives up', async () => {
@@ -406,7 +408,167 @@ describe('session-end records rewritten at start-up', () => {
       const seen: Seen[] = []
       await startSessionEndReplay({ windowMs: 0, deps: fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen) })
       expect(seen).to.deep.equal([])
-      expect(writes).to.deep.equal([])
+      expect(keys()).to.deep.equal([])
+    })
+  })
+
+  describe('the state the Python services read before they reuse Node answers', () => {
+    const orgsDeps = (): ReplayDeps => fakes({ orgs: [{ orgId: A, removedAt: null }] })
+
+    it('writes running before the server listens, and a stored running is a state with a time and the process', async () => {
+      await announceSessionEndReplay({ windowMs: WINDOW })
+      const s = state()
+      expect(s?.state).to.equal('running')
+      expect(s?.at).to.be.a('number')
+      expect(s?.instance).to.match(/^[0-9a-f]{16}$/)
+      expect(REPLAY_STATE_KEY).to.equal('/services/platform/sessionEnded/_replay')
+    })
+
+    it('is called, and awaited, before the server listens in start()', () => {
+      const source = readFileSync(join(__dirname, '../../../src/app.ts'), 'utf8')
+      const announce = source.indexOf('await announceSessionEndReplay()')
+      expect(announce).to.be.greaterThan(-1)
+      expect(announce).to.be.lessThan(source.indexOf('this.server.listen('))
+    })
+
+    it('waits no longer than its bound for a store that does not answer, and never throws', async () => {
+      setSessionEndedReader(() => new Promise(() => undefined))
+      const began = Date.now()
+      await announceSessionEndReplay({ windowMs: WINDOW, timeoutMs: 30 })
+      expect(Date.now() - began).to.be.lessThan(1_000)
+    })
+
+    it('logs the error type only when the write fails, and lets start-up go on', async () => {
+      const error = sinon.stub(Logger.prototype, 'error')
+      setSessionEndedReader(async () => {
+        throw new RangeError('store said secret@example.com')
+      })
+      await announceSessionEndReplay({ windowMs: WINDOW })
+      const line = error.getCalls().find((c) => c.args[0] === 'session_end_replay.announce_failed')
+      expect(line?.args[1]).to.deep.equal({ error_type: 'RangeError' })
+      expect(JSON.stringify(error.args)).to.not.contain('example.com')
+      error.restore()
+    })
+
+    it('writes done after a completed pass, over its own running', async () => {
+      await announceSessionEndReplay({ windowMs: WINDOW })
+      const running = state()!
+      await startSessionEndReplay({ windowMs: WINDOW, deps: orgsDeps() })
+      const done = state()!
+      expect(done.state).to.equal('done')
+      expect(done.instance).to.equal(running.instance)
+      expect(writes.filter(([k]) => k === REPLAY_STATE_KEY).map(([, v]) => (v as unknown as { state: string }).state)).to.deep.equal(['running', 'done'])
+    })
+
+    it('writes running itself when the announcement before listening did not land, then done', async () => {
+      await startSessionEndReplay({ windowMs: WINDOW, deps: orgsDeps() })
+      expect(writes.filter(([k]) => k === REPLAY_STATE_KEY).map(([, v]) => (v as unknown as { state: string }).state)).to.deep.equal(['running', 'done'])
+    })
+
+    it('leaves running in place when the pass did not complete', async () => {
+      const deps = orgsDeps()
+      deps.identity.orgsForSessionEnds = async () => {
+        throw new TypeError('down')
+      }
+      const error = sinon.stub(Logger.prototype, 'error')
+      await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [1] })
+      error.restore()
+      expect(state()?.state).to.equal('running')
+    })
+
+    it('writes done at start when the rewrite is switched off, over a running that was written before', async () => {
+      store.set(REPLAY_STATE_KEY, JSON.stringify({ state: 'running', at: T - 1_000, instance: 'other' }))
+      await announceSessionEndReplay({ windowMs: 0 })
+      expect(state()?.state).to.equal('done')
+      resetSessionEndReplay()
+      store.delete(REPLAY_STATE_KEY)
+      await startSessionEndReplay({ windowMs: 0, deps: orgsDeps() })
+      expect(state()?.state).to.equal('done')
+    })
+
+    it('writes running within a poll of the store coming back, before any pass', async () => {
+      let up = false
+      setSessionEndStoreReady(() => up)
+      const run = startSessionEndReplay({ windowMs: WINDOW, deps: orgsDeps(), pollMs: 1, storeWaitMs: 5_000 })
+      await new Promise((r) => setTimeout(r, 30))
+      expect(store.has(REPLAY_STATE_KEY)).to.equal(false)
+      up = true
+      await run
+      expect(writes.filter(([k]) => k === REPLAY_STATE_KEY).map(([, v]) => (v as unknown as { state: string }).state)).to.deep.equal(['running', 'done'])
+      expect(writes[0]![0]).to.equal(REPLAY_STATE_KEY)
+    })
+
+    it('retries only the done write when it fails, without running the pass again', async () => {
+      const error = sinon.stub(Logger.prototype, 'error')
+      let passes = 0
+      const deps = orgsDeps()
+      const inner = deps.identity.orgsForSessionEnds
+      deps.identity.orgsForSessionEnds = async (s) => {
+        passes++
+        return inner(s)
+      }
+      let failDone = 1
+      setSessionEndedWriter(async (key, value) => {
+        if (key === REPLAY_STATE_KEY && JSON.parse(value).state === 'done' && failDone-- > 0) throw new TypeError('down')
+        store.set(key, value)
+        writes.push([key, JSON.parse(value)])
+      })
+      await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [1, 1] })
+      error.restore()
+      expect(passes).to.equal(1)
+      expect(state()?.state).to.equal('done')
+    })
+
+    describe('compare rules', () => {
+      const set = (v: object): void => {
+        store.set(REPLAY_STATE_KEY, JSON.stringify(v))
+      }
+      it('a done replaces a running written before the pass began, by any process', async () => {
+        set({ state: 'running', at: T - 5_000, instance: 'someone-else' })
+        expect(await markReplayDone('me', T)).to.equal(true)
+        expect(state()?.state).to.equal('done')
+      })
+      it('a done leaves a running written after the pass began', async () => {
+        set({ state: 'running', at: T + 5_000, instance: 'later' })
+        expect(await markReplayDone('me', T)).to.equal(false)
+        expect(state()?.state).to.equal('running')
+        expect(state()?.instance).to.equal('later')
+      })
+      it('a done is not written over a done', async () => {
+        set({ state: 'done', at: T - 1, instance: 'x' })
+        expect(await markReplayDone('me', T)).to.equal(false)
+        expect(state()?.instance).to.equal('x')
+      })
+      it('a done is written when nothing, or something unreadable, is stored', async () => {
+        expect(await markReplayDone('me', T)).to.equal(true)
+        store.set(REPLAY_STATE_KEY, 'not json')
+        expect(await markReplayDone('me', T)).to.equal(true)
+        expect(state()?.state).to.equal('done')
+      })
+      it('a running does not replace a later running, and does replace a done', async () => {
+        set({ state: 'running', at: Date.now() + 3_600_000, instance: 'later' })
+        expect(await markReplayRunning('me')).to.equal(undefined)
+        expect(state()?.instance).to.equal('later')
+        set({ state: 'done', at: 1, instance: 'old' })
+        expect(await markReplayRunning('me')).to.be.a('number')
+        expect(state()?.state).to.equal('running')
+      })
+      it('writes with the value it read as the condition, and reads again when another process wrote in between', async () => {
+        set({ state: 'running', at: T - 5_000, instance: 'a' })
+        let first = true
+        setSessionEndedWriter(async (key, value, expected) => {
+          if (first) {
+            first = false
+            set({ state: 'running', at: T + 9_000, instance: 'raced' })
+            return false
+          }
+          expect(expected).to.equal(store.get(key))
+          store.set(key, value)
+          return true
+        })
+        expect(await markReplayDone('me', T)).to.equal(false)
+        expect(state()?.instance).to.equal('raced')
+      })
     })
   })
 

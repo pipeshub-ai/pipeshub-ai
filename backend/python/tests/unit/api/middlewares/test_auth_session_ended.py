@@ -8,6 +8,7 @@ lookup is faked and answers "valid" throughout, as a cached answer would.
 """
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import Iterator
@@ -19,7 +20,7 @@ import pytest
 from starlette.requests import Request
 
 from app.api.middlewares import auth as auth_module
-from app.api.middlewares.auth import SESSION_ENDED_PREFIX, AuthRejected, authMiddleware
+from app.api.middlewares.auth import REPLAY_STATE_KEY, SESSION_ENDED_PREFIX, AuthRejected, authMiddleware
 from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from tests.support.settle import settle
 
@@ -28,6 +29,8 @@ SCOPED_SECRET = "scoped-secret-for-sign-out-tests"
 KEYS = {"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET}
 USER_KEY = f"{SESSION_ENDED_PREFIX}o1/u1"
 ORG_KEY = f"{SESSION_ENDED_PREFIX}o1/_org"
+REPLAY_DONE = {"state": "done", "at": 1, "instance": "node-1"}
+REPLAY_RUNNING = {"state": "running", "at": 2, "instance": "node-1"}
 ENDING_TYPES = ["LOGOUT", "PASSWORD CHANGED", "ROLE CHANGED", "ACCOUNT BLOCKED", "ACCOUNT DELETED", "ACCOUNT RESTORED",
                 "ACCOUNT DISABLED", "MEMBERSHIP ENDED"]
 
@@ -36,7 +39,8 @@ class _Store:
     """The key-value store: the secrets, and whatever session ends a test records."""
 
     def __init__(self, ended: dict[str, object] | None = None, fail: bool = False, hang: bool = False) -> None:
-        self.ended = ended or {}
+        # Node's record that its session-end records are complete: a cached Node answer is used only then.
+        self.ended: dict[str, object] = {REPLAY_STATE_KEY: REPLAY_DONE, **(ended or {})}
         self.fail = fail
         self.hang = hang
         self.reads: list[str] = []
@@ -175,6 +179,66 @@ async def test_a_record_older_than_the_session_start_that_appears_after_the_answ
     assert _node.await_count == 1
 
 
+# Node's remembered answer is used only while Node has recorded that its session-end records are complete (`_replay` is `done`):
+# after a restart some records may not be written yet, and until then Node is asked each time.
+async def test_while_the_records_are_not_complete_node_is_asked_and_its_refusal_wins(_node: AsyncMock) -> None:
+    now = int(time.time() * 1000)
+    token = _token(sst=now - 5_000)
+    store = _Store()
+    await authMiddleware(_request(token, store))  # the answer is cached
+    store.ended[REPLAY_STATE_KEY] = REPLAY_RUNNING
+    _node.return_value = CallerRole(CallerRoleStatus.REJECTED)
+    refused = await _refused(token, store)
+    assert (refused.status_code, refused.reason) == (401, "session_ended")
+    assert _node.await_count == 2, "the cached answer was not used"
+
+
+@pytest.mark.parametrize("state", [None, REPLAY_RUNNING, "", "soon", "{not json", True, [], {"state": "done"},
+                                   {"state": "finished", "at": 1}, {"state": "done", "at": "soon"}, {"at": 1}],
+                         ids=["missing", "running", "empty", "text", "unparsable", "bool", "list", "no-time", "other-state",
+                              "bad-time", "no-state"])
+async def test_a_state_other_than_done_means_node_is_asked_each_time(state: object, _node: AsyncMock) -> None:
+    store = _Store({REPLAY_STATE_KEY: state})
+    token = _token()
+    for _ in range(3):
+        await authMiddleware(_request(token, store))
+    assert _node.await_count == 3
+
+
+@pytest.mark.parametrize("state", [REPLAY_DONE, json.dumps(REPLAY_DONE)], ids=["record", "json text"])
+async def test_a_done_state_lets_the_cached_answer_be_used(state: object, _node: AsyncMock) -> None:
+    store = _Store({REPLAY_STATE_KEY: state})
+    token = _token()
+    for _ in range(3):
+        await authMiddleware(_request(token, store))
+    assert _node.await_count == 1
+
+
+async def test_an_answer_fetched_while_the_records_are_not_complete_is_kept_for_when_they_are(_node: AsyncMock) -> None:
+    store = _Store({REPLAY_STATE_KEY: REPLAY_RUNNING})
+    token = _token()
+    await authMiddleware(_request(token, store))
+    assert _node.await_count == 1
+    store.ended[REPLAY_STATE_KEY] = REPLAY_DONE
+    await authMiddleware(_request(token, store))
+    assert _node.await_count == 1
+
+
+async def test_a_failed_read_of_the_session_end_store_drops_the_cached_answers(_node: AsyncMock) -> None:
+    token = _token()
+    store = _Store()
+    await authMiddleware(_request(token, store))
+    other = _token(userId="u2")
+    await authMiddleware(_request(other, store))
+    assert _node.await_count == 2
+    store.fail = True
+    assert (await _refused(token, store)).reason == "unconfirmed"
+    store.fail = False
+    await authMiddleware(_request(token, store))
+    await authMiddleware(_request(other, store))
+    assert _node.await_count == 4, "both tokens were asked about again"
+
+
 async def test_a_token_that_does_not_say_when_its_session_began_is_refused() -> None:
     now = int(time.time())
     legacy = jwt.encode({"userId": "u1", "orgId": "o1", "role": "member", "iat": now, "exp": now + 600}, JWT_SECRET, "HS256")
@@ -206,7 +270,7 @@ async def test_another_user_or_org_ending_does_not_affect_this_token() -> None:
     now = int(time.time() * 1000) + 10
     store = _Store({f"{SESSION_ENDED_PREFIX}o1/u2": _record(now), f"{SESSION_ENDED_PREFIX}o2/u1": _record(now)})
     await authMiddleware(_request(_token(), store))
-    assert store.reads == [USER_KEY, ORG_KEY]
+    assert store.reads == [REPLAY_STATE_KEY, USER_KEY, ORG_KEY]
 
 
 async def test_every_request_reads_the_store() -> None:
@@ -214,7 +278,7 @@ async def test_every_request_reads_the_store() -> None:
     token = _token()
     for _ in range(3):
         await authMiddleware(_request(token, store))
-    assert store.reads == [USER_KEY, ORG_KEY] * 3
+    assert store.reads == [REPLAY_STATE_KEY, USER_KEY, ORG_KEY] * 3
 
 
 async def test_an_unreadable_store_is_not_read_as_nothing_having_ended_and_answers_with_retry_after() -> None:
