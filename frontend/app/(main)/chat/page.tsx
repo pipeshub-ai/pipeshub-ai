@@ -54,8 +54,9 @@ import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useSidebarWidthStore } from '@/lib/store/sidebar-width-store';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
-import { Flex, Box, Text, Tooltip, IconButton } from '@radix-ui/themes';
+import { Flex, Box, Text, Tooltip, IconButton, Button } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { i18n } from '@/lib/i18n';
 import { FilePreviewInlinePanel, FilePreviewFullscreen } from '@/app/components/file-preview';
 import { FilePreviewMobile } from '@/app/components/file-preview/file-preview-mobile';
 import { ShareSidebar, ShareHeaderGroup } from '@/app/components/share';
@@ -374,6 +375,7 @@ function ChatContent() {
         clearTemporaryChatSession();
         clearTemporaryChatPurgePending(leaving.convId);
         void ChatApi.purgeTemporaryConversation(leaving.convId).catch(() => undefined);
+        toast.info(i18n.t('chat.temporaryChatDeleted'));
       } else if (leaving?.isTemporaryChat) {
         clearTemporaryChatSession();
       }
@@ -610,6 +612,7 @@ function ChatContent() {
       clearTemporaryChatSession();
       clearTemporaryChatPurgePending(leavingTempId);
       void ChatApi.purgeTemporaryConversation(leavingTempId).catch(() => undefined);
+      toast.info(i18n.t('chat.temporaryChatDeleted'));
     }
 
     if (!conversationId) {
@@ -1513,6 +1516,20 @@ function ChatContent() {
     </Box>
   );
 
+  // Empty chat: just switch the mode off. With messages: the same exit as New chat, which deletes it.
+  const closeTemporaryChat = () => {
+    const store = useChatStore.getState();
+    const slotId = store.activeSlotId;
+    const current = slotId ? store.slots[slotId] : undefined;
+    if (!slotId || !current) return;
+    if (current.convId) {
+      useCommandStore.getState().dispatch('newChat');
+      return;
+    }
+    store.setTemporaryChat(slotId, false);
+    clearTemporaryChatSession();
+  };
+
   // ── Chat column body (shared between split-pane and full-width modes) ──────
   const chatColumnBody = (
     <>
@@ -1555,42 +1572,35 @@ function ChatContent() {
         )}
         panelToggle={<ContextButton slotId={activeSlotId} />}
         temporaryToggle={
-          showNewChatView && !agentId && !projectId ? (
-            <Tooltip
-              content={
-                activeSlotIsTemporaryChat
-                  ? t('chat.temporaryChatTooltipOn')
-                  : t('chat.temporaryChatTooltip')
-              }
-            >
-              <IconButton
-                variant="ghost"
-                color={activeSlotIsTemporaryChat ? 'orange' : 'gray'}
-                highContrast={activeSlotIsTemporaryChat}
-                size="2"
-                aria-label={
-                  activeSlotIsTemporaryChat
-                    ? t('chat.temporaryChatTooltipOn')
-                    : t('chat.temporaryChatToggleAria')
-                }
-                aria-pressed={activeSlotIsTemporaryChat}
-                onClick={() => {
-                  const store = useChatStore.getState();
-                  let slotId = store.activeSlotId;
-                  if (!slotId) {
-                    slotId = store.createSlot(null);
-                    store.setActiveSlot(slotId);
-                  }
-                  const current = store.slots[slotId];
-                  const next = !current?.isTemporaryChat;
-                  store.setTemporaryChat(slotId, next);
-                  if (next) writeTemporaryChatSession(current?.convId ?? null);
-                  else clearTemporaryChatSession();
-                }}
-              >
-                <MaterialIcon name="visibility_off" size={20} />
-              </IconButton>
-            </Tooltip>
+          !agentId && !projectId && (showNewChatView || activeSlotIsTemporaryChat) ? (
+            activeSlotIsTemporaryChat ? (
+              <Button variant="outline" color="gray" size="2" onClick={closeTemporaryChat}>
+                <MaterialIcon name="visibility_off" size={16} />
+                {t('chat.temporaryChatClose')}
+              </Button>
+            ) : (
+              <Tooltip content={t('chat.temporaryChatTooltip')}>
+                <IconButton
+                  variant="ghost"
+                  color="gray"
+                  size="2"
+                  aria-label={t('chat.temporaryChatToggleAria')}
+                  aria-pressed={false}
+                  onClick={() => {
+                    const store = useChatStore.getState();
+                    let slotId = store.activeSlotId;
+                    if (!slotId) {
+                      slotId = store.createSlot(null);
+                      store.setActiveSlot(slotId);
+                    }
+                    store.setTemporaryChat(slotId, true);
+                    writeTemporaryChatSession(store.slots[slotId]?.convId ?? null);
+                  }}
+                >
+                  <MaterialIcon name="visibility_off" size={20} />
+                </IconButton>
+              </Tooltip>
+            )
           ) : null
         }
       />
@@ -1602,25 +1612,6 @@ function ChatContent() {
           mode="own"
           agentKey={historyAndShareAgentId}
         />
-      )}
-
-      {activeSlotIsTemporaryChat && (
-        <Flex
-          align="center"
-          justify="center"
-          gap="2"
-          px="3"
-          py="2"
-          style={{
-            background: 'var(--orange-3)',
-            color: 'var(--orange-11)',
-            borderBottom: '1px solid var(--orange-6)',
-            flexShrink: 0,
-          }}
-        >
-          <MaterialIcon name="visibility_off" size={16} />
-          <Text size="2">{t('chat.temporaryChatBanner')}</Text>
-        </Flex>
       )}
 
       {/* Full-width pane: message list scrolls here (scrollbar on the pane edge).
@@ -1709,6 +1700,19 @@ function ChatContent() {
                       <MaterialIcon name="settings" size={16} color="var(--slate-11)" />
                     </Flex>
                   </>
+                ) : activeSlotIsTemporaryChat ? (
+                  <Flex direction="column" align="center" gap="2" style={{ textAlign: 'center', marginBottom: 'var(--space-5)' }}>
+                    <MaterialIcon name="visibility_off" size={isMobile ? 40 : 48} color="var(--orange-11)" />
+                    <Text size="4" weight="medium" style={{ color: 'var(--text-primary)' }}>
+                      {t('chat.temporaryChat')}
+                    </Text>
+                    <Text size="2" style={{ color: 'var(--text-secondary)', maxWidth: 420 }}>
+                      {t('chat.temporaryChatNoticeSaved')}
+                    </Text>
+                    <Text size="2" style={{ color: 'var(--text-secondary)', maxWidth: 420 }}>
+                      {t('chat.temporaryChatNoticeDeleted')}
+                    </Text>
+                  </Flex>
                 ) : (
                   <>
                     <Box style={{ marginBottom: 'var(--space-4)' }}>
