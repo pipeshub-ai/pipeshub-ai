@@ -317,6 +317,7 @@ class TestPlacement:
         assert library.reads("x") == 2, "the excluded folder is read once a run, to check it exists, never to walk"
         assert token(checkpoints) == "d2"
 
+    @pytest.mark.timeout(240)  # a 2,000-item library; well over the shard's 60 s under coverage on CI runners
     async def test_a_large_change_reads_each_folder_known_nowhere_once(
         self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:
@@ -334,6 +335,7 @@ class TestPlacement:
         assert {f"u{i}-{j}" for i in range(100) for j in range(10)} <= stored(db)
         assert token(checkpoints) == "d2"
 
+    @pytest.mark.timeout(240)  # a 2,000-item library; well over the shard's 60 s under coverage on CI runners
     @pytest.mark.parametrize("new_items", [1, 50])
     async def test_a_new_folder_costs_what_is_in_it_not_the_library(
         self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any, new_items: int,  # noqa: ANN401
