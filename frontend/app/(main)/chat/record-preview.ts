@@ -202,7 +202,7 @@ export async function loadRecordPreview(target: RecordPreviewTarget, store: Prev
       error:
         isProcessedError(error) && isGoneError(error)
           ? i18n.t('chat.cannotOpenSource')
-          : getUserFacingErrorMessage(error, 'Failed to load file'),
+          : getUserFacingErrorMessage(error, i18n.t('artifacts.previewFailed')),
       isLoading: false,
     });
   }

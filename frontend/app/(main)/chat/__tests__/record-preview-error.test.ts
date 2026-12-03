@@ -1,6 +1,7 @@
 import { AxiosError, type AxiosResponse } from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { processError } from '@/lib/api/api-error';
+import { en } from '@/lib/__tests__/test-i18n';
 
 const getRecordDetailsForOpen = vi.fn();
 vi.mock('@/knowledge-base/api', () => ({
@@ -45,9 +46,9 @@ describe('the chat file preview names why a record could not open', () => {
     );
   });
 
-  it('keeps the fallback for technical server text', async () => {
+  it('shows the translated fallback for technical server text', async () => {
     expect(await previewError(apiFailure(409, 'TypeError: Cannot read properties of undefined (reading "id")'))).toBe(
-      'Failed to load file',
+      en.artifacts.previewFailed,
     );
   });
 });
