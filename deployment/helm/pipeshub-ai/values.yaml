@@ -1274,6 +1274,9 @@ vectorDb:
   # QDRANT_WAL_CAPACITY_MB: WAL segment size of each collection PipesHub creates (code default 32). It replaces
   # qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections; existing ones keep their size.
   qdrantWalCapacityMb: ""
+  # QDRANT_DENSE_DATATYPE: float16 (code default) or float32, the datatype of the dense vectors of each collection
+  # PipesHub creates. Qdrant fixes it at creation: existing collections keep theirs.
+  qdrantDenseDatatype: ""
 
 zookeeper:
   replicaCount: 3  # Minimum odd number for ZK quorum — 2 nodes cannot elect a leader
