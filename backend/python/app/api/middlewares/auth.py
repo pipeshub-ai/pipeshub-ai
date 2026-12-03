@@ -490,14 +490,11 @@ def _replay_state(value: object) -> str | None:
 async def _session_end_records_complete(config_service: ConfigurationService) -> bool:
     """Whether Node's remembered answers may be used: only when Node says its session-end records are complete.
 
-    A missing, ``running``, unreadable or unparsable state means they may not be, so the answer is no. A state that cannot be
-    read at all also drops every remembered answer in this process: the store the records are in is not answering.
+    A missing, ``running`` or unparsable state means they may not be, so the answer is no. A state that cannot be read at
+    all is the store not answering: remembered answers are dropped and the request is told to come back (503), as for any
+    other read of the session-end store, without asking Node.
     """
-    try:
-        recorded = await _read_session_end(config_service, REPLAY_STATE_KEY)
-    except AuthRejected:
-        return False
-    return _replay_state(recorded) == "done"
+    return _replay_state(await _read_session_end(config_service, REPLAY_STATE_KEY)) == "done"
 
 
 def _epoch_ms(value: object) -> float | None:
@@ -541,7 +538,7 @@ async def _read_session_end(config_service: ConfigurationService, key: str) -> o
         )
     except Exception as exc:  # a timeout or any store failure is "cannot confirm"
         # Node's remembered answers are not trusted while the store holding the records does not answer.
-        _session_checks.clear()
+        _session_checks.drop_answers()
         raise unconfirmed_caller() from exc
 
 

@@ -251,6 +251,10 @@ class CallerRoleCache:
         self._answers.clear()
         self._in_flight.clear()
 
+    def drop_answers(self) -> None:
+        """Forgets every remembered answer. Lookups in flight are kept, so concurrent callers still share them."""
+        self._answers.clear()
+
     def forget(self, token: str) -> None:
         """Drops what is remembered about one token, so the next request asks Node again."""
         self._answers.pop(hashlib.sha256(token.encode()).digest(), None)

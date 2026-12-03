@@ -12,7 +12,9 @@ import { ensureSessionClock, sessionNow } from './session-clock';
 import {
   MEMBERSHIP_ENDED,
   ORG_REMOVED,
+  REPLAY_RUNNING_STALE_MS,
   markReplayDone,
+  markReplayOff,
   markReplayRunning,
   orgSessionEndedKey,
   replaySessionEnd,
@@ -45,6 +47,8 @@ const ANNOUNCE_TIMEOUT_MS = 2_000;
 /** How often a store that is not ready is looked at again, and for how long (the longest outage the rewrite waits out). */
 const STORE_POLL_MS = 1_000;
 const STORE_WAIT_MS = 600_000;
+/** How often a `running` written after the pass began is looked at again. */
+const RECHECK_MS = 10_000;
 
 /**
  * The window in milliseconds; 0 means no replay. `SESSION_END_REPLAY_HOURS` (whole hours, 0 to switch off, otherwise kept between 1
@@ -239,7 +243,7 @@ async function writeAnnouncement(windowMs: number): Promise<void> {
   if (windowMs === 0) {
     if (announced.offDone === true) return;
     await ensureSessionClock();
-    await markReplayDone(instance, sessionNow());
+    await markReplayOff(instance);
     announced.offDone = true;
     return;
   }
@@ -288,6 +292,33 @@ async function waitForStore(pollMs: number, waitMs: number): Promise<boolean> {
 }
 
 /**
+ * Writes `done` once nothing is held: a record whose write failed is kept in memory and tried again every few seconds, so
+ * `done` waits for that to finish (a record only in this process's memory is not yet in the store). A `running` written after the
+ * pass began is waited out too, until its own process finishes or it is old enough to be taken as abandoned. Answers whether
+ * `done` is in place; false when the wait ran out.
+ */
+async function settleDone(
+  passStart: number,
+  options: { pollMs?: number; doneWaitMs?: number; recheckMs?: number },
+): Promise<boolean> {
+  const pollMs = options.pollMs ?? STORE_POLL_MS;
+  const until =
+    Date.now() + (options.doneWaitMs ?? REPLAY_RUNNING_STALE_MS + 60_000);
+  for (;;) {
+    if (strandedCount() === 0) {
+      if ((await markReplayDone(instance, passStart)) !== 'later-running') {
+        return true;
+      }
+      if (Date.now() >= until) return false;
+      await sleep(options.recheckMs ?? RECHECK_MS);
+    } else {
+      if (Date.now() >= until) return false;
+      await sleep(pollMs);
+    }
+  }
+}
+
+/**
  * Starts the replay once per process and returns at once; the returned promise settles when it is finished or has given up (it never
  * rejects). While the store cannot be written it polls about every second; a pass or a write that could not finish is run again
  * after a wait, up to the delays given. A completed pass records `done` (see markReplayDone).
@@ -299,6 +330,8 @@ export function startSessionEndReplay(
     delaysMs?: readonly number[];
     pollMs?: number;
     storeWaitMs?: number;
+    doneWaitMs?: number;
+    recheckMs?: number;
   } = {},
 ): Promise<void> {
   if (started) return Promise.resolve();
@@ -344,8 +377,7 @@ export function startSessionEndReplay(
             if (last.complete) passStart = began;
           }
           if (passStart !== undefined) {
-            await markReplayDone(instance, passStart);
-            finished = true;
+            finished = await settleDone(passStart, options);
           }
         } catch (error) {
           logger().error('session_end_replay.failed', {

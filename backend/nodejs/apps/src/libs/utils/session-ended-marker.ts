@@ -288,22 +288,28 @@ export function parseReplayState(stored: unknown): ReplayState | undefined {
   return { state, at, instance: typeof instance === 'string' ? instance : '' };
 }
 
-/** Writes `next` over what is stored while `allow` says the stored state may be replaced; answers whether it wrote. */
+/** Writes `next` over what is stored while `allow` says the stored state may be replaced; answers what was stored when it did not. */
 async function writeReplayState(
   next: ReplayState,
   allow: (stored: ReplayState | undefined) => boolean,
-): Promise<boolean> {
+): Promise<
+  { wrote: true } | { wrote: false; stored: ReplayState | undefined }
+> {
   const write = writer ?? defaultWriter;
   const read = reader ?? defaultReader;
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const stored = await read(REPLAY_STATE_KEY);
-    if (!allow(parseReplayState(stored))) return false;
+    const parsed = parseReplayState(stored);
+    if (!allow(parsed)) return { wrote: false, stored: parsed };
     const expected = typeof stored === 'string' ? stored : null;
     const done = await write(REPLAY_STATE_KEY, JSON.stringify(next), expected);
-    if (done !== false) return true;
+    if (done !== false) return { wrote: true };
   }
   throw new Error('the replay state kept changing under the write');
 }
+
+/** A `running` that was written longer ago than this, and has not been finished, is taken to have been abandoned. */
+export const REPLAY_RUNNING_STALE_MS = 15 * 60_000;
 
 /**
  * Records that this process is rewriting records. A `running` that a later start wrote is left alone, so it stays until that
@@ -315,29 +321,49 @@ export async function markReplayRunning(
 ): Promise<number | undefined> {
   await ensureSessionClock();
   const at = sessionNow();
-  const wrote = await writeReplayState(
+  const result = await writeReplayState(
     { state: 'running', at, instance },
     (stored) => stored?.state !== 'running' || stored.at < at,
   );
-  return wrote ? at : undefined;
+  return result.wrote ? at : undefined;
 }
 
+export type ReplayDoneResult = 'written' | 'already-done' | 'later-running';
+
 /**
- * Records that a rewrite pass that began at `passStart` has completed. It covers every organisation's rows, so it replaces any
- * `running` written before the pass began, whichever process wrote it; a `running` written after the pass began is left (that
- * process's own pass is not covered), and so is a `done`. Answers whether it wrote. Throws when the store cannot be written.
+ * Records that a rewrite pass that began at `passStart` has completed with no record held. It covers every organisation's rows,
+ * so it replaces any `running` written before the pass began, whichever process wrote it, and one that was written more than
+ * REPLAY_RUNNING_STALE_MS ago (its process did not finish). A newer `running` is left (that process's own pass is not covered)
+ * and so is a `done`. Throws when the store cannot be written.
  */
 export async function markReplayDone(
   instance: string,
   passStart: number,
-): Promise<boolean> {
+): Promise<ReplayDoneResult> {
   await ensureSessionClock();
-  return writeReplayState(
-    { state: 'done', at: sessionNow(), instance },
+  const now = sessionNow();
+  const result = await writeReplayState(
+    { state: 'done', at: now, instance },
     (stored) =>
       stored === undefined ||
-      (stored.state === 'running' && stored.at <= passStart),
+      (stored.state === 'running' &&
+        (stored.at <= passStart || now - stored.at > REPLAY_RUNNING_STALE_MS)),
   );
+  if (result.wrote) return 'written';
+  return result.stored?.state === 'done' ? 'already-done' : 'later-running';
+}
+
+/**
+ * For a process whose rewrite is switched off: records `done` only where nothing is stored (or what is stored cannot be read),
+ * never over a `running` or a `done`. Answers whether it wrote. Throws when the store cannot be written.
+ */
+export async function markReplayOff(instance: string): Promise<boolean> {
+  await ensureSessionClock();
+  const result = await writeReplayState(
+    { state: 'done', at: sessionNow(), instance },
+    (stored) => stored === undefined,
+  );
+  return result.wrote;
 }
 
 const ENDING: ReadonlySet<string> = new Set(SESSION_INVALIDATING_ACTIVITIES);
