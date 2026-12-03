@@ -843,7 +843,7 @@ class TestOAuthAppRateLimiting(OAuthAppsTestBase):
     """Rate-limited routes return 429 with the proper error shape when burst-exceeded."""
 
     def test_rate_limit_error_schema(self) -> None:
-        """Sequential requests — any 429 must match OAuthClientManagementRateLimitError."""
+        """Sequential requests — any 429 must match RateLimitErrorResponse."""
         TOTAL = 1010
 
         rate_limited: list[requests.Response] = []
