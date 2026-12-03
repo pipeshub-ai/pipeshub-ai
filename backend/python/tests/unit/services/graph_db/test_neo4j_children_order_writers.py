@@ -33,7 +33,6 @@ KEPT_BY_CALLER = {
 
 # Writers that cannot change a stamp's inputs, and why.
 UNTOUCHED = {
-    "_delete_unlinked_taxonomy_nodes": "taxonomy nodes",
     "_move_stub_edges_query": "a user stub's edges, to the user that replaces it",
     "_record_group_link_cypher": "the builder of link_record_to_group, whose statement keeps the tree state",
     "_replace_edges_to_cypher": "the builder of replace_edges_to, which refuses hierarchy and inherit edges",
@@ -44,6 +43,7 @@ UNTOUCHED = {
     "backfill_block_name_folded": "Block nodes",
     "backfill_code_path_scope": "a code file's connector and group copy, and a record group's repoKey (no name, stub flag or edge)",
     "_cypher_code_file_scope": "a code file's connector and group copy",
+    "backfill_role_carriers": "an App's role carriers and their cursor",
     "backfill_indexed_copy_flags": "a record's indexed-copy flag",
     "batch_create_entity_relations": "entity relation edges",
     "batch_update_connector_status": "an App's status",
@@ -58,6 +58,7 @@ UNTOUCHED = {
     "create_organization_if_absent": "Organization nodes",
     "create_taxonomy_node_if_absent": "taxonomy nodes",
     "delete_node_if_match": "deletes a node: its edges and their index entries go with it",
+    "delete_nodes_if": "deletes nodes: their edges and their index entries go with them",
     "delete_records_recursive": "deletes records and sets a survivor's external parent id",
     "ensure_app_membership": "a principal's edge to an App",
     "ensure_taxonomy_hierarchy_edge": "taxonomy edges",
@@ -168,6 +169,7 @@ _MAP_SET = re.compile(r"\bSET\s+(?:[^\n]*?,\s*)?(\w+)\s*(\+=|=)\s*(\$\w+|\w+\.\w
 MAPS_OF_ITS_OWN = {
     "_move_stub_edges_query": "a user stub's edges, moved with their own properties",
     "_record_group_link_cypher": "a map of timestamps the method builds",
+    "backfill_role_carriers": "an App's role carrier properties, named by the method (roleCarrier:RECORD_TYPE:EDGE_TYPE)",
     "batch_create_entity_relations": "entity relation edges",
     "create_organization_if_absent": "Organization nodes",
     "ensure_app_membership": "a principal's edge to an App",
@@ -245,6 +247,7 @@ NO_DOCUMENT_HANDED_OUT = {
     "get_team_permissions_and_owner_count": "Teams nodes and permission edges",
     "delete_all_edges_for_node": "returns counts",
     "hard_delete_agent": "agent nodes and edges: returns counts",
+    "get_person_nodes": "returns rows of named fields of User and Person nodes",
 }
 
 

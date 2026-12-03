@@ -213,14 +213,15 @@ class SyncStateMixin(PgBase):
         or org."""
         org = current_org_id()
         try:
-            ref = await self._one("/* pipeshub:graph.queued_duplicates_ref */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = $2", org, record_id, transaction=transaction)
+            ref = await self._one("/* pipeshub:graph.queued_duplicates_ref */ SELECT doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2"
+                                  " AND coalesce(n.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb", org, record_id, transaction=transaction)
             if not ref or not ref.get("md5Checksum") or not ref.get(_ORG_FIELD):
                 return 0      # a record without a checksum has nothing waiting on it; one without an org matches no one (fails closed, as dedup does)
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.queued_duplicates */ SELECT n.id, n.doc->>'mimeType' AS mime,
                   n.doc->>'recordName' AS record_name, n.doc->>'recordType' AS record_type, f.doc->>'extension' AS extension
                 FROM graph.nodes n LEFT JOIN graph.nodes f ON f.org_id = n.org_id AND f.coll = 'files' AND f.id = n.id
                 WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'md5Checksum' = $2 AND n.id <> $3 AND n.doc->>'indexingStatus' = 'QUEUED'
-                  AND n.doc->>'orgId' = $4 AND coalesce((n.doc->>'isDeleted')::boolean, false) = false
+                  AND n.doc->>'orgId' = $4 AND coalesce(n.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb
                   AND n.doc->>'refreshIntentId' IS NULL
                   AND ($5::jsonb IS NULL OR n.doc->'sizeInBytes' = $5::jsonb) ORDER BY n.id""",
                                                   org, ref["md5Checksum"], record_id, ref[_ORG_FIELD],
@@ -302,7 +303,7 @@ class SyncStateMixin(PgBase):
         return [_arango(_doc(r["doc"]), "records") for r in rows]
 
     async def owed_copies_due(self, org_id: str, stage: str, due_at_or_before_ms: int, after: tuple[int, str] | None, limit: int) -> list[dict]:
-        """Through the vetted ``graph.records_owed_due`` (graph_0029): under row-level security a plain statement cannot seek the due bound (a cast
+        """Through the vetted ``graph.records_owed_due`` (graph_0030): under row-level security a plain statement cannot seek the due bound (a cast
         of ``->>``, not leakproof) and reads every owed row of the org; the function reads the stage's partial index from the bound."""
         org = current_org_id()
         self._owed(stage)

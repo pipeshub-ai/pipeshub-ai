@@ -33,6 +33,11 @@ from app.connectors.services.entity_cleanup_intents import (
     clear_pending_entity_cleanup,
     read_pending_entity_cleanup,
 )
+from app.connectors.services.vector_cleanup_events import (
+    STORED_DOCUMENTS_REASON_ABANDONED_UPLOAD,
+    STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED,
+    STORED_DOCUMENTS_RECHECK_ANY_LINK,
+)
 from app.core.org_context import (
     MissingOrgContext,
     current_or_system,
@@ -74,6 +79,7 @@ from app.modules.indexing.connector_off_events import (
 from app.modules.indexing.connector_off_events import (
     resuming_enrichment as record_resuming_enrichment,
 )
+from app.modules.indexing.deleted_org import org_deleted
 from app.modules.indexing.duplicate_reconcile import (
     DuplicateReconciler,
     clear_pending_reconcile,
@@ -112,6 +118,7 @@ from app.modules.indexing.record_diagnostics import WriteKind
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.indexing.record_republish import record_event as rebuilt_record_event
 from app.modules.indexing.taxonomy_cleanup import delete_unreached_taxonomy_points
+from app.modules.parsers.text.source_text import is_repository_connector
 from app.modules.pipeline import parser_identity
 from app.modules.pipeline.duplicates import (
     QueuedCopiesNotReleasedError,
@@ -188,7 +195,10 @@ from app.services.vector_db.rebuild_state import (
     redis_from_config_service,
 )
 from app.services.vector_db.strategy import DeleteContext, RecordContext
-from app.services.vector_db.strategy_resolver import reset_strategy_cache
+from app.services.vector_db.strategy_resolver import (
+    reset_strategy_cache,
+    resolve_persisted_strategy_name,
+)
 from app.telemetry.modules.record_storage_metrics import (
     record_delete_guard,
     record_rejected_too_large,
@@ -253,6 +263,11 @@ def _seconds_from_env(name: str, default: float) -> float:
         return default
 
 
+# Stored-file removals that are not part of a delete: a file a record lists is kept, never retried.
+_KEEP_LISTED_REASONS = frozenset({
+    STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED,
+    STORED_DOCUMENTS_REASON_ABANDONED_UPLOAD,
+})
 # Records whose statuses a parse-now must leave as they are: it stores the content and does not index.
 _STORE_ONLY_STATUSES = frozenset({ProgressStatus.AUTO_INDEX_OFF.value})
 # A connector record's events that are held while its connector is being deleted: every one that
@@ -426,6 +441,19 @@ class RecordEventHandler(BaseEventService):
             )
         except RuntimeError:
             self._producer_loop = None
+        sink = getattr(event_processor, "sink_orchestrator", None) or getattr(
+            getattr(event_processor, "processor", None), "sink_orchestrator", None
+        )
+        if producer is not None and sink is not None:
+            sink.trash_cleanup_publisher = self._publish_record_events
+
+    async def _publish_record_events(self, events: list[dict]) -> bool:
+        """Publish whole record events (``eventType``, ``timestamp``, ``payload``); True when the broker took every one."""
+        acked = await run_on_loop(
+            self._producer_loop,
+            self.producer.send_messages(Topic.RECORD_EVENTS.value, [(None, event) for event in events]),
+        )
+        return all(acked)
 
     def _start_event(
         self, event_data: dict, spool_handle: SpoolHandle | None
@@ -1540,6 +1568,27 @@ class RecordEventHandler(BaseEventService):
         record_delete_guard("skipped_live")
         self.logger.info("deleteRecord %s is for an earlier life of a record that is live again; its id-keyed data is kept", record_id)
         return True
+    async def _deindex_record(self, record_id: str, payload: dict) -> None:
+        """Remove the index of a record an indexing filter now leaves out; the record itself, and its title point, stay.
+
+        Only while the record is still AUTO_INDEX_OFF: a later save that turned indexing back on wins. Unlike a delete
+        there is no code edge build or hand-over of shared content, since the record is still there.
+        """
+        from app.modules.indexing.unindex import unindex_record
+
+        record_doc = await self.event_processor.graph_provider.get_document(
+            record_id, CollectionNames.RECORDS.value, raise_on_error=True
+        )
+        if not record_doc or record_doc.get("isDeleted") or (
+            record_doc.get("indexingStatus") != ProgressStatus.AUTO_INDEX_OFF.value
+        ):
+            self.logger.info("deindexRecord %s: the record is gone or indexed again; nothing to remove", record_id)
+            return
+        await unindex_record(
+            record_doc, record_doc.get("orgId") or payload.get("orgId"),
+            processor=self.event_processor.processor, logger=self.logger,
+            fallback_vrid=payload.get("virtualRecordId"),
+        )
 
     async def _request_code_edge_build_for_deleted(self, payload: dict) -> None:
         """A deleted code file changes the repo's graph too.
@@ -1822,6 +1871,33 @@ class RecordEventHandler(BaseEventService):
             )
             return set(), set(document_ids)
 
+    async def _still_linked(
+        self, org_id: str, document_ids: list[str]
+    ) -> tuple[set[str], set[str]]:
+        """(files any record or link still references, files the graph could not be asked about)."""
+        try:
+            with for_org(org_id, job="stored_documents_recheck"):
+                linked = await self.event_processor.graph_provider.get_linked_document_ids(
+                    list(document_ids), org_id=org_id
+                )
+            return set(linked), set()
+        except Exception as exc:
+            self.logger.warning(
+                "Could not check which of %d files are still referenced; trying later: %s",
+                len(document_ids), exc,
+            )
+            return set(), set(document_ids)
+
+    async def _org_erased_or_deleted(self, org_id: str) -> bool:
+        """Whether the graph says the org is erased (no node) or deleted (inactive). A failed read is not an answer."""
+        try:
+            org = await self.event_processor.graph_provider.get_document(
+                org_id, CollectionNames.ORGS.value, raise_on_error=True
+            )
+        except Exception:
+            return False
+        return org is None or (isinstance(org, dict) and org.get("isActive") is False)
+
     async def _reschedule_stored_documents(
         self, payload: dict, still_listed: set[str], not_removed: set[str]
     ) -> None:
@@ -1959,7 +2035,9 @@ class RecordEventHandler(BaseEventService):
             )
 
         registry = self.event_processor.processor.indexing_pipeline.collection_registry
-        recreated = await registry.recreate_records_collections(embedding_size)
+        reset_strategy_cache()
+        current = await resolve_persisted_strategy_name(self.config_service, self.logger)
+        recreated = await registry.recreate_records_collections(embedding_size, current_strategy=current)
         # A rebuild is also the supported way to change the strategy, and the
         # resolved one is memoised per process. Without this the collections
         # are rebuilt but every later resolution still uses the outgoing
@@ -2612,11 +2690,32 @@ class RecordEventHandler(BaseEventService):
                 still_listed: set[str] = set()
                 unread: set[str] = set()
                 connector_id = payload.get("connectorId")
-                if connector_id:
+                # An abandoned upload's ids came from a request body: keep a file anything in the org links to.
+                if (
+                    payload.get("recheck") == STORED_DOCUMENTS_RECHECK_ANY_LINK
+                    or payload.get("reason") == STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED
+                ):
+                    still_listed, unread = await self._still_linked(org_id, document_ids)
+                elif connector_id:
                     still_listed, unread = await self._still_listed(connector_id, document_ids)
                 to_purge = [d for d in document_ids if d not in still_listed and d not in unread]
+                if still_listed and payload.get("reason") in _KEEP_LISTED_REASONS:
+                    # These files never belonged to a delete: a record listing them is final, not a delete in flight.
+                    self.logger.info(
+                        "Keeping %d uploaded file(s) of %s: a record lists them after all",
+                        len(still_listed), connector_id or org_id,
+                    )
+                    still_listed = set()
                 pipeline = self.event_processor.processor.indexing_pipeline
                 not_removed = set(await pipeline.purge_stored_documents(org_id, to_purge)) if to_purge else set()
+                if (not_removed or unread) and await self._org_erased_or_deleted(org_id):
+                    # The org's erase removes every stored file of the org, and once it ran the org's storage settings
+                    # are gone too, so a retry could only fail again.
+                    self.logger.info(
+                        "Not retrying the removal of %d stored file(s) of org %s: the org is deleted, and its erase removes them",
+                        len(not_removed | unread), org_id,
+                    )
+                    not_removed, unread = set(), set()
                 # Neither a failed read nor a failed purge says the delete never happened,
                 # so only files a record was seen to list can be given up on.
                 if still_listed or not_removed or unread:
@@ -2711,6 +2810,12 @@ class RecordEventHandler(BaseEventService):
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return
 
+            if event_type == EventTypes.DEINDEX_RECORD.value:
+                await self._deindex_record(record_id, payload)
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                return
+
             # Below the delete branch, which does not use `record`: a delete
             # should still drop the embeddings when the graph is unreadable
             # rather than exhaust its retries and leave them behind.
@@ -2760,6 +2865,17 @@ class RecordEventHandler(BaseEventService):
                     event=IndexingEvent.INDEXING_COMPLETE,
                     data=PipelineEventData(record_id=record_id),
                 )
+                return
+
+            if await org_deleted(self.event_processor.graph_provider, str(record.get("orgId") or ""), cached=True):
+                # The org is deleted and its erase is waiting: a run would only spend for it. Drained like a record in
+                # the trash; stale-record recovery marks the record not indexed.
+                note(outcome="skipped", reason="org_deleted")
+                self.logger.debug("Record %s belongs to a deleted org; dropping its %s event", record_id, event_type)
+                in_trash = True
+                record = None
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return
 
             # A retry repeats the original message, which still holds the id from
@@ -3306,6 +3422,8 @@ class RecordEventHandler(BaseEventService):
                                 route=f"{connector_url}/api/v1/internal/stream/record/{record_id}", token=token,
                                 max_bytes=download_limit, spool_body=True,
                                 size_hint=known_size if isinstance(known_size, int) and known_size > 0 else None,
+                                # A repository's file is indexed as its own lines: never as the JSON it parses to.
+                                raw_body=is_repository_connector(payload.get("connectorName") or (record or {}).get("connectorName")),
                             )
                     except SpoolFull as full:
                         raise SpoolFullRequeue(

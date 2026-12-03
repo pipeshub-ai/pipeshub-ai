@@ -29,7 +29,10 @@ from app.modules.indexing.duplicate_reconcile import (
     read_reconcile_token,
     rearm_failed_reconcile,
 )
+from app.modules.indexing.vrid_guard import guard_virtual_record
+from app.modules.pipeline.connector_gate import connector_gone
 from app.services.cache.invalidation_hooks import notify_record_indexed
+from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_PENDING_FIELD,
     IGraphDBProvider,
@@ -145,23 +148,34 @@ class QueuedCopies:
 
     async def _release_one(self, record_id: str) -> None:
         record = await self._graph.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
-        if record is None:
+        if record is None or not is_live_record(record):
+            # A record in the trash is losing its vectors: its copies are left QUEUED, and the stranded-record sweep
+            # sends them to be indexed themselves.
+            if record is not None:
+                self._logger.info("Release of the copies of %s skipped: reference not live", record_id)
             return
         if record.get("indexingStatus") not in _RELEASED_ON:
             return
-        await release_queued_copies(
-            self._graph,
-            record_id,
-            record,
-            trigger=ReleaseTrigger.ENRICHMENT_END,
-            entities_owed=await self._entities_owed(),
-            steps=ReleaseSteps(
-                reconcile=self._reconcile,
-                has_copies=self._has_copies,
-                arm_pending=self._arm_pending,
-                after_promotion=self._on_promoted,
-            ),
-        )
+        if await connector_gone(self._graph, record.get("connectorId")):
+            self._logger.info("Release of the copies of %s skipped: its connector is gone or being deleted", record_id)
+            return
+        entities_owed = await self._entities_owed()
+        # Promoting makes the copies holders of the virtual record without writing a point: under its guard, like a
+        # duplicate attach, so a delete of its points cannot run between its holder read and the promotion.
+        async with guard_virtual_record(f"promote:{record_id}", record.get("orgId"), record.get("virtualRecordId")):
+            await release_queued_copies(
+                self._graph,
+                record_id,
+                record,
+                trigger=ReleaseTrigger.ENRICHMENT_END,
+                entities_owed=entities_owed,
+                steps=ReleaseSteps(
+                    reconcile=self._reconcile,
+                    has_copies=self._has_copies,
+                    arm_pending=self._arm_pending,
+                    after_promotion=self._on_promoted,
+                ),
+            )
 
     async def _entities_owed(self) -> bool:
         return await self._named_entities_enabled() if self._named_entities_enabled is not None else False

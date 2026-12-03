@@ -466,6 +466,36 @@ describe('OutboxDispatcher', () => {
         else process.env.REPLICA_SET_AVAILABLE = before;
       }
     });
+
+    // With the replica-set flag on, the insert stream opens exactly when the outbox lives on MongoDB.
+    for (const [store, keep, wakes] of [
+      ['postgres', undefined, false],
+      ['postgres', 'outbox', true],
+      ['mongo', undefined, true],
+    ] as const) {
+      it(`DOC_STORE=${store}${keep ? ` keeping ${keep} on MongoDB` : ''}: ${wakes ? 'opens' : 'opens no'} MongoDB insert stream`, () => {
+        const before = { rs: process.env.REPLICA_SET_AVAILABLE, store: process.env.DOC_STORE, keep: process.env.DOC_STORE_MONGO_REPOS };
+        process.env.REPLICA_SET_AVAILABLE = 'true';
+        process.env.DOC_STORE = store;
+        if (keep) process.env.DOC_STORE_MONGO_REPOS = keep;
+        else delete process.env.DOC_STORE_MONGO_REPOS;
+        // A fake stream, so the case that opens one touches no database; put back in `finally` whatever happens.
+        const opened = sinon.stub(OutboxDispatcher.prototype as any, 'watchInserts');
+        try {
+          const logger = makeLogger();
+          const dispatcher = new OutboxDispatcher(makeProducer() as any, logger as any, NEVER);
+          dispatcher.start();
+          running.push(dispatcher);
+          expect(logger.info.firstCall.args[1]).to.deep.include({ wakesOnInsert: wakes });
+        } finally {
+          opened.restore();
+          for (const [k, v] of [['REPLICA_SET_AVAILABLE', before.rs], ['DOC_STORE', before.store], ['DOC_STORE_MONGO_REPOS', before.keep]] as const) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+          }
+        }
+      });
+    }
   });
 });
 

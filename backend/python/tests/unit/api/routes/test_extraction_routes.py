@@ -248,9 +248,10 @@ def test_classify_reports_no_language_for_a_record_in_code_and_formats_only() ->
 # ---------------------------------------------------------------------------
 
 
-def test_classify_llm_failure_returns_500() -> None:
+def test_classify_unexpected_failure_returns_500_without_the_exception_text() -> None:
+    """The exception text can quote document content, so the body carries a constant."""
     mock_extraction = MagicMock()
-    mock_extraction.classify = AsyncMock(side_effect=RuntimeError("LLM timeout"))
+    mock_extraction.classify = AsyncMock(side_effect=RuntimeError("LLM timeout quoting the document"))
 
     app = _build_app(mock_extraction)
     client = TestClient(app)
@@ -263,7 +264,8 @@ def test_classify_llm_failure_returns_500() -> None:
     assert response.status_code == 500
     body = response.json()
     assert body["success"] is False
-    assert "LLM timeout" in body["error"]
+    assert body["error"] == "Unexpected error during classification"
+    assert "quoting the document" not in response.text
 
 
 def test_classify_refusal_is_not_answered_as_retryable() -> None:
@@ -491,14 +493,15 @@ def test_entities_with_no_model_configured_look_only_for_deterministic_kinds(
     assert kinds and not semantic_kinds(kinds)
 
 
-def test_entities_failure_releases_the_slot(entities_app) -> None:
+def test_entities_failure_answers_a_constant_and_releases_the_slot(entities_app) -> None:
     app, _, extract = entities_app
     extract.side_effect = RuntimeError("extraction broke")
 
     response = _post_entities(app)
 
     assert response.status_code == 500
-    assert response.json()["error"] == "RuntimeError"
+    assert response.json()["error"] == "Unexpected error during entity extraction"
+    assert "RuntimeError" not in response.text and "extraction broke" not in response.text
     assert not app.state.entity_extraction_semaphore.locked()
 
 

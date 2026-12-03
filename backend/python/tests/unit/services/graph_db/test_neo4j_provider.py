@@ -1543,7 +1543,8 @@ class TestAdvancedEdgeOperations:
         neo4j_provider._parse_arango_id = MagicMock(  # type: ignore[method-assign]
             side_effect=[("users", "u1"), ("records", "r1")]
         )
-        neo4j_provider.client.execute_query = AsyncMock(return_value=[{"created": 1}])
+        note_read = [{"app": "a1", "added": ["TICKET:ASSIGNED_TO", "TICKET:CREATED_BY"]}]
+        neo4j_provider.client.execute_query = AsyncMock(side_effect=[note_read, [], [{"created": 1}], [{"created": 1}]])
 
         result = await neo4j_provider.batch_create_entity_relations(
             [
@@ -1565,7 +1566,32 @@ class TestAdvancedEdgeOperations:
         )
 
         assert result is True
-        assert neo4j_provider.client.execute_query.await_count == 2
+        # The role carriers of both records are read and added first, then one statement per (labels, edgeType) group.
+        read, add, *edges = neo4j_provider.client.execute_query.await_args_list
+        assert [c.args[0] for c in (read, add)] == [neo4j_provider._NEW_ROLE_CARRIERS, neo4j_provider._ADD_ROLE_CARRIERS]
+        assert read.kwargs["parameters"]["probes"] == [
+            {"rid": "r1", "edge": "ASSIGNED_TO"}, {"rid": "r2", "edge": "CREATED_BY"},
+        ]
+        assert add.kwargs["parameters"]["notes"] == [{"app": "a1", "props": {
+            "roleCarrier:TICKET:ASSIGNED_TO": True, "roleCarrier:TICKET:CREATED_BY": True}}]
+        assert read.kwargs["txn_id"] == add.kwargs["txn_id"] == "txn-er"
+        assert len(edges) == 2 and all("MERGE (from)-[r:" in c.args[0] for c in edges)
+
+    @pytest.mark.asyncio
+    async def test_batch_create_entity_relations_on_its_own_notes_the_role_before_writing_the_edge(
+        self, neo4j_provider: Neo4jProvider
+    ) -> None:
+        neo4j_provider.client.execute_query = AsyncMock(side_effect=[[], [{"created": 1}]])
+
+        await neo4j_provider.batch_create_entity_relations([
+            {"from_id": "r1", "to_id": "u1", "from_collection": "records", "to_collection": "users",
+             "edgeType": "ASSIGNED_TO", "createdAtTimestamp": 1},
+        ])
+
+        first, edge = neo4j_provider.client.execute_query.await_args_list
+        assert first.args[0] == neo4j_provider._NEW_ROLE_CARRIERS
+        assert first.kwargs["parameters"]["probes"] == [{"rid": "r1", "edge": "ASSIGNED_TO"}]
+        assert "MERGE (from)-[r:" in edge.args[0]
 
     @pytest.mark.asyncio
     async def test_batch_create_entity_relations_skips_invalid_edges(
@@ -2524,7 +2550,7 @@ class TestUserAndOrganizationLookups:
             "app-1", "AUTO_INDEX_OFF", only_statuses=["QUEUED"], visibility=RecordVisibility.LIVE
         )
         query = neo4j_provider.client.execute_query.await_args.args[0]
-        assert "(n.isDeleted IS NULL OR n.isDeleted = false)" in query
+        assert "(n.isDeleted IS NULL OR n.isDeleted = false OR NOT n.isDeleted IN [true, false])" in query
 
     @pytest.mark.asyncio
     async def test_get_documents_paginated_after_key(self, neo4j_provider: Neo4jProvider) -> None:
@@ -6209,7 +6235,7 @@ class TestValidateFolderInKb:
     @pytest.mark.parametrize(
         ("call", "clause"),
         [
-            ({}, "(folder.isDeleted IS NULL OR folder.isDeleted = false)"),
+            ({}, "(folder.isDeleted IS NULL OR folder.isDeleted = false OR NOT folder.isDeleted IN [true, false])"),
             ({"visibility": RecordVisibility.DELETED}, "folder.isDeleted = true"),
         ],
         ids=["live-by-default", "in-the-trash"],
@@ -6267,7 +6293,7 @@ class TestRecordMoveIsOneStatement:
             # Its write lock before its trash state is read, so a trash still being written is waited for.
             "SET parent.moveLock = true",
             "REMOVE parent.moveLock",
-            "WHERE (parent.isDeleted IS NULL OR parent.isDeleted = false)",
+            "WHERE (parent.isDeleted IS NULL OR parent.isDeleted = false OR NOT parent.isDeleted IN [true, false])",
             "trashedExternalRecordId: holder.externalRecordId",
             "MERGE (n:Record {id: rest.id})",
             "MERGE (n)-[e:IS_OF_TYPE]->(t)",

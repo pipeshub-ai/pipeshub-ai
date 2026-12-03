@@ -13,6 +13,7 @@ export const INTERNAL_RECORD_FIELDS: ReadonlySet<string> = new Set([
   'deleteBatchId',
   'purgeAttempts',
   'purgeLastError',
+  'purgeLastFailedAt',
   'trashedExternalRecordId',
   'rateLimitedSince',
   'deferredUntilMs',

@@ -1,6 +1,6 @@
 /**
  * GA-02..GA-04 over HTTP: a turn's `gates` reach admission and the run; a gated turn the harness does not serve is
- * refused (400 `gates_need_harness`), never handed to today's loop ungated (a dry run there would act for real);
+ * refused (409 `GATES_NEED_RUNTIME`, as the harness path answers), never handed to today's loop ungated (a dry run there would act for real);
  * gates that cannot be read are refused before anything runs.
  */
 import { expect } from 'chai';
@@ -48,8 +48,8 @@ describe('GA-02..GA-04: a gated chat turn over HTTP', () => {
   it('a gated turn the harness does not serve is refused, never run ungated on legacy', async () => {
     http = await startChatTurnHarness({ enabled: false });
     const reply = await http.post('/conversations/stream', 'pat', { ...TURN, gates: { dryRun: true } }, MCP);
-    expect(reply.status).to.equal(400);
-    expect(await reply.text()).to.contain('gates_need_harness');
+    expect(reply.status).to.equal(409);
+    expect(await reply.text()).to.contain('GATES_NEED_RUNTIME');
     expect(http.legacy.called).to.equal(false);
   });
 

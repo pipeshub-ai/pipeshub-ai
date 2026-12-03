@@ -132,7 +132,7 @@ describe('es_controller: telling people a chat was shared with them, and archivi
       expect(saved.type).to.equal('chatShared')
       expect(saved.title).to.equal('Owner Person shared an agent chat with you')
       expect(saved.message).to.contain('Roadmap review')
-      expect(saved.redirectLink).to.equal(`/chat/?agentId=${AGENT_KEY}&conversationId=${s.agentChatId}`)
+      expect(saved.redirectLink).to.equal(`/chat/?agentId=${AGENT_KEY}&conversationId=${s.agentChatId}&orgId=${ORG}`)
       expect(saved.payload).to.deep.include({
         conversationId: s.agentChatId,
         agentKey: AGENT_KEY,
@@ -151,7 +151,7 @@ describe('es_controller: telling people a chat was shared with them, and archivi
       const saved = createNotification.firstCall.args[0]
       expect(String(saved.assignedTo)).to.equal(String(RECIPIENT))
       expect(saved.title).to.equal('Owner Person shared a chat with you')
-      expect(saved.redirectLink).to.equal(`/chat/?conversationId=${s.plainChatId}`)
+      expect(saved.redirectLink).to.equal(`/chat/?conversationId=${s.plainChatId}&orgId=${ORG}`)
       expect(saved.payload).to.not.have.property('agentKey')
       expect(saved.payload).to.deep.include({ sharerName: 'Owner Person', chatTitle: 'Plain chat' })
     })
