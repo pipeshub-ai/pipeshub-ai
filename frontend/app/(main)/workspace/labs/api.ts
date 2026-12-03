@@ -34,7 +34,7 @@ export interface PlatformSettingsChanges {
   /** '' clears the language. */
   responseLanguage?: string;
   /** What the page showed for each setting sent (UX2): the server refuses a save over someone else's newer choice. */
-  expected?: { featureFlags?: Record<string, boolean>; fileUploadMaxSizeBytes?: number };
+  expected?: { featureFlags?: Record<string, boolean>; fileUploadMaxSizeBytes?: number; responseLanguage?: string };
 }
 
 /** The server's reason code when someone else changed a setting this save decides (UX2). */

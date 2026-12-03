@@ -84256,7 +84256,7 @@ paths:
                 responseLanguage:
                   type: string
                   maxLength: 64
-                  description: Language the chat assistant and the global agent answer in (agents built in Agent Builder keep their own instructions), as an English name such as `Hindi`. Empty or left out leaves each agent to its own prompt and the language of the question.
+                  description: Language the chat assistant and the global agent answer in (agents built in Agent Builder keep their own instructions), as an English name such as `Hindi`. Left out keeps the stored language; an empty string clears it, so each agent follows its own prompt and the language of the question.
                   example: Hindi
                 featureFlags:
                   type: object

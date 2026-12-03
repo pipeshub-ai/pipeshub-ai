@@ -3867,9 +3867,9 @@
       "fileUploadLimitLabel": "文件上传限制",
       "fileUploadLimitDescription": "上传文件的最大大小",
       "responseLanguage": {
-        "title": "Response language",
-        "description": "Chat and the global agent answer in this language, so you do not have to say so in a prompt. Agents built in Agent Builder keep their own instructions.",
-        "default": "Match the question (default)"
+        "title": "回复语言",
+        "description": "聊天和全局智能体使用此语言回答，因此无需在提示词中说明。在 Agent Builder 中创建的智能体仍使用各自的指令。",
+        "default": "与提问语言一致（默认）"
       },
       "fileUploadLimitPlaceholder": "最大 1000",
       "callout": "更改将立即应用于所有文件上传，包括 Knowledge Hub 及其他由后端强制执行的上传",

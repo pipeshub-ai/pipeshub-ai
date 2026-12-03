@@ -10,6 +10,7 @@ import * as encryptorModule from '../../../src/libs/encryptor/encryptor';
 import {
   platformSettingsOf,
   savePlatformSettings,
+  staleChoices,
 } from '../../../src/modules/configuration_manager/utils/util';
 import { platformSettingsSchema } from '../../../src/modules/configuration_manager/validator/validators';
 import { configPaths } from '../../../src/modules/configuration_manager/paths/paths';
@@ -114,6 +115,29 @@ describe('Labs response language', () => {
 
     it('rejects a value that is not a string', () => {
       expect(parse(5).success).to.equal(false);
+    });
+  });
+
+  describe('a stale save', () => {
+    const at = (responseLanguage: string) => platformSettingsOf({ responseLanguage });
+
+    it('is refused when another admin changed the language since this one read it', () => {
+      expect(staleChoices(at('German'), { responseLanguage: 'French', expected: { responseLanguage: 'Hindi' } })).to.deep.equal([
+        'responseLanguage',
+      ]);
+    });
+
+    it('goes through when nobody changed it, or it already holds the sent value', () => {
+      expect(staleChoices(at('Hindi'), { responseLanguage: 'French', expected: { responseLanguage: 'Hindi' } })).to.deep.equal([]);
+      expect(staleChoices(at('French'), { responseLanguage: 'French', expected: { responseLanguage: 'Hindi' } })).to.deep.equal([]);
+    });
+
+    it('is applied as before when the page sent no expected language', () => {
+      expect(staleChoices(at('German'), { responseLanguage: 'French' })).to.deep.equal([]);
+    });
+
+    it('accepts an expected language in the request, empty included', () => {
+      expect(platformSettingsSchema.safeParse({ body: { responseLanguage: 'French', expected: { responseLanguage: '' } } }).success).to.equal(true);
     });
   });
 });

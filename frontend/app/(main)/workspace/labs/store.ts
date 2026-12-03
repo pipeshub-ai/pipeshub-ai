@@ -89,6 +89,7 @@ export function labsChanges(
   }
   for (const key of form.resets) featureFlags[key] = defaultOf(flags, key);
   const sizeChanged = form.fileSizeLimitMb !== saved.fileSizeLimitMb && form.fileSizeLimitMb !== '';
+  const languageChanged = form.responseLanguage !== saved.responseLanguage;
   // UX2: each setting sent carries what this page showed, so a newer choice by someone else is refused, not overwritten.
   const expectedFlags = Object.fromEntries(
     Object.keys(featureFlags)
@@ -98,10 +99,11 @@ export function labsChanges(
   const expected = {
     ...(Object.keys(expectedFlags).length > 0 ? { featureFlags: expectedFlags } : {}),
     ...(sizeChanged && savedFileUploadBytes !== null ? { fileUploadMaxSizeBytes: savedFileUploadBytes } : {}),
+    ...(languageChanged ? { responseLanguage: saved.responseLanguage } : {}),
   };
   return {
     ...(sizeChanged ? { fileUploadMaxSizeBytes: mbToBytes(Number(form.fileSizeLimitMb)) } : {}),
-    ...(form.responseLanguage !== saved.responseLanguage ? { responseLanguage: form.responseLanguage } : {}),
+    ...(languageChanged ? { responseLanguage: form.responseLanguage } : {}),
     ...(Object.keys(featureFlags).length > 0 ? { featureFlags } : {}),
     ...(Object.keys(expected).length > 0 ? { expected } : {}),
   };

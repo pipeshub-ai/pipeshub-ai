@@ -4037,9 +4037,9 @@
       "fileUploadLimitLabel": "Limit velikosti nahrávaných souborů",
       "fileUploadLimitDescription": "Maximální velikost nahrávaného souboru",
       "responseLanguage": {
-        "title": "Response language",
-        "description": "Chat and the global agent answer in this language, so you do not have to say so in a prompt. Agents built in Agent Builder keep their own instructions.",
-        "default": "Match the question (default)"
+        "title": "Jazyk odpovědí",
+        "description": "Chat a globální agent odpovídají v tomto jazyce, takže ho nemusíte uvádět v promptu. Agenti vytvoření v Agent Builderu zůstávají u svých vlastních pokynů.",
+        "default": "Podle otázky (výchozí)"
       },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Změny se okamžitě projeví u všech nahrávaných souborů, včetně Knowledge Hub a dalších nahrávání vynucovaných backendem",

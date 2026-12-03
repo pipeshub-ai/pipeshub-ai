@@ -3867,9 +3867,9 @@
       "fileUploadLimitLabel": "파일 업로드 제한",
       "fileUploadLimitDescription": "업로드 가능한 최대 파일 크기",
       "responseLanguage": {
-        "title": "Response language",
-        "description": "Chat and the global agent answer in this language, so you do not have to say so in a prompt. Agents built in Agent Builder keep their own instructions.",
-        "default": "Match the question (default)"
+        "title": "응답 언어",
+        "description": "채팅과 글로벌 에이전트가 이 언어로 답변하므로 프롬프트에 따로 지정할 필요가 없습니다. Agent Builder에서 만든 에이전트는 자체 지침을 그대로 따릅니다.",
+        "default": "질문 언어에 맞춤(기본값)"
       },
       "fileUploadLimitPlaceholder": "최대 1000",
       "callout": "변경 사항은 Knowledge Hub 및 기타 백엔드에서 적용되는 업로드를 포함한 모든 파일 업로드에 즉시 적용됩니다",

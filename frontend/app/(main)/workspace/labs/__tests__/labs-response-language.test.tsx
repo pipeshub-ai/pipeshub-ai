@@ -82,7 +82,7 @@ describe('Labs response language', () => {
     act(() => useLabsStore.getState().setResponseLanguage('Spanish'));
     fireEvent.click(await screen.findByRole('button', { name: /save/i }));
     await waitFor(() => expect(post).toHaveBeenCalled());
-    expect(post.mock.calls[0]?.[1]).toEqual({ responseLanguage: 'Spanish' });
+    expect(post.mock.calls[0]?.[1]).toEqual({ responseLanguage: 'Spanish', expected: { responseLanguage: '' } });
   });
 
   it('clears the language by sending an empty one', async () => {
@@ -92,7 +92,7 @@ describe('Labs response language', () => {
     act(() => useLabsStore.getState().setResponseLanguage(''));
     fireEvent.click(await screen.findByRole('button', { name: /save/i }));
     await waitFor(() => expect(post).toHaveBeenCalled());
-    expect(post.mock.calls[0]?.[1]).toEqual({ responseLanguage: '' });
+    expect(post.mock.calls[0]?.[1]).toEqual({ responseLanguage: '', expected: { responseLanguage: 'Hindi' } });
   });
 });
 
@@ -101,7 +101,10 @@ describe('labsChanges and the language', () => {
 
   it('sends the language only when it changed', () => {
     expect(labsChanges({ ...saved }, saved, FLAGS)).toEqual({});
-    expect(labsChanges({ ...saved, responseLanguage: 'French' }, saved, FLAGS)).toEqual({ responseLanguage: 'French' });
+    expect(labsChanges({ ...saved, responseLanguage: 'French' }, saved, FLAGS)).toEqual({
+      responseLanguage: 'French',
+      expected: { responseLanguage: 'Hindi' },
+    });
   });
 
   it('counts a changed language as an unsaved change until it is discarded', () => {

@@ -1103,7 +1103,11 @@ class PipesHubPromptBuilder:
                 time_zone=self._context.timezone,
             )
         tpl.set("time_context", self._time_context or None)
-        tpl.set("output_language", build_output_language(self._context.locale) or None)
+        # A Labs language is the one language directive; the locale line would contradict it.
+        tpl.set(
+            "output_language",
+            None if self._context.response_language else build_output_language(self._context.locale) or None,
+        )
         tpl.set("current_request", _render_current_request(goal))
         tpl.set("request_interpretation", _render_request_interpretation(goal))
 

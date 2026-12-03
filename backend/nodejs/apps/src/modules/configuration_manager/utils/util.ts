@@ -162,6 +162,7 @@ export async function readStoredAiModelsConfig(
 export interface PlatformSettingsExpected {
   featureFlags?: Record<string, boolean>;
   fileUploadMaxSizeBytes?: number;
+  responseLanguage?: string;
 }
 
 export interface PlatformSettingsSave extends FlagChanges {
@@ -205,6 +206,16 @@ export function staleChoices(
     current.fileUploadMaxSizeBytes !== size
   ) {
     stale.push('fileUploadMaxSizeBytes');
+  }
+  const language = save.responseLanguage;
+  const seenLanguage = expected.responseLanguage;
+  if (
+    language !== undefined &&
+    seenLanguage !== undefined &&
+    current.responseLanguage !== seenLanguage &&
+    current.responseLanguage !== language
+  ) {
+    stale.push('responseLanguage');
   }
   return stale.sort();
 }

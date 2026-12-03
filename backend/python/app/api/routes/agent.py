@@ -152,7 +152,10 @@ from app.modules.transformers.blob_storage import (
 )
 from app.schedules.firing import scheduled_turn
 from app.schema.node_validator import SchemaValidationError
-from app.services.featureflag.platform_settings import is_agent_harness_on, response_language
+from app.services.featureflag.platform_settings import (
+    is_agent_harness_on,
+    response_language,
+)
 from app.services.graph_db.common.utils import (
     AGENT_ENGINE_FIELDS,
     AGENT_ENGINE_PROFILE_FIELD,
