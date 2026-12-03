@@ -110,7 +110,7 @@ class TestToolsPerMode:
         system, schemas = _surface(mode, agent, runtime, goal)
         assert "**Entities.**" not in system
         assert "search_entities" not in system and "search_entities" not in schemas
-        assert "entity_ids" not in schemas, "search(entity_ids=...) takes only search_entities' ids"
+        assert "entity_ids" in schemas, "entity_ids still takes the selection's and navigate's record groups"
         assert runtime.tool_registry.has("knowledgegraph__search")
 
     @pytest.mark.parametrize("mode", _MODES)

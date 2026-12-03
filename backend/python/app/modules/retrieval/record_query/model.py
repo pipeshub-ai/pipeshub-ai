@@ -414,6 +414,9 @@ class Group(BaseModel):
 class RecordQueryResult(BaseModel):
     total: int
     approximate: bool = False
+    # Why ``approximate``: "limit" (the scan cap of admitted records was reached) or "incomplete" (the deadline or
+    # the candidate ceiling stopped the count; it says nothing of how many more records match).
+    stopped: Literal["limit", "incomplete"] | None = None
     value: float | None = None
     # Matched records that do not carry the aggregate's field, so are not in ``value``.
     value_missing: int = 0

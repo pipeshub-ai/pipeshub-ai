@@ -77,6 +77,18 @@ export interface ContentProjects {
   version: Generated<number>;
   created_at: Date;
   updated_at: Date;
+  deleted_at: Date | null;
+}
+
+export interface ContentPrompts {
+  org_id: string;
+  id: string;
+  created_by: string;
+  title: string;
+  content: string;
+  visibility: Generated<string>;
+  created_at: Date;
+  updated_at: Date;
 }
 
 export interface ConversationChatMessages {
@@ -162,6 +174,8 @@ export interface ConversationChatSessions {
   coding_engine_pin: string | null;
   repository: unknown;
   harness_seen: unknown;
+  deleted_at: string | null;
+  access_revoked_at: string | null;
 }
 
 export interface ConversationCitations {
@@ -250,6 +264,8 @@ export interface IdentityOrgs {
   version: Generated<number>;
   created_at: Date;
   updated_at: Date;
+  deleted_at: Date | null;
+  erase: unknown;
 }
 
 export interface IdentitySessionFamilies {
@@ -328,6 +344,7 @@ export interface IdentityUserGroups {
   version: Generated<number>;
   created_at: Date;
   updated_at: Date;
+  deleted_at: string | null;
 }
 
 export interface IdentityUserPictures {
@@ -363,6 +380,8 @@ export interface IdentityUsers {
   version: Generated<number>;
   created_at: Date;
   updated_at: Date;
+  deleted_at: Date | null;
+  purge: unknown;
 }
 
 export interface IntegrationsSlackThreads {
@@ -483,6 +502,7 @@ export interface OauthApps {
   created_at: Date;
   updated_at: Date;
   owner_format: number | null;
+  deleted_at: string | null;
 }
 
 export interface OauthAuthorizationCodes {
@@ -683,6 +703,7 @@ export interface DB {
   'content.documents': ContentDocuments;
   'content.project_members': ContentProjectMembers;
   'content.projects': ContentProjects;
+  'content.prompts': ContentPrompts;
   'conversation.chat_messages': ConversationChatMessages;
   'conversation.chat_session_members': ConversationChatSessionMembers;
   'conversation.chat_sessions': ConversationChatSessions;

@@ -66,6 +66,10 @@ def _graph(mentioned: int, readable: set[str] = frozenset(), *, searched: list[s
                  "connectorId": APP, "virtualRecordId": f"v-{i}", "people": [], "organizations": [], "links": []}
                 for i in record_ids]
 
+    async def copies(virtual_record_id: str, *_: Any, **__: Any) -> list[str]:  # noqa: ANN401
+        return [virtual_record_id.removeprefix("v-")]
+
+    graph.get_records_by_virtual_record_id = AsyncMock(side_effect=copies)
     graph.get_records_for_named_entities = AsyncMock(side_effect=named)
     graph.get_accessible_virtual_record_ids = AsyncMock(side_effect=accessible)
     graph.get_record_query_candidates = AsyncMock(side_effect=candidates)
@@ -165,6 +169,8 @@ async def test_a_value_too_broad_among_readable_records_says_how_to_narrow_it() 
     assert await _find(graph, name="Pinecrest") == (False, TOO_BROAD_MENTION_MSG)
 
 
-async def test_a_scan_stopped_beside_readable_matches_is_still_approximate() -> None:
+async def test_a_scan_capped_among_unreadable_mentions_beside_a_readable_one_is_exact() -> None:
+    """The cap counts what the user can read: the scan is read again past it, so "approximate" never tells how many
+    unreadable records mention the value."""
     ok, text = await _find(_graph(SCAN_CAP, readable={"m00007"}), name="Pinecrest")
-    assert ok and text.startswith("Total: at least 1 matching records you can open (approximate")
+    assert ok and text.startswith("Total: 1 matching records you can open (exact)") and "m00007" in text

@@ -8,9 +8,12 @@ with ``prospect``.
 ``record_organizations`` follows ``dealOf`` to give each deal and case its
 ``FOR_ACCOUNT`` edge, so the demo's accounts must exist in exactly that shape.
 
-An account keeps the organisation node it already has, matched by name as the
-Salesforce connector matches it; one that extraction made from documents
-naming the company first is taken over the same way.
+An account keeps the organisation node it already has. That is the node this
+connector wrote on an earlier sync, found by the key it gives it (``owned_key``),
+or one that extraction made from documents naming the company first. An
+organisation of the same name that anything else wrote, a Salesforce connector
+for one, is somebody else's: it is neither updated nor stripped of its edges,
+and the demo's account gets an organisation of its own beside it.
 """
 
 from __future__ import annotations
@@ -20,10 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
 from app.models.entities import Org
-from app.modules.entity_resolution.organizations import (
-    accounts_last,
-    extracted_organization_id,
-)
+from app.modules.entity_resolution.organizations import extracted_organization_id
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -32,25 +32,36 @@ if TYPE_CHECKING:
     from app.models.entities import RecordGroup
 
 
-def _existing_keys(rows: list[dict], org_id: str) -> dict[str, str]:
-    return {
-        row["name"]: row.get("id", row.get("_key"))
-        for row in accounts_last(rows)
-        if row.get("parentOrgId") == org_id
-    }
+# Fixed, so the same fixture organisation of the same connector instance has the same key on every sync.
+_KEY_NAMESPACE = uuid.UUID("3f1c1d3a-5b0e-4d63-9a4e-6f0a4f6a1d2b")
 
 
-def _settle_key(name: str, by_name: Mapping[str, str], org_id: str) -> str | None:
-    existing = by_name.get(name)
-    if existing is not None:
-        return existing
-    extracted = extracted_organization_id(org_id, name)
-    return extracted if extracted in set(by_name.values()) else None
+def owned_key(connector_id: str, fixture_org_id: str) -> str:
+    """The key of the organisation this connector instance writes for a fixture organisation.
+
+    An organisation node has no field to say who wrote it, so ownership is in the key:
+    only a node under this key is the connector's to rewrite."""
+    return str(uuid.uuid5(_KEY_NAMESPACE, f"{connector_id}:{fixture_org_id}"))
+
+
+def _row_key(row: dict) -> str | None:
+    return row.get("id", row.get("_key"))
+
+
+def _settle_key(connector_id: str, organization: Mapping[str, Any], org_rows: list[dict], org_id: str) -> str | None:
+    """The key of the existing organisation this account may rewrite, or ``None`` for a new one."""
+    keys = {_row_key(row) for row in org_rows if row.get("parentOrgId") == org_id}
+    own = owned_key(connector_id, organization["id"])
+    if own in keys:
+        return own
+    extracted = extracted_organization_id(org_id, organization["name"])
+    return extracted if extracted in keys else None
 
 
 async def sync_accounts(
     store: DataStoreProvider,
     org_id: str,
+    connector_id: str,
     accounts: list[tuple[RecordGroup, Mapping[str, Any]]],
     now: int,
 ) -> dict[str, str]:
@@ -62,17 +73,17 @@ async def sync_accounts(
     keys: dict[str, str] = {}
     async with store.transaction() as tx:
         # A failed read must stop the sync: read as empty, it would give every account a second organisation.
-        by_name = _existing_keys(await tx.get_all_orgs(is_external=True, raise_on_error=True) or [], org_id)
+        rows = await tx.get_all_orgs(is_external=True, raise_on_error=True) or []
         orgs: list[Org] = []
         for group, organization in accounts:
-            key = _settle_key(organization["name"], by_name, org_id)
+            key = _settle_key(connector_id, organization, rows, org_id)
             if key is not None:
                 await tx.delete_edges_to(
                     to_id=key, to_collection=CollectionNames.ORGS.value, collection=CollectionNames.PROSPECT.value,
                 )
                 await tx.delete_edges_from(group.id, CollectionNames.RECORD_GROUPS.value, CollectionNames.DEAL_OF.value)
             org = Org(
-                id=key or str(uuid.uuid4()),
+                id=key or owned_key(connector_id, organization["id"]),
                 name=organization["name"],
                 is_external=True,
                 parent_org_id=org_id,
@@ -81,7 +92,6 @@ async def sync_accounts(
                 source_updated_at=now,
             )
             orgs.append(org)
-            by_name[org.name] = org.id
             keys[organization["id"]] = org.id
         await tx.batch_upsert_orgs([org.to_arango_org() for org in orgs])
         stamps = {"createdAtTimestamp": now, "updatedAtTimestamp": now}

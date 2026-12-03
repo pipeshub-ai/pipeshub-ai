@@ -206,12 +206,14 @@ async def execute_find_records(
         )
         try:
             result = await run_record_query(state["graph_provider"], context, query, apps=apps or None,
-                                            correlation_id=qid, user_id=state.get("user_id") or "")
+                                            correlation_id=qid, user_id=state.get("user_id") or "",
+                                            people_and_companies=policy.people_and_companies)
         except BaseException:
             if recall_task is not None:
                 recall_task.cancel()
             raise
-        caller_note = await _caller_note(state, context, query, result, apps=apps or None, correlation_id=qid)
+        caller_note = await _caller_note(state, context, query, result, apps=apps or None, correlation_id=qid,
+                                         people_and_companies=policy.people_and_companies)
         attribute_lines = await describe_attributes(
             state.get("config_service"), context.org_id, context.app_ids, query.attribute_lookups,
             context.app_names, correlation_id=qid,
@@ -227,6 +229,7 @@ async def execute_find_records(
         result.approximate = False
     recall = None if _no_recall(query) else await finish_recall(
         state["graph_provider"], context, result, recall_task, correlation_id=qid,
+        people_and_companies=policy.people_and_companies,
     )
     if result.not_classified and state.get("config_service") is not None:
         # As a search does: records this query met that wait for classification
@@ -273,7 +276,7 @@ def _asks_for_caller(query: RecordQuery) -> bool:
 
 async def _caller_note(
     state: ChatState, context: EntityAccessContext, query: RecordQuery, result: RecordQueryResult, *,
-    apps: list[str] | None, correlation_id: str,
+    apps: list[str] | None, correlation_id: str, people_and_companies: bool,
 ) -> str:
     """For an empty listing by the caller, whether they hold any role on a
     readable record at all: counted by the engine, so through the same access check."""
@@ -284,7 +287,8 @@ async def _caller_note(
                                                                   for c in anyone.where]:
         return CALLER_HOLDS_NONE_MSG
     held = await run_record_query(state["graph_provider"], context, anyone, apps=apps,
-                                  correlation_id=correlation_id, user_id=state.get("user_id") or "")
+                                  correlation_id=correlation_id, user_id=state.get("user_id") or "",
+                                  people_and_companies=people_and_companies)
     return CALLER_HOLDS_OTHER_MSG.format(n=held.total) if held.total else CALLER_HOLDS_NONE_MSG
 
 
@@ -489,6 +493,14 @@ def row_facts(row: dict[str, Any]) -> str:
     return " · ".join(facts)
 
 
+_APPROXIMATE_NOTE = {
+    "limit": (" (approximate: the count stopped at its limit; add a narrower condition such as a date window, "
+              "a container or a person)"),
+    # A time or size stop says how far the count got, not that more records match.
+    "incomplete": (" (incomplete: the count stopped at its time or size limit, so it is a lower bound; add a "
+                   "narrower condition such as a date window, a container or a person)"),
+}
+
 PARTIAL_ORDER_NOTE = (
     " (ordered among the records the scan read, so not necessarily the newest overall; a date window or another "
     "narrower condition gives the exact order)"
@@ -505,8 +517,7 @@ def render(
     cite_refs = cite_refs or {}
     total = f"at least {result.total}" if result.approximate else str(result.total)
     lines = [f"Total: {total} matching records you can open" + (
-        " (approximate: the scan stopped at its limit; add a narrower condition such as a date window, "
-        "a container or a person)" if result.approximate else " (exact)"
+        _APPROXIMATE_NOTE[result.stopped or "limit"] if result.approximate else " (exact)"
     )]
     if scope_note:
         # Every figure below counts only the sources the conversation is limited to.

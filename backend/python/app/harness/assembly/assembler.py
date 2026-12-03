@@ -345,6 +345,10 @@ class Catalog:
         )
         return dataclasses.replace(self, tools=self.tools + added, delegates=dict(delegates))
 
+    def offered_names(self) -> list[str]:
+        """The tools the model is offered: every catalog tool but the retired names that stay callable."""
+        return [tool.name for tool in self.tools if not tool.hidden]
+
     def effects(self) -> dict[str, ToolEffect]:
         effects: dict[str, ToolEffect] = {}
         for tool in self.tools:
@@ -862,7 +866,7 @@ class PipesHubRuntimeAssembler:
                 deliverable=pinned_deliverable(claim.spec, run.query).name,
                 budget=RunBudget.of_claim(claim),
                 sources=ConnectedSources.of(
-                    tools.registry, (t.name for t in built.catalog.tools),
+                    tools.registry, built.catalog.offered_names(),
                     essential=env.context.essential_toolset_names, state=env.context.tool_state,
                     known=lazy.sources() if (lazy := lazy_servers(tools.sources)) is not None else (),
                 ),
@@ -1350,10 +1354,10 @@ def _compose(
         registry,
         transports,
         hooks=hooks.registry,
-        allowed={t.name for t in catalog.tools},
+        allowed=set(catalog.offered_names()),
         skills=skill_manager is not None,
     )
-    flat_names = [t.name for t in catalog.tools]
+    flat_names = catalog.offered_names()
     pre_run: list[PreRunStep] = []
     if memory is not None and memory.recalled:
         pre_run.append(MemoryRecallStep(memory.source, log=log))
@@ -1435,7 +1439,7 @@ def _shape(
         granted=sum(1 for t in catalog.tools if t.grant is not None),
         platform=sum(1 for t in catalog.tools if t.grant is None),
         delegates=len(catalog.delegates),
-        withheld=len(tools.sourced) - len(composed.flat_names),
+        withheld=sum(1 for t in tools.sourced if not t.hidden) - len(composed.flat_names),
         **{f"from_{name}": count for name, count in sorted(tools.by_source.items())},
     )
     citations = CitationJournal(env.context, registry=registry, log=log)
@@ -1837,8 +1841,11 @@ def _sub_agent_spec(
             loop=ReActLoop(),
         )
     from app.agents.agent_loop.factory import session_tool_grant
+    from app.harness.assembly.deep import without_coordinator_memory_tools
 
-    names = [n for n in spec.tool_names if TAG_UI_ONLY not in registry.tags_for_name(n)]
+    names = without_coordinator_memory_tools(
+        [n for n in spec.tool_names if TAG_UI_ONLY not in registry.tags_for_name(n)]
+    )
     # The child's session list is fixed at its first request (R4): what the loop granted it mid-run is in it now.
     names = session_tool_grant(names, env.context, registry) if names else names
     return spec.model_copy(update={"tool_names": names, "max_turns": claim.spec.budgets.max_turns}), domain

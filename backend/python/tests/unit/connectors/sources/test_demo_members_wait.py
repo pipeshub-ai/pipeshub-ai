@@ -69,11 +69,62 @@ async def test_keeps_waiting_past_the_grace_once_one_persona_has_arrived() -> No
         return object() if calls.count(BOB) > 4 else None
 
     missing = await _wait_for_members(
-        [ALICE, BOB], lookup, LOGGER, grace=0.02, timeout=2.0, poll=0.01
+        [ALICE, BOB], lookup, LOGGER, grace=0.02, timeout=2.0, poll=0.01, expected=[ALICE, BOB],
     )
 
     assert missing == []
     assert calls.count(BOB) == 5
+
+
+@on_virtual_time
+async def test_a_persona_present_from_the_start_still_gets_the_long_wait_for_the_next_one() -> None:
+    """Alice's account is there at the first lookup and Bob's lands well after the grace but inside
+    the timeout: the first-run script creates them one after another. The wait used to count only
+    arrivals from the second lookup on, so Bob was missed and left out of every group."""
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+
+    async def lookup(email: str) -> object | None:
+        return object() if email == ALICE or loop.time() - started >= 30.0 else None
+
+    missing = await _wait_for_members(
+        [ALICE, BOB], lookup, LOGGER, grace=15.0, timeout=60.0, poll=1.0, expected=[ALICE, BOB],
+    )
+
+    assert missing == []
+
+
+@on_virtual_time
+async def test_an_expected_persona_that_never_arrives_is_reported_after_the_timeout() -> None:
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+
+    async def lookup(email: str) -> object | None:
+        return object() if email == ALICE else None
+
+    missing = await _wait_for_members(
+        [ALICE, BOB], lookup, LOGGER, grace=15.0, timeout=60.0, poll=1.0, expected=[ALICE, BOB],
+    )
+
+    assert missing == [BOB]
+    assert 60.0 <= loop.time() - started < 62.0
+
+
+@on_virtual_time
+async def test_expected_personas_get_only_the_grace_while_none_of_them_has_an_account() -> None:
+    """A demo loaded from the connectors page never creates them: its sync is not held for a minute."""
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+
+    async def lookup(_email: str) -> object | None:
+        return None
+
+    missing = await _wait_for_members(
+        [ALICE, BOB], lookup, LOGGER, grace=15.0, timeout=60.0, poll=1.0, expected=[ALICE, BOB],
+    )
+
+    assert missing == [ALICE, BOB]
+    assert loop.time() - started < 20.0
 
 
 @pytest.mark.asyncio
@@ -102,11 +153,27 @@ async def test_accounts_already_there_do_not_stretch_the_wait_for_ones_never_cre
     loop = asyncio.get_running_loop()
     started = loop.time()
     missing = await _wait_for_members(
-        [ALICE, BOB], lookup, LOGGER, grace=0.05, timeout=5.0, poll=0.01
+        [ALICE, BOB], lookup, LOGGER, grace=0.05, timeout=5.0, poll=0.01, expected=[ALICE],
     )
 
     assert missing == [BOB]
     assert loop.time() - started < 1.0
+
+
+@on_virtual_time
+async def test_a_volume_only_persona_gets_the_grace_alone_however_late_it_would_arrive() -> None:
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+
+    async def lookup(email: str) -> object | None:
+        return object() if email == ALICE or loop.time() - started >= 30.0 else None
+
+    missing = await _wait_for_members(
+        [ALICE, BOB], lookup, LOGGER, grace=15.0, timeout=60.0, poll=1.0, expected=[ALICE],
+    )
+
+    assert missing == [BOB]
+    assert loop.time() - started < 20.0
 
 
 @pytest.mark.asyncio

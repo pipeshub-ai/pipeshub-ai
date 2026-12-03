@@ -71,11 +71,11 @@ describe('DEEPROUTE: the org switch for handing long work to the coding engine',
     await waitFor(() => expect(puts()).toEqual([{ autoRoute: false }, { autoRoute: true }]));
   });
 
-  it('AR-3: a failed save says so under the switch and keeps what was stored', async () => {
-    state.fail['PUT /admin/coding-engine'] = { statusCode: 500, message: 'down' };
+  it('AR-3: a failed save says why under the switch and keeps what was stored', async () => {
+    state.fail['PUT /admin/coding-engine'] = { statusCode: 500, message: 'The coding engine settings could not be saved.' };
     render(<Theme><OrgAiAccess /></Theme>);
     fireEvent.click(await toggle());
-    expect(await screen.findByText(i18n.t('aiAccounts.common.failed'))).toBeTruthy();
+    expect(await screen.findByText('The coding engine settings could not be saved.')).toBeTruthy();
     expect((await toggle()).getAttribute('aria-checked')).toBe('true');
   });
 

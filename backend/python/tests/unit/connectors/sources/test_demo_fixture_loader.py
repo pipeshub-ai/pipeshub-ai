@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from app.connectors.sources.demo.fixture_loader import (
+    FIRST_RUN_PERSONAS,
     FIXTURE_PATH,
     FixtureError,
     load_fixture,
@@ -42,11 +43,10 @@ def _write(tmp_path: Path, main: dict, extras: dict[str, dict], volume: dict[str
     path = tmp_path / "acme-corp.yaml"
     path.write_text(yaml.safe_dump(main), encoding="utf-8")
     for directory, files in (("acme-corp.d", extras), ("acme-corp.volume.d", volume or {})):
-        if files:
-            ext = tmp_path / directory
-            ext.mkdir()
-            for name, content in files.items():
-                (ext / name).write_text(yaml.safe_dump(content), encoding="utf-8")
+        ext = tmp_path / directory
+        ext.mkdir()
+        for name, content in files.items():
+            (ext / name).write_text(yaml.safe_dump(content), encoding="utf-8")
     return path
 
 
@@ -233,3 +233,38 @@ def test_the_default_company_adds_only_what_its_records_name() -> None:
         for name in extension:
             extension[name].update(item["id"] for item in data.get(name) or [])
     assert {name: sorted(extension[name] - named[name]) for name in named} == {name: [] for name in named}
+
+
+@pytest.mark.parametrize(("volume", "missing"), [(False, "acme-corp.d"), (True, "acme-corp.d"), (True, "acme-corp.volume.d")])
+def test_a_missing_extension_directory_fails_loading_instead_of_loading_fewer_records(
+    tmp_path: Path, volume: bool, missing: str,
+) -> None:
+    """An absent directory used to read as an empty one: the company loaded without its extensions,
+    and the sync then deleted every record it had stored from them."""
+    path = _write(tmp_path, MAIN, {"10-a.yaml": _pr(2)}, {"20-b.yaml": _pr(3)})
+    (tmp_path / missing / ("10-a.yaml" if missing == "acme-corp.d" else "20-b.yaml")).unlink()
+    (tmp_path / missing).rmdir()
+    with pytest.raises(FixtureError, match=missing):
+        load_fixture(path, volume=volume)
+
+
+def test_the_default_company_does_not_need_the_volume_directory(tmp_path: Path) -> None:
+    path = _write(tmp_path, MAIN, {"10-a.yaml": _pr(2)}, {"20-b.yaml": _pr(3)})
+    (tmp_path / "acme-corp.volume.d" / "20-b.yaml").unlink()
+    (tmp_path / "acme-corp.volume.d").rmdir()
+    assert [r["id"] for r in load_fixture(path)["records"]] == ["pr-1", "pr-2"]
+
+
+def _persona(pid: str) -> dict:
+    return {"people": [{"id": pid, "name": pid, "email": f"{pid}@acme-demo.example", "login": True, "groups": ["eng"]}]}
+
+
+def test_the_first_run_personas_are_the_default_companys_alone(tmp_path: Path) -> None:
+    """The first-run script creates the default company's sign-in personas; the full company's own get no account."""
+    main = {**MAIN, "people": [{**MAIN["people"][0], "login": True}]}
+    path = _write(tmp_path, main, {"90-late.yaml": _persona("bob")}, {"10-vol.yaml": _persona("carol")})
+    default, full = load_fixture(path), load_fixture(path, volume=True)
+    assert default[FIRST_RUN_PERSONAS] == ["alice@acme-demo.example", "bob@acme-demo.example"]
+    # A default file that sorts after a volume file still counts as the default company's.
+    assert full[FIRST_RUN_PERSONAS] == default[FIRST_RUN_PERSONAS]
+    assert {p["email"] for p in full["people"] if p.get("login")} >= {"carol@acme-demo.example"}

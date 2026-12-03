@@ -160,6 +160,7 @@ from app.agents.agent_loop.lazy_tools_wiring import (
 )
 from app.agents.agent_loop.loops.orchestrator import (
     COORDINATION_TOOL_NAMES,
+    COORDINATOR_MEMORY_TOOLS,
     COORDINATOR_QUESTION_TOOLS,
     domain_spec_factory,
     install_phase_gate,
@@ -490,7 +491,7 @@ def session_tool_grant(tool_names: list[str], context: "AgentContext", registry:
     if not names:
         return names
     register_fetch_full_record(context, registry)
-    if set(names) <= {*COORDINATION_TOOL_NAMES, *COORDINATOR_QUESTION_TOOLS} or _FETCH_FULL_RECORD_TOOL_NAME in names:
+    if set(names) <= {*COORDINATION_TOOL_NAMES, *COORDINATOR_QUESTION_TOOLS, *COORDINATOR_MEMORY_TOOLS} or _FETCH_FULL_RECORD_TOOL_NAME in names:
         return names
     return [*names, _FETCH_FULL_RECORD_TOOL_NAME]
 

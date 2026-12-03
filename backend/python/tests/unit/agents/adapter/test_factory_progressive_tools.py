@@ -26,6 +26,13 @@ if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
 
+class _Settings:
+    """A `ConfigurationService` whose Labs settings blob saves no flag: every one reads its release default."""
+
+    async def get_config(self, key: str, default: Any = None, **_: Any) -> Any:  # noqa: ANN401
+        return {"featureFlags": {}}
+
+
 class _FakeKnowledgeGraphToolset:
     """Minimal stand-in for the real `KnowledgeGraph` action class."""
 
@@ -95,6 +102,8 @@ async def _create(
     context = make_context(
         llm=FakeChatModel(), has_knowledge=True, previous_conversations=history or [],
     )
+    # The Labs settings, unreadable they would leave the knowledge-graph tools off (knowledge_graph_flags).
+    context.tool_state["config_service"] = _Settings()
     if with_store:
         context.tool_state["entity_vector_store"] = MagicMock()
     if record_query:

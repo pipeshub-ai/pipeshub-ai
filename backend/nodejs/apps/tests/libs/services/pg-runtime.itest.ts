@@ -10,9 +10,18 @@ import {
 } from '../../../src/libs/services/pg-queue.service'
 import { KeyAlreadyExistsError, KeyNotFoundError } from '../../../src/libs/errors/etcd.errors'
 import { Logger } from '../../../src/libs/services/logger.service'
-import { configurePg } from '../../../src/libs/db'
+import { activeUnit, configurePg } from '../../../src/libs/db'
 import { ensurePgRuntime } from '../../../src/libs/db/runtime-boot'
 import { Client } from 'pg'
+import type { KeyValueStoreService } from '../../../src/libs/services/keyValueStore.service'
+import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext'
+import { PgControlPlaneTransaction } from '../../../src/libs/repositories/control-plane/control-plane-transaction/pg'
+import { PgAuditChainStore } from '../../../src/libs/repositories/agent-harness/audit/pg'
+import { AUDIT_LINK_DEFER_MS, auditLinkDefer } from '../../../src/libs/repositories/agent-harness/audit/mongo'
+import { ChainConfigAuditLog } from '../../../src/modules/agent-harness/adapters/chain-config-audit-log'
+import { actorRefOfUser, orgScope } from '../../../src/modules/control-plane/domain/config-change'
+import { canonicalDigest } from '../../../src/libs/utils/canonical-json'
+import { getPlatformSettingsFromStore, savePlatformSettings } from '../../../src/modules/configuration_manager/utils/util'
 
 /**
  * The key-value store and the work queue on a real PostgreSQL. PG_RUNTIME_TEST_URL is the node login
@@ -39,7 +48,11 @@ async function until(cond: () => boolean, ms = 15000): Promise<void> {
 (URL ? describe : describe.skip)('PostgreSQL key-value store and work queue', function () {
   this.timeout(60000)
   let p: string
+  let secretKeyBefore: string | undefined
   before(() => {
+    // The Labs-flag write seals its settings with the secret key ring, which refuses to run without a key.
+    secretKeyBefore = process.env.SECRET_KEY
+    process.env.SECRET_KEY ??= 'pg-runtime-itest-secret-key'
     process.env.PG_NODE_URL = URL
     process.env.PG_POOLER = 'none'
     process.env.PG_QUEUE_RETRY_BASE_S = '0.1'
@@ -47,7 +60,11 @@ async function until(cond: () => boolean, ms = 15000): Promise<void> {
     process.env.PG_LISTEN_URL = URL
   })
   beforeEach(() => { p = `/n${randomBytes(5).toString('hex')}/` })
-  after(() => configurePg(undefined))
+  after(() => {
+    if (secretKeyBefore === undefined) delete process.env.SECRET_KEY
+    else process.env.SECRET_KEY = secretKeyBefore
+    return configurePg(undefined)
+  })
 
   describe('key-value store', () => {
     it('creates once, updates only what exists, deletes', async () => {
@@ -104,6 +121,156 @@ async function until(cond: () => boolean, ms = 15000): Promise<void> {
       const s = new PostgresDistributedKeyValueStore<string>((v) => Buffer.from(v), (b) => b.toString())
       await s.createKey(`${p}raw`, '{"x":1}')
       expect(await s.getKey(`${p}raw`)).to.equal('{"x":1}')
+    })
+
+    it('runs every operation in the unit of work already open in the context, and commits or rolls back with it', async () => {
+      const s = new PostgresDistributedKeyValueStore<unknown>(SER, DE)
+      const everyOperation = async () => {
+        await s.createKey(`${p}u`, 1)
+        await s.updateValue(`${p}u`, 2)
+        expect(await s.compareAndSet(`${p}u`, 2, 3)).to.equal(true)
+        expect(await s.getKey(`${p}u`)).to.equal(3)
+        expect(await s.listKeysInDirectory(p)).to.deep.equal([`${p}u`])
+        await s.publishCacheInvalidation(`${p}u`)
+        expect(await s.healthCheck()).to.equal(true)
+      }
+      let err: unknown
+      try {
+        await ensurePgRuntime().withUow({ preOrg: true, write: true }, async () => {
+          await everyOperation()
+          throw new Error('roll back')
+        })
+      } catch (e) { err = e }
+      expect((err as Error).message).to.equal('roll back')
+      expect(await s.getKey(`${p}u`)).to.equal(null)
+      await ensurePgRuntime().withUow({ preOrg: true, write: true }, async () => {
+        await everyOperation()
+        await s.deleteKey(`${p}u`)
+        await s.createKey(`${p}kept`, 4)
+      })
+      expect(await s.getKey(`${p}u`)).to.equal(null)
+      expect(await s.getKey(`${p}kept`)).to.equal(4)
+    })
+
+    it('in the caller\'s unit, a compare-and-set that loses a lock is false and leaves that unit usable; another error propagates', async () => {
+      const s = new PostgresDistributedKeyValueStore<unknown>(SER, DE)
+      await s.createKey(`${p}lock`, 1)
+      const holder = new Client({ connectionString: URL })
+      await holder.connect()
+      try {
+        await holder.query('BEGIN')
+        await holder.query('SET LOCAL ROLE pipeshub_node')
+        await holder.query('UPDATE platform.kv_entries SET updated_at = now() WHERE key = $1', [`${p}lock`])
+        await ensurePgRuntime().withUow({ preOrg: true, write: true }, async (tx) => {
+          await tx.query(`/* pipeshub:test.kv.lock_timeout */ SELECT set_config('lock_timeout', '200ms', true)`)
+          expect(await s.compareAndSet(`${p}lock`, 1, 2)).to.equal(false)
+          await s.createKey(`${p}after`, 3)
+        })
+      } finally {
+        await holder.query('ROLLBACK')
+        await holder.end()
+      }
+      expect(await s.getKey(`${p}lock`)).to.equal(1)
+      expect(await s.getKey(`${p}after`)).to.equal(3)
+      let err: unknown
+      try {
+        await ensurePgRuntime().withUow({ preOrg: true, write: true }, async () => {
+          await s.createKey(`${p}gone`, 4)
+          await s.compareAndSet(`${p}bad\u0000`, null, 5)
+        })
+      } catch (e) { err = e }
+      expect(err).to.be.instanceOf(Error)
+      expect(await s.getKey(`${p}gone`)).to.equal(null)
+    })
+
+    it('announces a write made in the caller\'s unit to watchers once, after it commits and outside it, and never when it rolls back', async () => {
+      const s = new PostgresDistributedKeyValueStore<unknown>(SER, DE)
+      const seen: Array<{ value: unknown; inUnit: boolean }> = []
+      await s.watchKey(`${p}w`, (value) => seen.push({ value, inUnit: activeUnit() !== undefined }))
+      try {
+        await ensurePgRuntime().withUow({ preOrg: true, write: true }, async () => {
+          await s.createKey(`${p}w`, 1)
+          throw new Error('roll back')
+        })
+      } catch { /* expected */ }
+      expect(seen).to.deep.equal([])
+      await ensurePgRuntime().withUow({ preOrg: true, write: true }, async () => {
+        await s.createKey(`${p}w`, 2)
+        expect(seen).to.deep.equal([])
+      })
+      expect(seen).to.deep.equal([{ value: 2, inUnit: false }])
+      seen.length = 0
+      const value = { n: 3 }
+      await ensurePgRuntime().withUow({ preOrg: true, write: true }, async () => {
+        await s.updateValue(`${p}w`, value)
+        value.n = 4
+      })
+      expect(seen).to.deep.equal([{ value: { n: 3 }, inUnit: false }])
+      expect(await s.getKey(`${p}w`)).to.deep.equal({ n: 3 })
+    })
+
+    it('in the caller\'s unit, an entry that expires during the unit reads as absent and a set-if-absent replaces it', async () => {
+      const s = new PostgresDistributedKeyValueStore<unknown>(SER, DE)
+      await ensurePgRuntime().withUow({ preOrg: true, write: true }, async (tx) => {
+        // an entry with an expiry (as the Python store writes one with a ttl), live when written
+        await tx.query(
+          `/* pipeshub:test.kv.ttl */ INSERT INTO platform.kv_entries (key, value, expires_at, updated_at)
+           VALUES ($1, $2, now() + interval '1 hour', now())`,
+          [`${p}ttl`, SER(1)])
+        expect(await s.getKey(`${p}ttl`)).to.equal(1)
+        // then it expires during the unit: after the unit began, before the next statement
+        await tx.query(`/* pipeshub:test.kv.wait */ SELECT pg_sleep(0.05)`)
+        const expired = await tx.query(
+          `/* pipeshub:test.kv.expire */ UPDATE platform.kv_entries SET expires_at = statement_timestamp() - interval '1 millisecond'
+           WHERE key = $1 AND expires_at > now()`,
+          [`${p}ttl`])
+        expect(expired.rowCount).to.equal(1)
+        expect(await s.getKey(`${p}ttl`)).to.equal(null)
+        expect(await s.listKeysInDirectory(p)).to.deep.equal([])
+        let err: unknown
+        try { await s.updateValue(`${p}ttl`, 2) } catch (e) { err = e }
+        expect(err).to.be.instanceOf(KeyNotFoundError)
+        expect(await s.compareAndSet(`${p}ttl`, 1, 2)).to.equal(false)
+        expect(await s.compareAndSet(`${p}ttl`, null, 3)).to.equal(true)
+      })
+      expect(await s.getKey(`${p}ttl`)).to.equal(3)
+    })
+
+    it('saves a Labs flag as a control-plane write: the settings and their audit entry commit together', async () => {
+      // hold the background audit link, as the other audit-chain tests do: the assertions read the staged entry
+      auditLinkDefer.ms = 600_000
+      try {
+        const org = randomBytes(12).toString('hex')
+        const s = new PostgresDistributedKeyValueStore<string>((v) => Buffer.from(v), (b) => b.toString())
+        // savePlatformSettings reads and compare-and-sets through the service; these two calls are what it uses
+        const kv = {
+          get: (key: string) => s.getKey(key),
+          compareAndSet: (key: string, expected: string | null, next: string) => s.compareAndSet(key, expected, next),
+        } as unknown as KeyValueStoreService
+        const cp = new PgControlPlaneTransaction({ audit: new ChainConfigAuditLog(new PgAuditChainStore()) })
+        const inOrg = <T>(fn: () => Promise<T>) =>
+          runWithOrgContext(makeOrgContext({ orgId: org, userId: 'u-admin', kind: 'user', source: 'jwt' }), fn)
+        const { result } = await inOrg(() => cp.run({ orgId: org, actor: actorRefOfUser('u-admin') }, (tx) => Promise.resolve({
+          result: tx.external(() => savePlatformSettings(kv, { featureFlags: { ENABLE_BETA_CONNECTORS: true } })),
+          change: {
+            scope: orgScope(org),
+            object: { type: 'platform-settings', id: 'labs' },
+            revisionFrom: null,
+            revisionTo: null,
+            changeDigest: canonicalDigest({ featureFlags: { ENABLE_BETA_CONNECTORS: true } }),
+            changed: ['featureFlags.ENABLE_BETA_CONNECTORS'],
+          },
+        })))
+        expect(result.value.featureFlags.ENABLE_BETA_CONNECTORS).to.equal(true)
+        expect((await getPlatformSettingsFromStore(kv)).featureFlags.ENABLE_BETA_CONNECTORS).to.equal(true)
+        // the audit entry is staged in the same unit; linking it into the chain is a later step
+        const staged = await inOrg(() => ensurePgRuntime().withUow({ write: false }, (tx) => tx.query<{ n: string }>(
+          `/* pipeshub:test.cp_committed */ SELECT (SELECT count(*) FROM harness.audit_pending WHERE org_id = $1)
+             + (SELECT count(*) FROM harness.cp_org_heads WHERE org_id = $1 AND revision = 1) AS n`, [org])))
+        expect(staged.rows[0]?.n).to.equal('2')
+      } finally {
+        auditLinkDefer.ms = AUDIT_LINK_DEFER_MS
+      }
     })
   })
 

@@ -16,7 +16,6 @@ from app.modules.retrieval.entity_permissions import (
 )
 from app.modules.retrieval.person_identity import MAX_PERSON_NODES
 from app.modules.retrieval.record_query import engine, paging
-from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.model import RecordQuery, day_start_ms
 from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
@@ -24,6 +23,12 @@ from app.services.graph_db.common.record_query_rows import (
 )
 
 MAR_1 = day_start_ms("2026-03-01")
+
+
+async def run_record_query(*args: Any, **kw: Any) -> Any:  # noqa: ANN401
+    """The engine for a request whose policy has people and companies, as most tests ask; the taxonomy ones say so."""
+    kw.setdefault("people_and_companies", True)
+    return await engine.run_record_query(*args, **kw)
 
 
 def _row(i: int, *, assignee: str, status: str = "OPEN", amount: float | None = None) -> dict[str, Any]:

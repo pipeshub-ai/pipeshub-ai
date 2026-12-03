@@ -80,7 +80,7 @@ import { Logger } from '../../../../src/libs/services/logger.service'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 import { runWithRequestContext } from '../../../../src/libs/context/request-context'
 import * as conversationArtifacts from '../../../../src/modules/artifacts/services/conversation-artifacts.service'
-import { BadRequestError, ConflictError, InternalServerError, NotFoundError, ServiceUnavailableError, UnauthorizedError } from '../../../../src/libs/errors/http.errors'
+import { BadRequestError, ConflictError, ForbiddenError, InternalServerError, NotFoundError, ServiceUnavailableError, UnauthorizedError } from '../../../../src/libs/errors/http.errors'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { IAMServiceCommand } from '../../../../src/libs/commands/iam/iam.service.command'
@@ -94,6 +94,7 @@ import { installSessionDocRegistry, registerSessionDoc } from '../utils/doc-back
 import * as followUpTurn from '../../../../src/modules/enterprise_search/utils/follow-up-turn'
 import { CHAT_ERROR_MESSAGES } from '../../../../src/modules/enterprise_search/utils/chat-error-messages'
 import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../../src/libs/errors/backend-error'
+import { serverFailureMessage } from '../../../../src/libs/errors/reader-friendly'
 import { withOwnerGrant } from '../helpers/conversation-grant'
 import { noContentAccess, testAcl } from '../helpers/test-extensions'
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
@@ -4334,12 +4335,12 @@ describe('Enterprise Search Controller', () => {
       expect(res.json.firstCall.args[0].agents[0]).to.not.have.property('id')
     })
 
-    it('should return empty array on non-200 response', async () => {
+    it('should answer an empty list when the AI backend does not hold the user yet (404)', async () => {
       const handler = listAgents(createMockAppConfig())
 
       sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
         statusCode: 404,
-        data: null,
+        data: { detail: 'User not found' },
       } as any)
 
       const req = createMockRequest({
@@ -4350,13 +4351,33 @@ describe('Enterprise Search Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        const response = res.json.firstCall.args[0]
-        expect(response).to.have.property('success', true)
-        expect(response).to.have.property('agents').that.deep.equals([])
-        expect(response).to.have.property('pagination')
-      }
+      expect(next.called).to.be.false
+      expect(res.status.calledOnceWith(200)).to.be.true
+      const response = res.json.firstCall.args[0]
+      expect(response).to.have.property('success', true)
+      expect(response).to.have.property('agents').that.deep.equals([])
+      expect(response).to.have.property('pagination')
+    })
+
+    it('should pass any other non-200 backend answer on as an error, never as empty agents', async () => {
+      const handler = listAgents(createMockAppConfig())
+
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 503,
+        data: { detail: 'busy' },
+      } as any)
+
+      const req = createMockRequest({
+        user: { userId: VALID_OID, orgId: VALID_OID2 },
+      })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      expect(res.json.called).to.be.false
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0].statusCode).to.equal(503)
     })
 
     it('should call next when orgId is missing', async () => {
@@ -4457,6 +4478,7 @@ describe('Enterprise Search Controller', () => {
         statusCode: 200,
         data: { deleted: true },
       } as any)
+      const updateMany = sinon.stub(ChatSession, 'updateMany').resolves({ modifiedCount: 1 } as any)
 
       const req = createMockRequest({
         params: { agentKey: 'agent-1' },
@@ -4470,6 +4492,7 @@ describe('Enterprise Search Controller', () => {
       if (!next.called) {
         expect(res.status.calledWith(200)).to.be.true
       }
+      expect(updateMany.firstCall.args[0]).to.deep.include({ agentKey: 'agent-1' })
     })
 
     it('should call next on error', async () => {
@@ -6316,6 +6339,7 @@ describe('Enterprise Search Controller', () => {
       await handler(req, res, next)
 
       expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0].statusCode).to.equal(503)
     })
 
     it('should handle backend error with response status 504 in updateAgent', async () => {
@@ -6489,7 +6513,8 @@ describe('Enterprise Search Controller', () => {
       await handler(req, res, next)
 
       expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+      // The edition refuses the deployment shape; the bot's token is fine, so not a 401.
+      expect(next.firstCall.args[0]).to.be.instanceOf(ForbiddenError)
       // Refused before any user lookup, so no tenant's data is touched.
       expect(usersFindOne.called).to.be.false
     })
@@ -14627,7 +14652,8 @@ describe('Enterprise Search Controller', () => {
           expect(fetchStub.called, 'fetch reached').to.equal(false)
           expect(next.calledOnce).to.equal(true)
           expect(next.firstCall.args[0]).to.be.instanceOf(InternalServerError)
-          expect(next.firstCall.args[0].message).to.include(reason)
+          expect(next.firstCall.args[0].message).to.equal(serverFailureMessage('reach one of its services'))
+          expect(next.firstCall.args[0].cause.reason).to.include(reason)
           expect(res.status.called).to.equal(false)
         })
       }

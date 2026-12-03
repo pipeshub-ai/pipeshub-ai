@@ -10,7 +10,8 @@ import { DemoDataApi, type DemoDataStatus } from '../api';
 import { AboutDemoDataDialog } from '../components/about-demo-data-dialog';
 import { findSampleAccounts } from '../remove-demo-data';
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, unknown>) => {
       let cur: unknown = en;

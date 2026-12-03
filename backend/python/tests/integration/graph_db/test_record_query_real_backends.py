@@ -25,7 +25,9 @@ only.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import copy
 import logging
 import uuid
 from dataclasses import dataclass, field
@@ -39,6 +41,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.models.entities import (
     DealRecord,
     FileRecord,
@@ -57,6 +60,7 @@ from app.modules.retrieval.record_query.pushdown import (
     PushedLinks,
     PushedPeople,
 )
+from app.services.graph_db.common import utils as graph_utils
 from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
     CLASSIFIED_ENTITY_TYPES,
@@ -725,7 +729,7 @@ async def test_a_member_counts_sums_and_groups_only_what_they_can_read(seeded: G
     tickets = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"field": "record_type", "in": ["ticket"]}],
         "group_by": {"person_role": "assignee"}, "limit": 50,
-    }), window=2)
+    }), window=2, people_and_companies=True)
     assert tickets.total == 4  # t1, t3, t4, t5; t2 is not readable
     assert tickets.approximate is False
     assert {r["record_id"] for r in tickets.rows} == {g.rid(n) for n in ("t1", "t3", "t4", "t5")}
@@ -737,13 +741,13 @@ async def test_a_member_counts_sums_and_groups_only_what_they_can_read(seeded: G
     deals = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"field": "record_type", "in": ["deal"]}, {"organization": {"ids": [g.nid("acme")]}}],
         "aggregate": {"op": "sum", "field": "amount"},
-    }))
+    }), people_and_companies=True)
     assert (deals.total, deals.value) == (1, 1000.0)
     assert [r["record_id"] for r in deals.rows] == [g.rid("d1")]
 
     linked = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"person": {"role": "reporter", "ids": [g.nid("ann")]}}],
-    }))
+    }), people_and_companies=True)
     # Ann reports t4 as herself and t5 as her outsider node.
     assert [r["record_id"] for r in linked.rows] == [g.rid("t4"), g.rid("t5")]
     assert linked.total == 2
@@ -776,16 +780,16 @@ async def test_a_person_condition_and_me_match_every_node_of_the_person(seeded: 
     for ids in ([g.nid("ann")], [g.nid("annx")], ["me"]):
         found = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
             "where": [{"person": {"ids": ids}}], "group_by": {"by_person": True},
-        }))
+        }), people_and_companies=True)
         # t2 is unreadable; t5 is Ann's as the outsider node, d1 as ann and ann2.
         assert {r["record_id"] for r in found.rows} == {g.rid(n) for n in ("t1", "t4", "d1", "t5")}, ids
     editor = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"person": {"role": "editor", "ids": ["me"]}}],
-    }))
+    }), people_and_companies=True)
     assert [r["record_id"] for r in editor.rows] == [g.rid("d1")]
     by_person = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"field": "record_type", "in": ["deal", "ticket"]}], "group_by": {"by_person": True},
-    }))
+    }), people_and_companies=True)
     ann_groups = [grp for grp in by_person.groups if grp.label.startswith("Ann")]
     assert [(grp.key, grp.label) for grp in ann_groups] == [(g.nid("ann"), f"Ann ({g.email('ann')})")]
     # t1, t4, t5 and d1 are Ann's and readable; t2 is not readable.
@@ -883,7 +887,7 @@ async def test_records_not_classified_yet_are_unknown_never_a_miss(seeded: Graph
     g = seeded
     topic = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"entity": {"type": "topic", "id": g.topic}}], "limit": 50,
-    }))
+    }), people_and_companies=True)
     # u2 keeps its topic edge while it is classified again; u1 has none yet.
     assert sorted(r["record_id"] for r in topic.rows) == sorted(g.rid(n) for n in ("t1", "t3", "u2"))
     assert (topic.total, topic.unknown) == (3, {"classification": 1, "classification_failed": 1})
@@ -891,14 +895,14 @@ async def test_records_not_classified_yet_are_unknown_never_a_miss(seeded: Graph
 
     acme = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"organization": {"ids": [g.nid("acme")]}}],
-    }))
+    }), people_and_companies=True)
     assert sorted(r["record_id"] for r in acme.rows) == sorted(g.rid(n) for n in ("t1", "d1"))
     assert acme.unknown == {"classification": 2, "classification_failed": 1}
 
     not_acme = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"field": "source", "in": ["JIRA"]},
                   {"not": {"organization": {"ids": [g.nid("acme")]}}}],
-    }))
+    }), people_and_companies=True)
     assert sorted(r["record_id"] for r in not_acme.rows) == sorted(g.rid(n) for n in ("t3", "f1"))
     assert not_acme.unknown == {"classification": 2, "classification_failed": 1}
 
@@ -907,7 +911,7 @@ async def test_grouping_by_organisation_lists_unplaced_records_apart(seeded: Gra
     g = seeded
     result = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "group_by": {"organization": True}, "limit": 0,
-    }))
+    }), people_and_companies=True)
     assert [(grp.label, grp.count) for grp in result.groups] == [("Acme", 2)]  # t1, d1
     assert [(grp.key, grp.count) for grp in result.unassigned] == [
         ("no_organization", 4), ("classification", 2), ("classification_failed", 1),
@@ -981,15 +985,51 @@ def _carried(g: Graph) -> dict[str, frozenset[str]]:
 
 
 async def _forget_role_carriers(g: Graph, app_ids: list[str]) -> None:
-    """Drops the pairs the seeding writes noted, so only the backfill can bring them back."""
+    """Drops the pairs the seeding writes noted, and the backfill's state, so only the backfill can bring them back."""
     if isinstance(g.graph, Neo4jProvider):
-        await g.graph.client.execute_query("MATCH (a:App) WHERE a.id IN $ids REMOVE a.roleCarriers",
-                                           parameters={"ids": app_ids})
+        rows = await g.graph.client.execute_query(
+            "MATCH (a:App) WHERE a.id IN $ids RETURN a.id AS id, [k IN keys(a) WHERE k STARTS WITH 'roleCarrier'] AS keys",
+            parameters={"ids": app_ids})
+        for row in rows:
+            if row["keys"]:
+                await g.graph.client.execute_query(
+                    "MATCH (a:App {id: $id}) SET " + ", ".join(f"a.`{k}` = null" for k in row["keys"]),
+                    parameters={"id": row["id"]})
         return
     await g.graph.http_client.execute_aql(
-        f"FOR a IN {C.APPS.value} FILTER a._key IN @ids UPDATE a WITH {{roleCarriers: null}} IN {C.APPS.value} "
-        "OPTIONS {keepNull: false}", {"ids": app_ids},
+        f"FOR a IN {C.APPS.value} FILTER a._key IN @ids UPDATE a WITH {{roleCarriers: null, roleCarriersVersion: null, "
+        "roleCarriersScan: null, roleCarriersAfter: null, roleCarriersClaim: null, roleCarriersClaimUntil: null} "
+        f"IN {C.APPS.value} OPTIONS {{keepNull: false}}", {"ids": app_ids},
     )
+
+
+async def _node_state(g: Graph, app: str, *fields: str) -> dict[str, Any]:
+    """The backfill's own fields of a connector node, as stored."""
+    if isinstance(g.graph, Neo4jProvider):
+        rows = await g.graph.client.execute_query(
+            "MATCH (a:App {id: $id}) RETURN properties(a) AS props", parameters={"id": app})
+        return {f: rows[0]["props"].get(f) for f in fields}
+    rows = await g.graph.http_client.execute_aql(f"RETURN DOCUMENT('{C.APPS.value}/{app}')", {})
+    return {f: rows[0].get(f) for f in fields}
+
+
+async def _set_node_state(g: Graph, app: str, **fields: Any) -> None:  # noqa: ANN401
+    if isinstance(g.graph, Neo4jProvider):
+        await g.graph.client.execute_query("MATCH (a:App {id: $id}) SET a += $f", parameters={"id": app, "f": fields})
+        return
+    await g.graph.http_client.execute_aql(
+        f"UPDATE @key WITH @f IN {C.APPS.value}", {"key": app, "f": fields})
+
+
+async def _pages(g: Graph, app: str, *, limit: int = 500, provider: Any = None) -> int:  # noqa: ANN401
+    """Pages of the backfill until the connector is exact; None (another process holds it) fails the test."""
+    pages = 0
+    while True:
+        done = await (provider or g.graph).backfill_role_carriers(g.org, app, limit=limit)
+        assert done is not None, "the connector is held by another process"
+        pages += 1
+        if done:
+            return pages
 
 
 async def test_role_carriers_are_unknown_until_backfilled_then_exact(seeded: Graph) -> None:
@@ -999,10 +1039,14 @@ async def test_role_carriers_are_unknown_until_backfilled_then_exact(seeded: Gra
     await _forget_role_carriers(g, apps)
     for app in apps:
         # A page of one record at a time: the set is exact only once the last page is read, never after the first.
-        pages = 1
-        while not await g.graph.backfill_role_carriers(g.org, app, limit=1):
-            assert (await g.graph.get_role_carriers(g.org, [app]))[app] is None
+        pages = 0
+        while True:
+            done = await g.graph.backfill_role_carriers(g.org, app, limit=1)
+            assert done is not None
             pages += 1
+            if done:
+                break
+            assert (await g.graph.get_role_carriers(g.org, [app]))[app] is None
         assert pages > 1 or app == g.connectors[SALESFORCE], app
     stored = await g.graph.get_role_carriers(g.org, apps)
     # Every pair here was found by the backfill, which reads this org's records only.
@@ -1023,8 +1067,7 @@ async def _closed_on_failure(g: Graph, txn: str) -> AsyncIterator[None]:
 
 
 async def _backfilled(g: Graph, app: str) -> frozenset[str]:
-    while not await g.graph.backfill_role_carriers(g.org, app):
-        pass
+    await _pages(g, app)
     return (await g.graph.get_role_carriers(g.org, [app]))[app]
 
 
@@ -1111,6 +1154,198 @@ async def test_role_carriers_are_read_and_backfilled_only_for_the_orgs_own_apps(
     assert await g.graph.get_role_carriers(g.other, [foreign]) == {foreign: None}
     assert await g.graph.backfill_role_carriers(g.org, legacy) is True
     assert await g.graph.get_role_carriers(g.org, [legacy]) == {legacy: frozenset()}
+
+
+def _another_process(g: Graph) -> Any:  # noqa: ANN401
+    """A second provider on the same store that is a different claimant of a connector's backfill."""
+    other = copy.copy(g.graph)
+    other._role_carrier_owner = f"other-{uuid.uuid4().hex[:8]}"  # type: ignore[attr-defined]
+    return other
+
+
+async def test_concurrent_writers_of_one_connector_keep_every_pair(seeded: Graph) -> None:
+    # Each writer notes a pair of its own on the same connector node at the same time. A set read, extended and written
+    # back loses the pairs of the writers that read before the last one wrote.
+    g = seeded
+    app = g.connectors[SALESFORCE]
+    before = await _backfilled(g, app)
+    edge_types = [e for e in sorted(graph_utils.PERSON_ROLE_EDGE_TYPES) if f"DEAL:{e}" not in before]
+    assert len(edge_types) >= 8, edge_types
+    for round_ in range(3):
+        await _forget_role_carriers(g, [app])
+        await _pages(g, app)
+        wanted = edge_types[round_ * 2:] if round_ else edge_types
+        await asyncio.gather(*[
+            g.graph.batch_create_entity_relations([
+                {"_from": f"{C.RECORDS.value}/{g.rid('d1')}", "_to": f"{C.USERS.value}/{g.nid('ann')}",
+                 "edgeType": edge, "createdAtTimestamp": 1},
+            ]) for edge in wanted
+        ])
+        stored = (await g.graph.get_role_carriers(g.org, [app]))[app]
+        missing = {f"DEAL:{e}" for e in wanted} - set(stored)
+        assert not missing, f"round {round_}: pairs lost to a concurrent writer: {sorted(missing)}"
+        assert stored >= _carried(g)[app]
+
+
+async def test_a_writer_that_waits_for_the_connector_keeps_what_the_holder_commits(seeded: Graph) -> None:
+    # A transaction holds the connector node with a pair it has not committed; the writer reads the connector's pairs
+    # meanwhile and has to write its own after the holder's commit, without dropping the holder's.
+    g = seeded
+    app = g.connectors[SALESFORCE]
+    before = await _backfilled(g, app)
+    assert "DEAL:REVIEWED_BY" not in before and "DEAL:LEAD_BY" not in before
+    if isinstance(g.graph, Neo4jProvider):
+        txn = await g.graph.begin_transaction(read=[], write=[], explicit=True)
+        await g.graph.client.execute_query(
+            "MATCH (a:App {id: $id}) SET a += $p", parameters={"id": app, "p": {"roleCarrier:DEAL:LEAD_BY": True}},
+            txn_id=txn)
+    else:
+        txn = await g.graph.begin_transaction(read=[], write=[C.APPS.value])
+        await g.graph.http_client.execute_aql(
+            "UPDATE @key WITH {roleCarriers: APPEND(DOCUMENT(@@apps, @key).roleCarriers || [], ['DEAL:LEAD_BY'])} IN @@apps",
+            {"key": app, "@apps": C.APPS.value}, txn_id=txn)
+    writer = asyncio.ensure_future(g.graph.batch_create_entity_relations([
+        {"_from": f"{C.RECORDS.value}/{g.rid('d1')}", "_to": f"{C.USERS.value}/{g.nid('ann')}",
+         "edgeType": "REVIEWED_BY", "createdAtTimestamp": 1},
+    ]))
+    await asyncio.sleep(0.1)
+    await g.graph.commit_transaction(txn)
+    await asyncio.wait_for(writer, 30)
+    assert (await g.graph.get_role_carriers(g.org, [app]))[app] == before | {"DEAL:REVIEWED_BY", "DEAL:LEAD_BY"}
+
+
+async def test_a_connector_completed_under_other_edge_types_is_pending_until_it_is_backfilled_again(
+    seeded: Graph, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    g = seeded
+    app = g.connectors[ZENDESK]
+    current = graph_utils.PERSON_ROLE_EDGE_TYPES
+    # What an earlier build, that did not yet count REPORTED_BY as a person role, left behind: exact for its set.
+    with monkeypatch.context() as earlier:
+        earlier.setattr(graph_utils, "PERSON_ROLE_EDGE_TYPES", current - {"REPORTED_BY"})
+        await _forget_role_carriers(g, [app])
+        narrow = await _backfilled(g, app)
+        assert "TICKET:ASSIGNED_TO" in narrow and "TICKET:REPORTED_BY" not in narrow
+    # Under the current set that completion proves nothing: every hit of the connector stays possible, and it is paged again.
+    assert await g.graph.get_role_carriers(g.org, [app]) == {app: None}
+    # The cursor of the completed scan is not resumed: the new scan starts from the first record.
+    assert await _pages(g, app, limit=2) > 1
+    assert (await g.graph.get_role_carriers(g.org, [app]))[app] == _carried(g)[app]
+    assert "TICKET:REPORTED_BY" in _carried(g)[app]
+
+
+async def test_one_process_pages_a_connector_and_the_other_leaves_it_alone(seeded: Graph) -> None:
+    g = seeded
+    app = g.connectors[ZENDESK]
+    await _forget_role_carriers(g, [app])
+    mine, theirs = g.graph, _another_process(g)
+    assert await mine.backfill_role_carriers(g.org, app, limit=1) is False
+    assert await theirs.backfill_role_carriers(g.org, app, limit=1) is None, "a second process paged a held connector"
+    assert (await g.graph.get_role_carriers(g.org, [app]))[app] is None
+    await _pages(g, app, limit=1)
+    assert await theirs.backfill_role_carriers(g.org, app) is True  # exact: nothing left for it, and the claim is released
+    state = await _node_state(g, app, "roleCarriersClaim", "roleCarriersClaimUntil", "roleCarriersAfter")
+    assert state == {"roleCarriersClaim": None, "roleCarriersClaimUntil": None, "roleCarriersAfter": None}
+
+
+async def test_processes_claiming_a_connector_at_once_are_not_both_given_it(seeded: Graph) -> None:
+    g = seeded
+    app = g.connectors[ZENDESK]
+    claimants = [g.graph, *[_another_process(g) for _ in range(5)]]
+    for round_ in range(10):
+        await _forget_role_carriers(g, [app])
+        results = await asyncio.gather(*[c.backfill_role_carriers(g.org, app, limit=1) for c in claimants])
+        assert sum(r is not None for r in results) == 1, f"round {round_}: {results}"
+
+
+async def test_a_claim_that_ran_out_is_taken_over_and_its_owner_stops(seeded: Graph) -> None:
+    g = seeded
+    app = g.connectors[ZENDESK]
+    await _forget_role_carriers(g, [app])
+    stopped, taker = g.graph, _another_process(g)
+    assert await stopped.backfill_role_carriers(g.org, app, limit=1) is False
+    await _set_node_state(g, app, roleCarriersClaimUntil=1)  # its hold ran out (a process that died)
+    assert await taker.backfill_role_carriers(g.org, app, limit=1) is False
+    # The stopped process comes back: the connector is the taker's now, and its page is not written.
+    after = (await _node_state(g, app, "roleCarriersAfter"))["roleCarriersAfter"]
+    assert await stopped.backfill_role_carriers(g.org, app, limit=1) is None
+    assert (await _node_state(g, app, "roleCarriersAfter"))["roleCarriersAfter"] == after
+    await _pages(g, app, provider=taker)
+    assert (await g.graph.get_role_carriers(g.org, [app]))[app] == _carried(g)[app]
+
+
+async def test_the_cursor_never_moves_back(seeded: Graph, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A page that read from an old cursor finishes after another run has moved it on: its pairs are added, the cursor stays.
+    g = seeded
+    app = g.connectors[ZENDESK]
+    await _forget_role_carriers(g, [app])
+    version = graph_utils.role_carriers_version()
+    is_neo4j = isinstance(g.graph, Neo4jProvider)
+    runner = g.graph.client.execute_query if is_neo4j else g.graph.http_client.execute_aql
+    claim_marker = "a.roleCarriersClaimUntil = now + $ttl" if is_neo4j else "OLD.roleCarriersScan"
+
+    async def moved_on_after_the_claim(query: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        rows = await runner(query, *args, **kwargs)
+        if claim_marker in query:
+            await _set_node_state(g, app, roleCarriersAfter="zzzz-ahead", roleCarriersScan=version)
+        return rows
+
+    target = g.graph.client if is_neo4j else g.graph.http_client
+    monkeypatch.setattr(target, "execute_query" if is_neo4j else "execute_aql", moved_on_after_the_claim)
+    assert await g.graph.backfill_role_carriers(g.org, app, limit=1) is False
+    monkeypatch.undo()
+    assert (await _node_state(g, app, "roleCarriersAfter"))["roleCarriersAfter"] == "zzzz-ahead"
+
+
+async def test_an_edge_for_a_record_the_store_cannot_read_is_never_written_without_its_pair(seeded: Graph) -> None:
+    g = seeded
+    app = g.connectors[SALESFORCE]
+    before = await _backfilled(g, app)
+    edge = {"_from": f"{C.RECORDS.value}/{g.rid('not-there')}", "_to": f"{C.USERS.value}/{g.nid('ann')}",
+            "edgeType": "REVIEWED_BY", "createdAtTimestamp": 1}
+    if isinstance(g.graph, Neo4jProvider):
+        # An edge needs both of its nodes there: nothing is written, and nothing is noted.
+        await g.graph.batch_create_entity_relations([edge])
+    else:
+        with pytest.raises(GraphWriteError):
+            await g.graph.batch_create_entity_relations([edge])
+        rows = await g.graph.http_client.execute_aql(
+            f"FOR e IN {C.ENTITY_RELATIONS.value} FILTER e._from == @f RETURN 1", {"f": edge["_from"]})
+        assert rows == []
+    assert (await g.graph.get_role_carriers(g.org, [app]))[app] == before
+
+
+async def test_a_transaction_the_client_no_longer_tracks_still_notes_the_pair(seeded: Graph) -> None:
+    # ArangoDB's client forgets a transaction it began once too many are open; a write to apps in it would be refused.
+    g = seeded
+    if isinstance(g.graph, Neo4jProvider):
+        pytest.skip("not applicable on Neo4j: a transaction there is not registered per collection")
+    app = g.connectors[SALESFORCE]
+    before = await _backfilled(g, app)
+    txn = await g.graph.begin_transaction(read=[], write=[C.RECORDS.value, C.DEALS.value, C.IS_OF_TYPE.value, C.ENTITY_RELATIONS.value])
+    g.graph.http_client._transaction_writes.pop(txn)  # type: ignore[union-attr]
+    spec = Spec("deal", SALESFORCE, None, 5_000, 5_000, deal={"amount": 1, "closeDate": None, "isWon": False, "isClosed": False})
+    async with _closed_on_failure(g, txn):
+        await g.graph.batch_upsert_records([_record(g, "d-evicted", spec)], transaction=txn)
+        await g.graph.batch_create_entity_relations([
+            {"_from": f"{C.RECORDS.value}/{g.rid('d-evicted')}", "_to": f"{C.USERS.value}/{g.nid('ann')}",
+             "edgeType": "REVIEWED_BY", "createdAtTimestamp": 1},
+        ], transaction=txn)
+    await g.graph.commit_transaction(txn)
+    assert (await g.graph.get_role_carriers(g.org, [app]))[app] == before | {"DEAL:REVIEWED_BY"}
+
+
+async def test_the_page_query_of_the_backfill_seeks_the_connector_id_index(seeded: Graph) -> None:
+    g = seeded
+    if not isinstance(g.graph, Neo4jProvider):
+        pytest.skip("not applicable on ArangoDB: its page is served by the records collection's own indexes")
+    rows = await g.graph.client.execute_query(
+        "SHOW INDEXES YIELD name, properties WHERE name = 'record_connector_id_key' RETURN properties")
+    assert rows == [{"properties": ["connectorId", "id"]}]
+    await _forget_role_carriers(g, g.connector_ids)
+    await _pages(g, g.connectors[ZENDESK], limit=2)
+    # The hinted statement was accepted: the page did not fall back to the unhinted one.
+    assert "record_connector_id_key" not in g.graph._hint_indexes_missing
 
 
 async def test_a_shortcut_to_a_nested_group_does_not_hide_it(seeded: Graph) -> None:

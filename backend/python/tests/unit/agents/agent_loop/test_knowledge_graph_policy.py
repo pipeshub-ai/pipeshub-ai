@@ -23,6 +23,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     knowledge_graph_policy_in,
 )
 from app.core import org_context
+from app.services.featureflag import platform_settings
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 
@@ -143,12 +144,33 @@ class TestDecision:
         assert await decide_knowledge_graph_policy(state) is first
         assert settings.reads == 1
 
-    async def test_an_unreadable_store_keeps_people_and_companies_off(self) -> None:
-        # An org may have turned people and companies off: a failed read must not bring them back.
-        state: dict[str, Any] = {"config_service": _Settings(_flags(False, True), fail=True)}
+    async def test_an_unreadable_store_with_no_earlier_read_turns_the_tools_off(self) -> None:
+        # Rule (knowledge_graph_flags): a failed read never widens exposure, and an org never read has all three off.
+        state: dict[str, Any] = {"config_service": _Settings(fail=True), "org_id": "org-new"}
         policy = await decide_knowledge_graph_policy(state)
-        assert policy.mode is KnowledgeGraphMode.TAXONOMY
-        assert policy.named_entities is False
+        assert policy.mode is KnowledgeGraphMode.OFF
+        assert policy.named_entities is False and policy.record_query is False
+
+    async def test_an_unreadable_store_keeps_what_the_org_last_read(self) -> None:
+        # The org turned the tools off: the outage must not bring them back; and an org that had them on keeps them.
+        for saved, mode in ((_flags(False, True), KnowledgeGraphMode.OFF), (_flags(True, False), KnowledgeGraphMode.TAXONOMY)):
+            platform_settings.reset_last_read_knowledge_graph_flags()
+            with org_context.for_org("org-1", job="test"):
+                await decide_knowledge_graph_policy({"config_service": _Settings(saved)})
+                down: dict[str, Any] = {"config_service": _Settings(fail=True)}
+                assert (await decide_knowledge_graph_policy(down)).mode is mode
+
+    async def test_a_payload_org_id_never_picks_the_last_read(self) -> None:
+        # Only the bound org may answer a failed read: a payload naming another org gets the closed policy.
+        platform_settings.reset_last_read_knowledge_graph_flags()
+        with org_context.for_org("org-1", job="test"):
+            await decide_knowledge_graph_policy({"config_service": _Settings(_flags(True, True))})
+        down: dict[str, Any] = {"config_service": _Settings(fail=True), "org_id": "org-1"}
+        assert (await decide_knowledge_graph_policy(down)).mode is KnowledgeGraphMode.OFF
+
+    async def test_no_config_service_turns_the_tools_off_rather_than_answering_the_release_defaults(self) -> None:
+        policy = await decide_knowledge_graph_policy({"org_id": "org-1"})
+        assert policy.mode is KnowledgeGraphMode.OFF
 
     async def test_it_is_logged_once_with_the_conversation_and_no_content(
         self, caplog: pytest.LogCaptureFixture,
@@ -194,11 +216,34 @@ class TestEntityTypes:
 
 
 class TestReadingItBack:
-    def test_a_request_that_never_decided_gets_the_defaults(self) -> None:
-        policy = knowledge_graph_policy_in({})
-        assert policy == KnowledgeGraphPolicy()
-        assert policy.mode is KnowledgeGraphMode.FULL
-        assert knowledge_graph_policy_in(None) == KnowledgeGraphPolicy()
+    def test_a_request_that_never_decided_gets_the_closed_policy_never_the_defaults(self) -> None:
+        # The suite's conftest swaps the closed policy for the defaults; a private copy of the module has the real one.
+        from app.agents.agent_loop import knowledge_graph_policy as module
+        from tests.support.fresh_module import fresh_copy
+
+        real = fresh_copy(module)
+        for state in ({}, None, {"unrelated": 1}, {KNOWLEDGE_GRAPH_POLICY_STATE_KEY: "full"}):
+            policy = real.knowledge_graph_policy_in(state)
+            assert policy.mode.value == "off" and not policy.record_query and not policy.named_entities
+            assert not policy.entity_tools and not policy.people_and_companies and not policy.allows("topic")
+        assert real.entity_tools_granted({"entity_vector_store": object()}) is False
+
+    def test_a_decided_policy_is_read_back_as_decided(self) -> None:
+        decided = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.TAXONOMY)
+        assert knowledge_graph_policy_in({KNOWLEDGE_GRAPH_POLICY_STATE_KEY: decided}) is decided
+
+    def test_a_graph_store_without_serves_does_not_offer_record_query(self) -> None:
+        from app.agents.agent_loop.knowledge_graph_policy import _serves_record_query
+
+        class _NoServes:
+            pass
+
+        class _NotCallable:
+            serves = True
+
+        assert _serves_record_query(None) is False
+        assert _serves_record_query(_NoServes()) is False
+        assert _serves_record_query(_NotCallable()) is False
 
     @pytest.mark.parametrize(("mode", "store", "granted"), [
         (KnowledgeGraphMode.FULL, True, True),

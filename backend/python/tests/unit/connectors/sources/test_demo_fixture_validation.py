@@ -17,6 +17,7 @@ from app.connectors.sources.demo.fixture_loader import (
     FixtureError,
     check_relation_types,
     load_fixture,
+    restricted_group,
     split_threads,
 )
 
@@ -154,3 +155,30 @@ def test_an_unknown_relation_type_fails_before_a_sync_writes() -> None:
 @pytest.mark.parametrize("volume", [False, True], ids=["default", "volume"])
 def test_the_bundled_fixture_names_only_relation_types_the_graph_has(volume: bool) -> None:
     check_relation_types(load_fixture(volume=volume), {r.name for r in RecordRelations})
+
+
+def test_a_record_names_its_own_group_only_when_it_differs_from_its_containers() -> None:
+    container = {"id": "mail", "group": "eng"}
+    assert restricted_group({"group": "ops"}, container) == "ops"
+    assert restricted_group({"group": "eng"}, container) is None
+    assert restricted_group({}, container) is None
+
+
+def test_a_child_of_a_restricted_record_must_be_restricted_itself(tmp_path: Path) -> None:
+    """A record filed under another inherits that record's readers, so an open child of a restricted
+    parent would be readable by the parent's group as well as its folder's."""
+    parent = _mail(id="mail-secret", group="ops")
+    with pytest.raises(FixtureError, match="mail-open.*parent mail-secret is restricted"):
+        load_fixture(_write(tmp_path, {"records": [parent, _mail(id="mail-open", parent="mail-secret")]}))
+
+
+def test_a_restricted_child_of_a_restricted_record_loads(tmp_path: Path) -> None:
+    extra = {"records": [_mail(id="mail-secret", group="ops"), _mail(id="mail-sub", parent="mail-secret", group="ops")]}
+    assert "mail-sub" in {r["id"] for r in load_fixture(_write(tmp_path, extra))["records"]}
+
+
+def test_a_child_of_a_restricted_thread_must_be_restricted_itself(tmp_path: Path) -> None:
+    extra = {"records": [_message(group="ops"), _record(id="reply", parent="t-1")]}
+    main = {**MAIN, "records": [r for r in MAIN["records"] if r["id"] != "m-1"]}
+    with pytest.raises(FixtureError, match="reply.*parent t-1 is restricted"):
+        load_fixture(_write(tmp_path, extra, main))

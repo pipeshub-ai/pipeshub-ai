@@ -152,6 +152,61 @@ def test_an_edit_whose_anchor_is_gone_fails_loudly() -> None:
         surface.variant_meta("knowledgegraph__find_records_by_entity", reworded)
 
 
+def _declared_toolset() -> dict[str, Any]:
+    instance = KnowledgeGraph(state={})
+    built = ToolsetBuilder(instance, name="knowledgegraph", description="", path_prefix="/tools/knowledgegraph").tools
+    return {t.name: getattr(getattr(KnowledgeGraph, t.name.split("__", 1)[-1]), TOOL_META_ATTR) for t in built}
+
+
+@pytest.mark.parametrize("variants", [
+    surface._VARIANTS, surface._TAXONOMY_VARIANTS, surface._OFF_VARIANTS, surface._NO_NAMED_ENTITY_VARIANTS,
+], ids=["named", "taxonomy", "off", "no_named"])
+def test_every_declared_variant_still_applies_to_the_declared_toolset(variants: dict[str, Any]) -> None:
+    """Text drift in a tool (a merge, a rewording) fails here, in CI, and not as a
+    ValueError that stops the whole toolset loading on a request."""
+    declared = _declared_toolset()
+    for name, variant in variants.items():
+        assert name in declared, f"{name} is no longer a declared tool"
+        surface._edited_meta(name, declared[name], variant)
+
+
+_ALL_POLICIES = [
+    KnowledgeGraphPolicy(mode=mode, named_entities=named, search_by_entities=named and offered, record_query=query)
+    for mode in KnowledgeGraphMode
+    for named in (False, True)
+    for offered in (False, True)
+    for query in (False, True)
+    if not (named and mode is not KnowledgeGraphMode.FULL)
+]
+
+
+@pytest.mark.parametrize("policy", _ALL_POLICIES, ids=lambda p: f"{p.label}-ner{int(p.named_entities)}-sbe{int(p.search_by_entities)}")
+def test_every_policy_serves_the_toolset_without_a_stale_anchor(policy: KnowledgeGraphPolicy) -> None:
+    """Variants compose (named, then off or taxonomy, then record query): every
+    combination a request can decide must load."""
+    instance = KnowledgeGraph(state={KNOWLEDGE_GRAPH_POLICY_STATE_KEY: policy})
+    built = ToolsetBuilder(instance, name="knowledgegraph", description="", path_prefix="/tools/knowledgegraph").tools
+    served = instance.tools_for_request(list(built))
+    assert {t.name for t in served}, "the toolset loads"
+
+
+def test_off_keeps_entity_ids_for_the_selection_and_navigate_without_search_entities_wording() -> None:
+    """Main lets search and search_timeline scope by a record group the conversation
+    is limited to or navigate showed, so entity_ids stays with the entity tools off."""
+    policy = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.OFF)
+    instance = KnowledgeGraph(state={KNOWLEDGE_GRAPH_POLICY_STATE_KEY: policy})
+    built = ToolsetBuilder(instance, name="knowledgegraph", description="", path_prefix="/tools/knowledgegraph").tools
+    served = {t.name: t for t in instance.tools_for_request(list(built))}
+    for name in ("knowledgegraph__search", TIMELINE_TOOL_NAME):
+        tool = served[name]
+        parameters = {p.name: p for p in tool.parameters}
+        assert "entity_ids" in parameters, f"{name} keeps entity_ids"
+        text = " ".join([tool.description, *(p.description for p in tool.parameters)])
+        assert "search_entities" not in text, f"{name} names a tool the request does not have"
+        assert "navigate" in parameters["entity_ids"].description
+    assert "department" not in {p.name: p for p in served["knowledgegraph__search"].parameters}["entity_ids"].description
+
+
 def test_the_value_tool_says_when_to_use_it_without_the_switch() -> None:
     """The guidance used to ship only with ENTITY_SEARCH_TOOL on."""
     _, served = _tools(False)
