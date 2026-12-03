@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from app.config.constants.arangodb import CollectionNames, Connectors, PermissionModel
 from app.core.org_context import spawn_in_request
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.modules.retrieval.person_identity import expand_person_nodes, people_of
 from app.modules.retrieval.selection_scope import (
     SelectionScope,
     limits_rows,
@@ -53,6 +54,7 @@ RECORD_ENTITY_TYPE = "record"
 RECORD_GROUP_ENTITY_TYPE = "record_group"
 # An external organisation (a CRM account), reached through its records (KG-13).
 ORGANIZATION_ENTITY_TYPE = "organization"
+NAMED_ENTITY_TYPE = "named_entity"
 TAXONOMY_ENTITY_TYPES: frozenset[str] = frozenset(
     {"department", "category", "subcategory", "topic", "language"}
 )
@@ -61,7 +63,7 @@ SEARCHABLE_ENTITY_TYPES: frozenset[str] = TAXONOMY_ENTITY_TYPES | {
     RECORD_GROUP_ENTITY_TYPE,
     PERSON_ENTITY_TYPE,
     ORGANIZATION_ENTITY_TYPE,
-    "named_entity",
+    NAMED_ENTITY_TYPE,
 }
 # Named by the records extracted into them; departments are the org's list.
 EXTRACTED_ENTITY_TYPES: frozenset[str] = TAXONOMY_ENTITY_TYPES - {"department"}
@@ -79,7 +81,6 @@ PROBE_MIN_SECONDS = 1.5
 # Probes may use the whole deadline; the spellings of the records they found
 # are still looked up, as one keyed query.
 NAME_LOOKUP_MIN_SECONDS = 1.0
-NAMED_ENTITY_TYPE = "named_entity"
 # A listing scans in batches; past this it returns what it found with a
 # cursor to continue from, instead of running batch after batch.
 LISTING_DEADLINE_SECONDS = 8.0
@@ -171,6 +172,13 @@ class EntityHit:
     indexed: bool = True
     """False for a record hit whose content search cannot read yet. A graph row
     without the status key (an older provider) counts as indexed."""
+    entity_ids: tuple[str, ...] = ()
+    """Every node id of a person found as several (``person_identity``),
+    ``entity_id`` first; empty when the hit is one node."""
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        return self.entity_ids or (self.entity_id,)
 
     @property
     def graph_filter_name(self) -> str:
@@ -617,6 +625,7 @@ async def search_entities_for_user(
     kinds: list[str] | None = None,
     top_k: int = 10,
     include_named: bool = True,
+    allowed_types: frozenset[str] = SEARCHABLE_ENTITY_TYPES,
 ) -> EntitySearchHits:
     """Vector search in widening passes, keeping only entities the graph
     confirms the user can reach, best score first.
@@ -644,7 +653,22 @@ async def search_entities_for_user(
     refused answers exactly as no match, even when later rounds did not
     finish: flagging it would tell the caller that an entity they cannot
     read matched.
+
+    Only ``allowed_types`` are searched or returned (named entities also
+    only with ``include_named``); asked-for types outside them are dropped,
+    and nothing is searched when none is left.
     """
+    allowed = allowed_types & SEARCHABLE_ENTITY_TYPES
+    if not include_named:
+        allowed -= {NAMED_ENTITY_TYPE}
+    include_named = NAMED_ENTITY_TYPE in allowed
+    if entity_types:
+        entity_types = [t for t in entity_types if t in allowed]
+        if not entity_types:
+            return EntitySearchHits()
+    elif allowed - {NAMED_ENTITY_TYPE} != SEARCHABLE_ENTITY_TYPES - {NAMED_ENTITY_TYPE}:
+        # "Every type" would let the left-out types take candidate slots.
+        entity_types = sorted(allowed)
     started = time.monotonic()
     deadline = started + SEARCH_DEADLINE_SECONDS
     fetch_k = min(max(top_k * OVERFETCH_FACTOR, top_k), OVERFETCH_CAP)
@@ -672,9 +696,7 @@ async def search_entities_for_user(
         for hit in hits:
             entity_id = hit.get("entityId")
             entity_type = hit.get("entityType")
-            if not entity_id or entity_type not in SEARCHABLE_ENTITY_TYPES:
-                continue
-            if entity_type == NAMED_ENTITY_TYPE and not include_named:
+            if not entity_id or entity_type not in allowed:
                 continue
             if (entity_type, entity_id) in seen or len(probes) >= MAX_EVALUATED_HITS:
                 continue
@@ -714,6 +736,7 @@ async def search_entities_for_user(
         if (probe.entity_type, probe.entity_id) in shown_names
     ]
     kept.sort(key=lambda h: h.score, reverse=True)
+    kept = await _one_hit_per_person(graph_provider, context, kept)
     undecided = [p for p in probes if not _is_kept(p) and not p.exhausted] if timed_out else []
     # Only these may change the answer: an undecided match that was walked had
     # its candidates refused, and must read as no match (see the docstring).
@@ -727,6 +750,54 @@ async def search_entities_for_user(
     if not kept and (unchecked or (naming_timed_out and kept_probes)):
         raise EntitySearchTimedOut("Entity search timed out before it could check the matches the user may reach")
     return EntitySearchHits(kept[:top_k], incomplete=bool(unchecked) or naming_timed_out, cut=kept[top_k:])
+
+
+async def _one_hit_per_person(
+    graph_provider: "IGraphDBProvider", context: EntityAccessContext, hits: list[EntityHit],
+) -> list[EntityHit]:
+    """Person hits that are one person (``person_identity``) as one hit, in
+    the best one's place, carrying every id among them and their records.
+    Only ids already confirmed reachable are carried. When the lookup fails
+    the hits stay as they are: separate, never dropped."""
+    person_ids = [h.entity_id for h in hits if h.entity_type == PERSON_ENTITY_TYPE]
+    if len(person_ids) < 2:
+        return hits
+    try:
+        people = await people_of(graph_provider, context.org_id, person_ids)
+    except Exception:
+        logger.warning("entity search: person lookup failed org=%s; people left as found", context.org_id,
+                       exc_info=True)
+        return hits
+    person_of = {i: p.key for p in people for i in p.ids}
+    merged: dict[str, list[EntityHit]] = {}
+    out: list[EntityHit | str] = []
+    for hit in hits:
+        key = person_of.get(hit.entity_id) if hit.entity_type == PERSON_ENTITY_TYPE else None
+        if key is None:
+            out.append(hit)
+            continue
+        if key not in merged:
+            out.append(key)
+        merged.setdefault(key, []).append(hit)
+
+    def one(group: list[EntityHit]) -> EntityHit:
+        best = group[0]
+        if len(group) == 1:
+            return best
+        records = list({r["_key"]: r for h in group for r in h.records if r.get("_key")}.values())
+        return replace(
+            best,
+            entity_ids=tuple(dict.fromkeys(h.entity_id for h in group)),
+            records=records[:PREVIEW_RECORD_COUNT],
+            more_records=len(records) > PREVIEW_RECORD_COUNT or any(h.more_records for h in group),
+        )
+
+    collapsed = [one(merged[item]) if isinstance(item, str) else item for item in out]
+    logger.debug(
+        "entity search org=%s person hits=%d people=%d", context.org_id, len(person_ids),
+        sum(1 for item in out if isinstance(item, str)),
+    )
+    return collapsed
 
 
 async def readable_spellings(
@@ -963,17 +1034,29 @@ async def list_accessible_entity_records(
     limit: int = 20,
     cursor: str | None = None,
     max_scan: int = MAX_SCAN_PER_CALL,
+    allowed_types: frozenset[str] = SEARCHABLE_ENTITY_TYPES,
 ) -> EntityRecordPage:
     """Records connected to one entity that the user can access, newest
     first. ``next_cursor`` is an offset into the org- and connector-scoped
     candidate list; every row is decided by the access check, so a forged
     cursor exposes nothing. The page carries no total (see
     ``count_accessible_entity_records``). ``capped`` is set when the
-    provider's scan of the entity hit its cap (see ``EntityRecordPage``)."""
-    if entity_type not in SEARCHABLE_ENTITY_TYPES:
+    provider's scan of the entity hit its cap (see ``EntityRecordPage``).
+    An ``entity_type`` outside ``allowed_types`` is refused like an unknown one."""
+    if entity_type not in SEARCHABLE_ENTITY_TYPES or entity_type not in allowed_types:
         raise ValueError(f"Unsupported entity type {entity_type!r}")
+    ref: dict[str, Any] = {"id": entity_id, "type": entity_type}
+    if entity_type == PERSON_ENTITY_TYPE:
+        # Every node of the person; the cursor offsets this set, which the
+        # same id resolves to again on the next page.
+        try:
+            nodes = await expand_person_nodes(graph_provider, context.org_id, [entity_id])
+        except Exception as exc:
+            raise EntityAccessError("Person lookup failed") from exc
+        ref["userIds"] = [i for c, i in nodes if c == CollectionNames.USERS.value]
+        ref["personIds"] = [i for c, i in nodes if c == CollectionNames.PEOPLE.value]
     return await _list_ref_records(
-        graph_provider, context, {"id": entity_id, "type": entity_type},
+        graph_provider, context, ref,
         record_types=record_types, limit=limit, cursor=cursor, max_scan=max_scan,
     )
 
@@ -1033,8 +1116,8 @@ async def list_accessible_person_records(
     cursor: str | None = None,
 ) -> EntityRecordPage:
     """Records linked to a person (one or more User or Person nodes of one
-    email, as ``(collection, id)``) by
-    ``edge_types`` that the user can access, paged and decided exactly as
+    email, as ``(collection, id)``) by ``edge_types`` in either direction
+    that the user can access, paged and decided exactly as
     :func:`list_accessible_entity_records`. Edge types outside the
     person allow-list are dropped."""
     return await _list_ref_records(
@@ -1235,6 +1318,7 @@ __all__ = [
     "EntitySearchHits",
     "PREVIEW_RECORD_COUNT",
     "RECORD_ENTITY_TYPE",
+    "NAMED_ENTITY_TYPE",
     "ORGANIZATION_ENTITY_TYPE",
     "PERSON_ENTITY_TYPE",
     "RECORD_GROUP_ENTITY_TYPE",

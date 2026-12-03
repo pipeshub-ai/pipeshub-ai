@@ -70,7 +70,7 @@ class FakeGraph:
         rows.sort(key=lambda d: d["_key"])
         return rows[skip:skip + limit]
 
-    async def get_waiting_split_page(self, org_id, kind, status, connector_id, bound, after, limit):
+    async def get_waiting_split_page(self, org_id, kind, status, connector_id, bound, after, limit):  # noqa: ANN201
         from tests.support.waiting_split_reference import split_page
 
         return split_page([{**r, "orgId": r.get("orgId", org_id)} for r in self.records.values()], org_id, kind, status, connector_id, bound, after, limit)

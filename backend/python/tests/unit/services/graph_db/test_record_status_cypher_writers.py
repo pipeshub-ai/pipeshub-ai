@@ -22,7 +22,7 @@ IN_STATEMENT = {      # the statement carries the flag clause (record_diagnostic
 }
 VIA_CONVERSION = {    # the fields pass _arango_to_neo4j_node, which applies with_parked_flag to a record write
     "update_node", "batch_update_nodes", "batch_upsert_nodes", "update_node_fields_if", "update_node_fields_if_match",
-    "update_nodes_fields_if_match", "write_attempt_start", "_promote_queued_copies", "create_node_if_absent",
+    "update_nodes_fields_if_match", "update_nodes_if", "write_attempt_start", "_promote_queued_copies", "create_node_if_absent",
 }
 WITH_RULE = {"compare_and_set_record_fields", "restore_records", "update_record_fields_for_ids"}      # the function applies with_parked_flag itself
 EXEMPT = {            # cannot write a record's status or reason, and why
@@ -33,6 +33,7 @@ EXEMPT = {            # cannot write a record's status or reason, and why
     "stage_state_compare_and_set": "stage states, not records",
     "stage_states_delete_unheld_revisions": "stage states",
     "update_edge": "edges",
+    "backfill_role_carriers": "the connector app's role-carrier state, not a record",
     "update_knowledge_base": "a record group",
     "update_sync_point_if": "sync points",
     "mark_waiting_records": "the waiting marker, the queue time and the deferral flag of a record that already waits; its status and reason are not written",

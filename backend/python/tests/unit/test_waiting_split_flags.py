@@ -9,7 +9,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from app.modules.indexing.rate_limit_deferral import DEFERRAL_PENDING_FIELD, DeferralPlan, cleared_deferral, deferral_updates
+from app.modules.indexing.rate_limit_deferral import (
+    DEFERRAL_PENDING_FIELD,
+    DeferralPlan,
+    cleared_deferral,
+    deferral_updates,
+)
 from app.services.graph_db.common.utils import STRAND_REPUBLISH_FIELD
 
 APP = Path(__file__).resolve().parents[2] / "app"

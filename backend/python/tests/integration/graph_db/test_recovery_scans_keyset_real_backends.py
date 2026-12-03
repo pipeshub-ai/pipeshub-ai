@@ -199,7 +199,7 @@ async def test_the_arango_split_seeks_use_their_indexes_in_order_and_read_a_page
     captured: list[tuple[str, dict]] = []
     orig = p.http_client.execute_aql
 
-    async def spy(query, bind=None, *a, **k):  # noqa: ANN001, ANN002, ANN003, ANN202
+    async def spy(query, bind=None, *a, **k):  # noqa: ANN202
         if isinstance(bind, dict) and str(bind.get("index", "")).startswith(("records_due_seek", "records_deferral_seek", "records_waiting_upload")):
             captured.append((query, dict(bind)))
         return await orig(query, bind, *a, **k)

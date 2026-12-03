@@ -830,6 +830,26 @@ class TestGraphTransactionStore:
         mock_graph_provider.batch_upsert_app_users.assert_awaited_once_with([], transaction="txn-123", org_id="org-1")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("app", [None, {"_key": "c1", "status": "DELETING"}])
+    async def test_app_users_of_a_gone_or_deleting_connector_are_not_written(
+        self, tx_store, mock_graph_provider, app,
+    ) -> None:
+        """A sync that outlives the delete must not write the app back (the providers stub a missing one)."""
+        mock_graph_provider.get_document = AsyncMock(return_value=app)
+        await tx_store.batch_upsert_app_users([MagicMock(connector_id="c1")], "org-1")
+        mock_graph_provider.get_document.assert_awaited_once_with(
+            "c1", CollectionNames.APPS.value, transaction="txn-123", raise_on_error=True,
+        )
+        mock_graph_provider.batch_upsert_app_users.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_app_users_of_a_live_connector_are_written(self, tx_store, mock_graph_provider) -> None:
+        mock_graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": None})
+        users = [MagicMock(connector_id="c1")]
+        await tx_store.batch_upsert_app_users(users, "org-1")
+        mock_graph_provider.batch_upsert_app_users.assert_awaited_once_with(users, transaction="txn-123", org_id="org-1")
+
+    @pytest.mark.asyncio
     async def test_get_first_user_with_permission_to_node(self, tx_store, mock_graph_provider) -> None:
         await tx_store.get_first_user_with_permission_to_node("node1", "records")
         mock_graph_provider.get_first_user_with_permission_to_node.assert_awaited_once_with(

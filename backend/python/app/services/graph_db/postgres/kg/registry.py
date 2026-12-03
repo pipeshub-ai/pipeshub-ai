@@ -60,6 +60,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "remove_listed_authenticator_links": (PROJECTED, ""),
     "restore_external_memberships": (NO_PROJECTION, "clears a note on permission edges (keptExternal): kg holds no field of it"),
     "remove_sync_point": (NO_PROJECTION, _SYNC),
+    "relink_classified_departments": (NO_PROJECTION, _ENTITY),
     "stage_state_compare_and_set": (NO_PROJECTION, "stage states of the indexing pipeline"),
     "stash_external_memberships": (NO_PROJECTION, "notes on permission edges whom they kept (keptExternal): kg holds no field of it"),
     "stage_state_create": (NO_PROJECTION, "stage states of the indexing pipeline"),
@@ -82,9 +83,12 @@ WRITERS: dict[str, tuple[str, str]] = {
     "soft_delete_records": (PROJECTED, ""), "restore_records": (PROJECTED, ""), "purge_trashed_records": (PROJECTED, ""), "purge_trash_kept_record_groups": (PROJECTED, ""),
     "take_back_kept_record_group": (PROJECTED, ""), "claim_push_record": (PROJECTED, ""),
     "record_purge_failure": (NO_PROJECTION, "purge attempt counters of a trashed record"),
+    "update_nodes_if": (PROJECTED, ""),
+    "delete_org_data_page": (PROJECTED, ""),
+    "delete_nodes_if": (PROJECTED, ""),
     "retag_push_record": (NO_PROJECTION, "the external revision tag of a pushed record: not an access field"),
     # delete.py, lookups.py
-    "delete_record": (PROJECTED, ""), "unlink_nodes_missed_by_full_sync": (PROJECTED, ""), "link_record_to_group": (PROJECTED, ""), "update_node_if_match": (PROJECTED, ""),
+    "delete_record": (PROJECTED, ""), "delete_edges_of_nodes": (PROJECTED, ""), "delete_dangling_edges": (PROJECTED, ""), "link_record_to_group": (PROJECTED, ""), "update_node_if_match": (PROJECTED, ""),
     "remove_nodes_by_field": (PROJECTED, ""),
     # kb.py
     "update_kb_permission": (PROJECTED, ""), "remove_kb_permission": (PROJECTED, ""),

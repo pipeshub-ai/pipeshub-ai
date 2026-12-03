@@ -56,6 +56,7 @@ if TYPE_CHECKING:
 _RECORDS = CollectionNames.RECORDS.value
 _TYPE_COLLS = sorted(set(RECORD_TYPE_COLLECTION_MAPPING.values()))
 _VIS = {RecordVisibility.ALL: 0, RecordVisibility.LIVE: 1, RecordVisibility.DELETED: 2}
+_IN_USE_IDS = 1000        # the most ids graph.virtual_record_ids_in_use takes in one call
 
 
 def _vis(v: RecordVisibility) -> int:
@@ -130,8 +131,8 @@ async def _ordered_by_the_index(tx: Any, call: tuple[Any, ...]) -> list[Any]:  #
     """Run a waiting-records read with sorting off for its transaction. The page is the first rows of an index that holds the order, and the plan that gives it
     is a walk of that index; the planner, with statistics that say the table is nearly empty (right after a bulk load, before the next analyze), takes a scan of the
     primary key and sorts every waiting record per page, which at a large store reads thousands of buffers. With sorting off that plan costs more than the walk
-    whatever the statistics say. ``SET LOCAL`` ends with the transaction, so nothing else sees it."""
-    await tx.execute("/* pipeshub:graph.waiting_read_plan */ SET LOCAL enable_sort = off")
+    whatever the statistics say. ``set_config(..., true)`` is transaction-local, so nothing else sees it (a session ``SET`` is not allowed here)."""
+    await tx.execute("/* pipeshub:graph.waiting_read_plan */ SELECT set_config('enable_sort', 'off', true)")
     return await tx.fetch(*call)
 
 
@@ -166,7 +167,7 @@ def _plain_upload(org: str, status: str, connector_id: str, _bound: float, _cloc
             (org, status, connector_id, after_id, take))
 
 
-# The statements of ``records_waiting_split``, for the inputs it refuses: the same rows in the same order (see the function in graph_0030).
+# The statements of ``records_waiting_split``, for the inputs it refuses: the same rows in the same order (see the function in graph_0031).
 _WAITING_SPLIT_PLAIN = {"due": _plain_due, "deferral": _plain_deferral, "upload": _plain_upload}
 
 
@@ -352,10 +353,22 @@ class RecordsMixin(PgBase):
         wanted = _uniq(virtual_record_ids)
         if not wanted:
             return set()
+        vis = _vis(visibility)
+        if all(len(v) <= 200 for v in wanted):      # the vetted read of graph_0029, a page of ids per call
+            # The statement below cannot use either key's index under row security (`->>` is not leakproof) and reads every record of the org per
+            # call; the vetted read probes both indexes once per id, so a call costs its ids, not the org.
+            held: set[str] = set()
+            for k in range(0, len(wanted), _IN_USE_IDS):
+                rows = await self._q(lambda tx, part=wanted[k:k + _IN_USE_IDS]: tx.fetch(
+                    "/* pipeshub:graph.virtual_record_ids_in_use */ SELECT virtual_record_id AS v FROM graph.virtual_record_ids_in_use($1::text[], $2::int)",
+                    part, vis), transaction)
+                held |= {r["v"] for r in rows}
+            return held
+        # shortcut: reads every record of the org; only for an id over 200 characters (virtual record ids are UUIDs)
         # One row per matched id: a record that holds a vrid through its pending field is reported under that id, not under its committed one.
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_virtual_record_ids_in_use */ SELECT DISTINCT w.v FROM unnest($2::text[]) AS w(v)
             JOIN graph.nodes n ON n.org_id = $1 AND n.coll = 'records' AND (n.doc->>'virtualRecordId' = w.v OR (n.doc ? 'pendingVirtualRecordId' AND n.doc->>'pendingVirtualRecordId' = w.v AND n.doc->>'indexingStatus' IN ('IN_PROGRESS', 'QUEUED', 'NOT_STARTED')))
-            AND ($3::int = 0 OR coalesce((n.doc->>'isDeleted')::boolean, false) = ($3::int = 2))""", org, wanted, _vis(visibility)), transaction)
+            AND ($3::int = 0 OR (n.doc @> '{"isDeleted": true}') = ($3::int = 2))""", org, wanted, vis), transaction)
         return {r["v"] for r in rows}
 
     async def get_virtual_record_holders(self, virtual_record_ids: list[str], org_id: str, transaction: str | None = None) -> dict[str, list[dict]]:
@@ -475,7 +488,7 @@ class RecordsMixin(PgBase):
         return [{"_key": r["id"], **{f: _doc(r["doc"]).get(f) for f in UNSUPPORTED_PAGE_FIELDS}} for r in rows]
 
     async def get_waiting_record_page(self, org_id: str, connector_id: str, status: str, after_key: str | None, limit: int, *, count_foreign: bool = True) -> list[dict[str, Any]]:
-        """Pages of the vetted read of graph_0029 (partial index nodes_record_waiting), in byte order of the id; a page of more than the function's 1,000 rows is
+        """Pages of the vetted read of graph_0030 (partial index nodes_record_waiting), in byte order of the id; a page of more than the function's 1,000 rows is
         several calls, each after the last key of the one before. Arguments the function refuses (a connector id or a cursor longer than 200 characters) take the
         plain statement, which reads the same rows in the same order, with the status and connector in its ORDER BY as the function has them (without them
         the planner sorts every waiting record of the org under row-level security). A failure raises: an empty page reads as "nothing left"."""
@@ -515,7 +528,7 @@ class RecordsMixin(PgBase):
         return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None)
 
     async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]], deferring: Sequence[str] = ()) -> int:
-        """Normalises the queue time of waiting records that have none that is a number (the partial indexes of graph_0030 hold only numeric ones); no marker."""
+        """Normalises the queue time of waiting records that have none that is a number (the partial indexes of graph_0031 hold only numeric ones); no marker."""
         if not rows:
             return 0
         org = current_org_id()
@@ -539,7 +552,7 @@ class RecordsMixin(PgBase):
     async def get_waiting_split_page(
         self, org_id: str, kind: str, status: str, connector_id: str | None, bound: float, after: tuple[float, str] | None, limit: int
     ) -> list[dict[str, Any]]:
-        """Pages of the vetted read of graph_0030 (the partial index of the kind), in its order. The function answers 1,000 rows at most, so a larger page is
+        """Pages of the vetted read of graph_0031 (the partial index of the kind), in its order. The function answers 1,000 rows at most, so a larger page is
         several calls. A failure raises: an empty page reads as "nothing left"."""
         if kind not in WAITING_SPLIT_KINDS:
             raise ValueError(f"get_waiting_split_page reads {WAITING_SPLIT_KINDS}, not {kind!r}")

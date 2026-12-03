@@ -43,10 +43,10 @@ async def test_postgres_clamps_the_row_clock_and_replaces_a_negative_stored_one(
 
     sent: dict = {}
 
-    async def q(fn, *_a, **_k):
+    async def q(fn, *_a, **_k):  # noqa: ANN202
         tx = MagicMock()
 
-        async def fetch(sql, *args):
+        async def fetch(sql, *args):  # noqa: ANN202
             sent["sql"], sent["args"] = sql, args
             return [{"id": "a"}]
 

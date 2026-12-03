@@ -65,7 +65,7 @@ def disable_distributed_concurrency_by_default(monkeypatch):
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _make_container():
+def _make_container():  # noqa: ANN202
     """Build a mock IndexingAppContainer with common providers.
 
     Includes a default kafka_consumers entry with a mock retry producer so
@@ -947,7 +947,10 @@ class TestRecoverInProgressRecords:
         # get_document is called once for the unconditional status recheck,
         # but the connector-existence check is skipped since origin is
         # UPLOAD, not CONNECTOR.
-        gp.get_document.assert_awaited_once()
+        # Points repair, later in the pass, also reads the org node: only the record reads count here.
+        assert [c.args for c in gp.get_document.await_args_list if c.args[1] == CollectionNames.RECORDS.value] == [
+            ("r1", CollectionNames.RECORDS.value)
+        ]
         producer = mock_container.kafka_consumers[0][2]
         producer.send_event.assert_awaited_once()
 
@@ -972,7 +975,10 @@ class TestRecoverInProgressRecords:
         # get_document is called once for the unconditional status recheck,
         # but the connector-existence check is skipped since connectorId is
         # missing.
-        gp.get_document.assert_awaited_once()
+        # Points repair, later in the pass, also reads the org node: only the record reads count here.
+        assert [c.args for c in gp.get_document.await_args_list if c.args[1] == CollectionNames.RECORDS.value] == [
+            ("r1", CollectionNames.RECORDS.value)
+        ]
         producer = mock_container.kafka_consumers[0][2]
         producer.send_event.assert_awaited_once()
 

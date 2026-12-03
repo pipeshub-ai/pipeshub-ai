@@ -7,15 +7,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+import tests.unit.test_indexing_main as base
+from app.config.constants.arangodb import CollectionNames, ProgressStatus
+from tests.unit.test_indexing_main import _run_stranded, _stranded_env, _sweep_graph
+
 
 @pytest.fixture(autouse=True)
 def _no_waiting_backfill(monkeypatch: pytest.MonkeyPatch) -> None:
     """These cases count the reads of the sweep itself: the marker backfill (its own file) reads pages too."""
     monkeypatch.setenv("STRANDED_WAITING_BACKFILL_PAGES", "0")
 
-import tests.unit.test_indexing_main as base
-from app.config.constants.arangodb import CollectionNames, ProgressStatus
-from tests.unit.test_indexing_main import _run_stranded, _stranded_env, _sweep_graph
 
 QUEUED = ProgressStatus.QUEUED.value
 NOT_STARTED = ProgressStatus.NOT_STARTED.value
@@ -330,7 +331,7 @@ async def test_a_stale_deferral_flag_goes_with_the_normal_resend_of_a_record_que
     graph.add_queued("r1", "c1", now - 5 * 3_600_000, updatedAtTimestamp=now - 5 * 3_600_000, retryNotBefore=now - 8 * 3_600_000, deferralPending=True)
     producer = AsyncMock()
 
-    async def run_coordination(coro):  # noqa: ANN001, ANN202
+    async def run_coordination(coro):  # noqa: ANN202
         return await coro
 
     with patch("app.indexing_main.get_epoch_timestamp_in_ms", lambda: now), patch.dict("os.environ", {"STRANDED_RECORD_REPUBLISH_AFTER_SECONDS": "3600"}):

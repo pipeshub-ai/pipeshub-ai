@@ -39,7 +39,11 @@ def test_every_neo4j_statement_that_sets_a_records_status_keeps_the_waiting_labe
 
 
 def test_the_kh_state_fragment_every_other_neo4j_record_write_carries_keeps_the_label_too() -> None:
-    from app.services.graph_db.neo4j.neo4j_provider import _cypher_kh_node_state, _cypher_kh_state_for, _cypher_waiting_state
+    from app.services.graph_db.neo4j.neo4j_provider import (
+        _cypher_kh_node_state,
+        _cypher_kh_state_for,
+        _cypher_waiting_state,
+    )
 
     assert "RecordWaiting" in _cypher_waiting_state("n") and _cypher_waiting_state("n") in _cypher_kh_node_state("n")
     assert _cypher_kh_state_for("n", "Record", {"indexingStatus"}) == _cypher_waiting_state("n")      # a status write alone: the label, not the whole state
@@ -50,7 +54,7 @@ def test_the_kh_state_fragment_every_other_neo4j_record_write_carries_keeps_the_
 
 ARANGO_MARKING = {
     "update_node", "update_node_if_unchanged", "update_node_if_match", "batch_update_nodes", "batch_upsert_nodes", "update_node_fields_if_match",
-    "update_node_fields_if", "update_nodes_fields_if_match", "update_record_fields_for_ids", "restore_records", "_upsert_record_nodes",
+    "update_node_fields_if", "update_nodes_fields_if_match", "update_nodes_if", "update_record_fields_for_ids", "restore_records", "_upsert_record_nodes",
     "_upsert_record_nodes_releasing_trash", "_upsert_record_base_docs", "_promote_queued_copies", "ensure_nodes", "create_node_if_absent",
 }
 
@@ -103,7 +107,10 @@ def test_every_arango_function_whose_statement_writes_the_status_marks_or_is_lis
 
 def test_a_statement_that_knows_the_status_it_writes_sets_or_removes_the_label_directly() -> None:
     """One operation, no test of the node and no loop: a label set on a node that has it, or removed from one that has not, writes nothing."""
-    from app.services.graph_db.neo4j.neo4j_provider import _cypher_kh_state_for, _cypher_waiting_state
+    from app.services.graph_db.neo4j.neo4j_provider import (
+        _cypher_kh_state_for,
+        _cypher_waiting_state,
+    )
 
     assert _cypher_waiting_state("n", "QUEUED") == "SET n:RecordWaiting"
     assert _cypher_waiting_state("n", "NOT_STARTED") == "SET n:RecordWaiting"

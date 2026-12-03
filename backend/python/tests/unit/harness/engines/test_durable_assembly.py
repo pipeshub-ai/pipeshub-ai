@@ -108,6 +108,11 @@ def test_the_gateway_is_reached_where_the_deployment_says(monkeypatch: pytest.Mo
 class _Registry:
     internal: set[str] = field(default_factory=set[str])
     tags: dict[str, tuple[Tag, ...]] = field(default_factory=dict[str, tuple[Tag, ...]])
+    # Retired names the loop answers for saved calls; an engine is never granted one.
+    hidden: set[str] = field(default_factory=set[str])
+
+    def is_hidden(self, name: str) -> bool:
+        return name in self.hidden
 
     def resolve_by_name(self, name: str) -> object:
         class Internal:
@@ -152,6 +157,9 @@ def test_emptyout_an_engine_never_gets_the_loops_code_sandbox() -> None:
         **{name: offered(name, "execute").effect for name in ("run_code", "install_packages", "read_sandbox_file")},
     }
     assert sorted(engine_grant(cast("Any", _Registry()), effects, lambda _effect: True)) == ["search"]
+    # A retired tool name the loop still answers is no engine's grant.
+    retired = _Registry(hidden={"search"})
+    assert sorted(engine_grant(cast("Any", retired), effects, lambda _effect: True)) == []
 
 
 def test_the_attempt_binding_names_the_pins_digests_as_node_mints_them() -> None:
