@@ -36,6 +36,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     raise_for_stream_fetch,
 )
 from app.connectors.core.base.sync_point.sync_point import (
@@ -480,6 +481,8 @@ class BookStackConnector(BaseConnector):
             self.logger.info("BookStack connection test successful.")
             return True
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"BookStack connection test failed: {e}", exc_info=True)
             return False
 

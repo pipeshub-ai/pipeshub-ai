@@ -46,6 +46,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
+    is_source_outage,
     map_source_status,
     not_downloadable,
     not_found_at_source,
@@ -5445,6 +5446,8 @@ class LinearConnector(BaseConnector):
                 self.logger.error(f"❌ Connection test failed: {response.message if hasattr(response, 'message') else 'Unknown error'}")
                 return False
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"❌ Connection test failed: {e}", exc_info=True)
             return False
 

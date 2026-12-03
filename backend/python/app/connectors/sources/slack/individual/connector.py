@@ -68,6 +68,7 @@ from app.connectors.core.base.data_processor.record_links import (
     related_for_urls,
 )
 from app.connectors.core.base.error.stream_errors import (
+    is_source_outage,
     map_source_status,
     not_downloadable,
     to_stream_error,
@@ -124,6 +125,7 @@ from app.connectors.sources.slack.common.stream_errors import (
 from app.connectors.sources.slack.common.token_renewal import (
     RenewingSlackDataSource,
     SlackTokenRenewal,
+    source_outage,
 )
 from app.models.blocks import (
     Block,
@@ -4554,8 +4556,13 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
         try:
             ds   = await self._fresh_datasource()
             resp = await ds.check_token_scopes()
+            outage = source_outage(resp)
+            if outage is not None:
+                raise outage
             return bool(resp and resp.success)
         except Exception as exc:
+            if is_source_outage(exc):
+                raise
             self.logger.error(f"Connection test failed: {exc}")
             return False
 

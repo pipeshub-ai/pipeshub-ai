@@ -30,6 +30,7 @@ from app.connectors.core.base.connector.connector_service import BaseConnector, 
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     not_found_at_source,
@@ -1927,6 +1928,8 @@ class GoogleGmailTeamConnector(BaseConnector):
         except Exception as e:
             self.logger.error(f"❌ Gmail Workspace connection test failed ({classify(e).value}): {e}")
             self._raise_setup_problem(e, auth)
+            if is_source_outage(e):
+                raise
             return False
 
     def get_signed_url(self, record: Record) -> Optional[str]:

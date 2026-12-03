@@ -162,6 +162,7 @@ from app.sources.client.google.send_safe_http import install_send_safe_http
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     to_stream_error,
@@ -1735,6 +1736,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
             message = message_for_connection_failure(e, personal=True)
             if message:
                 raise ConnectorInitError(message) from e
+            if is_source_outage(e):
+                raise
             return False
 
         if not (about or {}).get("user"):
