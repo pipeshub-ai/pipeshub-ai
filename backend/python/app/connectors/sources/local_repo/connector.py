@@ -36,6 +36,7 @@ REPOSITORY_REMOVED = "nothing has been pushed to this repository, or it was remo
 
 @(
     ConnectorBuilder(LOCAL_REPO_CONNECTOR_NAME)
+    .as_code_repository()
     .in_group("Local Storage")
     .with_supported_auth_types("NONE")
     .with_description("A repository pushed from a developer's machine through the Local Repository API. Code is indexed with its language.")

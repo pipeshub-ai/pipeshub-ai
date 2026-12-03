@@ -85,6 +85,7 @@ import { audit } from '../../../libs/services/audit';
 import { withCause } from '../../../libs/errors/base.error';
 import { hardenedProfile } from '../../../libs/utils/security-profile';
 import { erasureOnDelete } from '../../agent-harness/config';
+import { orgLifecycleService } from '../services/org-lifecycle.service';
 
 /**
  * How many pages of the query service's org erase one delete asks for. Each
@@ -266,8 +267,9 @@ export class OrgController {
     }
   }
 
+  // Live organisations only: a deleted or erased one stays as a tombstone, and the install can start a new one.
   async checkOrgExistence(res: Response): Promise<void> {
-    const count = await getOrgRepository().count();
+    const count = await getOrgRepository().countLive();
 
     res.status(200).json({ exists: count != 0 });
   }
@@ -292,7 +294,7 @@ export class OrgController {
         );
       }
 
-      const count = await getOrgRepository().count();
+      const count = await getOrgRepository().countLive();
       if (count > 0) {
         throw new BadRequestError('There is already an organization');
       }
@@ -604,8 +606,10 @@ export class OrgController {
         await this.eraseOrgData(org._id, String(req.user?.userId));
       }
 
-      // Soft delete: set isDeleted to true
-      const deleted = await getOrgRepository().softDelete(orgId as string);
+      // Soft delete: the org's data is erased once the grace window has passed (the orgPurge janitor task).
+      const deleted = await getOrgRepository().softDelete(orgId as string, {
+        deletedByUser: String(req.user?.userId ?? ''),
+      });
       if (!deleted) {
         throw new NotFoundError('Organisation not found');
       }
@@ -623,6 +627,8 @@ export class OrgController {
 
       await this.eventService.stop();
 
+      await this.deactivateDeletedOrg(org._id);
+
       res.status(200).json({
         message: 'Organization marked as deleted successfully',
         data: deleted,
@@ -630,6 +636,26 @@ export class OrgController {
       return;
     } catch (error) {
       next(error);
+    }
+  }
+
+  /**
+   * Its schedules and every token stop at once. A failure does not fail the delete: sign-in is already refused,
+   * and the orgPurge janitor task deactivates every deleted org this did not complete for.
+   */
+  protected async deactivateDeletedOrg(orgId: string): Promise<void> {
+    const lifecycle = orgLifecycleService();
+    if (!lifecycle) return;
+    try {
+      await lifecycle.deactivate(orgId);
+    } catch (error: unknown) {
+      this.logger.error(
+        'Deleted org not deactivated yet; the org purge task retries',
+        {
+          orgId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
     }
   }
 

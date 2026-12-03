@@ -119,6 +119,7 @@ def get_table(
         "raw_rows": raw_rows,  # All rows without header assumptions
         "start_row": start_row + 1,  # Convert to 1-based line numbers
         "end_row": max_row + 1,
+        "start_col": start_col,  # 0-based; with the width, tells a continuation of the table before it
     }
 
 

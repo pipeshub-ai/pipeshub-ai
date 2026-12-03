@@ -94,6 +94,7 @@ from app.edition_containers import ConnectorAppContainer
 from app.edition_services import (
     build_sync_dispatcher,
     configure_app,
+    connector_deleted_hook,
     create_coordinator,
     get_connector_registry_cls,
     get_data_entities_processor_cls,
@@ -1176,6 +1177,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"❌ Web connector identity backfill failed: {e}", exc_info=True)
 
+    # Before the local-repo routes and syncs: a push into the new store first would hide the mirrors still in the old one.
+    try:
+        from app.connectors.sources.local_repo.store import migrate_legacy_store
+
+        await asyncio.to_thread(migrate_legacy_store, logger)
+    except Exception as e:
+        logger.error(f"Local repository store move failed: {e}", exc_info=True)
+
+    try:
+        from app.services.janitor.temp_dirs import startup_temp_sweep
+
+        await startup_temp_sweep(app_container, logger)
+    except Exception as e:
+        logger.error(f"Temp sweep at startup failed: {e}", exc_info=True)
+
     if not document_conversion_available():
         # Without this line a missing converter only showed up as bare 500s on PPTX/DOC previews.
         logger.warning(
@@ -1353,7 +1369,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         return config_service
 
     app.state.storage_release_task = spawn_detached(
-        run_storage_release_loop(app_container, graph_provider, config_service_for=_org_config_service),
+        run_storage_release_loop(
+            app_container, graph_provider, config_service_for=_org_config_service,
+            on_connector_deleted=connector_deleted_hook(app_container),
+        ),
         name="storage_release",
     )
 
@@ -1376,6 +1395,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.flat_storage_migration_task = spawn_detached(
         run_flat_storage_migration(app_container, graph_provider), name="flat_storage_migration",
     )
+    from app.services.janitor.registry import start_janitor
+    app.state.janitor_task = start_janitor(app_container, graph_provider)
 
     # PostgreSQL graph: project the change log into the typed graph, restamp, and take each connector to enforce. One service runs it (this one, the owner of graph writes).
     app.state.kg_worker = None
@@ -1449,7 +1470,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     for task_name in (
         "connector_metrics_task", "trash_purge_task", "storage_release_task",
         "late_write_sweep_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
-        "flat_storage_migration_task", "stale_sync_repair_task",
+        "flat_storage_migration_task", "stale_sync_repair_task", "janitor_task",
     ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():

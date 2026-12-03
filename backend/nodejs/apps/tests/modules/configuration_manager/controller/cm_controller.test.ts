@@ -1059,6 +1059,26 @@ describe('ConfigurationManager Controller', () => {
       expect(body.agentHarness).to.deep.equal(ORG_OFF)
     })
 
+    it('reports dataExplorer from the server switch alone, with the harness on or off', async () => {
+      const rollout = { decide: sinon.stub(), decideForOrg: sinon.stub().resolves(null) }
+      for (const [harness, explorer, expected] of [
+        [HARNESS_OFF, 'true', true],
+        [HARNESS_OFF, '', false],
+        [{}, 'on', true],
+        [{}, 'false', false],
+      ] as const) {
+        const handler = getEffectivePlatformFeatureFlags(
+          createMockKeyValueStore(),
+          rollout as never,
+          { ...harness, DATA_EXPLORER_ENABLED: explorer },
+          async () => false,
+        )
+        const res = createMockResponse()
+        await handler(createMockRequest(), res, createMockNext())
+        expect(res.json.firstCall.args[0].dataExplorer, `${JSON.stringify(harness)} ${explorer}`).to.equal(expected)
+      }
+    })
+
     // R50-OFF (ADR-OPS-06): with the harness switched off the browser is told nothing of it.
     it('with the harness switched off (the opt-out) answers no harness flag, rollout or surface', async () => {
       const decideForOrg = sinon.stub().resolves({ useHarness: true, reason: 'enabled', resumeInFlightRuns: true })
@@ -1219,6 +1239,26 @@ describe('ConfigurationManager Controller', () => {
       expect(scopeFlag.hidden).to.not.equal(true)
     })
 
+    it('should list the knowledge graph flags in Labs: tools and people and companies on', async () => {
+      const handler = getAvailablePlatformFeatureFlags()
+      const req = createMockRequest()
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      const flags = res.json.firstCall.args[0].flags
+      const tools = flags.find((f: any) => f.key === 'KNOWLEDGE_GRAPH_TOOLS')
+      const people = flags.find((f: any) => f.key === 'KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES')
+      const query = flags.find((f: any) => f.key === 'KNOWLEDGE_GRAPH_RECORD_QUERY')
+      expect(tools?.defaultEnabled).to.equal(true)
+      expect(people?.defaultEnabled).to.equal(true)
+      expect(query?.defaultEnabled).to.equal(false)
+      expect(tools?.advanced).to.equal(true)
+      expect(people?.advanced).to.equal(true)
+      expect(query?.advanced).to.equal(true)
+    })
+
     it('should not include hidden flags (e.g. ENABLE_BETA_CONNECTORS)', async () => {
       const handler = getAvailablePlatformFeatureFlags()
       const req = createMockRequest()
@@ -1301,6 +1341,21 @@ describe('ConfigurationManager Controller', () => {
 
       expect(res.status.calledWith(200)).to.be.true
       expect(res.json.firstCall.args[0].featureFlags.ENABLE_USER_CONTEXT).to.equal(true)
+    })
+
+    it('should return the knowledge graph flags at their defaults when the store has no entry', async () => {
+      const kvs = createMockKeyValueStore()
+      const handler = getEffectivePlatformFeatureFlags(kvs)
+      const req = createMockRequest()
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      const flags = res.json.firstCall.args[0].featureFlags
+      expect(flags.KNOWLEDGE_GRAPH_TOOLS).to.equal(true)
+      expect(flags.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES).to.equal(true)
+      expect(flags.KNOWLEDGE_GRAPH_RECORD_QUERY).to.equal(false)
     })
 
     it('should default ENABLE_KH_SCOPE_LISTING to false when the store has no entry', async () => {
@@ -5665,6 +5720,7 @@ describe('ConfigurationManager Controller', () => {
       )
       expect(next.calledOnce).to.be.true
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
       expect(kvs.compareAndSet.called).to.be.false
     })
 
@@ -5677,6 +5733,7 @@ describe('ConfigurationManager Controller', () => {
         next,
       )
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
     })
 
     it('rejects updating a bot to another bot\'s credentials', async () => {
@@ -5691,6 +5748,7 @@ describe('ConfigurationManager Controller', () => {
         next,
       )
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
     })
 
     it('allows updating a bot with its own unchanged credentials', async () => {

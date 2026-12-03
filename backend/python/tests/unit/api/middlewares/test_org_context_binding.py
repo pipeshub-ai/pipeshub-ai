@@ -101,7 +101,7 @@ def _node_confirms_sessions() -> Iterator[None]:
 
 def _auth(claims: dict, secret: str = JWT_SECRET) -> dict:
     now = int(time.time())
-    return {"Authorization": "Bearer " + jwt.encode({"iat": now, "exp": now + 3600, **claims}, secret, algorithm="HS256")}
+    return {"Authorization": "Bearer " + jwt.encode({"iat": now, "sst": now * 1000, "exp": now + 3600, **claims}, secret, algorithm="HS256")}
 
 
 _SESSION = {"userId": "user-a", "orgId": "org_a", "role": "member"}

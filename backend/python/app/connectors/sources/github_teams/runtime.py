@@ -36,6 +36,7 @@ from app.sources.client.github.github import GitHubResponse
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.error_class import classify_error
 
+from .common.utils import listing_payload
 from .constants import (
     _AUTH_ERROR_MARKERS,
     _GITHUB_MAX_RETRIES,
@@ -56,6 +57,10 @@ from .constants import (
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
+
+
+# Two refusals whose resets are this close belong to one window (see ``_count_refusal``).
+_REFUSAL_WINDOW_SLACK_SECONDS = 5.0
 
 
 class RefreshOutcome(str, Enum):
@@ -94,6 +99,9 @@ class RuntimeHelper:
 
         # Why the last refresh could not renew the token, None when that may pass.
         self._cannot_refresh: str | None = None
+
+        # (reset epoch, calls refused) for the reset window ``ds_call`` last refused a call in.
+        self._refusals: tuple[float, int] | None = None
 
         # repo id -> (when fetched, repository). See ``get_repo_by_id``.
         self._repo_lookups: dict[int, tuple[float, object]] = {}
@@ -154,6 +162,64 @@ class RuntimeHelper:
         # +1s covers the reset epoch's one-second resolution; jitter keeps
         # concurrent workers from all resuming on the same tick.
         return seconds + 1 + random.random() * min(5.0, seconds * 0.1)
+
+    def _count_refusal(self, response: GitHubResponse) -> bool:
+        """Count a call left to a later retry; True for the first one of its reset window.
+
+        Calls refused until one reset are one event: the first is logged, the rest
+        counted, and the count is logged once the next window's first refusal comes,
+        or ``flush_refusals`` runs.
+        """
+        seconds = response.retry_after_seconds
+        reset = None if seconds is None else time.time() + seconds
+        window = self._refusals
+        # A reset read from a whole-second header drifts by a second between calls.
+        if window is not None and reset is not None and abs(window[0] - reset) <= _REFUSAL_WINDOW_SLACK_SECONDS:
+            self._refusals = (window[0], window[1] + 1)
+            return False
+        self.flush_refusals()
+        self._refusals = (reset, 1) if reset is not None else None
+        return True
+
+    def flush_refusals(self) -> None:
+        """Log how many calls the current reset window refused after its first, and forget the window."""
+        window, self._refusals = self._refusals, None
+        if window is not None and window[1] > 1:
+            self.logger.info(
+                "GitHub rate limit: %s more call(s) were left to a later retry before the reset at %s.",
+                window[1] - 1, self._utc(window[0]),
+            )
+
+    async def log_rate_budget(self) -> None:
+        """Log what is left of the core and GraphQL pools, which the token owner's other tools share.
+
+        ``/rate_limit`` is free ("does not count against your primary rate limit"), so it is
+        asked directly, with no retries; a failure only leaves the line out.
+        """
+        data_source = self.c.data_source
+        if data_source is None:
+            return
+        try:
+            res = await data_source.get_rate_limit()
+            resources = listing_payload(res.data).get("resources") if res.success and res.data is not None else None
+        except Exception as e:
+            self.logger.debug("Could not read the GitHub rate limit: %s", e)
+            return
+        if not isinstance(resources, dict):
+            self.logger.debug("Could not read the GitHub rate limit: %s", res.error)
+            return
+        parts = []
+        for pool in ("core", "graphql"):
+            budget = resources.get(pool)
+            if not isinstance(budget, dict):
+                continue
+            reset = budget.get("reset")
+            parts.append(
+                f"{pool} {budget.get('remaining')}/{budget.get('limit')} left, {budget.get('used')} used, "
+                f"resets at {self._utc(reset) if isinstance(reset, (int, float)) else 'an unknown time'}"
+            )
+        if parts:
+            self.logger.info("GitHub rate limit at sync start: %s", "; ".join(parts))
 
     @staticmethod
     def _resets_at(response: GitHubResponse) -> str:
@@ -468,11 +534,18 @@ class RuntimeHelper:
                 # checkpoint withheld, and a stream answers 429 so indexing retries.
                 if wait is None:
                     self.c.run_state.rate_limited = True
-                    self.logger.warning(
-                        "GitHub rate limit on %s (%s); resets at %s, later than this call waits. "
-                        "Leaving it to a later retry.",
-                        label, reason, resets_at,
-                    )
+                    if self._count_refusal(response):
+                        self.logger.warning(
+                            "GitHub rate limit on %s (%s); resets at %s, later than this call waits. "
+                            "Leaving it to a later retry; further calls refused before then are counted, "
+                            "not logged.",
+                            label, reason, resets_at,
+                        )
+                    else:
+                        self.logger.debug(
+                            "GitHub rate limit on %s (%s); resets at %s. Leaving it to a later retry.",
+                            label, reason, resets_at,
+                        )
                     return response
                 if attempt == _GITHUB_MAX_RETRIES:
                     self.c.run_state.rate_limited = True
