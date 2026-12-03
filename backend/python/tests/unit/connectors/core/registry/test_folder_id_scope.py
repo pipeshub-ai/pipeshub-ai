@@ -463,7 +463,8 @@ def test_nothing_but_the_removal_deletes() -> None:
         return {name for name in dir(cls) if not name.startswith("_")}
 
     assert public(FolderIdScope) == {
-        "exclude", "folder_ids", "from_filters", "is_everything", "key", "locate", "located", "missing", "outcome",
+        "exclude", "folder_ids", "from_filters", "is_everything", "key", "locate", "located", "located_parent",
+        "missing", "outcome",
     }
     assert public(FolderIdScoped) == {
         "folder_ancestry", "folder_scope", "folder_scope_filter", "records_outside_sync_filters",
@@ -681,6 +682,24 @@ async def test_a_chosen_folder_moved_with_its_parent_stays_and_keeps_that_parent
 
     assert removal == ScopeRemoval(removed=1, failed=1)
     assert world.stored() == {"top", "f", "c", "c1"}
+
+
+async def test_what_is_under_a_folder_found_above_a_chosen_one_without_its_whole_chain_is_unsure() -> None:
+    """Under In the folder p, above the chosen c, is found where not every folder above it could be read: what else p
+    holds cannot be placed. It is kept and counted, so the removal is not complete and runs again."""
+    world = World(
+        record("top", folder=True), record("p", "top", folder=True), record("c", "p", folder=True),
+        record("c1", "c"), record("p1", "p"),
+    )
+    connector = ScopedConnector(world, config_service())
+    s = connector.folder_scope(_in("c")).locate({"c": Ancestry("c", ("p", "top"))})
+
+    removal = await connector.remove_records_found_outside(
+        s, [(world.records["rec-p"], Ancestry("p", ("gone",), complete=False))],
+    )
+
+    assert removal == ScopeRemoval(unknown=1) and not removal.complete
+    assert world.deleted == []
 
 
 async def test_what_cannot_be_placed_under_a_moved_folder_is_kept_and_so_is_the_folder() -> None:

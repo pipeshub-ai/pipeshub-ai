@@ -149,6 +149,16 @@ class FolderIdScope:
         ))
         return replace(self, located=located)
 
+    def located_parent(self, folder_id: str) -> tuple[bool, str | None]:
+        """(known, parent): the folder ``folder_id`` sits right under, as ``locate`` found it, for a chosen folder found
+        or a folder above one (None at the root). Not known for any other folder."""
+        for chosen, parents in self.located:
+            chain = (chosen, *parents)
+            if folder_id in chain:
+                at = chain.index(folder_id)
+                return True, chain[at + 1] if at + 1 < len(chain) else None
+        return False, None
+
     def outcome(self, ancestry: Ancestry) -> ScopeOutcome:
         """KEEP, PASS_THROUGH, SKIP or UNKNOWN for an item placed at ``ancestry``.
 
@@ -405,6 +415,11 @@ async def remove_found_outside(
                 doomed.append((depth, record))
             elif outcome is ScopeOutcome.KEEP:
                 # Under In all below a kept record is kept; under Not in none is met below a record found out of scope.
+                continue
+            elif outcome is ScopeOutcome.UNKNOWN:
+                # Under a folder found without every folder above it: kept, and the removal is not complete. Nothing
+                # below it is out of scope for sure either.
+                unknown += 1
                 continue
             children = await processor.get_records_by_parent(connector_id, record.external_record_id)
             if not children:
