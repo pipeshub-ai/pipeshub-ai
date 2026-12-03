@@ -4038,7 +4038,7 @@
       "fileUploadLimitDescription": "Maximální velikost nahrávaného souboru",
       "responseLanguage": {
         "title": "Jazyk odpovědí",
-        "description": "Chat a globální agent odpovídají v tomto jazyce, takže ho nemusíte uvádět v promptu. Agenti vytvoření v Agent Builderu zůstávají u svých vlastních pokynů.",
+        "description": "Chat a globální agent odpovídají v tomto jazyce. Agenti vytvoření v Agent Builderu zůstávají u svých vlastních pokynů.",
         "default": "Podle otázky (výchozí)"
       },
       "fileUploadLimitPlaceholder": "max. 1000",

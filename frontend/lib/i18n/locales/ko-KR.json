@@ -3868,7 +3868,7 @@
       "fileUploadLimitDescription": "업로드 가능한 최대 파일 크기",
       "responseLanguage": {
         "title": "응답 언어",
-        "description": "채팅과 글로벌 에이전트가 이 언어로 답변하므로 프롬프트에 따로 지정할 필요가 없습니다. Agent Builder에서 만든 에이전트는 자체 지침을 그대로 따릅니다.",
+        "description": "채팅과 글로벌 에이전트가 이 언어로 답변합니다. Agent Builder에서 만든 에이전트는 자체 지침을 그대로 따릅니다.",
         "default": "질문 언어에 맞춤(기본값)"
       },
       "fileUploadLimitPlaceholder": "최대 1000",

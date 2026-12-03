@@ -3868,7 +3868,7 @@
       "fileUploadLimitDescription": "上傳檔案的大小上限",
       "responseLanguage": {
         "title": "回覆語言",
-        "description": "聊天和全域智慧代理會使用此語言回答，因此不必在提示詞中說明。在 Agent Builder 中建立的智慧代理仍使用各自的指令。",
+        "description": "聊天和全域智慧代理會使用此語言回答。在 Agent Builder 中建立的智慧代理仍使用各自的指令。",
         "default": "與提問語言一致（預設）"
       },
       "fileUploadLimitPlaceholder": "最大 1000",

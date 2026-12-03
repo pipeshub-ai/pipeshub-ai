@@ -3718,7 +3718,7 @@
       "fileUploadLimitDescription": "Maximale Dateigröße für Uploads",
       "responseLanguage": {
         "title": "Antwortsprache",
-        "description": "Chat und der globale Agent antworten in dieser Sprache, sodass Sie sie nicht in einem Prompt angeben müssen. Im Agent Builder erstellte Agenten behalten ihre eigenen Anweisungen.",
+        "description": "Chat und der globale Agent antworten in dieser Sprache. Im Agent Builder erstellte Agenten behalten ihre eigenen Anweisungen.",
         "default": "An die Frage anpassen (Standard)"
       },
       "fileUploadLimitPlaceholder": "max. 1000",

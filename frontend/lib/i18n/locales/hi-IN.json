@@ -3708,7 +3708,7 @@
       "fileUploadLimitDescription": "Maximum file size for uploads",
       "responseLanguage": {
         "title": "उत्तर की भाषा",
-        "description": "चैट और ग्लोबल एजेंट इसी भाषा में उत्तर देते हैं, इसलिए आपको प्रॉम्प्ट में यह बताने की ज़रूरत नहीं है। Agent Builder में बनाए गए एजेंट अपने निर्देशों का ही पालन करते हैं।",
+        "description": "चैट और ग्लोबल एजेंट इसी भाषा में उत्तर देते हैं। Agent Builder में बनाए गए एजेंट अपने निर्देशों का ही पालन करते हैं।",
         "default": "प्रश्न की भाषा के अनुसार (डिफ़ॉल्ट)"
       },
       "fileUploadLimitPlaceholder": "max. 1000",

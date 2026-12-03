@@ -3764,7 +3764,7 @@
       "fileUploadLimitDescription": "Maximum file size for uploads",
       "responseLanguage": {
         "title": "Idioma de respuesta",
-        "description": "El chat y el agente global responden en este idioma, así que no tienes que indicarlo en un prompt. Los agentes creados en Agent Builder mantienen sus propias instrucciones.",
+        "description": "El chat y el agente global responden en este idioma. Los agentes creados en Agent Builder mantienen sus propias instrucciones.",
         "default": "Igual que la pregunta (predeterminado)"
       },
       "fileUploadLimitPlaceholder": "max. 1000",

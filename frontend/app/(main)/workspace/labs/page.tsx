@@ -609,7 +609,7 @@ export default function LabsPage() {
                 <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, lineHeight: '16px', fontWeight: 300 }}>
                   {t(
                     'workspace.labs.responseLanguage.description',
-                    'Chat and the global agent answer in this language, so you do not have to say so in a prompt. Agents built in Agent Builder keep their own instructions.'
+                    'Chat and the global agent answer in this language. Agents built in Agent Builder keep their own instructions.'
                   )}
                 </Text>
               </Box>
