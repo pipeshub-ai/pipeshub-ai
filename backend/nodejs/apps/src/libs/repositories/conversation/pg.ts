@@ -2088,12 +2088,16 @@ export class PgConversationRepository
     if (!oid) return { sessions: 0, messages: 0 };
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
-      if (opts.onlyDeleted) {
-        const held = await k.query(
-          '/* pipeshub:conversation.discard_session_deleted */ SELECT 1 FROM conversation.chat_sessions WHERE org_id = $1 AND id = $2::text AND is_deleted FOR UPDATE',
-          [k.orgId, oid],
-        );
-        if (!held.rows.length) return { sessions: 0, messages: 0 };
+      // The session first, then its messages: a write that takes the chat's stamp locks the session before it writes a
+      // message, so taking them in the other order could deadlock with it. A purge (`onlyDeleted`) takes only a deleted one.
+      const held = await k.query(
+        opts.onlyDeleted
+          ? '/* pipeshub:conversation.discard_session_deleted */ SELECT 1 FROM conversation.chat_sessions WHERE org_id = $1 AND id = $2::text AND is_deleted FOR UPDATE'
+          : '/* pipeshub:conversation.discard_session_lock */ SELECT 1 FROM conversation.chat_sessions WHERE org_id = $1 AND id = $2::text FOR UPDATE',
+        [k.orgId, oid],
+      );
+      if (opts.onlyDeleted && !held.rows.length) {
+        return { sessions: 0, messages: 0 };
       }
       const messages = await k.query<Pick<MessageSqlRow, 'citations'>>(
         '/* pipeshub:conversation.discard_session_messages */ DELETE FROM conversation.chat_messages WHERE org_id = $1 AND session_id = $2::text RETURNING citations',
