@@ -376,6 +376,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
         await el.requestFullscreen();
       }
     } catch {
+      // eslint-disable-next-line api-errors/no-toast-without-error -- the browser refused fullscreen, not an API call
       toast.error(t('recordView.fullscreenBlocked'));
     }
   };
