@@ -277,6 +277,7 @@ def test_violations_in_the_catalog_view_fail_the_run(db):
         c.execute("CREATE SCHEMA loose; CREATE TABLE loose.t (org_id text NOT NULL, x int)")
     r = run_migrate(url)
     assert r.returncode == 4 and "VIOLATION" in r.stdout and "01 unregistered" in r.stdout
+    assert "VIOLATION" in r.stderr and "01 unregistered" in r.stderr, r.stderr      # also on stderr: a caller that keeps only stderr sees the cause
 
 
 # ---- lib.ddl ---------------------------------------------------------------------------------
