@@ -1762,16 +1762,22 @@ class EventService:
                     continue
             before = {r.id: r.indexing_status for r in records if r.id}
             await EventService._clear_status_before_publish(self, records, intent_id)
+            cleared = {r.id: r.indexing_status for r in records if r.id}
 
+            not_read: set[str] = set()
             async with unless_synced_since(self.graph_provider, connector_id) as stamp:
                 try:
                     with reindex_not_read() as not_read:
                         await connector.reindex_records(records)
                 except Exception:
                     if not stamp.tripped:
+                        if not_read:
+                            # What the connector did not read is put back before the error goes up: no sync wrote since.
+                            await EventService._restore_status(self, not_read, before, cleared)
                         raise
-            if not_read:
-                await self._restore_status(not_read, before)
+            if not_read and not stamp.tripped:
+                # After a sync wrote, what is still NOT_STARTED below is reindexed as stored: the sync's state stands.
+                await EventService._restore_status(self, not_read, before, cleared)
             if stamp.tripped:
                 self.logger.info(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
                 # A refused write can stop the connector before it publishes the rest of the batch: what is still
@@ -1788,13 +1794,20 @@ class EventService:
 
         self.logger.info(f"Completed reindex for {connector_name} {connector_id} connector. Total records processed: {total_processed}")
 
-    async def _restore_status(self, record_ids: set[str], before: dict[str, str | None]) -> None:
+    async def _restore_status(
+        self, record_ids: set[str], before: dict[str, str | None], cleared: dict[str, str | None],
+    ) -> None:
         """Put back the status records had before ``_clear_status_before_publish``, for those the connector did not read
-        (a call cap refused them): they are as indexed as they were, and a later reindex reads them."""
+        (a call cap refused them): they are as indexed as they were, and a later reindex reads them. Only a record that
+        still has the status the batch gave it is put back: anything else was written since, and stands."""
+        if not record_ids:
+            return
+        ids = sorted(i for i in record_ids if i in cleared)
+        now = await self.graph_provider.get_typed_records_batch(ids, raise_on_error=True)
         by_status: dict[str, list[str]] = {}
-        for record_id in sorted(record_ids):
-            status = before.get(record_id)
-            if status:
+        for record_id in ids:
+            current, status = now.get(record_id), before.get(record_id)
+            if status and current is not None and current.indexing_status == cleared[record_id]:
                 by_status.setdefault(status, []).append(record_id)
         for status, ids in by_status.items():
             await self.graph_provider.update_indexing_status_for_record_ids(ids, status)

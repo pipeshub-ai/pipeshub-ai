@@ -793,6 +793,9 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         self._chosen_left_out: set[str] = set()
         # Who owns a chosen folder that is not stored, by folder ID: learned by earlier runs and by this run's walk.
         self._chosen_owner_hints: dict[str, str] = {}
+        # One read-merge-write of the owner hints at a time in this process: a picker's and a run's would drop each
+        # other's entries.
+        self._owner_hints_lock = asyncio.Lock()
         # Owners Box hides from their collaborators (inactive, not kept available): Box id to login, from the user list.
         self._hidden_owners: dict[str, str] = {}
         # This run's linked accounts that can sign in, by Box id: the owners a walk may act as.
@@ -1458,6 +1461,14 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             place = await self._owner_view(entry)
             if place is not None:
                 check = checked.check(entry.get('owned_by'), place)
+        if (
+            scope is not None and place is not None and place.complete and entry.get('type') == 'file'
+            and not checked.folders.exclude and not checked.folders.is_everything
+            and checked.folders.outcome(place) is ScopeOutcome.SKIP
+        ):
+            # A reindex: a file whose owner's path names no chosen folder is out of the folder filter's In wherever
+            # the chosen folders are found, so it is not written. Its removal waits for a sync.
+            return False
         kept = check.outcome.in_scope or (not check.removable and await self._stored(str(entry.get('id') or '')))
         if scope is not None:
             return kept
@@ -3302,23 +3313,25 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         hints a picker left for folders not chosen (yet) stay: the admin may save the filter after this run."""
         wanted = set(folder_ids)
         owners = {k: v for k, v in {**self._chosen_owner_hints, **self._chosen_folder_owners}.items() if k in wanted}
-        stored = await self._read_owner_hints()
-        if stored is None:
-            return
-        merged = {**{k: v for k, v in stored.items() if k not in wanted}, **owners}
-        if merged == stored:
-            return
-        await self._write_owner_hints(merged)
+        async with self._owner_hints_lock:
+            stored = await self._read_owner_hints()
+            if stored is None:
+                return
+            merged = {**{k: v for k, v in stored.items() if k not in wanted}, **owners}
+            if merged == stored:
+                return
+            await self._write_owner_hints(merged)
 
     async def remember_picked_owner(self, folder_id: str, owner_id: str) -> None:
         """The owner a picker read a folder as, where it found the folder by that owner's path: a run reads a chosen
         folder not stored as that owner too, as the walk may never meet it (an owner not synced as a user). Only a
         hint: the run still reads the folder as them and checks they own it. Best effort."""
-        stored = await self._read_owner_hints()
-        if stored is None or stored.get(folder_id) == owner_id:
-            return
-        stored.pop(folder_id, None)
-        await self._write_owner_hints({**stored, folder_id: owner_id})
+        async with self._owner_hints_lock:
+            stored = await self._read_owner_hints()
+            if stored is None or stored.get(folder_id) == owner_id:
+                return
+            stored.pop(folder_id, None)
+            await self._write_owner_hints({**stored, folder_id: owner_id})
 
     async def _chosen_folder_place(self, folder_id: str, scope: BoxScope, also: Sequence[str] = ()) -> Ancestry | None:
         """A chosen folder's place, read as its owner: first the owner of its stored record, then the owner learned

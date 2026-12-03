@@ -1714,6 +1714,29 @@ class TestReindex:
         assert db.reindexed == []
 
 
+    async def test_a_reindex_under_in_writes_no_file_that_moved_out_of_the_chosen_folder(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """Folders In [Docs]: plan.txt moved to Private, and the move's event is not read yet. The reindex, which does
+        not locate the chosen folders, reads plan.txt as its owner: its path names no chosen folder, so it is not
+        written back. spec.md, still under Docs, is."""
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints, folder_ids=listed("in", DOCS))
+        await connector.run_sync()
+        box_api.items[PLAN]["parent"] = PRIV
+        box_api.items[PLAN]["etag"] = box_api.items[SPEC]["etag"] = "1"
+        records = [await db.get_record_by_external_id(CONNECTOR_ID, e) for e in (PLAN, SPEC)]
+        writes = len(db.record_batches)
+        api_process = await ready_connector(db, checkpoints, config_service=connector.config_service)
+
+        await api_process.reindex_records(records)
+
+        written = {r.external_record_id for batch in db.record_batches[writes:] for r in batch}
+        published = {r.external_record_id for r in db.reindexed}
+        assert PLAN not in written | published
+        assert SPEC in written | published
+
+
 class TestOwnerFilter:
     async def test_an_owner_left_out_is_not_walked_and_none_of_their_content_is_stored(self, box_api, db, checkpoints) -> None:
         company(box_api, db)

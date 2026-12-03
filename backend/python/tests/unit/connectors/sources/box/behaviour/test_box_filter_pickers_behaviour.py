@@ -6,6 +6,7 @@ owns Finance / 2026 (101 / 102); Bo (8) owns Legal (201). Ann set up the connect
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -183,6 +184,26 @@ async def test_a_folder_picked_by_its_owners_path_is_found_by_a_run_that_never_m
 
     assert not located.folders.missing
     assert ("/2.0/folders/201", "8") in _box_reads(world)
+
+
+async def test_owner_hints_saved_at_the_same_time_are_both_kept(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two folders picked at once: each read-merge-write waits for the other, so neither drops the other's hint."""
+    connector = await _connector(db, checkpoints)
+    store = connector.config_service
+    read = store.get_config
+
+    async def slow_read(*args: object, **kwargs: object) -> object:
+        value = await read(*args, **kwargs)
+        await asyncio.sleep(0)  # yield: the other save reads before this one writes, unless they are serialized
+        return value
+
+    monkeypatch.setattr(store, "get_config", slow_read)
+
+    await asyncio.gather(connector.remember_picked_owner("201", "8"), connector.remember_picked_owner("101", "7"))
+
+    assert await connector._read_chosen_owner_hints({"101", "201"}) == {"101": "7", "201": "8"}
 
 
 async def test_a_folder_shared_with_the_owner_is_found_at_their_path_and_labelled_with_its_owner(

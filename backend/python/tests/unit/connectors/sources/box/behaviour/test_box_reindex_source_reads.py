@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 import requests
@@ -262,6 +263,54 @@ class TestHeldByCap:
         assert last.get(db.records[SHEET].id, had) == had, "the cap left the file with a status cleared"
         assert SHEET not in indexed(db, writes) and PLAN in indexed(db, writes)
         assert lines(caplog, "box.reindex.held_by_cap") == [1]
+
+    async def test_capped_gets_back_its_status_when_the_rest_of_the_batch_fails_to_write(
+        self, connector: BoxConnector, db: FakeBoxRecordsDb, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The cap refuses SHEET, then writing PLAN raises: the error goes up, and SHEET has its status back first."""
+        saved(connector)
+        wrap_reads(connector, monkeypatch, SHEET, CAPPED)
+
+        async def refused(*_: object, **__: object) -> None:
+            raise RuntimeError("store refused")
+
+        monkeypatch.setattr(connector.data_entities_processor, "on_new_records", refused)
+        monkeypatch.setattr(connector.data_entities_processor, "reindex_existing_records", refused)
+        service = reindex_service()
+        serve_batches(service, "status", [[db.records[SHEET], db.records[PLAN]]])
+        with pytest.raises(RuntimeError):
+            await service._run_reindex(
+                connector=connector, connector_name="box", connector_id=CONNECTOR_ID, org_id=db.org_id,
+                record_id=None, record_group_id=None, depth=0, user_key=None, status_filters=[QUEUED],
+            )
+        last = {i: c.args[1] for c in service.graph_provider.update_indexing_status_for_record_ids.await_args_list
+                for i in c.args[0]}
+        assert last[db.records[SHEET].id] == QUEUED
+
+    async def test_capped_keeps_a_status_written_since_the_batch_cleared_it(
+        self, connector: BoxConnector, db: FakeBoxRecordsDb, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Something else wrote SHEET's status after the batch cleared it: that status stands, the old one is not put
+        back over it."""
+        saved(connector)
+        wrap_reads(connector, monkeypatch, SHEET, CAPPED)
+        service = reindex_service()
+        serve_batches(service, "status", [[db.records[SHEET], db.records[PLAN]]])
+        sheet_id = db.records[SHEET].id
+        written = db.records[SHEET].model_copy(update={"indexing_status": "COMPLETED"})
+        serve = service.graph_provider.get_typed_records_batch.side_effect
+        service.graph_provider.get_typed_records_batch = AsyncMock(
+            side_effect=lambda keys, **kw: {**serve(keys, **kw), **({sheet_id: written} if sheet_id in keys else {})}
+        )
+
+        await service._run_reindex(
+            connector=connector, connector_name="box", connector_id=CONNECTOR_ID, org_id=db.org_id,
+            record_id=None, record_group_id=None, depth=0, user_key=None, status_filters=[QUEUED],
+        )
+
+        writes = [c.args for c in service.graph_provider.update_indexing_status_for_record_ids.await_args_list
+                  if sheet_id in c.args[0]]
+        assert all(status != QUEUED for _, status in writes), writes
 
     async def test_the_real_governor_cap_holds_the_file_and_counts_it_as_cap(
         self, connector: BoxConnector, db: FakeBoxRecordsDb, caplog: pytest.LogCaptureFixture,
