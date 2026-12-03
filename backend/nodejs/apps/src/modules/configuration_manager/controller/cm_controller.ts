@@ -184,6 +184,7 @@ import {
   S3_PARTIAL_CREDENTIALS_MESSAGE,
 } from '../../storage/utils/s3-credentials.util';
 import { modelDisplayName } from '../utils/model-display-name';
+import { unavailableBeforeCheck } from '../utils/health-check-relay';
 import { currentOrgContext } from '../../../libs/context/orgContext';
 
 const logger = Logger.getInstance({
@@ -3137,6 +3138,15 @@ const MODEL_TYPES_WITHOUT_BULK_HEALTH_CHECK = [
 
 type HealthCheckBody = { details?: Record<string, unknown> };
 
+/** Throws the AI service's sign-in 503 (see `unavailableBeforeCheck`) before a relay reads it as a check's answer. */
+const throwIfUnavailableBeforeCheck = (
+  response: AIServiceResponse | undefined,
+  operation: string,
+): void => {
+  const unavailable = unavailableBeforeCheck(response, operation);
+  if (unavailable) throw unavailable;
+};
+
 /**
  * Throws unless a bulk health check answered 200. The AI service writes its reason for the admin
  * filling in the dialog, and writes it with an honest status: 4xx when the provider or gateway
@@ -3144,13 +3154,14 @@ type HealthCheckBody = { details?: Record<string, unknown> };
  * when the provider failed or did not answer. Each of those is passed on with its reason and its own
  * class, so the dialog says why. Any other status is a fault of ours: a 500 with the fixed fallback.
  * A 4xx is always sent as a 400: a 401 or 403 would read to the browser as the admin's own session
- * having expired.
+ * having expired. A 503 from before the check (sign-in) keeps its status, words and Retry-After.
  */
 const throwUnlessHealthy = (
   response: AIServiceResponse | undefined,
   fallback: string,
 ): void => {
   if (response?.data && response.statusCode === 200) return;
+  throwIfUnavailableBeforeCheck(response, fallback);
   const status = response?.statusCode;
   if (typeof status === 'number') {
     const reason = (): string =>
@@ -3858,6 +3869,7 @@ export const addAIModelProvider =
       const aiResponseData =
         (await aiServiceCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
       if (!aiResponseData?.data || aiResponseData.statusCode !== 200) {
         const errData: any = aiResponseData?.data ?? {};
         const reasonMessage =
@@ -4161,6 +4173,7 @@ export const updateAIModelProvider =
       const aiResponseData =
         (await aiServiceCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
       if (!aiResponseData?.data || aiResponseData.statusCode !== 200) {
         const errData: any = aiResponseData?.data ?? {};
         const reasonMessage =
@@ -4198,6 +4211,7 @@ export const updateAIModelProvider =
           req,
           appConfig,
         );
+        throwIfUnavailableBeforeCheck(takeover, 'check the embedding model');
         if (!takeover.data || takeover.statusCode !== 200) {
           res.status(takeover.statusCode).json({
             error: {
@@ -4500,6 +4514,7 @@ export const deleteAIModelProvider =
               : lastEmbeddingModelRefusalMessage(takeover),
           );
         }
+        throwIfUnavailableBeforeCheck(takeover, 'check the embedding model');
         if (!takeover.data || takeover.statusCode !== 200) {
           res.status(takeover.statusCode).json({
             error: {
@@ -4693,6 +4708,7 @@ export const updateDefaultAIModel =
             (await aiServiceCommand.execute()) as AIServiceResponse;
         }
 
+        throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
         if (!aiResponseData?.data || aiResponseData?.statusCode !== 200) {
           const errData: any = aiResponseData?.data ?? {};
           const fallback =
@@ -5209,6 +5225,10 @@ export const addWebSearchProvider =
       const webSearchHealthCheckCommand = new AIServiceCommand(webSearchHealthCheckOptions);
       const webSearchHealthCheckResponse = (await webSearchHealthCheckCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(
+        webSearchHealthCheckResponse,
+        'check the web search provider',
+      );
       if (!webSearchHealthCheckResponse?.data || webSearchHealthCheckResponse.statusCode !== 200) {
         const errData: any = webSearchHealthCheckResponse?.data ?? {};
         res.status(webSearchHealthCheckResponse?.statusCode ?? 500).json({
@@ -5357,6 +5377,10 @@ export const updateWebSearchProvider =
       const webSearchHealthCheckCommand = new AIServiceCommand(webSearchHealthCheckOptions);
       const webSearchHealthCheckResponse = (await webSearchHealthCheckCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(
+        webSearchHealthCheckResponse,
+        'check the web search provider',
+      );
       if (!webSearchHealthCheckResponse?.data || webSearchHealthCheckResponse.statusCode !== 200) {
         const errData: any = webSearchHealthCheckResponse?.data ?? {};
         res.status(webSearchHealthCheckResponse?.statusCode ?? 500).json({
@@ -5551,6 +5575,10 @@ export const updateDefaultWebSearchProvider =
         const duckduckgoHealth = (await new AIServiceCommand(
           duckduckgoCheckOptions,
         ).execute()) as AIServiceResponse;
+        throwIfUnavailableBeforeCheck(
+          duckduckgoHealth,
+          'check the web search provider',
+        );
         // Choosing DuckDuckGo stays possible while it refuses the test search (blocked, rate limited):
         // that is how a shared server looks, not a broken setup, and it often passes later. The admin
         // is told. Any other failure still refuses, as it does for every other provider.
@@ -5675,6 +5703,10 @@ export const updateDefaultWebSearchProvider =
       const webSearchHealthCheckCommand = new AIServiceCommand(webSearchHealthCheckOptions);
       const webSearchHealthCheckResponse = (await webSearchHealthCheckCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(
+        webSearchHealthCheckResponse,
+        'check the web search provider',
+      );
       if (!webSearchHealthCheckResponse?.data || webSearchHealthCheckResponse.statusCode !== 200) {
         const errData: any = webSearchHealthCheckResponse?.data ?? {};
         res.status(webSearchHealthCheckResponse?.statusCode ?? 500).json({
