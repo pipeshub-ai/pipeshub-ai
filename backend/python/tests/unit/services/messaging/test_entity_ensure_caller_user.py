@@ -175,9 +175,6 @@ class _Graph:
                                   raise_on_error: bool = False) -> list[dict]:
         return []      # this store keeps no edges
 
-    async def get_nodes_by_filters(self, collection: str, filters: dict, *, raise_on_error: bool = False) -> list[dict]:
-        return []
-
     async def create_edges_if_absent(self, edges: list[dict], collection: str, transaction: str | None = None) -> None:
         return None
 
