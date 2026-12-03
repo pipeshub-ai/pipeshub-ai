@@ -399,7 +399,10 @@ export function NotificationsPanel() {
           target.closest('[data-ph-notifications-filter-menu]') ||
           target.closest('.rt-DropdownMenuContent') ||
           // The connect-account token dialog opened from a row.
-          target.closest(`.rt-BaseDialogOverlay:has([${CONNECT_DIALOG_ATTR}])`)
+          target.closest(`.rt-BaseDialogOverlay:has([${CONNECT_DIALOG_ATTR}])`) ||
+          // Any other dialog over the panel, portaled outside it: one a row opened (the page behind is inert while the
+          // panel is open, so nothing else can open one). Closing the panel would unmount it under the click.
+          target.closest('[role="dialog"], [role="alertdialog"], .rt-BaseDialogOverlay')
         ) {
           return;
         }
