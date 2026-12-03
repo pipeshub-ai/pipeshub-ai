@@ -13791,7 +13791,7 @@ components:
         a JSON file matches a schema, every citation's quoted text is in its source, a command such as the tests exits
         0) run when the run says it is done; the run's timeline reads `verified` or `unverified` with reasons. A gate
         only narrows what a run may do, so any sender may ask for one. A gated turn the harness does not serve is
-        refused (400 `gates_need_harness`), never run ungated on today's loop. Gates on a turn of an agent's
+        refused (409 `HTTP_AGENT_HARNESS_GATES_NEED_RUNTIME`), never run ungated on today's loop. Gates on a turn of an agent's
         conversation hold its helpers too (a dry run's sub-agents are dry runs). WP-64: a message that answers a question
         from a gated run is held to that run's gates; when today's loop would serve it (the agent runtime turned off
         for the workspace, a body the harness cannot take, admission unavailable) it is refused with 409
@@ -19604,7 +19604,7 @@ components:
         with it. `planApproval` and `verify` as a turn's `TurnRunGates` take them; a dry run is a per-turn choice and
         is refused here (400 `GATES_DRY_RUN`), as is any other value that does not read as gates (400
         `GATES_INVALID`). Admission merges them with a turn's own: a gate only narrows, so a turn can add one but
-        never drop the agent's. An agent with gates is not run on today's loop (409 `gates_need_harness`). An empty
+        never drop the agent's. An agent with gates is not run on today's loop (409 `HTTP_AGENT_HARNESS_GATES_NEED_RUNTIME`). An empty
         object or null clears them.
       properties:
         planApproval: { type: string, enum: [required] }
@@ -35626,7 +35626,7 @@ paths:
                 $ref: '#/components/schemas/SuspendOAuthAppResponse'
         '400':
           description: |
-            The app is already suspended, or `appId` is not a 24-character hex id (`VALIDATION_ERROR` naming `params.appId`)
+            `appId` is not a 24-character hex id (`VALIDATION_ERROR` naming `params.appId`)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -35647,6 +35647,13 @@ paths:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '404':
           description: OAuth app not found or not visible to this caller (a member only sees apps they created; an org admin sees every app of the organization)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+        '409':
+          description: |
+            The app is already suspended (`HTTP_CONFLICT`, "OAuth app is already suspended").
           content:
             application/json:
               schema:
@@ -35698,7 +35705,7 @@ paths:
                 $ref: '#/components/schemas/ActivateOAuthAppResponse'
         '400':
           description: |
-            The app is already active, or `appId` is not a 24-character hex id (`VALIDATION_ERROR` naming `params.appId`)
+            `appId` is not a 24-character hex id (`VALIDATION_ERROR` naming `params.appId`)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -35719,6 +35726,14 @@ paths:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '404':
           description: OAuth app not found or not visible to this caller (a member only sees apps they created; an org admin sees every app of the organization)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+        '409':
+          description: |
+            The app is already active (`HTTP_CONFLICT`, "OAuth app is already active"). A revoked app
+            cannot be activated and stays `400`.
           content:
             application/json:
               schema:
@@ -47079,6 +47094,14 @@ paths:
           description: The storage scoped token was missing or invalid.
         '404':
           description: No such document, or no such version.
+        '409':
+          description: |
+            The document was stored on another storage vendor than the one configured now
+            (`HTTP_CONFLICT`, "Storage vendor mismatch, …").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '410':
           description: The version's file was removed by the version limit (`fileVersionsKeep`). The version stays listed.
           content:
@@ -56406,9 +56429,7 @@ paths:
                         description: Server processing time in milliseconds
         '400':
           description: |
-            Conversation is already archived
-
-            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+            Returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
               schema:
@@ -56427,6 +56448,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Conversation not found or caller lacks archive permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The conversation is already archived (`HTTP_CONFLICT`, "Conversation already archived").
           content:
             application/json:
               schema:
@@ -56514,9 +56542,7 @@ paths:
                         description: Server processing time in milliseconds
         '400':
           description: |
-            Conversation is not currently archived
-
-            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+            Returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
               schema:
@@ -56535,6 +56561,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Conversation not found or caller lacks unarchive permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The conversation is not archived (`HTTP_CONFLICT`, "Conversation is not archived").
           content:
             application/json:
               schema:
@@ -60668,8 +60701,7 @@ paths:
             Invalid request. `VALIDATION_ERROR` naming `params.searchId` when `searchId` is not
             a 24-character hex id. `HTTP_BAD_REQUEST` when a query filter is invalid: `shared`
             is not a boolean, `startDate` / `endDate` cannot be parsed, or `search` is over 1000
-            characters or contains HTML markup. An already archived search
-            is `404`, not `400`.
+            characters or contains HTML markup.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -60692,10 +60724,16 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            No active search matched (`HTTP_NOT_FOUND`, "Search Id not found or no archive
+            No search matched (`HTTP_NOT_FOUND`, "Search Id not found or no archive
             permission"): the id does not exist in the caller's org, the caller does not own
-            the search, it is already archived, or a `shared`,
-            `startDate` or `endDate` query filter does not match it.
+            the search, or a `shared`, `startDate` or `endDate` query filter does not match it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The search is already archived (`HTTP_CONFLICT`, "Search already archived").
           content:
             application/json:
               schema:
@@ -60827,8 +60865,7 @@ paths:
             Invalid request. `VALIDATION_ERROR` naming `params.searchId` when `searchId` is not
             a 24-character hex id. `HTTP_BAD_REQUEST` when a query filter is invalid: `shared`
             is not a boolean, `startDate` / `endDate` cannot be parsed, or `search` is over 1000
-            characters or contains HTML markup. A search that is not
-            archived is `404`, not `400`.
+            characters or contains HTML markup.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -60851,10 +60888,17 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            No archived search matched (`HTTP_NOT_FOUND`, "Search Id not found or no unarchive
+            No search matched (`HTTP_NOT_FOUND`, "Search Id not found or no unarchive
             permission"): the id does not exist in the caller's org, the caller does not own
-            the search, it is not archived, it was deleted, or a
-            `shared`, `startDate` or `endDate` query filter does not match it.
+            the search, it was deleted, or a `shared`, `startDate` or `endDate` query filter
+            does not match it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The search is not archived (`HTTP_CONFLICT`, "Search is not archived").
           content:
             application/json:
               schema:
@@ -63358,8 +63402,7 @@ paths:
         '400':
           description: |
             `VALIDATION_ERROR` for a malformed `conversationId`, `HTTP_BAD_REQUEST`
-            for an `agentKey` that is not safe to forward or a conversation that
-            is already archived.
+            for an `agentKey` that is not safe to forward.
           content:
             application/json:
               schema:
@@ -63380,6 +63423,13 @@ paths:
           description: |
             No conversation of the caller with this id under this `agentKey`
             (missing, another user's, another agent's, or deleted).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The conversation is already archived (`HTTP_CONFLICT`, "Agent conversation already archived").
           content:
             application/json:
               schema:
@@ -63429,8 +63479,7 @@ paths:
         '400':
           description: |
             `VALIDATION_ERROR` for a malformed `conversationId`, `HTTP_BAD_REQUEST`
-            for an `agentKey` that is not safe to forward or a conversation that
-            is not archived.
+            for an `agentKey` that is not safe to forward.
           content:
             application/json:
               schema:
@@ -63451,6 +63500,13 @@ paths:
           description: |
             No conversation of the caller with this id under this `agentKey`
             (missing, another user's, another agent's, or deleted).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The conversation is not archived (`HTTP_CONFLICT`, "Agent conversation is not archived").
           content:
             application/json:
               schema:
@@ -85064,10 +85120,8 @@ paths:
                     $ref: '#/components/schemas/SlackBotConfig'
         '400':
           description: |
-            Invalid configuration: `VALIDATION_ERROR` for a missing, empty or wrongly typed field;
-            `HTTP_BAD_REQUEST` when `agentId` is already linked to another config, or when another bot of the
-            organization already uses this bot token or signing secret ("This Slack app is already connected
-            to another bot in this organization"). Nothing is stored.
+            Invalid configuration: `VALIDATION_ERROR` for a missing, empty or wrongly typed field.
+            Nothing is stored.
 
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.
@@ -85088,6 +85142,17 @@ paths:
             The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
             Forbidden - Admin access required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            `HTTP_CONFLICT`: `agentId` is already linked to another config ("Selected agent is already
+            linked to another Slack Bot configuration"), or another bot of the organization already uses
+            this bot token or signing secret ("This Slack app is already connected to another bot in this
+            organization"); or someone else changed the Slack bot settings at the same time. Nothing is
+            stored.
           content:
             application/json:
               schema:
@@ -85537,10 +85602,8 @@ paths:
                     $ref: '#/components/schemas/SlackBotConfig'
         '400':
           description: |
-            Invalid configuration: `VALIDATION_ERROR` for a missing, empty or wrongly typed field;
-            `HTTP_BAD_REQUEST` when `agentId` is already linked to another config, or when another bot of the
-            organization already uses this bot token or signing secret ("This Slack app is already connected
-            to another bot in this organization"). Nothing changes.
+            Invalid configuration: `VALIDATION_ERROR` for a missing, empty or wrongly typed field.
+            Nothing changes.
 
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.
@@ -85567,6 +85630,17 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: No Slack bot config has this id (`Slack Bot configuration not found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            `HTTP_CONFLICT`: `agentId` is already linked to another config ("Selected agent is already
+            linked to another Slack Bot configuration"), or another bot of the organization already uses
+            this bot token or signing secret ("This Slack app is already connected to another bot in this
+            organization"); or someone else changed the Slack bot settings at the same time. Nothing
+            changes.
           content:
             application/json:
               schema:
@@ -86606,6 +86680,25 @@ paths:
                     scheduledTime: "2024-12-25T10:00:00Z"
                   priority: 1
       responses:
+        '200':
+          description: |
+            The schedule was sent with `isEnabled: false`: the connector's schedule, paused or not, is
+            removed and nothing new is created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                    example: "Schedule turned off"
+                  data:
+                    type: object
+                    nullable: true
+                    example: null
         '201':
           description: Crawling job scheduled successfully
           content:
@@ -86644,7 +86737,6 @@ paths:
             <ul>
             <li><code>connector</code> or <code>connectorId</code> is not a safe path segment (answered before the token is checked)</li>
             <li>The request validator refused the body (code <code>VALIDATION_ERROR</code>): <code>scheduleConfig</code> is missing or not valid for its <code>scheduleType</code>, or a field is out of range or of the wrong type. This is checked before the connector is looked up.</li>
-            <li>Schedule is disabled (<code>isEnabled: false</code>)</li>
             <li>The schedule never produces a run time: a cron expression that cannot be parsed, an unknown timezone, or a fraction in <code>minute</code>, <code>hour</code>, <code>interval</code>, <code>dayOfMonth</code> or <code>daysOfWeek</code></li>
             <li>Scheduled time is in the past for one-time jobs</li>
             </ul>
@@ -86677,6 +86769,15 @@ paths:
           description: |
             Connector instance not found, or not visible to the caller: a team-scoped connector
             for a member who cannot see it, or someone else's personal connector (for admins too).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            A one-time run of this connector is still running, so a new one-time run can't take its
+            place yet (`HTTP_CONFLICT`). Wait for it to finish and try again. A previous run that could
+            not be cleared for any other reason is a `500`.
           content:
             application/json:
               schema:
@@ -87076,7 +87177,7 @@ paths:
                         description: When the job was paused
         '400':
           description: |
-            Bad request — `connector` or `connectorId` is not a safe path segment (answered before the token is checked), the connector has no active job to pause under the type given in `connector`, or the job is already paused
+            Bad request — `connector` or `connectorId` is not a safe path segment (answered before the token is checked)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -87103,7 +87204,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Connector instance not found or not visible to the caller
+          description: |
+            Connector instance not found or not visible to the caller, or the connector has no
+            schedule to pause under the type given in `connector` ("No active job found to pause").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The schedule is already paused (`HTTP_CONFLICT`, "Job is already paused").
           content:
             application/json:
               schema:
@@ -87171,7 +87281,7 @@ paths:
                         description: When the job was resumed
         '400':
           description: |
-            Bad request — `connector` or `connectorId` is not a safe path segment (answered before the token is checked), or the connector has no paused job to resume under the type given in `connector`
+            Bad request — `connector` or `connectorId` is not a safe path segment (answered before the token is checked)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -87199,6 +87309,14 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Connector instance not found or not visible to the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            Nothing is paused for this connector under the type given in `connector`
+            (`HTTP_CONFLICT`, "No paused job found to resume").
           content:
             application/json:
               schema:
