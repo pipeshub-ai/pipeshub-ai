@@ -105,10 +105,10 @@ def _no_diff_label(file: object) -> str | None:
     """
     additions = _count(getattr(file, "additions", None))
     deletions = _count(getattr(file, "deletions", None))
-    if additions or deletions:
-        return "Diff too large to show."
     if additions is None or deletions is None:
         return "(no textual diff available — binary or too large)"
+    if additions or deletions:
+        return "Diff too large to show."
     status = getattr(file, "status", "")
     sha = getattr(file, "sha", None)
     if status in ("renamed", "copied"):

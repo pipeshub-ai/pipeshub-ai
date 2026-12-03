@@ -1078,6 +1078,13 @@ class TestCommentBlockFailures:
         ))
         assert group.data == "[removed file]\n\nBinary or empty file."
 
+    async def test_file_with_one_count_missing_keeps_the_generic_label(self) -> None:
+        # A missing count is unknown, so the listing is not trusted for a label.
+        group = await _single_file_group(SimpleNamespace(
+            filename="gen/big.py", status="modified", patch=None, additions=900,
+        ))
+        assert group.data == "[modified file]\n\n(no textual diff available — binary or too large)"
+
     async def test_file_with_lines_but_no_diff_is_too_large(self) -> None:
         group = await _single_file_group(SimpleNamespace(
             filename="dist/app.min.js", status="added", patch=None, additions=1823, deletions=0,
