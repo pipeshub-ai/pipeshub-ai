@@ -208,7 +208,7 @@ export const createMcpInstance = proxyMcp(
   {
     audit: (_req, data) => {
       auditSettingsChange('mcp_server', 'create', {
-        target: (data as { _id?: string })._id,
+        target: (data as { _id?: string } | undefined)?._id,
       });
     },
   },
