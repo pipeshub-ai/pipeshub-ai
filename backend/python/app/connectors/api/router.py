@@ -297,6 +297,7 @@ from app.utils.logger import create_logger
 from app.utils.not_indexed import not_indexed_note
 from app.utils.oauth_config import (
     OAUTH_APP_OWNER_FIELD,
+    SALESFORCE_INSTANCE_URL_ERROR,
     SALESFORCE_LOGIN_URL_ERROR,
     check_oauth_url_settings,
     check_salesforce_login_url_setting,
@@ -4901,7 +4902,10 @@ def _check_oauth_app_urls(connector_type: str, settings: dict[str, Any] | None) 
     try:
         check_salesforce_login_url_setting(connector_type, settings)
     except ValueError as e:
-        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=SALESFORCE_LOGIN_URL_ERROR) from e
+        detail = (
+            SALESFORCE_INSTANCE_URL_ERROR if SALESFORCE_INSTANCE_URL_ERROR in e.args else SALESFORCE_LOGIN_URL_ERROR
+        )
+        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=detail) from e
     try:
         check_oauth_url_settings(connector_type, settings)
     except ValueError as e:
