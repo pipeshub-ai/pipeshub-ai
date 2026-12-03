@@ -55,6 +55,8 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
 
+    from app.core.db.uow import Tx
+
 
 _KB = Connectors.KNOWLEDGE_BASE.value
 _PRINCIPALS_PAGE = 5000      # the LIMIT of each branch of graph.principals_by_email
@@ -106,6 +108,22 @@ def _far(coll: str, incoming: bool, e: dict) -> tuple:  # noqa: FBT001
     return (e["from_collection"], e["from_id"], key) if incoming else (e["to_collection"], e["to_id"], key)
 
 
+_PRINCIPALS_BY_EMAIL = "/* pipeshub:graph.principals_by_email */ SELECT coll, node_id, doc FROM graph.principals_by_email($1::text[], $2::text[])"
+
+
+def _in_vetted_bounds(emails: list[str]) -> bool:
+    """Whether graph.principals_by_email answers for ``emails``."""
+    return bool(emails) and len(emails) <= 1000 and all(isinstance(e, str) and 0 < len(e) <= 1000 for e in emails)
+
+
+async def _principals_by_email_in(tx: Tx, colls: list[str], emails: list[str]) -> list | None:
+    """``IdentityMixin._principals_by_email`` in ``tx``."""
+    if not _in_vetted_bounds(emails):
+        return None
+    rows = await tx.fetch(_PRINCIPALS_BY_EMAIL, colls, emails)
+    return rows if len(rows) < _PRINCIPALS_PAGE else None
+
+
 class IdentityMixin(PgBase):
     # ---- helpers -------------------------------------------------------------------------------------------------
     @contextlib.asynccontextmanager
@@ -149,9 +167,9 @@ class IdentityMixin(PgBase):
         """The vetted read of graph_0006: ``(coll, node_id, doc)`` of the users, groups and persons (as ``colls`` names them) whose lower-cased email is one of
         ``emails``. None when it cannot answer for the arguments (out of its bounds) or a page may not be all of the matches: the caller reads with its statement."""
         current_org_id()      # no org is an error here, as for the statement: the function would answer nothing
-        if not emails or len(emails) > 1000 or not all(isinstance(e, str) and 0 < len(e) <= 1000 for e in emails):
+        if not _in_vetted_bounds(emails):
             return None
-        rows = await self._id_rows("/* pipeshub:graph.principals_by_email */ SELECT coll, node_id, doc FROM graph.principals_by_email($1::text[], $2::text[])", [colls, emails], transaction)
+        rows = await self._id_rows(_PRINCIPALS_BY_EMAIL, [colls, emails], transaction)
         return rows if len(rows) < _PRINCIPALS_PAGE else None
 
     async def _users_by_email_rows(self, org: str, emails: list[str], transaction: str | None) -> list:
@@ -386,6 +404,35 @@ class IdentityMixin(PgBase):
             SELECT id, doc->>'fullName' AS "fullName", doc->>'email' AS email FROM hits WHERE exact OR NOT EXISTS (SELECT 1 FROM hits WHERE exact)
             ORDER BY name COLLATE "C", id COLLATE "C" LIMIT $3""", [current_org_id(), wanted, max(1, limit)], None)
         return [dict(r) for r in rows]
+
+    async def get_person_nodes(self, org_id: str, ids: list[str], *, limit: int = 200) -> list[dict[str, Any]]:
+        # Not _soft: a failed read raises. Two reads: the asked nodes by key, then their email mates through the vetted read of graph_0006,
+        # since row-level security keeps a plain statement from the email indexes; the plain statement only past the function's bounds.
+        wanted = list(dict.fromkeys(str(i) for i in ids or [] if i))
+        if not org_id or not wanted or not self._mine(org_id):
+            return []
+        org = current_org_id()
+
+        async def read(tx: Tx) -> dict[tuple[str, str], dict]:
+            asked = await tx.fetch("""/* pipeshub:graph.get_person_nodes */ SELECT coll, id, doc, lower(doc->>'email') AS email FROM graph.nodes
+                WHERE org_id = $1 AND coll = ANY(ARRAY['users', 'person']) AND id = ANY($2::text[])""", org, wanted)
+            found = {(r["coll"], r["id"]): _doc(r["doc"]) for r in asked}
+            emails = sorted({r["email"] for r in asked if r["email"]})
+            if not emails:
+                return found
+            mates = await _principals_by_email_in(tx, ["users", "person"], emails)
+            if mates is None:
+                mates = await tx.fetch("""/* pipeshub:graph.get_person_nodes_by_email */ SELECT coll, id AS node_id, doc FROM graph.nodes
+                    WHERE org_id = $1 AND coll = ANY(ARRAY['users', 'person']) AND lower(doc->>'email') = ANY($2::text[])""", org, emails)
+            for r in mates:
+                found.setdefault((r["coll"], r["node_id"]), _doc(r["doc"]))
+            return found
+
+        # One snapshot for both reads: an email moving between them would join two people into one.
+        found = await self._q(read, None, isolation="repeatable_read")
+        # By id then collection in byte order, as COLLATE "C" and the other stores' ordering.
+        nodes = sorted(found.items(), key=lambda kv: (kv[0][1], kv[0][0]))[:max(1, limit)]
+        return [{"id": i, "collection": c, "name": d.get("fullName"), "email": d.get("email")} for (c, i), d in nodes]
 
     async def get_graph_user_keys_by_mongo_user_ids_all_orgs(self, user_ids: list[str], *, chunk_size: int) -> dict[str, str]:
         """Every active org in turn, each bound by ``for_org`` from this enumeration (the database filters on the bound org); the answers are joined."""
