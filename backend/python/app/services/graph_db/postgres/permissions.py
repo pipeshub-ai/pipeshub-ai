@@ -89,7 +89,8 @@ _GATE_SQL = """/* pipeshub:graph.access_gate_one */ WITH via AS MATERIALIZED (SE
         UNION SELECT nullif(cid, '') FROM lk WHERE nullif(cid, '') IS NOT NULL),
     ga AS MATERIALIZED (SELECT a.id FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps'
         AND ((a.doc->>'accessLimit' IS NULL AND a.doc->>'orgId' = $1 AND a.id = ANY(ARRAY(SELECT to_id FROM ap)))
-          OR (a.doc->>'accessLimit' IS NOT NULL AND __APP_OF_ORG__ AND __LIMIT_ADMITS__)))
+          OR (a.doc->>'accessLimit' IS NOT NULL AND __APP_OF_ORG__ AND __LIMIT_ADMITS__))
+        AND coalesce(a.doc->>'status', '') <> 'DELETING')
 SELECT 'grantee' AS kind, c AS coll, id, NULL::text AS cid, NULL::text AS via, 0::bigint AS n FROM gr
 UNION ALL SELECT 'gated', 'apps', id, NULL, NULL, 0 FROM ga
 UNION ALL SELECT 'link', 'users', to_id, cid, NULL, n FROM lk

@@ -39,7 +39,7 @@ const serviceReq = (orgId: string, documentId: string): AuthenticatedServiceRequ
 describe('E7 storage purge (ST-1)', () => {
   let rows: Row[]
   let controller: StorageController
-  let adapter: { deleteObject: sinon.SinonStub }
+  let adapter: { deleteObject: sinon.SinonStub; deleteTree: sinon.SinonStub }
 
   const matches = (row: Row, filter: Row) =>
     Object.entries(filter).every(([key, want]) => String(row[key]) === String(want))
@@ -58,7 +58,7 @@ describe('E7 storage purge (ST-1)', () => {
     // The storage config names the vendor (main reads it before taking the local-storage lock).
     const kv = { get: sinon.stub().resolves(JSON.stringify({ storageType: 's3' })) }
     controller = new StorageController({ endpoint: 'http://cm' } as never, { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() } as never, kv as never, 'test-scoped-secret')
-    adapter = { deleteObject: sinon.stub().resolves() }
+    adapter = { deleteObject: sinon.stub().resolves(), deleteTree: sinon.stub().resolves({ statusCode: 200 }) }
     sinon.stub(controller, 'initializeStorageAdapter').resolves(adapter as never)
   })
 
@@ -120,6 +120,54 @@ describe('E7 storage purge (ST-1)', () => {
     await controller.purgeDocumentById(serviceReq(String(orgId), String(row._id)), res(), next)
     expect(next.calledOnce).to.equal(true)
     expect(rows).to.have.length(1)
+  })
+})
+
+describe('purge of a document whose write was cut short', () => {
+  let mount: string
+
+  afterEach(async () => {
+    sinon.restore()
+    await fs.rm(mount, { recursive: true, force: true })
+  })
+
+  it('removes the file in its folder that no stored copy names, then the row', async () => {
+    mount = await fs.mkdtemp(path.join(os.tmpdir(), 'local-purge-cut-'))
+    const adapter = new LocalStorageAdapter({ mountName: 'PipesHub', baseUrl: 'http://localhost:3000' } as never)
+    Object.defineProperty(adapter, 'mountPath', { value: mount, writable: true })
+    const orgId = new mongoose.Types.ObjectId()
+    const id = new mongoose.Types.ObjectId()
+    const folder = `${orgId}/PipesHub/records/vr-9`
+    const file = `${folder}/${id}/current/record_vr-9.json`
+    await adapter.uploadDocumentToStorageService({
+      buffer: Buffer.from('{}'),
+      mimeType: 'application/json',
+      documentPath: file,
+      isVersioned: false,
+    })
+    // The row as the cut-short write left it: its folder is known, no stored copy was recorded.
+    let rows: Row[] = [{ _id: id, orgId, documentName: 'record_vr-9', documentPath: folder, storageVendor: StorageVendor.Local }]
+    const matches = (row: Row, filter: Row) =>
+      Object.entries(filter).every(([key, want]) => String(row[key]) === String(want))
+    sinon.stub(DocumentModel, 'findOne').callsFake(((filter: Row) =>
+      Promise.resolve(rows.find((row) => matches(row, filter)) ?? null)) as never)
+    sinon.stub(DocumentModel, 'deleteOne').callsFake(((filter: Row) => {
+      rows = rows.filter((row) => !matches(row, filter))
+      return Promise.resolve({ deletedCount: 1 })
+    }) as never)
+    const kv = { get: sinon.stub().resolves(JSON.stringify({ storageType: 's3' })) }
+    const controller = new StorageController({ endpoint: 'http://cm' } as never, { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() } as never, kv as never, 'test-scoped-secret')
+    sinon.stub(controller, 'initializeStorageAdapter').resolves(adapter as never)
+    expect(await adapter.objectExistsAtPath(file)).to.equal(true)
+
+    const out = res()
+    const next = sinon.stub()
+    await controller.purgeDocumentById(serviceReq(String(orgId), String(id)), out, next)
+
+    expect(next.called, String(next.firstCall?.args[0])).to.equal(false)
+    expect(out.body).to.deep.equal({ purged: 1 })
+    expect(await adapter.objectExistsAtPath(file)).to.equal(false)
+    expect(rows).to.have.length(0)
   })
 })
 

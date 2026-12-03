@@ -1561,7 +1561,7 @@
         "failed": "No se pudo eliminar el proyecto",
         "filesDeleted": "Los archivos subidos al proyecto se eliminan de forma permanente.",
         "membersLoseAccess": "Todas las personas con las que se comparte pierden el acceso.",
-        "chatsKept": "Los chats se conservan, pero ya no forman parte de un proyecto."
+        "chatsDeleted": "Los chats de todos los miembros en el proyecto también se eliminan."
       },
       "roles": {
         "owner": "Propietario",
@@ -2311,6 +2311,8 @@
         "removeUserThisOrg": "esta organización",
         "removeUserErases": "Se borran sus chats privados, archivos subidos, espacios de trabajo, entornos aislados de código e inicios de sesión de motores. No se puede deshacer.",
         "removeUserSharedChats": "Los chats que compartió con otras personas no se borran. Pasan a un administrador, así quienes los recibieron los conservan.",
+        "removeUserDeleteData": "Eliminar también sus datos",
+        "removeUserDeleteDataHint": "Las bases de conocimiento, agentes, plantillas, habilidades y proyectos a los que solo esa persona tenía acceso se eliminan cuando se purga la cuenta, en lugar de pasar a ti. Lo que haya compartido con otros sigue pasando a un administrador.",
         "removeButton": "Eliminar",
         "cancelButton": "Cancelar",
         "removeSuccess": "Usuario eliminado exitosamente",
@@ -4419,6 +4421,12 @@
         "typePrompt": "Escriba {{token}} para confirmar."
       },
       "fields": {
+        "demo": {
+          "fullTestCompany": {
+            "label": "Empresa de prueba completa",
+            "help": "Añade varios cientos de registros más (trabajo de ingeniería, ventas, soporte y de toda la empresa, y más personas) para probar el grafo de conocimiento con más volumen. La sincronización y la indexación tardan varias veces más."
+          }
+        },
         "web": {
           "url": {
             "label": "URL de inicio",
@@ -7782,7 +7790,17 @@
     "preconditionFailed": "Esto ha cambiado desde que lo abriste. Actualiza e inténtalo de nuevo.",
     "unsupportedMediaType": "Este tipo de archivo o contenido no es compatible.",
     "notImplemented": "El servidor aún no admite esta acción.",
-    "uploadFailed": "La subida no se completó. Inténtalo de nuevo y, si sigue fallando, contacta con tu administrador."
+    "uploadFailed": "La subida no se completó. Inténtalo de nuevo y, si sigue fallando, contacta con tu administrador.",
+    "stream": {
+      "sessionExpired": "Tu sesión ha caducado. Vuelve a iniciar sesión para continuar.",
+      "forbidden": "No tienes acceso a esto. Pídeselo a un administrador del espacio de trabajo si lo necesitas.",
+      "offline": "No se pudo conectar con PipesHub. Comprueba tu conexión a internet y vuelve a intentarlo.",
+      "interrupted": "La conexión con PipesHub se cortó antes de que esto terminara. Inténtalo de nuevo.",
+      "unavailable": "PipesHub tiene problemas en este momento. Inténtalo de nuevo en un minuto.",
+      "chatInterrupted": "La respuesta se interrumpió antes de terminar. Haz clic en Regenerar o vuelve a enviar tu mensaje.",
+      "chatUnavailable": "PipesHub no pudo responder en este momento. Inténtalo de nuevo en un minuto.",
+      "uploadStalled": "PipesHub dejó de responder antes de que terminara esta subida. Vuelve a subir estos archivos."
+    }
   },
   "errorToast": {
     "reconnecting": "Reconectando…",
@@ -7969,12 +7987,12 @@
       },
       "people": {
         "title": "Personas",
-        "description": "Empleados de ejemplo. Sus nombres figuran como autores de los registros; solo dos pueden iniciar sesión.",
+        "description": "Empleados de ejemplo. Sus nombres figuran como autores de los registros; solo algunos pueden iniciar sesión.",
         "canSignIn": "Puede iniciar sesión"
       },
       "restricted": {
         "title": "Quién ve qué",
-        "description": "Quien añadió el conector Demo puede leer casi todo, y Alice y Bob pueden leer lo que sus equipos pueden leer. Nadie más en tu organización puede leer nada; mostrar la demo en tus respuestas no da acceso. Cada registro siguiente solo lo pueden leer los miembros de su grupo, así que la misma pregunta recibe otra respuesta según quién la haga.",
+        "description": "Quien añadió el conector Demo puede leer casi todo, y cada cuenta de ejemplo puede leer lo que su equipo puede leer. Nadie más en tu organización puede leer nada; mostrar la demo en tus respuestas no da acceso. Cada registro siguiente solo lo pueden leer los miembros de su grupo, así que la misma pregunta recibe otra respuesta según quién la haga.",
         "readers": "Pueden abrirlos: {{names}}",
         "noReaders": "Ninguna cuenta de ejemplo puede abrirlos."
       },
@@ -7983,7 +8001,7 @@
       },
       "accounts": {
         "title": "Cuentas de ejemplo para iniciar sesión",
-        "description": "Inicia sesión como Alice o Bob en otro navegador para ver la misma pregunta respondida con otros permisos.",
+        "description": "Inicia sesión con una de estas cuentas de ejemplo en otro navegador para ver la misma pregunta respondida con otros permisos.",
         "state": {
           "checking": "Comprobando…",
           "active": "Puede iniciar sesión",
@@ -7993,7 +8011,7 @@
         },
         "password": "Usan la contraseña inicial elegida al instalar PipesHub (PIPESHUB_DEMO_PASSWORD). PipesHub solo guarda una versión cifrada, así que no se puede mostrar aquí.",
         "lostPassword": "Si nadie la tiene, ¿Olvidaste tu contraseña? no sirve, porque las direcciones .example no reciben correo. Quien administra el servidor puede obtener un enlace para elegir una contraseña nueva ejecutando esto en el contenedor de PipesHub:",
-        "missing": "Las cuentas de ejemplo solo se crean al instalar, cuando se define PIPESHUB_DEMO_PERSONAS=1. La demo funciona sin ellas; simplemente no puedes iniciar sesión como Alice o Bob.",
+        "missing": "Las cuentas de ejemplo solo se crean al instalar, cuando se define PIPESHUB_DEMO_PERSONAS=1. La demo funciona sin ellas; simplemente no puedes iniciar sesión con las cuentas de ejemplo.",
         "retry": "Reintentar"
       },
       "close": "Cerrar"

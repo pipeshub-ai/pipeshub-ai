@@ -15,7 +15,7 @@ import { Logger } from '../../../src/libs/services/logger.service';
 import { ErrorMiddleware } from '../../../src/libs/middlewares/error.middleware';
 import { requestContextMiddleware } from '../../../src/libs/middlewares/request.context';
 import { accessLog } from '../../../src/libs/middlewares/access-log.middleware';
-import { registerUpstreams } from '../../../src/libs/http/upstream-call';
+import { isUpstreamRefusal, registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { runWithRequestContext } from '../../../src/libs/context/request-context';
 import { captureLogRecords, newRequestId, recordsOf } from '../../helpers/log-capture';
 import { callApi } from '../../../src/modules/openai_compat/utils/pipeshub-api';
@@ -338,7 +338,8 @@ describe('self-answered failures: one reason on the request’s lines', function
       await callApi({ baseUrl: 'http://127.0.0.1:9', authorization: 'Bearer t' }, '/knowledgeBase').catch((e) => {
         refused = e;
       });
-      expect(String(refused)).to.include('Blocked request');
+      expect(isUpstreamRefusal(refused)).to.equal(true);
+      expect((refused as { cause?: { reason?: string } }).cause?.reason).to.include('not a registered PipesHub service');
     });
 
     it('our own API answered the failure (a 500): no line of its own, the access line says the class', async () => {
