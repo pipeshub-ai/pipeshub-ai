@@ -224,8 +224,8 @@ quantized copy, the HNSW graph and the memory needed for fast search (above) do 
 full-precision vectors are part of the working set (`cached` originals, or no quantization): then they count at half.
 
 Set `QDRANT_DENSE_DATATYPE` on the PipesHub services to `float16` (the default) or `float32`; any other value is
-ignored with a warning and gives float16. In Helm it is `vectorDb.qdrantDenseDatatype`. float16 needs Qdrant 1.10 or
-later, which PipesHub's search already requires.
+ignored with a warning and gives float16. In Helm it is `vectorDb.qdrantDenseDatatype`. PipesHub's search already
+requires Qdrant 1.10 or later, and every such release supports float16.
 
 Qdrant fixes a collection's datatype when it creates the collection and has no way to change it. The setting applies
 to collections created after it is set; existing collections keep their datatype until they are created again, for
