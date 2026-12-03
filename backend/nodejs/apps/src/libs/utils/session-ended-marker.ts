@@ -172,11 +172,41 @@ export function clearStrandedSessionEnds(): void {
   strandedTimer = undefined;
 }
 
+/** Asks whether an organisation has been erased (its held records are then dropped, not written). Unset: not asked. */
+let heldGuard: ((orgId: string) => Promise<boolean>) | undefined;
+
+/** Sets (or, with no argument, clears) how a retry of a held record learns that its organisation has been erased. */
+export const setHeldRecordGuard = (
+  guard?: (orgId: string) => Promise<boolean>,
+): void => {
+  heldGuard = guard;
+};
+
+/** The organisation a key of this module belongs to (undefined for any other key). */
+const orgOfKey = (key: string): string | undefined =>
+  key.startsWith(SESSION_ENDED_PREFIX)
+    ? /^[0-9a-f]{24}(?=\/)/.exec(key.slice(SESSION_ENDED_PREFIX.length))?.[0]
+    : undefined;
+
 /** Tries every waiting record once; those that fail again stay waiting. Answers how many are still waiting. */
 export async function retryStrandedSessionEnds(): Promise<number> {
   // A record stays in the map until its write has succeeded, so it is counted as held for the whole retry.
   const waiting = [...stranded.entries()];
   for (const [key, { at, type }] of waiting) {
+    const org = orgOfKey(key);
+    if (heldGuard !== undefined && org !== undefined) {
+      let erased: boolean;
+      try {
+        erased = await heldGuard(org);
+      } catch {
+        continue; // not known: nothing is written, and the record stays held
+      }
+      if (erased) {
+        // the organisation is gone: its record is dropped, not written back
+        if (stranded.get(key)?.at === at) stranded.delete(key);
+        continue;
+      }
+    }
     if ((await recordOnce(key, at, type)) !== undefined) continue;
     // a later time held meanwhile stays
     if (stranded.get(key)?.at === at) stranded.delete(key);
@@ -330,7 +360,8 @@ async function writeReplayState(
   next: ReplayState,
   allow: (stored: ReplayState | undefined) => boolean,
 ): Promise<
-  { wrote: true } | { wrote: false; stored: ReplayState | undefined }
+  | { wrote: true; previous: unknown; written: string }
+  | { wrote: false; stored: ReplayState | undefined }
 > {
   const write = writer ?? defaultWriter;
   const read = reader ?? defaultReader;
@@ -339,8 +370,9 @@ async function writeReplayState(
     const parsed = parseReplayState(stored);
     if (!allow(parsed)) return { wrote: false, stored: parsed };
     const expected = typeof stored === 'string' ? stored : null;
-    const done = await write(REPLAY_STATE_KEY, JSON.stringify(next), expected);
-    if (done !== false) return { wrote: true };
+    const text = JSON.stringify(next);
+    const done = await write(REPLAY_STATE_KEY, text, expected);
+    if (done !== false) return { wrote: true, previous: stored, written: text };
   }
   throw new Error('the replay state kept changing under the write');
 }
@@ -355,14 +387,30 @@ export const REPLAY_RUNNING_STALE_MS = 15 * 60_000;
  */
 export async function markReplayRunning(
   instance: string,
-): Promise<number | undefined> {
+): Promise<{ at: number; previous: unknown; written: string } | undefined> {
   await ensureSessionClock();
   const at = sessionNow();
   const result = await writeReplayState(
     { state: 'running', at, instance },
     (stored) => stored?.state !== 'running' || stored.at < at,
   );
-  return result.wrote ? at : undefined;
+  return result.wrote
+    ? { at, previous: result.previous, written: result.written }
+    : undefined;
+}
+
+/**
+ * Puts `previous` back over `written`, only while the stored value is still exactly `written` (a state a later process wrote is
+ * never replaced). Answers whether it did.
+ */
+export async function restoreReplayState(
+  written: string,
+  previous: string,
+): Promise<boolean> {
+  const write = writer ?? defaultWriter;
+  const read = reader ?? defaultReader;
+  if ((await read(REPLAY_STATE_KEY)) !== written) return false;
+  return (await write(REPLAY_STATE_KEY, previous, written)) !== false;
 }
 
 export type ReplayDoneResult = 'written' | 'already-done' | 'later-running';

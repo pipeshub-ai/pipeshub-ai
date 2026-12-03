@@ -18,7 +18,7 @@ type Lifetime = NonNullable<jwt.SignOptions['expiresIn']>;
 
 /** Whether text is written like a lifetime the token library reads ("720h", "30d", "2 hours", "3600000"). */
 const isLifetime = (text: string): text is Lifetime & string =>
-  /^\d+(\.\d+)?\s*[a-z]*$/i.test(text.trim());
+  /^(?:\d+(?:\.\d+)?|\.\d+)\s*[a-z]*$/i.test(text.trim());
 
 /**
  * How long a refresh token lives, in milliseconds: `REFRESH_TOKEN_EXPIRY` read the way token signing reads it (a probe token is

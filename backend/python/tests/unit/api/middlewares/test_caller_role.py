@@ -331,23 +331,34 @@ class TestCallerRoleCache:
         cache = CallerRoleCache(ttl_seconds=30.0, max_entries=10)
         await cache.get("other", AsyncMock(return_value=_LIVE))
         release = asyncio.Event()
+        started = asyncio.Event()
         calls = 0
 
         async def slow() -> CallerRole:
             nonlocal calls
             calls += 1
+            started.set()
             await release.wait()
             return _LIVE
 
+        fallback = AsyncMock(return_value=_ENDED)  # a second lookup would answer differently
         first = asyncio.ensure_future(cache.get("tok", slow))
-        await asyncio.sleep(0)
-        cache.drop_answers()
-        second = asyncio.ensure_future(cache.get("tok", slow))
-        await asyncio.sleep(0)
-        release.set()
+        second: asyncio.Future[CallerRole] | None = None
+        try:
+            await started.wait()  # the first lookup is in flight
+            cache.drop_answers()
+            second = asyncio.ensure_future(cache.get("tok", fallback))
+            # The second caller has joined once it is waiting and has not started a lookup of its own.
+            await asyncio.wait({second}, timeout=0.05)
+            assert not second.done()
+            fallback.assert_not_awaited()
+        finally:
+            release.set()
         assert await first == _LIVE
+        assert second is not None
         assert await second == _LIVE
         assert calls == 1
+        fallback.assert_not_awaited()
         again = AsyncMock(return_value=_ENDED)
         assert await cache.get("other", again) == _ENDED  # the remembered answer was dropped
         again.assert_awaited_once()

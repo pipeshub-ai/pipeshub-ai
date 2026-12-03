@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import os
 from collections.abc import Callable, Coroutine, Iterable, Mapping
 from dataclasses import dataclass
@@ -474,13 +475,23 @@ SESSION_ENDED_READ_TIMEOUT_SECONDS = 1.5
 REPLAY_STATE_KEY = f"{SESSION_ENDED_PREFIX}_replay"
 
 
+def _is_finite_json_number(value: object) -> bool:
+    """A JSON number that is finite, as Node reads the time of the replay state (a string, a boolean or an infinity is not one)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
 def _replay_state(value: object) -> str | None:
     if isinstance(value, str):
         try:
             value = json.loads(value)
         except ValueError:
             return None
-    if isinstance(value, dict) and _epoch_ms(value.get("at")) is not None:
+    if isinstance(value, dict) and _is_finite_json_number(value.get("at")):
         state = value.get("state")
         if state in ("running", "done"):
             return state

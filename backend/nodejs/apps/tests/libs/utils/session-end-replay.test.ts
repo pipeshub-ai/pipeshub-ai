@@ -26,6 +26,7 @@ import {
 } from '../../../src/libs/utils/session-ended-marker';
 import { setSessionClockSource } from '../../../src/libs/utils/session-clock';
 import { Logger } from '../../../src/libs/services/logger.service';
+import { assertNotLogged } from '../../helpers/mock-logger';
 import {
   type ReplayDeps,
   announceSessionEndReplay,
@@ -35,6 +36,7 @@ import {
   replayWindowMs,
   resetSessionEndReplay,
   stopSessionEndReplay,
+  withdrawSessionEndReplayAnnouncement,
   startSessionEndReplay,
 } from '../../../src/libs/utils/session-end-replay';
 
@@ -411,8 +413,12 @@ describe('session-end records rewritten at start-up', () => {
       .getCalls()
       .find((c) => c.args[0] === 'session_end_replay.org_failed');
     expect(line?.args[1]).to.deep.equal({ error_type: 'RangeError' });
-    expect(JSON.stringify(error.args)).to.not.contain('example.com');
-    expect(JSON.stringify(error.args)).to.not.contain(A);
+    assertNotLogged(
+      { error },
+      `boom for ${A} user@example.com`,
+      'user@example.com',
+      A,
+    );
     error.restore();
 
     const failing: ReplayDeps = {
@@ -625,10 +631,26 @@ describe('session-end records rewritten at start-up', () => {
     });
 
     it('waits no longer than its bound for a store that does not answer, and never throws', async () => {
-      setSessionEndedReader(() => new Promise(() => undefined));
-      const began = Date.now();
-      await announceSessionEndReplay({ windowMs: WINDOW, timeoutMs: 30 });
-      expect(Date.now() - began).to.be.lessThan(1_000);
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        setSessionEndedReader(() => new Promise(() => undefined));
+        let settled = false;
+        const announcing = announceSessionEndReplay({
+          windowMs: WINDOW,
+          timeoutMs: 30,
+        }).then(() => {
+          settled = true;
+        });
+        await clock.tickAsync(29);
+        expect(settled, 'still waiting before its bound').to.equal(false);
+        await clock.tickAsync(1);
+        await announcing;
+        expect(settled).to.equal(true);
+      } finally {
+        clock.restore();
+      }
     });
 
     it('logs the error type only when the write fails, and lets start-up go on', async () => {
@@ -641,7 +663,11 @@ describe('session-end records rewritten at start-up', () => {
         .getCalls()
         .find((c) => c.args[0] === 'session_end_replay.announce_failed');
       expect(line?.args[1]).to.deep.equal({ error_type: 'RangeError' });
-      expect(JSON.stringify(error.args)).to.not.contain('example.com');
+      assertNotLogged(
+        { error },
+        'secret@example.com',
+        'store said secret@example.com',
+      );
       error.restore();
     });
 
@@ -1013,6 +1039,114 @@ describe('session-end records rewritten at start-up', () => {
       expect(defaultReplayDeps().erased).to.equal(erasedByNow);
     });
 
+    it('a late announcement waits for the one under way and never puts running over a done', async () => {
+      let release: () => void = () => undefined;
+      let slow = true;
+      const stored = new Map<string, string>();
+      setSessionEndedReader(async (k) => stored.get(k) ?? null);
+      setSessionEndedWriter(async (k, v, expected) => {
+        if (slow) {
+          slow = false;
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+        if ((stored.get(k) ?? null) !== expected) return false;
+        stored.set(k, v);
+        return true;
+      });
+      const before = announceSessionEndReplay({
+        windowMs: WINDOW,
+        timeoutMs: 20,
+      });
+      await before; // returned at its bound; the write is still under way
+      const run = startSessionEndReplay({
+        windowMs: WINDOW,
+        deps: orgsDeps(),
+        pollMs: 5,
+        recheckMs: 5,
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(
+        stored.has(REPLAY_STATE_KEY),
+        'nothing written while the first write is under way',
+      ).to.equal(false);
+      release();
+      await run;
+      expect(parseReplayState(stored.get(REPLAY_STATE_KEY))?.state).to.equal(
+        'done',
+      );
+    });
+
+    it('puts the earlier state back when the start fails, only while the stored state is still its own', async () => {
+      const earlier = JSON.stringify({
+        state: 'done',
+        at: T - 1_000,
+        instance: 'other',
+      });
+      setSessionEndedReader(async (k) => store.get(k) ?? null);
+      setSessionEndedWriter(async (k, v, expected) => {
+        if ((store.get(k) ?? null) !== expected) return false;
+        store.set(k, v);
+        return true;
+      });
+      store.set(REPLAY_STATE_KEY, earlier);
+      await announceSessionEndReplay({ windowMs: WINDOW });
+      expect(state()?.state).to.equal('running');
+      await withdrawSessionEndReplayAnnouncement();
+      expect(store.get(REPLAY_STATE_KEY)).to.equal(earlier);
+
+      // a later start replaced it: left alone
+      resetSessionEndReplay();
+      await announceSessionEndReplay({ windowMs: WINDOW });
+      const later = JSON.stringify({
+        state: 'running',
+        at: T + 60_000,
+        instance: 'later',
+      });
+      store.set(REPLAY_STATE_KEY, later);
+      await withdrawSessionEndReplayAnnouncement();
+      expect(store.get(REPLAY_STATE_KEY)).to.equal(later);
+    });
+
+    it('starts no further page or write once it is stopped while a page is being read', async () => {
+      let release: () => void = () => undefined;
+      let pages = 0;
+      const base = fakes({
+        orgs: [{ orgId: A, removedAt: null }],
+        activities: {
+          [A]: [
+            {
+              userId: U1,
+              activityType: 'LOGOUT',
+              createdAt: new Date(T - 1_000),
+            },
+          ],
+        },
+      });
+      const deps: ReplayDeps = {
+        ...base,
+        activities: {
+          listSessionEndingPage: async (...args) => {
+            pages++;
+            await new Promise<void>((resolve) => {
+              release = resolve;
+            });
+            return base.activities.listSessionEndingPage(...args);
+          },
+        },
+      };
+      const pass = replaySessionEnds(WINDOW, deps);
+      for (let i = 0; i < 200 && pages === 0; i++)
+        await new Promise((r) => setTimeout(r, 5));
+      stopSessionEndReplay();
+      release();
+      const result = await pass;
+      expect(result.complete).to.equal(false);
+      expect(pages).to.equal(1);
+      expect(keys()).to.deep.equal([]);
+    });
+
     it('writes no renewal once the run has finished or given up', async () => {
       let tick = T;
       setSessionClockSource(async () => (tick += 1_000));
@@ -1153,6 +1287,8 @@ describe('session-end records rewritten at start-up', () => {
         setSessionEndedWriter(async (key, value, expected) => {
           if (first) {
             first = false;
+            // the condition sent is the value that was read
+            expect(expected).to.equal(store.get(key));
             set({ state: 'running', at: T + 9_000, instance: 'raced' });
             return false;
           }
@@ -1201,6 +1337,8 @@ describe('session-end records rewritten at start-up', () => {
         expect(replayWindowMs({})).to.equal(48 * HOUR);
         process.env.REFRESH_TOKEN_EXPIRY = '7d';
         expect(replayWindowMs({})).to.equal(168 * HOUR);
+        process.env.REFRESH_TOKEN_EXPIRY = '.1y';
+        expect(replayWindowMs({})).to.equal(877 * HOUR);
         process.env.REFRESH_TOKEN_EXPIRY = 'not a duration';
         expect(replayWindowMs({})).to.equal(720 * HOUR);
         delete process.env.REFRESH_TOKEN_EXPIRY;

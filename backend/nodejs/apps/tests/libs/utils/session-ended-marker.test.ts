@@ -16,6 +16,7 @@ import {
   setSessionEndedReader,
   setSessionEndedWriter,
   clearStrandedSessionEnds,
+  setHeldRecordGuard,
   retryStrandedSessionEnds,
   strandedCount,
   unsettledCount,
@@ -193,6 +194,59 @@ describe('the session end the Python services read', () => {
         expect(JSON.parse(stored.get(key) as string).at).to.equal(first)
       } finally {
         error.restore()
+      }
+    })
+
+    it('drops a held record whose organisation has been erased, and keeps retrying the others', async () => {
+      let up = false
+      const stored = new Map<string, string>()
+      setSessionEndedReader(async (key) => {
+        if (!up) throw new Error('store down')
+        return stored.get(key) ?? null
+      })
+      setSessionEndedWriter(async (key, v) => {
+        if (!up) throw new Error('store down')
+        stored.set(key, v)
+        return true
+      })
+      const gone = new mongoose.Types.ObjectId()
+      await markSessionEndingActivities([
+        { orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT },
+        { orgId: gone, userId: USER, activityType: userActivitiesType.LOGOUT },
+      ])
+      expect(strandedCount()).to.equal(2)
+      up = true
+      setHeldRecordGuard(async (orgId) => orgId === String(gone))
+      try {
+        expect(await retryStrandedSessionEnds()).to.equal(0)
+        expect([...stored.keys()]).to.deep.equal([`${SESSION_ENDED_PREFIX}${ORG}/${USER}`])
+      } finally {
+        setHeldRecordGuard()
+      }
+    })
+
+    it('keeps a held record when it cannot be learned whether its organisation was erased', async () => {
+      const stored = new Map<string, string>()
+      let up = false
+      setSessionEndedReader(async (key) => {
+        if (!up) throw new Error('store down')
+        return stored.get(key) ?? null
+      })
+      setSessionEndedWriter(async (key, v) => {
+        if (!up) throw new Error('store down')
+        stored.set(key, v)
+        return true
+      })
+      await markSessionEndingActivities([{ orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT }])
+      up = true
+      setHeldRecordGuard(async () => {
+        throw new Error('unknown')
+      })
+      try {
+        expect(await retryStrandedSessionEnds()).to.equal(1)
+        expect(stored.size).to.equal(0)
+      } finally {
+        setHeldRecordGuard()
       }
     })
 

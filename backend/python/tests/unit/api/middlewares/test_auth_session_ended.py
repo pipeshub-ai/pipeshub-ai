@@ -199,9 +199,11 @@ async def test_while_the_records_are_not_complete_node_is_asked_and_its_refusal_
 
 
 @pytest.mark.parametrize("state", [None, REPLAY_RUNNING, "", "soon", "{not json", True, [], {"state": "done"},
-                                   {"state": "finished", "at": 1}, {"state": "done", "at": "soon"}, {"at": 1}],
+                                   {"state": "finished", "at": 1}, {"state": "done", "at": "soon"}, {"at": 1},
+                                   {"state": "done", "at": "1"}, {"state": "done", "at": True},
+                                   {"state": "done", "at": 10**400}, '{"state": "done", "at": 1e400}'],
                          ids=["missing", "running", "empty", "text", "unparsable", "bool", "list", "no-time", "other-state",
-                              "bad-time", "no-state"])
+                              "bad-time", "no-state", "time-as-text", "time-as-bool", "time-too-large", "time-infinite"])
 async def test_a_state_other_than_done_means_node_is_asked_each_time(state: object, _node: AsyncMock) -> None:
     store = _Store({REPLAY_STATE_KEY: state})
     token = _token()
@@ -268,8 +270,12 @@ async def test_a_state_read_that_fails_leaves_lookups_in_flight_alone(_node: Asy
     await started.wait()
     assert (await _refused(_token(userId="u2"), _Store(fail=True))).reason == "unconfirmed"
     second = asyncio.ensure_future(authMiddleware(_request(token, _Store())))
-    await asyncio.sleep(0)
-    release.set()
+    try:
+        # the second request is waiting on the lookup in flight (it cannot finish before the release)
+        await asyncio.wait({second}, timeout=0.05)
+        assert not second.done()
+    finally:
+        release.set()
     await asyncio.gather(first, second)
     assert _node.await_count == 1, "the second request joined the lookup that was in flight"
 

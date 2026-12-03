@@ -16,9 +16,12 @@ import { Logger } from './libs/services/logger.service';
 import { useRateLimitCache } from './libs/middlewares/shared-rate-limit-store';
 import { ICacheService } from './libs/services/cache/cacheService.interface';
 import { ensureSessionClock } from './libs/utils/session-clock';
+import { setHeldRecordGuard } from './libs/utils/session-ended-marker';
 import {
   announceSessionEndReplay,
   stopSessionEndReplay,
+  withdrawSessionEndReplayAnnouncement,
+  erasedByNow,
   startSessionEndReplay,
 } from './libs/utils/session-end-replay';
 import { createHealthRouter } from './modules/tokens_manager/routes/health.routes';
@@ -1323,6 +1326,8 @@ export class Application {
       // cannot be read yet, the server still starts; starting or ending a session answers 503 until a read succeeds.
       await ensureSessionClock().catch(() => undefined);
       // Before the server listens: records that the session-end records are being rewritten (the wait is bounded, and a failure never stops start-up).
+      // A record held for retry is dropped, not written, once its organisation has been erased.
+      setHeldRecordGuard(erasedByNow);
       await announceSessionEndReplay();
       await new Promise<void>((resolve, reject) => {
         // listen reports a bind failure (port in use, address not available) as an 'error' event, not a throw.
@@ -1340,6 +1345,10 @@ export class Application {
         const host = process.env.PIPESHUB_BIND_HOST?.trim();
         if (host) this.server.listen(this.port, host, onListening);
         else this.server.listen(this.port, onListening);
+      }).catch(async (error: unknown) => {
+        // No replay will follow: the state this start announced is put back unless a later start has replaced it.
+        await withdrawSessionEndReplayAnnouncement();
+        throw error;
       });
       // Not awaited: the session-end records are rewritten from the stored rows in the background, and a failure there never stops start-up.
       void startSessionEndReplay();

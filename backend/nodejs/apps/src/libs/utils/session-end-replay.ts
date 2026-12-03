@@ -21,6 +21,7 @@ import {
   markReplayDone,
   markReplayOff,
   markReplayRunning,
+  restoreReplayState,
   orgSessionEndedKey,
   replaySessionEnd,
   sessionEndStoreReady,
@@ -103,6 +104,7 @@ async function writeAll(
   items: ReadonlyArray<{ key: string; at: number; type: string }>,
 ): Promise<boolean> {
   for (let i = 0; i < items.length; i += WRITE_CHUNK) {
+    if (stopped) return false;
     await Promise.all(
       items
         .slice(i, i + WRITE_CHUNK)
@@ -124,6 +126,7 @@ async function replayOrg(
   if (removedAt !== null) {
     // An erase that ran since the list was read has removed this organisation's records: none is written back.
     if (deps.erased !== undefined && (await deps.erased(orgId))) return true;
+    if (stopped) return false;
     // Everyone's sessions in a removed organisation ended with it.
     count(1);
     return writeAll([
@@ -141,6 +144,7 @@ async function replayOrg(
       after,
       PAGE,
     );
+    if (stopped) return false;
     const items = page.rows.flatMap((r) =>
       ID.test(r.userId) && r.createdAt instanceof Date
         ? [
@@ -164,6 +168,7 @@ async function replayOrg(
       after,
       PAGE,
     );
+    if (stopped) return false;
     const items = page.rows.flatMap((r) =>
       ID.test(r.id) && r.removedAt instanceof Date
         ? [
@@ -253,13 +258,21 @@ let started = false;
 /** Names this process in the replay state. */
 const instance = randomBytes(8).toString('hex');
 /** The time this process's `running` was written (undefined until it is), and whether a `done` stands for a switched-off rewrite. */
-let announced: { running?: number; offDone?: boolean } = {};
+let announced: {
+  running?: number;
+  offDone?: boolean;
+  /** What this process wrote, and what was there before, so a start that fails can put the earlier state back. */
+  ours?: { written: string; previous: unknown };
+} = {};
+/** The announcement under way, so a second one waits for it instead of racing it. */
+let announcing: Promise<void> | undefined;
 
 /** Lets a test start the replay again. */
 export const resetSessionEndReplay = (): void => {
   started = false;
   stopped = false;
   announced = {};
+  announcing = undefined;
   setSessionEndRetriesStopped(false);
 };
 
@@ -304,7 +317,22 @@ export function stopSessionEndReplay(): void {
 }
 
 /** Writes this process's state once the store can be written: `running`, or `done` when the rewrite is switched off. */
-async function writeAnnouncement(windowMs: number): Promise<void> {
+function writeAnnouncement(windowMs: number): Promise<void> {
+  // One at a time: a later call waits for the one under way, then finds its result (a late `running` never lands over a `done`).
+  const earlier = announcing;
+  const run = (async (): Promise<void> => {
+    if (earlier !== undefined) await earlier.catch(() => undefined);
+    await announceOnce(windowMs);
+  })();
+  announcing = run;
+  const clear = (): void => {
+    if (announcing === run) announcing = undefined;
+  };
+  run.then(clear, clear);
+  return run;
+}
+
+async function announceOnce(windowMs: number): Promise<void> {
   if (windowMs === 0) {
     if (announced.offDone === true) return;
     await ensureSessionClock();
@@ -313,7 +341,29 @@ async function writeAnnouncement(windowMs: number): Promise<void> {
     return;
   }
   if (announced.running !== undefined) return;
-  announced.running = (await markReplayRunning(instance)) ?? 0;
+  const marked = await markReplayRunning(instance);
+  announced.running = marked?.at ?? 0;
+  if (marked !== undefined) {
+    announced.ours = { written: marked.written, previous: marked.previous };
+  }
+}
+
+/**
+ * For a start that fails before the replay begins (the listener could not bind): puts back the state that was there before this
+ * process announced, and only while the stored state is still exactly what this process wrote. Never throws.
+ */
+export async function withdrawSessionEndReplayAnnouncement(): Promise<void> {
+  try {
+    if (announcing !== undefined) await announcing.catch(() => undefined);
+    const ours = announced.ours;
+    if (ours === undefined || typeof ours.previous !== 'string') return;
+    await restoreReplayState(ours.written, ours.previous);
+    announced = {};
+  } catch (error) {
+    logger().error('session_end_replay.withdraw_failed', {
+      error_type: errorType(error),
+    });
+  }
 }
 
 /**
