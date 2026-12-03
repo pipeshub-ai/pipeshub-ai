@@ -1388,6 +1388,24 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.getCitations([id], org)).map((x) => x._id)).to.deep.equal([id]);
     });
 
+    it('createCitations refuses a citation without a record id, or with a named id that is not an id', async () => {
+      const org = fx.newId();
+      const meta = { orgId: org, mimeType: 'm', recordName: 'n', origin: 'o' };
+      const refused = async (work: () => Promise<unknown>): Promise<boolean> => {
+        try {
+          await work();
+          return false;
+        } catch {
+          return true;
+        }
+      };
+      expect(await refused(() => repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: meta }])), 'no record id').to.equal(true);
+      expect(
+        await refused(() => repo.createCitations([{ id: 'not-an-id', content: 'c', chunkIndex: 0, citationType: 't', metadata: { ...meta, recordId: 'r1' } }])),
+        'a named id that is not an id',
+      ).to.equal(true);
+    });
+
     it('createCitations keeps a live source\'s kind and id, an explicit null box, and drops unknown metadata', async () => {
       const org = fx.newId(), id = fx.newId();
       const meta = { orgId: org, recordId: 'r1', mimeType: 'm', recordName: 'n', origin: 'o', sourceKind: 'live', externalRecordId: 'file-1', bounding_box: null, virtualRecordId: 'vr' };
