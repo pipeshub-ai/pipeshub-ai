@@ -194,10 +194,10 @@ export interface ConversationChatSessions {
   coding_engine_pin: string | null;
   repository: unknown;
   harness_seen: unknown;
-  rev: Generated<number>;
-  failed_run_by: string | null;
   deleted_at: string | null;
   access_revoked_at: string | null;
+  rev: Generated<number>;
+  failed_run_by: string | null;
 }
 
 export interface ConversationCitations {
