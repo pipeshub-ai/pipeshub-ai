@@ -71,10 +71,10 @@ describe('rotate credentials dialog', () => {
 
   it('shows the server message for any other refusal', async () => {
     api.rotateConnectionCredentials.mockRejectedValue(
-      http400({ status: 'error', message: 'This API key does not have access to the selected model.' }),
+      http400({ status: 'error', message: 'Incorrect API key provided' }),
     );
     await rotate();
-    expect(await screen.findByText('This API key does not have access to the selected model.')).toBeTruthy();
+    expect(await screen.findByText('Incorrect API key provided')).toBeTruthy();
   });
 
   it('shows a provider refusal without the key fragment it echoed', async () => {
