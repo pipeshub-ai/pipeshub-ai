@@ -394,11 +394,12 @@ workflow*, and (where the workflow has a push trigger) on every push to `main`.
 | `ci:security` | CodeQL |
 | (only `ci:full`) | Graph explorer tests |
 
-Adding a label starts its workflows on the current commit, and a push re-runs them while a label that starts
-them is still on the pull request. Where CI removes the label once its run starts, add it again to re-run.
-The workflows' own labels still start them too (`harness-fault`; `it-all`, `it-arango`, `it-neo4j`,
-`it-both` and `it-parallel` on the integration tests). Other labels do not re-run anything and do not cancel a
-running suite. Add the label that matches what you changed, or `ci:full` for a
+Adding a label starts its workflows once, on the current commit, and CI then removes the label
+(`ci-labels-one-shot.yml`): a push does not re-run them, so add the label again to re-run. The workflows' own
+labels still start them too, and are removed the same way (`harness-fault`; `it-all`, `it-arango`, `it-neo4j`,
+`it-both` and `it-parallel` on the integration tests: add `it-arango` again to re-run on ArangoDB). Removing a label starts nothing (`skip-it` included: it holds back the runs that start while it is
+on). Other labels do not re-run anything and do not cancel a running suite. On a pull request from a fork the
+labels stay on, and a push re-runs what they start there. Add the label that matches what you changed, or `ci:full` for a
 change that crosses areas, before asking for a merge. A maintainer adds labels on pull requests from forks.
 On a pull request from a fork a label does not start the full integration suite, which needs repository
 secrets: it still runs only the helper tests, and a maintainer runs the suite on the reviewed commit with

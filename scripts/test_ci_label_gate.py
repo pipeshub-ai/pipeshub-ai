@@ -6,6 +6,10 @@ re-run it), or, on a push, the pull request must already carry one. A skipped jo
 so a required check never waits. The workflow keeps a schedule and *Run workflow*, so main is
 still covered.
 
+The labels are one-shot: ci-labels-one-shot.yml removes a start label as soon as it fires, so on a
+pull request from this repository a push re-runs nothing (a fork's labels stay on). No gated workflow
+starts on `unlabeled`, so that removal never starts or cancels a run.
+
 Run: python3 -m unittest discover -s scripts -p 'test_ci_label_gate.py'  (needs PyYAML)
 """
 
@@ -59,11 +63,21 @@ LABEL_EVENTS = "github.event.action != 'labeled' && github.event.action != 'unla
 _PR_CHECK = "github.event_name != 'pull_request'"
 # A hand-written workflow whose labels are removed once they fire, so it starts on `labeled` only.
 ONE_SHOT = "# ci: labels are one-shot here"
+# The workflow that removes a start label once it fires.
+ONE_SHOT_WORKFLOW = WORKFLOWS / "ci-labels-one-shot.yml"
 _GROUP = re.compile(r"[A-Za-z0-9_.-]+-\$\{\{ (.*) \}\}")
 _ALLOWED = re.compile(r"github\.event\.action == 'labeled' && contains\(fromJSON\('(\[[^\]]*\])'\), github\.event\.label\.name\)")
 _ACTED_ON = re.compile(r"github\.event\.action != 'unlabeled' \|\| contains\(fromJSON\('(\[[^\]]*\])'\), github\.event\.label\.name\)")
 # A label the workflow's own conditions read, outside the gate (for example integration-tests' it-arango).
 _READS = re.compile(r"(?:labels\.\*\.name, |label\.name == )'([^']+)'")
+# A label read only to hold a job back (integration-tests' skip-it).
+_STOPS = re.compile(r"!contains\(github\.event\.pull_request\.labels\.\*\.name, '([^']+)'\)")
+
+
+def _stop_only(text: str) -> set[str]:
+    """Labels every read of which is `!contains(...)`: they can hold a job back, never start one."""
+    stops, reads = _STOPS.findall(text), _READS.findall(text)
+    return {label for label in set(stops) if stops.count(label) == reads.count(label)}
 
 
 def _arr(labels: list[str]) -> str:
@@ -78,7 +92,8 @@ def gate_terms(allowed: list[str], acted_on: list[str]) -> list[str]:
     """The pull request terms of the gate, as written in every heavy job.
 
     `allowed` start the job (just added, or already on the pull request); `acted_on` adds the labels whose
-    removal re-runs it (allowed plus, say, skip-it). Only the label just added or removed counts on a
+    removal re-runs it. No gated workflow here starts on `unlabeled` (labels are one-shot), so it is `allowed`;
+    a generated copy may still use more. Only the label just added or removed counts on a
     label event, so an unrelated label re-runs nothing, and a removed label is never an opt-in: removal
     re-runs only while an allowed label is still on the pull request.
     """
@@ -161,6 +176,10 @@ def gate_problems(name: str, text: str, area: str | None = None) -> list[str]:
     # (removed once they fire) or it is a generated copy whose generator chooses its events.
     if "synchronize" not in types and not generated and ONE_SHOT not in text:
         problems.append(f"{name}: pull_request types must include synchronize, so a push re-runs a labelled pull request")
+    # CI removes a start label once it fires (ONE_SHOT_WORKFLOW): a workflow starting on that removal would
+    # cancel the run the label had just started.
+    if "unlabeled" in types and not generated:
+        problems.append(f"{name}: pull_request types must not include unlabeled: removing a fired label would cancel its run")
     problems += [
         f"{name}: no {trigger} trigger, so main is not covered without a label"
         for trigger in ("schedule", "workflow_dispatch") if trigger not in on
@@ -196,15 +215,22 @@ def gate_problems(name: str, text: str, area: str | None = None) -> list[str]:
         if not gate_is_mandatory(cond, allowed, acted_on):
             problems.append(f"{name}:{job_id}: the condition can run the job without the gate (it must be the gate, or the gate && more)")
         # Each job against its own lists: a label it reads must start it, or be one whose removal re-runs it
-        # (removal-only, like skip-it, never an opt-in).
-        reads = {label for label in _READS.findall(json.dumps(job)) if not label.startswith("ci:")}
+        # (removal-only, never an opt-in), or, where nothing starts on a removal, one that only holds the job
+        # back (skip-it): adding it starts nothing, and removing it waits for the next start label.
+        job_text = json.dumps(job)
+        reads = {label for label in _READS.findall(job_text) if not label.startswith("ci:")}
+        if "unlabeled" not in types:
+            reads -= _stop_only(job_text)
         unread_here = sorted(reads - set(acted_on))
         if unread_here:
             problems.append(f"{name}:{job_id}: labels this job reads are not in its own gate: {unread_here}")
     if not allowed:
         problems.append(f"{name}: no job carries the ci: label gate")
         return problems
-    unread = sorted({label for label in _READS.findall(text) if not label.startswith("ci:")} - set(union_acted))
+    unread = {label for label in _READS.findall(text) if not label.startswith("ci:")} - set(union_acted)
+    if "unlabeled" not in types:
+        unread -= _stop_only(text)
+    unread = sorted(unread)
     # A generated copy may add a start label of its own for its other jobs; its generator's tests cover that.
     if unread and not generated:
         problems.append(f"{name}: labels its jobs read are not in the gate, so adding or removing them skips the run: {unread}")
@@ -379,7 +405,7 @@ class CiLabelGateTest(unittest.TestCase):
 
     def _workflow(
         self, jobs: dict[str, list[str] | None], acted_on: list[str] | None = None, *,
-        types: str = "[opened, synchronize, reopened, labeled, unlabeled]", name: str = "x", group: bool = True,
+        types: str = "[opened, synchronize, reopened, labeled]", name: str = "x", group: bool = True,
     ) -> str:
         text = (
             f"name: {name}\non:\n  pull_request:\n    types: {types}\n  schedule:\n    - cron: '0 1 * * *'\n  workflow_dispatch:\n"
@@ -436,9 +462,31 @@ class CiLabelGateTest(unittest.TestCase):
     def test_a_removal_aware_gate_needs_the_unlabeled_trigger(self) -> None:
         jobs = {"a": ["ci:full", "ci:db"]}
         acted_on = ["ci:full", "ci:db", "skip-x"]
-        self.assertEqual(gate_problems("x.yml", self._workflow(jobs, acted_on)), [])
-        labeled_only = self._workflow(jobs, acted_on, types="[labeled]")
+        labeled_only = self._workflow(jobs, acted_on, types="[opened, synchronize, reopened, labeled]")
         self.assertTrue(any("must include unlabeled" in p for p in gate_problems("x.yml", labeled_only)))
+
+    def test_no_gated_workflow_starts_on_a_removed_label(self) -> None:
+        # CI removes a start label once it fires; a run on that removal would cancel the label's run.
+        jobs = {"a": ["ci:full", "ci:db"]}
+        self.assertEqual(gate_problems("x.yml", self._workflow(jobs)), [])
+        removal = self._workflow(jobs, types="[opened, synchronize, reopened, labeled, unlabeled]")
+        self.assertTrue(any("must not include unlabeled" in p for p in gate_problems("x.yml", removal)))
+
+    def test_ci_removes_every_label_that_starts_a_heavy_suite(self) -> None:
+        workflow = yaml.safe_load(ONE_SHOT_WORKFLOW.read_text(encoding="utf-8"))
+        self.assertEqual(workflow[True]["pull_request"]["types"], ["labeled"])
+        cond = " ".join(str(workflow["jobs"]["remove"]["if"]).split())
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository && (", cond)
+        self.assertIn("startsWith(github.event.label.name, 'ci:')", cond)
+        own = re.search(r"contains\(fromJSON\('(\[[^\]]*\])'\), github\.event\.label\.name\)", cond)
+        self.assertIsNotNone(own, "ci-labels-one-shot.yml lists no workflow's own start labels")
+        starts: set[str] = set()
+        for name in HEAVY:
+            path = WORKFLOWS / name
+            if path.exists():
+                starts.update(*(json.loads(m) for m in _ALLOWED.findall(" ".join(path.read_text(encoding="utf-8").split()))))
+        self.assertTrue({"ci:full", "it-arango"} <= starts)
+        self.assertEqual(set(json.loads(own.group(1))), {label for label in starts if not label.startswith("ci:")})
 
     def test_a_condition_that_bypasses_the_gate_is_caught(self) -> None:
         good = self._workflow({"a": ["ci:full", "ci:db"]})
@@ -507,11 +555,14 @@ class CiLabelGateTest(unittest.TestCase):
             "  b:\n", "    env:\n      WIDE: ${{ contains(github.event.pull_request.labels.*.name, 'db-wide') }}\n  b:\n", 1
         )
         self.assertIn("x.yml:a: labels this job reads are not in its own gate: ['db-wide']", gate_problems("x.yml", text))
-        # A removal-only label (re-runs on removal, never an opt-in) may be read: skip-it in integration-tests.
-        skip = self._workflow({"a": ["ci:full", "ci:db"]}, acted_on=["skip-x"]).replace(
-            "jobs:\n  a:\n", "jobs:\n  a:\n    env:\n      SKIP: ${{ contains(github.event.pull_request.labels.*.name, 'skip-x') }}\n", 1
+        # A label read only to hold the job back may be read: skip-it in integration-tests.
+        skip = self._workflow({"a": ["ci:full", "ci:db"]}).replace(
+            "jobs:\n  a:\n", "jobs:\n  a:\n    env:\n      SKIP: ${{ !contains(github.event.pull_request.labels.*.name, 'skip-x') }}\n", 1
         )
-        self.assertFalse(any("skip-x" in p for p in gate_problems("x.yml", skip)))
+        self.assertEqual(gate_problems("x.yml", skip), [])
+        # Read any other way, it is a label the job acts on, so it must be in the gate.
+        read = skip.replace("!contains(github.event.pull_request.labels.*.name, 'skip-x')", "contains(github.event.pull_request.labels.*.name, 'skip-x')")
+        self.assertIn("x.yml:a: labels this job reads are not in its own gate: ['skip-x']", gate_problems("x.yml", read))
 
     def test_a_label_the_jobs_read_must_be_in_the_gate(self) -> None:
         text = self._workflow({"a": ["ci:full", "ci:db"]}) + (
