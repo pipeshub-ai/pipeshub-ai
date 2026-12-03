@@ -28,7 +28,7 @@ from app.utils.user_errors import (
     unsupported_file_type,
 )
 
-__all__ = ["CodeFilePlan", "CodeFileRoute", "SkipCause", "has_grammar", "name_skip", "plan_code_file", "repository_skip", "repository_text_skip", "skipped_by_name"]
+__all__ = ["CodeFilePlan", "CodeFileRoute", "SkipCause", "has_grammar", "name_skip", "plan_reads_as_lines", "plan_code_file", "repository_skip", "repository_text_skip", "skipped_by_name"]
 
 
 class CodeFileRoute(str, Enum):
@@ -182,6 +182,17 @@ def has_grammar(record_name: str | None, *extensions: str | None) -> bool:
     """
     candidates = (_extension(record_name), *(_declared_extension(e) for e in extensions))
     return any(ext and config_for_extension(ext) is not None for ext in candidates)
+
+
+def plan_reads_as_lines(record_name: str | None, *extensions: str | None) -> bool:
+    """Whether the code route reads a repository file of this name as data or text (its lines), not as code.
+
+    It asks the planner itself, so a language with a grammar, one read as line spans, or any the registry adds later is code
+    here exactly when the code route says so.
+    """
+    declared = next((e for e in extensions if e), None)
+    plan = plan_code_file(record_name or "", None, declared, b"x\n", repository_file=True)
+    return plan.route in (CodeFileRoute.STRUCTURED, CodeFileRoute.TEXT)
 
 
 def repository_skip(record_name: str | None, file_path: str | None, content: bytes) -> CodeFilePlan | None:
