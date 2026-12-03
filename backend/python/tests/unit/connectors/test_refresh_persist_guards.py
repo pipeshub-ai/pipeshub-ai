@@ -123,7 +123,9 @@ def _provider() -> Any:  # noqa: ANN401
 
 
 async def _refresh_connector(store: _Store) -> OAuthToken:
-    service = TokenRefreshService(store, MagicMock())
+    graph = MagicMock()
+    graph.get_document = AsyncMock(return_value={"_key": "c1"})  # a live connector: the save refuses a deleted one
+    service = TokenRefreshService(store, graph)
     with patch.object(TokenRefreshService, "_build_complete_oauth_config", AsyncMock(return_value={})), \
          patch.object(token_refresh_service, "carry_oauth_url_settings"), \
          patch.object(token_refresh_service, "pin_oauth_urls"), \

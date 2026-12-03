@@ -2800,6 +2800,7 @@ class TestDeleteConnectorInstance:
         graph_provider = AsyncMock()
         graph_provider.batch_upsert_nodes = AsyncMock()
         graph_provider.check_connector_in_use = AsyncMock(return_value=[])
+        graph_provider.update_nodes_if = AsyncMock(return_value=["c1"])
         producer = req.app.container.messaging_producer
         producer.send_message = AsyncMock()
 
@@ -2845,6 +2846,7 @@ class TestDeleteConnectorInstance:
         graph_provider = AsyncMock()
         graph_provider.batch_upsert_nodes = AsyncMock()
         graph_provider.check_connector_in_use = AsyncMock(return_value=[])
+        graph_provider.update_nodes_if = AsyncMock(return_value=["c1"])
         req.app.container.messaging_producer.send_message = AsyncMock()
 
         with _patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock), \

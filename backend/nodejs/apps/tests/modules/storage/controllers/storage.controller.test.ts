@@ -563,23 +563,30 @@ describe('StorageController', () => {
       ])
     })
 
-    it('still removes the rows when one tagged document cannot be deleted from storage', async () => {
+    it('keeps every row and fails when a tagged document cannot be deleted from storage', async () => {
       const orgId = makeOrgId()
-      const flatDoc = { _id: new mongoose.Types.ObjectId(), documentPath: `${orgId}/PipesHub/records/vr-2` }
-      sinon.stub(DocumentModel, 'find').returns(cursorOf([flatDoc]) as any)
-      const deleteManyStub = sinon.stub(DocumentModel, 'deleteMany').resolves({ deletedCount: 1 } as any)
+      const failing = { _id: new mongoose.Types.ObjectId(), documentPath: `${orgId}/PipesHub/records/vr-2` }
+      const other = { _id: new mongoose.Types.ObjectId(), documentPath: `${orgId}/PipesHub/records/vr-3` }
+      sinon.stub(DocumentModel, 'find').returns(cursorOf([failing, other]) as any)
+      const deleteManyStub = sinon.stub(DocumentModel, 'deleteMany').resolves({ deletedCount: 2 } as any)
       adapter.deleteTree = sinon.stub().callsFake(async (path: string) => {
-        if (path.endsWith(String(flatDoc._id))) throw new Error('AccessDenied')
+        if (path.endsWith(String(failing._id))) throw new Error('AccessDenied')
         return { statusCode: 200 }
       })
+      const res = makeRes()
       const next = sinon.stub()
 
       await controller.deleteByConnector(
-        makeReq({ orgId, params: { connectorId: 'conn-1' } }), makeRes(), next,
+        makeReq({ orgId, params: { connectorId: 'conn-1' } }), res, next,
       )
 
-      expect(next.called).to.be.false
-      expect(deleteManyStub.calledOnce).to.be.true
+      // The other document's files are still deleted; no row goes, so a retry finds the failed one.
+      const deleted = adapter.deleteTree.getCalls().map((c: any) => c.args[0])
+      expect(deleted).to.include(`${other.documentPath}/${other._id}`)
+      expect(deleteManyStub.called).to.be.false
+      expect(res.body).to.equal(null)
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0].statusCode).to.equal(HTTP_STATUS.SERVICE_UNAVAILABLE)
       expect(mockLogger.warn.calledOnce).to.be.true
     })
   })

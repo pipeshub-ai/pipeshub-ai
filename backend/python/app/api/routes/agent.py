@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from app.agents.agent_credentials import revoke_agent_credentials
 from app.agents.agent_environment import AgentEnvironmentRefused, agent_environment
 from app.agents.agent_gates import (
     GATED_AGENT_NEEDS_HARNESS,
@@ -26,7 +27,10 @@ from app.agents.agent_gates import (
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
 from app.agents.agent_loop.protocol import resolve_protocol
-from app.agents.agent_loop.protocol.stream_collector import collect_stream_outcome
+from app.agents.agent_loop.protocol.stream_collector import (
+    collect_stream_outcome,
+    error_status,
+)
 from app.agents.agent_loop.skills.graph_store import SkillVisibility
 from app.agents.agent_loop.stream_bridge import run_agent_loop_stream
 from app.agents.agent_loop.turn_log import log_turn_end
@@ -180,7 +184,7 @@ from app.utils.attachment_utils import (
     resolve_attachments,  # noqa: F401 - re-exported, see above
 )
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.llm import LLM_MISSING_FOR_CHAT
+from app.utils.llm import LLM_MISSING_FOR_CHAT, LLMNotConfiguredError
 from app.utils.logging_fields import log_event
 from app.utils.stage_timer import StageTimer
 from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
@@ -413,15 +417,6 @@ class AgentTemplateNotFoundError(AgentError):
         )
 
 
-class LLMInitializationError(AgentError):
-    """LLM initialization failed"""
-    def __init__(self) -> None:
-        super().__init__(
-            detail=LLM_MISSING_FOR_CHAT,
-            status_code=500
-        )
-
-
 # The documents a request's own values are written into: a schema rejection there is the caller's mistake. Anywhere
 # else (permission edges, toolset and tool nodes) it is a document we built, so our own drift.
 _CALLER_DOCUMENTS = frozenset({CollectionNames.AGENT_INSTANCES.value, CollectionNames.AGENT_TEMPLATES.value})
@@ -455,7 +450,7 @@ async def get_services(request: Request) -> dict[str, Any]:
     Deliberately resolves no LLM: listing, reading and templating agents never
     use one, and requiring it here made every agent route a 500 until a model
     was configured. Routes that need a model resolve it themselves
-    (get_llm_for_chat) and raise LLMInitializationError there.
+    (get_llm_for_chat) and raise LLMNotConfiguredError there.
     """
     container = request.app.container
 
@@ -658,11 +653,18 @@ async def _service_agent_knowledge_user_id(
     binding_user_id = agent.get("serviceAccountUserId")
     bound = bool(binding_user_id)
     identity_key = binding_user_id or agent.get("createdBy")
-    if not identity_key:
+
+    # Switched off when it passed to an heir with its deleted creator's work: it would otherwise run with the
+    # heir's reach without the heir having chosen that.
+    if not bound and agent.get("isActive") is False:
         raise HTTPException(
-            status_code=500,
-            detail="Service account agent is missing createdBy; cannot resolve knowledge permissions.",
+            status_code=409,
+            detail="This agent is switched off. Its owner can turn it back on.",
         )
+
+    if not identity_key:
+        logger.error("Agent %s has no createdBy, so its knowledge permissions cannot be resolved", agent.get("_key"))
+        raise HTTPException(status_code=500, detail=action_failed("run this agent"))
     # A binding stores the account's `userId`; `createdBy` stores the user node's own key.
     identity_doc = (
         # Scoped to the caller's org: a `userId` can have a row in more than one org.
@@ -694,10 +696,8 @@ async def _service_agent_knowledge_user_id(
         raise HTTPException(status_code=403, detail=_AGENT_IDENTITY_GONE[key])
     identity_user_id = identity_doc.get("userId")
     if not identity_user_id:
-        raise HTTPException(
-            status_code=500,
-            detail="This agent's identity is missing its user id; cannot resolve knowledge permissions.",
-        )
+        logger.error("Agent %s: its identity %s has no userId", agent.get("_key"), identity_key)
+        raise HTTPException(status_code=500, detail=action_failed("run this agent"))
     return str(identity_user_id)
 
 
@@ -2777,44 +2777,12 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
         await _sync_agent(services, org_key, agent_id)
         await directory_events(request).agent_changed(org_key, agent_id, None)
 
-        # A service-account agent's own MCP credentials go with it (agents can't be restored),
-        # so nothing keeps refreshing their tokens.
+        # A service-account agent's own sign-ins go at once; the graph is purged after the grace window.
+        revoked = {"toolsetCredentials": 0, "mcpCredentials": 0, "apiToolsetCredentials": 0}
         if agent.get("isServiceAccount"):
-            try:
-                from app.agents.mcp import lifecycle as mcp_lifecycle
-
-                await mcp_lifecycle.remove_owner_credentials(services["config_service"], org_key, agent_id)
-            except Exception as e:
-                error_class.log_failure(
-                    services["logger"], "agent.route.failed", e, op="remove_mcp_credentials", include_error_text=False,
-                )
-
-        # For service account agents, stop in-process toolset token refresh tasks only.
-        # Credential paths under /services/toolsets/{instanceId}/{agentKey} stay in ETCD.
-        if agent.get("isServiceAccount"):
-            try:
-                refresh_service = None
-                try:
-                    from app.connectors.core.base.token_service.startup_service import (
-                        startup_service,
-                    )
-                    refresh_service = startup_service.get_toolset_token_refresh_service()
-                except Exception:
-                    pass
-                if refresh_service:
-                    config_service = services["config_service"]
-                    all_keys = await config_service.list_keys_in_directory("/services/toolsets/")
-                    for key in all_keys:
-                        # Path format: /services/toolsets/{instanceId}/{ownerId}
-                        parts = key.strip("/").split("/")
-                        if len(parts) >= 4 and parts[3] == agent_id:
-                            refresh_service.cancel_refresh_task(key)
-                            log_event(services["logger"], "agent.refresh_cancelled", level=logging.DEBUG,
-                                      toolset_id=parts[2])
-            except Exception as e:
-                error_class.log_failure(
-                    services["logger"], "agent.route.failed", e, op="cancel_refresh", include_error_text=False,
-                )
+            revoked = await revoke_agent_credentials(
+                services["config_service"], org_key, agent_id, services["logger"], event="agent.route.failed",
+            )
 
         return JSONResponse(
             status_code=200,
@@ -2827,6 +2795,7 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
                     "tools": 0,
                     "knowledge": 0,
                     "edges": 0,
+                    **{k: v for k, v in revoked.items() if v is not None},
                 },
             },
         )
@@ -3414,7 +3383,9 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 timer.mark("llm_init")
 
                 if not llm_result:
-                    raise LLMInitializationError()
+                    # Its own error code (`llm_not_configured`), as `/chat/stream` says it: no chat model is a
+                    # setup the admin must make, not a failed request.
+                    raise LLMNotConfiguredError(LLM_MISSING_FOR_CHAT)
 
                 llm = llm_result[0]
                 llm_config = llm_result[1]
@@ -3858,8 +3829,10 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
         raise
     except Exception as e:
         _log.error(f"Error in chat_stream: {e}", exc_info=True)
-        _, user_message = classify_exception(e)
-        raise HTTPException(status_code=400, detail=user_message) from e
+        # The status the non-streaming route gives the same code: an unexpected failure is ours (500), not the
+        # caller's request (400). Every refusal of the request above is an HTTPException and passes through.
+        error_code, user_message = classify_exception(e)
+        raise HTTPException(status_code=error_status(error_code), detail=user_message) from e
     finally:
         # The stream binds its own task; this one may be reused after the handler returns.
         release_resolved_stages(resolved)

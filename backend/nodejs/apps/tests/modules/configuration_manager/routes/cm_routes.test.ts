@@ -826,6 +826,7 @@ describe('Configuration Manager Routes - inline handler branch coverage', () => 
       { path: '/authConfig/google', method: 'post' },
       { path: '/platform/settings', method: 'post' },
       { path: '/platform/settings', method: 'get' },
+      { path: '/platform/janitor', method: 'get' },
       { path: '/platform/feature-flags/available', method: 'get' },
       { path: '/aiModelsConfig', method: 'post' },
       { path: '/aiModelsConfig', method: 'get' },

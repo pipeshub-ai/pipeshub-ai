@@ -94,6 +94,8 @@ def _connector_service(svc: ConfigurationService) -> TokenRefreshService:
     service = TokenRefreshService.__new__(TokenRefreshService)
     service.configuration_service = svc
     service.logger = log
+    # A live connector: a refresh is never stored into a deleted or deleting one.
+    service.graph_provider = MagicMock(get_document=AsyncMock(return_value={"_key": "c1"}))
     return service
 
 

@@ -118,7 +118,7 @@ from app.utils.user_lookup import (
     get_user_or_503,
     raise_if_unavailable,
 )
-from app.utils.user_messages import not_found
+from app.utils.user_messages import action_failed, not_found
 
 # Re-export for client builders / token refresh .
 __all__ = [
@@ -3576,7 +3576,10 @@ async def _resolve_agent_with_permission(
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="User not found.")
         user_doc_key = user.get("_key") or user.get("id")
         if not user_doc_key:
-            raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="User record is malformed.")
+            logger.error("toolsets.agent_permission.user_malformed user_id=%s", user_id)
+            raise HTTPException(
+                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("check your access to this agent"),
+            )
 
         # check_agent_permission(agent_id, user_id, org_id) — correct positional order
         perm = await check_agent_permission_or_503(graph_provider, agent_key, user_doc_key, org_id)

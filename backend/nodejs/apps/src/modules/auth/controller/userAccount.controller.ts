@@ -1875,7 +1875,10 @@ export class UserAccountController {
     );
 
     if (!isPasswordCorrect) {
+      // The account is known here: with its ids the row goes with the person's or the organisation's erasure.
       await getActivityRepository().record({
+        userId: userId,
+        orgId: orgId,
         email: email,
         activityType: WRONG_PASSWORD,
         ipAddress: ip,

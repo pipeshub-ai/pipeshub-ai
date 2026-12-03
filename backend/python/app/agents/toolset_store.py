@@ -193,6 +193,15 @@ def _refresh_service() -> Any:  # noqa: ANN401 - ToolsetTokenRefreshService, imp
         return None
 
 
+def _stored_path(key: str) -> str:
+    """The path a listed `key` was written under. A store that keeps its keys in a namespace lists them
+    as ``{namespace}/services/...``, and takes them back in that form."""
+    if key.startswith("/"):
+        return key
+    namespace, slash, rest = key.partition("/")
+    return f"/{rest}" if namespace and slash else key
+
+
 async def delete_instance_credentials(
     config_service: ConfigurationService, instance: dict[str, Any], *, user_id: str | None = None,
 ) -> int:
@@ -219,12 +228,55 @@ async def delete_instance_credentials(
     prefix = get_toolset_instance_users_prefix(instance_id)
     keys = await config_service.list_keys_in_directory(prefix)
     # Exactly /services/toolsets/{instanceId}/{owner}: a stray key under the prefix is left alone.
-    own = [key for key in keys if key.startswith(prefix) and "/" not in key[len(prefix):] and key[len(prefix):]]
+    owners = {key: _stored_path(key)[len(prefix):] for key in keys if _stored_path(key).startswith(prefix)}
+    own = [key for key, owner in owners.items() if owner and "/" not in owner]
     for key in set(keys) - set(own):
         logger.warning(f"Skipping a key that isn't a sign-in of toolset instance {instance_id}: {key}")
     await error_class.attempt_each(own, lambda key: delete_config_or_raise(config_service, key), "toolset sign-ins")
     await legacy_records(config_service).revoke_instance(org_of(instance) or "", instance_id, user_id=user_id)
     return len(own)
+
+
+def sign_in_owner(key: str) -> tuple[str, str] | None:
+    """``(instanceId, ownerId)`` of a key that is exactly ``/services/toolsets/{instanceId}/{ownerId}``."""
+    parts = _stored_path(key).strip("/").split("/")
+    if len(parts) != 4 or parts[:2] != ["services", "toolsets"] or not parts[2] or not parts[3]:
+        return None
+    return parts[2], parts[3]
+
+
+async def delete_owner_credentials(
+    config_service: ConfigurationService, owner_id: str, *, raise_on_error: bool = False,
+) -> int:
+    """Every toolset sign-in owned by `owner_id` (a user or a service-account agent), on any
+    instance, after stopping its token refresh. Owner ids are generated keys, unique across orgs.
+    Returns how many were deleted; failures are logged, and raised only with `raise_on_error`."""
+    if not owner_id or "/" in owner_id:
+        return 0
+    try:
+        keys = await config_service.list_keys_in_directory("/services/toolsets/")
+    except Exception as e:
+        logger.error(f"Could not list toolset sign-ins to remove those of {owner_id}: {e}", exc_info=True)
+        if raise_on_error:
+            raise
+        return 0
+    own = [key for key in keys if (parsed := sign_in_owner(key)) and parsed[1] == owner_id]
+    refresh_service = _refresh_service()
+    deleted = 0
+    for key in own:
+        if refresh_service:
+            try:
+                refresh_service.cancel_refresh_task(key)
+            except Exception as e:
+                logger.warning(f"Could not cancel the token refresh of {key}: {e}")
+        try:
+            if await config_service.delete_config(key):
+                deleted += 1
+        except Exception as e:
+            logger.warning(f"Failed to delete credential {key}: {e}")
+            if raise_on_error:
+                raise
+    return deleted
 
 
 async def delete_instance_rules(config_service: ConfigurationService, instance_id: str) -> None:
@@ -317,8 +369,8 @@ async def _keys_at(config_service: ConfigurationService, path: str) -> list[str]
     """Every key under `path` when it ends in "/"; otherwise the key itself and any nested under it."""
     keys = await config_service.list_keys_in_directory(path)
     if path.endswith("/"):
-        return [key for key in keys if key.startswith(path)]
-    return [key for key in keys if key == path or key.startswith(f"{path}/")]
+        return [key for key in keys if _stored_path(key).startswith(path)]
+    return [key for key in keys if _stored_path(key) == path or _stored_path(key).startswith(f"{path}/")]
 
 
 async def _erase_at(config_service: ConfigurationService, path: str) -> None:
@@ -333,7 +385,7 @@ async def _personal_instance_paths(config_service: ConfigurationService, key: st
     """What a personal instance at `key` stores, keyed by the id its path names (its record may be
     unreadable): the record, every sign-in to it, its tool rules and its owner pointer."""
     instance_id = key.rsplit("/", 1)[-1]
-    paths = [key, get_toolset_instance_users_prefix(instance_id), get_toolset_tool_rules_path(instance_id)]
+    paths = [_stored_path(key), get_toolset_instance_users_prefix(instance_id), get_toolset_tool_rules_path(instance_id)]
     pointer = get_toolset_personal_owner_path(instance_id)
     owner = await config_service.get_config(pointer, default=None, use_cache=False, raise_on_error=True)
     # Ids are generated, so a pointer naming another org is another instance's, not this erasure's.

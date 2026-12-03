@@ -907,6 +907,14 @@ export const deleteConnectorInstance =
             logger.error('Failed to remove sync schedule after connector deletion', {
               error: err,
             });
+            // The repair pass removes the schedules of a pending connector that is gone.
+            await scheduler
+              .markReconcilePending(connectorId, String(orgId))
+              .catch((markErr: unknown) => {
+                logger.error('Could not mark the schedule removal for retry', {
+                  error: markErr,
+                });
+              });
           }
         });
       }

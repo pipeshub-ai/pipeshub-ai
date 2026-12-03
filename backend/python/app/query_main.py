@@ -482,6 +482,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     start_cleanup_task()
 
+    # Sandboxes and conversions a killed worker left behind; a live sibling worker's are kept by their owner marker.
+    try:
+        from app.services.janitor.temp_dirs import startup_temp_sweep
+
+        await startup_temp_sweep(app_container, logger)
+    except Exception as e:
+        logger.error(f"Temp sweep at startup failed: {e}", exc_info=True)
+
     # Admin alerts when code runs keep waiting for a sandbox; one worker of
     # the container evaluates, the others wait to take over.
     from app.services.sandbox_alerts.loop import graph_org_ids, run_sandbox_alert_loop

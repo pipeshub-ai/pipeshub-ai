@@ -61,3 +61,8 @@ backend/python/app/harness/credentials/legacy_records.py::LegacyCredentialRecord
 backend/python/app/harness/credentials/migration.py::CredentialBindingMigration._restore_old_path: the vault's current material restored to the old path; the vault is the source of truth
 backend/python/app/harness/repositories.py::CacheStatusPublisher.publish: a status snapshot of the repository cache, published whole
 backend/python/app/harness/supply_chain/revocations.py::RevocationRefresher._fetched: a signed revocation document that passed verification replaces the stored copy
+backend/python/app/migrations/dangling_team_edges_migration.py::DanglingTeamEdgesMigrationService.migrate: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/modules/indexing/points_repair.py::_save: points repair's own cursor for one org, written whole by the pass on the replica that holds the recovery lock
+backend/python/app/services/janitor/state.py::save_state: a janitor task's own state, written whole by the task's run (under the task's lease when it has one; an unleased task works on its own host's things)
+backend/python/app/services/principal_lifecycle/org_purge.py::_indexing_gate: the org purge's own wait state for one org: when the wait began, then what it went on past; written whole
+backend/python/app/services/principal_lifecycle/purge_results.py::_store: a purge's result record, written whole by the purge that produced it

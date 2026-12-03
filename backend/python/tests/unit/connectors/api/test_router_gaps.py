@@ -46,7 +46,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
 )
 from app.config.constants.http_status_code import HttpStatusCode
-from app.utils.user_messages import action_failed
+from app.utils.user_messages import action_failed, not_found
 from app.connectors.api.router import (
     _check_connector_not_locked,
     _check_oauth_name_conflict,
@@ -1335,7 +1335,7 @@ class TestConvertBufferToPdfStreamBodyEdgeCases:
         with pytest.raises(HTTPException) as exc_info:
             await convert_buffer_to_pdf_stream(resp, "file.pptx", "pptx")
         assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "not bytes" in exc_info.value.detail
+        assert exc_info.value.detail == action_failed("open this file")
 
     @pytest.mark.asyncio
     async def test_response_empty_body_raises(self):
@@ -1585,7 +1585,7 @@ class TestUpdateFiltersSyncConfigGaps:
         assert result["success"] is True
 
     @pytest.mark.asyncio
-    async def test_update_returns_none_raises_500(self):
+    async def test_update_returning_none_answers_404(self):
         from app.connectors.api.router import update_connector_instance_filters_sync_config
 
         registry = AsyncMock()
@@ -1615,7 +1615,8 @@ class TestUpdateFiltersSyncConfigGaps:
                     with patch(f"{_ROUTER}._trim_connector_config", side_effect=lambda x: x):
                         with pytest.raises(HTTPException) as exc_info:
                             await update_connector_instance_filters_sync_config("c1", req)
-                        assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+                        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+                        assert exc_info.value.detail == not_found("This connector")
 
     @pytest.mark.asyncio
     async def test_generic_exception_raises_500(self):
@@ -2942,9 +2943,10 @@ class TestUpdateConnectorInstanceNameSuccess:
         with pytest.raises(HTTPException) as exc_info:
             await update_connector_instance_name("c1", req)
         assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc_info.value.detail == not_found("This connector")
 
     @pytest.mark.asyncio
-    async def test_update_fails_raises_500(self):
+    async def test_update_of_a_gone_connector_answers_404(self):
         from app.connectors.api.router import update_connector_instance_name
 
         registry = AsyncMock()
@@ -2961,7 +2963,8 @@ class TestUpdateConnectorInstanceNameSuccess:
         with patch(f"{_ROUTER}.check_beta_connector_access", new_callable=AsyncMock):
             with pytest.raises(HTTPException) as exc_info:
                 await update_connector_instance_name("c1", req)
-            assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+            assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+            assert exc_info.value.detail == not_found("This connector")
 
 
 # ============================================================================
@@ -3159,7 +3162,7 @@ class TestConvertBufferToPdfStreamAdditional:
         with pytest.raises(HTTPException) as exc_info:
             await convert_buffer_to_pdf_stream(12345, "file.pptx", "pptx")
         assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "Unsupported buffer type" in exc_info.value.detail
+        assert exc_info.value.detail == action_failed("open this file")
 
     @pytest.mark.asyncio
     async def test_file_like_buffer(self):
@@ -4561,7 +4564,7 @@ class TestConvertBufferToPdfStreamBodyEdgeCasesCoverage:
         with pytest.raises(HTTPException) as exc_info:
             await convert_buffer_to_pdf_stream(resp, "file.pptx", "pptx")
         assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "not bytes" in exc_info.value.detail
+        assert exc_info.value.detail == action_failed("open this file")
 
     @pytest.mark.asyncio
     async def test_response_empty_body_raises(self):
@@ -4811,7 +4814,7 @@ class TestUpdateFiltersSyncConfigGapsCoverage:
         assert result["success"] is True
 
     @pytest.mark.asyncio
-    async def test_update_returns_none_raises_500(self):
+    async def test_update_returning_none_answers_404(self):
         from app.connectors.api.router import update_connector_instance_filters_sync_config
 
         registry = AsyncMock()
@@ -4841,7 +4844,8 @@ class TestUpdateFiltersSyncConfigGapsCoverage:
                     with patch(f"{_ROUTER}._trim_connector_config", side_effect=lambda x: x):
                         with pytest.raises(HTTPException) as exc_info:
                             await update_connector_instance_filters_sync_config("c1", req)
-                        assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+                        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+                        assert exc_info.value.detail == not_found("This connector")
 
     @pytest.mark.asyncio
     async def test_generic_exception_raises_500(self):
@@ -6168,9 +6172,10 @@ class TestUpdateConnectorInstanceNameSuccessCoverage:
         with pytest.raises(HTTPException) as exc_info:
             await update_connector_instance_name("c1", req)
         assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc_info.value.detail == not_found("This connector")
 
     @pytest.mark.asyncio
-    async def test_update_fails_raises_500(self):
+    async def test_update_of_a_gone_connector_answers_404(self):
         from app.connectors.api.router import update_connector_instance_name
 
         registry = AsyncMock()
@@ -6187,7 +6192,8 @@ class TestUpdateConnectorInstanceNameSuccessCoverage:
         with patch(f"{_ROUTER}.check_beta_connector_access", new_callable=AsyncMock):
             with pytest.raises(HTTPException) as exc_info:
                 await update_connector_instance_name("c1", req)
-            assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+            assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+            assert exc_info.value.detail == not_found("This connector")
 
 
 # ============================================================================
@@ -6385,7 +6391,7 @@ class TestConvertBufferToPdfStreamAdditionalCoverage:
         with pytest.raises(HTTPException) as exc_info:
             await convert_buffer_to_pdf_stream(12345, "file.pptx", "pptx")
         assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "Unsupported buffer type" in exc_info.value.detail
+        assert exc_info.value.detail == action_failed("open this file")
 
     @pytest.mark.asyncio
     async def test_file_like_buffer(self):

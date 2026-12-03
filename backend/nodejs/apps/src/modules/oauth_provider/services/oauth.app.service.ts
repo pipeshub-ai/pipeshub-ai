@@ -847,9 +847,12 @@ export class OAuthAppService {
     }
     // Deleted only once its tokens are gone: a deleted app cannot be found again to retry.
     await this.setStatusAndRevokeTokens(orgId, found, OAuthAppStatus.REVOKED);
+    // A deleted app authenticates nobody, so its secret is not kept until the purge.
     const app = await repo.updateOwned(orgId, found.createdBy, appId, {
       isDeleted: true,
       deletedBy: userId,
+      deletedAt: Date.now(),
+      clientSecretEncrypted: '',
     });
     if (!app) {
       throw new NotFoundError('OAuth app not found');
@@ -1009,6 +1012,10 @@ export class OAuthAppService {
       throw new InvalidClientError('client_secret is required');
     }
     const app = await this.getAppByClientId(clientId);
+    // A public client, or a deleted app whose secret was cleared, has none to match.
+    if (!app.clientSecretEncrypted) {
+      throw new InvalidClientError('Invalid client credentials');
+    }
 
     const storedSecret = this.encryptionService.decrypt(
       app.clientSecretEncrypted,

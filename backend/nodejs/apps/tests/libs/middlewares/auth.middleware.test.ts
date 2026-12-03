@@ -66,6 +66,13 @@ function createMockQuery(resolvedValue: any = null) {
   return query
 }
 
+/** The account a reset link names is live (`live`), with the given session-ending rows since the link was issued. */
+function stubResetLinkAccount(live: unknown, ended: unknown[] = []) {
+  const users = sinon.stub(Users, 'findOne').returns(createMockQuery(live))
+  const activities = sinon.stub(UserActivities, 'find').returns(createMockQuery(ended))
+  return { users, activities }
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -1547,6 +1554,7 @@ describe('AuthMiddleware', () => {
 
       const mockQuery = createMockQuery(null) // no activity
       sinon.stub(UserActivities, 'findOne').returns(mockQuery)
+      stubResetLinkAccount({ _id: 'user1' })
 
       const middleware = authMiddleware.scopedTokenValidator(TokenScopes.PASSWORD_RESET)
       const req = createMockRequest({ headers: { authorization: 'Bearer scoped-token extra' } })
@@ -1559,6 +1567,50 @@ describe('AuthMiddleware', () => {
       expect(next.firstCall.args).to.have.length(0)
       // Handlers identify the link by the token verified here, not the raw header.
       expect(req.verifiedToken).to.equal('scoped-token')
+    })
+
+    for (const [what, live, ended] of [
+      ['the account is removed or purged', null, []],
+      ['the account was removed after the link was issued (and restored since)', { _id: 'user1' }, [{ activityType: 'ACCOUNT DELETED', orgId: 'org1' }]],
+    ] as const) {
+      it(`rejects a password reset or invite link when ${what}`, async () => {
+        tokenService.verifyScopedToken.resolves({
+          userId: 'user1',
+          orgId: 'org1',
+          iat: Math.floor(Date.now() / 1000) - 60,
+          scopes: [TokenScopes.PASSWORD_RESET],
+        })
+        sinon.stub(UserActivities, 'findOne').returns(createMockQuery(null))
+        stubResetLinkAccount(live, [...ended])
+
+        const middleware = authMiddleware.scopedTokenValidator(TokenScopes.PASSWORD_RESET)
+        const req = createMockRequest({ headers: { authorization: 'Bearer scoped-token' } })
+        const next = createMockNext()
+        await middleware(req, createMockResponse(), next)
+
+        expect(next.calledOnce).to.be.true
+        const error = next.firstCall.args[0]
+        expect(error).to.be.instanceOf(UnauthorizedError)
+        expect(error.message).to.include('Password reset link expired')
+      })
+    }
+
+    it('a sign-out since the link was issued does not void it', async () => {
+      tokenService.verifyScopedToken.resolves({
+        userId: 'user1',
+        orgId: 'org1',
+        iat: Math.floor(Date.now() / 1000) - 60,
+        scopes: [TokenScopes.PASSWORD_RESET],
+      })
+      sinon.stub(UserActivities, 'findOne').returns(createMockQuery(null))
+      stubResetLinkAccount({ _id: 'user1' }, [{ activityType: 'LOGOUT', orgId: 'org1' }])
+
+      const middleware = authMiddleware.scopedTokenValidator(TokenScopes.PASSWORD_RESET)
+      const next = createMockNext()
+      await middleware(createMockRequest({ headers: { authorization: 'Bearer scoped-token' } }), createMockResponse(), next)
+
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args).to.have.length(0)
     })
 
     it('should not check password activity for non-password-reset scopes', async () => {
@@ -1596,6 +1648,7 @@ describe('AuthMiddleware', () => {
       const mockQuery = createMockQuery(null)
       mockQuery.exec.rejects(new Error('DB error'))
       sinon.stub(UserActivities, 'findOne').returns(mockQuery)
+      stubResetLinkAccount({ _id: 'user1' })
 
       const middleware = authMiddleware.scopedTokenValidator(TokenScopes.PASSWORD_RESET)
       const req = createMockRequest({ headers: { authorization: 'Bearer scoped-token' } })

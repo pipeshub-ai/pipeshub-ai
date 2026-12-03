@@ -1,29 +1,34 @@
 'use client';
 
+import { i18n } from '@/lib/i18n';
 import { busyMessage, extractApiErrorCode, extractApiErrorDetails, extractApiErrorMessage } from './api-error';
 
 /**
  * What a person reads when a streamed request (chat, agent chat) fails. The
  * error's message becomes the assistant's reply, so it must never be a status
- * line or a browser network error.
+ * line or a browser network error. Each line is translated when it is read, so
+ * never spread or copy a table into a constant: that freezes one language.
  */
 export const STREAM_ERROR_MESSAGES = {
-  sessionExpired: 'Your session has expired. Sign in again to continue.',
-  forbidden: "You don't have access to this. Ask a workspace admin if you need it.",
-  offline: "Couldn't reach PipesHub. Check your internet connection, then try again.",
-  interrupted: 'The connection to PipesHub dropped before this finished. Please try again.',
-  unavailable: 'PipesHub is having trouble right now. Please try again in a minute.',
-} as const;
+  get sessionExpired() { return i18n.t('apiError.stream.sessionExpired'); },
+  get forbidden() { return i18n.t('apiError.stream.forbidden'); },
+  get offline() { return i18n.t('apiError.stream.offline'); },
+  get interrupted() { return i18n.t('apiError.stream.interrupted'); },
+  get unavailable() { return i18n.t('apiError.stream.unavailable'); },
+};
+
+/** Which fixed line a message is, so code tells them apart without reading display text. */
+export type StreamErrorKind = keyof typeof STREAM_ERROR_MESSAGES;
+type StreamErrorMessages = Readonly<Record<StreamErrorKind, string>>;
 
 /** Chat shows the error as the assistant's reply, so it speaks about the answer. */
-export const CHAT_STREAM_ERROR_MESSAGES = {
-  ...STREAM_ERROR_MESSAGES,
-  interrupted:
-    'The answer was interrupted before it finished. Click Regenerate or send your message again.',
-  unavailable: "PipesHub couldn't answer right now. Please try again in a minute.",
-} as const;
-
-type StreamErrorMessages = typeof STREAM_ERROR_MESSAGES | typeof CHAT_STREAM_ERROR_MESSAGES;
+export const CHAT_STREAM_ERROR_MESSAGES: StreamErrorMessages = {
+  get sessionExpired() { return STREAM_ERROR_MESSAGES.sessionExpired; },
+  get forbidden() { return STREAM_ERROR_MESSAGES.forbidden; },
+  get offline() { return STREAM_ERROR_MESSAGES.offline; },
+  get interrupted() { return i18n.t('apiError.stream.chatInterrupted'); },
+  get unavailable() { return i18n.t('apiError.stream.chatUnavailable'); },
+};
 
 /** An error whose message was written for the user, so it can be shown as-is. */
 export class StreamError extends Error {
@@ -35,12 +40,14 @@ export class StreamError extends Error {
   readonly details?: Record<string, unknown>;
   /** The message is the server's own words, not one of the lines above. */
   readonly serverText: boolean;
+  /** Which fixed line the message is: set only on `streamHttpError`'s fixed lines and on `sessionExpiredError()`. */
+  readonly kind?: StreamErrorKind;
 
   constructor(
     message: string,
     status?: number,
     code?: string,
-    extra: { reasonCode?: string; details?: Record<string, unknown>; serverText?: boolean } = {},
+    extra: { reasonCode?: string; details?: Record<string, unknown>; serverText?: boolean; kind?: StreamErrorKind } = {},
   ) {
     super(message);
     this.name = 'StreamError';
@@ -49,7 +56,13 @@ export class StreamError extends Error {
     if (extra.reasonCode !== undefined) this.reasonCode = extra.reasonCode;
     this.details = extra.details;
     this.serverText = extra.serverText ?? false;
+    if (extra.kind !== undefined) this.kind = extra.kind;
   }
+}
+
+/** The session ended before a stream could start. No request went out, so there is no HTTP status. */
+export function sessionExpiredError(): StreamError {
+  return new StreamError(STREAM_ERROR_MESSAGES.sessionExpired, undefined, undefined, { kind: 'sessionExpired' });
 }
 
 function reasonCodeOf(body: unknown): string | undefined {
@@ -144,17 +157,17 @@ export async function streamHttpError(
   const code = extractApiErrorCode(body);
   const details = extractApiErrorDetails(body);
   const reasonCode = reasonCodeOf(body);
-  const fail = (message: string, reason?: string) => new StreamError(message, status, code, { details, reasonCode: reason });
-  if (status === 401) return fail(messages.sessionExpired);
+  const fail = (kind: StreamErrorKind) => new StreamError(messages[kind], status, code, { details, kind });
+  if (status === 401) return fail('sessionExpired');
   const keepsServerText = (status >= 400 && status < 500) || (status >= 500 && code !== undefined);
   const readable = keepsServerText ? readableServerMessage(body) : null;
   const serverMessage = status === 429 && readable && GENERIC_RATE_LIMIT.test(readable) ? null : readable;
   if (serverMessage) return new StreamError(serverMessage, status, code, { details, reasonCode, serverText: true });
   if (status === 429 || status === 503 || status === 504) {
-    return fail(busyMessage(retryAfterSeconds(response)), reasonCode);
+    return new StreamError(busyMessage(retryAfterSeconds(response)), status, code, { details, reasonCode });
   }
-  if (status === 403) return fail(messages.forbidden);
-  return fail(messages.unavailable);
+  if (status === 403) return fail('forbidden');
+  return fail('unavailable');
 }
 
 /**

@@ -1450,6 +1450,16 @@ class TestRefreshAccessToken:
         mock_config_service.set_config.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_refresh_does_not_create_missing_key(self, mock_config_service) -> None:
+        provider = OAuthProvider(_make_oauth_config(), mock_config_service, "/path")
+        provider._make_token_request = AsyncMock(return_value={"access_token": "tok"})
+
+        token = await provider.refresh_access_token("ref-tok")
+
+        assert token.access_token == "tok"
+        mock_config_service.set_config.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_refresh_error_without_status_in_msg(self, mock_config_service):
         """Error without 'status NNN' pattern is re-raised as-is."""
         config = _make_oauth_config()

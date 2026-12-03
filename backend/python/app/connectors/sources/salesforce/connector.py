@@ -41,6 +41,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider, TransactionStore
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     raise_for_stream_fetch,
@@ -1236,6 +1237,8 @@ class SalesforceConnector(BaseConnector):
                 return False
 
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Salesforce connection test failed: {e}", exc_info=True)
             return False
 
@@ -2705,6 +2708,8 @@ class SalesforceConnector(BaseConnector):
             "be read. Syncs fail until this is fixed; sign in to Salesforce again from the "
             "connector's settings.",
         ))
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped a record it could not read did not see all of Salesforce:

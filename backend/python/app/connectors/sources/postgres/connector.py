@@ -46,7 +46,10 @@ from app.connectors.core.base.error.sql_stream_errors import (
     to_sql_response_error,
     to_sql_stream_error,
 )
-from app.connectors.core.base.error.stream_errors import connector_not_ready
+from app.connectors.core.base.error.stream_errors import (
+    connector_not_ready,
+    is_source_outage,
+)
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
@@ -760,6 +763,8 @@ class PostgreSQLConnector(BaseConnector):
         except Exception as e:
             self.logger.error(f"❌ [Sync] Error: {e}", exc_info=True)
             raise
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """Incomplete only when the stored records of a table left as stored could not be looked up.
@@ -1802,6 +1807,8 @@ class PostgreSQLConnector(BaseConnector):
             self.logger.error(f"Connection test failed: {response.error}")
             return False
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Connection test failed: {e}", exc_info=True)
             return False
 

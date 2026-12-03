@@ -6,6 +6,14 @@ import mongoose, { Document, Schema, Model } from 'mongoose';
 // Define the interface for Org Document
 
 export type AccountType = 'individual' | 'business';
+
+export interface OrgEraseProgress {
+  deactivatedAt?: Date;
+  requestedAt?: Date;
+  attempts?: number;
+  zeroCheck?: { at: Date; ok: boolean; residual: Record<string, number> };
+  erasedAt?: Date;
+}
 export interface IOrg extends Document {
   slug: string;
   registeredName: string;
@@ -19,6 +27,10 @@ export interface IOrg extends Document {
   /** Set while createWithAdmin writes the organisation (it is also `isDeleted`); a row that keeps it is a create that failed. */
   pendingCreate?: boolean;
   deletedByUser?: string;
+  /** When the org was deleted; its data is erased once the grace window (`softDeleteGraceDays`) has passed. */
+  deletedAt?: Date;
+  /** Progress of the erase after delete; `erasedAt` set means only this tombstone is left. */
+  erase?: OrgEraseProgress;
   onBoardingStatus : string;
   /** Where the signup came from: a `ref` tag, or `direct`. */
   signupChannel?: string;
@@ -85,6 +97,17 @@ const orgSchema = new Schema<IOrg>(
     isDeleted: { type: Boolean, default: false },
     pendingCreate: { type: Boolean },
     deletedByUser: { type: String },
+    deletedAt: { type: Date },
+    erase: {
+      type: {
+        deactivatedAt: { type: Date },
+        requestedAt: { type: Date },
+        attempts: { type: Number },
+        zeroCheck: { type: Schema.Types.Mixed },
+        erasedAt: { type: Date },
+      },
+      default: undefined,
+    },
     adminRoleGuardAt: { type: Date },
     adminRoleLease: {
       type: { holder: { type: String }, until: { type: Date } },

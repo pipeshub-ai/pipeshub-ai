@@ -18,6 +18,12 @@ import {
   readFlagState,
 } from './flag-overrides';
 import { GENERATION_KEY, nextGeneration } from './artifactRollout';
+import { safeCause } from '../../../libs/errors/backend-error';
+import {
+  DataRetention,
+  DataRetentionDisplay,
+  resolveDataRetentionForDisplay,
+} from '../../../libs/janitor/data-retention';
 import {
   ConfigConflict,
   SecretUnavailable,
@@ -48,6 +54,8 @@ export type PlatformSettings = {
   featureFlagOverrides?: Record<string, boolean>;
   notices?: PlatformNotices;
   agentHarness?: AgentHarnessPlatformSettings;
+  /** Stored values with defaults filled in, no environment overrides. */
+  dataRetention?: DataRetentionDisplay;
 };
 
 const parseAgentHarnessSettings = (
@@ -138,6 +146,7 @@ export function platformSettingsOf(
     featureFlagOverrides: state.overrides,
     notices: state.notices,
     agentHarness: parseAgentHarnessSettings(stored['agentHarness']),
+    dataRetention: resolveDataRetentionForDisplay(stored['dataRetention']),
   };
 }
 
@@ -179,6 +188,8 @@ export interface PlatformSettingsExpected {
 export interface PlatformSettingsSave extends FlagChanges {
   fileUploadMaxSizeBytes?: number;
   agentHarness?: AgentHarnessPlatformSettings;
+  /** Replaces the stored value as a whole; omitted keeps it. */
+  dataRetention?: DataRetention;
   expected?: PlatformSettingsExpected;
 }
 
@@ -216,6 +227,22 @@ export function staleChoices(
     stale.push('fileUploadMaxSizeBytes');
   }
   return stale.sort();
+}
+
+/**
+ * A `dataRetention` save without `tasks` keeps the stored task switches: a client that sends only the durations
+ * must not switch a task the admin turned off (or to dry-run) back to its default.
+ */
+export function keepTaskSwitches(
+  sent: DataRetention,
+  stored: unknown,
+): DataRetention {
+  if (sent.tasks !== undefined) return sent;
+  const tasks =
+    stored !== null && typeof stored === 'object' && !Array.isArray(stored)
+      ? (stored as DataRetention).tasks
+      : undefined;
+  return tasks === undefined ? sent : { ...sent, tasks };
 }
 
 export class PlatformSettingsChanged extends Error {
@@ -259,6 +286,14 @@ export async function savePlatformSettings(
       featureFlags: flags.overrides,
       notices: flags.notices,
       agentHarness: save.agentHarness ?? current.agentHarness,
+      ...(save.dataRetention !== undefined
+        ? {
+            dataRetention: keepTaskSwitches(
+              save.dataRetention,
+              stored.dataRetention,
+            ),
+          }
+        : {}),
       updatedAt: now().toISOString(),
     };
     // Server-side only, never taken from the request: the artifact-read generation follows the effective flags.

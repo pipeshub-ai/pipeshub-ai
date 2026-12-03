@@ -2239,7 +2239,7 @@ describe('UserAccountController', () => {
         isBlocked: false,
         save: sinon.stub().resolves(),
       } as any);
-      sinon.stub(UserActivities, 'create').resolves({} as any);
+      const recorded = sinon.stub(UserActivities, 'create').resolves({} as any);
 
       try {
         await controller.authenticateWithPassword(user, 'WrongPass1!', '127.0.0.1');
@@ -2248,6 +2248,10 @@ describe('UserAccountController', () => {
         expect(error).to.be.instanceOf(BadRequestError);
         expect((error as BadRequestError).message).to.equal(WRONG_EMAIL_OR_PASSWORD);
       }
+      // With the account's ids, so the row goes when the person or the organisation is erased.
+      expect(recorded.firstCall.args[0]).to.deep.include({
+        userId: 'u1', orgId: 'o1', email: 'test@test.com', activityType: 'WRONG PASSWORD',
+      });
     });
 
     it('should return 200 on correct password', async () => {
@@ -2921,6 +2925,14 @@ describe('UserAccountController', () => {
         sort: sinon.stub().returnsThis(),
         lean: sinon.stub().returnsThis(),
         exec: sinon.stub().resolves(null),
+      } as any);
+      // The account the link names is live and was not removed since.
+      sinon.stub(Users, 'findOne').returns({ lean: () => ({ exec: async () => ({ _id: 'u1', orgId: 'o1' }) }) } as any);
+      sinon.stub(UserActivities, 'find').returns({
+        select: sinon.stub().returnsThis(),
+        sort: sinon.stub().returnsThis(),
+        lean: sinon.stub().returnsThis(),
+        exec: sinon.stub().resolves([]),
       } as any);
       const middleware = new AuthMiddleware(
         mockLogger,

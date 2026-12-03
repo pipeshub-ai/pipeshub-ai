@@ -4,7 +4,7 @@ import asyncio
 import copy
 import logging
 from typing import TYPE_CHECKING, Never
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -140,6 +140,8 @@ def _svc(cfg) -> "TokenRefreshService":
     s = TokenRefreshService.__new__(TokenRefreshService)
     s.configuration_service = cfg
     s.logger = logging.getLogger("q")
+    # A live connector: a refresh is never stored into a deleted or deleting one.
+    s.graph_provider = MagicMock(get_document=AsyncMock(return_value={"_key": "c1"}))
     return s
 
 

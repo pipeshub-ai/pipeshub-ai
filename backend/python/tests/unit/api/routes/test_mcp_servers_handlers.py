@@ -577,6 +577,7 @@ class TestInstanceCrud:
         config_service.list_keys_in_directory = AsyncMock(
             side_effect=[
                 ["/services/mcp/credentials/inst-1/user-1"],
+                ["/services/mcp/user-tool-rules/user-1/inst-1", "/services/mcp/user-tool-rules/user-1/inst-2"],
                 ["/services/mcp/oauth-states/state-a", "/services/mcp/oauth-states/state-b"],
             ]
         )
@@ -605,6 +606,8 @@ class TestInstanceCrud:
         refresh.cancel_refresh_tasks_for_instance.assert_called_once_with("inst-1")
         deleted = [c.args[0] for c in config_service.delete_config.await_args_list]
         assert "/services/mcp/credentials/inst-1/user-1" in deleted
+        assert "/services/mcp/user-tool-rules/user-1/inst-1" in deleted
+        assert "/services/mcp/user-tool-rules/user-1/inst-2" not in deleted
         assert "/services/mcp/oauth-states/state-a" in deleted
         assert "/services/mcp/oauth-states/state-b" not in deleted
 
@@ -988,8 +991,8 @@ class TestDiscoveryHandlers:
             with pytest.raises(HTTPException) as exc:
                 await get_instance_tools(request, "inst-1")
         assert exc.value.status_code == 502
-        assert exc.value.detail == action_failed("load this MCP server's tools")
-        assert "SENTINEL" not in exc.value.detail
+        assert exc.value.detail == {"reasonCode": "unreachable", "message": action_failed("load this MCP server's tools")}
+        assert "SENTINEL" not in str(exc.value.detail)
         # The cause stays on the chain: http.request.end logs it, without its text (test_mcp_route_logging.py).
         assert exc.value.__cause__ is error
 

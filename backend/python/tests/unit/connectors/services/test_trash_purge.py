@@ -107,8 +107,15 @@ class _Graph:
         return {
             "records": rows,
             "held": sum(1 for r in live_connector if self._has_children(r["_key"])),
+            "liveHeld": [r["_key"] for r in live_connector if self._has_live_child(r["_key"])],
             "next": (last["deletedAtTimestamp"], last["_key"]) if last else None,
         }
+
+    def _has_live_child(self, key: str) -> bool:
+        return any(
+            child in self.records and self.records[child].get("isDeleted") is not True
+            for child in self.children.get(key, set())
+        )
 
     async def is_trash_walk_index_ready(self) -> bool:
         return self.walk_index_ready
@@ -138,7 +145,7 @@ class _Graph:
             raise ConnectionResetError("answer lost after the commit")
         return {"purged": purged, "kept": kept}
 
-    async def record_purge_failure(self, record_ids, org_id, error, transaction=None) -> int:
+    async def record_purge_failure(self, record_ids, org_id, error, transaction=None, *, failed_at=None) -> int:
         if self.refuse_counting:
             raise RuntimeError("graph down")
         counted = 0
@@ -147,8 +154,20 @@ class _Graph:
             if rec and rec["orgId"] == org_id and rec.get("isDeleted") is True:
                 rec["purgeAttempts"] = (rec.get("purgeAttempts") or 0) + 1
                 rec["purgeLastError"] = error
+                rec["purgeLastFailedAt"] = failed_at
                 counted += 1
         return counted
+
+    async def reset_stuck_purges(self, org_id, max_attempts, failed_before, *, limit=1000, transaction=None) -> int:
+        self.calls.append("reset")
+        stuck = [
+            r for r in self.records.values()
+            if r["orgId"] == org_id and r.get("isDeleted") is True and r.get("deletedAtTimestamp") is not None
+            and (r.get("purgeAttempts") or 0) >= max_attempts and (r.get("purgeLastFailedAt") or 0) <= failed_before
+        ][:limit]
+        for rec in stuck:
+            rec["purgeAttempts"] = 0
+        return len(stuck)
 
     async def get_trash_purge_stats(self, org_id, max_attempts=5, transaction=None) -> dict:
         trashed = [r for r in self.records.values()
@@ -252,14 +271,15 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("SOFT_DELETE_PURGE_INTERVAL_SECONDS", raising=False)
     monkeypatch.delenv("SOFT_DELETE_PURGE_MIN_AGE_SECONDS", raising=False)
     monkeypatch.delenv("SOFT_DELETE_PURGE_MAX_RUN_SECONDS", raising=False)
+    monkeypatch.delenv("SOFT_DELETE_PURGE_STUCK_RESET_SECONDS", raising=False)
 
 
 def _purger(
-    graph: _Graph, kv: _KV, broker: _Broker | None = None, *, lease=None, now: int = NOW, monotonic=None,
+    graph: _Graph, kv: _KV, broker: _Broker | None = None, *, lease=None, now: int = NOW, monotonic=None, detacher=None,
 ) -> TrashPurger:
     return TrashPurger(
         MagicMock(), graph, kv, broker or _Broker(), lease or _SharedLease("me", {}),
-        clock=lambda: now, sleep=AsyncMock(), monotonic=monotonic or (lambda: 0.0),
+        clock=lambda: now, sleep=AsyncMock(), monotonic=monotonic or (lambda: 0.0), detacher=detacher,
     )
 
 
@@ -530,6 +550,150 @@ class TestTrees:
         assert graph.records["bad"]["purgeAttempts"] == 1
 
 
+def _live_child_tree(graph: _Graph) -> None:
+    graph.trash("folder", days_ago=20)
+    graph.records["child"] = {"_key": "child", "orgId": ORG, "connectorId": "kb-1", "isDeleted": False}
+    graph.children = {"folder": {"child"}}
+
+
+class TestLiveChildren:
+    @pytest.mark.parametrize(("raw", "expected"), [
+        (None, "dryRun"), ("detach", "detach"), ("dryRun", "dryRun"), ("hold", "hold"), ("DETACH", "hold"), (1, "hold"),
+    ])
+    def test_live_children_setting_parsing(self, clean_env, raw: object, expected: str) -> None:
+        assert PurgeSettings.from_config({} if raw is None else {"liveChildren": raw}).live_children == expected
+
+    async def test_live_held_dry_run_counts_and_does_not_detach(self, clean_env) -> None:
+        graph, kv, detacher = _Graph(), _KV(), AsyncMock()
+        _live_child_tree(graph)
+
+        with patch.object(purge_module, "record_purged") as counted:
+            assert await _purger(graph, kv, detacher=detacher).tick() == Outcome.FINISHED
+
+        detacher.assert_not_awaited()
+        assert set(graph.records) == {"folder", "child"}
+        assert ("live_child_held", 1) in [c.args for c in counted.call_args_list]
+
+    async def test_hold_neither_counts_nor_detaches(self, clean_env) -> None:
+        graph, kv, detacher = _Graph(), _KV({"liveChildren": "hold"}), AsyncMock()
+        _live_child_tree(graph)
+
+        with patch.object(purge_module, "record_purged") as counted:
+            assert await _purger(graph, kv, detacher=detacher).tick() == Outcome.FINISHED
+
+        detacher.assert_not_awaited()
+        assert "live_child_held" not in [c.args[0] for c in counted.call_args_list]
+
+    async def test_live_held_detach_then_rewalk_purges_parent(self, clean_env) -> None:
+        graph, kv, broker = _Graph(), _KV({"liveChildren": "detach"}), _Broker()
+        _live_child_tree(graph)
+        graph.trash("other", days_ago=20)
+
+        async def detach(org_id: str, ids: list[str]) -> dict[str, int]:
+            assert (org_id, ids) == (ORG, ["folder"])
+            graph.children["folder"].discard("child")
+            return {"parents": 1, "children": 1}
+
+        with patch.object(purge_module, "record_purged") as counted:
+            assert await _purger(graph, kv, broker, detacher=detach).tick() == Outcome.FINISHED
+
+        assert set(graph.records) == {"child"}, "the parent went in the walk after the detach, in the same run"
+        assert sorted(broker.deleted()) == ["folder", "other"]
+        assert ("detached", 1) in [c.args for c in counted.call_args_list]
+
+    async def test_detacher_failure_does_not_count_purge_attempt(self, clean_env) -> None:
+        graph, kv = _Graph(), _KV({"liveChildren": "detach"})
+        _live_child_tree(graph)
+        detacher = AsyncMock(side_effect=RuntimeError("graph down"))
+
+        assert await _purger(graph, kv, detacher=detacher).tick() == Outcome.FINISHED
+
+        detacher.assert_awaited_once()
+        assert "folder" in graph.records and "purgeAttempts" not in graph.records["folder"]
+
+    async def test_detach_mode_without_a_detacher_only_counts(self, clean_env) -> None:
+        graph, kv = _Graph(), _KV({"liveChildren": "detach"})
+        _live_child_tree(graph)
+
+        with patch.object(purge_module, "record_purged") as counted:
+            assert await _purger(graph, kv).tick() == Outcome.FINISHED
+
+        assert "folder" in graph.records
+        assert ("live_child_held", 1) in [c.args for c in counted.call_args_list]
+
+    async def test_a_parent_with_only_trashed_children_is_not_live_held(self, clean_env) -> None:
+        graph, kv, detacher = _Graph(), _KV({"liveChildren": "detach"}), AsyncMock()
+        graph.trash("folder", days_ago=20)
+        graph.trash("young_child", days_ago=1)
+        graph.children = {"folder": {"young_child"}}
+
+        assert await _purger(graph, kv, detacher=detacher).tick() == Outcome.FINISHED
+
+        detacher.assert_not_awaited()
+        assert set(graph.records) == {"folder", "young_child"}
+
+
+class TestStuckReset:
+    def test_stuck_reset_window_is_bounded_and_defaults_to_a_week(self, clean_env) -> None:
+        assert PurgeSettings.from_config(None).stuck_reset_ms == 7 * DAY_MS
+        assert PurgeSettings.from_config({"stuckResetDays": 0}).stuck_reset_days == 1
+        assert PurgeSettings.from_config({"stuckResetDays": 9999}).stuck_reset_days == 365
+
+    def test_stuck_reset_env_override(self, clean_env, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("SOFT_DELETE_PURGE_STUCK_RESET_SECONDS", "60")
+        assert PurgeSettings.from_config({"stuckResetDays": 30}).stuck_reset_ms == 60_000
+
+    async def test_a_failure_stamps_the_purger_clock(self, clean_env) -> None:
+        graph, kv = _Graph(), _KV()
+        graph.trash("bad", days_ago=20)
+        graph.refuse = {"bad"}
+
+        assert await _purger(graph, kv).tick() == Outcome.FINISHED
+        assert graph.records["bad"]["purgeLastFailedAt"] == NOW
+
+    async def test_stuck_reset_runs_once_per_org_walk_start_and_the_run_retries(self, clean_env) -> None:
+        graph, kv = _Graph(), _KV()
+        graph.trash("old_failure", days_ago=30, purgeAttempts=5, purgeLastFailedAt=NOW - 8 * DAY_MS)
+        graph.trash("legacy", days_ago=30, purgeAttempts=5)
+        graph.trash("recent_failure", days_ago=30, purgeAttempts=5, purgeLastFailedAt=NOW - DAY_MS)
+
+        with patch.object(purge_module, "record_purged") as counted:
+            assert await _purger(graph, kv).tick() == Outcome.FINISHED
+
+        assert set(graph.records) == {"recent_failure"}
+        assert graph.calls[0] == "reset" and graph.calls.count("reset") == 1
+        assert ("reset", 2) in [c.args for c in counted.call_args_list]
+
+    async def test_a_resumed_walk_does_not_reset_again(self, clean_env) -> None:
+        graph, kv = _Graph(), _KV({"pageSize": 1, "maxRecordsPerRun": 1})
+        graph.trash("a", days_ago=20)
+        graph.trash("b", days_ago=19)
+
+        assert await _purger(graph, kv).tick() == Outcome.PAUSED
+        assert await _purger(graph, kv).tick() == Outcome.PAUSED
+        assert graph.calls.count("reset") == 1
+
+    async def test_reset_pages_until_a_short_page(self, clean_env, monkeypatch: pytest.MonkeyPatch) -> None:
+        graph, kv = _Graph(), _KV()
+        monkeypatch.setattr(purge_module, "STUCK_RESET_PAGE_SIZE", 2)
+        for key in ("s1", "s2", "s3"):
+            graph.trash(key, days_ago=30, purgeAttempts=5)
+
+        assert await _purger(graph, kv).tick() == Outcome.FINISHED
+
+        assert graph.calls.count("reset") == 2
+        assert graph.records == {}
+
+    async def test_stuck_metric_emitted_per_finished_run(self, clean_env) -> None:
+        graph, kv = _Graph(), _KV()
+        graph.trash("stuck", days_ago=30, purgeAttempts=5, purgeLastFailedAt=NOW - DAY_MS)
+
+        with patch.object(purge_module, "record_purged") as counted:
+            assert await _purger(graph, kv).tick() == Outcome.FINISHED
+
+        assert [c.args for c in counted.call_args_list if c.args[0] == "stuck"] == [("stuck", 1)]
+
+
 class TestPageFailures:
     async def test_locks_that_cannot_be_taken_pause_without_counting_a_failure(self, clean_env) -> None:
         graph, kv = _Graph(), _KV()
@@ -686,7 +850,7 @@ class TestBookkeeping:
     async def test_the_backlog_gauges_count_pending_and_stuck(self, clean_env) -> None:
         graph, kv = _Graph(), _KV()
         graph.trash("young", days_ago=3)
-        graph.trash("stuck", days_ago=40, purgeAttempts=5)
+        graph.trash("stuck", days_ago=40, purgeAttempts=5, purgeLastFailedAt=NOW - DAY_MS)
         with patch.object(purge_module, "set_trash_backlog") as gauges:
             assert await _purger(graph, kv).tick() == Outcome.FINISHED
         gauges.assert_called_once_with(1, 1, pytest.approx(3 * 24 * 3600, rel=1e-6))
@@ -710,6 +874,33 @@ class TestStoredDocuments:
         row = {"uploadDocumentId": DOC_A, "filePath": "/docs/a.pdf", "storageDocumentId": DOC_A}
         assert stored_document_ids(row) == [DOC_A]
         assert stored_document_ids({"filePath": "storage://not-an-id", "storageDocumentId": ""}) == []
+
+
+class TestLiveChildDetacher:
+    async def test_detaches_through_the_edition_processor_bound_to_the_org(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        container = MagicMock()
+        container.data_store = AsyncMock(return_value="store")
+        seen: dict[str, Any] = {}
+
+        class _Processor:
+            def __init__(self, logger, store, config) -> None:
+                seen["store"] = store
+
+            async def initialize(self, *, org_agnostic: bool = False) -> None:
+                seen["org_agnostic"] = org_agnostic
+
+            async def detach_live_children_of_trashed(self, parent_ids: list[str]) -> dict[str, int]:
+                seen["org"], seen["ids"] = org_context.current_org_id(), parent_ids
+                return {"parents": 1, "children": 2}
+
+        monkeypatch.setattr(purge_module, "get_data_entities_processor_cls", lambda: _Processor)
+
+        out = await purge_module.live_child_detacher(container)(ORG, ["folder"])
+
+        assert out == {"parents": 1, "children": 2}
+        assert seen == {"store": "store", "org_agnostic": True, "org": ORG, "ids": ["folder"]}
 
 
 class TestLoop:
