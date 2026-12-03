@@ -402,7 +402,9 @@ export function NotificationsPanel() {
           target.closest(`.rt-BaseDialogOverlay:has([${CONNECT_DIALOG_ATTR}])`) ||
           // Any other dialog over the panel, portaled outside it: one a row opened (the page behind is inert while the
           // panel is open, so nothing else can open one). Closing the panel would unmount it under the click.
-          target.closest('[role="dialog"], [role="alertdialog"], .rt-BaseDialogOverlay')
+          target.closest('[role="dialog"], [role="alertdialog"], .rt-BaseDialogOverlay') ||
+          // A toast, whose Undo may be for what a row just did (a declined request): reaching it keeps the panel.
+          target.closest('[data-ph-toast-region]')
         ) {
           return;
         }

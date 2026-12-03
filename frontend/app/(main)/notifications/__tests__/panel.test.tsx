@@ -163,6 +163,21 @@ describe('NotificationsPanel outside clicks', () => {
     }
   });
 
+  it("a click in a toast (a row's Undo) keeps the panel open", async () => {
+    mobile.value = false;
+    const region = document.createElement('div');
+    region.setAttribute('data-ph-toast-region', '');
+    region.setAttribute('data-test-trigger', '');
+    const undo = document.createElement('button');
+    region.appendChild(undo);
+    document.body.appendChild(region);
+    act(() => useNotificationStore.setState({ isPanelOpen: true } as never));
+    render(<NotificationsPanel />);
+    await screen.findByRole('complementary', { name: en.nav.inbox });
+    fireEvent.mouseDown(undo);
+    expect(useNotificationStore.getState().isPanelOpen).toBe(true);
+  });
+
   it('a click on the page outside still closes it', async () => {
     mobile.value = false;
     const outside = document.createElement('div');
