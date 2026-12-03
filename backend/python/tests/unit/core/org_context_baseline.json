@@ -248,6 +248,7 @@
   "app/services/model_identity/principal.py": 2,
   "app/services/model_identity/propagation.py": 2,
   "app/services/parsing/client.py": 1,
+  "app/services/permissions/explain.py": 1,
   "app/services/record_content/authorizer.py": 1,
   "app/services/vector_db/membership.py": 1,
   "app/services/vector_db/models.py": 1,
