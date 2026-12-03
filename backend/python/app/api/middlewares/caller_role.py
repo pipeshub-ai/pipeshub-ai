@@ -255,12 +255,22 @@ class CallerRoleCache:
         """Drops what is remembered about one token, so the next request asks Node again."""
         self._answers.pop(hashlib.sha256(token.encode()).digest(), None)
 
-    async def get(self, token: str, lookup: Callable[[], Awaitable[CallerRole]]) -> CallerRole:
+    async def get(
+        self,
+        token: str,
+        lookup: Callable[[], Awaitable[CallerRole]],
+        *,
+        use_cached: bool = True,
+    ) -> CallerRole:
+        """Node's answer for a token: the one remembered while it is fresh, else a lookup (shared by concurrent callers).
+
+        With ``use_cached=False`` a remembered answer is not used, but the answer the lookup brings is still remembered.
+        """
         key = hashlib.sha256(token.encode()).digest()
         cached = self._answers.get(key)
         if cached is not None:
             expires_at, answer = cached
-            if self._clock() < expires_at:
+            if use_cached and self._clock() < expires_at:
                 return answer
             del self._answers[key]
 

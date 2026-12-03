@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { makeOrgContext, runWithOrgContext } from '../context/orgContext';
 import { getActivityRepository } from '../repositories/activity';
 import type { ActivityRepository } from '../repositories/activity/types';
@@ -11,6 +12,8 @@ import { ensureSessionClock, sessionNow } from './session-clock';
 import {
   MEMBERSHIP_ENDED,
   ORG_REMOVED,
+  markReplayDone,
+  markReplayRunning,
   orgSessionEndedKey,
   replaySessionEnd,
   sessionEndStoreReady,
@@ -37,6 +40,11 @@ const MAX_HELD = 5_000;
 /** Waits before the pass is tried again when the clock, the store or a read was not available. */
 const RETRY_DELAYS_MS = [5_000, 15_000, 45_000, 120_000, 300_000];
 const ID = /^[0-9a-f]{24}$/;
+/** The longest the start-up waits to write the `running` state before it listens. */
+const ANNOUNCE_TIMEOUT_MS = 2_000;
+/** How often a store that is not ready is looked at again, and for how long (the longest outage the rewrite waits out). */
+const STORE_POLL_MS = 1_000;
+const STORE_WAIT_MS = 600_000;
 
 /**
  * The window in milliseconds; 0 means no replay. `SESSION_END_REPLAY_HOURS` (whole hours, 0 to switch off, otherwise kept between 1
@@ -210,21 +218,87 @@ export async function replaySessionEnds(
 }
 
 let started = false;
+/** Names this process in the replay state. */
+const instance = randomBytes(8).toString('hex');
+/** The time this process's `running` was written (undefined until it is), and whether a `done` stands for a switched-off rewrite. */
+let announced: { running?: number; offDone?: boolean } = {};
 
 /** Lets a test start the replay again. */
 export const resetSessionEndReplay = (): void => {
   started = false;
+  announced = {};
 };
+
+const sleep = (ms: number): Promise<void> =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms).unref();
+  });
+
+/** Writes this process's state once the store can be written: `running`, or `done` when the rewrite is switched off. */
+async function writeAnnouncement(windowMs: number): Promise<void> {
+  if (windowMs === 0) {
+    if (announced.offDone === true) return;
+    await ensureSessionClock();
+    await markReplayDone(instance, sessionNow());
+    announced.offDone = true;
+    return;
+  }
+  if (announced.running !== undefined) return;
+  announced.running = (await markReplayRunning(instance)) ?? 0;
+}
+
+/**
+ * Called before the server listens: records that this process is rewriting (or, when switched off, that nothing is), so the
+ * Python services stop reusing Node's cached answers until a pass has completed. Waits at most `timeoutMs`, never throws, and
+ * leaves what it could not write to the background run.
+ */
+export async function announceSessionEndReplay(
+  options: { windowMs?: number; timeoutMs?: number } = {},
+): Promise<void> {
+  try {
+    const windowMs = options.windowMs ?? replayWindowMs();
+    const attempt = (async (): Promise<void> => {
+      if (await sessionEndStoreReady()) await writeAnnouncement(windowMs);
+    })().catch((error: unknown) => {
+      logger().error('session_end_replay.announce_failed', {
+        error_type: errorType(error),
+      });
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bound = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, options.timeoutMs ?? ANNOUNCE_TIMEOUT_MS);
+      timer.unref();
+    });
+    await Promise.race([attempt, bound]);
+    if (timer !== undefined) clearTimeout(timer);
+  } catch (error) {
+    logger().error('session_end_replay.announce_failed', {
+      error_type: errorType(error),
+    });
+  }
+}
+
+/** Waits, polling, until records can be written; false when `waitMs` passed first. */
+async function waitForStore(pollMs: number, waitMs: number): Promise<boolean> {
+  for (let waited = 0; ; waited += pollMs) {
+    if (await sessionEndStoreReady()) return true;
+    if (waited >= waitMs) return false;
+    await sleep(pollMs);
+  }
+}
 
 /**
  * Starts the replay once per process and returns at once; the returned promise settles when it is finished or has given up (it never
- * rejects). A pass that could not finish is run again after a wait, up to the delays given.
+ * rejects). While the store cannot be written it polls about every second; a pass or a write that could not finish is run again
+ * after a wait, up to the delays given. A completed pass records `done` (see markReplayDone).
  */
 export function startSessionEndReplay(
   options: {
     windowMs?: number;
     deps?: ReplayDeps;
     delaysMs?: readonly number[];
+    pollMs?: number;
+    storeWaitMs?: number;
   } = {},
 ): Promise<void> {
   if (started) return Promise.resolve();
@@ -232,39 +306,68 @@ export function startSessionEndReplay(
   const run = async (): Promise<void> => {
     try {
       const windowMs = options.windowMs ?? replayWindowMs();
-      if (windowMs === 0) return;
-      const lifetimeMs = refreshTokenLifetimeMs();
-      if (windowMs < lifetimeMs) {
-        // A session can outlive the window: a record older than it is not written again.
-        logger().warn(
-          'session_end_replay.window_shorter_than_session_lifetime',
-          {
-            window_hours: Math.round(windowMs / HOUR_MS),
-            lifetime_hours: Math.round(lifetimeMs / HOUR_MS),
-          },
-        );
+      if (windowMs !== 0) {
+        const lifetimeMs = refreshTokenLifetimeMs();
+        if (windowMs < lifetimeMs) {
+          // A session can outlive the window: a record older than it is not written again.
+          logger().warn(
+            'session_end_replay.window_shorter_than_session_lifetime',
+            {
+              window_hours: Math.round(windowMs / HOUR_MS),
+              lifetime_hours: Math.round(lifetimeMs / HOUR_MS),
+            },
+          );
+        }
       }
       const delays = options.delaysMs ?? RETRY_DELAYS_MS;
+      let passStart: number | undefined;
+      let last: ReplayResult = { complete: false, orgs: 0, records: 0 };
       for (let attempt = 0; ; attempt++) {
-        const r = await replaySessionEnds(windowMs, options.deps);
-        if (r.complete) {
+        let finished = false;
+        try {
+          if (
+            !(await waitForStore(
+              options.pollMs ?? STORE_POLL_MS,
+              options.storeWaitMs ?? STORE_WAIT_MS,
+            ))
+          ) {
+            logger().error('session_end_replay.gave_up', last);
+            return;
+          }
+          await writeAnnouncement(windowMs);
+          if (windowMs === 0) return;
+          if (passStart === undefined) {
+            await ensureSessionClock();
+            const began = sessionNow();
+            last = await replaySessionEnds(windowMs, options.deps);
+            // kept only when the pass completed, so a pass run again takes a new start
+            if (last.complete) passStart = began;
+          }
+          if (passStart !== undefined) {
+            await markReplayDone(instance, passStart);
+            finished = true;
+          }
+        } catch (error) {
+          logger().error('session_end_replay.failed', {
+            error_type: errorType(error),
+          });
+        }
+        if (finished) {
           logger().info('session_end_replay.done', {
-            orgs: r.orgs,
-            records: r.records,
+            orgs: last.orgs,
+            records: last.records,
           });
           return;
         }
         const wait = delays[attempt];
         if (wait === undefined) {
           logger().error('session_end_replay.gave_up', {
-            orgs: r.orgs,
-            records: r.records,
+            orgs: last.orgs,
+            records: last.records,
           });
           return;
         }
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, wait).unref();
-        });
+        await sleep(wait);
       }
     } catch (error) {
       logger().error('session_end_replay.failed', {

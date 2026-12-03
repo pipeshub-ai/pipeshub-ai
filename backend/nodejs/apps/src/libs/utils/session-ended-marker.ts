@@ -232,8 +232,18 @@ export const replaySessionEnd = (
 /** How many records are held, waiting for the store. */
 export const strandedCount = (): number => stranded.size;
 
+let readiness: (() => boolean | Promise<boolean>) | undefined;
+
+/** Replaces how readiness of the store is judged (tests); no argument restores the default. */
+export const setSessionEndStoreReady = (
+  r?: () => boolean | Promise<boolean>,
+): void => {
+  readiness = r;
+};
+
 /** Whether records can be written now: a writer was set, or the key-value store is connected. */
 export async function sessionEndStoreReady(): Promise<boolean> {
+  if (readiness !== undefined) return readiness();
   if (writer !== undefined) return true;
   try {
     await connectedStore();
@@ -241,6 +251,93 @@ export async function sessionEndStoreReady(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * Where the state of the start-up rewrite is kept, beside the records: `{"state": "running" | "done", "at": <epoch ms>,
+ * "instance": <id of the process that wrote it>}`. `running` is written when a process starts, before it serves requests, and
+ * `done` once a rewrite pass has completed. Organisation ids never start with `_`, so the key cannot be a record's.
+ */
+export const REPLAY_STATE_KEY = `${SESSION_ENDED_PREFIX}_replay`;
+
+export interface ReplayState {
+  state: 'running' | 'done';
+  at: number;
+  instance: string;
+}
+
+/** The state in a stored value, or undefined when there is none or it cannot be read. */
+export function parseReplayState(stored: unknown): ReplayState | undefined {
+  let value = stored;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  if (value === null || typeof value !== 'object') return undefined;
+  const { state, at, instance } = value as Record<string, unknown>;
+  if (
+    (state !== 'running' && state !== 'done') ||
+    typeof at !== 'number' ||
+    !Number.isFinite(at)
+  ) {
+    return undefined;
+  }
+  return { state, at, instance: typeof instance === 'string' ? instance : '' };
+}
+
+/** Writes `next` over what is stored while `allow` says the stored state may be replaced; answers whether it wrote. */
+async function writeReplayState(
+  next: ReplayState,
+  allow: (stored: ReplayState | undefined) => boolean,
+): Promise<boolean> {
+  const write = writer ?? defaultWriter;
+  const read = reader ?? defaultReader;
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    const stored = await read(REPLAY_STATE_KEY);
+    if (!allow(parseReplayState(stored))) return false;
+    const expected = typeof stored === 'string' ? stored : null;
+    const done = await write(REPLAY_STATE_KEY, JSON.stringify(next), expected);
+    if (done !== false) return true;
+  }
+  throw new Error('the replay state kept changing under the write');
+}
+
+/**
+ * Records that this process is rewriting records. A `running` that a later start wrote is left alone, so it stays until that
+ * process has finished its own pass. Answers the time written, or undefined when a later one was already there. Throws when the
+ * store cannot be written.
+ */
+export async function markReplayRunning(
+  instance: string,
+): Promise<number | undefined> {
+  await ensureSessionClock();
+  const at = sessionNow();
+  const wrote = await writeReplayState(
+    { state: 'running', at, instance },
+    (stored) => stored?.state !== 'running' || stored.at < at,
+  );
+  return wrote ? at : undefined;
+}
+
+/**
+ * Records that a rewrite pass that began at `passStart` has completed. It covers every organisation's rows, so it replaces any
+ * `running` written before the pass began, whichever process wrote it; a `running` written after the pass began is left (that
+ * process's own pass is not covered), and so is a `done`. Answers whether it wrote. Throws when the store cannot be written.
+ */
+export async function markReplayDone(
+  instance: string,
+  passStart: number,
+): Promise<boolean> {
+  await ensureSessionClock();
+  return writeReplayState(
+    { state: 'done', at: sessionNow(), instance },
+    (stored) =>
+      stored === undefined ||
+      (stored.state === 'running' && stored.at <= passStart),
+  );
 }
 
 const ENDING: ReadonlySet<string> = new Set(SESSION_INVALIDATING_ACTIVITIES);
