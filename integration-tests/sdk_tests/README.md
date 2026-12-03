@@ -7,7 +7,7 @@ folder, so the same run works on a laptop. It runs on pull requests and every ni
 | Run | SDK | Verdict when it fails |
 | --- | --- | --- |
 | Current | Generated from this checkout's spec | BLOCK |
-| Previous | The tags in `.github/sdk-test-matrix.yaml` | FLAG |
+| Previous | The latest GitHub release of each SDK (`find_released_sdks.sh`) | FLAG |
 
 The previous run starts only for the languages whose current run passed. The report
 goes to the job summary, a comment on the pull request, and Slack
@@ -30,7 +30,8 @@ merge, but a person must accept it:
 An approval covers the failures it was given for. If a later run fails other cases,
 the job removes `sdk-break-approved` and the status fails again. A later OK run removes
 both labels. A previous run that writes no results (a failed checkout or install) is
-also a FLAG. After an SDK release, change its tag in `.github/sdk-test-matrix.yaml`.
+also a FLAG. The previous run reads each SDK's latest release when it starts, so a new
+release is tested from the next run on; there is no tag to update.
 
 ## Where the tests live
 
@@ -106,11 +107,12 @@ python provision_sdk_test_env.py
 # 3. Current run, then the previous run for the SDKs that passed. with_oauth_app.py
 #    gives each run an OAuth app and a session JWT (the PIPESHUB_* variables).
 ./with_oauth_app.py ./run_sdk_tests.sh current /tmp/sdk-work /tmp/sdk-reports
-./checkout_released_sdks.sh ../../.github/sdk-test-matrix.yaml /tmp/sdk-released
+./find_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml
+./checkout_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml /tmp/sdk-released
 ./with_oauth_app.py ./run_sdk_tests.sh previous /tmp/sdk-released /tmp/sdk-reports
 
 # 4. Verdict and report.
-python report.py /tmp/sdk-reports --out /tmp/sdk-reports/report --releases ../../.github/sdk-test-matrix.yaml
+python report.py /tmp/sdk-reports --out /tmp/sdk-reports/report --releases /tmp/sdk-reports/released-sdks.yaml
 ```
 
 `provision_sdk_test_env.py` documents the environment variables it reads.

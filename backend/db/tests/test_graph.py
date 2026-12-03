@@ -1661,7 +1661,7 @@ def _left_of(c, indexes) -> list[str]:
 
 
 def test_an_upgrade_builds_its_indexes_online_and_its_transaction_builds_and_drops_none(db, monkeypatch, capsys):
-    """From graph_0013 on a populated graph: every index of graph_0014..0030 is built before the upgrade's transaction, concurrently on the leaf
+    """From graph_0013 on a populated graph: every index of graph_0014..0031 is built before the upgrade's transaction, concurrently on the leaf
     that holds rows; the indexes graph_0020 retires go after the commit; the transaction itself runs no index statement at all (one there would
     keep the writers, or for a drop every reader, of graph.nodes waiting until the commit)."""
     from sqlalchemy import Engine, event
@@ -2148,3 +2148,81 @@ def test_the_name_search_reads_by_the_trigram_index_where_the_plain_statement_ca
         assert not any(_uses(p, "nodes_record_name_trgm") for p in plain), plain[0]
         as_role(c, "pipeshub_query", A)
         assert _ids(c, BY_NAME, "c1", "%tem%12345%", 10001) == [("records", "r12345")]
+
+
+IN_USE_DOCS = {      # id -> document: the two keys a record holds a virtual record by, live and trashed, and the shapes that hold nothing
+    "c1": {"virtualRecordId": "v1"}, "c2": {"virtualRecordId": "v2", "isDeleted": True}, "c3": {"virtualRecordId": "v3", "isDeleted": False},
+    "c4": {"virtualRecordId": "v4", "isDeleted": "true"},                                                      # not a json true: live
+    "p1": {"virtualRecordId": "x1", "pendingVirtualRecordId": "v5", "indexingStatus": "QUEUED"},
+    "p2": {"virtualRecordId": "x2", "pendingVirtualRecordId": "v6", "indexingStatus": "COMPLETED"},          # a finished run holds only its own
+    "p3": {"virtualRecordId": "x3", "pendingVirtualRecordId": "v7", "indexingStatus": "IN_PROGRESS", "isDeleted": True},
+}
+IN_USE_PLAIN = """SELECT DISTINCT w.v FROM unnest(%s::text[]) AS w(v) JOIN graph.nodes n ON n.org_id = current_setting('app.org_id') AND n.coll = 'records'
+    AND (n.doc->>'virtualRecordId' = w.v OR (n.doc ? 'pendingVirtualRecordId' AND n.doc->>'pendingVirtualRecordId' = w.v AND n.doc->>'indexingStatus' IN ('IN_PROGRESS', 'QUEUED', 'NOT_STARTED')))
+    AND (%s::int = 0 OR (n.doc @> '{"isDeleted": true}') = (%s::int = 2))"""
+
+
+def test_the_virtual_records_in_use_are_those_the_plain_statement_finds_and_only_in_its_org(rdb):
+    cluster, name = rdb
+    asked = ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "x2", "nope", "v1"]
+    with connect(cluster, name) as c:
+        as_role(c, "pipeshub_connectors", A)
+        for k, d in IN_USE_DOCS.items():
+            c.execute(NODE, (A, "records", k, json.dumps(d)))
+        c.execute(NODE, (A, "recordGroups", "g", json.dumps({"virtualRecordId": "v9"})))        # not a record
+        as_role(c, "pipeshub_connectors", B)
+        c.execute(NODE, (B, "records", "b1", json.dumps({"virtualRecordId": "v8"})))
+        as_role(c, "pipeshub_connectors", A)
+        want = {0: {"v1", "v2", "v3", "v4", "v5", "v7", "x2"}, 1: {"v1", "v3", "v4", "v5", "x2"}, 2: {"v2", "v7"}}
+        for vis, held in want.items():
+            got = _ids(c, "SELECT virtual_record_id FROM graph.virtual_record_ids_in_use(%s::text[], %s)", asked, vis)
+            assert sorted(got) == sorted(held), (vis, got)
+            assert sorted(_ids(c, IN_USE_PLAIN, asked, vis, vis)) == sorted(got), vis
+        assert _ids(c, "SELECT virtual_record_id FROM graph.virtual_record_ids_in_use('{v8,v9}', 0)") == []      # the other org's record, a group
+        as_role(c, "pipeshub_connectors", B)
+        assert _ids(c, "SELECT virtual_record_id FROM graph.virtual_record_ids_in_use('{v1,v8}', 0)") == ["v8"]
+        as_role(c, "pipeshub_connectors")
+        assert _ids(c, "SELECT virtual_record_id FROM graph.virtual_record_ids_in_use('{v1}', 0)") == []
+
+
+def test_the_virtual_records_in_use_read_refuses_a_bad_argument_and_only_the_graph_services_may_call_it(rdb):
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        as_role(c, "pipeshub_connectors", A)
+        for args in ((None, 0), ([None], 0), ([""], 0), (["v" * 201], 0), (["v"] * 1001, 0), (["v"], None), (["v"], -1), (["v"], 3)):
+            with pytest.raises(psycopg.errors.InvalidParameterValue):
+                c.execute("SELECT * FROM graph.virtual_record_ids_in_use(%s::text[], %s)", args)
+            c.execute("ROLLBACK")
+        for role, ok in (("pipeshub_connectors", True), ("pipeshub_indexing", True), ("pipeshub_query", True), ("pipeshub_node", False), ("pipeshub_jobs", False)):
+            has = c.execute("SELECT has_function_privilege(%s, 'graph.virtual_record_ids_in_use(text[], int)', 'EXECUTE')", (role,)).fetchone()[0]
+            assert has is ok, role
+
+
+def test_the_virtual_records_in_use_read_probes_both_indexes_per_id_where_the_plain_statement_reads_the_org(rdb):
+    """Row-level security leaves the plain statement only org_id: it read every record of the org per call, and a sweep over all of an org's vector points
+    made that a full read per page. The function probes nodes_record_vrid and nodes_record_pending_vrid once per id, whatever the number of ids."""
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        as_role(c, "pipeshub_connectors", A)
+        c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'virtualRecordId', 'v' || i, 'indexingStatus', 'COMPLETED') "
+                  "|| CASE WHEN i %% 100 = 0 THEN jsonb_build_object('pendingVirtualRecordId', 'p' || i, 'indexingStatus', 'QUEUED') ELSE '{}'::jsonb END "
+                  "FROM generate_series(1, 12000) i", (A, A))
+        c.execute("RESET ROLE")
+        c.execute("ANALYZE graph.nodes")
+        for stats in ("true", "a large org's"):      # the leaf's own statistics (where a hashed arm would read the leaf once), then those of a big leaf
+            if stats != "true":
+                _big_leaf(c, A)
+            for ids in (["v7"], [f"v{i}" for i in range(0, 12000, 12)], [f"p{i}" for i in range(0, 12000, 100)] + ["nope"]):
+                for vis in (0, 1, 2):
+                    plans = vetted_harness.plans_auto_explain(c, "pipeshub_connectors", A, "SELECT * FROM graph.virtual_record_ids_in_use(%s::text[], %s)", (ids, vis))
+                    for i in (0, 6):
+                        assert not _reads_by(plans[i], "", "irtualRecordId'"), (stats, len(ids), vis, i, plans[i])      # either key: 'virtualRecordId' or 'pendingVirtualRecordId'
+                        conds = "".join(x for x in plans[i].splitlines() if "Index Cond" in x)
+                        assert "'virtualRecordId'" in conds and "'pendingVirtualRecordId'" in conds, (stats, len(ids), vis, i, plans[i])
+        # the plain statement the provider sent before: under the service's role neither key reaches an index
+        plain = vetted_harness.plans_auto_explain(c, "pipeshub_connectors", A, IN_USE_PLAIN, (["v7"], 1, 1), calls=1)[0]
+        assert "virtualRecordId" not in "".join(x for x in plain.splitlines() if "Index Cond" in x), plain
+        as_role(c, "pipeshub_connectors", A)
+        many = [f"v{i}" for i in range(0, 12000, 12)] + [f"p{i}" for i in range(0, 12000, 100)]
+        for vis in (0, 1, 2):
+            assert sorted(_ids(c, "SELECT * FROM graph.virtual_record_ids_in_use(%s::text[], %s)", many[:1000], vis)) == sorted(_ids(c, IN_USE_PLAIN, many[:1000], vis, vis)), vis

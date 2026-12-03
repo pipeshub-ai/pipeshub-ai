@@ -54,7 +54,7 @@ def test_the_kh_state_fragment_every_other_neo4j_record_write_carries_keeps_the_
 
 ARANGO_MARKING = {
     "update_node", "update_node_if_unchanged", "update_node_if_match", "batch_update_nodes", "batch_upsert_nodes", "update_node_fields_if_match",
-    "update_node_fields_if", "update_nodes_fields_if_match", "update_record_fields_for_ids", "restore_records", "_upsert_record_nodes",
+    "update_node_fields_if", "update_nodes_fields_if_match", "update_nodes_if", "update_record_fields_for_ids", "restore_records", "_upsert_record_nodes",
     "_upsert_record_nodes_releasing_trash", "_upsert_record_base_docs", "_promote_queued_copies", "ensure_nodes", "create_node_if_absent",
 }
 
