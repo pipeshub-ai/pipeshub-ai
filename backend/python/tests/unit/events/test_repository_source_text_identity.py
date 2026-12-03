@@ -255,7 +255,7 @@ def test_the_label_is_source_text_exactly_when_the_lines_reader_runs(connector: 
     dispatch = file_types.legacy_route(mime, ext, code_ext=code_ext, reads_as_code_file=as_code,
                                        is_code_file_record=record_type == "CODE_FILE")
     route = dispatch.route if dispatch else None
-    lines_reader_runs = EventProcessor._reads_as_lines(connector, route, name, code_ext, ext, {}, b"x\n") and name_skip(name) is None
+    lines_reader_runs = EventProcessor._reads_as_lines(connector, route, name, code_ext, ext, {}, b"x\n", record_type) and name_skip(name) is None
     label = pi.parser_key(mime, ext, name, record_type, service=False, connector_name=connector)
     assert (label == "source_text@1") is lines_reader_runs, (route, label)
 

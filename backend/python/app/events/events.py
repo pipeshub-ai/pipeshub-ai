@@ -97,6 +97,7 @@ from app.modules.parsers.code_parser.routing import (
     CodeFileRoute,
     has_grammar,
     plan_code_file,
+    plan_reads_as_lines,
     repository_skip,
 )
 from app.modules.parsers.code_parser.secret_scan import redact_secrets_bytes
@@ -395,9 +396,11 @@ class EventProcessor:
     @classmethod
     def _reads_as_lines(
         cls, connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
-        event_data: Mapping[str, Any], content: object,
+        event_data: Mapping[str, Any], content: object, record_type: str | None = None,
     ) -> bool:
         """Whether a repository file is indexed as its own lines: no reader of the parsing service is involved."""
+        if record_type == "CODE_FILE" and not plan_reads_as_lines(record_name, code_ext, extension):
+            return False  # the code route reads this code file as code (a grammar, or line spans), whatever mime was stored
         if has_grammar(record_name, code_ext, extension):
             # Source the code route parses with a grammar is code. A mime that routes it elsewhere (text/html for a .cc) is the
             # connector's mislabel and is not corrected here: that file keeps the reader its mime names.
@@ -2786,7 +2789,7 @@ class EventProcessor:
             # A repository file indexed as its own lines never calls the parsing service, so its outage does not stop it.
             lines_route = self._reads_as_lines(
                 connector or doc.get("connectorName"), dispatch.route if dispatch is not None else None, record_name,
-                code_ext, extension, event_data, file_content,
+                code_ext, extension, event_data, file_content, doc.get("recordType"),
             )
             if self._use_service_pipeline() and not lines_route and self.parsing_client.circuit_open:
                 raise ServiceUnavailableError(
@@ -3131,7 +3134,10 @@ class EventProcessor:
                 # lines is kept whole (its line numbers are the file's) and held to the code size limit below instead.
                 file_content, _truncated = await bound_text(file_content)
 
-            if self._reads_as_lines(connector or doc.get("connectorName"), route, record_name, code_ext, extension, event_data, file_content):
+            if self._reads_as_lines(
+                connector or doc.get("connectorName"), route, record_name, code_ext, extension, event_data, file_content,
+                doc.get("recordType"),
+            ):
                 # A repository's file is source: its lines are kept as they are, whichever reader its type names.
                 # Like any repository text file, it is held to the code size limit and refused when binary.
                 lines_bytes = file_content.encode("utf-8") if isinstance(file_content, str) else bytes(file_content)
