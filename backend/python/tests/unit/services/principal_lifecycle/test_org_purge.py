@@ -551,6 +551,7 @@ async def test_every_org_keyed_key_is_erased_and_another_orgs_kept(tmp_path) -> 
         "/services/platform/sessionEnded/o1abc/u1": {"at": 1, "type": "LOGOUT"},
         "/services/platform/sessionEnded/o1abc/_org": {"at": 1, "type": "ORG REMOVED"},
         "/services/platform/sessionEnded/o2abc/u2": {"at": 1, "type": "LOGOUT"},
+        "/services/platform/sessionEnded/o1abcd/_org": {"at": 1, "type": "ORG REMOVED"},
     }
     config = Config(keys)
     deps, _ = _deps(Graph(org={"_key": "o1abc", "isActive": False}), tmp_path, config)
@@ -559,9 +560,26 @@ async def test_every_org_keyed_key_is_erased_and_another_orgs_kept(tmp_path) -> 
         "/services/agentHarness/credentialKeys",
         "/services/agentHarness/credentials/o2abc/users/u2/anthropic",
         "/services/demoData/o2abc/workspace",
+        "/services/platform/sessionEnded/o1abcd/_org",
         "/services/platform/sessionEnded/o2abc/u2",
         "/services/storageMigration/flatToHierarchical/o2abc",
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_session_ended_record_the_store_fails_to_delete_fails_the_pass(tmp_path) -> None:
+    key = "/services/platform/sessionEnded/o1abc/u1"
+
+    class FailingDelete(Config):
+        async def delete_config(self, k) -> bool:
+            # The real service answers False when the store fails, and keeps the key.
+            return False if k == key else await super().delete_config(k)
+
+    config = FailingDelete({key: {"at": 1}})
+    deps, _ = _deps(Graph(org={"_key": "o1abc", "isActive": False}), tmp_path, config)
+    result = await purge_org(deps, "o1abc", dry_run=False)
+    assert result["state"] == "failed"
+    assert key in config.keys
 
 
 # Keys named by an org that something other than ``delete_org_global_keys`` removes, with what.
