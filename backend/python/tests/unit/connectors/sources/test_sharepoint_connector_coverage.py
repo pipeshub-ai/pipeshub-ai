@@ -18,6 +18,7 @@ from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     DRIVE_CHECKPOINT,
+    NOT_REINDEXED,
     ListPermissionScope,
     SharePointConnector,
     SiteMetadata,
@@ -1766,7 +1767,7 @@ class TestSharePointSearchCursorDecode:
 
 class TestSharePointCheckUpdatedFileRecordDeleted:
     @pytest.mark.asyncio
-    async def test_deleted_item_returns_none(self):
+    async def test_deleted_item_is_removed_not_reindexed(self):
         c = _make_connector()
         c.client = MagicMock()
         record = MagicMock()
@@ -1776,7 +1777,10 @@ class TestSharePointCheckUpdatedFileRecordDeleted:
         item = MagicMock()
         item.deleted = MagicMock()
         c._safe_api_call = AsyncMock(return_value=item)
-        assert await c._check_and_fetch_updated_file_record(record, []) is None
+        c._handle_record_updates = AsyncMock()
+        assert await c._check_and_fetch_updated_file_record(record, []) is NOT_REINDEXED
+        (update,), _ = c._handle_record_updates.await_args
+        assert update.is_deleted and update.external_record_id == "item-1"
 
 
 class TestSharePointDocumentLibraryFilterBranches:

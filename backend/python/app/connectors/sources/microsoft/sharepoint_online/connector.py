@@ -1,20 +1,23 @@
 import asyncio
 import base64
 import binascii
+import contextvars
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
 import traceback
 import urllib.parse
 import uuid
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from http import HTTPStatus
 from logging import Logger
-from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar
+from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar, override
 from urllib.parse import unquote, urlparse
 
 import httpx
@@ -93,11 +96,23 @@ from app.connectors.core.registry.filters import (
     FilterOperator,
     FilterOption,
     FilterOptionsResponse,
+    FilterSettingsUnavailableError,
     FilterType,
     IndexingFilterKey,
     OptionSourceType,
+    SyncFilterCheck,
     SyncFilterKey,
     load_connector_filters,
+    read_saved_filters,
+)
+from app.connectors.core.registry.folder_id_scope import (
+    Ancestry,
+    FolderIdScope,
+    FolderIdScoped,
+    ScopeOutcome,
+    check_records,
+    forget_applied_scope,
+    scope_applied,
 )
 from app.connectors.core.registry.types import (
     FileContentValidationRule,
@@ -125,6 +140,15 @@ from app.connectors.sources.microsoft.sharepoint_online.drive_reconciler import 
 from app.connectors.sources.microsoft.sharepoint_online.everyone_groups import (
     everyone_group_for_claim,
     everyone_groups,
+)
+from app.connectors.sources.microsoft.sharepoint_online.folder_scope import (
+    FolderPlaces,
+    folder_value,
+    link_path,
+    match_key,
+    matched_as_placed,
+    parse_folder_value,
+    path_in_library,
 )
 from app.connectors.sources.microsoft.sharepoint_online.graph_permission_check import (
     GRAPH_PERMISSION,
@@ -172,7 +196,9 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter
 from app.services.graph_db.common.record_visibility import RecordVisibility
-from app.services.notification.types import NotificationSeverity, NotificationType
+from app.services.notification.types import NotificationOutcome, NotificationSeverity, NotificationType
+from app.utils import error_class
+from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -286,6 +312,8 @@ INACTIVE_USERS_SYNC_POINT_KEY = "sharepoint-inactive-users"
 GRAPH_PERMISSION_SYNC_POINT_KEY = "sharepoint-graph-permission"
 FILTERED_SITES_SYNC_POINT_KEY = "sharepoint-filtered-out-sites"
 GRAPH_NOT_FOUND = HTTPStatus.NOT_FOUND
+# Graph's answers to a read by ids that name no item: 404, or 400 for text that is not an id at all.
+GRAPH_NO_SUCH_ITEM = frozenset({HTTPStatus.BAD_REQUEST, HTTPStatus.NOT_FOUND})
 T = TypeVar("T")
 GRAPH_RESYNC_REQUIRED = HTTPStatus.GONE
 # The Graph SDK retries 429, 503 and 504 itself; a listing also gets another try after these, and
@@ -296,6 +324,81 @@ GRAPH_READ_ATTEMPTS = 3
 # Yielded by _process_drive_delta after each page: what came before it must be stored before the
 # library's delta token moves past it.
 DRIVE_CHECKPOINT = ("drive-checkpoint",)
+
+# Answered by _check_and_fetch_updated_record for a record the reindex must not send for indexing: one gone at the
+# source or out of the sync's scope (removed), or one that cannot be placed now (left as it is).
+NOT_REINDEXED = ("not-reindexed",)
+
+# What a sync run, or a reindex, has read of where folders are. Per task: a reindex can run beside a sync.
+_FOLDER_PLACES: contextvars.ContextVar[FolderPlaces | None] = contextvars.ContextVar(
+    "sharepoint_folder_places", default=None
+)
+# The files the reindex's filter check just read at the source, by record id. Left set for the same task's
+# reindex_records of that batch, which then does not read them again; the next check replaces it.
+_REINDEX_READS: contextvars.ContextVar[dict[str, DriveItem] | None] = contextvars.ContextVar(
+    "sharepoint_reindex_reads", default=None
+)
+
+
+class FolderNotPlaced(RuntimeError):
+    """A drive item whose folders could not all be read: it is neither written nor removed, and the delta token
+    stays where it was, so the next run reads it again."""
+
+
+@dataclass
+class _ListedBelow:
+    """What one library's run listed itself under folders it writes as new (``_list_below``)."""
+
+    # Written from a listing, by external id, with the eTag listed: delta may report the same items later in the run.
+    written: dict[str, str | None] = field(default_factory=dict)
+    # The folders whose children were listed.
+    folders: set[str] = field(default_factory=set)
+    # Listed in this run and left out by the folder filter, by external id. A listing still places these: a folder
+    # reported back on a later page puts them in scope again, and delta does not report them again.
+    left_out: set[str] = field(default_factory=set)
+
+
+@dataclass
+class _Listing:
+    """How the listing under one folder went."""
+
+    # Something under it could not be written in this run.
+    failed: bool = False
+    # Its children, or those of a folder under it, could not be listed.
+    unlisted: bool = False
+
+
+@dataclass(frozen=True)
+class _ReindexScope:
+    """The saved sync filters one reindex applies, and its own reads of where folders are."""
+
+    sync_filters: FilterCollection
+    folder_scope: FolderIdScope
+    # Whether a sync applied this folder filter, having found every entry: only then is what it leaves out removed.
+    applied: bool
+    places: FolderPlaces
+
+
+class _ReindexFilters:
+    """The saved sync filters of one reindex, read once and strictly, when the first record needs them."""
+
+    def __init__(self, connector: "SharePointConnector") -> None:
+        self._connector = connector
+        self._scope: _ReindexScope | None = None
+
+    async def get(self) -> _ReindexScope:
+        if self._scope is None:
+            connector = self._connector
+            sync_filters, _ = await read_saved_filters(connector.config_service, connector.connector_id, connector.logger)
+            folder_scope = connector.folder_scope(sync_filters)
+            applied = folder_scope.is_everything or await scope_applied(
+                connector.config_service, connector.connector_id, folder_scope,
+                filter_key=connector.folder_scope_filter,
+            )
+            self._scope = _ReindexScope(
+                sync_filters, folder_scope, applied, connector._new_folder_places(folder_scope)
+            )
+        return self._scope
 
 SP_PRINCIPAL_USER = 1
 SP_PRINCIPAL_SECURITY_GROUP = 4
@@ -623,6 +726,23 @@ class CountryToRegionMapper:
             default_value=[],
             option_source_type=OptionSourceType.DYNAMIC
         ))
+        .add_filter_field(FilterField(
+            name=SyncFilterKey.FOLDER_IDS.value,
+            display_name="Folders",
+            description=(
+                "Folders of document libraries to leave out, with everything in them (Not in). Search a folder "
+                "by name, or paste its ID (driveId:itemId) or its link from the library. A folder keeps its ID "
+                "when it is renamed or moved; a copy is a new folder. Content already synced that the filter "
+                "leaves out is removed. Pages are not in folders, so they stay. Include by folder is not "
+                "available yet: to sync only some sites or libraries, use those filters."
+            ),
+            filter_type=FilterType.LIST,
+            category=FilterCategory.SYNC,
+            default_value=[],
+            default_operator=FilterOperator.NOT_IN,
+            allowed_operators=[FilterOperator.NOT_IN],
+            option_source_type=OptionSourceType.DYNAMIC
+        ))
         .add_filter_field(CommonFields.file_extension_filter())
         .add_filter_field(CommonFields.modified_date_filter("Filter pages and blogposts by modification date."))
         .add_filter_field(CommonFields.created_date_filter("Filter pages and blogposts by creation date."))
@@ -657,7 +777,7 @@ class CountryToRegionMapper:
         .with_agent_support(True)
     )\
     .build_decorator()
-class SharePointConnector(BaseConnector):
+class SharePointConnector(FolderIdScoped, BaseConnector):
     """
     Complete SharePoint Online Connector implementation with robust error handling,
     proper URL encoding, and comprehensive data synchronization.
@@ -726,6 +846,11 @@ class SharePointConnector(BaseConnector):
         self.tenant_region: str = None
         self.sync_filters: FilterCollection = FilterCollection()
         self.indexing_filters: FilterCollection = FilterCollection()
+        # The folder filter of this run, and whether it holds: an entry was not found, so nothing is removed.
+        self._folder_scope = FolderIdScope()
+        self._folder_scope_held = False
+        # Records this run removed because the folder filter leaves them out.
+        self._folder_scope_removed = 0
 
         # Configuration flags
         self.enable_subsite_discovery = True
@@ -1621,6 +1746,22 @@ class SharePointConnector(BaseConnector):
         item_failed = False
         unreadable_noted: set[str] = set()
         url = delta_url or root_url
+        filtered = not self._folder_scope.is_everything
+        places = self._folder_places()
+        places.know_root(drive_id, self._drive_roots.get(drive_id))
+        # Where this library's folders are stored, read by the store alone (_may_hold_unlisted_records).
+        stored_places = self._new_folder_places(stored_only=True)
+        stored_places.know_root(drive_id, self._drive_roots.get(drive_id))
+        # Stored records this page found in a folder the filter leaves out, by external id; removed once the page is
+        # stored. Graph may list an item twice: where it was listed last decides.
+        found_outside: dict[str, tuple[Record, Ancestry]] = {}
+        # What this run listed itself under folders it writes as new (_list_below).
+        below = _ListedBelow()
+        # A folder whose children could not be listed: this library is listed in full by the next run instead, and
+        # no token of this run is kept.
+        relist = False
+        dates: dict[str, Any] = {"modified_after": modified_after, "modified_before": modified_before,
+                                 "created_after": created_after, "created_before": created_before}
 
         while url:
             try:
@@ -1633,36 +1774,83 @@ class SharePointConnector(BaseConnector):
                 self._health.skipped(f"changes of library {drive_id}", e)
                 return
 
-            for item in result.get('drive_items', []):
+            page_items = result.get('drive_items', [])
+            if filtered:
+                # Delta's order puts no folder before what is in it, so the whole page places its items.
+                for item in page_items:
+                    places.saw(drive_id, item)
+            for item in page_items:
                 if not getattr(item, 'id', None):
                     continue
-                listed.add(self._delta_external_id(item, drive_id))
+                external_id = self._delta_external_id(item, drive_id)
+                listed.add(external_id)
+                if external_id in below.written and below.written[external_id] == getattr(item, 'e_tag', None):
+                    # Written in this run from its folder's children, as it is now.
+                    continue
                 try:
-                    record_update = await self._process_drive_item(item, site_id, drive_id, users, modified_after=modified_after, modified_before=modified_before, created_after=created_after, created_before=created_before)
+                    if filtered and getattr(item, 'deleted', None) is None and await self._left_out_by_folder_filter(
+                        item, drive_id, places, found_outside
+                    ):
+                        below.left_out.add(external_id)
+                        continue
+                    below.left_out.discard(external_id)
+                    record_update = await self._process_drive_item(item, site_id, drive_id, users, **dates)
+                    list_below = (
+                        filtered and not listing_everything and not relist and record_update is not None
+                        and await self._may_hold_unlisted_records(item, drive_id, record_update, places, stored_places)
+                    )
                 except Exception as item_error:
                     self._health.skipped(f"item {item.id} of library {drive_id}", item_error)
                     item_failed = True
                     continue
                 if record_update is None:
                     continue
+                if list_below:
+                    listing = _Listing()
+                    async for written in self._list_below(
+                        item, site_id, drive_id, users, places, found_outside, listed, below, unreadable_noted,
+                        listing, dates,
+                    ):
+                        yield written
+                    if listing.unlisted:
+                        # Before the folder is written: a run that stops after the write still lists the library in
+                        # full.
+                        relist = True
+                        await self._forget_library(site_id, drive_id)
+                    elif listing.failed:
+                        # The folder is written only after what is under it: left unwritten, it is listed again by
+                        # the next run, which reads this page again.
+                        item_failed = True
+                        continue
+                    else:
+                        # Stored before the folder: a run that stops between leaves it a stand-in, listed again.
+                        yield DRIVE_CHECKPOINT
                 if not record_update.permissions_known:
                     item_failed = True
                     if drive_id not in unreadable_noted:
                         unreadable_noted.add(drive_id)
                         self._health.skipped(f"permissions in library {drive_id}", "unreadable")
-                if record_update.is_deleted:
-                    yield (None, [], record_update)
-                elif record_update.record is not None:
-                    if not self.indexing_filters.is_enabled(IndexingFilterKey.DOCUMENTS, default=True):
-                        record_update.record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
-                    yield (record_update.record, record_update.new_permissions or [], record_update)
-                    self.stats['items_processed'] += 1
+                written = self._to_write(record_update)
+                if written is not None:
+                    yield written
                 await asyncio.sleep(0)
 
             yield DRIVE_CHECKPOINT
+            if found_outside:
+                # The page's moves in scope are stored now, so a folder they left no longer holds them.
+                removal = await self.remove_records_found_outside(self._folder_scope, list(found_outside.values()))
+                found_outside = {}
+                self._folder_scope_removed += removal.removed
+                if not removal.complete:
+                    # What went before the failure is not reported again by delta, so a folder moved back before
+                    # the next run would come back without it: the next run lists the library in full instead.
+                    item_failed = True
+                    if not relist:
+                        relist = True
+                        await self._forget_library(site_id, drive_id)
             next_link = result.get('next_link')
             if next_link:
-                if not item_failed:
+                if not item_failed and not relist:
                     await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": next_link, "deltaLink": None})
                 url = next_link
                 continue
@@ -1672,7 +1860,7 @@ class SharePointConnector(BaseConnector):
                 )
             if listing_everything and not item_failed:
                 await self._remove_root_placeholder(drive_id)
-            if not item_failed:
+            if not item_failed and not relist:
                 await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": None, "deltaLink": result.get('delta_link')})
             url = None
 
@@ -1709,18 +1897,365 @@ class SharePointConnector(BaseConnector):
             return Unlisted.GONE
         if item is not None and self._drive_item_out_of_scope(item):
             return Unlisted.OUT_OF_SCOPE
+        if item is not None and not self._folder_scope.is_everything and not self._folder_scope_held and (
+            self._folder_scope.outcome(await self._folder_places().place_item(drive_id, item)) is ScopeOutcome.SKIP
+        ):
+            return Unlisted.OUT_OF_SCOPE
         return Unlisted.KEPT
 
-    def _drive_item_out_of_scope(self, item: DriveItem) -> bool:
-        """Whether the sync filters (dates, extensions) exclude the item, or it is a file with no extension."""
+    def _drive_item_out_of_scope(self, item: DriveItem, filters: FilterCollection | None = None) -> bool:
+        """Whether the sync filters (dates, extensions) exclude the item, or it is a file with no extension.
+
+        ``filters`` are the run's own unless given (a reindex passes the saved ones)."""
         is_root = getattr(item, 'root', None) is not None
-        return not self._pass_drive_date_filters(item) or not self._pass_extension_filter(item) or (
+        return not self._pass_drive_date_filters(item, filters) or not self._pass_extension_filter(item, filters) or (
             getattr(item, 'folder', None) is None and not is_root and '.' not in (getattr(item, 'name', None) or '')
         )
 
-    async def _process_drive_item(self, item: DriveItem, site_id: str, drive_id: str, users: List[AppUser], modified_after: Optional[str] = None, modified_before: Optional[str] = None, created_after: Optional[str] = None, created_before: Optional[str] = None) -> Optional[RecordUpdate]:
+    # ---- the folder filter (folder_ids) ------------------------------------------------------------------------
+
+    def _new_folder_places(
+        self, scope: FolderIdScope | None = None, *, afresh: bool = False, stored_only: bool = False,
+    ) -> FolderPlaces:
+        """Reads of where folders are. ``afresh``: every folder is read at the source, none trusted as stored.
+        ``stored_only``: where the store has them, and nothing is read at the source, so a folder the store does not
+        place leaves what is under it unknown."""
+        async def stored(external_id: str) -> Record | None:
+            if afresh:
+                return None
+            return await self.data_entities_processor.get_record_by_external_id(
+                self.connector_id, external_id, raise_on_error=True
+            )
+
+        async def fetch(drive_id: str, item_id: str) -> DriveItem | None:
+            if stored_only:
+                return None
+            return await self._graph_read(self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get)
+
+        return FolderPlaces(stored, fetch, self.logger, (scope or self._folder_scope).folder_ids)
+
+    def _folder_places(self) -> FolderPlaces:
+        """This run's, or this reindex's, folder reads; fresh ones for a call outside both."""
+        return _FOLDER_PLACES.get() or self._new_folder_places()
+
+    @override
+    def folder_scope(self, sync_filters: FilterCollection | None) -> FolderIdScope:
+        """The folder filter, its values in ``match_key`` form. Only Not in is offered: an In saved around the UI
+        stops the sync and the reindex."""
+        scope = super().folder_scope(sync_filters)
+        if not scope.is_everything and not scope.exclude:
+            raise FilterSettingsUnavailableError(
+                f"The folder filter of connector {self.connector_id} uses In, which SharePoint does not offer"
+            )
+        return matched_as_placed(scope)
+
+    async def _load_folder_scope(self, sync_filters: FilterCollection) -> FolderIdScope:
+        try:
+            return self.folder_scope(sync_filters)
+        except FilterSettingsUnavailableError:
+            await self.notify(
+                type=NotificationType.CONNECTOR_SYNC_ERROR,
+                severity=NotificationSeverity.ERROR,
+                title="SharePoint sync stopped: the folder filter uses In",
+                message=(
+                    f"The folder filter of {self.display_name} is set to In, which is not available yet. Nothing was "
+                    "synced or removed. Set it to Not in, or clear it; to sync only some sites or libraries, use "
+                    "those filters."
+                ),
+            )
+            raise
+
+    async def _folder_filter_held(self, scope: FolderIdScope) -> bool:
+        """Whether the folder filter holds this run: an entry is not a folder SharePoint has, or could not be read.
+
+        A held filter removes nothing: a mistyped entry must not decide what is deleted. New content in the folders
+        found is still left out, and what is stored there is kept up to date. The admin is told once which entries
+        were not found."""
+        if scope.is_everything:
+            return False
+        chosen = self.sync_filters.get(self.folder_scope_filter)
+        entries = [value for value in (chosen.as_list() if chosen else []) if isinstance(value, str) and value.strip()]
+        not_found: list[tuple[int, str]] = []
+        unread = False
+        for position, value in enumerate(entries, start=1):
+            parsed = parse_folder_value(value)
+            if parsed is None:
+                not_found.append((position, value.strip()))
+                continue
+            drive_id, item_id = parsed
+            try:
+                item = await self._graph_read(self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get)
+            except Exception as e:
+                if getattr(e, 'response_status_code', None) in GRAPH_NO_SUCH_ITEM:
+                    not_found.append((position, value.strip()))
+                else:
+                    unread = True
+                    self._health.skipped(f"entry {position} of the folder filter", e)
+                continue
+            if (getattr(item, 'folder', None) is None and getattr(item, 'root', None) is None) or not self._names_item(
+                drive_id, item_id, item
+            ):
+                not_found.append((position, value.strip()))
+        await self._tell_folders_not_found(not_found)
+        if not_found or unread:
+            log_event(self.logger, "sharepoint.folder_filter.held", level=logging.WARNING,
+                      connector_id=self.connector_id, not_found=len(not_found), unread=unread)
+        return bool(not_found) or unread
+
+    @staticmethod
+    def _names_item(drive_id: str, item_id: str, item: DriveItem | None) -> bool:
+        """Whether the item read is the one the ids name, as delta will report it. Graph also reads an item by an
+        alias ("root"), which no item delta lists has as its id, so such an entry would match nothing."""
+        read_drive = getattr(getattr(item, 'parent_reference', None), 'drive_id', None)
+        return match_key(getattr(item, 'id', None) or "") == match_key(item_id) and (
+            read_drive is None or match_key(read_drive) == match_key(drive_id)
+        )
+
+    def _folders_not_found_path(self) -> str:
+        return f"/services/connectors/{self.connector_id}/sharepoint/folder_filter_not_found"
+
+    async def _tell_folders_not_found(self, not_found: list[tuple[int, str]]) -> None:
+        """Tell the admin once which folder filter entries were not found; again only when that set changes."""
+        path = self._folders_not_found_path()
+        try:
+            state = await self.config_service.get_config(path, use_cache=False, keep_in_cache=False, raise_on_error=True)
+        except Exception as e:  # the notice waits for a run that can read what was told
+            error_class.log_failure(self.logger, "sharepoint.folder_filter.notice_unread", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+            return
+        told = state.get("told") if isinstance(state, dict) else None
+        now = sorted(value for _, value in not_found)
+        if (told or []) == now:
+            return
+        if not_found:
+            entries = ", ".join(f"entry {position} ({value})" for position, value in not_found)
+            outcome = await self.notify_and_wait(
+                type=NotificationType.CONNECTOR_WARNING,
+                severity=NotificationSeverity.WARNING,
+                title="SharePoint: folders in the folder filter were not found",
+                message=(
+                    f"In the folder filter of {self.display_name}, {entries} is not a folder SharePoint has. Until "
+                    "every entry is found the filter removes nothing: new content in the folders found is still "
+                    "left out, and content already synced there stays readable as SharePoint allows. Fix or remove "
+                    "the entry to apply the filter."
+                ),
+            )
+            if outcome is not NotificationOutcome.SENT:
+                return
+        await self.config_service.set_config(path, {"told": now}, keep_in_cache=False)
+
+    async def _left_out_by_folder_filter(
+        self, item: DriveItem, drive_id: str, places: FolderPlaces, found_outside: dict[str, tuple[Record, Ancestry]],
+    ) -> bool:
+        """Whether the folder filter leaves this listed drive item out, so it is not written.
+
+        A stored record of an item left out goes, with what is stored under it, once the page's writes are stored
+        (``found_outside``); while the filter holds, it is written as before. An item that cannot be placed raises
+        FolderNotPlaced: it is never taken as in scope, nor removed."""
+        scope = self._folder_scope
+        external_id = self._delta_external_id(item, drive_id)
+        place = await places.place_item(drive_id, item)
+        outcome = scope.outcome(place)
+        if outcome is not ScopeOutcome.SKIP:
+            found_outside.pop(external_id, None)
+        if outcome is ScopeOutcome.KEEP:
+            return False
+        if outcome is ScopeOutcome.UNKNOWN:
+            raise FolderNotPlaced("the folders above it could not all be read")
+        stored = await self.data_entities_processor.get_record_by_external_id(
+            self.connector_id, external_id, raise_on_error=True
+        )
+        if stored is None:
+            return True
+        if self._folder_scope_held:
+            return False
+        found_outside[external_id] = (stored, place)
+        return True
+
+    async def _may_hold_unlisted_records(
+        self, item: DriveItem, drive_id: str, record_update: RecordUpdate, places: FolderPlaces,
+        stored_places: FolderPlaces,
+    ) -> bool:
+        """Whether a folder delta places in scope may hold what was never synced, which delta does not report.
+
+        - One written as new may have been moved out of an excluded folder.
+        - So may one stored only as a stand-in: something under it was written before it.
+        - So may one stored under an excluded folder: a run that held the filter wrote it there, and left out what
+          was new under it (_left_out_by_folder_filter).
+
+        Where it is stored is read by the store alone. A folder the store does not place in scope is listed, so a
+        doubt costs a listing, never content. One that holds nothing has nothing to miss, and one not written in
+        this run is read again by the next."""
+        folder = getattr(item, 'folder', None)
+        if (
+            folder is None or getattr(item, 'root', None) is not None or getattr(folder, 'child_count', None) == 0
+            or record_update.is_deleted or record_update.record is None
+        ):
+            return False
+        scope = self._folder_scope
+        if scope.outcome(await places.place_item(drive_id, item)) is not ScopeOutcome.KEEP:
+            # Written where the filter leaves it out, while the filter holds: what is under it stays out too.
+            return False
+        if record_update.is_new:
+            return True
+        stored = await self.data_entities_processor.get_record_by_external_id(
+            self.connector_id, item.id, raise_on_error=True
+        )
+        if stored is None or stored.is_placeholder:
+            return True
+        return scope.outcome(await stored_places.place_record(stored)) is not ScopeOutcome.KEEP
+
+    async def _list_below(
+        self, folder: DriveItem, site_id: str, drive_id: str, users: list[AppUser], places: FolderPlaces,
+        found_outside: dict[str, tuple[Record, Ancestry]], listed: set[str], below: _ListedBelow,
+        unreadable_noted: set[str], listing: _Listing, dates: dict[str, Any],
+    ) -> AsyncGenerator[tuple[FileRecord | None, list[Permission], RecordUpdate], None]:
+        """What is under a folder written as new, from the children of each folder in it at the source.
+
+        So the cost is the folder's, not the library's. What the folder filter leaves out is neither written nor
+        listed; what delta reported and wrote in this run is not written again here. ``listing`` says whether something
+        under the folder could not be written, or a listing failed. The caller writes the folder after all this.
+        """
+        pending = [folder.id]
+        while pending:
+            folder_id = pending.pop()
+            if folder_id in below.folders:
+                continue
+            below.folders.add(folder_id)
+            children = self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(folder_id).children
+            next_link: str | None = None
+            while True:
+                try:
+                    response = await self._graph_read(children.with_url(next_link).get if next_link else children.get)
+                except Exception as e:
+                    error_class.log_failure(self.logger, "sharepoint.folder_children_unread", e, level=logging.WARNING,
+                                            include_error_text=False, drive_id=drive_id, item_id=folder_id)
+                    listing.unlisted = True
+                    return
+                items = list(getattr(response, 'value', None) or [])
+                for child in items:
+                    places.saw(drive_id, child)
+                for child in items:
+                    external_id = self._delta_external_id(child, drive_id) if getattr(child, 'id', None) else None
+                    if external_id is None or (external_id in listed and external_id not in below.left_out):
+                        continue
+                    listed.add(external_id)
+                    try:
+                        if await self._left_out_by_folder_filter(child, drive_id, places, found_outside):
+                            below.left_out.add(external_id)
+                            continue
+                        below.left_out.discard(external_id)
+                        record_update = await self._process_drive_item(child, site_id, drive_id, users, **dates)
+                    except Exception as item_error:
+                        self._health.skipped(f"item {child.id} of library {drive_id}", item_error)
+                        listing.failed = True
+                        continue
+                    if getattr(child, 'package', None) is not None or (
+                        getattr(child, 'folder', None) is not None and getattr(child.folder, 'child_count', None) != 0
+                    ):
+                        # A notebook (a package) is not written itself, but what is in it is.
+                        pending.append(child.id)
+                    if record_update is None:
+                        continue
+                    if not record_update.permissions_known:
+                        listing.failed = True
+                        if drive_id not in unreadable_noted:
+                            unreadable_noted.add(drive_id)
+                            self._health.skipped(f"permissions in library {drive_id}", "unreadable")
+                    below.written[external_id] = getattr(child, 'e_tag', None)
+                    written = self._to_write(record_update)
+                    if written is not None:
+                        yield written
+                    await asyncio.sleep(0)
+                next_link = getattr(response, 'odata_next_link', None)
+                if not next_link:
+                    break
+
+    def _to_write(self, record_update: RecordUpdate) -> tuple[FileRecord | None, list[Permission], RecordUpdate] | None:
+        """What the site's consumer writes for a processed drive item; None when nothing is written."""
+        if record_update.is_deleted:
+            return (None, [], record_update)
+        if record_update.record is None:
+            return None
+        if not self.indexing_filters.is_enabled(IndexingFilterKey.DOCUMENTS, default=True):
+            record_update.record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
+        self.stats['items_processed'] += 1
+        return (record_update.record, record_update.new_permissions or [], record_update)
+
+    async def _apply_folder_scope(self) -> None:
+        """Remove what a changed folder filter leaves out, once per change of the filter (the mark kept in KV).
+
+        A cleared filter is a change too: it is applied by the full sync that clearing it queues, so a later return
+        to the same filter removes again. A held filter removes nothing. The admin is told what was removed."""
+        scope = self._folder_scope
+        if self._folder_scope_held:
+            return
+        if scope.is_everything and self.data_entities_processor.full_sync_running(self.connector_id) is not True:
+            return
+        removal = await self.remove_records_outside_folder_scope(scope)
+        if removal is None:
+            return
+        self._folder_scope_removed += removal.removed
+        if self._folder_scope_removed:
+            await self.notify(
+                type=NotificationType.CONNECTOR_INFO,
+                severity=NotificationSeverity.INFO,
+                title="SharePoint: content the folder filter leaves out was removed",
+                message=(
+                    f"{self._folder_scope_removed} item(s) that the folder filter of {self.display_name} now leaves "
+                    "out were removed from PipesHub."
+                ),
+            )
+
+    @override
+    async def folder_ancestry(self, records: Sequence[Record]) -> Mapping[str, Ancestry | None]:
+        """Each stored record's place among the folders of its library, by record id (``FolderIdScoped``)."""
+        places = self._folder_places()
+        return {record.id: await places.place_record(record) for record in records}
+
+    @override
+    async def records_outside_sync_filters(
+        self, records: list[Record], sync_filters: FilterCollection,
+    ) -> SyncFilterCheck:
+        """The mixin's check, made where each file is now: every reindex mode asks it before it sends anything, and
+        the stage re-runs and the re-queue read nothing else at the source.
+
+        A file is read at the source and placed with every folder above it read afresh, so one moved into an
+        excluded folder since the last sync, or under a folder moved there, is out of scope in each mode. One that
+        cannot be read now is placed by its stored parents, as one Graph says is gone (the modes that read the
+        source remove that one). Nothing is outside until a sync applied this filter, having found every entry;
+        until then (an entry mistyped, a run that held, or the filter not synced yet) those records are unsure."""
+        scope = self.folder_scope(sync_filters)
+        if scope.is_everything:
+            return SyncFilterCheck()
+        places = self._new_folder_places(scope, afresh=True)
+        reads: dict[str, DriveItem] = {}
+        ancestries = {record.id: await self._place_now(record, places, reads) for record in records}
+        _REINDEX_READS.set(reads)
+        check = check_records(scope, records, ancestries)
+        if not check.outside or await scope_applied(
+            self.config_service, self.connector_id, scope, filter_key=self.folder_scope_filter,
+        ):
+            return check
+        return SyncFilterCheck(unsure=check.unsure | check.outside)
+
+    async def _place_now(self, record: Record, places: FolderPlaces, reads: dict[str, DriveItem]) -> Ancestry:
+        """Where a stored record is now: a file as read at the source, kept in ``reads``; else by its stored parents."""
+        drive_id = record.external_record_group_id
+        item_id = (record.external_record_id or "").split(":root:")[-1]
+        if getattr(record.record_type, "value", record.record_type) == RecordType.FILE.value and drive_id and item_id:
+            _, item = await self._graph_probe(
+                lambda: self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get()
+            )
+            if item is not None and getattr(item, 'deleted', None) is None:
+                reads[record.id] = item
+                return await places.place_item(drive_id, item)
+        return await places.place_record(record)
+
+    async def _process_drive_item(self, item: DriveItem, site_id: str, drive_id: str, users: List[AppUser], modified_after: Optional[str] = None, modified_before: Optional[str] = None, created_after: Optional[str] = None, created_before: Optional[str] = None, *, sync_filters: FilterCollection | None = None) -> Optional[RecordUpdate]:
         """What a delta item means for its record. Raises when it can't be told, so the run does not move
-        past it; None when the item is out of scope and nothing is stored for it.
+        past it; None when the item is out of scope and nothing is stored for it. ``sync_filters`` are the run's
+        own unless given.
 
         An item that inherits stores no grants of its own: it reaches its folder's, and the library's and
         the site's through them, so a grant removed above it is gone for it too. Only an item with its own
@@ -1740,7 +2275,7 @@ class SharePointConnector(BaseConnector):
         existing_record = await self.data_entities_processor.get_record_by_external_id(
             self.connector_id, external_record_id
         )
-        if self._drive_item_out_of_scope(item):
+        if self._drive_item_out_of_scope(item, sync_filters):
             if existing_record:
                 # The item is still there but no longer in the sync's scope (a rename to an excluded
                 # extension, say): it leaves PipesHub like a deleted one.
@@ -1925,11 +2460,12 @@ class SharePointConnector(BaseConnector):
             self.logger.error(f"❌ Error creating file record: {e}")
             return None
 
-    def _pass_drive_date_filters(self, item: DriveItem) -> bool:
+    def _pass_drive_date_filters(self, item: DriveItem, filters: FilterCollection | None = None) -> bool:
         """
         Checks if the DriveItem passes the configured CREATED and MODIFIED date filters.
         Relies on client-side filtering since OneDrive Delta API does not support $filter.
         """
+        sync_filters = filters if filters is not None else self.sync_filters
         # 1. ALWAYS Allow Folders
         # We must sync folders regardless of date to ensure the directory structure
         # exists for any new files that might be inside them.
@@ -1937,7 +2473,7 @@ class SharePointConnector(BaseConnector):
             return True
 
         # 2. Check Created Date Filter
-        created_filter = self.sync_filters.get(SyncFilterKey.CREATED)
+        created_filter = sync_filters.get(SyncFilterKey.CREATED)
         if created_filter:
             created_after_iso, created_before_iso = created_filter.get_datetime_iso()
 
@@ -1953,7 +2489,7 @@ class SharePointConnector(BaseConnector):
                     return False
 
         # 3. Check Modified Date Filter
-        modified_filter = self.sync_filters.get(SyncFilterKey.MODIFIED)
+        modified_filter = sync_filters.get(SyncFilterKey.MODIFIED)
         if modified_filter:
             modified_after_iso, modified_before_iso = modified_filter.get_datetime_iso()
 
@@ -1970,7 +2506,7 @@ class SharePointConnector(BaseConnector):
 
         return True
 
-    def _pass_extension_filter(self, item: DriveItem) -> bool:
+    def _pass_extension_filter(self, item: DriveItem, filters: FilterCollection | None = None) -> bool:
         """
         Checks if the DriveItem passes the configured file extensions filter.
 
@@ -1985,7 +2521,7 @@ class SharePointConnector(BaseConnector):
             return True
 
         # 2. Get the extensions filter
-        extensions_filter = self.sync_filters.get(SyncFilterKey.FILE_EXTENSIONS)
+        extensions_filter = (filters if filters is not None else self.sync_filters).get(SyncFilterKey.FILE_EXTENSIONS)
 
         # If no filter configured or filter is empty, allow all files
         if extensions_filter is None or extensions_filter.is_empty():
@@ -4021,14 +4557,26 @@ class SharePointConnector(BaseConnector):
         self._filtered_out_site_ids = set()
         self._token_failure_notified = False
         self.last_sync_summary = None
+        self._folder_scope = FolderIdScope()
+        self._folder_scope_held = False
+        self._folder_scope_removed = 0
+        places: contextvars.Token[FolderPlaces | None] | None = None
 
         try:
             self.logger.info("🚀 Starting SharePoint connector sync")
             await self._reinitialize_credential_if_needed()
             self._reset_permission_caches()
+            # Strict: a store that cannot be read stops the sync, rather than syncing what the filters exclude.
             self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "sharepointonline", self.connector_id, self.logger
+                self.config_service, "sharepointonline", self.connector_id, self.logger, strict=True
             )
+            self._folder_scope = await self._load_folder_scope(self.sync_filters)
+            places = _FOLDER_PLACES.set(self._new_folder_places())
+            self._folder_scope_held = await self._folder_filter_held(self._folder_scope)
+            if self._folder_scope_held:
+                # A held run writes what it finds, where the filter would leave some of it out. Before any write, so
+                # the next run that applies the filter removes that in full: delta does not report it again.
+                await forget_applied_scope(self.config_service, self.connector_id, filter_key=self.folder_scope_filter)
             model = await self.drive_delta_sync_point.read_sync_point(PERMISSION_MODEL_SYNC_POINT_KEY)
             self._rewrite_all_items = int((model or {}).get("version") or 0) < PERMISSION_MODEL_VERSION
 
@@ -4089,6 +4637,11 @@ class SharePointConnector(BaseConnector):
                 except Exception as site_error:
                     self._health.skipped(f"site {site_record_group.name}", site_error)
 
+            # After the listing, so stored records are where this run found them; only after a run that read every
+            # part, as a record in a part it could not read may have moved since it was stored.
+            if self._health.complete:
+                await self._apply_folder_scope()
+
             if self._health.complete and self._rewrite_all_items:
                 await self.drive_delta_sync_point.update_sync_point(
                     PERMISSION_MODEL_SYNC_POINT_KEY, sync_point_data={"version": PERMISSION_MODEL_VERSION}
@@ -4121,6 +4674,9 @@ class SharePointConnector(BaseConnector):
             duration = datetime.now() - start_time
             self.logger.error(f"💥 Critical error in SharePoint connector after {duration}: {e}")
             raise
+        finally:
+            if places is not None:
+                _FOLDER_PLACES.reset(places)
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A run that skipped part of the source removes nothing it did not see."""
@@ -4438,7 +4994,12 @@ class SharePointConnector(BaseConnector):
             self.logger.error(f"❌ Error during SharePoint connector cleanup: {e}")
 
     async def reindex_records(self, records: List[Record]) -> None:
-        """Reindex records for SharePoint."""
+        """Reindex records for SharePoint.
+
+        Each record is read again at the source, against the saved sync filters: an instance that has not synced
+        holds none. One changed there is written again and one unchanged is sent for indexing. One gone at the
+        source, or out of the sync's scope, is removed instead of sent; one that cannot be placed now is neither.
+        """
         try:
             if not records:
                 self.logger.info("No records to reindex")
@@ -4453,6 +5014,9 @@ class SharePointConnector(BaseConnector):
 
             # Get all active users for permissions
             users = await self.data_entities_processor.get_all_active_users()
+            within = _ReindexFilters(self)
+            reads = _REINDEX_READS.get() or {}
+            _REINDEX_READS.set(None)
 
             # Check records at source for updates
             updated_records = []
@@ -4460,12 +5024,18 @@ class SharePointConnector(BaseConnector):
 
             for record in records:
                 try:
-                    updated_record_data = await self._check_and_fetch_updated_record(record, users)
+                    updated_record_data = await self._check_and_fetch_updated_record(
+                        record, users, within=within, read=reads.get(record.id)
+                    )
+                    if updated_record_data is NOT_REINDEXED:
+                        continue
                     if updated_record_data:
                         updated_record, permissions = updated_record_data
                         updated_records.append((updated_record, permissions))
                     else:
                         non_updated_records.append(record)
+                except FilterSettingsUnavailableError:
+                    raise
                 except Exception as e:
                     self.logger.error(f"Error checking record {record.id} at source: {e}")
                     continue
@@ -4485,9 +5055,12 @@ class SharePointConnector(BaseConnector):
             raise
 
     async def _check_and_fetch_updated_record(
-        self, record: Record, users: List[AppUser]
-    ) -> Optional[Tuple[Record, List[Permission]]]:
-        """Fetch record from MS Graph and return data for reindexing if changed."""
+        self, record: Record, users: List[AppUser], *, within: "_ReindexFilters | None" = None,
+        read: DriveItem | None = None,
+    ) -> Optional[Tuple[Record, List[Permission]]] | tuple[str]:
+        """Fetch record from MS Graph and return data for reindexing if changed; NOT_REINDEXED for a record the
+        reindex must not send. Saved filters that cannot be read stop the reindex. ``read``: a file's item, as the
+        reindex's filter check just read it."""
         try:
             record_type = record.record_type
             external_record_id = record.external_record_id
@@ -4498,7 +5071,7 @@ class SharePointConnector(BaseConnector):
 
             # Handle different record types
             if record_type == RecordType.FILE:
-                return await self._check_and_fetch_updated_file_record(record, users)
+                return await self._check_and_fetch_updated_file_record(record, users, within=within, read=read)
             elif record_type == RecordType.SHAREPOINT_PAGE:
                 return await self._check_and_fetch_updated_page_record(record)
             elif record_type == RecordType.SHAREPOINT_LIST_ITEM:
@@ -4507,36 +5080,59 @@ class SharePointConnector(BaseConnector):
                 self.logger.warning(f"Unsupported record type for reindex: {record_type}")
                 return None
 
+        except FilterSettingsUnavailableError:
+            raise
         except Exception as e:
             self.logger.error(f"Error checking SharePoint record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_file_record(
-        self, record: Record, users: List[AppUser]
-    ) -> Optional[Tuple[Record, List[Permission]]]:
-        """Check and fetch updated file record from a SharePoint drive."""
+        self, record: Record, users: List[AppUser], *, within: "_ReindexFilters | None" = None,
+        read: DriveItem | None = None,
+    ) -> Optional[Tuple[Record, List[Permission]]] | tuple[str]:
+        """Check and fetch updated file record from a SharePoint drive.
+
+        Against the filters ``within`` reads (the saved ones), else this instance's own. None for a record that did
+        not change, or could not be read (it is sent as stored). NOT_REINDEXED for one Graph says is gone, or that
+        the sync filters leave out, which is removed instead; and for one whose folders cannot all be read now,
+        which is left as it is.
+        """
         try:
             drive_id = record.external_record_group_id
-            item_id = record.external_record_id
+            # The root folder's record is keyed by the library too; Graph knows the item by its own id.
+            item_id = (record.external_record_id or "").split(":root:")[-1]
 
             if not drive_id or not item_id:
                 self.logger.warning(f"Missing drive_id or item_id for file record {record.id}")
                 return None
 
-            # Fetch fresh item from MS Graph
-            async with self.rate_limiter:
-                item = await self._safe_api_call(
-                    lambda: self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get()
-                )
+            def read_item() -> Awaitable[DriveItem | None]:
+                return self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get()
+
+            # Fetch fresh item from MS Graph, unless the reindex's filter check just did
+            item = read
+            if item is None:
+                async with self.rate_limiter:
+                    item = await self._safe_api_call(read_item)
 
             if not item:
-                self.logger.warning(f"File item {item_id} not found at source")
+                # The read answers nothing for an outage too: only Graph's 404 says the item is gone.
+                if await self._graph_says_gone(read_item):
+                    self.logger.info(f"File item {item_id} is gone at the source; removing it instead of reindexing")
+                    return await self._remove_reindexed_record(record)
+                self.logger.warning(f"File item {item_id} could not be read at the source")
                 return None
 
             # Check if item is deleted
             if hasattr(item, 'deleted') and item.deleted is not None:
                 self.logger.info(f"File item {item_id} has been deleted at source")
-                return None
+                return await self._remove_reindexed_record(record)
+
+            saved = await within.get() if within is not None else None
+            if saved is not None and not saved.folder_scope.is_everything:
+                not_reindexed = await self._reindex_folder_check(record, drive_id, item, saved)
+                if not_reindexed is not None:
+                    return not_reindexed
 
             # Get the site_id from the drive to fetch permissions
             # We need to extract site_id from parent_reference or use a cached mapping
@@ -4549,11 +5145,13 @@ class SharePointConnector(BaseConnector):
                 item=item,
                 site_id=site_id or "",
                 drive_id=drive_id,
-                users=users
+                users=users,
+                sync_filters=saved.sync_filters if saved is not None else None,
             )
 
             if not record_update or record_update.is_deleted:
-                return None
+                # Out of the sync's scope (dates, extensions), or deleted: it leaves PipesHub as the sync removes it.
+                return await self._remove_reindexed_record(record)
 
             # Only return data if there's an actual update
             if record_update.is_updated:
@@ -4564,9 +5162,50 @@ class SharePointConnector(BaseConnector):
 
             return None
 
+        except FilterSettingsUnavailableError:
+            raise
         except Exception as e:
             self.logger.error(f"Error checking SharePoint file record {record.id} at source: {e}")
             return None
+
+    async def _remove_reindexed_record(self, record: Record) -> tuple[str]:
+        """Remove a record the reindex found gone or out of scope, as the sync removes one: with what is under it.
+        A removal that fails leaves it for the next sync; either way it is not sent for indexing."""
+        try:
+            await self._handle_record_updates(RecordUpdate(
+                record=None, external_record_id=record.external_record_id, is_new=False, is_updated=False,
+                is_deleted=True, metadata_changed=False, content_changed=False, permissions_changed=False,
+            ))
+        except Exception as e:
+            error_class.log_failure(self.logger, "sharepoint.reindex_remove_failed", e, level=logging.WARNING,
+                                    include_error_text=False, record_id=record.id)
+        return NOT_REINDEXED
+
+    async def _reindex_folder_check(
+        self, record: Record, drive_id: str, item: DriveItem, within: "_ReindexScope",
+    ) -> tuple[str] | None:
+        """The folder filter, where the item is now: None for an item in scope. One out of scope is removed with
+        what is stored under it, once a sync applied this filter (every entry found); one whose folders cannot all
+        be read is left as it is. Neither is sent for indexing."""
+        try:
+            place = await within.places.place_item(drive_id, item)
+        except Exception as e:  # a store or source outage places nothing
+            error_class.log_failure(self.logger, "sharepoint.reindex_place_failed", e, level=logging.WARNING,
+                                    include_error_text=False, record_id=record.id)
+            return NOT_REINDEXED
+        outcome = within.folder_scope.outcome(place)
+        if outcome is ScopeOutcome.KEEP:
+            return None
+        if outcome is ScopeOutcome.SKIP and within.applied:
+            places = _FOLDER_PLACES.set(within.places)
+            try:
+                await self.remove_records_found_outside(within.folder_scope, [(record, place)])
+            except Exception as e:
+                error_class.log_failure(self.logger, "sharepoint.reindex_remove_failed", e, level=logging.WARNING,
+                                        include_error_text=False, record_id=record.id)
+            finally:
+                _FOLDER_PLACES.reset(places)
+        return NOT_REINDEXED
 
     async def _check_and_fetch_updated_page_record(
         self, record: Record
@@ -4720,8 +5359,140 @@ class SharePointConnector(BaseConnector):
             return await self._get_site_options(page, limit, search, cursor)
         elif filter_key == SyncFilterKey.DRIVE_IDS:
             return await self._get_document_library_options(page, limit, search, cursor)
+        elif filter_key == SyncFilterKey.FOLDER_IDS:
+            return await self._get_folder_options(page, limit, search, cursor)
         else:
             raise ValueError(f"Unsupported filter key: {filter_key}")
+
+    async def _get_folder_options(
+        self, page: int, limit: int, search: str | None, cursor: str | None = None,
+    ) -> FilterOptionsResponse:
+        """Folders of document libraries for the folder filter, each labelled with its path in its library.
+
+        Found by name through Microsoft Search: ``driveItem`` hits that are not documents. Search indexing lags,
+        so a folder ID (``{drive id}:{item id}``) or a link to the folder typed into the search is read directly
+        and answered alone. Each hit is read once by its ids: a hit does not say whether it is a folder, the read
+        does, and gives the path the label shows.
+        """
+        text = (search or "").strip()
+        libraries: dict[str, str | None] = {}
+        typed = await self._typed_folder_options(text, libraries)
+        if typed is not None:
+            return FilterOptionsResponse(success=True, options=typed, page=1, limit=limit, has_more=False)
+
+        # Quotes would open a phrase in the query. isDocument=true is Microsoft's documented way to leave out
+        # containers (folders, libraries); it is inverted here, and the read of each hit is what is trusted.
+        words = text.replace('"', " ").strip()
+        full_query = f"{words}* AND isDocument=false"
+        query_key = hashlib.sha256(full_query.encode("utf-8")).hexdigest()[:16]
+        found: dict[str, tuple[str, str]] = {}
+
+        def accept_hit(hit: dict[str, object], seen_keys: set[str]) -> FilterOption | None:
+            resource = hit.get("resource")
+            if not isinstance(resource, dict) or resource.get("file") is not None:
+                return None
+            if resource.get("@odata.type", "#microsoft.graph.driveItem") != "#microsoft.graph.driveItem":
+                return None
+            reference = resource.get("parentReference")
+            drive_id = reference.get("driveId") if isinstance(reference, dict) else None
+            item_id = resource.get("id")
+            web_url = unquote(str(resource.get("webUrl") or ""))
+            if not drive_id or not item_id or "/sitepages/" in web_url.lower() or re.match(
+                r'^https?://[^/]*-my\.sharepoint\.com(/|$)', web_url, re.IGNORECASE
+            ):
+                return None
+            value = folder_value(drive_id, item_id)
+            if value in seen_keys:
+                return None
+            seen_keys.add(value)
+            found[value] = (drive_id, item_id)
+            return FilterOption(id=value, label=str(resource.get("name") or value))
+
+        response = await self._paginate_filter_options_search(
+            entity_types=["driveItem"],
+            full_query=full_query,
+            query_key=query_key,
+            page=page,
+            limit=limit,
+            cursor=cursor,
+            stale_cursor_warning="Ignoring invalid or stale SharePoint folder filter cursor (search/limit changed or corrupt payload)",
+            debug_log_prefix="SharePoint folder filter options",
+            accept_hit=accept_hit,
+        )
+        options = []
+        for option in response.options:
+            folder = await self._folder_option(*found[option.id], libraries)
+            if folder is not None:
+                options.append(folder)
+        return replace(response, options=options)
+
+    async def _typed_folder_options(self, text: str, libraries: dict[str, str | None]) -> list[FilterOption] | None:
+        """The folder a typed ID or link names, as the only option ([] when it names none); None for other text."""
+        parsed = parse_folder_value(text)
+        if parsed is not None:
+            folder = await self._folder_option(*parsed, libraries)
+            return [folder] if folder is not None else []
+        if not text.lower().startswith(("http://", "https://")):
+            return None
+        link = link_path(text)
+        drive_id, relative = await self._library_of_link(link) if link is not None else (None, "")
+        if drive_id is None:
+            # A link to no library the connector stores, or a sharing link, which names no path.
+            return []
+        url = f"https://graph.microsoft.com/v1.0/drives/{drive_id}/root:/{urllib.parse.quote(relative)}"
+        try:
+            item = await self._graph_read(
+                self.client.drives.by_drive_id(drive_id).items.by_drive_item_id("root").with_url(url).get
+            )
+        except Exception as e:
+            if getattr(e, 'response_status_code', None) in GRAPH_NO_SUCH_ITEM:
+                return []
+            raise
+        folder = await self._folder_option(drive_id, getattr(item, 'id', None), libraries, item=item)
+        return [folder] if folder is not None else []
+
+    async def _library_of_link(self, link: str) -> tuple[str | None, str]:
+        """The stored library a link's path is in, and the folder's path inside it; (None, "") when none is."""
+        best: tuple[str | None, str] = (None, "")
+        longest = -1
+        stored = await self._stored_record_groups({"groupType": RecordGroupType.DRIVE.value})
+        for drive_id, web_url in stored.items():
+            library = self._normalize_document_library_url(web_url or "")
+            if library and link.lower().startswith(f"{library}/") and len(library) > longest:
+                relative = link[len(library) + 1:].strip("/")
+                if relative and not relative.lower().startswith("forms/"):
+                    best, longest = (drive_id, relative), len(library)
+        return best
+
+    async def _folder_option(
+        self, drive_id: str, item_id: str | None, libraries: dict[str, str | None], *, item: DriveItem | None = None,
+    ) -> FilterOption | None:
+        """The option for one folder read at the source, or None when it is not a folder of a library."""
+        if not item_id:
+            return None
+        if item is None:
+            try:
+                item = await self._graph_read(self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get)
+            except Exception as e:
+                if getattr(e, 'response_status_code', None) in GRAPH_NO_SUCH_ITEM:
+                    return None
+                raise
+        if getattr(item, 'folder', None) is None or getattr(item, 'root', None) is not None:
+            return None
+        # Saved as Graph names it, whatever the case or alias it was typed in.
+        drive_id = getattr(getattr(item, 'parent_reference', None), 'drive_id', None) or drive_id
+        item_id = getattr(item, 'id', None) or item_id
+        path = path_in_library(item) or getattr(item, 'name', None) or item_id
+        if drive_id not in libraries:
+            try:
+                drive = await self._graph_read(self.client.drives.by_drive_id(drive_id).get)
+                libraries[drive_id] = getattr(drive, 'name', None)
+            except Exception as e:  # the label goes without the library's name
+                error_class.log_failure(self.logger, "sharepoint.folder_option_library_unread", e,
+                                        level=logging.WARNING, include_error_text=False, drive_id=drive_id)
+                libraries[drive_id] = None
+        library = libraries[drive_id]
+        return FilterOption(id=folder_value(drive_id, item_id), label=f"{path} ({library})" if library else path)
 
     async def _paginate_filter_options_search(
         self,

@@ -17,6 +17,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
+    NOT_REINDEXED,
     SharePointConnector,
     SharePointSubscriptionManager,
     SiteMetadata,
@@ -566,9 +567,14 @@ class TestCheckAndFetchUpdatedFileRecord:
             )
         )
 
+        connector._handle_record_updates = AsyncMock()
+
         record = _make_file_record()
         result = await connector._check_and_fetch_updated_file_record(record, [])
-        assert result is None
+        # Gone at the source: removed as the sync removes it, and not sent for indexing.
+        assert result is NOT_REINDEXED
+        (update,), _ = connector._handle_record_updates.await_args
+        assert update.is_deleted and update.external_record_id == record.external_record_id
 
     @pytest.mark.asyncio
     async def test_item_updated_at_source(self):

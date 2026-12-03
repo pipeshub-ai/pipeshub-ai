@@ -315,6 +315,35 @@ async def test_a_mark_that_cannot_be_saved_leaves_the_removal_to_run_again() -> 
     assert await apply_scope(config, world.processor, CONNECTOR_ID, s, world.ancestry, LOG) == ScopeRemoval()
 
 
+async def test_a_forgotten_mark_makes_the_next_pass_remove_what_was_written_meanwhile() -> None:
+    """A sync that holds its filter writes without applying it: the mark it clears lets the next pass remove that."""
+    world, config = tree_world(), config_service()
+    s = scope("not_in", "z")
+    await apply_scope(config, world.processor, CONNECTOR_ID, s, world.ancestry, LOG)
+    world.records.update({r.id: r for r in (record("z", "top", folder=True), record("z1", "z"))})
+
+    await folder_id_scope.forget_applied_scope(config, CONNECTOR_ID)
+
+    assert config.stored[APPLIED_PATH] == {"applied": None}
+    assert await apply_scope(config, world.processor, CONNECTOR_ID, s, world.ancestry, LOG) == ScopeRemoval(removed=2)
+
+
+async def test_forgetting_no_mark_writes_nothing() -> None:
+    config = config_service()
+    await folder_id_scope.forget_applied_scope(config, CONNECTOR_ID)
+    await folder_id_scope.forget_applied_scope(config_service({APPLIED_PATH: {"applied": None}}), CONNECTOR_ID)
+    assert config.set_config.await_count == 0 and APPLIED_PATH not in config.stored
+
+
+@pytest.mark.parametrize("config", [
+    pytest.param(lambda: config_service(unreadable=True), id="unreadable"),
+    pytest.param(lambda: config_service({APPLIED_PATH: {"applied": "{}"}}, refuse_writes=True), id="not-cleared"),
+])
+async def test_a_mark_that_cannot_be_forgotten_stops_the_sync(config) -> None:
+    with pytest.raises(FilterSettingsUnavailableError):
+        await folder_id_scope.forget_applied_scope(config(), CONNECTOR_ID)
+
+
 async def test_a_connector_plugs_in_with_its_placement_alone() -> None:
     """FolderIdScoped gives the reindex check and the removal from ``folder_ancestry`` and the filters."""
     world, config = tree_world(), config_service()

@@ -444,6 +444,24 @@ async def scope_applied(
     return await _read_applied(config_service, connector_id, filter_key) == scope.key()
 
 
+async def forget_applied_scope(
+    config_service: ConfigurationService, connector_id: str, *, filter_key: str = SyncFilterKey.FOLDER_IDS.value,
+) -> None:
+    """Clear the mark of the filter a sync last applied, so the next complete pass applies the filter again.
+
+    For a sync that writes records without applying its filter (a connector that holds it while
+    a chosen folder cannot be checked): a record it writes where the filter leaves it out would
+    otherwise stay, as no pass would run for a filter marked applied. Call it before the sync
+    writes anything. Raises FilterSettingsUnavailableError when the mark cannot be read or cleared.
+    """
+    if await _read_applied(config_service, connector_id, filter_key) is None:
+        return
+    if not await config_service.set_config(_applied_path(connector_id, filter_key), {"applied": None}, keep_in_cache=False):
+        raise FilterSettingsUnavailableError(
+            f"The folder filter connector {connector_id} last applied could not be cleared"
+        )
+
+
 async def apply_scope(
     config_service: ConfigurationService,
     processor: DataSourceEntitiesProcessor,
