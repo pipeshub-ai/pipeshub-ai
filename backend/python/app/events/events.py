@@ -93,7 +93,7 @@ from app.modules.parse_engine.inspection import (
     inspect_facts,
     wants_inspection,
 )
-from app.modules.parsers.code_parser.lang_config import detect_language
+from app.modules.parsers.code_parser.lang_config import config_for_extension
 from app.modules.parsers.code_parser.routing import (
     CodeFileRoute,
     name_skip,
@@ -402,7 +402,8 @@ class EventProcessor:
         event_data: Mapping[str, Any], content: object,
     ) -> bool:
         """Whether a repository file is indexed as its own lines: no reader of the parsing service is involved."""
-        if detect_language(record_name) is not None or (code_ext and detect_language(f"x.{code_ext}") is not None):
+        name_ext = record_name.rsplit(".", 1)[-1].lower() if record_name and "." in record_name else None
+        if config_for_extension(name_ext) or config_for_extension(code_ext):
             return False  # source with a grammar is read as code, whatever mime the connector stored for it
         return bool(content) and (
             reads_as_source_text(connector, route, record_name)
