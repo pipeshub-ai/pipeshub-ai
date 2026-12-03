@@ -575,6 +575,8 @@ Other lines on the path, each once:
 | --- | --- | --- |
 | `index.slow_step` | WARNING | a step ran past `INDEXING_SLOW_STEP_SECONDS`; `step`, `duration_ms`, `threshold_ms`, `detail`, `record_id`; at most three per step per record |
 | `index.parse_fallback` | its class's level: WARNING; ERROR for `misconfigured` (an API mismatch between indexing and Docling, or a refused service token) | Docling could not parse the PDF or could not be asked, and the PdfPlumber path runs next. `parser=docling`, `reason` (Docling's `errorCode` in lower case such as `parse_failed`, `parse_timeout`; `invalid_input`, `too_large`, `unreadable`; `unavailable`), `status` (Docling's HTTP status, when it answered), and the `log_failure` fields without `error_message`. `unavailable` also covers a 5xx or a 429 without `Retry-After` that outlived the retries and a connection lost mid-answer (Docling answers a file it cannot parse with a 422 and its code, never a 5xx); `error_class` then says which. Only a client-side request error (ours, such as a wrong URL scheme) has no `reason` |
+| `service.health_check_failed` | its class's level: WARNING for an outage (refused, dropped or timed out), ERROR for our bug | a BaseServiceClient's recovery probe (Docling, parsing, extraction) failed while its breaker was open; `upstream` (the service name), no text (httpx's can quote the URL) |
+| `service.call_failed` | WARNING (`unavailable`) for a connection dropped mid-answer (`ReadError`, `RemoteProtocolError`); ERROR (`internal`) for any other request error the client does not retry (a wrong URL scheme, a header httpx refuses) | a BaseServiceClient call failed without a retry or a breaker count; `upstream`, `operation`, `error_type`, no text. The caller's own line (`index.parse_fallback`) keeps its level |
 | `index.download_fallback` | WARNING | the signed-URL download failed; the connector stream is tried next (no text: it can carry the URL) |
 | `index.requeue_failed` | WARNING | the re-queue of a failed or handed-back record failed; it stays pending (no text) |
 | `index.ack_failed` | WARNING | Redis: the replacement was sent, but the original's ack failed; it stays pending and is deduped when redelivered (no text) |
@@ -772,6 +774,9 @@ are not written: the handler above logs it once. An answer that does not fit the
 | `entity_index.upsert_failed` | `log_failure` policy | `batch_start`, `count` |
 | `search.failed` | `log_failure` policy | the search's catch-all (a refused query embedding lands here) |
 | `parse.failed` | `log_failure` policy | `provider`, `parse_ms`; the parsing service's catch-all. An error VLM OCR already logged (no page read) keeps this line at its level, without a second stack |
+| `docling.parse_failed` | `log_failure` policy, no text; WARNING with `reason=abandoned` for a conversion that failed after its caller left | the Docling service's `/parse-pdf` catch-all. No record name and no error text: Docling's errors quote the file and the document. A lane wait answered 429 is not a failure line |
+| `docling.health_check_failed` | `log_failure` policy | `DoclingService.health_check` raised (docling_main's `/health` then answers unhealthy) |
+| `docling.start_failed` | `log_failure` policy, with the masked text | DoclingService could not start (docling_main's lifespan); uvicorn then prints its own startup-failure traceback and the process exits |
 | `title_lookup.failed` | `log_failure` policy | the lookup of records by name beside a search (route and knowledge-graph tool); the search answers without it |
 
 ## Credential refresh
@@ -1527,7 +1532,7 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   `mcp_server_id`, `toolset_id`, `job`, `template_id`, `workload`, `target_user_id`, `source_user_id`, `duration_ms`, `status`, `error_class`,
   `error_type`, `outcome`, `method`, `route`, `client_ip`, `reason`, `topic`, `message_id`, `event_type`, `disposition`. Node
   audit lines also have `actor`, `target`, `group_id` and `auth_method`. Python also has `ctx_kind`, `ctx_source`, `target_org_id` (the org a cross-org job acted on, outside its bound context), `error_message`
-  and `cause_type`; Node's `error` is an object (`error.message`). Node also has `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
+  and `cause_type`, plus `upstream` (on `service.health_check_failed` and `service.call_failed`) and `operation` (on `service.call_failed`); Node's `error` is an object (`error.message`). Node also has `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
   `upstream.call.end`), and `code`, `events`, `bytes`, `ttfb_ms` and `frame` (on `chat_stream.*`). A Node name that is not a
   typed field (`target_user_id` and `admitted` on the connector explain line; `files`, `succeeded` and `failed` on
   `kb.upload.batch.end`) is kept in the JSON `metadata`, not the ` | k=v`
