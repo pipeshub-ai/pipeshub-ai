@@ -7490,7 +7490,17 @@
     "preconditionFailed": "This changed since you opened it. Refresh and try again.",
     "unsupportedMediaType": "This type of file or content is not supported.",
     "notImplemented": "The server does not support this yet.",
-    "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin."
+    "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin.",
+    "stream": {
+      "sessionExpired": "Your session has expired. Sign in again to continue.",
+      "forbidden": "You don't have access to this. Ask a workspace admin if you need it.",
+      "offline": "Couldn't reach PipesHub. Check your internet connection, then try again.",
+      "interrupted": "The connection to PipesHub dropped before this finished. Please try again.",
+      "unavailable": "PipesHub is having trouble right now. Please try again in a minute.",
+      "chatInterrupted": "The answer was interrupted before it finished. Click Regenerate or send your message again.",
+      "chatUnavailable": "PipesHub couldn't answer right now. Please try again in a minute.",
+      "uploadStalled": "PipesHub stopped responding before this upload finished. Please upload these files again."
+    }
   },
   "errorToast": {
     "reconnecting": "Reconnecting…",

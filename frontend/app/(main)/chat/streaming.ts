@@ -92,7 +92,6 @@ import {
 import {
   StreamDroppedError,
   StreamError,
-  CHAT_STREAM_ERROR_MESSAGES,
 } from '@/lib/api/stream-errors';
 import {
   readAccessNotices,
@@ -605,10 +604,12 @@ export function editWasNotTaken(error: unknown): boolean {
  */
 function notifyRegenerateFailed(error: unknown, editLost: boolean): void {
   const refused = error instanceof ChatStreamError || (error instanceof StreamError && error.status !== undefined && error.status < 500);
-  const reason = refused ? chatExtension.stream.refusalText?.(error) ?? error.message : '';
+  const own = refused ? chatExtension.stream.refusalText?.(error) : null;
+  const reason = refused ? own ?? error.message : '';
   // One toast. The server's own words win, so a refusal only an admin can lift is never told to try again; the fixed
-  // line says less than the edit's own does.
-  if (editLost && (!reason || reason === CHAT_STREAM_ERROR_MESSAGES.unavailable)) toast.error(i18n.t('chat.editNotSaved'));
+  // "unavailable" line (chat's or the resumed run stream's) says less than the edit's own does.
+  const fixedLine = own == null && error instanceof StreamError && error.kind === 'unavailable';
+  if (editLost && (!reason || fixedLine)) toast.error(i18n.t('chat.editNotSaved'));
   else if (reason) toast.error(reason);
 }
 

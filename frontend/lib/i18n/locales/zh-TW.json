@@ -7627,7 +7627,17 @@
     "preconditionFailed": "自你開啟後它已被變更。請重新整理後再試一次。",
     "unsupportedMediaType": "不支援此類型的檔案或內容。",
     "notImplemented": "伺服器目前尚不支援此操作。",
-    "uploadFailed": "上傳未成功。請再試一次；如果仍然失敗，請聯絡你的管理員。"
+    "uploadFailed": "上傳未成功。請再試一次；如果仍然失敗，請聯絡你的管理員。",
+    "stream": {
+      "sessionExpired": "你的工作階段已過期。請重新登入以繼續。",
+      "forbidden": "你無權存取此內容。如有需要，請聯絡工作區管理員。",
+      "offline": "無法連線到 PipesHub。請檢查你的網路連線，然後再試一次。",
+      "interrupted": "在此操作完成前，與 PipesHub 的連線已中斷。請再試一次。",
+      "unavailable": "PipesHub 目前遇到問題。請一分鐘後再試。",
+      "chatInterrupted": "回答在完成前被中斷。請點選「重新產生」或重新傳送你的訊息。",
+      "chatUnavailable": "PipesHub 目前無法回答。請一分鐘後再試。",
+      "uploadStalled": "在此次上傳完成前，PipesHub 停止了回應。請重新上傳這些檔案。"
+    }
   },
   "errorToast": {
     "reconnecting": "正在重新連線…",

@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { i18n } from '@/lib/i18n';
+import csCZ from '@/lib/i18n/locales/cs-CZ.json';
 import deDE from '@/lib/i18n/locales/de-DE.json';
+import zhCN from '@/lib/i18n/locales/zh-CN.json';
+import { locales } from '@/lib/i18n/locales';
 import {
   CHAT_STREAM_ERROR_MESSAGES,
   STREAM_ERROR_MESSAGES,
   isReadableServerText,
+  sessionExpiredError,
   StreamError,
   streamFailure,
   streamHttpError,
@@ -303,5 +307,147 @@ describe('E3 review: isReadableServerText drops echoed provider and library erro
     'Too many things are stopped at once. Remove a stop you no longer need, then try again.',
   ])('keeps: %s', (text) => {
     expect(isReadableServerText(text)).toBe(true);
+  });
+});
+
+/** Runs `read` in `lng` and always switches back, since other cases read the tables in en-US. */
+async function inLanguage<T>(lng: string, read: () => T | Promise<T>): Promise<T> {
+  await i18n.changeLanguage(lng);
+  try {
+    return await read();
+  } finally {
+    await i18n.changeLanguage('en-US');
+  }
+}
+
+describe('FE1b: the stream lines follow the selected language', () => {
+  it('keeps the en-US words byte for byte', () => {
+    expect({ ...STREAM_ERROR_MESSAGES }).toEqual({
+      sessionExpired: 'Your session has expired. Sign in again to continue.',
+      forbidden: "You don't have access to this. Ask a workspace admin if you need it.",
+      offline: "Couldn't reach PipesHub. Check your internet connection, then try again.",
+      interrupted: 'The connection to PipesHub dropped before this finished. Please try again.',
+      unavailable: 'PipesHub is having trouble right now. Please try again in a minute.',
+    });
+    expect(CHAT_STREAM_ERROR_MESSAGES.interrupted).toBe(
+      'The answer was interrupted before it finished. Click Regenerate or send your message again.',
+    );
+    expect(CHAT_STREAM_ERROR_MESSAGES.unavailable).toBe("PipesHub couldn't answer right now. Please try again in a minute.");
+  });
+
+  it('reads each line in the language selected at the time, not the one the module loaded in', async () => {
+    const english = STREAM_ERROR_MESSAGES.unavailable;
+    expect(await inLanguage('de-DE', () => STREAM_ERROR_MESSAGES.unavailable)).toBe(deDE.apiError.stream.unavailable);
+    expect(STREAM_ERROR_MESSAGES.unavailable).toBe(english);
+  });
+
+  it.each([
+    ['401', 401, {}, 'sessionExpired'],
+    ['403 without words', 403, {}, 'forbidden'],
+    ['403 with technical text', 403, { detail: "KeyError: 'orgId'" }, 'forbidden'],
+    ['an unreadable 4xx', 404, {}, 'unavailable'],
+    ['an uncoded 500', 500, { message: 'Internal server error' }, 'unavailable'],
+  ] as const)('the generic table gives a German line for %s', async (_name, status, body, line) => {
+    const err = await inLanguage('de-DE', () => streamHttpError(jsonResponse(status, body)));
+    expect(err.message).toBe(deDE.apiError.stream[line]);
+  });
+
+  it('the generic table gives a German line for a proxy page that is not JSON', async () => {
+    const html = new Response('<html>Bad gateway</html>', { status: 502, statusText: 'Bad Gateway' });
+    const err = await inLanguage('de-DE', () => streamHttpError(html));
+    expect(err.message).toBe(deDE.apiError.stream.unavailable);
+  });
+
+  it.each([
+    ['401', 401, {}, 'sessionExpired'],
+    ['403 without words', 403, {}, 'forbidden'],
+    ['an unreadable 4xx', 400, { message: "KeyError: 'x'" }, 'chatUnavailable'],
+    ['a 502', 502, {}, 'chatUnavailable'],
+  ] as const)('the chat table gives a German line for %s', async (_name, status, body, line) => {
+    const err = await inLanguage('de-DE', () => streamHttpError(jsonResponse(status, body), CHAT_STREAM_ERROR_MESSAGES));
+    expect(err.message).toBe(deDE.apiError.stream[line]);
+  });
+
+  it('streamFailure says offline and interrupted in German, through both tables', async () => {
+    const lines = await inLanguage('de-DE', () => [
+      streamFailure(new TypeError('Failed to fetch'), false).message,
+      streamFailure(new TypeError('Failed to fetch'), false, CHAT_STREAM_ERROR_MESSAGES).message,
+      streamFailure(new TypeError('network error'), true).message,
+      streamFailure(new TypeError('network error'), true, CHAT_STREAM_ERROR_MESSAGES).message,
+    ]);
+    expect(lines).toEqual([
+      deDE.apiError.stream.offline,
+      deDE.apiError.stream.offline,
+      deDE.apiError.stream.interrupted,
+      deDE.apiError.stream.chatInterrupted,
+    ]);
+  });
+
+  it.each([
+    ['cs-CZ', csCZ],
+    ['zh-CN', zhCN],
+  ] as const)('%s reads its own catalogue', async (lng, catalogue) => {
+    const [session, chatUnavailable] = await inLanguage(lng, async () => [
+      (await streamHttpError(jsonResponse(401, {}), CHAT_STREAM_ERROR_MESSAGES)).message,
+      CHAT_STREAM_ERROR_MESSAGES.unavailable,
+    ]);
+    expect(session).toBe(catalogue.apiError.stream.sessionExpired);
+    expect(chatUnavailable).toBe(catalogue.apiError.stream.chatUnavailable);
+  });
+
+  it('every other language has its own words for every line', () => {
+    const english = (locales['en-US'] as typeof deDE).apiError.stream;
+    for (const [lng, catalogue] of Object.entries(locales)) {
+      const lines = (catalogue as typeof deDE).apiError.stream;
+      for (const [key, text] of Object.entries(english)) {
+        if (lng.startsWith('en-')) expect(lines[key as keyof typeof english], `${lng} ${key}`).toBe(text);
+        else expect(lines[key as keyof typeof english], `${lng} ${key}`).not.toBe(text);
+      }
+    }
+  });
+
+  it('keeps the server words as they were, in any language', async () => {
+    const own = await inLanguage('de-DE', () =>
+      streamHttpError(jsonResponse(403, { error: { message: 'This agent is not shared with you.' } })),
+    );
+    expect(own.message).toBe('This agent is not shared with you.');
+  });
+});
+
+describe('FE1b: a fixed line is told apart by kind, never by its words', () => {
+  it.each([
+    [401, 'sessionExpired', {}],
+    [403, 'forbidden', {}],
+    [404, 'unavailable', {}],
+    [500, 'unavailable', { message: 'Internal server error' }],
+  ] as const)('a %i with no readable words is kind %s, through both tables', async (status, kind, body) => {
+    expect((await streamHttpError(jsonResponse(status, body))).kind).toBe(kind);
+    expect((await streamHttpError(jsonResponse(status, body), CHAT_STREAM_ERROR_MESSAGES)).kind).toBe(kind);
+  });
+
+  it('the server words and the busy line carry no kind', async () => {
+    const own = await streamHttpError(jsonResponse(403, { error: { message: 'This agent is not shared with you.' } }));
+    expect(own.serverText).toBe(true);
+    expect(own.kind).toBeUndefined();
+    const busy = await streamHttpError(
+      jsonResponse(429, { error: { code: 'RATE_LIMITED', reasonCode: 'active_runs_user' } }, { 'Retry-After': '3' }),
+    );
+    expect(busy.kind).toBeUndefined();
+    expect(busy.reasonCode).toBe('active_runs_user');
+    expect(busy.code).toBe('RATE_LIMITED');
+  });
+
+  it('a stream that failed in the browser carries no kind', () => {
+    expect(streamFailure(new TypeError('Failed to fetch'), false).kind).toBeUndefined();
+    expect(streamFailure(new TypeError('network error'), true, CHAT_STREAM_ERROR_MESSAGES).kind).toBeUndefined();
+  });
+
+  it('sessionExpiredError has no status, since no request went out, and reads the language of the moment', async () => {
+    const err = await inLanguage('de-DE', () => sessionExpiredError());
+    expect(err).toBeInstanceOf(StreamError);
+    expect(err.kind).toBe('sessionExpired');
+    expect(err.status).toBeUndefined();
+    expect(err.serverText).toBe(false);
+    expect(err.message).toBe(deDE.apiError.stream.sessionExpired);
   });
 });

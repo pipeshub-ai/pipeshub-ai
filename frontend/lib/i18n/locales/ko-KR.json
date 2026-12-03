@@ -7627,7 +7627,17 @@
     "preconditionFailed": "연 이후에 변경되었습니다. 새로고침한 후 다시 시도하세요.",
     "unsupportedMediaType": "지원되지 않는 파일 또는 콘텐츠 형식입니다.",
     "notImplemented": "서버에서 아직 지원하지 않습니다.",
-    "uploadFailed": "업로드가 완료되지 않았습니다. 다시 시도하고, 계속 실패하면 관리자에게 문의하세요."
+    "uploadFailed": "업로드가 완료되지 않았습니다. 다시 시도하고, 계속 실패하면 관리자에게 문의하세요.",
+    "stream": {
+      "sessionExpired": "세션이 만료되었습니다. 계속하려면 다시 로그인하세요.",
+      "forbidden": "이 항목에 대한 액세스 권한이 없습니다. 필요하면 워크스페이스 관리자에게 요청하세요.",
+      "offline": "PipesHub에 연결할 수 없습니다. 인터넷 연결을 확인한 후 다시 시도하세요.",
+      "interrupted": "작업이 끝나기 전에 PipesHub와의 연결이 끊어졌습니다. 다시 시도해 주세요.",
+      "unavailable": "PipesHub에 지금 문제가 있습니다. 1분 후에 다시 시도해 주세요.",
+      "chatInterrupted": "답변이 끝나기 전에 중단되었습니다. 다시 생성을 클릭하거나 메시지를 다시 보내세요.",
+      "chatUnavailable": "PipesHub가 지금 답변할 수 없습니다. 1분 후에 다시 시도해 주세요.",
+      "uploadStalled": "이 업로드가 끝나기 전에 PipesHub가 응답을 멈췄습니다. 이 파일들을 다시 업로드해 주세요."
+    }
   },
   "errorToast": {
     "reconnecting": "다시 연결하는 중…",

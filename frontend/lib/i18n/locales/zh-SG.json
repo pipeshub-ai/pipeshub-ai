@@ -7627,7 +7627,17 @@
     "preconditionFailed": "自你打开后它已被更改。请刷新后重试。",
     "unsupportedMediaType": "不支持此类型的文件或内容。",
     "notImplemented": "服务器暂不支持此操作。",
-    "uploadFailed": "上传未成功。请重试；如果仍然失败，请联系你的管理员。"
+    "uploadFailed": "上传未成功。请重试；如果仍然失败，请联系你的管理员。",
+    "stream": {
+      "sessionExpired": "你的会话已过期。请重新登录以继续。",
+      "forbidden": "你无权访问此内容。如有需要，请联系工作区管理员。",
+      "offline": "无法连接到 PipesHub。请检查你的网络连接，然后重试。",
+      "interrupted": "在此操作完成前，与 PipesHub 的连接已断开。请重试。",
+      "unavailable": "PipesHub 目前遇到问题。请一分钟后重试。",
+      "chatInterrupted": "回答在完成前被中断。请点击“重新生成”或重新发送你的消息。",
+      "chatUnavailable": "PipesHub 目前无法回答。请一分钟后重试。",
+      "uploadStalled": "在此次上传完成前，PipesHub 停止了响应。请重新上传这些文件。"
+    }
   },
   "errorToast": {
     "reconnecting": "正在重新连接…",
