@@ -102,6 +102,9 @@ export function sessionRow(d: NeutralDoc): Row | null {
     erasure_requested_at:
       typeof d.erasureRequestedAt === 'number' ? d.erasureRequestedAt : null,
     harness_seen: obj(d.harnessSeen),
+    deleted_at: typeof d.deletedAt === 'number' ? d.deletedAt : null,
+    access_revoked_at:
+      typeof d.accessRevokedAt === 'number' ? d.accessRevokedAt : null,
     version: typeof d.__v === 'number' ? d.__v : 0,
     nulls: nullsOf(d),
     created_at: d.createdAt,

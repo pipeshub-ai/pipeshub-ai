@@ -166,7 +166,7 @@ function search(body: { repo: string; pattern: string; include_tests?: boolean; 
 }
 
 function resolve(body: { recordId?: string; repo?: string; filePath?: string; qualifiedName?: string; includeTests?: boolean }) {
-  if (body.repo === 'shop') fail(409, "'shop' matches 2 repositories: GitHub:acme/shop, GitLab:acme/shop. Call again with `repo` set to one of them.");
+  if (body.repo === 'shop') fail(409, 'Matching repositories: GitHub:acme/shop, GitLab:acme/shop.'); // the API's words for the view (graph_view._matching_repos)
   const file = body.recordId ? Number(/^rec-(\d+)$/.exec(body.recordId)?.[1] ?? NaN) : body.repo === 'acme/shop' ? fileNumber(body.filePath ?? '') : NaN;
   const wanted = body.qualifiedName;
   const found = blocks.find((b) => b.file === file && (!wanted || `${b.kind}:${b.label}` === wanted));
