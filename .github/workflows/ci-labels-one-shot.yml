@@ -1,0 +1,48 @@
+name: CI labels are one-shot
+
+# A label that starts a heavy suite (any `ci:` label, and a workflow's own start
+# label: it-all, it-arango, it-neo4j, it-both, it-parallel, harness-fault) runs
+# that suite once, on the commit it is added to, and is removed here as soon as it
+# fires. A push to the pull request does not re-run the suite; add the label again
+# to re-run it (CONTRIBUTING.md, "Heavy CI and `ci:` labels").
+#
+# The suites read the labels from the event that started them, so the removal does
+# not change a run already started, and no gated workflow starts on `unlabeled`
+# (scripts/test_ci_label_gate.py checks both lists).
+#
+# A pull request from a fork gets a read-only token, so its labels stay on and a
+# push re-runs what they start there; the jobs a fork's pull request can start run
+# on GitHub-hosted runners, without secrets.
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  remove:
+    name: Remove the label
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (startsWith(github.event.label.name, 'ci:') ||
+       contains(fromJSON('["it-all","it-arango","it-neo4j","it-both","it-parallel","harness-fault"]'), github.event.label.name))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Remove the label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          label=$(jq -rn --arg l "$LABEL" '$l | @uri')
+          if gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels/$label" > /dev/null; then
+            echo "removed $LABEL from #$NUMBER"
+          elif gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels" --jq '.[].name' | grep -qxF -- "$LABEL"; then
+            exit 1
+          else
+            echo "$LABEL is already off #$NUMBER"
+          fi
