@@ -314,6 +314,16 @@ export class AuthMiddleware {
       throw new UnauthorizedError('OAuth token missing user identity');
     }
 
+    // The organisation a token names must still exist. A personal access token or an OAuth app's token outlives the removal of
+    // its organisation (the people and the tokens stay in place), and would go on reading its models and writing into it.
+    if (
+      !(await this.asVerified(orgId, userId, 'oauth', () =>
+        getOrgRepository().isActive(orgId),
+      ))
+    ) {
+      throw new UnauthorizedError('Organization not found or has been removed');
+    }
+
     let email: string | undefined;
     let role: 'admin' | 'member' | undefined;
     const user = await this.asVerified(orgId, userId, 'oauth', () =>

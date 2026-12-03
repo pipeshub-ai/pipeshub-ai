@@ -37645,6 +37645,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The identity service answered the organization create with a success but without the organization
+            (`HTTP_BAD_GATEWAY`, "Something went wrong while PipesHub tried to create the organisation. ...").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /users/health:
     get:
       tags:
@@ -61693,7 +61701,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: The `projectId` names a project that does not exist or that the caller cannot see (`HTTP_NOT_FOUND`). Returned before the SSE stream opens.
+          description: The `projectId` names a project that does not exist or that the caller cannot see, or, where the agent harness serves the chat, no agent with this key is one the caller may use ("Agent not found") (`HTTP_NOT_FOUND`). Returned before the SSE stream opens.
           content:
             application/json:
               schema:
@@ -61850,7 +61858,9 @@ paths:
             Answered before the stream opens when the conversation does not
             exist, is deleted, belongs to another user or belongs to another
             agent, including an `agentKey` that names no agent
-            (`HTTP_NOT_FOUND`, "Conversation not found").
+            (`HTTP_NOT_FOUND`, "Conversation not found"); where the agent harness
+            serves the chat, also when no agent with this key is one the caller
+            may use (`HTTP_NOT_FOUND`, "Agent not found").
           content:
             application/json:
               schema:
@@ -88150,7 +88160,8 @@ paths:
                 properties:
                   admission: { $ref: '#/components/schemas/AgentHarnessAdmission' }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks agent:execute, or the caller may not use this agent; nothing is written" }
+        '403': { description: "OAuth token lacks agent:execute, or an operator has stopped this agent (`HTTP_AGENT_HARNESS_OPERATOR_STOPPED`; the details name the scope and the reason); nothing is written" }
+        '404': { description: "No agent with this key that the caller may use (`Agent not found`); nothing is written" }
         '409': { description: 'Idempotency conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
         '503': { description: 'Rollout settings could not be read, or agent access could not be verified' }
 
@@ -88186,8 +88197,8 @@ paths:
                 properties:
                   admission: { $ref: '#/components/schemas/AgentHarnessAdmission' }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks agent:execute, or the caller may not use this agent, or the message to the running task names an attachment or record the caller cannot read; a participant who may not send this turn is refused with their role's code (`HTTP_AGENT_HARNESS_VIEWER_READ_ONLY`; `HTTP_AGENT_HARNESS_COLLABORATOR_TURNS_DISABLED` when the organization has not turned on collaborator turns; or `HTTP_AGENT_HARNESS_SHARED_SESSION_ENGINE` when the run would start engine work, which only the session's owner may); nothing is written" }
-        '404': { description: Session was not found in the authorized scope }
+        '403': { description: "OAuth token lacks agent:execute, or an operator has stopped this agent or conversation (`HTTP_AGENT_HARNESS_OPERATOR_STOPPED`; the details name the scope and the reason), or the message to the running task names an attachment or record the caller cannot read; a participant who may not send this turn is refused with their role's code (`HTTP_AGENT_HARNESS_VIEWER_READ_ONLY`; `HTTP_AGENT_HARNESS_COLLABORATOR_TURNS_DISABLED` when the organization has not turned on collaborator turns; or `HTTP_AGENT_HARNESS_SHARED_SESSION_ENGINE` when the run would start engine work, which only the session's owner may); nothing is written" }
+        '404': { description: "Session was not found in the authorized scope, or no agent with this key that the caller may use (`Agent not found`)" }
         '409': { description: 'Idempotency or harness-version conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
         '503': { description: 'Rollout settings could not be read, agent access could not be verified, or who may start engine work in the session could not be verified' }
 
@@ -89390,8 +89401,8 @@ paths:
         '400': { description: "Invalid engine" }
         '409': { description: "The engine cannot be used now (AGENT_HARNESS_ENGINE_UNAVAILABLE, AGENT_HARNESS_ENGINE_SANDBOX_MISSING, AGENT_HARNESS_ENGINE_RUNS_OFF, AGENT_HARNESS_ENGINE_ISOLATION_UNAVAILABLE, AGENT_HARNESS_ENGINE_PROFILE_WIDENING, or a vendor rule's code), or the agent's profile does not list it (AGENT_HARNESS_ENGINE_UNAVAILABLE)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks agent:execute, or the caller may not run this agent" }
-        '404': { description: "Session was not found, or the caller is not its owner" }
+        '403': { description: OAuth token lacks agent:execute }
+        '404': { description: "Session was not found, the caller is not its owner, or no agent with this key that the caller may use (`Agent not found`)" }
 
   /agents/{agentKey}/conversations/{sessionId}/repository:
     get:
@@ -89450,7 +89461,7 @@ paths:
         '400': { description: "Invalid body, or not a GitHub repository URL (AGENT_HARNESS_REPOSITORY_NOT_GITHUB)" }
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks agent:execute }
-        '404': { description: "Session was not found, or the caller is not its owner" }
+        '404': { description: "Session was not found, the caller is not its owner, or no agent with this key that the caller may use (`Agent not found`)" }
         '409': { description: "AGENT_HARNESS_REPOSITORY_NEEDS_ENGINE (no coding engine), AGENT_HARNESS_REPOSITORY_TOOLSET_MISSING (not a signed-in GitHub connection the caller may use) or AGENT_HARNESS_REPOSITORY_LOCKED (the workspace holds another repository's clone)" }
         '503': { description: The toolset store or the conversation's workspace could not be read }
     delete:
