@@ -1352,8 +1352,45 @@ class TestStoreWritesOutlastACancel:
         assert line.levelno == logging.WARNING
         fields = log_record_fields(line)
         assert fields["outcome"] == "outlasted_cancel"
+        assert fields["handed_to_undo"] is False
         assert "trickling_write" in str(fields["write"])
         assert_text_free(caplog.records, "secret-board-minutes")
+
+    @pytest.mark.asyncio
+    async def test_a_write_past_the_deadline_goes_on_to_the_caller_that_undoes_the_run(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Cancelling it would not stop a store that already holds it; the caller undoes again once it lands."""
+        import asyncio
+        import contextlib
+
+        from app.modules.transformers import sink_orchestrator
+
+        monkeypatch.setattr(sink_orchestrator, "_LANDED_DEADLINE_S", 0.05)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_write() -> str:
+            started.set()
+            await release.wait()
+            return "landed"
+
+        with sink_orchestrator.collecting_late_writes() as late:
+            run = asyncio.create_task(sink_orchestrator._landed(slow_write()))
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                run.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(run, 5)
+                [write] = late
+                assert not write.done()
+                release.set()
+                assert await asyncio.wait_for(write, 5) == "landed"
+            finally:
+                release.set()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await run
+        assert sink_orchestrator._late_writes.get() is None
 
     @pytest.mark.asyncio
     async def test_a_finished_swap_ends_in_the_run_that_began_it(self) -> None:

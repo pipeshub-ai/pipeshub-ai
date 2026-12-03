@@ -1,7 +1,8 @@
 import asyncio
 import contextlib
 import logging
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
@@ -148,18 +149,60 @@ _logger = logging.getLogger(__name__)
 # upload may take long), so a write that keeps trickling would otherwise hold the cancel for ever.
 _LANDED_DEADLINE_S = 10.0
 
+# Set by a caller that undoes its run on a cancel (a chat upload): the writes that outlast the deadline are handed to
+# it instead of being cancelled, since a cancelled client cannot tell whether a store it already reached commits.
+_late_writes: ContextVar["list[asyncio.Task[Any]] | None"] = ContextVar("sink_late_writes", default=None)
+
+
+@contextlib.contextmanager
+def collecting_late_writes() -> Iterator[list[asyncio.Task[Any]]]:
+    """The store writes of this context's sink runs that a cancel's wait gave up on, still running.
+
+    The caller undoes its run again once they settle: whatever such a write lands, it lands after the first undo.
+    """
+    writes: list[asyncio.Task[Any]] = []
+    token = _late_writes.set(writes)
+    try:
+        yield writes
+    finally:
+        _late_writes.reset(token)
+
+
+def _leave_behind(task: "asyncio.Task[Any]", name: str) -> None:
+    """Past the deadline: hand the write to the caller that undoes the run, or, with none, cancel it.
+
+    Logged here, not by the cancel's handler: the cancel is the run's outcome and the consumer's index.end writes it;
+    that a write was still in the store's hands is known only here, and it is what explains a late undo or an orphan.
+    """
+    late = _late_writes.get()
+    if late is None:
+        task.cancel()
+    else:
+        late.append(task)
+    _logger.warning(
+        "sink.store_write",
+        extra={
+            "outcome": "outlasted_cancel",
+            "write": name,
+            "deadline_s": _LANDED_DEADLINE_S,
+            "handed_to_undo": late is not None,
+        },
+    )
+
 
 async def _landed(write: Coroutine[Any, Any, _T]) -> _T:
     """Await a store write; when the caller is cancelled, wait for the write to finish before the cancel goes on.
 
     A write the store already received commits whether or not anyone waits for it. A caller that undoes the run on a
     cancel (a chat upload's rollback and purge) must come after it, or the write lands afterwards and nothing removes
-    it. A second cancel while waiting does not end the wait; ``_LANDED_DEADLINE_S`` does, and then the write itself
-    is cancelled, so it does not go on in the background behind the undo. Model calls are not passed here: cancelling
-    them is how a run nobody will read stops costing.
+    it. A second cancel while waiting does not end the wait; ``_LANDED_DEADLINE_S`` does. The write then goes on to
+    the caller's ``collecting_late_writes``, which undoes the run again once it settles; with no such caller it is
+    cancelled. Model calls are not passed here: cancelling them is how a run nobody will read stops costing.
     """
     name = getattr(write, "__qualname__", "write")
     task = spawn_in_request(write, name="sink-store-write")
+    # A write the cancelled caller stops awaiting still fails on its own: that is not an unretrieved error.
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
@@ -168,17 +211,10 @@ async def _landed(write: Coroutine[Any, Any, _T]) -> _T:
         while not task.done():
             remaining = deadline - loop.time()
             if remaining <= 0:
-                task.cancel()
-                task.add_done_callback(lambda t: t.cancelled() or t.exception())
-                _logger.warning(
-                    "sink.store_write",
-                    extra={"outcome": "outlasted_cancel", "write": name, "deadline_s": _LANDED_DEADLINE_S},
-                )
+                _leave_behind(task, name)
                 break
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.wait({task}, timeout=remaining)
-        if task.done() and not task.cancelled():
-            task.exception()
         raise
 
 
