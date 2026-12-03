@@ -17,7 +17,7 @@ const BATCH = 5_000;
 
 // Any registered model, whatever its document type: only its orgId-scoped queries are used.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-type AnyModel = mongoose.Model<any, any, any, any, any>;
+type AnyModel = mongoose.Model<any, unknown, unknown, unknown, any>;
 
 /**
  * Documents of the organisation that other organisations use and that stay: the instance clients (dynamically
@@ -302,10 +302,18 @@ export class MongoOrgEraseRepository implements OrgEraseRepository {
         model.modelName,
         (await model.deleteMany({ _id: orgId })).deletedCount,
       );
-    note('outbox', await deleteBatched(OutboxEvent, outboxFilter(orgId)));
+    note(
+      'outbox',
+      await deleteBatched(
+        OutboxEvent as unknown as AnyModel,
+        outboxFilter(orgId),
+      ),
+    );
     note(
       'oauthAgentRegistrationClaimed',
-      await deleteBatched(OAuthAgentRegistration, { claimedOrgId: orgId }),
+      await deleteBatched(OAuthAgentRegistration as unknown as AnyModel, {
+        claimedOrgId: orgId,
+      }),
     );
     return removed;
   }
