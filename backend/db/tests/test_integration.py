@@ -1152,7 +1152,8 @@ KV_MATRIX = [
     # checkpoints are indexing's; kv touches neither
     ("connectors", "/services/recordIndex/catalog/o1/jira-1", True, True), ("query", "/services/recordIndex/catalog/o1/jira-1", True, False),
     ("indexing", "/services/recordIndex/catalog/o1/jira-1", True, False), ("indexing", "/services/recordIndex/backfill/o1/jira-1", True, True),
-    ("connectors", "/services/recordIndex/backfill/o1/jira-1", True, False), ("indexing", "/services/recordIndex/catalogx", False, False),
+    ("connectors", "/services/recordIndex/backfill/o1/jira-1", True, True),           # the org purge deletes the checkpoints
+    ("indexing", "/services/recordIndex/catalogx", False, False),
     ("connectors", "/services/recordIndex/catalog/o1/jira-1/00000", True, True), ("query", "/services/recordIndex/catalog/o1/jira-1/00000", True, False),
     *[("kv", k, False, False) for k in ("/services/recordIndex/catalog/o1/jira-1", "/services/recordIndex/backfill/o1/jira-1")],
     # the class admission's live numbers: indexing reads them; kv never does

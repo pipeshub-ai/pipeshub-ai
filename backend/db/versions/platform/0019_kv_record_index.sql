@@ -5,8 +5,10 @@
 --       find_records describe and by the record index backfill
 --   /services/recordIndex/backfill/<org>/<connector>  the record index backfill's checkpoint, read and written by the backfill, which
 --       runs in the indexing service's environment (python -m app.scripts.record_index_backfill)
+-- The org purge, in the connectors service, deletes both with the org's other keys (org_purge.org_keyed_directories), so the connectors
+-- role writes both prefixes.
 -- Reads by connectors and query need nothing new: they read every key but the Node API's own. kv neither reads nor writes either.
--- This replaces platform.kv_may with platform_0018's definition (the janitor's task states and points repair's state) plus those three
+-- This replaces platform.kv_may with platform_0018's definition (the janitor's task states and points repair's state) plus those four
 -- grants; nothing else changes.
 
 CREATE OR REPLACE FUNCTION platform.kv_may(p_key text, p_write boolean) RETURNS boolean
@@ -30,7 +32,7 @@ SELECT CASE current_user
       OR p_key IN ('/services/agentHarness/repositoryCache', '/services/harness/revokedReleaseKeys')
       OR pg_catalog.starts_with(p_key, '/services/janitor/')
       OR pg_catalog.starts_with(p_key, '/services/indexing/pointsRepair/')
-      OR pg_catalog.starts_with(p_key, '/services/recordIndex/catalog/')
+      OR pg_catalog.starts_with(p_key, '/services/recordIndex/catalog/') OR pg_catalog.starts_with(p_key, '/services/recordIndex/backfill/')
     ELSE NOT (p_key IN ('/services/smtp', '/services/slackBot') OR pg_catalog.starts_with(p_key, '/services/auth/')
               OR pg_catalog.starts_with(p_key, '/services/mcp/accessPolicy/') OR pg_catalog.starts_with(p_key, 'crawl:')) END
   WHEN 'pipeshub_query' THEN CASE WHEN p_write THEN

@@ -1,4 +1,4 @@
-"""platform: the connectors role may write the record index's attribute catalog; indexing reads it and reads and writes the record index backfill's checkpoints"""
+"""platform: the connectors role may write the record index's attribute catalog and backfill checkpoints (the org purge deletes them); indexing reads the catalog and reads and writes the checkpoints"""
 import re
 from pathlib import Path
 
