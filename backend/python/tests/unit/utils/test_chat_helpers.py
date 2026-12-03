@@ -2784,12 +2784,16 @@ class TestGetFlattenedResults:
         import asyncio
 
         records: dict[str, Any] = {}
+        b_written = asyncio.Event()
 
         async def fetch(vrid: str, into: dict[str, Any], *_args: object, **_kwargs: object) -> None:
-            await asyncio.sleep(0.02 if vrid == "vr-a" else 0)          # B finishes first
+            if vrid == "vr-a":
+                await b_written.wait()                                   # B finishes first
             record = _make_record_blob()
             record["block_containers"]["blocks"] = [_make_text_block(index=0, data=f"text of {vrid}")]
             into[vrid] = record
+            if vrid == "vr-b":
+                b_written.set()
 
         result_set = [
             {"content": "text of vr-a", "score": 0.9, "metadata": {"virtualRecordId": "vr-a", "blockIndex": 0, "isBlockGroup": False}},
