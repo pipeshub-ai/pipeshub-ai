@@ -188,6 +188,7 @@ describe('AuthMiddleware', () => {
         orgId: 'org1',
         role: 'member',
         iat: Math.floor(Date.now() / 1000),
+        sst: Date.now(),
       }
       tokenService.verifyToken.resolves(decoded)
 
@@ -206,7 +207,7 @@ describe('AuthMiddleware', () => {
     })
 
     it("keeps the web app's client name on a session token", async () => {
-      tokenService.verifyToken.resolves({ userId: 'user1', orgId: 'org1', role: 'member', iat: Math.floor(Date.now() / 1000) })
+      tokenService.verifyToken.resolves({ userId: 'user1', orgId: 'org1', role: 'member', iat: Math.floor(Date.now() / 1000), sst: Date.now() })
       sinon.stub(UserActivities, 'findOne').returns(createMockQuery(null))
 
       const req = createMockRequest({ headers: { authorization: `Bearer ${validToken}`, 'client-name': 'pipeshub-ai' } })
@@ -231,6 +232,7 @@ describe('AuthMiddleware', () => {
         orgId: 'org1',
         role: 'member',
         iat: Math.floor(Date.now() / 1000),
+        sst: Date.now(),
       })
 
       const req = createMockRequest({ headers: { authorization: `Bearer ${validToken}` } })
@@ -257,6 +259,7 @@ describe('AuthMiddleware', () => {
         orgId: 'org1',
         role: 'member',
         iat: Math.floor(Date.now() / 1000),
+        sst: Date.now(),
       })
 
       const req = createMockRequest({ headers: { authorization: `Bearer ${validToken}` } })
@@ -276,6 +279,7 @@ describe('AuthMiddleware', () => {
         orgId: 'org1',
         role: 'member',
         iat: tokenIat,
+        sst: tokenIat * 1000,
       }
       tokenService.verifyToken.resolves(decoded)
 
@@ -300,7 +304,7 @@ describe('AuthMiddleware', () => {
 
     it('refuses an access token issued in the same second the account was deleted', async () => {
       const tokenIat = Math.floor(Date.now() / 1000) - 3600
-      tokenService.verifyToken.resolves({ userId: 'user1', orgId: 'org1', role: 'member', iat: tokenIat })
+      tokenService.verifyToken.resolves({ userId: 'user1', orgId: 'org1', role: 'member', iat: tokenIat, sst: tokenIat * 1000 })
       // A re-invite restores the account and leaves the deletion recorded.
       const deletion = { activityType: 'ACCOUNT DELETED', createdAt: new Date(tokenIat * 1000 + 500) }
       sinon.stub(UserActivities, 'findOne').returns(createMockQuery(deletion))
@@ -312,9 +316,9 @@ describe('AuthMiddleware', () => {
       expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
     })
 
-    it('keeps the one-second allowance for a password change in the token\'s own second', async () => {
+    it('ends the session of a password change recorded in the token\'s own second: there is no allowance', async () => {
       const tokenIat = Math.floor(Date.now() / 1000) - 3600
-      tokenService.verifyToken.resolves({ userId: 'user1', orgId: 'org1', role: 'member', iat: tokenIat })
+      tokenService.verifyToken.resolves({ userId: 'user1', orgId: 'org1', role: 'member', iat: tokenIat, sst: tokenIat * 1000 })
       const change = { activityType: 'PASSWORD CHANGED', createdAt: new Date(tokenIat * 1000 + 500) }
       sinon.stub(UserActivities, 'findOne').returns(createMockQuery(change))
 
@@ -322,7 +326,17 @@ describe('AuthMiddleware', () => {
       const next = createMockNext()
       await authMiddleware.authenticate(req, createMockResponse(), next)
 
-      expect(next.firstCall.args).to.have.length(0)
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+    })
+
+    it('refuses a session token that does not say when its session began', async () => {
+      tokenService.verifyToken.resolves({ userId: 'user1', orgId: 'org1', role: 'member', iat: Math.floor(Date.now() / 1000) })
+      sinon.stub(UserActivities, 'findOne').returns(createMockQuery(null))
+
+      const next = createMockNext()
+      await authMiddleware.authenticate(createMockRequest({ headers: { authorization: `Bearer ${validToken}` } }), createMockResponse(), next)
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
     })
 
     it('should allow token if activity timestamp is before token iat + delay', async () => {
@@ -332,6 +346,7 @@ describe('AuthMiddleware', () => {
         orgId: 'org1',
         role: 'admin',
         iat: tokenIat,
+        sst: tokenIat * 1000,
       }
       tokenService.verifyToken.resolves(decoded)
 
@@ -358,6 +373,7 @@ describe('AuthMiddleware', () => {
         userId: 'user1',
         orgId: 'org1',
         iat: Math.floor(Date.now() / 1000),
+        sst: Date.now(),
       }
       tokenService.verifyToken.resolves(decoded)
 
@@ -382,6 +398,7 @@ describe('AuthMiddleware', () => {
         orgId: 'org1',
         role: 'member',
         iat: tokenIat,
+        sst: tokenIat * 1000,
       }
       tokenService.verifyToken.resolves(decoded)
 
@@ -420,12 +437,13 @@ describe('AuthMiddleware', () => {
       expect(error).to.be.instanceOf(UnauthorizedError)
     })
 
-    it('should refuse (next(error), not a pass) if UserActivities.findOne throws', async () => {
+    it('fails closed when UserActivities.findOne throws: a failed read is not "never signed out"', async () => {
       const decoded = {
         userId: 'user1',
         orgId: 'org1',
         role: 'member',
         iat: Math.floor(Date.now() / 1000),
+        sst: Date.now(),
       }
       tokenService.verifyToken.resolves(decoded)
 
@@ -439,15 +457,15 @@ describe('AuthMiddleware', () => {
 
       await authMiddleware.authenticate(req, res, next)
 
-      // A failed read must not read as "no logout recorded": that would revive ended sessions.
       expect(next.calledOnce).to.be.true
-      const error = next.firstCall.args[0]
-      expect(error).to.be.instanceOf(Error)
-      expect(error).to.not.be.instanceOf(UnauthorizedError)
+      expect(next.firstCall.args[0]).to.be.instanceOf(Error)
+      expect(next.firstCall.args[0].message).to.equal('DB error')
+      // A failed read must not read as "no logout recorded": that would revive ended sessions.
+      expect(next.firstCall.args[0]).to.not.be.instanceOf(UnauthorizedError)
     })
 
     it('should skip activity check when userId or orgId are missing', async () => {
-      const decoded = { role: 'member', iat: Math.floor(Date.now() / 1000) }
+      const decoded = { role: 'member', iat: Math.floor(Date.now() / 1000), sst: Date.now() }
       tokenService.verifyToken.resolves(decoded)
 
       const findOneStub = sinon.stub(UserActivities, 'findOne')
@@ -1300,7 +1318,10 @@ describe('AuthMiddleware', () => {
       const orgQuery = createMockQuery(null)
       const storeError = new Error('Org DB failure')
       orgQuery.exec.rejects(storeError)
-      sinon.stub(Org, 'findOne').returns(orgQuery)
+      // The first read asks whether the token's organisation still exists; the second looks up its account type.
+      const orgRead = sinon.stub(Org, 'findOne')
+      orgRead.onFirstCall().returns(createMockQuery({ _id: 'org1' }))
+      orgRead.onSecondCall().returns(orgQuery)
 
       const req = createMockRequest({ headers: { authorization: 'Bearer oauth-token' } })
       const res = createMockResponse()

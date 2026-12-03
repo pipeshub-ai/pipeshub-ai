@@ -626,7 +626,7 @@ class _SecretsConfigService:
 
 def _sign(claims: dict, secret: str = SCOPED_SECRET) -> str:
     now = int(time.time())
-    return jwt.encode({"iat": now, "exp": now + 3600, **claims}, secret, algorithm="HS256")
+    return jwt.encode({"iat": now, "sst": now * 1000, "exp": now + 3600, **claims}, secret, algorithm="HS256")
 
 
 def _parse_token(**claims) -> str:

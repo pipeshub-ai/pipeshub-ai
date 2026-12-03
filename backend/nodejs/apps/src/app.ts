@@ -15,6 +15,7 @@ import { Container } from 'inversify';
 import { Logger } from './libs/services/logger.service';
 import { useRateLimitCache } from './libs/middlewares/shared-rate-limit-store';
 import { ICacheService } from './libs/services/cache/cacheService.interface';
+import { ensureSessionClock } from './libs/utils/session-clock';
 import { createHealthRouter } from './modules/tokens_manager/routes/health.routes';
 import { HttpDrain, trackRequests } from './libs/services/http-drain';
 import { ConfigService } from './modules/tokens_manager/services/cm.service';
@@ -1260,6 +1261,9 @@ export class Application {
 
   async start(): Promise<void> {
     try {
+      // Sessions are timed by the document store's clock: read its offset before the first request can start one. If it
+      // cannot be read yet, the server still starts; starting or ending a session answers 503 until a read succeeds.
+      await ensureSessionClock().catch(() => undefined);
       await new Promise<void>((resolve, reject) => {
         // listen reports a bind failure (port in use, address not available) as an 'error' event, not a throw.
         const onError = (error: Error): void => {
