@@ -21,7 +21,7 @@ from app.config.configuration_service import ConfigurationService
 from app.connectors.api import router as routes
 from app.connectors.core.constants import ConnectorStateKeys
 from app.utils.user_lookup import await_or_503
-from app.utils.user_messages import action_failed
+from app.utils.user_messages import action_failed, not_found
 from tests.support.log_capture import assert_text_free, failure_line
 from tests.unit.api.test_catchall_outage_503 import _answer
 from tests.unit.connectors.api.test_router_config_read_outage import (
@@ -354,6 +354,18 @@ async def test_a_rename_whose_write_hits_a_bug_stays_500() -> None:
     _assert_500(await _answer(_rename(graph)), action_failed("rename this connector"))
 
 
+async def test_a_rename_of_a_connector_gone_since_its_read_answers_404() -> None:
+    graph = WriteDownGraph()
+    request = _admin_request({"instanceName": "Renamed Drive"})
+    registry = _registry(graph)
+    registry.get_connector_instance = AsyncMock(return_value=copy.deepcopy(graph.nodes[APPS]["c1"]))
+    del graph.nodes[APPS]["c1"]
+    request.app.state.connector_registry = registry
+    with patch.object(routes, "check_beta_connector_access", AsyncMock(return_value=None)):
+        status, _, body = await _answer(routes.update_connector_instance_name("c1", request, graph))  # type: ignore[arg-type]
+    assert (status, body) == (404, {"detail": not_found("This connector")})
+
+
 async def test_a_rename_to_a_taken_name_stays_400_and_a_healthy_one_renames() -> None:
     graph = WriteDownGraph()
     graph.add_connector("c2", "Taken")
@@ -388,9 +400,9 @@ async def test_a_toggle_whose_write_fails_in_an_outage_answers_503_not_404(kind:
 
 
 @pytest.mark.parametrize("kind", ["sync", "agent"])
-async def test_a_toggle_the_registry_refuses_stays_404(kind: str) -> None:
-    (status, _, _), _ = await _toggle(kind, _registry_refuses)
-    assert status == 404
+async def test_a_toggle_the_registry_refuses_stays_404_without_the_connector_name(kind: str) -> None:
+    (status, _, body), _ = await _toggle(kind, _registry_refuses)
+    assert (status, body) == (404, {"detail": not_found("This connector")})
 
 
 # ---- connector settings: the config write, then the instance write
@@ -443,11 +455,28 @@ async def test_a_settings_save_whose_instance_write_fails_in_an_outage_answers_5
     _assert_503(await _save_settings(config, route, _registry_answer(outage)), SETTINGS[route][2])
 
 
+GONE = (404, {"detail": not_found("This connector")})
+
+
 @pytest.mark.usefixtures("_route_patches")
 @pytest.mark.parametrize("route", list(SETTINGS))
-async def test_a_settings_save_the_registry_refuses_keeps_its_500(config: ConfigurationService, route: str) -> None:
-    _assert_500(await _save_settings(config, route, _registry_refuses),
-                "Failed to update Google Drive Connector connector instance")
+async def test_a_settings_save_the_registry_refuses_answers_404(config: ConfigurationService, route: str) -> None:
+    """The registry answers None only for an instance that is gone or no longer the caller's: a store failure raises."""
+    status, _, body = await _save_settings(config, route, _registry_refuses)
+    assert (status, body) == GONE
+
+
+@pytest.mark.usefixtures("_route_patches")
+@pytest.mark.parametrize("route", ["filters-sync", "config"])
+async def test_a_filters_change_the_registry_refuses_answers_404_and_saves_nothing(
+    kv: KV, config: ConfigurationService, route: str,
+) -> None:
+    """The full sync owed is written before the filters, so a gone instance refuses the save before it lands."""
+    request = _settings_request(config, {"filters": {"sync": {"values": {"folders": ["new-folder"]}}}})
+    request.app.state.connector_registry.update_connector_instance = AsyncMock(side_effect=_registry_refuses)
+    status, _, body = await _answer(SETTINGS[route][0](request))
+    assert (status, body) == GONE
+    assert kv.saved(SETTINGS_PATH) is None
 
 
 @pytest.mark.usefixtures("_route_patches")
@@ -578,6 +607,13 @@ async def test_a_credentials_change_whose_org_edge_read_fails_after_the_save_sta
 async def test_a_settings_save_without_a_credentials_change_keeps_the_org_edge_reads_503(config: ConfigurationService) -> None:
     status, headers, _ = await _save_settings(config, "config", _org_edge_read_down)
     assert (status, headers.get("retry-after")) == (503, "5")
+
+
+@pytest.mark.usefixtures("_api_token_patches")
+async def test_a_credentials_change_of_a_connector_gone_since_its_read_answers_404(kv: KV, config: ConfigurationService) -> None:
+    """The retry-unsafe branch turns only a 5xx into its own 500: the 404 for a gone instance passes through."""
+    status, _, body = await _change_credentials(kv, config, _registry_refuses)
+    assert (status, body) == GONE
 
 
 @pytest.mark.usefixtures("_api_token_patches")

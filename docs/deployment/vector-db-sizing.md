@@ -61,7 +61,9 @@ dimensions:
 | **Total** | **about 11.5 GiB** | |
 
 The full-precision vectors of the same collection took 31 GiB, and the whole
-collection 46 GiB on disk; neither number decides speed.
+collection 46 GiB on disk; neither number decides speed. Those vectors were
+float32; new collections store them as float16 by default, half that size (see
+[dense vector datatype](#dense-vector-datatype)).
 
 ### Memory needed by corpus size
 
@@ -210,6 +212,28 @@ API to change it: an update that sets it answers `ok` and changes nothing, also
 after a restart. Collections created before this setting keep their old size
 (256 MB segments on earlier installs) until they are created again, for example
 by a new embedding model or a rebuild of the vector store.
+
+## Dense vector datatype
+
+By default PipesHub creates every new collection with its dense vectors stored as float16 (2 bytes per dimension) instead of
+Qdrant's default float32 (4 bytes). The full-precision vectors are usually most of a collection's disk, so they take
+half as much: at 3072 dimensions that was about 40% less disk for the whole collection, measured on a 249k-point code
+index and on a document set. In the same measurement search results did not change beyond rebuild noise
+(code queries: hybrid hit@1 -0.3 points over 640 queries; documents: the same top result for all 820 queries). The
+quantized copy, the HNSW graph and the memory needed for fast search (above) do not change, unless the
+full-precision vectors are part of the working set (`cached` originals, or no quantization): then they count at half.
+
+Set `QDRANT_DENSE_DATATYPE` on the PipesHub services to `float16` (the default) or `float32`; any other value is
+ignored with a warning and gives float16. In Helm it is `vectorDb.qdrantDenseDatatype`. PipesHub's search already
+requires Qdrant 1.10 or later, and every such release supports float16.
+
+Qdrant fixes a collection's datatype when it creates the collection and has no way to change it. The setting applies
+to collections created after it is set; existing collections keep their datatype until they are created again, for
+example by a new embedding model or by "Clean up embeddings" and a reindex. Qdrant's size thresholds (when a segment
+gets an HNSW index, when a filtered search scans instead of walking the graph) are in kilobytes of vectors, so with
+float16 they are reached at about twice as many points. Without quantization a scan near the threshold reads about
+the same bytes; with quantization it reads the quantized copy, which float16 does not shrink, so up to about twice
+as many bytes.
 
 ## Disk and io_uring
 
