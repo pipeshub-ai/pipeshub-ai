@@ -2467,19 +2467,6 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         _REINDEX_PLACES.set(places)
         return check
 
-    async def records_excluded_by_indexing_filters(self, records: list[Record]) -> set[str]:
-        """The records a reindex leaves as they are because the saved Documents or Pages switch is off: a sync stores
-        those AUTO_INDEX_OFF. Read now and strictly, as the sync filters are. The switches are read for themselves:
-        manual indexing decides only that nothing is indexed automatically, and "Manual index" must still index what
-        they keep. List items have no switch."""
-        _, indexing_filters = await read_saved_filters(self.config_service, self.connector_id, self.logger)
-        off = {
-            record_type.value for key, record_type in (
-                (IndexingFilterKey.DOCUMENTS, RecordType.FILE), (IndexingFilterKey.PAGES, RecordType.SHAREPOINT_PAGE),
-            ) if indexing_filters.get_value(key, default=True) is False
-        }
-        return {r.id for r in records if getattr(r.record_type, "value", r.record_type) in off} if off else set()
-
     async def _place_now(self, record: Record, places: FolderPlaces, reads: dict[str, DriveItem]) -> Ancestry:
         """Where a stored record is now: a file as read at the source, kept in ``reads``; one Graph says is gone, by
         its stored parents (the modes that read the source remove it). A file whose read failed otherwise is not

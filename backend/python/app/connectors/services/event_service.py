@@ -22,7 +22,6 @@ from app.config.constants.arangodb import (
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     dispose_connector,
-    reindex_not_read,
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -194,31 +193,6 @@ async def _records_in_scope(
         unsure=sum(1 for r in records if r.id in check.unsure and r.id not in check.outside),
     )
     return kept
-
-
-_INDEXING_FILTER_CHECK = "records_excluded_by_indexing_filters"
-
-
-async def _records_to_reindex(
-    graph_provider: IGraphDBProvider,
-    connector: object,
-    connector_id: str,
-    records: list[Record],
-    logger: logging.Logger,
-) -> list[Record]:
-    """The records a reindex may queue again: those the saved sync filters keep (``_records_in_scope``), less those the
-    connector says its saved filters keep out of the index. Those are left as they are, their status untouched, as a sync
-    leaves them; a failed read of the filters stops the reindex. A connector without the check gets every record back.
-    """
-    records = await _records_in_scope(graph_provider, connector, connector_id, records, logger)
-    check = getattr(type(connector), _INDEXING_FILTER_CHECK, None)
-    if not records or check is None or check is getattr(BaseConnector, _INDEXING_FILTER_CHECK, None):
-        return records
-    excluded = await getattr(connector, _INDEXING_FILTER_CHECK)(records)
-    if not excluded:
-        return records
-    log_event(logger, "reindex.indexing_filters_applied", connector_id=connector_id, left_out=len(excluded))
-    return [r for r in records if r.id not in excluded]
 
 
 def _reindexing_here(connector_id: str) -> bool:
@@ -1575,7 +1549,7 @@ class EventService:
             and r.indexing_status == expected and not (parked and r.reason)
             and not r.is_placeholder and not r.is_deleted
         ]
-        records = await _records_to_reindex(self.graph_provider, connector, connector_id, records, self.logger)
+        records = await _records_in_scope(self.graph_provider, connector, connector_id, records, self.logger)
         if records:
             await connector.requeue_records(records)
         self.logger.info(f"Re-queued {len(records)} of {len(record_ids)} record(s) for {connector_id}")
@@ -1707,7 +1681,7 @@ class EventService:
                 )).node_ids
                 records = [r for r in records if r.id in allowed]
             # Ahead of both the stage re-run and the status reset, so no mode queues what the filters leave out.
-            records = await _records_to_reindex(self.graph_provider, connector, connector_id, records, self.logger)
+            records = await _records_in_scope(self.graph_provider, connector, connector_id, records, self.logger)
 
             if not records:
                 if not last_id or fetched_count < batch_size:
@@ -1760,35 +1734,20 @@ class EventService:
                     if fetched_count < batch_size:
                         break
                     continue
-            before = {r.id: r.indexing_status for r in records if r.id}
             await EventService._clear_status_before_publish(self, records, intent_id)
-            cleared = {r.id: r.indexing_status for r in records if r.id}
 
-            not_read: set[str] = set()
             async with unless_synced_since(self.graph_provider, connector_id) as stamp:
                 try:
-                    with reindex_not_read() as not_read:
-                        await connector.reindex_records(records)
+                    await connector.reindex_records(records)
                 except Exception:
                     if not stamp.tripped:
-                        if not_read:
-                            # What the connector did not read is put back before the error goes up: no sync wrote since.
-                            await EventService._restore_status(self, not_read, before, cleared)
                         raise
-            if not_read:
-                # Also after a sync wrote: only a record that still has the status this batch gave it is put back, so
-                # what the sync wrote stands.
-                await EventService._restore_status(self, not_read, before, cleared)
             if stamp.tripped:
                 self.logger.info(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
                 # A refused write can stop the connector before it publishes the rest of the batch: what is still
-                # NOT_STARTED is reindexed as stored, which is the sync's newer state. What the connector did not read
-                # (a call cap) is not: its status was put back above.
+                # NOT_STARTED is reindexed as stored, which is the sync's newer state.
                 stored = await self.graph_provider.get_typed_records_batch([r.id for r in records], raise_on_error=True)
-                left = [
-                    r for r in stored.values()
-                    if r is not None and r.indexing_status == ProgressStatus.NOT_STARTED.value and r.id not in not_read
-                ]
+                left = [r for r in stored.values() if r is not None and r.indexing_status == ProgressStatus.NOT_STARTED.value]
                 if left:
                     await connector.data_entities_processor.reindex_existing_records(left)
 
@@ -1798,25 +1757,6 @@ class EventService:
                 break
 
         self.logger.info(f"Completed reindex for {connector_name} {connector_id} connector. Total records processed: {total_processed}")
-
-    async def _restore_status(
-        self, record_ids: set[str], before: dict[str, str | None], cleared: dict[str, str | None],
-    ) -> None:
-        """Put back the status records had before ``_clear_status_before_publish``, for those the connector did not read
-        (a call cap refused them): they are as indexed as they were, and a later reindex reads them. Only a record that
-        still has the status the batch gave it is put back: anything else was written since, and stands."""
-        if not record_ids:
-            return
-        ids = sorted(i for i in record_ids if i in cleared)
-        now = await self.graph_provider.get_typed_records_batch(ids, raise_on_error=True)
-        by_status: dict[str, list[str]] = {}
-        for record_id in ids:
-            current, status = now.get(record_id), before.get(record_id)
-            if status and current is not None and current.indexing_status == cleared[record_id]:
-                by_status.setdefault(status, []).append(record_id)
-        for status, ids in by_status.items():
-            await self.graph_provider.update_indexing_status_for_record_ids(ids, status)
-        log_event(self.logger, "reindex.status_restored", records=sum(len(ids) for ids in by_status.values()))
 
     async def _clear_status_before_publish(self, records: list[Record], intent_id: str | None) -> None:
         """Set the batch's records NOT_STARTED (a folder COMPLETED) before the connector publishes them.
@@ -1911,7 +1851,7 @@ class EventService:
                         user_key, org_id, node_ids=[r.id for r in records],
                     )).node_ids
                     records = [r for r in records if r.id in allowed]
-                records = await _records_to_reindex(self.graph_provider, connector, connector_id, records, self.logger)
+                records = await _records_in_scope(self.graph_provider, connector, connector_id, records, self.logger)
                 if records:
                     self.logger.info(
                         f"Re-running {stages} for {len(records)} records ({stage} {status}, after {after_key})"

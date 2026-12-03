@@ -113,12 +113,6 @@ async def list_rebuild_apps(
     return pairs
 
 
-# Left out of the reset and of the re-embed. IN_PROGRESS: a run is writing it. AUTO_INDEX_OFF: never indexed, by
-# choice (manual indexing, a connector's indexing filters, a turned-off connector's parked records), so it has nothing
-# to rebuild; resetting it would send it to indexing and lose why it waits.
-NOT_REBUILT_STATUSES = (ProgressStatus.IN_PROGRESS.value, ProgressStatus.AUTO_INDEX_OFF.value)
-
-
 async def _reset_app(
     graph_provider: IGraphDBProvider,
     connector_id: str,
@@ -126,7 +120,7 @@ async def _reset_app(
     await graph_provider.reset_indexing_status_for_connector(
         connector_id,
         ProgressStatus.NOT_STARTED.value,
-        exclude_statuses=list(NOT_REBUILT_STATUSES),
+        exclude_statuses=[ProgressStatus.IN_PROGRESS.value],
     )
 
 
@@ -419,7 +413,7 @@ async def start_vector_store_reindex(
     try:
         await processor.initialize(org_agnostic=True)
         page_size = _page_size()
-        exclude_statuses = list(NOT_REBUILT_STATUSES)
+        exclude_statuses = [ProgressStatus.IN_PROGRESS.value]
         seen_vrids: set[str] = set()
         for org_id, connector_id in apps:
             # Reset this app as we reach it rather than resetting every org

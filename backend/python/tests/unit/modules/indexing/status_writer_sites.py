@@ -64,8 +64,6 @@ SITES: dict[tuple[str, str, str], str] = {
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.restore_records", "restore_records"): DELEGATE,
     ("connectors/core/base/data_store/graph_data_store.py", "GraphDataStore.compare_and_set_indexing_status", "compare_and_set_indexing_status"): DELEGATE,
     ("connectors/services/event_service.py", "EventService._clear_status_before_publish", "update_indexing_status_for_record_ids"): STATUS_VAR,
-    # Puts back the status a reindex batch cleared, for records the connector did not read (a call cap refused them).
-    ("connectors/services/event_service.py", "EventService._restore_status", "update_indexing_status_for_record_ids"): STATUS_VAR,
     ("connectors/services/vector_store_rebuild.py", "_reset_app", "reset_indexing_status_for_connector"): STATUS_VAR,
     ("connectors/sources/google/drive/team/connector.py", "GoogleDriveTeamConnector.reindex_records", "compare_and_set_indexing_status"): CAS,
     ("connectors/sources/localKB/api/kb_router.py", "restore_records", "restore_records"): START,
