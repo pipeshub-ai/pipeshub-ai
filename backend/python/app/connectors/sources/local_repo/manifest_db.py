@@ -128,8 +128,16 @@ class ManifestDB:
 
     def _open(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=60, isolation_level=None) if self.create else self._connect_existing()
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=FULL")
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=FULL")
+        except sqlite3.OperationalError as exc:
+            conn.close()
+            if self.create and not self.path.exists() and not self.path.parent.exists():
+                raise FileNotFoundError(str(self.path)) from exc  # the folder went while the database was opened
+            if not self.create and not self.path.is_file():
+                raise FileNotFoundError(str(self.path)) from exc  # a removed repository's I/O error is a missing one
+            raise
         return conn
 
     def _prepared(self) -> bool:

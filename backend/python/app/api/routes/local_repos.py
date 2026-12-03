@@ -8,6 +8,7 @@ code indexing, symbols, edges and permissions are the connector framework's. See
 from __future__ import annotations  # noqa: I001
 
 import asyncio
+import contextlib
 import errno
 import hashlib
 import json
@@ -479,7 +480,9 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
             }), graph)
             connector_id = made["connector"]["connectorId"]
             if not await asyncio.to_thread(repo.update_meta, connectorId=connector_id):
-                raise HTTPException(status_code=404, detail="Repository not found")  # deleted while it was being registered
+                with contextlib.suppress(Exception):  # deleted while it was being registered: the connector just made has no repository, so it goes too
+                    await delete_connector_instance(connector_id, request, graph)
+                raise HTTPException(status_code=404, detail="Repository not found")
             await toggle_connector_instance(connector_id, _as_json_request(request, {"type": "sync"}), graph)
         elif not instance.get("isActive"):  # an earlier register created it but could not turn it on
             await toggle_connector_instance(meta["connectorId"], _as_json_request(request, {"type": "sync"}), graph)

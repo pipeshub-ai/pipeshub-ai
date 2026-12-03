@@ -2127,6 +2127,28 @@ JANITOR_SLICE_REPOSITORIES = 50  # a run is sized to about this many repositorie
 JANITOR_BUDGET_SECONDS = float(os.environ.get("PIPESHUB_LOCAL_REPO_JANITOR_SECONDS") or 0)  # 0: derived from the measured cost per repository
 
 
+SKELETON_GRACE_SECONDS = 600.0  # a folder with no repo.json is a registration in progress for this long, then a leftover
+
+
+def _remove_skeletons(root: Path) -> int:
+    """Remove the folders of repositories that have no ``repo.json`` and have not been touched for ``SKELETON_GRACE_SECONDS``: what a write racing a
+    removal leaves behind (a lock file, an empty ``generations``). A repository being registered has a ``repo.json`` within moments, and one that is
+    written to is touched, so neither is taken."""
+    removed = 0
+    cutoff = time.time() - SKELETON_GRACE_SECONDS
+    for d in root.glob("*/*/*"):
+        try:
+            if not d.is_dir() or (d / "repo.json").exists():
+                continue
+            newest = max([d.stat().st_mtime, *(p.stat().st_mtime for p in d.rglob("*"))])
+            if newest < cutoff:
+                shutil.rmtree(d)
+                removed += 1
+        except OSError:
+            continue  # gone, or in use: the next run decides
+    return removed
+
+
 def janitor_all(base: Path | None = None, max_seconds: float | None = None, *, revalidate: bool = False) -> dict[str, int]:
     """Run the janitor over the repositories of the store, a slice at a time.
 
@@ -2146,6 +2168,7 @@ def janitor_all(base: Path | None = None, max_seconds: float | None = None, *, r
     except (OSError, ValueError, TypeError, AttributeError):
         after, cost = "", 0.0
     seconds = max_seconds if max_seconds is not None else (JANITOR_BUDGET_SECONDS or max(JANITOR_MIN_SLICE_SECONDS, JANITOR_SLICE_REPOSITORIES * cost))
+    _remove_skeletons(root)
     markers = sorted(root.glob("*/*/*/repo.json"))
     names = [str(m.parent.relative_to(root)) for m in markers]
     start = next((i for i, n in enumerate(names) if n > after), 0)  # past the cursor; wrapped to the first when the cursor is at the end

@@ -958,3 +958,21 @@ def test_a_kick_after_the_repository_was_deleted_does_not_make_it_again(world):
     repo.destroy()
     asyncio.run(world.graph_module._kick_org("org1", repo, "c1"))
     assert not repo.dir.exists()
+
+
+def test_register_deleted_between_its_connector_and_its_id_removes_the_connector_it_made(world, monkeypatch):
+    from app.connectors.sources.local_repo import store as store_mod
+
+    real = store_mod.Repo.update_meta
+
+    def deleted_meanwhile(self, **updates):
+        if "connectorId" in updates:
+            self.destroy()  # the DELETE lands here
+        return real(self, **updates)
+
+    monkeypatch.setattr(store_mod.Repo, "update_meta", deleted_meanwhile)
+    r = world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    assert r.status_code == 404, r.text
+    world.graph_module.delete_connector_instance.assert_awaited_once()
+    assert world.graph_module.delete_connector_instance.await_args.args[0] == "c1"  # the one the register made
+    assert not store_mod.Repo("org1", "u1", KEY).dir.exists()

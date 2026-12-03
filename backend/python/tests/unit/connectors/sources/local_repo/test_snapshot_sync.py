@@ -730,3 +730,41 @@ def test_an_io_error_from_a_database_that_went_under_a_transaction_is_a_removed_
         world.destroy()
         conn.execute("SELECT 1 FROM meta")
         raise sqlite3.OperationalError("disk I/O error")
+
+
+def test_the_janitor_removes_an_old_folder_with_no_repo_json_and_leaves_a_fresh_one(world, tmp_path):
+    import os
+    import time
+
+    stale = tmp_path / "org-1" / "u1" / ("a" * 32)
+    fresh = tmp_path / "org-1" / "u1" / ("b" * 32)
+    for d in (stale, fresh):
+        (d / "generations").mkdir(parents=True)
+        (d / ".repo.lock").write_text("")
+    old = time.time() - 2 * store.SKELETON_GRACE_SECONDS
+    for p in (stale / "generations", stale / ".repo.lock", stale):
+        os.utime(p, (old, old))
+    push(world, **{"a.py": "abc\n"})  # a real repository next to them
+    store.janitor_all(tmp_path)
+    assert not stale.exists() and fresh.exists() and world.dir.exists()
+
+
+def test_an_io_error_while_a_removed_repositorys_database_is_opened_is_a_missing_repository(world, monkeypatch):
+    import sqlite3
+
+    from app.connectors.sources.local_repo import manifest_db
+
+    push(world, **{"a.py": "abc\n"})
+    db = manifest_db.ManifestDB(world.dir / "manifest.db", create=False)
+
+    class Gone:
+        def execute(self, sql):
+            world.destroy()
+            raise sqlite3.OperationalError("disk I/O error")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(manifest_db.ManifestDB, "_connect_existing", lambda self, timeout=60: Gone())
+    with pytest.raises(FileNotFoundError):
+        db._open()
