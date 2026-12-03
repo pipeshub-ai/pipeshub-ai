@@ -27,7 +27,10 @@ from app.agents.agent_gates import (
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
 from app.agents.agent_loop.protocol import resolve_protocol
-from app.agents.agent_loop.protocol.stream_collector import collect_stream_outcome
+from app.agents.agent_loop.protocol.stream_collector import (
+    collect_stream_outcome,
+    error_status,
+)
 from app.agents.agent_loop.skills.graph_store import SkillVisibility
 from app.agents.agent_loop.stream_bridge import run_agent_loop_stream
 from app.agents.agent_loop.turn_log import log_turn_end
@@ -177,7 +180,7 @@ from app.utils.attachment_utils import (
     keep_accessible_attachments,
     resolve_attachments,  # noqa: F401 - re-exported, see above
 )
-from app.utils.llm import LLM_MISSING_FOR_CHAT
+from app.utils.llm import LLM_MISSING_FOR_CHAT, LLMNotConfiguredError
 from app.utils.logging_fields import log_event
 from app.utils.stage_timer import StageTimer
 from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
@@ -410,15 +413,6 @@ class AgentTemplateNotFoundError(AgentError):
         )
 
 
-class LLMInitializationError(AgentError):
-    """LLM initialization failed"""
-    def __init__(self) -> None:
-        super().__init__(
-            detail=LLM_MISSING_FOR_CHAT,
-            status_code=500
-        )
-
-
 # The documents a request's own values are written into: a schema rejection there is the caller's mistake. Anywhere
 # else (permission edges, toolset and tool nodes) it is a document we built, so our own drift.
 _CALLER_DOCUMENTS = frozenset({CollectionNames.AGENT_INSTANCES.value, CollectionNames.AGENT_TEMPLATES.value})
@@ -452,7 +446,7 @@ async def get_services(request: Request) -> dict[str, Any]:
     Deliberately resolves no LLM: listing, reading and templating agents never
     use one, and requiring it here made every agent route a 500 until a model
     was configured. Routes that need a model resolve it themselves
-    (get_llm_for_chat) and raise LLMInitializationError there.
+    (get_llm_for_chat) and raise LLMNotConfiguredError there.
     """
     container = request.app.container
 
@@ -3381,7 +3375,9 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 timer.mark("llm_init")
 
                 if not llm_result:
-                    raise LLMInitializationError()
+                    # Its own error code (`llm_not_configured`), as `/chat/stream` says it: no chat model is a
+                    # setup the admin must make, not a failed request.
+                    raise LLMNotConfiguredError(LLM_MISSING_FOR_CHAT)
 
                 llm = llm_result[0]
                 llm_config = llm_result[1]
@@ -3823,8 +3819,10 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
         raise
     except Exception as e:
         _log.error(f"Error in chat_stream: {e}", exc_info=True)
-        _, user_message = classify_exception(e)
-        raise HTTPException(status_code=400, detail=user_message) from e
+        # The status the non-streaming route gives the same code: an unexpected failure is ours (500), not the
+        # caller's request (400). Every refusal of the request above is an HTTPException and passes through.
+        error_code, user_message = classify_exception(e)
+        raise HTTPException(status_code=error_status(error_code), detail=user_message) from e
     finally:
         # The stream binds its own task; this one may be reused after the handler returns.
         release_resolved_stages(resolved)
