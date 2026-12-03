@@ -11,6 +11,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon } from '@/app/components/ui';
 import { WorkspaceRightPanel } from '@/app/(main)/workspace/components/workspace-right-panel';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import {
   useFeatureFlagsStore,
@@ -173,8 +174,8 @@ function TeamActionsPageContent() {
         scope: 'org',
       });
       setCatalogRows(toolsets);
-    } catch {
-      addToast({ variant: 'error', title: t('workspace.actions.loadError') });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.actions.loadError'));
     } finally {
       setIsLoading(false);
     }

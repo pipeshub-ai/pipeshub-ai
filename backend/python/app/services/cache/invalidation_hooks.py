@@ -45,6 +45,7 @@ __all__ = [
     "notify_connector_sync_completed",
     "notify_connector_permissions_changed",
     "notify_connector_slice_committed",
+    "notify_connector_deleted",
     "notify_principals_changed",
     "notify_kb_records_changed",
     "notify_record_indexed",
@@ -183,6 +184,17 @@ async def notify_connector_slice_committed(connector_ids: Iterable[str | None], 
     ids = sorted({str(c) for c in connector_ids if c})
     if ids:
         await _bump_epochs(lambda e: [e.connector_epoch_key(org_id, c) for c in ids])
+
+
+async def notify_connector_deleted(connector_id: str, org_id: str) -> None:
+    """A connector's graph rows are gone: its cache entries and its epoch go too."""
+    invalidator = _state["invalidator"]
+    if invalidator is None:
+        return
+    try:
+        await invalidator.on_connector_deleted(connector_id, org_id)
+    except Exception as e:  # pragma: no cover - the invalidator already swallows
+        _logger.warning("accessible-records invalidation failed: %s", str(e))
 
 
 async def notify_principals_changed(org_id: str | None = None, *, user_ids: Iterable[str] = ()) -> None:

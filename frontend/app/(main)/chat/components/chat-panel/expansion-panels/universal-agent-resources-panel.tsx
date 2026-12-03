@@ -40,7 +40,7 @@ import { McpServersApi } from '@/app/(main)/workspace/mcp-servers/api';
 import { McpServerIcon } from '@/app/(main)/workspace/mcp-servers/components';
 import type { McpMyServerEntry } from '@/app/(main)/workspace/mcp-servers/types';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
-import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { onSessionEnd } from '@/lib/api/session-cache';
 import { CollectionsTab } from './connectors-collections/collections-tab';
 import { McpConnectRows, mcpServersToConnect } from './mcp-connect-rows';
@@ -396,7 +396,7 @@ export function UniversalAgentResourcesPanel({
       } catch (err) {
         console.error('[UniversalAgentResourcesPanel] Failed to load my-toolsets page', page, err);
         if (quiet) {
-          toast.error(t('chat.universalAgent.toolsLoadError', { defaultValue: 'Failed to load available actions.' }));
+          toastApiFailure(err, t('chat.universalAgent.toolsLoadError', { defaultValue: 'Failed to load available actions.' }));
         } else if (page === 1) {
           // Mark cache so the initial-load effect does not retry in a tight loop on failure.
           _actionsPageCache = { ..._actionsPageCache, lastFetchedAt: Date.now() };
@@ -464,7 +464,7 @@ export function UniversalAgentResourcesPanel({
       _mcpCache = { ..._mcpCache, lastFetchedAt: Date.now() };
       const message = t('chat.universalAgent.mcpLoadError', { defaultValue: 'Failed to load MCP servers.' });
       // A background refresh that fails keeps the servers already shown, like the Actions list does.
-      if (quiet) toast.error(message);
+      if (quiet) toastApiFailure(err, message);
       else setMcpError(message);
       setMcpLoading(false);
       return undefined;

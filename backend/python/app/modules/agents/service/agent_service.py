@@ -40,6 +40,7 @@ from app.modules.agents.service.builders import (
     _finish_removing_old_knowledge,
     _finish_unlinking_old,
     _format_web_search_for_response,
+    _in_org,
     _mcp_attachments_unreadable,
     _names_an_instance,
     _parse_default_reasoning_effort,
@@ -76,6 +77,7 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils import error_class
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_lookup import check_agent_permission_or_503, get_agent_or_503
 
 if TYPE_CHECKING:
     from app.connectors.core.base.data_store.data_store import TransactionStore
@@ -295,7 +297,7 @@ class AgentService:
             transaction_id = tx_store.txn
 
             # Step 1: Create agent node
-            ensure_written(await graph_provider.batch_upsert_nodes([agent], CollectionNames.AGENT_INSTANCES.value, transaction=transaction_id), "the agent")
+            ensure_written(await graph_provider.batch_upsert_nodes(_in_org([agent]), CollectionNames.AGENT_INSTANCES.value, transaction=transaction_id), "the agent")
 
             # Step 2: Create permission edge(s)
             # share_with_org already validated above before starting transaction
@@ -369,7 +371,7 @@ class AgentService:
 
                 # Batch create toolset nodes
                 if toolset_nodes:
-                    ensure_written(await graph_provider.batch_upsert_nodes(toolset_nodes, CollectionNames.AGENT_TOOLSETS.value, transaction=transaction_id), "the agent's toolsets")
+                    ensure_written(await graph_provider.batch_upsert_nodes(_in_org(toolset_nodes), CollectionNames.AGENT_TOOLSETS.value, transaction=transaction_id), "the agent's toolsets")
 
                 # Create agent -> toolset edges
                 agent_toolset_edges = [
@@ -425,7 +427,7 @@ class AgentService:
 
                 # Batch create tool nodes
                 if tool_nodes:
-                    ensure_written(await graph_provider.batch_upsert_nodes(tool_nodes, CollectionNames.AGENT_TOOLS.value, transaction=transaction_id), "the agent's tools")
+                    ensure_written(await graph_provider.batch_upsert_nodes(_in_org(tool_nodes), CollectionNames.AGENT_TOOLS.value, transaction=transaction_id), "the agent's tools")
 
                 # Batch create toolset -> tool edges
                 if toolset_tool_edges:
@@ -482,7 +484,7 @@ class AgentService:
 
                 # Batch create knowledge nodes
                 if knowledge_nodes:
-                    ensure_written(await graph_provider.batch_upsert_nodes(knowledge_nodes, CollectionNames.AGENT_KNOWLEDGE.value, transaction=transaction_id), "the agent's knowledge sources")
+                    ensure_written(await graph_provider.batch_upsert_nodes(_in_org(knowledge_nodes), CollectionNames.AGENT_KNOWLEDGE.value, transaction=transaction_id), "the agent's knowledge sources")
 
                 # Create agent -> knowledge edges
                 agent_knowledge_edges = [
@@ -594,14 +596,14 @@ class AgentService:
         )
 
         # Check permissions first, then fetch full agent data
-        perm = await graph_provider.check_agent_permission(agent_id, user_key, org_key)
+        perm = await check_agent_permission_or_503(graph_provider, agent_id, user_key, org_key)
         if not perm:
             raise AgentNotFoundError(agent_id)
 
         if not perm.get("can_edit", False):
             raise PermissionDeniedError("edit this agent (only owner can edit)")
 
-        agent = await graph_provider.get_agent(agent_id, org_key)
+        agent = await get_agent_or_503(graph_provider, agent_id, org_key)
         if not agent:
             raise AgentNotFoundError(agent_id)
 

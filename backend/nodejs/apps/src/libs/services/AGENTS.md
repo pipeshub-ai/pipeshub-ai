@@ -28,7 +28,7 @@ flowchart LR
 | `logger.service.ts` | `Logger`, `FIELD_TYPES`, `EVENT_FIELD_KEYS`, `splitFields`, the text and JSON formats, and the shared checks `isShownId`, `isPipesHubId`, `isTeamId`, `SNAKE_TOKEN`, `EVENT_NAME`, `formatTextValue` |
 | `structured-logging/index.ts` | `StructuredLoggingProvider`, `getProvider` |
 | `audit.ts` | `audit()`: one audit line per decision, built on the logger's checks |
-| `../utils/log-redaction.utils.ts` | `redactSecretsInText`, `redactSensitiveQueryParams`, `redactHeadersForLog`, `redactQueryForLog`, `redactLogMetadata`, `axiosErrorForLog` |
+| `../utils/log-redaction.utils.ts` | `redactSecretsInText`, `redactSensitiveQueryParams`, `redactLogMetadata`, `axiosErrorForLog` |
 | `backend/python/app/utils/url_redaction.py`, `sensitive_names.py`, `log_redaction.py` | The Python twins of the redaction file |
 
 ## Rules
@@ -50,8 +50,6 @@ flowchart LR
 **`log-redaction.utils.ts` is kept in step with the Python redactors.** The query names (`SENSITIVE_QUERY_PARAMS`), the credential words (`CREDENTIAL_WORDS`), the nesting depth and the 8 KiB cap on a logged URL match `url_redaction.py` and `sensitive_names.py`; `redactSecretsInText` matches `log_redaction.py`. Nothing tests the two runtimes together, so change both in the same PR and add the same case to `log-redaction.utils.test.ts` and `test_url_redaction.py` or `test_log_redaction.py`. Every pattern must stay linear in the input, because a URL or Referer comes from anyone before authentication; see "redaction on adversarial input".
 
 **`console.*` bypasses the logger and its redaction.** Nothing redacts a `console.error`. Use a `Logger` in server code.
-
-**Do not call `logRequest`.** It logs `req.path` and `req.params` as sent, and nothing in `src/` calls it. A request is logged by the access line (middlewares guide).
 
 ## Decisions
 

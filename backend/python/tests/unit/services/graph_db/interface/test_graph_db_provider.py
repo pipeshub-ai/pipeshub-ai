@@ -443,7 +443,6 @@ class TestAbstractMethodInventory:
         "remove_sync_point",
         "delete_sync_points_by_connector_id",
         "delete_connector_sync_edges",
-        "unlink_nodes_missed_by_full_sync",
         # Batch operations
         "batch_upsert_app_users",
         "batch_upsert_user_groups",
@@ -569,6 +568,11 @@ class TestAbstractMethodInventory:
         "get_due_named_entity_persist_retries",
         "clear_named_entity_persist_retry",
         "schedule_named_entity_reextract",
+        # Data explorer (bounded raw reads for org admins)
+        "explorer_collection_counts",
+        "explorer_find_nodes",
+        "explorer_edge_counts",
+        "explorer_neighbours",
         # Migrations
         "migrate_legacy_relation_edge",
         # Used by callers, once only on the concrete providers

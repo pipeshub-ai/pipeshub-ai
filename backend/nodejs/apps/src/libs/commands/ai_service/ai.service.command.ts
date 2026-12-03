@@ -47,7 +47,7 @@ export const AI_RESOLVED_TURN_HEADER = 'x-pipeshub-resolved';
 
 export class AIServiceCommand<T> extends BaseCommand<AIServiceResponse<T>> {
   private scheduledTurn: Record<string, string> | undefined;
-  private method: HttpMethod;
+  protected readonly method: HttpMethod;
   private body?: any;
   private timeoutMs: number;
   private maxAttempts: number;
