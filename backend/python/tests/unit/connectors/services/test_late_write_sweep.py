@@ -459,7 +459,8 @@ async def test_a_late_storage_release_waits_for_the_pending_one_and_a_failed_one
             pass
 
     config = Config()
-    config.kv[f"{STORAGE_RELEASE_PENDING}{CONNECTOR}"] = {"orgId": ORG}
+    # An intent an earlier version kept unscoped still holds the release back.
+    config.kv[f"{STORAGE_RELEASE_PENDING}{CONNECTOR}"] = {"orgId": ORG, "connectorId": CONNECTOR, "requestedAt": NOW}
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr("app.connectors.core.base.data_processor.storage_cleanup.StorageCleanupHelper", Helper)
         assert await late_write_sweep.release_late_storage(MagicMock(), Graph(), config, ORG, CONNECTOR) == 0
@@ -528,3 +529,40 @@ async def test_the_republished_cleanup_is_the_connector_scoped_embeddings_and_en
     producer.send_message.side_effect = ConnectionError("broker down")
     with pytest.raises(ConnectionError):
         await republish_vector_cleanup(producer, ORG, CONNECTOR)
+
+
+
+
+@pytest.mark.asyncio
+async def test_a_late_storage_release_waits_while_the_delete_recorded_its_release() -> None:
+    """The delete records its storage release under the org and connector; the late sweep must see that one."""
+    from app.connectors.services import late_write_sweep
+    from app.connectors.services.storage_release import (
+        clear_pending_storage_release,
+        read_pending_storage_release,
+        record_pending_storage_release,
+    )
+
+    calls: list[tuple[str, str]] = []
+
+    class Helper:
+        def __init__(self, *_a: object) -> None:
+            pass
+
+        async def release_connector_storage(self, org_id: str, connector_id: str) -> SimpleNamespace:
+            calls.append((org_id, connector_id))
+            return SimpleNamespace(completed=True, deleted=2, reason=None)
+
+        async def close(self) -> None:
+            pass
+
+    config = Config()
+    await record_pending_storage_release(config, org_id=ORG, connector_id=CONNECTOR, now_ms=NOW)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("app.connectors.core.base.data_processor.storage_cleanup.StorageCleanupHelper", Helper)
+        assert await late_write_sweep.release_late_storage(MagicMock(), Graph(), config, ORG, CONNECTOR) == 0
+        assert calls == []
+        intent = await read_pending_storage_release(config, ORG, CONNECTOR)
+        assert await clear_pending_storage_release(config, intent)
+        assert await late_write_sweep.release_late_storage(MagicMock(), Graph(), config, ORG, CONNECTOR) == 2
+        assert calls == [(ORG, CONNECTOR)]

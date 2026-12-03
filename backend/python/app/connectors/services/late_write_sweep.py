@@ -286,14 +286,11 @@ async def release_late_storage(
         StorageCleanupHelper,
     )
     from app.connectors.services.storage_release import (
-        PENDING_DIRECTORY as STORAGE_RELEASE_PENDING,
+        read_pending_storage_release,
     )
 
     # While its release is pending, the delete or the storage reconciler still owns the connector's storage.
-    pending = await config_service.get_config(
-        f"{STORAGE_RELEASE_PENDING}{connector_id}", use_cache=False, raise_on_error=True,
-    )
-    if pending is not None:
+    if await read_pending_storage_release(config_service, org_id, connector_id) is not None:
         return 0
     helper = StorageCleanupHelper(logger, graph_provider, config_service)
     try:
