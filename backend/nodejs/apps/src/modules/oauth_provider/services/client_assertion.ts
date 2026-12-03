@@ -142,7 +142,8 @@ export async function verifyClientAssertion(
   const key = await signingKey(doc, kid, now);
   // The checks below use the time after the key arrived: a slow jwks_uri must not let an assertion
   // that expired meanwhile pass, after its spent id was swept.
-  const checkedAt = now + (Date.now() - fetchStarted);
+  const sampledAt = Date.now();
+  const checkedAt = now + (sampledAt - fetchStarted);
   let payload: jwt.JwtPayload;
   try {
     payload = jwt.verify(assertion, key, {
@@ -192,12 +193,11 @@ export async function verifyClientAssertion(
   }
   // The shared store decides, atomically, also between requests in this process; the id is recorded
   // here only once it has, so a store failure (503) leaves the assertion usable on a retry.
-  const writeStarted = Date.now();
   await spendShared(store, clientId, payload.jti, untilS - nowS);
   recordSpentLocally(clientId, payload.jti, untilS);
-  // The write can take up to its timeout: an assertion that expired meanwhile is refused, as
-  // jwt.verify would refuse it now.
-  if ((checkedAt + (Date.now() - writeStarted)) / 1000 >= untilS) {
+  // Everything since checkedAt was taken (verification, the checks, the write, which can take up to
+  // its timeout) counts: an assertion that expired meanwhile is refused, as jwt.verify would now.
+  if ((checkedAt + (Date.now() - sampledAt)) / 1000 >= untilS) {
     throw new InvalidClientError('client_assertion is not valid: jwt expired');
   }
 }

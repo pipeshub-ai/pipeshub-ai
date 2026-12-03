@@ -231,6 +231,27 @@ describe('client_assertion (private_key_jwt for metadata document clients)', () 
       expect(again.message).to.include('already been used')
     })
 
+    it('refuses an assertion that expired before the shared write, during verification', async () => {
+      const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+      const realVerify = jwt.verify
+      try {
+        useClientAssertionReplayStore(new InProcessCacheService())
+        // Time passes after the clock is read for the checks, before the store is written.
+        sinon.stub(jwt, 'verify').callsFake(((...args: Parameters<typeof jwt.verify>) => {
+          const result = (realVerify as (...a: unknown[]) => unknown)(...args)
+          clock.tick(2_000)
+          return result
+        }) as typeof jwt.verify)
+        const now = Math.floor(Date.now() / 1000)
+        const err = await rejection(verifyClientAssertion(doc, request(sign({ iat: now - 120, exp: now - 59 })), AUDIENCES))
+        expect(err).to.be.instanceOf(InvalidClientError)
+        expect(err.message).to.include('expired')
+      } finally {
+        sinon.restore()
+        clock.restore()
+      }
+    })
+
     it('refuses an assertion that expired while the store was answering', async () => {
       const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
       try {
