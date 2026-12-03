@@ -27,8 +27,8 @@ from app.utils.fetch_full_record import (
     _apply_live_ticket_context_metadata,
     _enrich_sql_table_with_fk_relations,
 )
-from tests.support.record_access import InMemoryRecordAccess
 from tests.support.edition_defaults import FK_CHILD_FIELD
+from tests.support.record_access import InMemoryRecordAccess
 
 OUTSIDE = "app.modules.retrieval.selection_scope.outside_connection"
 FILE_LIMIT = {"apps": [], "recordGroups": [], "records": ["hit"]}

@@ -76,11 +76,10 @@ _install_dotenv_filter()
 # The suite exercises the real metrics backend whatever the edition default. Set before the first app import below:
 # the logger loads app.telemetry.backend, which picks the backend once, at import.
 os.environ.setdefault("TELEMETRY_COLLECTION_FLAG", "true")
-from app.telemetry.flag import set_collection_consent  # noqa: E402
-
 # Importing this configures the root logger (INFO, a stderr handler), as it does in every service. Imported
 # here so a narrow selection logs like the full run, whichever test module would have imported it first (FLK3).
 import app.utils.logger  # noqa: F401, E402
+from app.telemetry.flag import set_collection_consent  # noqa: E402
 from app.utils.process_hardening import disable_vendor_telemetry  # noqa: E402 - after the .env filter above
 from tests.support.no_network import NetworkGuard  # noqa: E402 - after the .env filter above
 from tests.support.opt_in_lanes import OPT_IN_LANES  # noqa: E402 - after the .env filter above
