@@ -7,7 +7,7 @@ import type { TFunction } from 'i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import type { ApprovalDecision, MessagePart, PendingApproval, VerificationCheck } from '../../types';
-import { activeCardStyle, PausedLine, refusalKey, TARGET } from './approval-card';
+import { activeCardStyle, PausedLine, refusalText, TARGET } from './approval-card';
 import { DenyReasonForm } from './approval-effect';
 import { isPlanApproval } from '../../interaction-wording';
 
@@ -50,7 +50,7 @@ export function PlanApprovalCard({ approval, onDecide, canApprove, canDeny, acti
   const [declining, setDeclining] = useState(false);
   const plan = planOf(approval.args);
   const sending = approval.status === 'sending';
-  const refused = approval.errorCode ? refusalKey(approval.errorCode) ?? 'approvalCard.failed' : null;
+  const refused = approval.errorCode ? refusalText(t, approval.errorCode, approval.errorMessage) : null;
   if (!plan) return null;
   const title = t('runGates.plan.title');
   return (
@@ -82,7 +82,7 @@ export function PlanApprovalCard({ approval, onDecide, canApprove, canDeny, acti
         </Box>
         {refused ? (
           <Text size="2" color="red" role="alert">
-            {t(refused)}
+            {refused}
           </Text>
         ) : null}
         {!canApprove && !canDeny ? (

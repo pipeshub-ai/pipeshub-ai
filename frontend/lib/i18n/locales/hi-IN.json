@@ -347,6 +347,7 @@
       "enterPipeshub": "Pipeshub में प्रवेश करें",
       "finishing": "समाप्त हो रहा है…",
       "finishFailed": "सेटअप पूरा नहीं हो सका। अपना कनेक्शन जाँचें और फिर से कोशिश करें।",
+      "finishFailedTitle": "सेटअप पूरा नहीं हो सका",
       "saveLlmFirst": "जारी रखने के लिए पहले AI मॉडल चरण सहेजें"
     },
     "save": "सहेजें",
@@ -433,6 +434,7 @@
     "emptyShared": "अभी तक आपके साथ कुछ साझा नहीं किया गया",
     "emptySharedHint": "आपके साथी जो आर्टिफैक्ट आपके साथ साझा करेंगे, वे यहाँ दिखाई देंगे।",
     "notAvailable": "यह आर्टिफैक्ट अब उपलब्ध नहीं है",
+    "openFailed": "यह आर्टिफ़ैक्ट खोला नहीं जा सका",
     "deleteTitle": "आर्टिफैक्ट हटाएँ?",
     "deleteConfirmMessage": "\"{{name}}\" और इसके सभी संस्करण स्थायी रूप से हटा दिए जाएँगे। जिन चैट में यह दिखता है, वे इसे अब उपलब्ध नहीं के रूप में दिखाएँगी।",
     "deleteSuccess": "\"{{name}}\" हटा दिया गया",
@@ -706,6 +708,7 @@
       "body": "पेज का यह हिस्सा दिखाया नहीं जा सका। फिर से कोशिश करें, या चैट पर वापस जाएँ।",
       "retry": "फिर से कोशिश करें",
       "goToChat": "चैट पर जाएँ",
+      "reference": "संदर्भ: {{digest}}",
       "notFoundTitle": "पेज नहीं मिला",
       "notFoundBody": "यह पेज मौजूद नहीं है या हटा दिया गया है।"
     },
@@ -988,6 +991,9 @@
     "listening": "सुन रहे हैं...",
     "voiceInputNotSupported": "इस ब्राउज़र में वॉइस इनपुट समर्थित नहीं है",
     "voiceError": "माइक्रोफ़ोन तक पहुँच नहीं हो सकी",
+    "voiceTranscriptionFailed": "आपकी आवाज़ को टेक्स्ट में नहीं बदला जा सका। कृपया फिर से प्रयास करें।",
+    "voiceTooLong": "रिकॉर्डिंग ट्रांसक्राइब करने के लिए बहुत लंबी है। छोटा संदेश रिकॉर्ड करें।",
+    "voiceFailed": "किसी त्रुटि के कारण वॉइस इनपुट रुक गया। कृपया फिर से प्रयास करें।",
     "noModelsAvailable": "अभी तक कोई AI मॉडल कॉन्फ़िगर नहीं किया गया है",
     "modelUnavailableGroup": "उपलब्ध नहीं: आपका संगठन यह मॉडल केवल कुछ समूहों को इस्तेमाल करने देता है",
     "failedToLoadModels": "AI मॉडल लोड करने में विफल",
@@ -1418,7 +1424,8 @@
         "instructionsPlaceholder": "निर्देश जो सहायक को इस प्रोजेक्ट में हमेशा पालन करने चाहिए (वैकल्पिक)",
         "create": "प्रोजेक्ट बनाएँ",
         "creating": "बनाया जा रहा है…",
-        "nameRequired": "नाम आवश्यक है"
+        "nameRequired": "नाम आवश्यक है",
+        "createFailed": "प्रोजेक्ट नहीं बन सका। फिर से कोशिश करें।"
       },
       "workspace": {
         "failedToLoad": "यह प्रोजेक्ट लोड करने में विफल",
@@ -1436,6 +1443,7 @@
         "uploading": "अपलोड हो रहा है…",
         "noFiles": "अभी तक कोई फ़ाइल नहीं",
         "removeFile": "फ़ाइल हटाएँ",
+        "removeFileFailed": "फ़ाइल हटाई नहीं जा सकी",
         "connectorsTitle": "कनेक्टर",
         "connectorsSubtitle": "इस प्रोजेक्ट की चैट केवल इन कनेक्टरों में खोजती है।",
         "noConnectorsAvailable": "जोड़ने के लिए अभी तक कोई कनेक्टर नहीं है।",
@@ -2413,7 +2421,9 @@
         "cancelSuccess_one": "{{count}} आमंत्रण रद्द किया गया",
         "cancelSuccess_other": "{{count}} आमंत्रण रद्द किए गए",
         "cancelPartialError_one": "{{count}} आमंत्रण रद्द नहीं किया जा सका",
-        "cancelPartialError_other": "{{count}} आमंत्रण रद्द नहीं किए जा सके"
+        "cancelPartialError_other": "{{count}} आमंत्रण रद्द नहीं किए जा सके",
+        "andMore_one": "और {{count}} अन्य",
+        "andMore_other": "और {{count}} अन्य"
       },
       "inviteDisabledSmtp": "SMTP कॉन्फ़िगर नहीं है। उपयोगकर्ताओं को आमंत्रित करने से पहले ईमेल सेटिंग्स सेट करें।",
       "bulkLabel": "उपयोगकर्ता"
@@ -3427,7 +3437,10 @@
       "assistantChat": "असिस्टेंट चैट",
       "agents": "एजेंट",
       "showMore": "और दिखाएँ",
-      "moreAgents": "और एजेंट"
+      "moreAgents": "और एजेंट",
+      "loadListError": "संग्रहीत चैट लोड नहीं हो सकीं।",
+      "loadConversationError": "यह चैट लोड नहीं हो सकी।",
+      "searchError": "संग्रहीत चैट में खोज नहीं हो सकी।"
     },
     "general": {
       "subtitle": "Your company general information",
@@ -3638,8 +3651,7 @@
       "loadError": "MCP पहुँच सेटिंग लोड नहीं हो सकीं। फिर से कोशिश करने के लिए पेज रीलोड करें।",
       "toasts": {
         "saveSuccess": "MCP पहुँच सेटिंग सहेजी गईं",
-        "saveError": "MCP पहुँच सेटिंग सहेजी नहीं जा सकीं",
-        "saveErrorDescription": "अपना कनेक्शन जाँचें और फिर से कोशिश करें।"
+        "saveError": "MCP पहुँच सेटिंग सहेजी नहीं जा सकीं"
       },
       "status": {
         "on": "चालू · {{total}} में से {{offered}} टूल उपलब्ध",
@@ -3698,7 +3710,6 @@
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
         "saveError": "Failed updating labs settings",
-        "saveErrorDescription": "Some issue has occurred",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
       },
@@ -3845,6 +3856,7 @@
         "syncStartedLongDescription": "This may take a few minutes. You'll be notified when it's done.",
         "syncError": "Failed to start sync",
         "refreshInstancesError": "कनेक्टर इंस्टेंस रीफ़्रेश नहीं हो सके",
+        "connectorListsName": "कनेक्टर सूची",
         "configLoadError": "Failed to load connector configuration",
         "createError": "Failed to create connector",
         "createSuccess": "कनेक्टर इंस्टेंस '{{name}}' सफलतापूर्वक बनाया गया",
@@ -3856,7 +3868,11 @@
         "syncTurnedOn": "{{name}} के लिए सिंक चालू है",
         "syncTurnedOff": "{{name}} के लिए सिंक बंद है",
         "syncToggleFailed": "{{name}} का सिंक नहीं बदला जा सका",
-        "syncToggleFailedDescription": "फिर से कोशिश करें। अगर यह बार-बार विफल हो, तो कनेक्टर की सेटिंग जाँचें।"
+        "syncToggleFailedDescription": "फिर से कोशिश करें। अगर यह बार-बार विफल हो, तो कनेक्टर की सेटिंग जाँचें।",
+        "fullSyncError": "पूरा सिंक शुरू नहीं हो सका",
+        "stopSyncError": "सिंक रोका नहीं जा सका",
+        "reindexFailedError": "विफल रिकॉर्ड पुनः इंडेक्स नहीं हो सके",
+        "manualIndexError": "मैन्युअल इंडेक्सिंग शुरू नहीं हो सकी"
       },
       "tabs": {
         "authenticate": "प्रमाणित करें",
@@ -3995,7 +4011,8 @@
         "oauthAppNameHelperPersonal": "केवल आप इस OAuth ऐप को देख और उपयोग कर सकते हैं। आप इसे इस प्रकार के अपने अन्य कनेक्टर के लिए फिर से चुन सकते हैं।",
         "oauthAppYours": "{{name}} · आपकी",
         "oauthAppNameRequired": "Enter a name for the new OAuth app.",
-        "oauthAppChangeReauthWarning": "Changing the OAuth app or its credentials will require you to authenticate your connector again."
+        "oauthAppChangeReauthWarning": "Changing the OAuth app or its credentials will require you to authenticate your connector again.",
+        "oauthAppsLoadError": "इस कनेक्टर के OAuth ऐप लोड नहीं हो सके।"
       },
       "docSection": {
         "title": "सेटअप गाइड",
@@ -5095,8 +5112,7 @@
         "deletedDescription": "{{name}} has been removed.",
         "deleteError": "Failed to delete bot",
         "updateError": "Failed to update bot",
-        "createError": "Failed to create bot",
-        "credentialsError": "Please check your credentials and try again."
+        "createError": "Failed to create bot"
       },
       "configPanel": {
         "title": "Bot configuration",
@@ -5259,8 +5275,7 @@
         "saved": "Prompt saved",
         "savedDescription": "The system prompt has been updated",
         "discarded": "Discarded changes",
-        "discardedDescription": "Your edits have been reverted",
-        "saveErrorDescription": "Failed to save prompt"
+        "discardedDescription": "Your edits have been reverted"
       },
       "heading": "Custom system prompt",
       "systemPrompt": "System prompt",
@@ -5308,7 +5323,11 @@
         "saved": "Web search settings saved",
         "savedDescription": "Your changes have been applied successfully.",
         "oneProviderOnly": "Only one web search provider can be active at a time",
-        "settingError": "Failed to update setting"
+        "settingError": "Failed to update setting",
+        "setDefaultError": "डिफ़ॉल्ट प्रदाता सेट नहीं हो सका",
+        "deleteError": "प्रदाता हटाया नहीं जा सका",
+        "saveProviderError": "प्रदाता सहेजा नहीं जा सका।",
+        "configureFirst": "पहले {{provider}} कॉन्फ़िगर करें"
       },
       "disabledReasons": {
         "notConfigured": "Configure this provider first before enabling it.",
@@ -5393,7 +5412,9 @@
         "validate": "Validate",
         "validSuccess": "{{email}} is valid. Please proceed to receive the verification link.",
         "sending": "Sending…",
-        "sendVerification": "Send verification link"
+        "sendVerification": "Send verification link",
+        "mailFailed": "{{email}} पर सत्यापन लिंक नहीं भेजा जा सका। कुछ मिनट बाद फिर से कोशिश करें।",
+        "sendError": "सत्यापन लिंक नहीं भेजा जा सका। कृपया फिर से कोशिश करें।"
       },
       "changePassword": {
         "title": "Change password",
@@ -5898,6 +5919,7 @@
         "toggleError": "Skill की उपलब्धता अपडेट नहीं हो सकी",
         "deleted": "Skill \"{{name}}\" हटाई गई",
         "deleteError": "Skill हटाई नहीं जा सकी",
+        "deleteInUse": "यह इन्हें सौंपी गई है: {{names}}. उनसे हटाने के लिए इसे फिर से डिलीट करें, या इसके बजाय इसे deprecate करें।",
         "imported": "Skill \"{{name}}\" आयात की गई",
         "importError": "Skill आयात नहीं की जा सकी",
         "resourceAdded": "संसाधन जोड़ा गया",
@@ -6670,6 +6692,7 @@
     "nodeAppGroupSubtitle": "{{count}} ऐप",
     "dismiss": "खारिज करें",
     "saveFailed": "सहेजना विफल",
+    "resourcesLoadFailed": "बिल्डर के मॉडल, स्किल और टूल लोड नहीं हो सके।",
     "deleteAgentFailed": "एजेंट हटाने में विफल",
     "svcAcctEnableFailed": "सर्विस एजेंट मोड सक्षम करने में विफल।",
     "svcAcctNameRequired": "सर्विस एजेंट मोड सक्षम करने से पहले कृपया एजेंट का नाम दर्ज करें।",
@@ -7650,6 +7673,11 @@
     "busyIn_other": "PipesHub अभी व्यस्त है। कृपया {{count}} सेकंड में फिर से प्रयास करें।",
     "serverError": "सर्वर त्रुटि। कृपया बाद में पुनः प्रयास करें।",
     "unexpected": "एक अप्रत्याशित त्रुटि हुई।",
+    "paymentRequired": "इसके लिए आपके प्लान या बिलिंग में बदलाव ज़रूरी है। अपने वर्कस्पेस एडमिन से संपर्क करें।",
+    "gone": "यह अब उपलब्ध नहीं है।",
+    "preconditionFailed": "आपके खोलने के बाद इसमें बदलाव हुआ है। रीफ़्रेश करें और फिर से प्रयास करें।",
+    "unsupportedMediaType": "इस प्रकार की फ़ाइल या सामग्री समर्थित नहीं है।",
+    "notImplemented": "सर्वर अभी इसका समर्थन नहीं करता।",
     "uploadFailed": "अपलोड पूरा नहीं हुआ। कृपया फिर से प्रयास करें, और अगर यह विफल होता रहे, तो अपने व्यवस्थापक से संपर्क करें।"
   },
   "errorToast": {
@@ -7773,7 +7801,8 @@
     "peopleCanSee_one": "{{count}} व्यक्ति इस चैट को देख सकता है",
     "peopleCanSee_other": "{{count}} लोग इस चैट को देख सकते हैं",
     "loadingPeople": "लोग लोड हो रहे हैं…",
-    "membersLoadError": "हम यह लोड नहीं कर सके कि किसके पास एक्सेस है। बंद करें और फिर से कोशिश करें।"
+    "membersLoadFailed": "किसके पास एक्सेस है, यह लोड नहीं हो सका।",
+    "membersRetry": "फिर से प्रयास करें"
   },
   "demoData": {
     "badge": {
@@ -10707,5 +10736,168 @@
     "deniedTitle": "कुछ भी लिंक नहीं हुआ",
     "deniedLine": "लिंक रद्द कर दिया गया। आप यह पेज बंद कर सकते हैं।",
     "otherOrg": "यह लिंक किसी दूसरे संगठन का है। उस संगठन के PipesHub खाते से साइन इन करें जिसके Slack बॉट ने इसे भेजा है।"
+  },
+  "dataExplorer": {
+    "title": "डेटा एक्सप्लोरर",
+    "readOnly": "केवल पढ़ने के लिए",
+    "clear": "व्यू खाली करें",
+    "dismiss": "बंद करें",
+    "gate": {
+      "offTitle": "डेटा एक्सप्लोरर बंद है",
+      "offBody": "आपके सर्वर ऑपरेटर इसे DATA_EXPLORER_ENABLED से चालू कर सकते हैं। इससे संगठन के एडमिन अपने संगठन का सहेजा गया डेटा देख सकते हैं।",
+      "adminTitle": "केवल एडमिन के लिए",
+      "adminBody": "डेटा एक्सप्लोरर संगठन का हर सहेजा गया रिकॉर्ड दिखाता है, इसलिए केवल संगठन के एडमिन इसे खोल सकते हैं।"
+    },
+    "session": {
+      "subtitle": "अपने संगठन का सहेजा गया ग्राफ़ देखें: कलेक्शन, नोड और उनके बीच के एज।",
+      "expired": "आपका एक्सप्लोरर सेशन खत्म हो गया। आगे देखने के लिए नया सेशन शुरू करें।",
+      "refused": "सर्वर ने एक्सप्लोरर सेशन स्वीकार नहीं किया। नया सेशन शुरू करें।",
+      "ended": "आपने एक्सप्लोरर सेशन खत्म किया।",
+      "reasonLabel": "आप क्यों देख रहे हैं?",
+      "lengthLabel": "सेशन की अवधि",
+      "minutes": "{{n}} मिनट",
+      "start": "सेशन शुरू करें",
+      "startFailed": "सेशन शुरू नहीं हो सका। फिर से कोशिश करें।",
+      "notice": "हर सेशन और हर रीड आपके नाम और चुने गए कारण के साथ ऑडिट लॉग में दर्ज होता है। सीक्रेट छिपाए जाते हैं, और यहाँ से कोई डेटा नहीं बदला जा सकता।",
+      "timerHint": "इस एक्सप्लोरर सेशन में बचा समय",
+      "end": "सेशन खत्म करें"
+    },
+    "reasons": {
+      "debugging": "डीबगिंग",
+      "debuggingHint": "प्रोडक्ट में कुछ गड़बड़ लग रहा है",
+      "incident": "इंसिडेंट",
+      "incidentHint": "अभी संभाली जा रही कोई रुकावट या डेटा समस्या",
+      "support": "सपोर्ट",
+      "supportHint": "संगठन में किसी के सवाल का जवाब देना",
+      "development": "डेवलपमेंट",
+      "developmentHint": "कोई फ़ीचर बनाना या टेस्ट करना"
+    },
+    "sidebar": {
+      "title": "कलेक्शन",
+      "refresh": "गिनती रीफ़्रेश करें",
+      "filter": "कलेक्शन फ़िल्टर करें",
+      "nodes": "नोड कलेक्शन",
+      "edges": "एज कलेक्शन",
+      "none": "कोई नहीं",
+      "openHint": "{{name}} का सैंपल लोड करें"
+    },
+    "query": {
+      "collection": "कलेक्शन",
+      "field": "फ़ील्ड",
+      "op": "तुलना",
+      "ops": {
+        "eq": "बराबर है",
+        "prefix": "से शुरू होता है",
+        "contains": "में शामिल है"
+      },
+      "value": "वैल्यू (खाली रहने पर सैंपल लोड होगा)",
+      "search": "खोजें",
+      "sample": "सैंपल लोड करें",
+      "history": "हाल की खोजें",
+      "loadMore": "और लोड करें",
+      "filterToggle": "फ़ील्ड फ़िल्टर",
+      "fieldsDeclared": "फ़ील्ड",
+      "fieldsSeen": "लोड किए गए नोड में दिखे",
+      "fieldOther": "अन्य फ़ील्ड…",
+      "pickField": "सूची से चुनें"
+    },
+    "views": {
+      "graph": "ग्राफ़",
+      "table": "टेबल",
+      "raw": "रॉ"
+    },
+    "errors": {
+      "session": "आपका एक्सप्लोरर सेशन खत्म हो गया।",
+      "refused": "अब आपके पास डेटा एक्सप्लोरर की पहुँच नहीं है।",
+      "off": "इस सर्वर पर डेटा एक्सप्लोरर बंद कर दिया गया।",
+      "notFound": "इस कलेक्शन में इस id का कोई नोड नहीं है।",
+      "tooSlow": "रीड में बहुत समय लगा। फ़िल्टर से इसे सीमित करें।",
+      "rateLimited": "एक मिनट में बहुत ज़्यादा रीड। थोड़ा रुककर फिर कोशिश करें।",
+      "unavailable": "स्टोर ने जवाब नहीं दिया। कुछ नहीं बदला; फिर से कोशिश करें।",
+      "invalid": "अनुरोध मान्य नहीं था। व्यू खाली करके फिर से खोजें।",
+      "full": "व्यू में अधिकतम नोड हैं जो वह दिखा सकता है (50,000)। और लोड करने के लिए कुछ नोड छिपाएँ या व्यू खाली करें।"
+    },
+    "inspector": {
+      "empty": "नोड की प्रॉपर्टी देखने के लिए उस पर क्लिक करें। पड़ोसी नोड लोड करने के लिए डबल-क्लिक करें।",
+      "group": "समूह",
+      "missing": "मौजूद नहीं",
+      "close": "बंद करें",
+      "groupBody": "{{edge}} के {{total}} में से {{loaded}} पड़ोसी दिखाए गए हैं। उन्हें एक-एक पेज करके लोड करें।",
+      "loadMore": "अगला पेज लोड करें",
+      "expandAll": "सब फैलाएँ",
+      "focus": "फ़ोकस करें",
+      "hide": "छिपाएँ",
+      "edges": "एज",
+      "noEdges": "इस नोड का कोई एज नहीं है।",
+      "out": "बाहर जाने वाले",
+      "in": "अंदर आने वाले",
+      "expand": "फैलाएँ",
+      "properties": "प्रॉपर्टी",
+      "noProps": "कोई सहेजी गई प्रॉपर्टी नहीं।",
+      "copied": "कॉपी हो गया",
+      "copyId": "id कॉपी करें",
+      "redacted": "छिपा हुआ",
+      "pending": "अभी नहीं दिखाए गए",
+      "pendingCount": "{{total}} में से {{loaded}} लोड हुए",
+      "edgeBadge": "संबंध",
+      "from": "से",
+      "to": "तक"
+    },
+    "table": {
+      "collection": "कलेक्शन",
+      "label": "लेबल",
+      "key": "की",
+      "edge": "एज",
+      "from": "से",
+      "to": "तक",
+      "nodes": "नोड",
+      "edges": "एज",
+      "rows": "{{n}} पंक्तियाँ",
+      "empty": "व्यू में अभी कुछ नहीं है।"
+    },
+    "raw": {
+      "empty": "अभी कोई जवाब नहीं।",
+      "cut": "{{n}} और अक्षर नहीं दिखाए गए",
+      "copy": "JSON कॉपी करें"
+    },
+    "canvas": {
+      "label": "{{nodes}} नोड और {{edges}} एज का ग्राफ़",
+      "emptyTitle": "किसी कलेक्शन से शुरू करें",
+      "emptyBody": "बाईं ओर कोई कलेक्शन चुनें, या किसी फ़ील्ड से नोड खोजें। नोड फैलाने के लिए उस पर डबल-क्लिक करें।",
+      "zoomIn": "ज़ूम इन",
+      "zoomOut": "ज़ूम आउट",
+      "fit": "स्क्रीन पर फ़िट करें",
+      "relayout": "फिर से व्यवस्थित करें",
+      "counts": "नोड: {{nodes}} · एज: {{edges}}",
+      "large": "बड़ा व्यू",
+      "largeHint": "बड़ा ग्राफ़ हिलाते समय एज और लेबल छिप जाते हैं, ताकि वह सहज रहे।",
+      "keys": {
+        "title": "शॉर्टकट",
+        "expand": "फैलाएँ",
+        "hide": "छिपाएँ",
+        "fit": "स्क्रीन पर फ़िट करें",
+        "clear": "चयन हटाएँ",
+        "find": "दृश्य में खोजें",
+        "panels": "साइड पैनल छिपाएँ या दिखाएँ"
+      },
+      "noWebglTitle": "यह ब्राउज़र ग्राफ़ नहीं दिखा सकता",
+      "noWebglBody": "बड़ा ग्राफ़ सहजता से दिखाने के लिए WebGL 2 चाहिए, जो यह ब्राउज़र या मशीन नहीं देता (ग्राफ़िक्स एक्सेलरेशन नहीं)। बाकी सब काम करता है: टेबल वही नोड और एज दिखाती है।",
+      "openTable": "टेबल खोलें",
+      "inView": "व्यू में एज: {{n}}"
+    },
+    "find": {
+      "placeholder": "दृश्य में खोजें",
+      "count": "{{total}} में से {{at}}",
+      "none": "कोई मिलान नहीं",
+      "previous": "पिछला मिलान",
+      "next": "अगला मिलान",
+      "clear": "साफ़ करें"
+    },
+    "panels": {
+      "hideCollections": "संग्रह छिपाएँ",
+      "showCollections": "संग्रह दिखाएँ",
+      "hideDetails": "विवरण छिपाएँ",
+      "showDetails": "विवरण दिखाएँ"
+    }
   }
 }
