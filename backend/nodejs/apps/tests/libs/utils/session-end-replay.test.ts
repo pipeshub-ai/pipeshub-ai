@@ -1,0 +1,390 @@
+import 'reflect-metadata'
+import { expect } from 'chai'
+import { readFileSync } from 'fs'
+import { join } from 'path'
+import sinon from 'sinon'
+import { getCurrentOrgId } from '../../../src/libs/context/orgContext'
+import {
+  MEMBERSHIP_ENDED,
+  ORG_REMOVED,
+  clearStrandedSessionEnds,
+  orgSessionEndedKey,
+  retryStrandedSessionEnds,
+  sessionEndedKey,
+  setSessionEndedReader,
+  setSessionEndedWriter,
+  strandedCount,
+} from '../../../src/libs/utils/session-ended-marker'
+import { setSessionClockSource } from '../../../src/libs/utils/session-clock'
+import { Logger } from '../../../src/libs/services/logger.service'
+import {
+  type ReplayDeps,
+  replaySessionEnds,
+  replayWindowMs,
+  resetSessionEndReplay,
+  startSessionEndReplay,
+} from '../../../src/libs/utils/session-end-replay'
+
+// After a restart the session-end records are written again from the rows that hold them: each organisation's rows are read as
+// that organisation, and every key is built from that organisation.
+
+const A = 'a'.repeat(24)
+const B = 'b'.repeat(24)
+const U1 = '1'.repeat(24)
+const U2 = '2'.repeat(24)
+const HOUR = 3_600_000
+const WINDOW = 24 * HOUR
+const T = 1_700_000_000_000
+
+interface Seen {
+  method: string
+  orgId: string
+  ambient: string | undefined
+  since: number
+  after: string | null
+}
+
+function fakes(
+  data: {
+    orgs: Array<{ orgId: string; removedAt: Date | null }>
+    activities?: Record<string, Array<{ userId: string; activityType: string; createdAt: Date }>>
+    removed?: Record<string, Array<{ id: string; removedAt: Date }>>
+  },
+  seen: Seen[] = [],
+): ReplayDeps {
+  const page = <R extends object>(rows: R[], key: (r: R) => string, after: string | null, limit: number) => {
+    const rest = rows.filter((r) => after === null || key(r) > after).sort((x, y) => (key(x) < key(y) ? -1 : 1))
+    const out = rest.slice(0, limit)
+    return { rows: out, next: out.length === limit ? key(out[out.length - 1]!) : null }
+  }
+  return {
+    identity: { orgsForSessionEnds: async () => data.orgs },
+    activities: {
+      listSessionEndingPage: async (orgId, since, after, limit) => {
+        seen.push({ method: 'activities', orgId, ambient: getCurrentOrgId(), since: since.getTime(), after })
+        return page(data.activities?.[orgId] ?? [], (r) => r.userId, after, limit)
+      },
+    },
+    users: {
+      listRemovedSincePage: async (orgId, since, after, limit) => {
+        seen.push({ method: 'users', orgId, ambient: getCurrentOrgId(), since: since.getTime(), after })
+        return page(data.removed?.[orgId] ?? [], (r) => r.id, after, limit)
+      },
+    },
+  }
+}
+
+describe('session-end records rewritten at start-up', () => {
+  let store: Map<string, string>
+  let writes: Array<[string, { at: number; type: string }]>
+
+  beforeEach(() => {
+    store = new Map()
+    writes = []
+    setSessionClockSource(async () => T)
+    setSessionEndedReader(async (key) => store.get(key) ?? null)
+    setSessionEndedWriter(async (key, value) => {
+      store.set(key, value)
+      writes.push([key, JSON.parse(value)])
+    })
+    resetSessionEndReplay()
+  })
+
+  afterEach(() => {
+    setSessionEndedWriter()
+    setSessionEndedReader()
+    setSessionClockSource(async () => Date.now())
+    clearStrandedSessionEnds()
+    sinon.restore()
+  })
+
+  const keys = (): string[] => writes.map(([k]) => k).sort()
+
+  it('keys each record by its own organisation, read as that organisation (two organisations, one person id in both)', async () => {
+    const seen: Seen[] = []
+    const deps = fakes(
+      {
+        orgs: [
+          { orgId: A, removedAt: null },
+          { orgId: B, removedAt: null },
+        ],
+        activities: {
+          [A]: [{ userId: U1, activityType: 'LOGOUT', createdAt: new Date(T - HOUR) }],
+          [B]: [{ userId: U1, activityType: 'PASSWORD CHANGED', createdAt: new Date(T - 2 * HOUR) }],
+        },
+        removed: { [B]: [{ id: U2, removedAt: new Date(T - 3 * HOUR) }] },
+      },
+      seen,
+    )
+    const r = await replaySessionEnds(WINDOW, deps)
+    expect(r).to.deep.equal({ complete: true, orgs: 2, records: 3 })
+    expect(writes).to.deep.include.members([
+      [sessionEndedKey(A, U1), { at: T - HOUR, type: 'LOGOUT' }],
+      [sessionEndedKey(B, U1), { at: T - 2 * HOUR, type: 'PASSWORD CHANGED' }],
+      [sessionEndedKey(B, U2), { at: T - 3 * HOUR, type: MEMBERSHIP_ENDED }],
+    ])
+    expect(writes).to.have.length(3)
+    expect(keys().filter((k) => k.includes(`/${A}/`))).to.deep.equal([sessionEndedKey(A, U1)])
+    // every read ran as the organisation it asked about, and only that one
+    expect(seen).to.not.be.empty
+    for (const s of seen) expect(s.ambient, s.method).to.equal(s.orgId)
+    expect(seen.filter((s) => s.orgId === A).map((s) => s.method)).to.deep.equal(['activities', 'users'])
+  })
+
+  it('reads rows no older than the window', async () => {
+    const seen: Seen[] = []
+    await replaySessionEnds(WINDOW, fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen))
+    expect(seen.every((s) => s.since === T - WINDOW)).to.equal(true)
+  })
+
+  it('writes an organisation that was removed once, and reads none of its members', async () => {
+    const seen: Seen[] = []
+    const removedAt = new Date(T - HOUR)
+    const r = await replaySessionEnds(
+      WINDOW,
+      fakes({ orgs: [{ orgId: A, removedAt }], activities: { [A]: [{ userId: U1, activityType: 'LOGOUT', createdAt: new Date(T) }] } }, seen),
+    )
+    expect(r.complete).to.equal(true)
+    expect(writes).to.deep.equal([[orgSessionEndedKey(A), { at: removedAt.getTime(), type: ORG_REMOVED }]])
+    expect(seen).to.deep.equal([])
+  })
+
+  it('skips empty, upper-case and malformed ids: no record, no read', async () => {
+    const seen: Seen[] = []
+    const bad = ['', 'A'.repeat(24), 'abc', 'g'.repeat(24)]
+    const deps = fakes(
+      {
+        orgs: [...bad.map((orgId) => ({ orgId, removedAt: null })), { orgId: A, removedAt: null }],
+        activities: { [A]: [...bad.map((userId) => ({ userId, activityType: 'LOGOUT', createdAt: new Date(T) })), { userId: U1, activityType: 'LOGOUT', createdAt: new Date(T) }] },
+        removed: { [A]: bad.map((id) => ({ id, removedAt: new Date(T) })) },
+      },
+      seen,
+    )
+    const r = await replaySessionEnds(WINDOW, deps)
+    expect(r.complete).to.equal(true)
+    expect(keys()).to.deep.equal([sessionEndedKey(A, U1)])
+    expect(new Set(seen.map((s) => s.orgId))).to.deep.equal(new Set([A]))
+  })
+
+  it('pages through more people than one page holds', async () => {
+    const rows = Array.from({ length: 1200 }, (_, i) => ({
+      userId: i.toString(16).padStart(24, '0'),
+      activityType: 'LOGOUT',
+      createdAt: new Date(T - HOUR),
+    }))
+    const seen: Seen[] = []
+    const r = await replaySessionEnds(WINDOW, fakes({ orgs: [{ orgId: A, removedAt: null }], activities: { [A]: rows } }, seen))
+    expect(r).to.deep.equal({ complete: true, orgs: 1, records: 1200 })
+    expect(writes).to.have.length(1200)
+    expect(seen.filter((s) => s.method === 'activities')).to.have.length(3)
+  })
+
+  it('never moves a newer stored record back', async () => {
+    store.set(sessionEndedKey(A, U1), JSON.stringify({ at: T, type: 'LOGOUT' }))
+    await replaySessionEnds(
+      WINDOW,
+      fakes({
+        orgs: [{ orgId: A, removedAt: null }],
+        activities: { [A]: [{ userId: U1, activityType: 'ROLE CHANGED', createdAt: new Date(T - HOUR) }] },
+        removed: { [A]: [{ id: U2, removedAt: new Date(T - HOUR) }] },
+      }),
+    )
+    expect(JSON.parse(store.get(sessionEndedKey(A, U1))!)).to.deep.equal({ at: T, type: 'LOGOUT' })
+    expect(keys()).to.deep.equal([sessionEndedKey(A, U2)])
+  })
+
+  it('holds records the store refuses and writes them once it is back', async () => {
+    const error = sinon.stub(Logger.prototype, 'error')
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] })
+    try {
+      let up = false
+      setSessionEndedWriter(async (key, value) => {
+        if (!up) throw new TypeError('store down')
+        store.set(key, value)
+        writes.push([key, JSON.parse(value)])
+      })
+      const run = replaySessionEnds(
+        WINDOW,
+        fakes({ orgs: [{ orgId: A, removedAt: null }], activities: { [A]: [{ userId: U1, activityType: 'LOGOUT', createdAt: new Date(T) }] } }),
+      )
+      let done = false
+      void run.then(() => (done = true))
+      while (!done) await clock.tickAsync(1000)
+      expect((await run).complete).to.equal(true)
+      expect(strandedCount()).to.equal(1)
+      expect(writes).to.deep.equal([])
+      up = true
+      expect(await retryStrandedSessionEnds()).to.equal(0)
+      expect(keys()).to.deep.equal([sessionEndedKey(A, U1)])
+    } finally {
+      clock.restore()
+      error.restore()
+    }
+  })
+
+  it('stops with an unfinished pass when too many records are held', async () => {
+    const error = sinon.stub(Logger.prototype, 'error')
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] })
+    try {
+      setSessionEndedWriter(async () => {
+        throw new TypeError('store down')
+      })
+      const rows = Array.from({ length: 5200 }, (_, i) => ({
+        userId: i.toString(16).padStart(24, '0'),
+        activityType: 'LOGOUT',
+        createdAt: new Date(T),
+      }))
+      const seen: Seen[] = []
+      const run = replaySessionEnds(WINDOW, fakes({ orgs: [{ orgId: A, removedAt: null }], activities: { [A]: rows } }, seen))
+      let result: Awaited<typeof run> | undefined
+      void run.then((r) => (result = r))
+      while (result === undefined) await clock.tickAsync(1000)
+      expect(result.complete).to.equal(false)
+      expect(strandedCount()).to.be.greaterThan(5000)
+      expect(strandedCount()).to.be.lessThan(5200)
+    } finally {
+      clock.restore()
+      error.restore()
+    }
+  })
+
+  it('does nothing and reports an unfinished pass while the store is not connected', async () => {
+    setSessionEndedWriter()
+    const seen: Seen[] = []
+    const r = await replaySessionEnds(WINDOW, fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen))
+    expect(r.complete).to.equal(false)
+    expect(seen).to.deep.equal([])
+  })
+
+  it('never throws; a failing read is logged with its error type only, and the other organisations still run', async () => {
+    const error = sinon.stub(Logger.prototype, 'error')
+    const deps = fakes({
+      orgs: [
+        { orgId: A, removedAt: null },
+        { orgId: B, removedAt: null },
+      ],
+      activities: { [B]: [{ userId: U1, activityType: 'LOGOUT', createdAt: new Date(T) }] },
+    })
+    const inner = deps.activities.listSessionEndingPage
+    deps.activities.listSessionEndingPage = async (orgId, ...rest) => {
+      if (orgId === A) throw new RangeError(`boom for ${A} user@example.com`)
+      return inner(orgId, ...rest)
+    }
+    const r = await replaySessionEnds(WINDOW, deps)
+    expect(r.complete).to.equal(false)
+    expect(keys()).to.deep.equal([sessionEndedKey(B, U1)])
+    const line = error.getCalls().find((c) => c.args[0] === 'session_end_replay.org_failed')
+    expect(line?.args[1]).to.deep.equal({ error_type: 'RangeError' })
+    expect(JSON.stringify(error.args)).to.not.contain('example.com')
+    expect(JSON.stringify(error.args)).to.not.contain(A)
+    error.restore()
+
+    const failing: ReplayDeps = { ...deps, identity: { orgsForSessionEnds: async () => { throw new TypeError('down') } } }
+    expect((await replaySessionEnds(WINDOW, failing)).complete).to.equal(false)
+  })
+
+  it('is not complete while the shared clock cannot be read', async () => {
+    const error = sinon.stub(Logger.prototype, 'error')
+    setSessionClockSource(async () => {
+      throw new Error('no clock')
+    })
+    const seen: Seen[] = []
+    const r = await replaySessionEnds(WINDOW, fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen))
+    expect(r.complete).to.equal(false)
+    expect(seen).to.deep.equal([])
+    error.restore()
+  })
+
+  describe('startSessionEndReplay', () => {
+    it('runs once per process', async () => {
+      const seen: Seen[] = []
+      const deps = fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen)
+      await startSessionEndReplay({ windowMs: WINDOW, deps })
+      const first = seen.length
+      expect(first).to.be.greaterThan(0)
+      await startSessionEndReplay({ windowMs: WINDOW, deps })
+      expect(seen).to.have.length(first)
+    })
+
+    it('gives up after its delays while the store is not connected, and never rejects', async () => {
+      const info = sinon.stub(Logger.prototype, 'info')
+      let calls = 0
+      const seen: Seen[] = []
+      const deps = fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen)
+      setSessionEndedWriter()
+      const original = deps.identity.orgsForSessionEnds
+      deps.identity.orgsForSessionEnds = async (s) => {
+        calls++
+        return original(s)
+      }
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] })
+      try {
+        const run = startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [10, 10] })
+        await clock.tickAsync(100)
+        await run
+        expect(calls).to.equal(0) // the store never connected: nothing was read, and it gave up after its delays
+      } finally {
+        clock.restore()
+        info.restore()
+      }
+    })
+
+    it('logs when it gives up, without ids', async () => {
+      const error = sinon.stub(Logger.prototype, 'error')
+      const deps = fakes({ orgs: [] })
+      deps.identity.orgsForSessionEnds = async () => {
+        throw new TypeError('down')
+      }
+      await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [] })
+      expect(error.getCalls().some((c) => c.args[0] === 'session_end_replay.gave_up')).to.equal(true)
+      error.restore()
+    })
+
+    it('is started from start() without being awaited, so start-up never waits for it', () => {
+      const source = readFileSync(join(__dirname, '../../../src/app.ts'), 'utf8')
+      expect(source).to.contain('void startSessionEndReplay()')
+      expect(source).to.not.match(/await\s+startSessionEndReplay/)
+    })
+
+    it('does nothing when switched off', async () => {
+      const seen: Seen[] = []
+      await startSessionEndReplay({ windowMs: 0, deps: fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen) })
+      expect(seen).to.deep.equal([])
+      expect(writes).to.deep.equal([])
+    })
+  })
+
+  describe('replayWindowMs', () => {
+    const life = (h: number) => () => h * HOUR
+    it('defaults to the refresh-token lifetime', () => {
+      expect(replayWindowMs({}, life(720))).to.equal(720 * HOUR)
+      expect(replayWindowMs({ SESSION_END_REPLAY_HOURS: '' }, life(48))).to.equal(48 * HOUR)
+    })
+    it('is set in whole hours, 0 switches it off, and it stays between 1 and 2160', () => {
+      expect(replayWindowMs({ SESSION_END_REPLAY_HOURS: '6' }, life(720))).to.equal(6 * HOUR)
+      expect(replayWindowMs({ SESSION_END_REPLAY_HOURS: '0' }, life(720))).to.equal(0)
+      expect(replayWindowMs({ SESSION_END_REPLAY_HOURS: '99999' }, life(720))).to.equal(2160 * HOUR)
+      expect(replayWindowMs({}, life(5000))).to.equal(2160 * HOUR)
+      expect(replayWindowMs({}, life(0.1))).to.equal(1 * HOUR)
+    })
+    it('falls back to the default for anything that is not a number', () => {
+      for (const v of ['abc', '-5', '1.5', ' ']) expect(replayWindowMs({ SESSION_END_REPLAY_HOURS: v }, life(720)), v).to.equal(720 * HOUR)
+    })
+    it('reads REFRESH_TOKEN_EXPIRY the way token signing does', () => {
+      const old = process.env.REFRESH_TOKEN_EXPIRY
+      try {
+        process.env.REFRESH_TOKEN_EXPIRY = '48h'
+        expect(replayWindowMs({})).to.equal(48 * HOUR)
+        process.env.REFRESH_TOKEN_EXPIRY = '7d'
+        expect(replayWindowMs({})).to.equal(168 * HOUR)
+        process.env.REFRESH_TOKEN_EXPIRY = 'not a duration'
+        expect(replayWindowMs({})).to.equal(720 * HOUR)
+        delete process.env.REFRESH_TOKEN_EXPIRY
+        expect(replayWindowMs({})).to.equal(720 * HOUR)
+      } finally {
+        if (old === undefined) delete process.env.REFRESH_TOKEN_EXPIRY
+        else process.env.REFRESH_TOKEN_EXPIRY = old
+      }
+    })
+  })
+})
