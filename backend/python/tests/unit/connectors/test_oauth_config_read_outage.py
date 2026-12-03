@@ -173,9 +173,6 @@ async def test_refresh_saves_the_token_into_the_record(kv: FlakyKV, config: Conf
     await kv.create_key(CONNECTOR_PATH, SAVED)
     await _provider(config, CONNECTOR_PATH).refresh_access_token("rt-old")
     stored = kv.saved(CONNECTOR_PATH)
-    if saved is None:
-        assert stored is None  # a record removed meanwhile is not created again
-        return
     assert stored["credentials"]["access_token"] == "at-new"
     assert {k: v for k, v in stored.items() if k != "credentials"} == {
         k: v for k, v in SAVED.items() if k != "credentials"}
