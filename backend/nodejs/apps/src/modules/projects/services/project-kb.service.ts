@@ -299,6 +299,9 @@ export class ProjectKnowledgeBaseService {
     );
   }
 
+  /** How long a permission revoke may wait on the connectors service. */
+  static readonly REVOKE_TIMEOUT_MS = 30_000;
+
   /** Revokes one principal's KB permission — pair with every `ProjectService.removeMember` call so a removed member doesn't keep a stale READER/WRITER edge. No-op if the project has no linked KB yet, or if the principal never had a KB-level permission (upstream 404). */
   static async revokePrincipalPermission(
     appConfig: AppConfig,
@@ -313,11 +316,13 @@ export class ProjectKnowledgeBaseService {
       principalType === 'team'
         ? { userIds: [], teamIds: [principalId] }
         : { userIds: [principalId], teamIds: [] };
+    // Bounded: a user delete waits on this, and an unreachable connectors service must fail the delete so it can be retried.
     const response = await executeConnectorCommand(
       `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
       HttpMethod.DELETE,
       headers,
       body,
+      { timeoutMs: ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS },
     );
     if (response.statusCode !== 200 && response.statusCode !== 404) {
       throw handleBackendError(

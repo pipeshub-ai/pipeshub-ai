@@ -133,6 +133,15 @@ class ConnectorIntentStore:
         key = own[0] if own else self.prefix(str(owner_of(intent)), str(intent["connectorId"])) + request
         return bool(await config_service.set_config(key, updated))
 
+    async def clear_for_org(self, config_service: ConfigurationService, org_id: str) -> int:
+        """Drop every intent of one erased org: the org purge removes what they would clean up, and they would fail
+        for ever once the org's graph and settings are gone. Returns how many were dropped."""
+        dropped = 0
+        for intent in await self.list(config_service):
+            if owner_of(intent) == org_id and await self.clear(config_service, intent):
+                dropped += 1
+        return dropped
+
     async def list(self, config_service: ConfigurationService) -> list[dict[str, Any]]:
         """Every pending intent, one per org and connector, oldest first; malformed entries are skipped."""
         return await self._pending(config_service, await config_service.list_keys_in_directory(self.directory))

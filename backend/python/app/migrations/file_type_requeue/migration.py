@@ -90,6 +90,7 @@ class RequeueResult:
     parked: int = 0
     skipped_disabled: dict[str, set[str]] = field(default_factory=dict)  # by org
     events: int = 0
+    only_extensions: frozenset[str] | None = None  # a run that only has extensions to take back looks at no other record
 
     @property
     def all_skipped(self) -> set[str]:
@@ -104,14 +105,16 @@ def _gate_inputs(record: Record, stored_mime: object) -> dict[str, Any]:
     if mime == "unknown" or not mime:
         mime = stored_mime or "unknown"
     return {
-        "extension": payload.get("extension", "unknown"),
+        "extension": payload.get("extension") or "unknown",  # an empty field is "unknown" to the handler, which then reads the name
         "mime": mime,
         "record_name": payload.get("recordName"),
         "is_code_file": getattr(record.record_type, "value", record.record_type) == RecordTypes.CODE_FILE.value,
     }
 
 
-def is_selected(record: Record, row: dict[str, Any], disabled: frozenset[str]) -> tuple[bool, str | None]:
+def is_selected(
+    record: Record, row: dict[str, Any], disabled: frozenset[str], only_extensions: frozenset[str] | None = None,
+) -> tuple[bool, str | None]:
     """Whether the record is re-queued, and the type key that held it back when it is turned off."""
     if record.is_internal or record.is_placeholder or record.is_deleted or row.get("isInternal") or row.get("isPlaceholder"):
         return False, None
@@ -119,6 +122,12 @@ def is_selected(record: Record, row: dict[str, Any], disabled: frozenset[str]) -
     if gate_v1.supported(**inputs) is not False:
         return False, None
     name = inputs["record_name"]
+    if only_extensions is not None:
+        name_text = inputs["record_name"] if isinstance(inputs["record_name"], str) else ""
+        # The gate reads the name's extension; the stored field only stands in when the name has none.
+        extension = (name_text.rsplit(".", 1)[-1] if "." in name_text else str(inputs["extension"] or "").lstrip(".")).lower()
+        if extension not in only_extensions:
+            return False, None
     code_file_extension = (
         name.rsplit(".", 1)[-1].lower()
         if inputs["is_code_file"] and isinstance(name, str) and "." in name
@@ -180,12 +189,26 @@ async def _disabled_types(
     return disabled
 
 
+def _requeue_scope(flag: object, disabled: dict[str, frozenset[str]]) -> frozenset[str] | None:
+    """The extensions a run is limited to, or None for every refused record: only a run that a version bump alone asked for,
+    from a flag of the version before it, is limited."""
+    if not isinstance(flag, dict) or not isinstance(flag.get("version"), int) or flag["version"] >= file_types.REGISTRY_VERSION:
+        return None
+    if _reenabled(flag, disabled):
+        return None  # a type turned back on also has refused records to take back
+    return file_types.requeue_extensions_since(flag["version"])
+
+
 def _flag_wants_run(flag: object, disabled: dict[str, frozenset[str]]) -> bool:
     if not isinstance(flag, dict):
         return True
     version = flag.get("version")
     if not isinstance(version, int) or version < file_types.REGISTRY_VERSION:
         return True
+    return _reenabled(flag, disabled)
+
+
+def _reenabled(flag: dict[str, Any], disabled: dict[str, frozenset[str]]) -> bool:
     by_org = flag.get("skipped_disabled_by_org")
     if not isinstance(by_org, dict):  # written before the types were held back per org
         by_org = dict.fromkeys(disabled, flag.get("skipped_disabled"))
@@ -266,7 +289,7 @@ async def _walk_connector(
                 record = typed.get(row["_key"])
                 if record is None:
                     continue
-                chosen, held_back = is_selected(record, row, disabled)
+                chosen, held_back = is_selected(record, row, disabled, result.only_extensions)
                 if held_back:
                     result.skipped_disabled.setdefault(org_id, set()).add(held_back)
                 if chosen:
@@ -544,6 +567,7 @@ async def run_file_type_requeue(
         logger.warning("File-type re-queue: its outbox could not be listed", exc_info=True)
         pending = []
     walk = _flag_wants_run(flag, disabled)
+    result.only_extensions = _requeue_scope(flag, disabled)
     if not walk and not pending:
         return result
     if not await lock.try_acquire():

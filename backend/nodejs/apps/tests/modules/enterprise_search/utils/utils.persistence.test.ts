@@ -3,7 +3,6 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
 import {
-  allocateSeq,
   buildAIResponseMessage,
   appendMessages,
   buildUserQueryMessage,
@@ -25,6 +24,7 @@ import {
 } from '../../../../src/modules/enterprise_search/utils/utils'
 import { PassThrough } from 'stream'
 import { InMemoryChatStore } from '../controller/chat-test-harness'
+import { MongoTx } from '../../../../src/libs/repositories/mongo'
 import { ConflictError, InternalServerError, NotFoundError } from '../../../../src/libs/errors/http.errors'
 import { CONVERSATION_STATUS } from '../../../../src/modules/enterprise_search/constants/constants'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
@@ -119,8 +119,9 @@ const oneCitation = (): IAIResponse['citations'] =>
     { content: 'Q4 plan', chunkIndex: 0, citationType: 'vectordb|document', metadata: { orgId: 'someone-else', recordId: 'r1' } },
   ] as unknown as IAIResponse['citations']
 
+// The repository inserts an answer's citations in one call; their fields are the AI service's, not validated here.
 const stubCitationSave = (): sinon.SinonStub =>
-  sinon.stub(Citation, 'insertMany').callsFake(((docs: unknown) => Promise.resolve(docs)) as never)
+  sinon.stub(Citation, 'insertMany').callsFake(((docs: object[]) => Promise.resolve(docs.map((d) => new Citation(d)))) as never)
 
 const rejection = async (promise: Promise<unknown>): Promise<unknown> => {
   try {
@@ -287,19 +288,25 @@ describe('Saving chat answers (enterprise search utils)', () => {
     it('takes one rev per row with the sequence block, in the same atomic update', async () => {
       const { allocate } = stubAppend(2)
 
-      await allocateSeq(new mongoose.Types.ObjectId(), 2)
+      await appendMessages(new mongoose.Types.ObjectId(), new mongoose.Types.ObjectId(), [
+        { messageType: 'bot_response', content: 'a' } as IMessage,
+        { messageType: 'bot_response', content: 'b' } as IMessage,
+      ])
 
       expect((allocate.firstCall.args[1] as { $inc: unknown }).$inc).to.deep.equal({ nextSeq: 2, rev: 2 })
     })
 
     it('allocates against the given session id only', async () => {
       const sessionId = new mongoose.Types.ObjectId()
-      const { allocate } = stubAppend(3)
+      const orgId = new mongoose.Types.ObjectId()
+      const { allocate, insert } = stubAppend(3)
 
-      expect(await allocateSeq(sessionId, 3)).to.equal(3)
-      const [filter, update] = allocate.firstCall.args as [{ _id: mongoose.Types.ObjectId }, { $inc: { nextSeq: number } }]
-      expect(filter).to.deep.equal({ _id: sessionId })
-      expect(update.$inc.nextSeq).to.equal(3)
+      await appendMessages(sessionId, orgId, [{ messageType: 'bot_response', content: 'a' } as IMessage])
+      const [filter, update] = allocate.firstCall.args as [{ _id: string }, { $inc: { nextSeq: number } }]
+      // a deleted session takes no new rows
+      expect(filter).to.deep.equal({ _id: String(sessionId), orgId: String(orgId), isDeleted: { $ne: true } })
+      expect(update.$inc.nextSeq).to.equal(1)
+      expect((insert.firstCall.args[0] as InsertedMessage[])[0]?.seq).to.equal(3)
     })
   })
 
@@ -320,25 +327,42 @@ describe('Saving chat answers (enterprise search utils)', () => {
           asDoc(conversation),
           answer({ citations: oneCitation() }),
           orgId,
-          mongoSession,
+          new MongoTx(mongoSession),
           { modelKey: 'k2', modelName: 'm2', modelProvider: 'p2', chatMode: 'deep', modelFriendlyName: 'Model Two' },
         )) as { title: string; messages: Array<{ content: string; citations: Array<{ citationData?: { metadata: { orgId: string } } }> }> }
 
         expect(citationSave.firstCall.args[1]).to.deep.equal({ session: mongoSession })
         const [docs, options] = insert.firstCall.args as [InsertedMessage[], { session: unknown }]
         expect(options.session).to.equal(mongoSession)
-        expect(at(docs).sessionId).to.equal(conversation._id)
-        expect(at(docs).orgId).to.equal(conversation.orgId)
+        expect(at(docs).sessionId).to.equal(String(conversation._id))
+        expect(at(docs).orgId).to.equal(String(conversation.orgId))
         expect(at(docs).seq).to.equal(12)
         expect(at(docs).content).to.equal('Ship the connector in Q4.')
         expect(conversation.status).to.equal(CONVERSATION_STATUS.COMPLETE)
         expect(conversation.modelInfo).to.include({ modelKey: 'k2', modelFriendlyName: 'Model Two' })
         const [filter, change, updateOptions] = update.firstCall.args as [Record<string, unknown>, { $set: Record<string, unknown> }, unknown]
-        expect(filter).to.deep.equal({ _id: conversation._id, isDeleted: false })
+        expect(filter).to.deep.equal({ _id: String(conversation._id), orgId: String(conversation.orgId), isDeleted: false })
         expect(change.$set).to.include({ status: CONVERSATION_STATUS.COMPLETE, 'modelInfo.modelKey': 'k2', 'modelInfo.chatMode': 'deep' })
         expect(updateOptions).to.deep.equal({ session: mongoSession })
         expect(response.title).to.equal('Roadmap')
         expect(at(at(response.messages).citations).citationData?.metadata.orgId).to.equal(orgId)
+      })
+
+      it('answers each citation in the shape it is stored in: schema defaults filled, unknown metadata dropped', async () => {
+        stubAppend(1)
+        stubSessionUpdate()
+        stubCitationSave()
+        const orgId = new mongoose.Types.ObjectId().toString()
+        const cited = [
+          { content: 'Q4 plan', chunkIndex: 0, citationType: 'vectordb|document', metadata: { recordId: 'r1', recordName: 'Plan', virtualRecordId: 'vr1', blockIndex: 2 } },
+        ] as unknown as IAIResponse['citations']
+        const response = (await save(asDoc(makeConversation()), answer({ citations: cited }), orgId)) as {
+          messages: Array<{ citations: Array<{ citationData?: { metadata: Record<string, unknown> } }> }>
+        }
+        const metadata = at(at(response.messages).citations).citationData!.metadata
+        expect(metadata).to.include({ orgId, recordId: 'r1', recordName: 'Plan', recordVersion: 0, previewRenderable: true })
+        expect(metadata).to.deep.include({ blockNum: [], pageNum: [], departments: [], topics: [], languages: [], bounding_box: [] })
+        expect(metadata).to.not.have.any.keys('virtualRecordId', 'blockIndex')
       })
 
       it(`throws "${failText}" when no live session matches the write`, async () => {
@@ -463,11 +487,13 @@ describe('Saving chat answers (enterprise search utils)', () => {
   describe('reserveRun / releaseRun', () => {
     const ORG = new mongoose.Types.ObjectId()
     const USER = new mongoose.Types.ObjectId()
-    const mine = (id: unknown): Record<string, unknown> => ({ _id: id, orgId: ORG, userId: USER, isDeleted: false })
+    /** The owner's reservation of their own chat; `user` asks as someone else. */
+    const reserveMine = (id: unknown, settleMs?: number, user: unknown = USER) =>
+      reserveRun({ kind: 'chat' }, String(id), { orgId: String(ORG), userId: String(user) }, settleMs)
 
     let store: InMemoryChatStore
     const addThread = (fields: Record<string, unknown> = {}): ReturnType<InMemoryChatStore['addSession']> =>
-      store.addSession({ orgId: ORG, userId: USER, isDeleted: false, ...fields })
+      store.addSession({ orgId: ORG, userId: USER, isDeleted: false, sessionType: 'chat', ...fields })
     const fakeClock = (): sinon.SinonFakeTimers => sinon.useFakeTimers({ now: Date.now() })
 
     beforeEach(() => {
@@ -480,7 +506,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
     it('marks an idle thread in progress and remembers what it was', async () => {
       const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
 
-      const reservation = await reserveRun(mine(thread._id))
+      const reservation = await reserveMine(thread._id)
 
       expect(reservation?.previousStatus).to.equal(CONVERSATION_STATUS.COMPLETE)
       expect(String(reservation?.sessionId)).to.equal(String(thread._id))
@@ -490,7 +516,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
     it('returns null for a thread the caller does not own, and leaves it alone', async () => {
       const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
 
-      const reservation = await reserveRun({ ...mine(thread._id), userId: new mongoose.Types.ObjectId() })
+      const reservation = await reserveMine(thread._id, undefined, new mongoose.Types.ObjectId())
 
       expect(reservation).to.equal(null)
       expect(thread.status).to.equal(CONVERSATION_STATUS.COMPLETE)
@@ -500,8 +526,8 @@ describe('Saving chat answers (enterprise search utils)', () => {
       const clock = fakeClock()
       const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
 
-      const first = reserveRun(mine(thread._id), 1000)
-      const second = reserveRun(mine(thread._id), 1000)
+      const first = reserveMine(thread._id, 1000)
+      const second = reserveMine(thread._id, 1000)
       const outcomes = Promise.allSettled([first, second])
       await clock.tickAsync(1500)
       const results = await outcomes
@@ -516,7 +542,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
       const clock = fakeClock()
       const thread = addThread({ status: CONVERSATION_STATUS.INPROGRESS, lastActivityAt: Date.now() })
 
-      const outcome = rejection(reserveRun(mine(thread._id), 1000))
+      const outcome = rejection(reserveMine(thread._id, 1000))
       await clock.tickAsync(1500)
 
       expect(await outcome).to.be.instanceOf(ConflictError)
@@ -527,7 +553,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
       const clock = fakeClock()
       const thread = addThread({ status: CONVERSATION_STATUS.INPROGRESS, lastActivityAt: Date.now() })
 
-      const reserved = reserveRun(mine(thread._id), 5000)
+      const reserved = reserveMine(thread._id, 5000)
       await clock.tickAsync(500)
       thread.set('status', CONVERSATION_STATUS.STOPPED)
       await clock.tickAsync(500)
@@ -540,7 +566,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
     it('does not treat a stale in-progress status as a live run (a crashed server must not lock the thread)', async () => {
       const thread = addThread({ status: CONVERSATION_STATUS.INPROGRESS, lastActivityAt: Date.now() - 2 * 60 * 60 * 1000 })
 
-      const reservation = await reserveRun(mine(thread._id))
+      const reservation = await reserveMine(thread._id)
 
       expect(reservation?.previousStatus, 'the abandoned run is recorded as failed, not as in progress').to.equal(
         CONVERSATION_STATUS.FAILED,
@@ -550,14 +576,14 @@ describe('Saving chat answers (enterprise search utils)', () => {
     it('does not block a thread that has no activity timestamp', async () => {
       const thread = addThread({ status: CONVERSATION_STATUS.INPROGRESS, lastActivityAt: null })
 
-      expect(await reserveRun(mine(thread._id))).to.not.equal(null)
+      expect(await reserveMine(thread._id)).to.not.equal(null)
     })
 
     it('does not read the thread inside a transaction, which would never see a status change', async () => {
       const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
       const update = ChatSession.findOneAndUpdate as unknown as sinon.SinonStub
 
-      await reserveRun(mine(thread._id))
+      await reserveMine(thread._id)
 
       expect(update.firstCall.args[2]).to.not.have.property('session')
     })
@@ -569,12 +595,12 @@ describe('Saving chat answers (enterprise search utils)', () => {
       it('keeps a long-running run looking alive, so another request cannot take its thread', async () => {
         const clock = beat()
         const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
-        const reservation = await reserveRun(mine(thread._id))
+        const reservation = await reserveMine(thread._id)
         const stream = new PassThrough()
         keepRunAlive(stream, thread._id, reservation?.runId)
 
         await clock.tickAsync(45 * 60 * 1000)
-        const takeover = rejection(reserveRun(mine(thread._id), 1000))
+        const takeover = rejection(reserveMine(thread._id, 1000))
         await clock.tickAsync(1500)
 
         expect(await takeover).to.be.instanceOf(ConflictError)
@@ -585,7 +611,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
       it('stops when the stream closes, and no longer changes the thread', async () => {
         const clock = beat()
         const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
-        const reservation = await reserveRun(mine(thread._id))
+        const reservation = await reserveMine(thread._id)
         const stream = new PassThrough()
         keepRunAlive(stream, thread._id, reservation?.runId)
         stream.destroy()
@@ -600,9 +626,9 @@ describe('Saving chat answers (enterprise search utils)', () => {
       it('ignores a thread that has since been taken over by another run', async () => {
         const clock = beat()
         const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
-        const older = await reserveRun(mine(thread._id))
+        const older = await reserveMine(thread._id)
         thread.set('status', CONVERSATION_STATUS.COMPLETE)
-        await reserveRun(mine(thread._id))
+        await reserveMine(thread._id)
         const stamped = thread.lastActivityAt
         const stream = new PassThrough()
         keepRunAlive(stream, thread._id, older?.runId)
@@ -616,7 +642,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
       it('never records an update as a change to the conversation itself', async () => {
         const clock = beat()
         const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
-        const reservation = await reserveRun(mine(thread._id))
+        const reservation = await reserveMine(thread._id)
         const stream = new PassThrough()
         keepRunAlive(stream, thread._id, reservation?.runId)
 
@@ -631,7 +657,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
     describe('releaseRun', () => {
       it('puts the thread back to what it was when the run never took it over', async () => {
         const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
-        const reservation = await reserveRun(mine(thread._id))
+        const reservation = await reserveMine(thread._id)
 
         await releaseRun(reservation)
 
@@ -640,7 +666,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
 
       it('does not overwrite the outcome a run has already saved', async () => {
         const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
-        const reservation = await reserveRun(mine(thread._id))
+        const reservation = await reserveMine(thread._id)
         thread.set('status', CONVERSATION_STATUS.STOPPED)
 
         await releaseRun(reservation)
@@ -650,9 +676,9 @@ describe('Saving chat answers (enterprise search utils)', () => {
 
       it('does not touch a newer request\'s run when an older reservation is released late', async () => {
         const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
-        const older = await reserveRun(mine(thread._id))
+        const older = await reserveMine(thread._id)
         thread.set('status', CONVERSATION_STATUS.COMPLETE) // the older run saved its answer
-        const newer = await reserveRun(mine(thread._id))
+        const newer = await reserveMine(thread._id)
 
         await releaseRun(older)
 
@@ -671,7 +697,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
 
       it('never throws if the database is unreachable, so it cannot mask the original error', async () => {
         const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
-        const reservation = await reserveRun(mine(thread._id))
+        const reservation = await reserveMine(thread._id)
         sinon.restore()
         sinon.stub(ChatSession, 'findOneAndUpdate').throws(new Error('connection lost'))
 

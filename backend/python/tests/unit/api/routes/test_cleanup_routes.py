@@ -146,6 +146,7 @@ async def test_cleanup_g5_removing_a_chip_purges_the_stored_bytes() -> None:
         patch("app.api.routes.chatbot.BlobStorage", return_value=blob),
         patch("app.api.routes.chatbot._attachment_caller", AsyncMock(return_value=("org-1", "k-me", False))),
         patch("app.api.routes.chatbot._owned_chat_attachments", AsyncMock(return_value=["mine"])),
+        patch("app.api.routes.chatbot.NodeCarriedLookup", return_value=AsyncMock(return_value=set())),
     ):
         await delete_chat_attachment("mine", request, graph, MagicMock())
     assert "mine" not in graph.nodes["records"] and "mine" not in graph.nodes["files"]

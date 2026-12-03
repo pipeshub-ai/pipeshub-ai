@@ -7,6 +7,7 @@ from typing import Any, Optional
 
 import pytest
 
+from app.utils.api_call import ApiCallError
 pytestmark = pytest.mark.confluence_datacenter
 
 from app.config.constants.arangodb import Connectors, ProgressStatus
@@ -2572,7 +2573,7 @@ class TestGetSpaceOptions:
         mock_ds = MagicMock()
         mock_ds.get_spaces_v1 = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_space_options(1, 20, None, None)
 
 
@@ -2612,7 +2613,7 @@ class TestGetPageOptions:
         mock_ds = MagicMock()
         mock_ds.get_pages_v1 = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_page_options(1, 20, None, None)
 
 
@@ -2647,7 +2648,7 @@ class TestGetBlogpostOptions:
         mock_ds = MagicMock()
         mock_ds.get_blogposts_v1 = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_blogpost_options(1, 20, None, None)
 
 

@@ -70,6 +70,7 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationSeverity, NotificationType
+from app.utils.api_call import ApiCallError
 
 
 # ===========================================================================
@@ -532,7 +533,7 @@ class TestGetProjectOptions:
         mock_ds.search_projects = AsyncMock(return_value=_make_mock_response(500))
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
-        with pytest.raises(RuntimeError, match="Failed to fetch"):
+        with pytest.raises(ApiCallError, match="Failed to fetch projects: HTTP 500"):
             await connector._get_project_options(page=1, limit=10, search=None)
 
     @pytest.mark.asyncio
@@ -542,7 +543,7 @@ class TestGetProjectOptions:
         mock_ds.search_projects = AsyncMock(return_value=None)
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
-        with pytest.raises(RuntimeError, match="Failed to fetch"):
+        with pytest.raises(ApiCallError, match="Failed to fetch projects: HTTP No response"):
             await connector._get_project_options(page=1, limit=10, search=None)
 
     @pytest.mark.asyncio
@@ -554,7 +555,7 @@ class TestGetProjectOptions:
         mock_ds.search_projects = AsyncMock(return_value=resp)
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
-        with pytest.raises(RuntimeError, match="Failed to fetch"):
+        with pytest.raises(RuntimeError, match="Failed to parse project search response"):
             await connector._get_project_options(page=1, limit=10, search=None)
 
     @pytest.mark.asyncio

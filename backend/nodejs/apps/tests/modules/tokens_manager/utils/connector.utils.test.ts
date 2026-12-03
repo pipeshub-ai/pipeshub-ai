@@ -300,8 +300,37 @@ describe('tokens_manager/utils/connector.utils', () => {
 
       expect(() =>
         handleConnectorResponse(connectorResponse, res, 'Test op', 'Not found'),
+      ).to.throw(NotFoundError, 'Test op failed: Not found')
+    })
+
+    it('throws NotFoundError when a 200 has no body at all', () => {
+      const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub() }
+
+      expect(() =>
+        handleConnectorResponse({ statusCode: 200, data: undefined }, res, 'Test op', 'Not found'),
       ).to.throw(NotFoundError)
     })
+
+    it('relays a 204 as an empty 204, not "not found"', () => {
+      const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub(), end: sinon.stub() }
+
+      handleConnectorResponse({ statusCode: 204, data: undefined }, res, 'Test op', 'Not found')
+
+      expect(res.status.calledOnceWithExactly(204)).to.be.true
+      expect(res.end.calledOnce).to.be.true
+      expect(res.json.called).to.be.false
+    })
+
+    for (const answer of [false, 0, '']) {
+      it(`relays a 200 whose JSON is ${JSON.stringify(answer)} as it is, not "not found"`, () => {
+        const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub() }
+
+        handleConnectorResponse({ statusCode: 200, data: answer }, res, 'Test op', 'Not found')
+
+        expect(res.status.calledOnceWithExactly(200)).to.be.true
+        expect(res.json.calledOnceWithExactly(answer)).to.be.true
+      })
+    }
   })
 
   describe('fetchConnectorInstanceSummary', () => {
