@@ -106,6 +106,18 @@ describe('data edition check', () => {
     expect(await refusalOf(store)).to.be.instanceOf(DataEditionRefused);
   });
 
+  it('checks a stamp written between its read and its listing, instead of starting unstamped', async () => {
+    const store = new MemoryStore();
+    const read = store.get.bind(store);
+    store.get = async <T>(): Promise<T | null> => {
+      const first = await read<T>();
+      if (store.value === null) store.value = FOREIGN_EDITION;
+      return first;
+    };
+    expect(await refusalOf(store)).to.be.instanceOf(DataEditionRefused);
+    expect(store.writes).to.equal(0);
+  });
+
   it('fails the start when the store cannot be read, instead of stamping it', async () => {
     const store = new MemoryStore();
     store.get = async () => {

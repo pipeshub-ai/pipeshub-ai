@@ -59,7 +59,10 @@ export async function enforceDataEdition(
       if (!opensDataEditionOf(stamped)) throw new DataEditionRefused(stamped);
       return stamped;
     }
-    if ((await store.getAllKeys()).length > 0) {
+    const keys = await store.getAllKeys();
+    // A stamp written since the read above is checked on the next attempt, not taken for unstamped data.
+    if (keys.includes(DATA_EDITION_KEY)) continue;
+    if (keys.length > 0) {
       logger.info('data_edition.unstamped', { edition: DATA_EDITION });
       return null;
     }
