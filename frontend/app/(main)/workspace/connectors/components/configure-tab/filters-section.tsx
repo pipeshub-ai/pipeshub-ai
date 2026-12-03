@@ -46,6 +46,8 @@ const MANUAL_INDEXING_FIELD_NAME = 'enable_manual_sync';
 const INITIAL_LIMIT = 20;
 const PAGE_LIMIT = 20;
 const MAX_OPTIONS_IN_MEMORY = 5000;
+/** Empty pages followed in a row before giving up on a load (each is one bounded request). */
+const EMPTY_PAGE_HOPS = 50;
 /** Saved values one label lookup sends (the connector service refuses more). */
 const MAX_LABEL_LOOKUP = 100;
 
@@ -546,8 +548,18 @@ function useDynamicFilterOptions(
           params.excludeContextGroupPath = optionExcludeContextGroupPaths;
         }
 
-        const res = await ConnectorsApi.getFilterFieldOptions(connectorId, field.name, params);
+        let res = await ConnectorsApi.getFilterFieldOptions(connectorId, field.name, params);
         if (requestSeq !== requestSeqRef.current) return;
+        // A connector may answer a page with nothing yet and a cursor (it bounds the work of one request, e.g.
+        // a folder search across many users). Nothing would appear to scroll, so follow the cursor here.
+        let sentCursor = params.cursor;
+        for (let hop = 0; hop < EMPTY_PAGE_HOPS; hop += 1) {
+          if ((res.options ?? []).length > 0 || !res.hasMore || !res.cursor || res.cursor === sentCursor) break;
+          sentCursor = res.cursor;
+          const { page: _firstPage, ...rest } = params;
+          res = await ConnectorsApi.getFilterFieldOptions(connectorId, field.name, { ...rest, cursor: sentCursor });
+          if (requestSeq !== requestSeqRef.current) return;
+        }
 
         const rows = res.options ?? [];
         cursorRef.current = res.cursor;

@@ -874,6 +874,7 @@ class BoxDataSource:
         Args:
             user_id (str, required): The ID of the user
             fields (str, optional): The fields to answer instead of Box's standard set, comma-separated
+            filter_term (str, optional): Only users whose name or login starts with this
 
         Returns:
             BoxResponse: SDK response
@@ -983,6 +984,7 @@ class BoxDataSource:
         marker: Optional[str] = None,
         user_type: Optional[str] = None,
         fields: Optional[str] = None,
+        filter_term: Optional[str] = None,
         **kwargs,
     ) -> BoxResponse:
         """Get all users in the enterprise
@@ -1018,6 +1020,7 @@ class BoxDataSource:
                     marker=marker,
                     user_type=GetUsersUserType(user_type) if user_type else None,
                     fields=fields.split(",") if fields else None,
+                    filter_term=filter_term or None,
                 )
             )
             return BoxResponse(success=True, data=response)
@@ -1421,6 +1424,28 @@ class BoxDataSource:
                 # Handle additional parameters from kwargs
                 pass
             response = await self._run(lambda: manager.get_pending_collaborations())
+            return BoxResponse(success=True, data=response)
+        except Exception as e:
+            return _failure(e)
+
+    async def shared_links_find_folder(self, shared_link: str, fields: Optional[str] = None) -> BoxResponse:
+        """The folder a shared link names (GET /shared_items, with the link in the BoxApi header)
+
+        Args:
+            shared_link (str, required): The shared link, e.g. ``https://app.box.com/s/<hash>``
+            fields (str, optional): The fields to answer, comma-separated
+
+        Returns:
+            BoxResponse: SDK response
+        """
+        try:
+            client = await self._get_client()
+            manager = getattr(client, 'shared_links_folders', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'shared_links_folders' not found")
+            response = await self._run(lambda: manager.find_folder_for_shared_link(
+                f"shared_link={shared_link}", fields=fields.split(",") if fields else None,
+            ))
             return BoxResponse(success=True, data=response)
         except Exception as e:
             return _failure(e)

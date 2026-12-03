@@ -140,11 +140,11 @@ async def test_saved_folders_get_their_current_labels_and_the_gone_ones_are_name
     assert body["missing"] == ["401", "999"] and body["hasMore"] is False
 
 
-async def test_saved_owners_typed_as_ids_or_logins_get_labels_with_no_box_call(
+async def test_saved_owners_typed_as_ids_or_logins_get_labels_read_from_box(
     world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
 ) -> None:
     connector = await ready_connector(db, checkpoints)
-    before = len(world.requests)
+    db.app_users.clear()  # labels come from Box, not from what was synced
 
     status, body, _ = await _route(connector, "owner_ids", None, ids=["7", "ANN@acme.test", "gone@acme.test"])
 
@@ -153,7 +153,6 @@ async def test_saved_owners_typed_as_ids_or_logins_get_labels_with_no_box_call(
         {"id": "7", "label": "Ann Lee (ann@acme.test)"}, {"id": "ANN@acme.test", "label": "Ann Lee (ann@acme.test)"},
     ]
     assert body["missing"] == ["gone@acme.test"]
-    assert len(world.requests) == before
 
 
 async def test_a_lookup_of_too_many_values_is_refused(

@@ -115,7 +115,6 @@ from app.connectors.core.registry.folder_id_scope import (
     remove_contents_first,
     scope_applied,
 )
-from app.connectors.core.registry.people_options import people_filter_options, people_labels
 from app.connectors.core.registry.types import (
     FileContentValidationRule,
     ValidationRuleType,
@@ -779,14 +778,7 @@ class CountryToRegionMapper:
         .add_filter_field(FilterField(
             name=SyncFilterKey.FOLDER_IDS.value,
             display_name="Folders",
-            description=(
-                "Folders of document libraries. In syncs only these folders, with everything in them; Not in "
-                "leaves them out, with everything in them. Search a folder by name, or paste its ID "
-                "(driveId:itemId) or its link from the library. A folder keeps its ID when it is renamed or "
-                "moved; a copy is a new folder. Content already synced that the filter leaves out is removed. "
-                "Pages are not in folders, so they stay. Until every folder is found, the filter removes nothing. A "
-                "folder of a library or site this connector does not sync adds nothing."
-            ),
+            description="Sync only these folders (In) or skip them (Not in). Search by name, or paste a folder link.",
             filter_type=FilterType.LIST,
             category=FilterCategory.SYNC,
             default_value=[],
@@ -797,13 +789,7 @@ class CountryToRegionMapper:
         .add_filter_field(FilterField(
             name=CREATED_BY_FILTER,
             display_name="Created by",
-            description=(
-                "Sync only the files these people created (In), or leave them out (Not in). Pick people from the "
-                "synced users, or type a sign-in name, email or Entra user object ID. Only files are filtered: "
-                "folders and pages are kept. "
-                "A file created by an app or the System Account, or with no creator, matches nobody. Content "
-                "already synced that the filter leaves out is removed."
-            ),
+            description="Sync only files created by these people (In) or skip them (Not in).",
             filter_type=FilterType.LIST,
             category=FilterCategory.SYNC,
             default_value=[],
@@ -5975,17 +5961,36 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         elif filter_key == SyncFilterKey.FOLDER_IDS:
             return await self._get_folder_options(page, limit, search, cursor)
         elif filter_key == SyncFilterKey.CREATED_BY:
-            # The synced users, valued by Entra object ID; no Graph call.
-            return await people_filter_options(self.data_entities_processor, self.connector_id, page, limit, search)
+            return await self._get_people_options(page, limit, search, cursor)
         else:
             raise ValueError(f"Unsupported filter key: {filter_key}")
 
     async def get_filter_option_labels(self, filter_key: str, values: list[str]) -> list[FilterOption] | None:
-        """Labels of saved Created by values (from the synced users); the other filters keep the labels they saved."""
-        if filter_key == SyncFilterKey.CREATED_BY:
-            users = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
-            return people_labels(users, values)
-        return None
+        """Labels of saved Created by values, read from Graph now (an Entra object ID or a sign-in name); a value
+        naming no user is left out, so it shows as not found. The other filters keep the labels they saved."""
+        if filter_key != SyncFilterKey.CREATED_BY:
+            return None
+        labels = []
+        for value in values:
+            if not isinstance(value, str) or not value.strip():
+                continue
+            user = await self.msgraph_client.read_user(value.strip())
+            if user is not None:
+                labels.append(FilterOption(id=value, label=_person_label(user)))
+        return labels
+
+    async def _get_people_options(
+        self, page: int, limit: int, search: str | None, cursor: str | None,
+    ) -> FilterOptionsResponse:
+        """The directory's users for Created by, searched in Graph now and valued by Entra object ID. Graph pages
+        with a skip token, which travels as the cursor."""
+        limit = max(1, min(limit, 100))
+        users, next_token = await self.msgraph_client.search_users(search or "", limit, cursor or None)
+        options = [FilterOption(id=u["id"], label=_person_label(u)) for u in users]
+        return FilterOptionsResponse(
+            success=True, options=options, page=max(page, 1), limit=limit,
+            has_more=next_token is not None, cursor=next_token,
+        )
 
     async def _get_folder_options(
         self, page: int, limit: int, search: str | None, cursor: str | None = None,
@@ -6661,3 +6666,11 @@ class SharePointSubscriptionManager:
 
         except Exception as e:
             self.logger.error(f"❌ Error during subscription cleanup: {e}")
+
+
+def _person_label(user: dict[str, str]) -> str:
+    name = (user.get("name") or "").strip()
+    login = (user.get("login") or "").strip()
+    if name and login and name.lower() != login.lower():
+        return f"{name} ({login})"
+    return login or name or user.get("id") or ""

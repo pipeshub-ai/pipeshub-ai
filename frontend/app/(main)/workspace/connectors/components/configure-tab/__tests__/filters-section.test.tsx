@@ -283,6 +283,33 @@ describe('FiltersSection — dynamic options', () => {
     });
   });
 
+  it('follows the cursor past pages that come back empty, instead of saying "No results found"', async () => {
+    getFilterFieldOptions
+      .mockResolvedValueOnce(page([], { hasMore: true, cursor: 'c1' }))
+      .mockResolvedValueOnce(page([], { hasMore: true, cursor: 'c2' }))
+      .mockResolvedValueOnce(page([{ id: 'r9', label: 'acme/far-away' }], { hasMore: false }));
+    setup({ sync: [repos], syncValues: { repo_ids: { operator: 'in', value: [] } } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Repositories' }));
+
+    expect(await screen.findByText('acme/far-away')).toBeTruthy();
+    expect(getFilterFieldOptions.mock.calls.map((c) => c[2])).toEqual([
+      { limit: 20, page: 1 },
+      { limit: 20, cursor: 'c1' },
+      { limit: 20, cursor: 'c2' },
+    ]);
+  });
+
+  it('stops following a cursor that does not move', async () => {
+    getFilterFieldOptions.mockResolvedValue(page([], { hasMore: true, cursor: 'stuck', message: 'Nothing here.' }));
+    setup({ sync: [repos], syncValues: { repo_ids: { operator: 'in', value: [] } } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Repositories' }));
+
+    expect(await screen.findByText('Nothing here.')).toBeTruthy();
+    expect(getFilterFieldOptions).toHaveBeenCalledTimes(2);
+  });
+
   it("shows the server's message when there are no options", async () => {
     getFilterFieldOptions.mockResolvedValue(page([], { message: 'This account has no repositories yet.' }));
     setup({ sync: [repos], syncValues: { repo_ids: { operator: 'in', value: [] } } });

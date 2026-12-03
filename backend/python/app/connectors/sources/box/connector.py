@@ -591,16 +591,7 @@ def get_mimetype_enum_for_box(entry_type: str, filename: str = None) -> MimeType
             display_name="Folders",
             filter_type=FilterType.LIST,
             category=FilterCategory.SYNC,
-            description=(
-                "Box folders. In syncs only these folders, with everything in them; Not in leaves them out, with "
-                "everything in them. Search a folder by name, or paste its ID, its link (app.box.com/folder/<ID>) or "
-                "owner@company.com:/path/to/folder; search finds what the enterprise search (or the connector's admin) "
-                "can see and lags new folders, which the ID, link or path find at once. A folder keeps its ID when it "
-                "is renamed or moved; a copy is a new folder with a new ID. Content already synced that the filter "
-                "leaves out is removed. Under In, a folder is found once the app can read it as its owner; until every "
-                "folder is found, the filter removes nothing. A folder whose owner the owner filter leaves out adds "
-                "nothing."
-            ),
+            description="Sync only these folders (In) or skip them (Not in). Search by name, or paste a folder ID or link.",
             option_source_type=OptionSourceType.DYNAMIC,
             allowed_operators=[FilterOperator.IN, FilterOperator.NOT_IN],
         ))
@@ -609,12 +600,7 @@ def get_mimetype_enum_for_box(entry_type: str, filename: str = None) -> MimeType
             display_name="Owners",
             filter_type=FilterType.LIST,
             category=FilterCategory.SYNC,
-            description=(
-                "Content owners, picked from the Box users this connector has synced (search by name or login). In "
-                "syncs only the content these users own (for example the company's own accounts); Not in leaves "
-                "their content out. In Box, everything in a folder belongs to the folder's owner. Content already "
-                "synced that the filter leaves out is removed."
-            ),
+            description="Sync only content owned by these users (In) or skip it (Not in).",
             option_source_type=OptionSourceType.DYNAMIC,
             allowed_operators=[FilterOperator.IN, FilterOperator.NOT_IN],
         ))
@@ -5628,9 +5614,9 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         if self._pickers is None:
             self._pickers = BoxFilterPickers(self)
         if filter_key == SyncFilterKey.FOLDER_IDS.value:
-            return await self._pickers.folders(page, limit, search)
+            return await self._pickers.folders(page, limit, search, cursor)
         if filter_key == SyncFilterKey.OWNER_IDS.value:
-            return await self._pickers.owners(page, limit, search)
+            return await self._pickers.owners(page, limit, search, cursor)
         raise ValueError(f"Unsupported filter key: {filter_key}")
 
     async def get_filter_option_labels(self, filter_key: str, values: list[str]) -> list[FilterOption] | None:
