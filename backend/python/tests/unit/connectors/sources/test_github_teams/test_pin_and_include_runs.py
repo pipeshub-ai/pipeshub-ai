@@ -533,6 +533,21 @@ class TestRefOutsideARun:
         with pytest.raises(PinError):
             await sync.ref_of(make_repo())
 
+    @pytest.mark.parametrize("revision", ["e" * 40, "gone"], ids=["forty-hex", "tag-name"])
+    async def test_a_name_that_is_neither_a_commit_nor_a_tag_is_looked_up_once_per_run(self, revision: str) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=[f"acme/widgets@{revision}"]))
+        c.record_sync_point.read_sync_point = AsyncMock(return_value=None)
+        sync = ReposSync(c)
+        for _ in range(5):
+            with pytest.raises(PinError):
+                await sync.ref_of(make_repo())
+        first = len(git.calls)
+        assert first <= 2  # at most the commit lookup and the tag lookup, once
+        sync.forget_targets()  # the next run asks again, and finds a tag now
+        git.refs[f"tags/{revision}"] = ("commit", A)
+        assert await sync.ref_of(make_repo()) == A
+
     async def test_a_commit_found_once_is_looked_up_again_in_the_next_run(self) -> None:
         git = _git()
         c = _connector(git, _filters(pins=[f"acme/widgets@{C}"]))

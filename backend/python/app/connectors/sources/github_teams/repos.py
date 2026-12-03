@@ -231,6 +231,8 @@ class ReposSync:
         self._tag_commits: dict[tuple[int, str], str] = {}
         # 40-hex pins a lookup showed to be commits (so no tag answers for them); this run's memory, like the tag cache.
         self._commit_ids: set[tuple[int, str]] = set()
+        # Pins a lookup showed to name nothing (no such commit, no such tag): the same answer for the rest of the run.
+        self._absent_pins: set[tuple[int, str]] = set()
 
     # ------------------------------------------------------------------
     # 1. Entry point: dispatch + checkpoints
@@ -251,6 +253,7 @@ class ReposSync:
         self._targets.clear()
         self._tag_commits.clear()
         self._commit_ids.clear()
+        self._absent_pins.clear()
 
     async def ref_of(self, repo: GhObject) -> str | None:
         """The ref for a repository outside its run (backfill, a stream after a restart), never read from the checkpoint:
@@ -280,7 +283,7 @@ class ReposSync:
             # No proof and no ref: the id may still be a TAG whose name is 40 hex characters. A run tries the commit first (``PinResolver.resolve``),
             # so a name that is a commit is that commit, never the tag of the same name: ask the same way, and fail closed on a commit with no proof.
             unproven = f"{repo.full_name} has no proof that commit {entry.revision[:10]} belongs to it yet"
-            if (repo.id, entry.revision) in self._commit_ids:
+            if (repo.id, entry.revision) in self._commit_ids or (repo.id, entry.revision) in self._absent_pins:
                 raise PinError(unproven)
             commit = await self.c.runtime.ds_call(self.c.data_source.get_commit, repo.owner.login, repo.name, entry.revision)
             if getattr(commit, "success", False) and getattr(commit, "data", None):
@@ -289,9 +292,12 @@ class ReposSync:
             if getattr(commit, "status_code", None) not in (404, 422):
                 raise PinError(f"could not read commit {entry.revision[:10]} of {repo.full_name}: {getattr(commit, 'error', None)}")
         key = (repo.id, entry.revision)
+        if key in self._absent_pins and not is_sha40(entry.revision):
+            raise PinError(f"{repo.full_name} has no tag {entry.revision!r}")
         if key not in self._tag_commits:
             sha = await self.pins.tag_commit(repo.owner.login, repo.name, entry.revision)
             if sha is None:
+                self._absent_pins.add(key)
                 if is_sha40(entry.revision):
                     raise PinError(f"{repo.full_name} has no proof that commit {entry.revision[:10]} belongs to it yet")
                 raise PinError(f"{repo.full_name} has no tag {entry.revision!r}")
@@ -312,6 +318,7 @@ class ReposSync:
         verified = await self._read_point(repo.id, "pin-check")
         # Dropped before resolving, so a tag that no longer resolves is not served from an earlier run's answer by a read outside the run.
         self._tag_commits.pop((repo.id, entry.revision), None)
+        self._absent_pins.discard((repo.id, entry.revision))
         try:
             target = await self.pins.resolve(repo, entry, verified=verified)
         except PinError as why:
