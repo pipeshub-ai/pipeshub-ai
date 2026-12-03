@@ -29,6 +29,8 @@ import { Logger } from '../../../src/libs/services/logger.service';
 import {
   type ReplayDeps,
   announceSessionEndReplay,
+  defaultReplayDeps,
+  erasedByNow,
   replaySessionEnds,
   replayWindowMs,
   resetSessionEndReplay,
@@ -1005,6 +1007,10 @@ describe('session-end records rewritten at start-up', () => {
         false,
       );
       expect(keys()).to.deep.equal([]);
+    });
+
+    it('reads the erase state of a removed organisation by default', () => {
+      expect(defaultReplayDeps().erased).to.equal(erasedByNow);
     });
 
     it('writes no renewal once the run has finished or given up', async () => {

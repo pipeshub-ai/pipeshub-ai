@@ -188,15 +188,18 @@ export const erasedByNow = async (orgId: string): Promise<boolean> =>
   (await getOrgEraseRepository()?.getProgress(orgId, 'deleted'))?.erasedAt !==
   undefined;
 
+/** The stores a pass reads when none are given. */
+export const defaultReplayDeps = (): ReplayDeps => ({
+  identity: getIdentityPort(),
+  activities: getActivityRepository(),
+  users: getUserRepository(),
+  erased: erasedByNow,
+});
+
 /** One pass over every organisation. Never throws: what failed shows as `complete: false`. */
 export async function replaySessionEnds(
   windowMs: number,
-  deps: ReplayDeps = {
-    identity: getIdentityPort(),
-    activities: getActivityRepository(),
-    users: getUserRepository(),
-    erased: erasedByNow,
-  },
+  deps: ReplayDeps = defaultReplayDeps(),
 ): Promise<ReplayResult> {
   const result: ReplayResult = { complete: false, orgs: 0, records: 0 };
   try {

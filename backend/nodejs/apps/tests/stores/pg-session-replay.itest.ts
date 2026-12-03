@@ -177,19 +177,27 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
 
     it('uses the index on removed members (the removed rows of one organisation, by change time)', async () => {
       const org = await world.newOrg();
-      // the read of one page, without its order and limit (the few removed rows are ordered afterwards), planned with a sequential scan off
-      const plan = await stack.admin(async (c) => {
-        await c.query('BEGIN');
-        try {
-          await c.query('SET LOCAL enable_seqscan = off');
-          return await c.query(
-            'EXPLAIN SELECT u.id, u.updated_at FROM identity.users u WHERE u.org_id = $1 AND u.is_deleted AND u.updated_at >= now()',
-            [org],
-          );
-        } finally {
-          await c.query('ROLLBACK');
-        }
+      const seed = await inOrg(org, () => users.create(org, { email: email(), fullName: 'Seed' }), await world.adminOf(org));
+      // many live members and a few removed ones in the organisation, then fresh statistics
+      await stack.admin(async (c) => {
+        await c.query(
+          `INSERT INTO identity.users SELECT (jsonb_populate_record(NULL::identity.users, to_jsonb(u) || jsonb_build_object(
+               'id', md5($2 || g::text), 'email', 'bulk' || g || '-' || $2 || '@example.com', 'slug', 'bulk' || g || '-' || $2,
+               'is_deleted', (g % 1000 = 0)))).*
+             FROM identity.users u, generate_series(1, 5000) g WHERE u.id = $1`,
+          [seed._id, newId()],
+        );
+        await c.query('ANALYZE identity.users');
       });
+      // the page query of the repository, with its order and limit
+      const plan = await stack.admin((c) =>
+        c.query(
+          `EXPLAIN SELECT u.id, u.updated_at FROM identity.users u
+            WHERE u.org_id = $1 AND u.is_deleted AND u.updated_at >= $2 AND ($3::text IS NULL OR u.id > $3::text)
+            ORDER BY u.id LIMIT $4`,
+          [org, new Date(0), null, 100],
+        ),
+      );
       const text = plan.rows.map((r: Record<string, string>) => Object.values(r)[0]).join('\n');
       expect(text).to.contain('users_removed_by_time');
     });
