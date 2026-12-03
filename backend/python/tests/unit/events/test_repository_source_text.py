@@ -371,7 +371,9 @@ def _build_log(lines: int = 12_000) -> bytes:
     return b"".join(f"line {n:05d} of the build output, padded to make the file longer than the log cap\n".encode() for n in range(1, lines + 1))
 
 
-async def _indexed_text(record_type: str, ext: str, mime: str, connector: str, content: bytes) -> tuple[list[str], list[str]]:
+async def _indexed_text(
+    record_type: str, ext: str, mime: str, connector: str, content: bytes, *, name: str | None = None,
+) -> tuple[list[str], list[str]]:
     ep, _, processor, gp = _make_event_processor()
     gp.get_document.return_value = {"_key": "rec-1", "recordType": record_type, "connectorName": connector, "mimeType": mime}
     seen: list[str] = []
@@ -397,7 +399,7 @@ async def _indexed_text(record_type: str, ext: str, mime: str, connector: str, c
     with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
                       return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
         await _drain(ep.on_event(_make_event_payload(
-            extension=ext, mime_type=mime, buffer=content, record_name=f"build.{ext}", connector_name=connector,
+            extension=ext, mime_type=mime, buffer=content, record_name=name or f"build.{ext}", connector_name=connector,
         )))
     return seen, skipped
 
@@ -431,3 +433,23 @@ async def test_another_connectors_log_over_the_cap_is_still_cut_to_its_head_and_
     seen, skipped = await _indexed_text("FILE", "log", "text/plain", "DRIVE", _build_log())
     assert skipped == [] and len(seen) == 1
     assert "omitted" in seen[0] and len(seen[0]) < len(_build_log().decode())
+
+
+@pytest.mark.parametrize(("connector", "record_type"), [
+    ("LOCAL REPOSITORY", "FILE"), ("GITHUB", "CODE_FILE"), ("GITHUB TEAMS", "CODE_FILE"), ("GITLAB", "CODE_FILE"),
+    ("GITLAB PERSONAL", "CODE_FILE"),
+])
+@pytest.mark.parametrize(("name", "mime"), [
+    ("package-lock.json", "application/json"), ("package-lock.json", "text/plain"), ("yarn.lock", "text/plain"),
+    ("Cargo.lock", "text/plain"), ("events.jsonl", "text/plain"), ("events.ndjson", "application/json"),
+    ("events.ndjson", "text/plain"), ("app.min.js", "text/plain"),
+])
+async def test_a_repository_file_skipped_by_name_never_reaches_the_lines_reader(
+    connector: str, record_type: str, name: str, mime: str,
+) -> None:
+    """Lock files, minified bundles and line-delimited data are skipped on every connector, whatever route and mime they arrive by."""
+    ext = name.rsplit(".", 1)[-1]
+    seen, skipped = await _indexed_text(record_type, ext, mime, connector, b'{"a": 1}\n' * 10, name=name)
+    assert seen == [], "no lines were indexed"
+    if record_type == "FILE" and ext != "js":  # a code file, or a file with a grammar, takes the code path, which skips it itself
+        assert len(skipped) == 1, "the file is skipped with its reason"

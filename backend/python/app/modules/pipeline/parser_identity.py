@@ -193,11 +193,13 @@ def _repository_source_text(
         return False
     if is_document_name(record_name) or skipped_by_name(record_name):
         return False  # a document keeps its reader, and a file skipped by name never reaches the lines reader
+    if detect_language(record_name) is not None or detect_language(f"x.{code_ext}" if code_ext else "") is not None:
+        return False  # source with a grammar is read as code, whatever mime the connector stored for it
     if record_type == RecordTypes.CODE_FILE.value or dispatch.route is Route.CODE:
         # Only what a text or data reader (or the code path's text fallback) reads: a PDF, Office or image file keeps its own key.
         if dispatch.route not in (Route.CODE, *REWRITING_ROUTES):
             return False
-        return detect_language(record_name) is None and detect_language(f"x.{code_ext}" if code_ext else "") is None
+        return True
     return reads_as_source_text(connector_name, dispatch.route, record_name)
 
 

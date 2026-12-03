@@ -248,3 +248,24 @@ def test_a_repository_log_or_cfg_is_labelled_as_read_by_the_lines_reader(connect
     for service in (False, True):
         assert pi.parser_key("text/plain", ext, f"build.{ext}", record_type, service=service, connector_name=connector) == "source_text@1"
     assert pi.parser_key("text/plain", ext, f"build.{ext}", "FILE", service=False, connector_name="DRIVE") != "source_text@1"
+
+
+@pytest.mark.parametrize(("connector", "record_type"), CONNECTORS)
+@pytest.mark.parametrize("name", ["a.py", "a.js", "a.json", "a.txt", "a.yaml", "a.idl", "a.log", "a.md", "a.csv", "a.pdf", "a.png",
+                                  "package-lock.json", "Cargo.lock", "events.ndjson", "app.min.js"])
+@pytest.mark.parametrize("mime", ["text/plain", "application/json", "text/html", "text/markdown"])
+def test_the_label_is_source_text_exactly_when_the_lines_reader_runs(connector: str, record_type: str, name: str, mime: str) -> None:
+    """Every label names the reader that ran: the events path and the label rule answer the same question."""
+    from app.config import file_types
+    from app.events.events import EventProcessor
+    from app.modules.parsers.code_parser.routing import name_skip
+
+    ext = name.rsplit(".", 1)[-1]
+    code_ext = file_types.code_extension(ext, None, name)
+    as_code = pi.reads_as_code_file(record_type, mime, code_ext, name)
+    dispatch = file_types.legacy_route(mime, ext, code_ext=code_ext, reads_as_code_file=as_code,
+                                       is_code_file_record=record_type == "CODE_FILE")
+    route = dispatch.route if dispatch else None
+    lines_reader_runs = EventProcessor._reads_as_lines(connector, route, name, code_ext, ext, {}, b"x\n") and name_skip(name) is None
+    label = pi.parser_key(mime, ext, name, record_type, service=False, connector_name=connector)
+    assert (label == "source_text@1") is lines_reader_runs, (route, label)
