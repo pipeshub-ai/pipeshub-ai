@@ -28,6 +28,7 @@ import { CONVERSATION_STATUS } from '../../../../src/modules/enterprise_search/c
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
+import { MongoTx } from '../../../../src/libs/repositories/mongo'
 import type {
   IAIModel,
   IAIResponse,
@@ -272,7 +273,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       expect(at(conversation.conversationErrors).messageId?.toString()).to.equal(messageId.toString())
       expect(sessionWrite.calledOnce).to.equal(true)
       const [writeFilter, update] = sessionWrite.firstCall.args as [Record<string, unknown>, Record<string, any>]
-      expect(writeFilter).to.deep.include({ _id: conversation._id, isDeleted: false })
+      expect(writeFilter).to.deep.include({ _id: String(conversation._id), isDeleted: false })
       expect(update.$set).to.include({ status: CONVERSATION_STATUS.FAILED, failReason: 'The AI model is not configured.' })
       expect(update.$push.conversationErrors.$each[0].messageId.toString()).to.equal(messageId.toString())
       expect(update.$inc, 'the row took its own stamp; the session write adds none').to.equal(undefined)
@@ -451,8 +452,9 @@ describe('Regenerating an answer (enterprise search utils)', () => {
   })
 
   describe('handleRegenerationSuccess', () => {
+    // The repository inserts an answer's citations in one call; their fields are the AI service's, not validated here.
     const stubCitationSave = (): sinon.SinonStub =>
-      sinon.stub(Citation, 'insertMany').callsFake(((docs: unknown) => Promise.resolve(docs)) as never)
+      sinon.stub(Citation, 'insertMany').callsFake(((docs: object[]) => Promise.resolve(docs.map((d) => new Citation(d)))) as never)
 
     beforeEach(() => {
       stubSessionWrite()
@@ -509,7 +511,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       expect(replacement.messageType).to.equal('bot_response')
       expect(replacement.seq).to.equal(6)
       expect(replacement.changeRev).to.equal(STAMP)
-      expect(replacement.sessionId).to.equal(conversation._id)
+      expect(String(replacement.sessionId)).to.equal(String(conversation._id))
       expect(at(replacement.citations ?? []).citationId.toString()).to.equal(
         (savedCitations[0] as unknown as { _id: mongoose.Types.ObjectId })._id.toString(),
       )
@@ -575,7 +577,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
         asDoc(conversation),
         messageId.toString(),
         new mongoose.Types.ObjectId().toString(),
-        mongoSession,
+        new MongoTx(mongoSession),
       )
 
       expect(citationSave.firstCall.args[1]).to.deep.equal({ session: mongoSession })
