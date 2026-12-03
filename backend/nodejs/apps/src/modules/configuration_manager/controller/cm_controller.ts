@@ -338,7 +338,8 @@ export const createStorageConfig =
           if (!s3HealthCheck.success) {
             // Answered here, not by the error middleware, which would log the
             // vendor's text the checks quote for the admin (IAM user, bucket, object path).
-            // The check's own WARN lines say why, with the status and code.
+            // The check's own WARN lines record which operation failed, with the
+            // status and code when the failure has them.
             markRequestError(res, 'bad_request');
             res.status(400).json({
               error: {

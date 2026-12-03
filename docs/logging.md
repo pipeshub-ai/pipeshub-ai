@@ -1216,9 +1216,11 @@ run. Each says why it failed on the request's lines:
 - **The desktop proxy** answers a desktop that is offline (409), slow (504) or refusing (502) itself; the access line's class
   comes from that status.
 - **The storage settings save** (`POST /api/v1/configurationManager/storageConfig`) answers a save the S3 settings check
-  refuses itself: 400 with the error middleware's body (`HTTP_BAD_REQUEST`, the message, `requestId`), because the message
-  quotes the vendor's text (the IAM user, the bucket, the object path) for the admin's dialog and the middleware would log it.
-  It marks the access line `bad_request`; the check's WARNING lines say why (see "Storage (Node)").
+  refuses itself: 400 with the error middleware's `code` (`HTTP_BAD_REQUEST`), message and `requestId` but no `metadata` (in
+  development the middleware's answer also carried `metadata.s3HealthCheck`), because the message quotes the vendor's text
+  (the IAM user, the bucket, the object path) for the admin's dialog and the middleware would log it. It marks the access
+  line `bad_request`. The check's WARNING lines record which operation failed, with the vendor's status and code when the
+  failure has them; the admin's 400 carries the full reason (see "Storage (Node)").
 - **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, the `/authorize` redirect, and
   the OIDC bearer check) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
   error, or a deliberate `BadRequestError`, `NotFoundError`, `UnauthorizedError` or `ForbiddenError`) keeps its 4xx and its
