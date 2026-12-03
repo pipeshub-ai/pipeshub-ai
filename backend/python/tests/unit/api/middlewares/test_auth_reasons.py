@@ -37,7 +37,7 @@ USER_CLAIMS = {"userId": "u1", "orgId": "o1", "role": "member"}
 def _token(claims: dict, secret: str = JWT_SECRET, ttl_seconds: int = 600) -> str:
     """Signed when the test runs: a token made at collection expires if a long CI job reaches this file late."""
     now = int(time.time())
-    return jwt.encode({"iat": now, "exp": now + ttl_seconds, **claims}, secret, "HS256")
+    return jwt.encode({"iat": now, "sst": now * 1000, "exp": now + ttl_seconds, **claims}, secret, "HS256")
 
 
 class _Config:

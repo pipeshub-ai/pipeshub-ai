@@ -5,6 +5,8 @@ import { Users } from '../../../../src/modules/user_management/schema/users.sche
 import * as orgUtils from '../../../../src/modules/user_management/utils/org.utils';
 import * as userAdmin from '../../../../src/modules/user_management/services/user-admin.service';
 import { HarnessActorAuthority } from '../../../../src/libs/repositories/agent-harness/actor-authority/mongo';
+import { setSessionClockSource } from '../../../../src/libs/utils/session-clock';
+import { ServiceUnavailableError } from '../../../../src/libs/errors/http.errors';
 
 const ORG = '507f1f77bcf86cd799439011';
 const ACTOR = '507f191e810c19729de860ea';
@@ -112,6 +114,32 @@ describe('HarnessActorAuthority', () => {
     };
     const claims = jwt.decode(result.authorization.slice(7)) as jwt.JwtPayload;
     expect(claims.role).to.equal('member');
+  });
+
+  it('mints nothing and answers 503 until the shared session clock has been read once', async () => {
+    stubUser(person);
+    sinon
+      .stub(orgUtils, 'findActiveOrgById')
+      .resolves({ accountType: 'individual' } as never);
+    let up = false;
+    setSessionClockSource(async () => {
+      if (!up) throw new Error('store down');
+      return Date.now();
+    });
+    try {
+      const refused = await authority()
+        .authorize(ORG, ACTOR)
+        .then(() => undefined, (e: unknown) => e);
+      expect(refused).to.be.instanceOf(ServiceUnavailableError);
+      up = true;
+      const result = (await authority().authorize(ORG, ACTOR)) as {
+        authorization: string;
+      };
+      const claims = jwt.decode(result.authorization.slice(7)) as jwt.JwtPayload;
+      expect(claims.sst).to.be.a('number');
+    } finally {
+      setSessionClockSource(async () => Date.now());
+    }
   });
 
   it('asks the user-admin service with (userId, orgId) in that order', async () => {

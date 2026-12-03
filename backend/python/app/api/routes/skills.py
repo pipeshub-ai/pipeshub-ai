@@ -1395,7 +1395,7 @@ async def get_pending_candidates(request: Request) -> JSONResponse:
 
 async def _require_decider(request: Request, manager: SkillManager, ctx: dict[str, Any], candidate_id: str) -> None:
     """A proposal is decided by its owner-to-be (the person whose run learned it) or an org admin (UI-B4). Another
-    member gets 403, as before; an admin check Node cannot answer is 403 too (fail closed). An id that matches no
+    member gets 403, as before; an admin check Node cannot answer is the sign-in 503. An id that matches no
     pending candidate of the org is a 404 whoever asks (#6372): the lookup is the org's, so it names nothing outside it."""
     candidate = await manager.find_candidate(candidate_id)
     if candidate is None:

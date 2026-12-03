@@ -378,6 +378,8 @@ test('BGUI-8 whole flow: three jobs handed out, one asks in the floating card, t
   perf.push(await responsiveness(page, 'the board answered, two reports'));
   await page.goto(`/chat/?agentId=${l.toolAgentKey}`);
   await expect(page.locator('textarea.chat-input-textarea')).toBeVisible({ timeout: 30_000 });
+  // The baseline is an idle chat: a first key that lands while the page's data still arrives renders that data in its handlers.
+  await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => undefined);
   perf.push(await responsiveness(page, 'baseline: an empty chat'));
   await test.info().attach('bgui8-perf.json', { body: JSON.stringify(perf, null, 1), contentType: 'application/json' });
 

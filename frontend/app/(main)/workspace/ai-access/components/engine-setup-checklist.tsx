@@ -203,6 +203,7 @@ function Fix({ check, fix }: { check: SetupCheckId; fix: SetupFix }) {
         await navigator.clipboard.writeText(fix.value);
         addToast({ variant: 'success', title: t('aiAccounts.codingEngine.setup.copied') });
       } catch {
+        // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
         addToast({ variant: 'error', title: t('aiAccounts.codingEngine.setup.copyFailed') });
       }
     };

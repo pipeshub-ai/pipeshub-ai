@@ -20,9 +20,8 @@ import re
 import time
 import unicodedata
 import uuid
-from collections.abc import Awaitable, Collection, Sequence
+from collections.abc import Awaitable, Collection, Mapping, Sequence
 from contextvars import ContextVar
-from datetime import datetime, timezone
 from functools import lru_cache
 from logging import Logger
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, override
@@ -53,6 +52,7 @@ from app.config.constants.arangodb import (
     RecordRelations,
     RecordTypes,
 )
+from app.services.graph_db.common.trash_rules import live_held_records
 from app.services.graph_db.common.utils import record_status_field
 
 if TYPE_CHECKING:
@@ -69,6 +69,7 @@ if TYPE_CHECKING:
 from app.config.constants.neo4j import (
     COLLECTION_TO_LABEL,
     EDGE_COLLECTION_TO_RELATIONSHIP,
+    LABEL_TO_COLLECTION,
     Neo4jLabel,
     Neo4jRelationshipType,
     build_node_id,
@@ -156,16 +157,12 @@ from app.schema.node_schema_registry import (
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
 from app.services.featureflag.platform_settings import is_kh_scope_listing_enabled
 from app.services.graph_db import edge_effects
+from app.services.graph_db.common.app_visibility import cypher_app_not_deleting
 from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
     CONNECTOR_DELETE_BASE_SECONDS,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
-from app.services.graph_db.common.full_sync_unlink import (
-    FULL_SYNC_EDGE_COLLECTIONS,
-    split_unseen_by_window,
-    unseen_node_keys,
-)
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import cypher_name_key, name_query_params
 from app.services.graph_db.common.org_scope import (
@@ -237,10 +234,16 @@ from app.services.graph_db.common.utils import (
 )
 from app.services.graph_db.conditions import (
     EQ,
+    GE,
     IS_NULL,
+    IS_TRUE,
+    NOT_FALSE,
+    NOT_NULL,
+    NOT_TRUE,
     NULL_OR_EQ,
     ONE_OF,
     Cond,
+    EdgeSpec,
     check_conditions,
 )
 from app.services.graph_db.dated_scope import (
@@ -362,6 +365,17 @@ _BLOCK_FULLTEXT_INDEX = "block_text_org"
 # of scanning a list property on every node of the org (see find_taxonomy_nodes).
 TAXONOMY_ALIAS_LABEL = "TaxonomyAlias"
 TAXONOMY_ALIAS_REL = "ALIAS_OF"
+
+
+def _taxonomy_aliases_go_with(var: str, collection: str) -> str:
+    """Cypher, before ``DETACH DELETE <var>``: a taxonomy node's aliases are nodes of their own here (one per spelling,
+    elsewhere a field of the node), so the alias nodes no other node uses go with it. Empty for other collections."""
+    if collection not in TAXONOMY_COLLECTIONS:
+        return ""
+    return f"""OPTIONAL MATCH (alias:{TAXONOMY_ALIAS_LABEL})-[:{TAXONOMY_ALIAS_REL}]->({var})
+            WHERE NOT EXISTS {{ MATCH (alias)-[:{TAXONOMY_ALIAS_REL}]->(other) WHERE other <> {var} }}
+            WITH {var}, collect(alias) AS aliases
+            FOREACH (a IN aliases | DETACH DELETE a)"""
 # Marks a database whose list-only aliases (stored before TaxonomyAlias
 # nodes existed) have been given alias nodes; see heal_taxonomy_alias_nodes.
 TAXONOMY_ALIAS_HEAL_MARKER = "taxonomy_alias_nodes_v1"
@@ -863,6 +877,7 @@ _PURGE_LOCK = "purgeLock"
 _MOVE_LOCK = "moveLock"
 # Written and removed before a conditional write reads its expectation, to take the node's write lock.
 _MATCH_LOCK = "matchLock"
+_PLAIN_PROPERTY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Set by a create-if-absent statement on the node it created, and removed again in the same statement.
 _CREATED_MARK = "createdMark"
 # A record with any of these children waits for them to be purged first.
@@ -2468,6 +2483,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         raise_on_error: bool = False,
         after_key: str | None = None,
         return_fields: list[str] | None = None,
+        conditions: Sequence[Cond] = (),
     ) -> list[dict]:
         """
         Fetch a page of documents using Cypher SKIP/LIMIT so that only the
@@ -2478,9 +2494,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             raise ValueError("after_key needs sort_field='_key'")
         try:
             label = collection_to_label(collection)
-            parameters: dict = {"skip": skip, "limit": limit}
-
-            where_clauses: list[str] = []
+            where_clauses, parameters = self._condition_clauses(conditions)
+            parameters.update({"skip": skip, "limit": limit})
             if filters:
                 for field, value in filters.items():
                     param = f"fv_{field}"
@@ -2798,6 +2813,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             query = f"""
             UNWIND $keys AS key
             MATCH (n:{label} {{id: key}})
+            {_taxonomy_aliases_go_with("n", collection)}
             DETACH DELETE n
             RETURN count(n) AS deleted
             """
@@ -3869,6 +3885,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             query = f"""
             UNWIND $keys AS key
             MATCH (n:{label} {{id: key}})
+            {_taxonomy_aliases_go_with("n", collection)}
             DETACH DELETE n
             RETURN count(n) AS deleted
             """
@@ -5674,6 +5691,39 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
         return bool(rows)
 
+    @staticmethod
+    def _condition_clauses(conditions: Sequence[Cond], var: str = "n") -> tuple[list[str], dict[str, Any]]:
+        """``WHERE`` terms and parameters for ``conditions`` on ``var`` (field names are parameters, never inlined)."""
+        clauses: list[str] = []
+        parameters: dict[str, Any] = {}
+        no_value = {
+            IS_NULL: "{f} IS NULL", NOT_NULL: "{f} IS NOT NULL", IS_TRUE: "coalesce({f} = true, false)",
+            NOT_TRUE: "coalesce({f}, false) <> true", NOT_FALSE: "coalesce({f} = false, false) = false",
+        }
+        for i, cond in enumerate(conditions):
+            # A plain name is written as a property, so the planner can use an index on it; any other through a parameter.
+            if _PLAIN_PROPERTY.fullmatch(cond.field):
+                field = f"{var}.`{cond.field}`"
+            else:
+                parameters[f"f{i}"] = cond.field
+                field = f"{var}[$f{i}]"
+            if cond.op in no_value:
+                clauses.append(no_value[cond.op].format(f=field))
+                continue
+            parameters[f"v{i}"] = cond.value
+            if cond.op == EQ:
+                clauses.append(f"{field} = $v{i}")
+            elif cond.op == NULL_OR_EQ:
+                clauses.append(f"({field} IS NULL OR {field} = $v{i})")
+            elif cond.op == ONE_OF:
+                clauses.append(f"{field} IN $v{i}")
+            elif cond.op == GE:
+                # A comparison across types is null, which WHERE drops: only a number passes.
+                clauses.append(f"coalesce({field} >= $v{i}, false)")
+            else:
+                clauses.append(f"({field} IS NULL OR {field} <= $v{i})")
+        return clauses, parameters
+
     async def update_node_fields_if(
         self,
         key: str,
@@ -5689,22 +5739,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         label = collection_to_label(collection)
         self.validator.validate_node_update(collection, updates)
         neo4j_updates = self._arango_to_neo4j_node(updates, collection)
-        parameters: dict[str, Any] = {"key": key, "updates": neo4j_updates}
-        clauses = []
-        for i, cond in enumerate(conditions):
-            parameters[f"f{i}"] = cond.field
-            if cond.op == IS_NULL:
-                clauses.append(f"n[$f{i}] IS NULL")
-                continue
-            parameters[f"v{i}"] = cond.value
-            if cond.op == EQ:
-                clauses.append(f"n[$f{i}] = $v{i}")
-            elif cond.op == NULL_OR_EQ:
-                clauses.append(f"(n[$f{i}] IS NULL OR n[$f{i}] = $v{i})")
-            elif cond.op == ONE_OF:
-                clauses.append(f"n[$f{i}] IN $v{i}")
-            else:
-                clauses.append(f"(n[$f{i}] IS NULL OR n[$f{i}] <= $v{i})")
+        clauses, parameters = self._condition_clauses(conditions)
+        parameters.update({"key": key, "updates": neo4j_updates})
         unset_clause = ""
         for j, name in enumerate(unset):
             parameters[f"u{j}"] = name
@@ -5726,6 +5762,172 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             txn_id=transaction,
         )
         return bool(rows)
+
+    # ---- generic cleanup primitives (see the interface) ------------------------------------------------------------
+
+    @staticmethod
+    def _quoted(name: str) -> str:
+        return "`" + name.replace("`", "``") + "`"
+
+    def _edge_pattern(self, spec: EdgeSpec) -> str:
+        """``(n)-[r:TYPE]->(m:Label)`` for one spec, seen from ``n``."""
+        rel = f":{self._quoted(edge_collection_to_relationship(spec.collection))}" if spec.collection else ""
+        other = f":{self._quoted(collection_to_label(spec.other_collection))}" if spec.other_collection else ""
+        left, right = {"out": ("-", "->"), "in": ("<-", "-"), "any": ("-", "-")}[spec.direction]
+        return f"(n){left}[r{rel}]{right}(m{other})"
+
+    def _edge_where(self, spec: EdgeSpec, parameters: dict[str, Any]) -> str:
+        """The terms of one spec on a matched ``r`` and ``m`` that the pattern does not already say."""
+        terms = []
+        if spec.collection:
+            terms.append(f"type(r) = '{edge_collection_to_relationship(spec.collection)}'")
+        if spec.direction == "out":
+            terms.append("startNode(r) = n")
+        elif spec.direction == "in":
+            terms.append("endNode(r) = n")
+        if spec.other_collection:
+            terms.append(f"m:{self._quoted(collection_to_label(spec.other_collection))}")
+        if spec.relationship_types:
+            name = f"er{len(parameters)}"
+            parameters[name] = list(spec.relationship_types)
+            terms.append(f"r.relationshipType IN ${name}")
+        return "(" + " AND ".join(terms) + ")" if terms else "true"
+
+    def _edge_exists_cypher(self, match: Sequence[EdgeSpec], ignore: Sequence[EdgeSpec], parameters: dict[str, Any]) -> str:
+        """A Cypher boolean on ``n``: it has an edge that matches a ``match`` spec and no ``ignore`` spec."""
+        exists = []
+        for spec in match:
+            where = []
+            if spec.relationship_types:
+                name = f"er{len(parameters)}"
+                parameters[name] = list(spec.relationship_types)
+                where.append(f"r.relationshipType IN ${name}")
+            if ignore:
+                where.append("NOT (" + " OR ".join(self._edge_where(i, parameters) for i in ignore) + ")")
+            clause = f" WHERE {' AND '.join(where)}" if where else ""
+            exists.append(f"EXISTS {{ MATCH {self._edge_pattern(spec)}{clause} }}")
+        return "(" + " OR ".join(exists) + ")" if exists else "false"
+
+    async def keys_with_edges(
+        self,
+        collection: str,
+        keys: list[str],
+        *,
+        match: Sequence[EdgeSpec] = (EdgeSpec(),),
+        ignore: Sequence[EdgeSpec] = (),
+        transaction: str | None = None,
+    ) -> set[str]:
+        """See :meth:`IGraphDBProvider.keys_with_edges`."""
+        if not keys or not match:
+            return set()
+        parameters: dict[str, Any] = {"keys": list(dict.fromkeys(keys))}
+        exists = self._edge_exists_cypher(match, ignore, parameters)
+        rows = await self.client.execute_query(
+            f"UNWIND $keys AS k MATCH (n:{self._quoted(collection_to_label(collection))} {{id: k}}) WHERE {exists} RETURN n.id AS id",
+            parameters=parameters, txn_id=transaction,
+        )
+        return {r["id"] for r in rows or []}
+
+    async def edge_neighbors(
+        self,
+        collection: str,
+        keys: list[str],
+        *,
+        match: EdgeSpec,
+        transaction: str | None = None,
+    ) -> dict[str, list[str]]:
+        """See :meth:`IGraphDBProvider.edge_neighbors`."""
+        if not keys:
+            return {}
+        parameters: dict[str, Any] = {"keys": list(dict.fromkeys(keys))}
+        types = ""
+        if match.relationship_types:
+            parameters["types"] = list(match.relationship_types)
+            types = " WHERE r.relationshipType IN $types"
+        rows = await self.client.execute_query(
+            f"UNWIND $keys AS k MATCH (n:{self._quoted(collection_to_label(collection))} {{id: k}}) "
+            f"MATCH {self._edge_pattern(match)}{types} RETURN n.id AS key, m.id AS other, labels(m) AS labels",
+            parameters=parameters, txn_id=transaction,
+        )
+        out: dict[str, list[str]] = {}
+        for row in rows or []:
+            other = match.other_collection or next(
+                (label_to_collection(lb) for lb in row["labels"] or [] if lb in LABEL_TO_COLLECTION), None,
+            ) or label_to_collection((row["labels"] or [""])[0])
+            out.setdefault(row["key"], []).append(f"{other}/{row['other']}")
+        return out
+
+    async def delete_nodes_if(
+        self,
+        collection: str,
+        keys: list[str],
+        *,
+        conditions: Sequence[Cond] = (),
+        unless_edges: Sequence[EdgeSpec] = (),
+        ignore_edges: Sequence[EdgeSpec] = (),
+    ) -> list[str]:
+        """See :meth:`IGraphDBProvider.delete_nodes_if`. The node's lock first, so an edge or a write that committed
+        while this waited is seen by the check."""
+        if not keys:
+            return []
+        clauses, parameters = self._condition_clauses(conditions)
+        parameters["keys"] = list(dict.fromkeys(keys))
+        if unless_edges:
+            clauses.append(f"NOT {self._edge_exists_cypher(unless_edges, ignore_edges, parameters)}")
+        rows = await self.client.execute_query(
+            f"""
+            UNWIND $keys AS k
+            MATCH (n:{self._quoted(collection_to_label(collection))} {{id: k}})
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n WHERE {" AND ".join(clauses) or "true"}
+            {_taxonomy_aliases_go_with("n", collection)}
+            WITH n, n.id AS id
+            DETACH DELETE n
+            RETURN id
+            """,
+            parameters=parameters,
+        )
+        return [r["id"] for r in rows or []]
+
+    async def update_nodes_if(
+        self,
+        collection: str,
+        updates_by_key: Mapping[str, Mapping[str, Any]],
+        conditions: Sequence[Cond],
+    ) -> list[str]:
+        """See :meth:`IGraphDBProvider.update_nodes_if`."""
+        check_conditions(conditions)
+        if not updates_by_key:
+            return []
+        label = collection_to_label(collection)
+        rows_in = []
+        for key, updates in updates_by_key.items():
+            self.validator.validate_node_update(collection, dict(updates))
+            rows_in.append({"k": key, "u": self._arango_to_neo4j_node(dict(updates), collection)})
+        clauses, parameters = self._condition_clauses(conditions)
+        parameters["rows"] = rows_in
+        rows = await self.client.execute_query(
+            f"""
+            UNWIND $rows AS row
+            MATCH (n:{self._quoted(label)} {{id: row.k}})
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n, row WHERE {" AND ".join(clauses)}
+            SET n += row.u
+            {_cypher_kh_node_state("n") if label in _KH_STATE_LABELS else ""}
+            RETURN n.id AS id
+            """,
+            parameters=parameters,
+        )
+        return [r["id"] for r in rows or []]
+
+    async def list_node_collections(self) -> list[str]:
+        """See :meth:`IGraphDBProvider.list_node_collections`: the schema's node collections that have a label here."""
+        labels = {r["label"] for r in await self.client.execute_query("CALL db.labels() YIELD label RETURN label", parameters={})}
+        edges = {*EDGE_COLLECTION_TO_RELATIONSHIP, CollectionNames.RECORD_LINKS.value, CollectionNames.INTER_CATEGORY_RELATIONS.value}
+        names = dict.fromkeys([*(member.value for member in CollectionNames), *extra_node_collections()])
+        return [name for name in names if name not in edges and collection_to_label(name) in labels]
 
     async def set_record_properties(
         self,
@@ -8704,9 +8906,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 f"🔍 Finding QUEUED duplicate records for record {record_id}"
             )
 
-            # First get the record info for the reference record
-            record_query = """
-            MATCH (record:Record {id: $record_id})
+            # First get the record info for the reference record. Only a live one
+            # promotes: a reference in the trash is losing its vectors.
+            record_query = f"""
+            MATCH (record:Record {{id: $record_id}})
+            WHERE {cypher_live_record("record")}
             RETURN record
             """
 
@@ -8717,7 +8921,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             )
 
             if not results or not results[0].get("record"):
-                self.logger.debug(f"No record found for {record_id}, skipping queued duplicate update")
+                self.logger.debug(f"No live record found for {record_id}, skipping queued duplicate update")
                 return 0
 
             ref_record = dict(results[0]["record"])
@@ -9686,7 +9890,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         query = """
         MATCH (r:Record {connectorId: $connectorId})
         WHERE (r.indexingStatus = $completedStatus OR r.hasIndexedCopy = true)
-          AND (r.isDeleted IS NULL OR r.isDeleted = false)
+          AND (r.isDeleted IS NULL OR r.isDeleted = false OR NOT r.isDeleted IN [true, false])
           AND r.virtualRecordId IS NOT NULL
           AND r.id IS NOT NULL
         WITH DISTINCT r.virtualRecordId AS virtualId, r.id AS recordId
@@ -11330,27 +11534,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 raise MissingOrgContext("batch_upsert_app_users needs the org of the connector the users come from")
             connector_id = users[0].connector_id
 
-            # Get or create app
+            # A missing app is never created here: a sync that outlives its connector's delete would bring it back.
             app = await self.get_document(connector_id, CollectionNames.APPS.value, transaction)
             if not app:
-                # Create a minimal app node that still satisfies the apps schema
-                now = get_epoch_timestamp_in_ms()
-                app_data = {
-                    "id": connector_id,
-                    "orgId": org_id,      # the sync-state reads take only an app of the org
-                    "name": connector_id,
-                    "type": users[0].app_name.value,
-                    "appGroup": users[0].app_name.value,
-                    "scope": "team",
-                    "isActive": True,
-                    "createdAtTimestamp": now,
-                    "updatedAtTimestamp": now,
-                }
-                await self.batch_upsert_nodes(
-                    [app_data],
-                    collection=CollectionNames.APPS.value,
-                    transaction=transaction
-                )
+                raise Exception(f"App {connector_id} not found: app users are written for an existing connector only")
 
             for user in users:
                 # Check if user exists
@@ -11362,6 +11549,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     user_data["id"] = user.id
                     user_data["orgId"] = org_id
                     user_data["isActive"] = False
+                    # Marks a node only a connector wrote, so the orphan sweep can tell it from a person's account.
+                    user_data["connectorStub"] = True
 
                     await self.batch_upsert_nodes(
                         [user_data],
@@ -12456,9 +12645,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
         return [dict(row) for row in results or []]
 
-    # ==================== Connector Deletion Helper Methods ====================
-
-    async def _collect_connector_entities(
+    async def collect_connector_entities(
         self,
         connector_id: str,
         transaction: str | None = None,
@@ -12622,6 +12809,22 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 await self.rollback_transaction(txn_id)
             return (0, edge_collections)
 
+    async def delete_edges_of_nodes(
+        self,
+        node_ids: list[str],
+        edge_collections: list[str],
+        *,
+        transaction: str | None = None,
+    ) -> tuple[int, list[str]]:
+        """See :meth:`IGraphDBProvider.delete_edges_of_nodes`."""
+        return await self._delete_all_edges_for_nodes(transaction or "", node_ids, edge_collections)
+
+    async def delete_dangling_edges(
+        self, *, after: list[str] | None, limit: int, older_than_ms: int, dry_run: bool,
+    ) -> dict[str, Any]:
+        """See :meth:`IGraphDBProvider.delete_dangling_edges`: a relationship cannot outlive its nodes here."""
+        return {"examined": 0, "deleted": [], "next": None, "store_wide": True}
+
     def _record_type_labels(self) -> list[str]:
         return sorted({collection_to_label(c) for c in RECORD_TYPE_COLLECTION_MAPPING.values()})
 
@@ -12772,56 +12975,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_collect_connector_taxonomy_targets")
             return ({}, False)
-
-    async def _delete_unlinked_taxonomy_nodes(
-        self,
-        org_id: str,
-        targets: dict[str, list[str]],
-        batch_size: int = 1000,
-    ) -> int:
-        """Delete the given taxonomy nodes of ``org_id`` that no record links.
-
-        A merge loser (mergedInto set) is left for the redirect, and so is the
-        node a loser redirects to.
-        """
-        if not org_id or not self.client:
-            return 0
-        deleted = 0
-        for collection, ids in targets.items():
-            label = collection_to_label(collection)
-            rel = edge_collection_to_relationship(TAXONOMY_EDGE_COLLECTIONS[collection])
-            for i in range(0, len(ids), batch_size):
-                results = await self.client.execute_query(
-                    f"""
-                    OPTIONAL MATCH (other:`{label}` {{orgId: $org_id}})
-                    WHERE other.mergedInto IN $ids
-                    WITH collect(DISTINCT other.mergedInto) AS merge_winners
-                    MATCH (t:`{label}` {{orgId: $org_id}})
-                    WHERE t.id IN $ids
-                      AND NOT t.id IN merge_winners
-                      AND t.mergedInto IS NULL
-                      AND NOT EXISTS {{ MATCH (:Record)-[:{rel}]->(t) }}
-                    // A link written while this waited for the node's lock commits
-                    // before it gets the lock; look again so it is not detached too.
-                    SET t._LOCK_ = true
-                    REMOVE t._LOCK_
-                    WITH t
-                    WHERE NOT EXISTS {{ MATCH (:Record)-[:{rel}]->(t) }}
-                    OPTIONAL MATCH (a:{TAXONOMY_ALIAS_LABEL})-[:{TAXONOMY_ALIAS_REL}]->(t)
-                    WHERE NOT EXISTS {{
-                        MATCH (a)-[:{TAXONOMY_ALIAS_REL}]->(other) WHERE other <> t
-                    }}
-                    WITH t, t.id AS id, collect(a) AS aliases
-                    FOREACH (alias IN aliases | DETACH DELETE alias)
-                    DETACH DELETE t
-                    RETURN id
-                    """,
-                    parameters={"org_id": org_id, "ids": ids[i:i + batch_size]},
-                )
-                deleted += len(results or [])
-        if deleted:
-            self.logger.info(f"🧹 Removed {deleted} unlinked taxonomy node(s) for org {org_id}")
-        return deleted
 
     async def _delete_isoftype_targets_from_collected(
         self,
@@ -13140,7 +13293,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     ) -> tuple[int, bool]:
         """Delete only sync-created edges for this connector. Leaves nodes and isOfType intact."""
         try:
-            collected = await self._collect_connector_entities(connector_id, transaction)
+            collected = await self.collect_connector_entities(connector_id, transaction)
             node_ids = collected.get("all_node_ids") or []
             if not node_ids:
                 self.logger.debug(f"No connector entities found for {connector_id}, nothing to delete")
@@ -13167,83 +13320,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="delete_connector_sync_edges", connector_id=connector_id)
             return (0, False)
-
-    async def unlink_nodes_missed_by_full_sync(
-        self,
-        connector_id: str,
-        seen: Mapping[str, Collection[str]],
-        *,
-        window_start_ms: int | None = None,
-        windowed_group_types: Collection[str] = (),
-        transaction: str | None = None,
-    ) -> tuple[int, bool]:
-        try:
-            collected = await self._collect_connector_entities(connector_id, transaction)
-            unseen = unseen_node_keys(collected, seen)
-            record_fields: dict[str, dict] = {}
-            group_fields: dict[str, dict] = {}
-            if window_start_ms is not None:
-                record_fields = await self._node_fields_by_id(
-                    CollectionNames.RECORDS.value,
-                    unseen[CollectionNames.RECORDS.value],
-                    ("sourceCreatedAtTimestamp", "recordGroupId"),
-                    transaction,
-                )
-                group_fields = await self._node_fields_by_id(
-                    CollectionNames.RECORD_GROUPS.value,
-                    unseen[CollectionNames.RECORD_GROUPS.value],
-                    ("sourceCreatedAtTimestamp", "groupType"),
-                    transaction,
-                )
-            unlink, outside_window = split_unseen_by_window(
-                unseen, record_fields, group_fields, window_start_ms, windowed_group_types
-            )
-            unlinked, failed = await self._delete_all_edges_for_nodes(
-                transaction or "", unlink, list(FULL_SYNC_EDGE_COLLECTIONS)
-            )
-            # Outside the window the source was not read, so who may see these
-            # nodes could not be checked: keep the structure, drop the grants.
-            ungranted, failed_grants = await self._delete_all_edges_for_nodes(
-                transaction or "", outside_window, [CollectionNames.PERMISSION.value]
-            )
-            if failed or failed_grants:
-                self.logger.warning(
-                    f"Full sync of {connector_id}: could not remove the links of the "
-                    f"{len(unlink)} node(s) it missed from {failed or []}, or the grants "
-                    f"of the {len(outside_window)} outside its window from {failed_grants or []}"
-                )
-            else:
-                self.logger.info(
-                    f"Full sync of {connector_id} missed {len(unlink)} node(s), now unlinked; "
-                    f"{len(outside_window)} outside its window kept their links"
-                )
-            return (unlinked + ungranted, not failed and not failed_grants)
-        except Exception as e:
-            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
-                                    op="unlink_nodes_missed_by_full_sync", connector_id=connector_id)
-            return (0, False)
-
-    async def _node_fields_by_id(
-        self,
-        collection: str,
-        keys: list[str],
-        fields: tuple[str, ...],
-        transaction: str | None = None,
-    ) -> dict[str, dict]:
-        """``{key: {field: value}}`` for the nodes of one collection with these keys."""
-        if not keys:
-            return {}
-        projection = ", ".join(f"{field}: n.{field}" for field in fields)
-        rows = await self.client.execute_query(
-            f"""
-            UNWIND $keys AS key
-            MATCH (n:{collection_to_label(collection)} {{id: key}})
-            RETURN n.id AS id, {{{projection}}} AS fields
-            """,
-            parameters={"keys": keys},
-            txn_id=transaction,
-        )
-        return {row["id"]: dict(row["fields"]) for row in rows or []}
 
     async def delete_connector_instance(
         self,
@@ -13275,6 +13351,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None
     ) -> dict[str, Any]:
         created_transaction = False
+        destructive_started = False
 
         try:
             self.logger.info(f"🗑️ Starting connector instance deletion for {connector_id}")
@@ -13297,7 +13374,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             needs_virtual_record_ids = not can_use_membership_cleanup(connector)
 
             # Phase 1: Collect data needed for return values (outside transaction)
-            collected = await self._collect_connector_entities(
+            collected = await self.collect_connector_entities(
                 connector_id,
                 transaction,
                 include_virtual_record_ids=needs_virtual_record_ids,
@@ -13344,6 +13421,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # strand the connector without them. A failure partway leaves the
             # connector node in place (it is deleted last), so a retry re-collects
             # and finishes what is left.
+            # With a caller's transaction the caller rolls back, so nothing is half done.
+            destructive_started = transaction is None
             deleted_blocks = await self.delete_blocks_by_connector_id(connector_id)
 
             # Phase 2: Delete in per-batch auto-commits (see above)
@@ -13509,7 +13588,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                                 connector_id=connector_id)
                     try:
                         if taxonomy_collect_success:
-                            orphan_labels = await self._delete_unlinked_taxonomy_nodes(
+                            orphan_labels = await self.delete_unlinked_taxonomy_nodes(
                                 org_id, taxonomy_targets
                             )
                     except Exception as sweep_err:
@@ -13564,6 +13643,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                     op="_delete_connector_instance", connector_id=connector_id)
             return {
                 "success": False,
+                "partial": destructive_started,
                 "error": f"Failed to delete connector instance: {str(e)}"
             }
 
@@ -14190,7 +14270,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                     op="get_node_depths_batch")
             return {}
 
-    async def _ref_link_rows(self, doc_ids: list[str]) -> list[dict[str, Any]]:
+    async def _ref_link_rows(self, doc_ids: list[str], org_id: str | None = None) -> list[dict[str, Any]]:
         # Per document, so a document with many links cannot push another document's only link out of the result.
         # coalesce: the predicate is null for a record with no origin or connector name, and Neo4j
         # sorts null first in a descending order, ahead of the knowledge-base upload.
@@ -14199,24 +14279,27 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             UNWIND $ids AS doc
             CALL (doc) {
               MATCH (r:Record {externalRecordId: doc})
+              WHERE $org IS NULL OR r.orgId IS NULL OR r.orgId = $org
               RETURN r ORDER BY coalesce(r.origin = $upload AND r.connectorName = $kb, false) DESC, r.id LIMIT $per_doc
             }
             RETURN doc AS docId, r.id AS recordId, 'externalRecordId' AS kind, r.origin AS origin,
                    r.connectorName AS connectorName, r.connectorId AS connectorId
             """,
-            parameters={"ids": doc_ids, "per_doc": REF_LINKS_PER_DOC, "upload": OriginTypes.UPLOAD.value, "kb": Connectors.KNOWLEDGE_BASE.value},
+            parameters={"ids": doc_ids, "per_doc": REF_LINKS_PER_DOC, "upload": OriginTypes.UPLOAD.value, "kb": Connectors.KNOWLEDGE_BASE.value,
+                        "org": org_id},
         )
         files = await self.client.execute_query(
             """
             UNWIND $paths AS path
             CALL (path) {
               MATCH (f:File {path: path})
+              WHERE $org IS NULL OR f.orgId IS NULL OR f.orgId = $org
               RETURN f ORDER BY f.id LIMIT 1
             }
             RETURN substring(path, 10) AS docId, f.id AS recordId, 'files.path' AS kind,
                    null AS origin, null AS connectorName, null AS connectorId
             """,
-            parameters={"paths": [f"storage://{d}" for d in doc_ids]},
+            parameters={"paths": [f"storage://{d}" for d in doc_ids], "org": org_id},
         )
         return [dict(r) for r in (records or []) + (files or [])]
 
@@ -16706,9 +16789,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             for row in listed
         ]
         last = rows[-1]["rec"] if len(rows) >= limit else None
+        held = [row["rec"]["id"] for row in rows if row.get("held") and not row.get("skip")]
         return {
             "records": records,
-            "held": sum(1 for row in rows if row.get("held") and not row.get("skip")),
+            "held": len(held),
+            "liveHeld": await live_held_records(self, held),
             "next": (last["deletedAtTimestamp"], last["id"]) if last else None,
         }
 
@@ -16803,20 +16888,28 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         org_id: str,
         error: str,
         transaction: str | None = None,
+        *,
+        failed_at: int | None = None,
     ) -> int:
         """See ``IGraphDBProvider.record_purge_failure``."""
         if not record_ids:
             return 0
-        self.validator.validate_node_update(CollectionNames.RECORDS.value, {"purgeLastError": error})
+        failed_at = get_epoch_timestamp_in_ms() if failed_at is None else failed_at
+        self.validator.validate_node_update(
+            CollectionNames.RECORDS.value, {"purgeLastError": error, "purgeLastFailedAt": failed_at},
+        )
         rows = await self.client.execute_query(
             f"""
             UNWIND $keys AS key
             {_cypher_by_id("r", "Record", "key")}
             WITH r WHERE r.orgId = $org_id AND r.isDeleted = true
-            SET r.purgeAttempts = coalesce(r.purgeAttempts, 0) + 1, r.purgeLastError = $error
+            SET r.purgeAttempts = coalesce(r.purgeAttempts, 0) + 1, r.purgeLastError = $error,
+                r.purgeLastFailedAt = $failed_at
             RETURN r.id AS id
             """,
-            parameters={"keys": list(dict.fromkeys(record_ids)), "org_id": org_id, "error": error},
+            parameters={
+                "keys": list(dict.fromkeys(record_ids)), "org_id": org_id, "error": error, "failed_at": failed_at,
+            },
             txn_id=transaction,
         )
         return len(rows or [])
@@ -17750,7 +17843,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             REMOVE r.{_MATCH_LOCK}
             WITH r
             WHERE r.orgId = $org_id AND r.connectorId = $kb_id
-              AND coalesce(r.isDeleted, false) <> true
+              AND (r.isDeleted IS NULL OR r.isDeleted = false OR NOT r.isDeleted IN [true, false])
               AND r.externalRecordId = $expected_doc
               AND r.externalRevisionId = $expected_rev
               AND r.version = $expected_version
@@ -17795,7 +17888,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             REMOVE r.{_MATCH_LOCK}
             WITH r
             WHERE r.orgId = $org_id AND r.connectorId = $kb_id
-              AND coalesce(r.isDeleted, false) <> true AND r.externalRevisionId = $expected
+              AND (r.isDeleted IS NULL OR r.isDeleted = false OR NOT r.isDeleted IN [true, false]) AND r.externalRevisionId = $expected
             SET r.externalRevisionId = $new
             RETURN r.id AS id
             """,
@@ -20222,6 +20315,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 WHERE doc.scope = $scope
                 AND doc.createdBy = $user_id
                 AND toLower(trim(doc.name)) = $normalized_name
+                AND {cypher_app_not_deleting("doc")}
                 {exclude_filter}
                 RETURN doc.id AS id
                 LIMIT 1
@@ -20240,6 +20334,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 MATCH (org:Organization {{id: $org_id}})-[r:{rel_type}]->(doc:{label})
                 WHERE doc.scope = $scope
                 AND toLower(trim(doc.name)) = $normalized_name
+                AND {cypher_app_not_deleting("doc")}
                 {exclude_filter}
                 RETURN doc.id AS id
                 LIMIT 1
@@ -20665,7 +20760,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if org_id:
                 query = """
                 MATCH (r:Record {webUrl: $weburl, orgId: $org_id})
-                WHERE r.recordType <> 'LINK' AND (r.isDeleted IS NULL OR r.isDeleted = false)
+                WHERE r.recordType <> 'LINK' AND (r.isDeleted IS NULL OR r.isDeleted = false OR NOT r.isDeleted IN [true, false])
                 RETURN r
                 LIMIT 1
                 """
@@ -20673,7 +20768,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             else:
                 query = """
                 MATCH (r:Record {webUrl: $weburl})
-                WHERE r.recordType <> 'LINK' AND (r.isDeleted IS NULL OR r.isDeleted = false)
+                WHERE r.recordType <> 'LINK' AND (r.isDeleted IS NULL OR r.isDeleted = false OR NOT r.isDeleted IN [true, false])
                 RETURN r
                 LIMIT 1
                 """
@@ -21531,17 +21626,20 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         OPTIONAL MATCH (grantee:User|Group|Role|Teams|Organization {{id: granteeId}})
         OPTIONAL MATCH (grantee)-[gateRel:PERMISSION|USER_APP_RELATION]->(gatedApp:App)
         WHERE {cypher_app_in_org('gatedApp', org)} AND gatedApp.accessLimit IS NULL
+          AND {cypher_app_not_deleting("gatedApp")}
           AND (NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB')
                OR {_kb_edge_role_ok('gateRel')})
         WITH {keep}, granteeIds, collect(DISTINCT gatedApp.id) AS gatedApps
         OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(:User)
         OPTIONAL MATCH (kh_linkedApp:App {{id: kh_link.connectorId}})
         WHERE {cypher_app_in_org('kh_linkedApp', org)} AND kh_linkedApp.accessLimit IS NULL AND {cypher_user_in_org('u', org)}
+          AND {cypher_app_not_deleting("kh_linkedApp")}
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_linkedApp.id) AS kh_linkedApps
         WITH {keep}, granteeIds, gatedApps + [a IN kh_linkedApps WHERE NOT a IN gatedApps] AS gatedApps
         OPTIONAL MATCH (kh_limitedApp:App)
         WHERE kh_limitedApp.accessLimit IS NOT NULL AND {cypher_user_in_org('u', org)}
           AND {_cypher_app_of_org("kh_limitedApp", org)} AND {cypher_app_in_org('kh_limitedApp', org)}
+          AND {cypher_app_not_deleting("kh_limitedApp")}
           AND {_cypher_limit_admits("kh_limitedApp", "u")}
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_limitedApp.id) AS kh_limitedApps
         WITH {keep}, granteeIds, gatedApps + kh_limitedApps AS gatedApps

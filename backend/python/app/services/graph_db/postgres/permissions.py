@@ -87,7 +87,8 @@ _GATE_SQL = """/* pipeshub:graph.access_gate_one */ WITH via AS MATERIALIZED (SE
             SELECT ut.doc->>'role' FROM graph.edges ut WHERE ut.org_id = $1 AND ut.coll = 'permission' AND ut.from_coll = 'users' AND ut.from_id = $2
               AND ut.to_coll = 'teams' AND ut.to_id = e.from_id AND ut.doc->>'type' = 'USER' LIMIT 1) END) = ANY($4::text[]))
         UNION SELECT nullif(cid, '') FROM lk WHERE nullif(cid, '') IS NOT NULL),
-    ga AS MATERIALIZED (SELECT a.id FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps' AND a.doc->>'orgId' = $1 AND a.id = ANY(ARRAY(SELECT to_id FROM ap)))
+    ga AS MATERIALIZED (SELECT a.id FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps' AND a.doc->>'orgId' = $1 AND a.id = ANY(ARRAY(SELECT to_id FROM ap))
+        AND coalesce(a.doc->>'status', '') <> 'DELETING')
 SELECT 'grantee' AS kind, c AS coll, id, NULL::text AS cid, NULL::text AS via, 0::bigint AS n FROM gr
 UNION ALL SELECT 'gated', 'apps', id, NULL, NULL, 0 FROM ga
 UNION ALL SELECT 'link', 'users', to_id, cid, NULL, n FROM lk

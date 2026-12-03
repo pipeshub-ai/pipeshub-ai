@@ -27,7 +27,7 @@ flowchart LR
 | `auth.py` | `authMiddleware`, `AuthRejected`, `require_scopes`, `require_service_token`, `deny_service_tokens`, `service_token_org`, `PRE_ORG_SERVICE_ROUTES` |
 | `token_policy.py` | Regular vs service tokens, `ACCEPTED_SERVICE_SCOPES` |
 | `caller_role.py` | `fetch_caller_role`: asks Node whether a token is still live and what role the caller has; `CallerRoleCache` |
-| `admin_gate.py` | `require_admin_caller`: a dependency that lets only org admins through |
+| `admin_gate.py` | `require_admin_caller`: a dependency that lets only org admins through; no answer from Node is the sign-in 503, as at sign-in |
 | `body_limit.py` | `BodyLimitMiddleware`: 413 for an oversized POST, PUT or PATCH body on an exact path |
 | `../../utils/route_template.py` | `route_template`: the route the line logs, shared with `MetricsMiddleware` |
 | `../../utils/logging_fields.py` | `bind_log_fields`, `LOG_FIELD_NAMES`: the ids that may be bound |

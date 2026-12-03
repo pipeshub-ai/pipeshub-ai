@@ -300,14 +300,8 @@ class TestDeleteNodesAndEdges:
             await connected_provider.delete_nodes_and_edges(["k1"], "records")
         await connected_provider.delete_nodes_and_edges(["k1"], "records")
         assert connected_provider.http_client.get_graph.await_count == 2
-        edge_calls = [
-            c.kwargs["bind_vars"]["@edge_collection"]
-            for c in connected_provider.http_client.execute_aql.await_args_list
-            if "@edge_collection" in c.kwargs.get("bind_vars", {})
-        ]
-        assert edge_calls == [
-            "permission", "permission", "belongsToTopic", "belongsToTopic",
-        ]
+        [edges] = [q for c in connected_provider.http_client.execute_aql.await_args_list if "LET gone0" in (q := c.args[0] if c.args else c.kwargs["query"])]
+        assert "`permission`" in edges and "`belongsToTopic`" in edges
         connected_provider.delete_nodes.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -329,7 +323,10 @@ class TestDeleteNodesAndEdges:
         assert connected_provider.http_client.get_graph.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_edges_are_removed_by_from_and_by_to_so_the_edge_index_is_used(self, connected_provider: ArangoHTTPProvider) -> None:
+    async def test_edges_are_removed_in_one_statement_by_from_and_by_to_so_the_edge_index_is_used(
+        self, connected_provider: ArangoHTTPProvider,
+    ) -> None:
+        """One statement for every edge collection: one per collection and direction cost a round trip each."""
         connected_provider.http_client.get_graph = AsyncMock(return_value={
             "graph": {"edgeDefinitions": [{"collection": "permission"}, {"collection": "belongsTo"}]}
         })
@@ -337,20 +334,15 @@ class TestDeleteNodesAndEdges:
         connected_provider.delete_nodes = AsyncMock()
         await connected_provider.delete_nodes_and_edges(["k1"], "records", transaction="txn-1")
 
-        edge_calls = [
-            c for c in connected_provider.http_client.execute_aql.await_args_list
-            if "@edge_collection" in c.kwargs.get("bind_vars", {})
-        ]
-        assert len(edge_calls) == 4, "one _from and one _to statement per edge collection"
-        for call in edge_calls:
-            aql = call.args[0]
-            assert " OR " not in aql, "an OR over _from and _to cannot use the edge index"
-            assert ("edge._from IN @node_ids" in aql) != ("edge._to IN @node_ids" in aql)
-            assert call.kwargs["bind_vars"]["node_ids"] == ["records/k1"]
-            assert call.kwargs["txn_id"] == "txn-1"
-        assert [c.kwargs["bind_vars"]["@edge_collection"] for c in edge_calls] == [
-            "permission", "permission", "belongsTo", "belongsTo",
-        ]
+        [call] = [c for c in connected_provider.http_client.execute_aql.await_args_list if "LET gone0" in (c.args[0] if c.args else c.kwargs["query"])]
+        aql = call.args[0] if call.args else call.kwargs["query"]
+        for ec in ("permission", "belongsTo"):
+            assert f"FOR x IN `{ec}` FILTER x._from IN @node_ids" in aql
+            assert f"FOR x IN `{ec}` FILTER x._to IN @node_ids" in aql
+            assert f"REMOVE k IN `{ec}`" in aql
+        assert " OR " not in aql, "an OR over _from and _to cannot use the edge index"
+        assert call.kwargs["bind_vars"] == {"node_ids": ["records/k1"]}
+        assert call.kwargs["txn_id"] == "txn-1"
         connected_provider.delete_nodes.assert_awaited_once_with(["k1"], "records", "txn-1")
 
     @pytest.mark.asyncio
@@ -378,9 +370,9 @@ class TestDeleteNodesAndEdges:
         connected_provider.http_client.get_graph = AsyncMock(return_value={
             "graph": {"edgeDefinitions": [{"collection": "permission"}, {"collection": "belongsTo"}]}
         })
-        # Collect isOfType targets, then four edge deletes; fail on the last edge.
+        # Collect isOfType targets, then the edge delete fails.
         connected_provider.http_client.execute_aql = AsyncMock(
-            side_effect=[[], [], [], [], Exception("fail")]
+            side_effect=[[], Exception("fail")]
         )
         connected_provider.begin_transaction = AsyncMock(return_value="own-txn")
         connected_provider.commit_transaction = AsyncMock()
@@ -1771,6 +1763,31 @@ class TestDeleteTeamMemberEdges:
             await connected_provider.delete_team_member_edges("t1", ["u1"])
 
 
+class TestRemoveDanglingTeamEdges:
+    @pytest.mark.asyncio
+    async def test_batches_each_collection_until_a_short_batch(self, connected_provider) -> None:
+        connected_provider._edge_collections_of_graph = AsyncMock(return_value=["permission", "nodeRelations"])
+        batches = {"permission": [[1, 1], [1, 1], [1]], "nodeRelations": [[]], "recordLinks": [[1]]}
+        connected_provider.http_client.execute_aql = AsyncMock(
+            side_effect=lambda _q, bind: batches[bind["@coll"]].pop(0)
+        )
+
+        result = await connected_provider.remove_dangling_team_edges(batch_size=2)
+
+        assert result == {"removed": 6, "by_collection": {"permission": 5, "recordLinks": 1}}
+        assert connected_provider.http_client.execute_aql.await_count == 5
+        query, bind = connected_provider.http_client.execute_aql.await_args.args
+        assert bind["prefix"] == "teams/" and bind["limit"] == 2
+        assert "DOCUMENT(e._from) == null" in query and "DOCUMENT(e._to) == null" in query
+
+    @pytest.mark.asyncio
+    async def test_a_failed_batch_raises(self, connected_provider) -> None:
+        connected_provider._edge_collections_of_graph = AsyncMock(return_value=["permission"])
+        connected_provider.http_client.execute_aql = AsyncMock(side_effect=Exception("fail"))
+        with pytest.raises(Exception, match="fail"):
+            await connected_provider.remove_dangling_team_edges()
+
+
 class TestBatchUpdateTeamMemberRoles:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
@@ -1798,6 +1815,17 @@ class TestDeleteAllTeamPermissions:
         connected_provider.execute_query = AsyncMock(side_effect=Exception("fail"))
         with pytest.raises(Exception):
             await connected_provider.delete_all_team_permissions("t1")
+
+    @pytest.mark.asyncio
+    async def test_delete_all_team_permissions_removes_the_grants_on_the_team_only(self, connected_provider) -> None:
+        """Member edges point at the team and go; the team's own grants stay (the route's node delete takes them)."""
+        connected_provider.execute_query = AsyncMock(return_value=[])
+
+        await connected_provider.delete_all_team_permissions("t1")
+
+        query = connected_provider.execute_query.await_args.args[0]
+        assert "FILTER permission._to == @teamId" in query and "permission._from" not in query
+        assert connected_provider.execute_query.await_args.kwargs["bind_vars"] == {"teamId": "teams/t1"}
 
 
 class TestGetTeamOwnerRemovalInfo:
