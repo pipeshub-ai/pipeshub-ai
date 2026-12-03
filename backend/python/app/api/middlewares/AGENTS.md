@@ -46,7 +46,7 @@ flowchart LR
 
 **The line logs the route template, never the raw path or query.** `route_template(scope)` gives `/api/v1/kb/{kb_id}`, or the route a request refused before routing would have reached, or `unmatched`. Do not add `scope["path"]`, the query or a header to the fields. Tested in `test_no_raw_path_query_or_email_is_logged`.
 
-**A crash before anything was sent is answered here, and the middleware returns.** The client gets 500 `{"detail": "Internal server error"}` (`_CRASH_BODY`) and the keep-alive connection stays open. Re-raising would let uvicorn close it. A stream that already started is re-raised. Tested in `test_a_crash_is_answered_by_the_middleware_which_returns_so_the_connection_stays_open`.
+**A crash before anything was sent is answered here, and the middleware returns.** The client gets 500 `{"detail": "Internal server error"}` (`_CRASH_BODY`) and the keep-alive connection stays open. A GET, HEAD or OPTIONS whose exception is an outage (`_outage`, the hand-over's test) gets 503 + `Retry-After: 5` instead, its line still `internal` at ERROR: a read can be sent again, a write may have partly landed. Tested in `test_a_read_that_let_an_outage_out_is_answered_503_and_still_logged_as_our_bug`. Re-raising would let uvicorn close it. A stream that already started is re-raised. Tested in `test_a_crash_is_answered_by_the_middleware_which_returns_so_the_connection_stays_open`.
 
 **Logging never breaks a request.** `_Request.log` suppresses any exception from writing the line. Tested in `test_a_logging_failure_never_breaks_the_request`.
 
