@@ -6,7 +6,8 @@
 --   /services/recordIndex/backfill/<org>/<connector>  the record index backfill's checkpoint, read and written by the backfill, which
 --       runs in the indexing service's environment (python -m app.scripts.record_index_backfill)
 -- Reads by connectors and query need nothing new: they read every key but the Node API's own. kv neither reads nor writes either.
--- This replaces platform.kv_may with platform_0016's definition (the autotuner's rebuild claim) plus those three grants; nothing else changes.
+-- This replaces platform.kv_may with platform_0018's definition (the janitor's task states and points repair's state) plus those three
+-- grants; nothing else changes.
 
 CREATE OR REPLACE FUNCTION platform.kv_may(p_key text, p_write boolean) RETURNS boolean
 LANGUAGE sql STABLE PARALLEL SAFE AS $$
@@ -27,6 +28,8 @@ SELECT CASE current_user
       OR pg_catalog.starts_with(p_key, '/services/agentHarness/credentials/') OR p_key = '/services/agentHarness/credentialKeys'
       OR pg_catalog.starts_with(p_key, '/services/controlPlane/credentials/')
       OR p_key IN ('/services/agentHarness/repositoryCache', '/services/harness/revokedReleaseKeys')
+      OR pg_catalog.starts_with(p_key, '/services/janitor/')
+      OR pg_catalog.starts_with(p_key, '/services/indexing/pointsRepair/')
       OR pg_catalog.starts_with(p_key, '/services/recordIndex/catalog/')
     ELSE NOT (p_key IN ('/services/smtp', '/services/slackBot') OR pg_catalog.starts_with(p_key, '/services/auth/')
               OR pg_catalog.starts_with(p_key, '/services/mcp/accessPolicy/') OR pg_catalog.starts_with(p_key, 'crawl:')) END
@@ -48,6 +51,7 @@ SELECT CASE current_user
       OR pg_catalog.starts_with(p_key, '/migrations/class_units_backfill/') OR p_key = '/services/indexing/spendGuard/hmacKey'
       OR pg_catalog.starts_with(p_key, '/migrations/pdf_page_limit_audit')
       OR p_key = '/services/vectorStorage/autotune/rebuildClaim'
+      OR pg_catalog.starts_with(p_key, '/services/indexing/pointsRepair/')
       OR pg_catalog.starts_with(p_key, '/services/recordIndex/backfill/')
       OR (NOT p_write AND (pg_catalog.starts_with(p_key, '/services/recordIndex/catalog/') OR
         p_key IN ('/services/secretKeys', '/services/endpoints', '/services/storage', '/services/arangodb', '/services/kafka', '/services/redis',
@@ -55,6 +59,7 @@ SELECT CASE current_user
                   '/services/aiGateway/identityPolicy', '/services/namedEntities', '/services/metricsCollection', '/services/platform/settings',
                   '/services/file_types/config', '/migrations/kh_listing_state_v1', '/migrations/etcd_to_redis', '/services/indexing/spendGuard',
                   '/services/indexing/parseAdmission')
+        OR pg_catalog.starts_with(p_key, '/services/janitor/orgPurge/requested/')
         OR p_key OPERATOR(pg_catalog.~) '^/services/connectors/[^/]+/metadataSchemas/')))
   WHEN 'pipeshub_kv' THEN NOT platform.kv_admin_or_credential(p_key) AND (p_key = '/services/indexing/spendGuard/hmacKey' OR (NOT p_write AND p_key IN (
       '/services/aiModels', '/services/secretKeys', '/services/aiGateway/identityPolicy', '/services/metricsCollection', '/migrations/etcd_to_redis',
