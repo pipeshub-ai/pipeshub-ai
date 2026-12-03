@@ -205,18 +205,19 @@ def org_keyed_directories() -> tuple[str, ...]:
     org alone. A test checks that every key this service writes named by an org is under one of them or is removed by
     another step of the erase."""
     # Deferred: these modules import widely.
+    from app.api.middlewares.auth import SESSION_ENDED_PREFIX
     from app.connectors.services.flat_storage_migration import PROGRESS_DIRECTORY
     from app.harness.credentials.vault import VAULT_ROOT
     from app.modules.demo_data.access import DEMO_DATA_DIRECTORY
     from app.modules.indexing.points_repair import STATE_DIRECTORY
     from app.services.principal_lifecycle.user_handover import HANDOVER_DIRECTORY
 
-    return (STATE_DIRECTORY, PROGRESS_DIRECTORY, DEMO_DATA_DIRECTORY, f"{VAULT_ROOT}/", HANDOVER_DIRECTORY)
+    return (STATE_DIRECTORY, PROGRESS_DIRECTORY, DEMO_DATA_DIRECTORY, f"{VAULT_ROOT}/", HANDOVER_DIRECTORY, SESSION_ENDED_PREFIX)
 
 
 async def delete_org_global_keys(config_service: ConfigurationService, org_id: str) -> None:
     """Keys outside the org's own prefix that are named by it: those of ``org_keyed_directories`` (points repair and
-    storage migration state, demo data choices, harness credentials), and the epoch state and precision pins of the
+    storage migration state, demo data choices, harness credentials, session ends), and the epoch state and precision pins of the
     org's collections and its pins in shared collections (``<collection>/<org>``). Org ids are unique tokens, so a
     collection whose name carries the id is the org's."""
     for directory in org_keyed_directories():
