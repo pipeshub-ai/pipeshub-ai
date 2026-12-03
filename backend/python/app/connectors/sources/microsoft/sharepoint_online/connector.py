@@ -1818,6 +1818,8 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 except Exception as item_error:
                     self._health.skipped(f"item {item.id} of library {drive_id}", item_error)
                     item_failed = True
+                    if filtered and getattr(item, 'deleted', None) is None and external_id not in found_outside:
+                        await self._keep_unwritten(external_id, found_outside)
                     continue
                 if record_update is None:
                     continue
@@ -2073,6 +2075,19 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             if outcome is not NotificationOutcome.SENT:
                 return
         await self.config_service.set_config(path, {"told": now}, keep_in_cache=False)
+
+    async def _keep_unwritten(self, external_id: str, found_outside: dict[str, tuple[Record, Ancestry]]) -> None:
+        """A listed item whose processing failed may still be stored under the folder it left: it goes in
+        ``found_outside`` as not placed, so no removal in this run takes it, or that folder, along with them."""
+        try:
+            stored = await self.data_entities_processor.get_record_by_external_id(
+                self.connector_id, external_id, raise_on_error=True
+            )
+        except Exception as e:
+            self.logger.warning(f"⚠️ Could not read the stored record of {external_id}: {e}")
+            return
+        if stored is not None:
+            found_outside[external_id] = (stored, Ancestry(None, complete=False))
 
     async def _left_out_by_folder_filter(
         self, item: DriveItem, drive_id: str, places: FolderPlaces, found_outside: dict[str, tuple[Record, Ancestry]],

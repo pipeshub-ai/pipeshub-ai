@@ -152,6 +152,31 @@ class TestOneRun:
         assert "k1" in stored(db)
         assert "k" not in stored(db)
 
+    async def test_a_file_whose_move_out_was_not_written_is_kept_when_a_later_page_moves_its_old_folder_into_x(
+        self, connector: SharePointConnector, library: Library, db: Any,  # noqa: ANN401
+    ) -> None:
+        """Page 1: keep.pdf moves out of Keep to the root, in scope, but its write fails, so the store still has it
+        under Keep. Page 2 moves Keep into x. keep.pdf is not removed with Keep, and Keep, which still holds it in
+        the store, is kept."""
+        set_filter(connector, EXCLUDED)
+        await sync(connector)
+        process = connector._process_drive_item
+
+        async def fail_k1(item: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if item.id == "k1":
+                raise RuntimeError("write failed")
+            return await process(item, *args, **kwargs)
+
+        connector._process_drive_item = fail_k1
+        library.changes["d1"] = ([file("k1", "keep.pdf", ROOT, etag="e2")], "next-p2")
+        library.changes["next-p2"] = ([folder("k", "Keep", "x")], "d2")
+
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await sync(connector)
+
+        assert {"k", "k1"} <= stored(db)
+        assert db.records["k1"].parent_external_record_id == "k", "neither written nor removed"
+
     async def test_a_folder_a_held_run_wrote_under_x_is_listed_when_its_parent_comes_back_later_in_the_run(
         self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:
