@@ -18,6 +18,8 @@ export interface TableTwinProps {
   onExpand: (id: NodeId) => void;
   /** Read the next page of a group, by group key. */
   onShowMore: (group: string) => void;
+  /** Select a row's link to the centre, as clicking its line does: the panel then says how it was found and where. */
+  onSelectEdge?: (edgeId: string) => void;
 }
 
 /** Rows drawn at a time; the rest come with "Show more rows", so a view of thousands stays quick. */
@@ -38,7 +40,7 @@ function linkToCentre(model: GraphModel, centre: NodeId, id: NodeId): { edge: Gr
  * reader. It is the accessible path, not a fallback: anything the canvas can do is here,
  * including reading a group's next page. Each row says what it is to the centre, in words.
  */
-export function TableTwin({ model, selection, focus = null, onSelect, onOpen, onExpand, onShowMore }: TableTwinProps) {
+export function TableTwin({ model, selection, focus = null, onSelect, onOpen, onExpand, onShowMore, onSelectEdge }: TableTwinProps) {
   const { t, i18n } = useTranslation();
   const [shown, setShown] = useState(TABLE_PAGE);
   const names = displayLabels(model.nodes);
@@ -89,12 +91,20 @@ export function TableTwin({ model, selection, focus = null, onSelect, onOpen, on
                 </Table.RowHeaderCell>
                 <Table.Cell>
                   {link && family && focus ? (
-                    <Flex gap="2" align="center">
+                    <Button
+                      size="1"
+                      variant="ghost"
+                      color="gray"
+                      highContrast
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onSelectEdge?.(link.edge.id);
+                      }}
+                      style={{ textAlign: 'start', height: 'auto' }}
+                    >
                       <span aria-hidden="true" style={{ width: 14, flex: 'none', borderTop: `3px ${link.edge.confidence === 'INFERRED' ? 'dashed' : 'solid'} var(--${FAMILY_HUE[family]}-10)` }} />
-                      <Text size="2">
-                        {t(linkWordKey(link.edge.type, link.side))} {names[focus]}
-                      </Text>
-                    </Flex>
+                      {t(linkWordKey(link.edge.type, link.side))} {names[focus]}
+                    </Button>
                   ) : null}
                 </Table.Cell>
                 <Table.Cell>{node.kind ? <Badge color="gray" highContrast>{node.kind}</Badge> : null}</Table.Cell>

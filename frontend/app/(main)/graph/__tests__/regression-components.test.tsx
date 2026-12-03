@@ -85,7 +85,8 @@ import { useGraphStore } from '../store';
 
 // The answers below list what an anchor calls: they are its outgoing calls group.
 const OUT_CALLS: GroupSpec = { side: 'out', family: 'calls' };
-const mergeExpand = (...[model, request, response]: Parameters<typeof mergeGroup>) => mergeGroup(model, request, response, OUT_CALLS);
+type MergeArgs = Parameters<typeof mergeGroup>;
+const mergeExpand = (model: MergeArgs[0], request: MergeArgs[1], response: MergeArgs[2]) => mergeGroup(model, request, response, OUT_CALLS);
 
 beforeEach(() => {
   engineCalls.length = 0;

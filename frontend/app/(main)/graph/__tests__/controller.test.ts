@@ -112,7 +112,7 @@ describe('ExplorerController', () => {
     expect(controller.getSnapshot().loading).toBe(false);
   });
 
-  it('shows the groups that loaded when others failed, and offers a retry that reads them all again', async () => {
+  it('shows the groups that loaded when others failed, and offers a retry that reads the missing ones again', async () => {
     let down = true;
     const real = fakeExpand(MIXED);
     const { controller, api } = setup(async (req) => {
@@ -125,9 +125,45 @@ describe('ExplorerController', () => {
     down = false;
     api.expand.mockClear();
     await controller.retry();
-    expect(reads(api)).toHaveLength(6);
+    expect(reads(api).map((r) => r.direction).sort()).toEqual(['inbound', 'outbound']);
+    expect(reads(api).every((r) => r.edgeTypes?.includes('INHERITS'))).toBe(true);
     expect(controller.getSnapshot().failure).toBeNull();
     expect(ids(controller)).toContain('block:sub');
+  });
+
+  it('stays partial while a failed group is missing, even after another group loads more', async () => {
+    let down = true;
+    const real = fakeExpand([...MIXED, ...callers('block:a', 15)]);
+    const { controller, api } = setup(async (req) => {
+      if (down && req.edgeTypes?.includes('INHERITS')) throw failure(503);
+      return real(req);
+    });
+    await controller.open('block:a');
+    await controller.showMore(groupKey('block:a', 'in', 'calls'));
+    expect(controller.getSnapshot().failure).toBe('partial');
+    down = false;
+    api.expand.mockClear();
+    // Retry reads what failed, not the page "more" read last.
+    await controller.retry();
+    expect(reads(api).every((r) => r.edgeTypes?.includes('INHERITS') && !r.cursor)).toBe(true);
+    expect(controller.getSnapshot().failure).toBeNull();
+  });
+
+  it('puts filters back when a filtered open fails, but not when a later open took over', async () => {
+    let fail = true;
+    const real = fakeExpand(MIXED);
+    const { controller } = setup(async (req) => {
+      if (fail) throw failure(503);
+      return real(req);
+    });
+    await controller.openWithFilters('block:a', { direction: 'inbound', edgeTypes: ['CALLS'] });
+    expect(useGraphStore.getState()).toMatchObject({ direction: 'any', edgeTypes: [] });
+    fail = false;
+    const first = controller.openWithFilters('block:a', { direction: 'inbound', edgeTypes: ['CALLS'] });
+    const later = controller.open('block:caller');
+    expect(await first).toBe(false);
+    await later;
+    expect(useGraphStore.getState()).toMatchObject({ direction: 'inbound', edgeTypes: ['CALLS'] });
   });
 
   it('keeps what is on screen when every read fails, and says it failed (never an empty graph)', async () => {

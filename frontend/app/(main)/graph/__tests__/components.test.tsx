@@ -80,6 +80,15 @@ describe('TableTwin', () => {
     fireEvent.click(sub.getByRole('button', { name: en.graph.ui.expand }));
     expect(h.onOpen).toHaveBeenCalledWith('block:sub');
     expect(h.onExpand).toHaveBeenCalledWith('block:sub');
+    // The relationship is a control too: it selects the link, as clicking its line does, and not the row's node.
+    const onSelectEdge = vi.fn();
+    cleanup();
+    ui(<TableTwin model={built()} selection={null} focus="block:main" {...h} onSelectEdge={onSelectEdge} />);
+    const subAgain = within(screen.getByRole('rowheader', { name: /^sub/ }).closest('tr')!);
+    h.onSelect.mockClear();
+    fireEvent.click(subAgain.getByRole('button', { name: 'extends main' }));
+    expect(onSelectEdge).toHaveBeenCalledWith('e:2');
+    expect(h.onSelect).not.toHaveBeenCalled();
     // The centre has been read and is the centre: neither action is offered on it.
     const main = within(screen.getByRole('rowheader', { name: /^main/ }).closest('tr')!);
     expect(main.queryByRole('button')).toBeNull();

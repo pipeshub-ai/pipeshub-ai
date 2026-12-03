@@ -24,5 +24,11 @@ export function displayLabels(nodes: Record<NodeId, GraphNode>): Record<NodeId, 
       else out[n.id] = files.size === same.length ? `${label} · ${file}` : `${label} · ${file}${line}`;
     }
   }
+  // Rarely file and line collide too (index.ts:1 in two packages): the whole path, then the id, tells them apart.
+  for (const pass of [(n: GraphNode) => (n.file ? `${n.label ?? n.id} · ${n.file}${n.line ? `:${n.line}` : ''}` : out[n.id]), (n: GraphNode) => `${out[n.id]} · ${n.id}`]) {
+    const seen = new Map<string, number>();
+    for (const name of Object.values(out)) seen.set(name, (seen.get(name) ?? 0) + 1);
+    for (const n of Object.values(nodes)) if ((seen.get(out[n.id]) ?? 0) > 1) out[n.id] = pass(n);
+  }
   return out;
 }

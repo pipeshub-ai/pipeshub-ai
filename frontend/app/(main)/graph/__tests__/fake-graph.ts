@@ -30,7 +30,7 @@ export function fakeExpand(links: Link[]) {
     return {
       nodes: [...ids].map((id) => ({ id, label: id })),
       edges: page.map((l) => ({ id: `e:${l.from}>${l.to}:${l.type}`, from: l.from, to: l.to, type: l.type })),
-      anchors: req.nodeIds.map((id) => ({ id, total: Math.min(rows.length, offset + limit + 1) })),
+      anchors: req.nodeIds.map((id) => ({ id, total: Math.min(rows.filter((l) => l.from === id || l.to === id).length, offset + limit + 1) })),
       page: { truncated: more, incomplete: false, ...(more ? { nextCursor: `o:${offset + limit}` } : {}) },
       graphStatus: 'ready',
     };

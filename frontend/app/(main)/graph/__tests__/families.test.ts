@@ -14,6 +14,8 @@ import {
   toggleFamily,
   typesFor,
 } from '../model/families';
+import { emptyModel, mergeExpand } from '../model/graph-model';
+import { groupKey, layoutAnchorGroups } from '../model/group-placement';
 import { displayLabels } from '../model/labels';
 
 // The server's ALLOWED_EDGE_TYPES (CODE_RELATIONS in backend/python/app/agents/actions/code_graph/ops.py).
@@ -76,5 +78,48 @@ describe('displayLabels', () => {
       d: { id: 'd', label: 'dom.ts · top level', file: 'vs/base/browser/dom.ts', line: 2107 },
     });
     expect(names).toEqual({ a: 'fire · event.ts:1407', b: 'fire · event.ts:1530', c: 'dom.ts · top level:2104', d: 'dom.ts · top level:2107' });
+  });
+});
+
+describe('edge cases', () => {
+  it('keeps a narrower pick within the default families as written, rather than widening it to every type', () => {
+    expect(toggleFamily(['CALLS', 'INHERITS'], 'imports')).toEqual(['CALLS', 'INHERITS', ...FAMILY_TYPES.imports]);
+    expect(toggleFamily(DEFAULT_FAMILIES.filter((f) => f !== 'imports').flatMap((f) => FAMILY_TYPES[f]), 'imports')).toEqual([]);
+  });
+
+  it('tells apart two nodes whose name, file and line all match, by path and then by id', () => {
+    const names = displayLabels({
+      a: { id: 'a', label: 'init', file: 'packages/a/index.ts', line: 1 },
+      b: { id: 'b', label: 'init', file: 'packages/b/index.ts', line: 1 },
+      c: { id: 'c', label: 'x' },
+      d: { id: 'd', label: 'x', file: 'f.ts', line: 1 },
+      e: { id: 'e', label: 'x', file: 'f.ts', line: 1 },
+    });
+    expect(names.a).toBe('init · packages/a/index.ts:1');
+    expect(names.b).toBe('init · packages/b/index.ts:1');
+    expect(new Set(Object.values(names)).size).toBe(5);
+  });
+
+  it('never places a group over drawn nodes, even when nothing is free within its search', () => {
+    const positions: Record<string, { c: number; r: number }> = { hub: { c: 0, r: 0 } };
+    for (let c = -2; c <= 2; c++) for (let r = -900; r <= 900; r++) if (c || r) positions[`n${c}:${r}`] = { c, r };
+    const groups = { g: { anchor: 'hub', side: 'in' as const, family: 'calls' as const, members: ['new'], total: 1, exact: true, owns: [] } };
+    const out = layoutAnchorGroups(positions, groups, 'hub', 'hub');
+    const taken = new Set(Object.entries(positions).map(([, p]) => `${p.c}:${p.r}`));
+    for (const cell of [out.positions.new, out.groups.g.head!]) expect(taken.has(`${cell.c}:${cell.r}`)).toBe(false);
+  });
+
+  it('takes the exact count from the last page, not a bound an earlier page gave', () => {
+    const page = (total: number, truncated: boolean, far: string[]) => ({
+      nodes: [{ id: 'a' }, ...far.map((id) => ({ id }))],
+      edges: far.map((id) => ({ id: `e${id}`, from: id, to: 'a', type: 'CALLS' })),
+      anchors: [{ id: 'a', total }],
+      page: { truncated, incomplete: false, ...(truncated ? { nextCursor: 'c' } : {}) },
+      graphStatus: 'ready' as const,
+    });
+    const spec = { side: 'in' as const, family: 'calls' as const };
+    const first = mergeExpand(emptyModel(), { source: 'code', nodeIds: ['a'] }, page(11, true, ['b', 'c']), spec);
+    const last = mergeExpand(first, { source: 'code', nodeIds: ['a'], cursor: 'c' }, page(1, false, ['d']), spec);
+    expect(last.groups[groupKey('a', 'in', 'calls')]).toMatchObject({ total: 3, exact: true });
   });
 });

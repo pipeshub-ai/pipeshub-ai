@@ -8198,7 +8198,7 @@
         "opened": "Zobrazeno položek: {{n}}.",
         "added": "Přidáno položek: {{n}}."
       },
-      "canvasHint": "Obrázek grafu není čtečkám obrazovky k dispozici. Tlačítkem „Zobrazit jako tabulku“ si můžete přečíst a používat každý uzel.",
+      "canvasHint": "Obrázek grafu není čtečkám obrazovky k dispozici. Tlačítkem „Zobrazit jako seznam“ si můžete přečíst a používat každý uzel.",
       "selectionGone": "Vybraná položka již není dostupná.",
       "viewGraph": "Zobrazit graf",
       "viewGraphOf": "Zobrazit graf {{repo}}",

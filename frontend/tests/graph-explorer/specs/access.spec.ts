@@ -96,9 +96,9 @@ test.describe('access', () => {
     const callers = await fake(page, (f) => f.visibleNeighbours('block:b0001', 'inbound', false));
     const callees = await fake(page, (f) => f.visibleNeighbours('block:b0001', 'outbound', false));
     expect(drawn.every((id) => readable.includes(id))).toBe(true);
-    // Every group fills its page of 10 from what Bob may read (a node both calls and is called counts once).
+    // Every group fills its page of 10 from what Bob may read.
     expect(drawn.filter((id) => callers.includes(id)).length).toBe(Math.min(10, callers.length));
-    expect(drawn.filter((id) => callees.includes(id)).length).toBeGreaterThanOrEqual(Math.min(10, callees.length) - Math.min(10, callers.length));
+    expect(drawn.filter((id) => callees.includes(id)).length).toBeGreaterThanOrEqual(Math.min(10, callees.length));
   });
 });
 

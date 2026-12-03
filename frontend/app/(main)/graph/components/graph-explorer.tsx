@@ -74,7 +74,7 @@ export function GraphExplorer() {
   useEffect(() => {
     if (typeof window.matchMedia === 'function' && window.matchMedia(NARROW).matches) setTableView(true);
   }, []);
-  // The picture's own words, read at draw time so a language change shows on the next draw.
+  // The picture's own words, read at draw time; a language change rebuilds the canvas so drawn words change too.
   const tRef = useRef(t);
   const langRef = useRef(i18n.language);
   useEffect(() => {
@@ -231,8 +231,9 @@ export function GraphExplorer() {
       e.destroy();
       engine.current = null;
     };
-    // The engine is rebuilt only when the canvas appears or goes; quality changes go through setQuality.
-  }, [Boolean(quality), tableOnly]);
+    // The engine is rebuilt when the canvas appears or goes, or the language changes (the diff keeps drawn words);
+    // quality changes go through setQuality.
+  }, [Boolean(quality), tableOnly, i18n.language]);
 
   useEffect(() => {
     engine.current?.setModel(model);
@@ -340,15 +341,8 @@ export function GraphExplorer() {
   const only = useCallback(
     (id: NodeId, side: Side, family: Family) => {
       const filters = { direction: side === 'in' ? 'inbound' : 'outbound', edgeTypes: onlyFamily(family) } as const;
-      const { node, direction, edgeTypes } = useGraphStore.getState();
-      if (id === node) void controller.applyFilters(filters);
-      else {
-        useGraphStore.getState().setFilters(filters);
-        // As applyFilters does: if the view could not open, the controls go back to match what is drawn.
-        void controller.open(id).then((ok) => {
-          if (!ok) useGraphStore.getState().setFilters({ direction, edgeTypes });
-        });
-      }
+      if (id === useGraphStore.getState().node) void controller.applyFilters(filters);
+      else void controller.openWithFilters(id, filters);
     },
     [controller],
   );
@@ -420,7 +414,7 @@ export function GraphExplorer() {
             <Notices notices={notices} onAction={onAction} />
           </div>
           {tableOnly ? (
-            <TableTwin model={model} selection={store.selection} focus={model.centre ?? store.node} onSelect={select} onOpen={open} onExpand={expand} onShowMore={showMore} />
+            <TableTwin model={model} selection={store.selection} focus={model.centre ?? store.node} onSelect={select} onOpen={open} onExpand={expand} onShowMore={showMore} onSelectEdge={(id) => useGraphStore.getState().selectEdge(id)} />
           ) : (
             <>
               {/* The picture is for the eyes; this line is for everything else, and points at the way in. */}

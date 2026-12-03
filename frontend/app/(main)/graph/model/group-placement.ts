@@ -122,5 +122,8 @@ function freeStart(occupied: Set<string>, c: number, wanted: number, height: num
     if (fits(wanted + step)) return wanted + step;
     if (step && fits(wanted - step)) return wanted - step;
   }
-  return wanted;
+  // Nothing free nearby (a neighbour holds a group of hundreds): go on down the column, which ends somewhere.
+  let r = wanted + MAX_NUDGE + 1;
+  while (!fits(r)) r++;
+  return r;
 }

@@ -8054,7 +8054,7 @@
         "opened": "Showing {{n}} items.",
         "added": "{{n}} items added."
       },
-      "canvasHint": "The graph picture is not available to screen readers. Use the Show as table button to read and use every node.",
+      "canvasHint": "The graph picture is not available to screen readers. Use the Show as list button to read and use every node.",
       "selectionGone": "The item you selected is no longer available.",
       "viewGraph": "View graph",
       "viewGraphOf": "View graph of {{repo}}",

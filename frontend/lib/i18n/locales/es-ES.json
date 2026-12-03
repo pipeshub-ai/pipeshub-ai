@@ -8094,7 +8094,7 @@
         "opened": "Se muestran {{n}} elementos.",
         "added": "Se añadieron {{n}} elementos."
       },
-      "canvasHint": "La imagen del grafo no está disponible para lectores de pantalla. Usa el botón «Mostrar como tabla» para leer y usar cada nodo.",
+      "canvasHint": "La imagen del grafo no está disponible para lectores de pantalla. Usa el botón «Mostrar como lista» para leer y usar cada nodo.",
       "selectionGone": "El elemento que seleccionaste ya no está disponible.",
       "viewGraph": "Ver grafo",
       "viewGraphOf": "Ver grafo de {{repo}}",

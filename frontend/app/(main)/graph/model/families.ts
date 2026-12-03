@@ -61,9 +61,10 @@ export function toggleFamily(edgeTypes: readonly string[], family: Family): stri
   const current = enabledFamilies(edgeTypes);
   const next = current.includes(family) ? current.filter((f) => f !== family) : [...current, family];
   if (next.length === 0) return [...edgeTypes];
-  // The default set is written as no filter at all, so a plain link stays plain.
-  if (next.length === DEFAULT_FAMILIES.length && DEFAULT_FAMILIES.every((f) => next.includes(f))) return [];
-  return FAMILIES.filter((f) => next.includes(f)).flatMap((f) => (current.includes(f) ? typesFor(f, edgeTypes) : [...FAMILY_TYPES[f]]));
+  const types = FAMILIES.filter((f) => next.includes(f)).flatMap((f) => (current.includes(f) ? typesFor(f, edgeTypes) : [...FAMILY_TYPES[f]]));
+  // The default set is written as no filter at all, so a plain link stays plain; a narrower pick within it stays as written.
+  const defaults = DEFAULT_FAMILIES.flatMap((f) => FAMILY_TYPES[f]);
+  return types.length === defaults.length && defaults.every((t) => types.includes(t)) ? [] : types;
 }
 
 /** The filter that shows one family only. */

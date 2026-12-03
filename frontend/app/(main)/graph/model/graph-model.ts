@@ -99,8 +99,8 @@ export function mergeExpand(model: GraphModel, request: ExpandRequest, answer: E
       side: spec.side,
       family: spec.family,
       members,
-      // A later page's count is a bound at least as large as an earlier one: keep the larger.
-      total: Math.max(total, members.length, before && !before.exact ? before.total : 0),
+      // While pages remain, a count is a bound at least as large as an earlier one: keep the larger. The last page's is exact.
+      total: truncated ? Math.max(total, members.length, before && !before.exact ? before.total : 0) : Math.max(total, members.length),
       exact: !truncated,
       more,
       head: before?.head,

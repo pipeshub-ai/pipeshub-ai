@@ -7990,7 +7990,7 @@
         "opened": "{{n}} Elemente werden angezeigt.",
         "added": "{{n}} Elemente hinzugefügt."
       },
-      "canvasHint": "Die Grafik ist für Screenreader nicht verfügbar. Nutzen Sie die Schaltfläche „Als Tabelle anzeigen“, um alle Knoten zu lesen und zu bedienen.",
+      "canvasHint": "Die Grafik ist für Screenreader nicht verfügbar. Nutzen Sie die Schaltfläche „Als Liste anzeigen“, um alle Knoten zu lesen und zu bedienen.",
       "selectionGone": "Das ausgewählte Element ist nicht mehr verfügbar.",
       "viewGraph": "Graph ansehen",
       "viewGraphOf": "Graph ansehen: {{repo}}",
