@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -64,7 +63,7 @@ class TestStoppedMidRemoval:
         moved_in = folder("k", "Keep", "x", children=2)
         add_item(library, moved_in, "/Excluded")
         library.changes["d1"] = ([moved_in], "d2")
-        with contextlib.suppress(BaseException):
+        with pytest.raises(asyncio.CancelledError):
             await sync(connector)
         db.on_record_deleted = delete
         back = folder("k", "Keep", children=2)

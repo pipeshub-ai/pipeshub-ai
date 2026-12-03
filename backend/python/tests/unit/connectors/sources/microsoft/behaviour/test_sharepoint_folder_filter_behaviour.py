@@ -693,7 +693,8 @@ class TestMoves:
         add_item(library, folder("k", "Keep", "x"), "/Excluded")
         library.changes["d1"] = ([folder("k", "Keep", "x")], "d2")
 
-        await sync(connector)
+        with pytest.raises(SharePointSyncIncomplete, match="folder filter leaves out"):
+            await sync(connector)
         assert {"k", "k1"} <= stored(db)
         assert token(checkpoints) is None, "the next run lists the library in full"
 

@@ -234,7 +234,6 @@ class TestTokenDrop:
         await sync(connector)
         assert token(checkpoints) == "d2" and delta_calls(api) - before == 1
 
-    @pytest.mark.xfail(strict=True, reason="a delete the store refuses on every run re-reads the library each run without telling the admin")
     async def test_the_admin_is_told_and_nothing_in_scope_is_lost_while_it_repeats(
         self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:

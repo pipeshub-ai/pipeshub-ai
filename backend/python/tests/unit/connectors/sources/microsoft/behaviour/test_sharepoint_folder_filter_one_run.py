@@ -115,6 +115,43 @@ class TestOneRun:
         assert "k1" in stored(db)
         assert db.records["k1"].parent_external_record_id == "k", "neither written nor removed"
 
+    async def test_a_file_whose_new_folder_cannot_be_read_is_kept_when_a_later_page_moves_its_old_folder_into_x(
+        self, connector: SharePointConnector, library: Library, db: Any,  # noqa: ANN401
+    ) -> None:
+        """Page 1: keep.pdf moves out of Keep into z, which cannot be read. Page 2 (and page 3, with nothing about
+        keep.pdf): Keep moves into x. Where keep.pdf is still cannot be told, so no later page removes it with Keep,
+        and Keep, which still holds it in the store, is kept."""
+        set_filter(connector, EXCLUDED)
+        await sync(connector)
+        library.serve("z", graph_error(403, "accessDenied"))
+        library.changes["d1"] = ([file("k1", "keep.pdf", "z", etag="e2")], "next-p2")
+        library.changes["next-p2"] = ([file("t1", "top.pdf", ROOT, etag="e2")], "next-p3")
+        library.changes["next-p3"] = ([folder("k", "Keep", "x")], "d2")
+
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await sync(connector)
+
+        assert {"k", "k1"} <= stored(db)
+        assert db.records["k1"].parent_external_record_id == "k", "neither written nor removed"
+
+    async def test_a_file_placed_by_a_later_page_no_longer_keeps_its_old_folder_when_that_moves_into_x(
+        self, connector: SharePointConnector, library: Library, db: Any,  # noqa: ANN401
+    ) -> None:
+        """Page 1: keep.pdf moves into z, which cannot be read. Page 2 reports it at the root, so it is placed and
+        written there. Page 3 moves Keep into x: Keep no longer holds it, so Keep goes, and keep.pdf stays."""
+        set_filter(connector, EXCLUDED)
+        await sync(connector)
+        library.serve("z", graph_error(403, "accessDenied"))
+        library.changes["d1"] = ([file("k1", "keep.pdf", "z", etag="e2")], "next-p2")
+        library.changes["next-p2"] = ([file("k1", "keep.pdf", ROOT, etag="e3")], "next-p3")
+        library.changes["next-p3"] = ([folder("k", "Keep", "x")], "d2")
+
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await sync(connector)
+
+        assert "k1" in stored(db)
+        assert "k" not in stored(db)
+
     async def test_a_folder_a_held_run_wrote_under_x_is_listed_when_its_parent_comes_back_later_in_the_run(
         self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:

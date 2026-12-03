@@ -1767,7 +1767,9 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         stored_places = self._new_folder_places(stored_only=True)
         stored_places.know_root(drive_id, self._drive_roots.get(drive_id))
         # Stored records this page found in a folder the filter leaves out, by external id; removed once the page is
-        # stored. Graph may list an item twice: where it was listed last decides.
+        # stored. Graph may list an item twice: where it was listed last decides. A record that could not be placed
+        # stays here for the rest of the run, until a later report places it: a later page that moves the folder it
+        # is still stored under keeps both.
         found_outside: dict[str, tuple[Record, Ancestry]] = {}
         # What this run listed itself under folders it writes as new (_list_below).
         below = _ListedBelow()
@@ -1855,7 +1857,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 # token goes first: delta does not report what a removal took again, so a removal cut short (a failed
                 # delete, a stop or a restart mid-way) followed by the folder moving back would leave it gone. The
                 # page's own token save below puts it back once the removal is complete; otherwise the next run lists
-                # the library in full. The records the page could not place go along, so they are kept, with the
+                # the library in full. The records the run could not place go along, so they are kept, with the
                 # folders they are still stored under.
                 if not relist:
                     await self._forget_library(site_id, drive_id)
@@ -1866,7 +1868,16 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 if not removal.complete:
                     item_failed = True
                     relist = True
-            found_outside = {}
+                if removal.failed:
+                    # A delete the store refuses again would make every run a full listing: the run says so.
+                    self._health.skipped(
+                        f"removal of records the folder filter leaves out in library {drive_id}",
+                        f"{removal.failed} not removed",
+                    )
+            found_outside = {
+                external_id: entry for external_id, entry in found_outside.items()
+                if self._folder_scope.outcome(entry[1]) is ScopeOutcome.UNKNOWN
+            }
             next_link = result.get('next_link')
             if next_link:
                 if not item_failed and not relist:
