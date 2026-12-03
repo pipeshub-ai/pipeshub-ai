@@ -18,6 +18,8 @@ interface ChatInputExpansionPanelProps {
   minHeight?: string;
   /** Cap for a content-sized panel (`height="auto"`). Default: none */
   maxHeight?: string;
+  /** Id of the panel, for the `aria-controls` of the control that opens it. */
+  id?: string;
 }
 
 /**
@@ -41,13 +43,15 @@ export function ChatInputExpansionPanel({
   height = '380px',
   minHeight,
   maxHeight,
+  id,
 }: ChatInputExpansionPanelProps) {
   // Close on Escape
   useEffect(() => {
     if (!open) return;
 
     function handleEscape(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
+      // A menu or popover open inside the panel takes this Escape first, and Radix marks it handled.
+      if (e.key === 'Escape' && !e.defaultPrevented) onClose();
     }
 
     document.addEventListener('keydown', handleEscape);
@@ -58,6 +62,7 @@ export function ChatInputExpansionPanel({
 
   return (
     <Flex
+      id={id}
       direction="column"
       gap="2"
       style={{

@@ -29,6 +29,7 @@ from app.edition_config import (
     authMiddleware,
     chatbot_router,
     ensure_org_context,
+    query_extension_router,
     search_router,
 )
 from app.services.model_identity.principal import service_principal
@@ -47,6 +48,7 @@ set_service_suffix("-qs")
 from app.agent_loop_lib import composition as agent_loop_composition  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.api.routes.code_graph import router as code_graph_router  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.api.routes.control_plane_drivers import router as control_plane_drivers_router  # noqa: E402
+from app.api.routes.data_explorer import router as data_explorer_router  # noqa: E402
 from app.api.routes.entity_tools import router as entity_tools_router  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.api.routes.graph_view import router as graph_view_router  # noqa: E402
 from app.api.routes.harness import router as harness_router  # noqa: E402 - after set_service_suffix(), like the imports around it
@@ -67,6 +69,7 @@ from app.edition_services import (  # noqa: E402 - like the imports around it, a
     register_extra_toolsets,
 )
 from app.health.health import Health
+from app.modules.data_explorer.settings import enabled as data_explorer_enabled  # noqa: E402
 from app.services.messaging.config import get_message_broker_type
 from app.services.messaging.kafka.utils.utils import KafkaUtils
 from app.services.messaging.messaging_factory import MessagingFactory
@@ -99,6 +102,10 @@ async def initialize_container(container: QueryAppContainer) -> bool:
     logger.info("🚀 Initializing application resources")
 
     try:
+        from app.modules.agents.chat_extension import get_chat_extension
+
+        get_chat_extension().install(container)
+
         # Ensure connector service is healthy before starting query service
         logger.info("Checking Connector service health before startup")
         await Health.health_check_connector_service(container)
@@ -282,6 +289,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.services.permissions.wiring import register_viewer_scope_version
 
     await register_viewer_scope_version(app_container.config_service(), logger)
+    from app.services.permissions.wiring import register_permission_epochs
+
+    await register_permission_epochs(app_container.config_service(), logger)
     from app.services.permissions.wiring import register_scope_generation
 
     await register_scope_generation(app_container.config_service(), logger)
@@ -467,6 +477,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.sandbox.artifact_cleanup import start_cleanup_task, stop_cleanup_task
 
     start_cleanup_task()
+
+    # Sandboxes and conversions a killed worker left behind; a live sibling worker's are kept by their owner marker.
+    try:
+        from app.services.janitor.temp_dirs import startup_temp_sweep
+
+        await startup_temp_sweep(app_container, logger)
+    except Exception as e:
+        logger.error(f"Temp sweep at startup failed: {e}", exc_info=True)
 
     # Admin alerts when code runs keep waiting for a sandbox; one worker of
     # the container evaluates, the others wait to take over.
@@ -673,7 +691,7 @@ class AuthenticateRequests:
             await authMiddleware(request)
         except HTTPException as exc:
             mark_request_failure(request, exc)
-            await JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})(scope, receive, send)
+            await JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)(scope, receive, send)
             return
         await self.app(scope, receive, send)
 
@@ -722,6 +740,9 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 
 # Include routes from routes.py
+# Edition routes first: some sit beside `/agent/{agent_id}` and must match before it.
+if query_extension_router is not None:
+    app.include_router(query_extension_router, prefix="/api/v1")
 app.include_router(search_router, prefix="/api/v1")
 app.include_router(knowledge_search_router, prefix="/api/v1")
 app.include_router(entity_tools_router, prefix="/api/v1")
@@ -733,6 +754,8 @@ app.include_router(skills_router, prefix="/api/v1/skills")
 app.include_router(toolsets_router)
 app.include_router(code_graph_router, prefix="/api/v1")
 app.include_router(graph_view_router, prefix="/api/v1")
+if data_explorer_enabled():  # not mounted at all while off: every route answers 404
+    app.include_router(data_explorer_router, prefix="/api/v1")
 # These routes call whatever provider URL the body names, so only admins may reach them.
 app.include_router(health_router, prefix="/api/v1", dependencies=[Depends(require_admin_caller)])
 # The in-process claimer of durable runs exists only with the agent harness switched on (ADR-OPS-06).

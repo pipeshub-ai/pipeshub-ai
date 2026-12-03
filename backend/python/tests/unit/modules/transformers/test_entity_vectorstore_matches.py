@@ -419,12 +419,13 @@ class TestDeletesNeedNoEmbeddings:
 
         service.delete_points.assert_not_called()
 
-    async def test_delete_entity_never_raises(self) -> None:
+    async def test_delete_entity_raises_when_the_store_is_down(self) -> None:
         service = MagicMock()
         service.collection_exists = AsyncMock(side_effect=RuntimeError("vector db down"))
         store = self._store(service)
 
-        await store.delete_entity("org-1", "record", "r1")
+        with pytest.raises(RuntimeError):
+            await store.delete_entity("org-1", "record", "r1")
 
     async def test_connector_and_org_deletes_do_not_initialise_embeddings(self) -> None:
         service = MagicMock()
@@ -704,6 +705,8 @@ async def test_comparing_names_reuses_the_query_vector_the_search_computed() -> 
     from app.utils.query_instruction import instruct_query
 
     store = EntityVectorStore.__new__(EntityVectorStore)
+
+    store._index_ensures, store._drops = {}, 0
     store._dense_embeddings = MagicMock()
     store._ensure_initialized = AsyncMock()
     store._query_vector_cache = OrderedDict({instruct_query(store._dense_embeddings, "acme"): ([1.0, 0.0], None)})

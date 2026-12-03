@@ -11,6 +11,7 @@ import {
 } from '../../../libs/utils/release-on-close';
 import {
   BadRequestError,
+  ConflictError,
   ForbiddenError,
   HttpError,
   InternalServerError,
@@ -80,6 +81,8 @@ import {
 import { FileBufferInfo, RejectedFileInfo } from '../../../libs/middlewares/file_processor/fp.interface';
 import { getFileExtension } from '../../../libs/utils/file-extension.util';
 import { scopedStorageServiceJwtGenerator } from '../../../libs/utils/createJwt';
+import { createUploadCleanup } from '../utils/upload-cleanup';
+import { storedServiceEndpoint } from '../../storage/utils/service-endpoint';
 const logger = Logger.getInstance({
   service: 'Knowledge Base Controller',
 });
@@ -960,6 +963,19 @@ const streamKbUpload = async (opts: {
       appConfig.scopedJwtSecret,
       userId,
     );
+    const cleanup = createUploadCleanup({
+      storageUrl: () =>
+        storedServiceEndpoint(
+          keyValueStoreService,
+          'storage',
+          appConfig.storage.endpoint,
+        ),
+      storageToken,
+      connectorBackend: appConfig.connectorBackend,
+      kbId,
+      headers: req.headers as Record<string, string>,
+      logger,
+    });
 
     // 1) Files the processor rejected up front (oversize / unsupported type).
     for (const rf of rejectedFiles) {
@@ -1023,6 +1039,7 @@ const streamKbUpload = async (opts: {
             keyValueStoreService,
             appConfig.storage,
             storageToken,
+            kbId,
           );
           return { placeholderResult, metadata };
         } catch (placeholderError: any) {
@@ -1065,6 +1082,7 @@ const streamKbUpload = async (opts: {
           userId: String(userId ?? ''),
           folderId,
         },
+        cleanup,
       );
       succeeded += counts.succeeded;
       failed += counts.failed;
@@ -1242,6 +1260,9 @@ export const uploadRecords =
     }
   };
 
+const STORED_FILE_MISSING_MESSAGE =
+  'The stored file for this record is missing. Delete this record and upload the file again.';
+
 export const updateRecord =
   (keyValueStoreService: KeyValueStoreService, appConfig: AppConfig) =>
   async (
@@ -1397,22 +1418,25 @@ export const updateRecord =
           });
 
           fileUploaded = true;
-        } catch (storageError: any) {
-          const is404 = storageError?.response?.status === 404;
-
-          if (is404) {
-            throw new InternalServerError(
-              `File storage document not found. The original file may have been deleted` +
-                `Please delete this record and re-upload the file.`,
+        } catch (storageError: unknown) {
+          const status = (
+            storageError as { response?: { status?: unknown } } | null
+          )?.response?.status;
+          if (status === 404) {
+            throw withCause(new ConflictError(STORED_FILE_MISSING_MESSAGE), {
+              status,
+            });
+          }
+          // Storage checked our scoped token, not the person's session: its 401 or 403 is our failure.
+          if (status === 401 || status === 403) {
+            throw withCause(
+              markClientSafe(
+                new InternalServerError(serverFailureMessage('save this file')),
+              ),
+              { status },
             );
           }
-
-          throw withCause(
-            markClientSafe(
-              new InternalServerError(serverFailureMessage('save this file')),
-            ),
-            storageError,
-          );
+          throw handleBackendError(storageError, 'save this file');
         }
       }
 

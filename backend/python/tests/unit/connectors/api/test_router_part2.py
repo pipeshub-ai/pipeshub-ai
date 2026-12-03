@@ -1450,17 +1450,17 @@ class TestCreateOrUpdateOAuthConfig:
         assert result is not None
         assert result != "nonexistent"
 
-    async def test_exception_returns_none(self):
+    async def test_a_failed_store_read_raises(self):
         from app.connectors.api.router import _create_or_update_oauth_config
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(side_effect=RuntimeError("db error"))
 
-        with patch(
+        with pytest.raises(RuntimeError), patch(
             "app.connectors.api.router._get_oauth_field_names_from_registry",
             return_value=["clientId"],
         ):
-            result = await _create_or_update_oauth_config(
+            await _create_or_update_oauth_config(
                 connector_type="GMAIL",
                 auth_config={},
                 instance_name="Test",
@@ -1470,8 +1470,6 @@ class TestCreateOrUpdateOAuthConfig:
                 config_service=config_service,
                 base_url="",
             )
-
-        assert result is None
 
 
 # ===========================================================================
@@ -2787,6 +2785,7 @@ class TestDeleteConnectorInstance:
         graph_provider = AsyncMock()
         graph_provider.batch_upsert_nodes = AsyncMock()
         graph_provider.check_connector_in_use = AsyncMock(return_value=[])
+        graph_provider.update_nodes_if = AsyncMock(return_value=["c1"])
         producer = req.app.container.messaging_producer
         producer.send_message = AsyncMock()
 
@@ -2832,6 +2831,7 @@ class TestDeleteConnectorInstance:
         graph_provider = AsyncMock()
         graph_provider.batch_upsert_nodes = AsyncMock()
         graph_provider.check_connector_in_use = AsyncMock(return_value=[])
+        graph_provider.update_nodes_if = AsyncMock(return_value=["c1"])
         req.app.container.messaging_producer.send_message = AsyncMock()
 
         with _patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock), \

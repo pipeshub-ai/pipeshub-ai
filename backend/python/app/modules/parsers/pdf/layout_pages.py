@@ -88,6 +88,33 @@ def _drop_unmapped_glyphs(regions: list[LayoutRegion]) -> list[LayoutRegion]:
     return kept
 
 
+def _layout_of(pdf_path: str) -> list[ParsedPageData]:
+    pages: list[ParsedPageData] = []
+    with pdfplumber.open(pdf_path) as pdf:
+        raster_cache = DocumentRasterCache(pdf_path, num_pages=len(pdf.pages))
+        model_rasters = DocumentRasterCache(
+            pdf_path, dpi=MODEL_DPI, num_pages=len(pdf.pages), window=MODEL_RASTER_WINDOW_PAGES
+        )
+        for page_index, page in enumerate(pdf.pages):
+            regions = _drop_unmapped_glyphs(
+                extract_layout_regions(
+                    page, pdf_path=pdf_path, raster_cache=raster_cache, model_raster_cache=model_rasters
+                )
+            )
+            # pdf.pages keeps every Page, and each caches its parsed chars and
+            # layout: ~5 MB a page until the PDF is closed.
+            page.close()
+            pages.append(
+                ParsedPageData(
+                    page_number=page_index + 1,
+                    width=float(page.width),
+                    height=float(page.height),
+                    regions=regions,
+                )
+            )
+    return pages
+
+
 def parse_pdf_layout(pdf_bytes: bytes) -> list[ParsedPageData]:
     _cap_cv2_threads()
     # The rasteriser reads the file by path.
@@ -97,33 +124,20 @@ def parse_pdf_layout(pdf_bytes: bytes) -> list[ParsedPageData]:
             tmp_path = tmp.name
             tmp.write(pdf_bytes)
             tmp.flush()
-        pages: list[ParsedPageData] = []
-        with pdfplumber.open(tmp_path) as pdf:
-            raster_cache = DocumentRasterCache(tmp_path, num_pages=len(pdf.pages))
-            model_rasters = DocumentRasterCache(
-                tmp_path, dpi=MODEL_DPI, num_pages=len(pdf.pages), window=MODEL_RASTER_WINDOW_PAGES
-            )
-            for page_index, page in enumerate(pdf.pages):
-                regions = _drop_unmapped_glyphs(
-                    extract_layout_regions(
-                        page, pdf_path=tmp_path, raster_cache=raster_cache, model_raster_cache=model_rasters
-                    )
-                )
-                # pdf.pages keeps every Page, and each caches its parsed chars and
-                # layout: ~5 MB a page until the PDF is closed.
-                page.close()
-                pages.append(
-                    ParsedPageData(
-                        page_number=page_index + 1,
-                        width=float(page.width),
-                        height=float(page.height),
-                        regions=regions,
-                    )
-                )
-        return pages
+        return _layout_of(tmp_path)
     finally:
         if tmp_path is not None:
             with contextlib.suppress(OSError):
                 os.unlink(tmp_path)
         # The worker outlives the parse: hand its pages, chars and rasters back.
+        _release_freed_memory()
+
+
+def parse_pdf_layout_file(pdf_path: str) -> list[ParsedPageData]:
+    """``parse_pdf_layout`` of a file that is already on disk (a record's spool file): the job carries the path, the
+    worker opens the file read-only and never writes or removes it."""
+    _cap_cv2_threads()
+    try:
+        return _layout_of(pdf_path)
+    finally:
         _release_freed_memory()

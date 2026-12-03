@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
+from app.utils.user_messages import DATABASE_UNREACHABLE
 
 
 # ---------------------------------------------------------------------------
@@ -157,13 +158,12 @@ class TestGetKnowledgeBase:
         assert result["success"] is False
         assert result["code"] == 404
 
-    async def test_exception_handled(self, kb_service):
+    async def test_a_failed_user_read_is_a_503(self, kb_service) -> None:
         kb_service.graph_provider.get_user_by_user_id = AsyncMock(
             side_effect=RuntimeError("db crash")
         )
         result = await kb_service.get_knowledge_base(kb_id="kb-1", user_id="user-1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 # ---------------------------------------------------------------------------
