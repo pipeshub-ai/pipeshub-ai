@@ -1576,7 +1576,7 @@
         "failed": "Failed to delete project",
         "filesDeleted": "Files uploaded to the project are permanently deleted.",
         "membersLoseAccess": "Everyone it's shared with loses access.",
-        "chatsKept": "Chats are kept, but are no longer part of a project."
+        "chatsDeleted": "Everyone's chats in the project are deleted too."
       },
       "roles": {
         "owner": "Owner",
@@ -2270,6 +2270,8 @@
         "removeUserThisOrg": "this organisation",
         "removeUserErases": "Their private chats, uploaded files, workspaces, code sandboxes and engine sign-ins are erased. This can't be undone.",
         "removeUserSharedChats": "Chats they shared with others are not erased. They move to an admin, so the people they were shared with keep them.",
+        "removeUserDeleteData": "Also delete their data",
+        "removeUserDeleteDataHint": "Knowledge bases, agents, templates, skills and projects only they could reach are deleted when the account is purged, instead of moving to you. Anything shared with others still moves to an admin.",
         "removeButton": "Remove",
         "cancelButton": "Cancel",
         "removeSuccess": "User removed successfully",
@@ -4358,6 +4360,12 @@
         "typePrompt": "Type {{token}} to confirm."
       },
       "fields": {
+        "demo": {
+          "fullTestCompany": {
+            "label": "Full test company",
+            "help": "Adds several hundred more records (engineering, sales, support and company work, and more people) to test the knowledge graph at volume. Syncing and indexing take several times longer."
+          }
+        },
         "web": {
           "url": {
             "label": "Start URL",
@@ -7581,21 +7589,21 @@
       },
       "people": {
         "title": "People",
-        "description": "Sample employees. Their names appear as the authors of the records; only two of them can sign in.",
+        "description": "Sample employees. Their names appear as the authors of the records; only some of them can sign in.",
         "canSignIn": "Can sign in"
       },
       "restricted": {
         "title": "Who can see what",
-        "description": "The person who added the Demo connector can read most of it, and Alice and Bob can read what their teams can. Nobody else in your organization can read any of it; showing the demo in your answers doesn't give access. Each record below is readable only by members of its group, so the same question gets a different answer depending on who asks.",
+        "description": "The person who added the Demo connector can read most of it, and each sample account can read what its team can. Nobody else in your organization can read any of it; showing the demo in your answers doesn't give access. Each record below is readable only by members of its group, so the same question gets a different answer depending on who asks.",
         "readers": "Can open these: {{names}}",
-        "noReaders": "Neither sample account can open these."
+        "noReaders": "None of the sample accounts can open these."
       },
       "questions": {
         "title": "Try asking"
       },
       "accounts": {
         "title": "Sample sign-in accounts",
-        "description": "Sign in as Alice or Bob in another browser to see the same question answered with different permissions.",
+        "description": "Sign in as one of these sample accounts in another browser to see the same question answered with different permissions.",
         "state": {
           "checking": "Checking…",
           "active": "Can sign in",
@@ -7605,7 +7613,7 @@
         },
         "password": "They use the starting password chosen when PipesHub was installed (PIPESHUB_DEMO_PASSWORD). PipesHub keeps only a scrambled form of it, so it can't be shown here.",
         "lostPassword": "If nobody has it, Forgot password won't help, because .example addresses can't receive email. Whoever runs the server can print a link to choose a new password by running this in the PipesHub container:",
-        "missing": "Sample accounts are only created at install, when PIPESHUB_DEMO_PERSONAS=1 is set. The demo works without them; you just can't sign in as Alice or Bob.",
+        "missing": "Sample accounts are only created at install, when PIPESHUB_DEMO_PERSONAS=1 is set. The demo works without them; you just can't sign in as the sample accounts.",
         "retry": "Try again"
       },
       "close": "Close"
@@ -7770,7 +7778,17 @@
     "preconditionFailed": "This changed since you opened it. Refresh and try again.",
     "unsupportedMediaType": "This type of file or content is not supported.",
     "notImplemented": "The server does not support this yet.",
-    "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin."
+    "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin.",
+    "stream": {
+      "sessionExpired": "Your session has expired. Sign in again to continue.",
+      "forbidden": "You don't have access to this. Ask a workspace admin if you need it.",
+      "offline": "Couldn't reach PipesHub. Check your internet connection, then try again.",
+      "interrupted": "The connection to PipesHub dropped before this finished. Please try again.",
+      "unavailable": "PipesHub is having trouble right now. Please try again in a minute.",
+      "chatInterrupted": "The answer was interrupted before it finished. Click Regenerate or send your message again.",
+      "chatUnavailable": "PipesHub couldn't answer right now. Please try again in a minute.",
+      "uploadStalled": "PipesHub stopped responding before this upload finished. Please upload these files again."
+    }
   },
   "errorToast": {
     "reconnecting": "Reconnecting…",

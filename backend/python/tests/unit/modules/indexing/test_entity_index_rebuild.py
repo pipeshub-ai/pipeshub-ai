@@ -54,6 +54,7 @@ CATEGORIES = CollectionNames.CATEGORIES.value
 DEPARTMENTS = CollectionNames.DEPARTMENTS.value
 SUB2 = CollectionNames.SUBCATEGORIES2.value
 USERS = CollectionNames.USERS.value
+PEOPLE = CollectionNames.PEOPLE.value
 
 FP = "openai:text-embedding-3-small:1536"
 MARKER = entity_index_marker(FP)
@@ -71,6 +72,7 @@ class FakeGraph:
         self.lookup_error: Exception | None = None
         self.page_calls: list[tuple[str, str, str | None, int]] = []
         self.updates: list[tuple[str, str, dict[str, Any]]] = []
+        self.lookups: list[tuple[str, list[str]]] = []
         # Organisations not listed are CRM accounts a connector knows.
         self.org_reach: dict[str, dict[str, Any]] = {}
 
@@ -132,11 +134,17 @@ class FakeGraph:
         return_fields: list[str] | None = None, transaction: str | None = None,
         *, raise_on_error: bool = False,
     ) -> list[dict]:
+        self.lookups.append((collection, list(return_fields or [])))
         if self.lookup_error:
             if raise_on_error:
                 raise self.lookup_error
             return []
-        nodes = self.nodes.get(collection, {})
+        nodes = dict(self.nodes.get(collection, {}))
+        # A connector's records are graph nodes too, as the record sweep reads them.
+        for (source, _), rows in self.sources.items():
+            if source == collection == RECORDS:
+                for row in rows:
+                    nodes.setdefault(row["_key"], row)
         return [dict(nodes[v], id=v) for v in field_values if v in nodes]
 
 
@@ -231,6 +239,7 @@ class FakeLock:
 def _rebuilder(
     graph: FakeGraph, store: FakeStore, lock: FakeLock | None = None, *,
     page_size: int = 2, sweep_points_per_tick: int = 100,
+    extra_swept_collections: dict[str, str] | None = None,
 ) -> EntityIndexRebuilder:
     return EntityIndexRebuilder(
         logger=logging.getLogger("entity-index-test"),
@@ -240,6 +249,7 @@ def _rebuilder(
         page_size=page_size,
         sweep_points_per_tick=sweep_points_per_tick,
         now_ms=lambda: NOW,
+        extra_swept_collections=extra_swept_collections or {},
     )
 
 
@@ -670,7 +680,7 @@ class TestTaxonomyPass:
         assert set(ENTITY_INDEX_TAXONOMY_SOURCES) == {
             CATEGORIES, DEPARTMENTS, CollectionNames.LANGUAGES.value,
             CollectionNames.SUBCATEGORIES1.value, SUB2,
-            CollectionNames.SUBCATEGORIES3.value, TOPICS, USERS, ORGS,
+            CollectionNames.SUBCATEGORIES3.value, TOPICS, USERS, PEOPLE, ORGS,
         }
 
     async def test_walks_each_collection_once_and_completes(self) -> None:
@@ -733,6 +743,23 @@ class TestTaxonomyPass:
         (written,) = store.written()
         assert written == EntityRecord.for_person("u1", "Ann Lee", "org-1", "c1", "g1")
         assert store.deletes == [("org-1", "person", ["u2"])]
+
+    async def test_outsiders_are_projected_as_people(self) -> None:
+        """A non-member record_people named is found by name as a member is,
+        through the records naming them; one no record names is not."""
+        from app.models.entities import EntityRecord
+
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: ORG_MARKER, EntityIndexState.PHASE: PEOPLE})
+        graph.sources[(PEOPLE, "org-1")] = [{"_key": "p1", "name": "Olu Ade"}, {"_key": "p2", "name": "Nobody"}]
+        graph.membership[("person", "p1")] = {"connectorIds": ["c1"], "recordGroupIds": ["g1"]}
+        await _rebuilder(graph, store).tick()
+        (written,) = store.written()
+        assert written == EntityRecord.for_person("p1", "Olu Ade", "org-1", "c1", "g1")
+        assert store.deletes == [("org-1", "person", ["p2"])]
+
+    def test_outsiders_rerun_the_org_pass(self) -> None:
+        assert ORG_PASS_VERSION >= 5  # 4 was CRM accounts as organisations
 
     async def test_accounts_are_projected_as_indexing_writes_them(self) -> None:
         from app.models.entities import EntityRecord
@@ -801,6 +828,7 @@ class TestSweep:
             GROUPS: {"g-live": {"orgId": "org-1"}, "g-other": {"orgId": "org-2"}},
             SUB2: {"s-live": {"orgId": "org-1"}},
             USERS: {"u-live": {"orgId": "org-1"}, "u-other": {"orgId": "org-2"}},
+            PEOPLE: {"p-live": {"orgId": "org-1"}, "p-other": {"orgId": "org-2"}},
             ORGS: {"o-live": {"parentOrgId": "org-1"}, "o-other": {"parentOrgId": "org-2"}},
         }
         store.points = [
@@ -813,6 +841,7 @@ class TestSweep:
             _point("subcategory", "s-live", "2"), _point("subcategory", "s-gone", "2"),
             _point("subcategory", "s-nolevel", None),
             _point("person", "u-live"), _point("person", "u-other"), _point("person", "u-gone"),
+            _point("person", "p-live"), _point("person", "p-other"),
             _point("organization", "o-live"), _point("organization", "o-other"), _point("organization", "o-gone"),
         ]
         assert await _rebuilder(graph, store).tick() == "sweep"
@@ -820,7 +849,7 @@ class TestSweep:
         assert sorted(store.deletes) == [
             ("org-1", "department", ["d-gone"]),
             ("org-1", "organization", ["o-gone", "o-other"]),
-            ("org-1", "person", ["u-gone", "u-other"]),
+            ("org-1", "person", ["p-other", "u-gone", "u-other"]),
             ("org-1", "record_group", ["g-gone", "g-other"]),
             ("org-1", "subcategory", ["s-gone"]),
             ("org-1", "topic", ["t-gone", "t-other"]),
@@ -829,13 +858,57 @@ class TestSweep:
         assert org[EntityIndexState.SWEPT_AT] == NOW
         assert org[EntityIndexState.SWEEP_OFFSET] is None
 
-    async def test_record_points_are_never_swept(self) -> None:
+    async def test_record_points_of_trashed_records_are_swept(self) -> None:
         graph, store = FakeGraph(), FakeStore()
         graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
-        await _rebuilder(graph, store).tick()
+        graph.nodes[RECORDS] = {
+            "a": {"orgId": "org-1", "isDeleted": False},
+            "b": {"orgId": "org-1", "isDeleted": True},
+            "d": {"orgId": "org-2", "isDeleted": False},
+        }
+        store.points = [_point("record", k) for k in ("a", "b", "c", "d")]
+        assert await _rebuilder(graph, store).tick() == "sweep"
         (call,) = store.page_calls
-        assert "record" not in call[1]
-        assert {"topic", "category", "subcategory", "language", "department", "record_group", "person", "organization"} <= set(call[1])
+        assert {"topic", "category", "subcategory", "language", "department", "record_group", "person",
+                "organization", "record"} <= set(call[1])
+        assert store.deletes == [("org-1", "record", ["b", "c", "d"])]
+
+    async def test_record_without_org_is_kept(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        graph.nodes[RECORDS] = {"a": {"orgId": None}}
+        store.points = [_point("record", "a")]
+        await _rebuilder(graph, store).tick()
+        assert store.deletes == []
+
+    async def test_stale_asks_records_for_is_deleted(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        graph.nodes = {RECORDS: {"a": {"orgId": "org-1"}}, TOPICS: {"t": {"orgId": "org-1"}}}
+        store.points = [_point("record", "a"), _point("topic", "t")]
+        await _rebuilder(graph, store).tick()
+        fields = dict(graph.lookups)
+        assert "isDeleted" in fields[RECORDS]
+        assert "isDeleted" not in fields[TOPICS]
+
+    async def test_edition_types_are_swept_against_their_collection(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        graph.nodes["knowledge"] = {"k-live": {"orgId": "org-1"}, "k-other": {"orgId": "org-2"}}
+        store.points = [_point("concept", "k-live"), _point("concept", "k-gone"), _point("concept", "k-other")]
+        await _rebuilder(graph, store, extra_swept_collections={"concept": "knowledge"}).tick()
+        (call,) = store.page_calls
+        assert "concept" in call[1]
+        assert store.deletes == [("org-1", "concept", ["k-gone", "k-other"])]
+
+    async def test_edition_sweep_defaults_to_the_edition_services_seam(self) -> None:
+        with patch("app.edition_services.entity_sweep_collections", return_value={"concept": "knowledge"}):
+            rebuilder = EntityIndexRebuilder(
+                logger=logging.getLogger("entity-index-test"), graph_provider=FakeGraph(),
+                store=FakeStore(), lock=FakeLock(),
+            )
+        assert "concept" in rebuilder._swept_types
+        assert rebuilder._swept_collections["concept"] == ("knowledge",)
 
     async def test_sweep_is_resumable_across_ticks(self) -> None:
         graph, store = FakeGraph(), FakeStore()
