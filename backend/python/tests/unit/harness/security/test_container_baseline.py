@@ -33,6 +33,8 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
            "docker-compose.egress-tunnels.yml", "docker-compose.secret-key-file.yml",
            # Main's opt-in PostgreSQL document store (#5274): install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-docstore.yml",
+           # The graph on PostgreSQL, layered after the document store: install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
+           "docker-compose.postgres-graph.yml",
            # Main's parsing split (PIPESHUB_ROLE=parsing): an operator layers it on an install, as the indexing docs say.
            "docker-compose.parsing.yml",
            # Main's PostgreSQL-only install (#5769) and its backups (#5837): install.sh runs them from

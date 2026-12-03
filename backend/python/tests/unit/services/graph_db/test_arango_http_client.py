@@ -1060,6 +1060,22 @@ class TestTransactionOperations:
             with pytest.raises(Exception, match="Failed to abort transaction"):
                 await client.abort_transaction("txn123")
 
+    @pytest.mark.asyncio
+    async def test_an_open_transaction_reports_what_it_may_write_until_it_ends(self, client: ArangoHTTPClient) -> None:
+        session = MagicMock()
+        session.post.side_effect = [MockResponse(201, json_data={"result": {"id": f"t{n}"}}) for n in (1, 2)]
+        session.put.return_value = MockResponse(200)
+        session.delete.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            await client.begin_transaction(["r"], ["entityRelations"], exclusive=["records"])
+            await client.begin_transaction([], ["apps"])
+            assert client.transaction_writes("t1") == {"entityRelations", "records"}
+            assert client.transaction_writes("t2") == {"apps"}
+            await client.commit_transaction("t1")
+            await client.abort_transaction("t2")
+        assert client.transaction_writes("t1") is None and client.transaction_writes("t2") is None
+        assert client.transaction_writes("begun-elsewhere") is None
+
 
 # ---------------------------------------------------------------------------
 # ensure_persistent_index

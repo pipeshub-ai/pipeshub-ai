@@ -1,4 +1,4 @@
-"""Run a synchronous call in a thread without losing it to a cancellation."""
+"""Run a synchronous call in a thread: kept to its end on a cancellation, or timed from when a thread starts it."""
 
 from __future__ import annotations
 
@@ -34,3 +34,28 @@ async def to_thread_settled(fn: Callable[[], _T]) -> _T:
 
 async def _in_thread(fn: Callable[[], _T]) -> _T:
     return await asyncio.to_thread(fn)
+
+
+async def to_thread_timed_from_start(fn: Callable[[], _T], timeout_s: float) -> _T:
+    """``asyncio.to_thread`` under a timeout that starts when a thread picks the call up.
+
+    The loop's default executor is shared by every ``to_thread`` in the process, so a call can wait there behind other
+    work; that wait is not the call's own time. ``TimeoutError`` once ``fn`` has run ``timeout_s`` (its thread runs on, as
+    with ``wait_for``). Cancelled while queued, the call is dropped before it starts; the caller's own deadline bounds that
+    wait.
+    """
+    loop = asyncio.get_running_loop()
+    async with asyncio.timeout(None) as budget:
+
+        def start_clock(deadline: float) -> None:
+            try:
+                budget.reschedule(deadline)
+            except RuntimeError:  # the caller left (cancelled) before the thread's start reached the loop
+                return
+
+        def run() -> _T:
+            # The deadline is taken in the thread: time the loop is too busy to hear of the start is run time too.
+            loop.call_soon_threadsafe(start_clock, loop.time() + timeout_s)
+            return fn()
+
+        return await asyncio.to_thread(run)

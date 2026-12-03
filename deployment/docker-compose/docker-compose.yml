@@ -126,8 +126,8 @@ services:
     # to 10 s, so its attempts are finished by about 31 s, except one whose
     # task does not unwind within the release or whose finishing write a
     # second cancel cuts short: that one stays counted, as after a crash): the
-    # process monitor waits up to 40 s for them before stopping Node, which then drains
-    # in-flight requests for up to 8 s before closing its stores. Indexing's
+    # process monitor waits up to 40 s for them before stopping Node, which then has
+    # up to 20 s to drain in-flight requests and close its stores. Indexing's
     # teardown after the release (up to about 10 s more) can use up the
     # connector's share of the wait.
     stop_grace_period: 60s
@@ -229,6 +229,8 @@ services:
       - CSP_FRAME_SRCS=${CSP_FRAME_SRCS:-}
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
+      - DATA_EXPLORER_ENABLED=${DATA_EXPLORER_ENABLED:-false}
+      - DATA_EXPLORER_SESSION_MAX_MINUTES=${DATA_EXPLORER_SESSION_MAX_MINUTES:-}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       # The security profile (ADR-OPS-07): true adopts the hardened defaults; unset keeps the behaviour of a release
       # without them. install.sh writes it.
@@ -610,6 +612,9 @@ services:
       # See docs/indexing-service.md.
       - EMBED_POINT_POLICY=${EMBED_POINT_POLICY:-A}
       - EMBED_SENTENCE_POINTS_PER_BLOCK=${EMBED_SENTENCE_POINTS_PER_BLOCK:-}
+      # Under A, a block with more sentences than this (default 256) has them packed
+      # into that many windows; no text is dropped.
+      - EMBED_SENTENCE_POINTS_CAP=${EMBED_SENTENCE_POINTS_CAP:-}
       # Vector storage layout, traffic and self-correction; empty means the built-in default
       # (docs/deployment/vector-storage-autotune.md, docs/indexing-service.md knob table).
       - VECTOR_STORAGE_PRESET=${VECTOR_STORAGE_PRESET:-}
@@ -634,6 +639,7 @@ services:
       - VECTOR_SLOW_CALL_SECONDS=${VECTOR_SLOW_CALL_SECONDS:-}
       - QDRANT_OVERSAMPLING=${QDRANT_OVERSAMPLING:-}
       - QDRANT_WAL_CAPACITY_MB=${QDRANT_WAL_CAPACITY_MB:-}
+      - QDRANT_DENSE_DATATYPE=${QDRANT_DENSE_DATATYPE:-}
       - EMBED_TABLE_ROWS_PER_POINT=${EMBED_TABLE_ROWS_PER_POINT:-5}
       - EMBED_MAX_TABLE_POINTS=${EMBED_MAX_TABLE_POINTS:-200}
       # Longest input of a hosted embedding model, in tokens (default 8191); the
@@ -775,6 +781,9 @@ services:
       - CODE_FILE_CLASSIFICATION=${CODE_FILE_CLASSIFICATION:-true}
 
       - VECTOR_COLLECTION_STRATEGY=${VECTOR_COLLECTION_STRATEGY:-single}
+
+      # Pushed repository mirrors, on the data volume so a recreated container keeps them (the home folder is not a volume).
+      - PIPESHUB_LOCAL_REPO_STORE=${PIPESHUB_LOCAL_REPO_STORE:-/data/pipeshub/local-repos}
 
     depends_on:
       qdrant:

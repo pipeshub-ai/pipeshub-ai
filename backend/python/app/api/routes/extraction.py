@@ -265,13 +265,16 @@ async def classify(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 content=ClassifyResponse(success=False, error=str(exc), usage=_usage_of(trace)).model_dump(),
             )
-        except Exception as exc:
+        except Exception:
             logger.exception(
                 "Unexpected error during classification for org '%s'", org_id
             )
+            # Not str(exc): exception text can quote document content (see extract_entities).
             return JSONResponse(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                content=ClassifyResponse(success=False, error=str(exc), usage=_usage_of(trace)).model_dump(),
+                content=ClassifyResponse(
+                    success=False, error="Unexpected error during classification", usage=_usage_of(trace)
+                ).model_dump(),
             )
 
         usage = trace.usage() if trace is not None else None
@@ -396,7 +399,8 @@ async def extract_entities(
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content=ExtractEntitiesResponse(
-                success=False, error=type(exc).__name__, usage=trace.usage() if trace is not None else None
+                success=False, error="Unexpected error during entity extraction",
+                usage=trace.usage() if trace is not None else None,
             ).model_dump(),
         )
     finally:

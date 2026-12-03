@@ -86,6 +86,10 @@ export const contentDocs = (): Record<string, unknown[]> => ({
       __v: 0,
     },
   ],
+  prompts: [
+    { _id: oid(), orgId: ORG_A, createdBy: USER_1, title: 'Weekly bugs', content: '  Explain List<String>\n', visibility: 'org', createdAt: new Date('2026-03-01T10:00:00.000Z'), updatedAt: new Date('2026-03-02T10:00:00.000Z') },
+    { _id: oid(), orgId: ORG_B, createdBy: USER_2, title: 'Mine', content: 'private text', visibility: 'private', createdAt: new Date('2026-03-01T10:00:00.000Z'), updatedAt: new Date('2026-03-01T10:00:00.000Z') },
+  ],
   projects: [
     {
       _id: oid(),

@@ -27,7 +27,7 @@ import type {
 } from './types';
 import type { Importable, ImportStats, NeutralDoc } from '../import';
 import { importNotificationDocs } from './pg-import';
-import { prepareNotification } from './dates';
+import { castDate, prepareNotification } from './dates';
 import { kernelTx } from '../pg';
 import type { Tx } from '../uow';
 
@@ -36,6 +36,17 @@ import type { Tx } from '../uow';
 const ID_LOCK = registerLockKey('notification_id', 7403);
 // Nor (assigned_to, dedupe_key) alone; a lock per key does the same for a second concurrent insert of a key
 const DEDUPE_LOCK = registerLockKey('notification_dedupe', 7404);
+
+// The table's CHECK sets (platform_data_0001), so a row is refused before the batch it is in
+const SEVERITIES = new Set(['info', 'warning', 'error', 'critical', 'success']);
+const STATUSES = new Set(['read', 'unread', 'archived']);
+const ORIGINS = new Set([
+  'Connector Service',
+  'Indexing Service',
+  'AI Service',
+  'External Service',
+]);
+const absent = (v: unknown): boolean => v === undefined || v === null;
 
 interface Row {
   id: string;
@@ -191,6 +202,27 @@ export class PgNotificationRepository
         refused: [],
       };
     });
+  }
+
+  invalidPaths(row: NewNotification): string[] {
+    const bad: string[] = [];
+    if (!oidOf(row.orgId)) bad.push('orgId');
+    if (typeof row.type !== 'string' || row.type === '') bad.push('type');
+    if (!oidOf(row.assignedTo)) bad.push('assignedTo');
+    if (!absent(row.deletedBy) && !oidOf(row.deletedBy)) bad.push('deletedBy');
+    const outside = (field: string, allowed: ReadonlySet<string>): void => {
+      const v = row[field];
+      if (!absent(v) && !allowed.has(v as string)) bad.push(field);
+    };
+    outside('severity', SEVERITIES);
+    outside('status', STATUSES);
+    outside('originService', ORIGINS);
+    try {
+      castDate(row.visibleAt, 'visibleAt');
+    } catch {
+      bad.push('visibleAt');
+    }
+    return bad;
   }
 
   async deleteByIds(orgId: string, ids: readonly string[]): Promise<number> {

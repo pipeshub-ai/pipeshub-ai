@@ -27,7 +27,7 @@ flowchart LR
 | `auth.py` | `authMiddleware`, `AuthRejected`, `require_scopes`, `require_service_token`, `deny_service_tokens`, `service_token_org`, `PRE_ORG_SERVICE_ROUTES` |
 | `token_policy.py` | Regular vs service tokens, `ACCEPTED_SERVICE_SCOPES` |
 | `caller_role.py` | `fetch_caller_role`: asks Node whether a token is still live and what role the caller has; `CallerRoleCache` |
-| `admin_gate.py` | `require_admin_caller`: a dependency that lets only org admins through |
+| `admin_gate.py` | `require_admin_caller`: a dependency that lets only org admins through; no answer from Node is the sign-in 503, as at sign-in |
 | `body_limit.py` | `BodyLimitMiddleware`: 413 for an oversized POST, PUT or PATCH body on an exact path |
 | `../../utils/route_template.py` | `route_template`: the route the line logs, shared with `MetricsMiddleware` |
 | `../../utils/logging_fields.py` | `bind_log_fields`, `LOG_FIELD_NAMES`: the ids that may be bound |
@@ -46,15 +46,15 @@ flowchart LR
 
 **The line logs the route template, never the raw path or query.** `route_template(scope)` gives `/api/v1/kb/{kb_id}`, or the route a request refused before routing would have reached, or `unmatched`. Do not add `scope["path"]`, the query or a header to the fields. Tested in `test_no_raw_path_query_or_email_is_logged`.
 
-**A crash before anything was sent is answered here, and the middleware returns.** The client gets 500 `{"detail": "Internal server error"}` (`_CRASH_BODY`) and the keep-alive connection stays open. Re-raising would let uvicorn close it. A stream that already started is re-raised. Tested in `test_a_crash_is_answered_by_the_middleware_which_returns_so_the_connection_stays_open`.
+**A crash before anything was sent is answered here, and the middleware returns.** The client gets 500 `{"detail": "Internal server error"}` (`_CRASH_BODY`) and the keep-alive connection stays open. A GET, HEAD or OPTIONS whose exception is an outage (`_outage`, the hand-over's test) gets 503 + `Retry-After: 5` instead, its line still `internal` at ERROR: a read can be sent again, a write may have partly landed. Tested in `test_a_read_that_let_an_outage_out_is_answered_503_and_still_logged_as_our_bug`. Re-raising would let uvicorn close it. A stream that already started is re-raised. Tested in `test_a_crash_is_answered_by_the_middleware_which_returns_so_the_connection_stays_open`.
 
 **Logging never breaks a request.** `_Request.log` suppresses any exception from writing the line. Tested in `test_a_logging_failure_never_breaks_the_request`.
 
-**Every auth refusal is an `AuthRejected` with a `reason`.** The client gets the same status, detail and headers as from an `HTTPException`; `reason` is never sent and goes on the line. A refusal is INFO; `_REASON_LEVEL` makes `org_mismatch` WARNING. A new reason goes in the list in docs/logging.md "HTTP requests (Python)" and gets a case in `test_auth_reasons.py`. The `detail` reaches the user through Node (root guide), so it is fixed wording.
+**Every auth refusal is an `AuthRejected` with a `reason`.** The client gets the same status, detail and headers as from an `HTTPException`; `reason` is never sent and goes on the line. A refusal is INFO; `_REASON_LEVEL` makes `org_mismatch` WARNING. A new reason goes in the list in docs/logging.md "HTTP requests (Python)" and gets a case in `test_auth_reasons.py`. The `detail` reaches the user through Node (root guide), so it is fixed wording. An exception the gate did not expect is the 500 `auth_error` (`_check_failed`, no `WWW-Authenticate`), never a 401: the check did not finish, so the token was never judged, and a 401 tells the client to drop a token that is fine. Its catch-all logs it once with `error_class.log_failure(logger, "auth.unexpected_error", e, error_class="internal", include_error_text=False)`, never with its text. What a client sends must not reach a catch-all: a non-ASCII `Authorization` header is the 401 `bad_scheme`, and `fetch_caller_role` drops a forwarded header value outside ASCII. A secret read that fails for a reason other than an outage is stamped `mark_error(e, hide_text=True)` before it becomes the 500 `auth_config`, so that line has no store text. Tested in `test_auth_catchall_log_once.py`.
 
 **Every route declares which tokens it admits.** `require_scopes`, `require_service_token` and `deny_service_tokens` tag the dependency with `AUTH_POLICY_ATTR`. `test_route_auth_policy.py` fails on a mounted route without one, and when the routes a service token reaches differ from `_SERVICE_TOKEN_ROUTES`. A service token is accepted at all only when its `scopes` claim holds one of `ACCEPTED_SERVICE_SCOPES`, because the same secret signs Node's single-purpose tokens.
 
-**A valid signature does not prove a session or an OAuth/PAT token is live.** `resolve_request_role` asks Node through `fetch_caller_role`: a refusal is 401, no answer is 503 `unconfirmed` with `Retry-After: 5`. Fail closed; never treat an unknown answer as valid. Session answers are reused for `SESSION_CHECK_CACHE_SECONDS` (default 30). Service tokens are not checked there. `fetch_caller_role` forwards only the `Authorization` and MCP relay headers, never cookies. Tested in `test_caller_role.py` and `test_auth_reasons.py`.
+**A valid signature does not prove a session or an OAuth/PAT token is live.** `resolve_request_role` asks Node through `fetch_caller_role`: a refusal is 401, no answer is 503 `unconfirmed` with `Retry-After: 5`. Fail closed; never treat an unknown answer as valid. Session answers are reused for `SESSION_CHECK_CACHE_SECONDS` (default 30). Service tokens are not checked there. `fetch_caller_role` forwards only the `Authorization` and MCP relay headers, never cookies, and only ASCII values (the HTTP client cannot encode the rest). Tested in `test_caller_role.py` and `test_auth_reasons.py`.
 
 **The org comes from the verified token, never from the request.** `_bind_org_context` binds the token's `orgId`. A service token without one is 401 except on `PRE_ORG_SERVICE_ROUTES`, which must match docs/org-context.md; `test_org_context_binding.py` pins both.
 
@@ -104,6 +104,7 @@ pytest tests/unit/test_query_main.py tests/unit/test_connectors_main.py tests/un
 | --- | --- |
 | `test_request_log.py` | One line, levels, marking, ids, crash answer, client leaves |
 | `test_auth_reasons.py` | Every refusal's status, detail, headers and `reason` |
+| `test_auth_catchall_log_once.py` | An unexpected error is the 500 `auth_error`, logged once, text-free; client input (malformed tokens, non-ASCII headers) never reaches a catch-all; a secret store's text stays off the `auth_config` line |
 | `test_auth.py`, `test_auth_real_tokens.py`, `test_token_policy.py` | Token classes and scopes |
 | `test_caller_role.py` | Node lookup, fail-closed, cache, forwarded headers |
 | `test_org_context_binding.py` | The org comes from the token; the pre-org allowlist |
