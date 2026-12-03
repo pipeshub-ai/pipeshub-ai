@@ -343,3 +343,81 @@ async def test_a_cancel_that_lands_while_the_file_is_written_still_purges_it() -
             await task
 
     blob.purge_document.assert_awaited_once_with("org-1", "doc-late")
+
+
+class _StoreThatCommitsLate:
+    """A store that holds a write it received and commits it later whatever its client does: cancelling the client's
+    call only stops the client waiting for the answer, as with a request already on the wire."""
+
+    def __init__(self, commit_after: float) -> None:
+        self.commit_after = commit_after
+        self.documents: set[str] = set()
+        self.received = asyncio.Event()
+        self.committed = asyncio.Event()
+
+    async def write(self, virtual_record_id: str) -> None:
+        answered = asyncio.get_running_loop().create_future()
+
+        def commit() -> None:
+            self.documents.add(virtual_record_id)
+            self.committed.set()
+            if not answered.done():
+                answered.set_result(None)
+
+        asyncio.get_running_loop().call_later(self.commit_after, commit)
+        self.received.set()
+        await answered
+
+    async def purge_virtual_record_documents(self, _org_id: str, virtual_record_id: str) -> None:
+        self.documents.discard(virtual_record_id)
+
+
+@pytest.mark.asyncio
+async def test_a_store_write_that_commits_after_the_deadline_and_the_purge_is_undone_once_it_lands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.api.routes import chatbot
+    from app.models.blocks import BlocksContainer
+    from app.modules.transformers import sink_orchestrator
+
+    monkeypatch.setattr(sink_orchestrator, "_LANDED_DEADLINE_S", 0.05)
+    store = _StoreThatCommitsLate(commit_after=0.4)
+
+    async def index(ctx: SimpleNamespace) -> None:
+        await sink_orchestrator._landed(store.write(ctx.record.virtual_record_id))
+
+    async def read(*_args: Any, **_kwargs: Any) -> BlocksContainer:  # noqa: ANN401
+        return BlocksContainer(blocks=[], block_groups=[])
+
+    blob = AsyncMock(
+        save_binary_to_storage=AsyncMock(return_value=("doc-1", None)),
+        purge_virtual_record_documents=store.purge_virtual_record_documents,
+    )
+    graph = AsyncMock()
+    graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+    req = _request(decks.text_deck(1), 999)
+    payload = await chatbot._parse_body(req, chatbot.AttachmentUploadRequest, "x")
+    with patch("app.api.routes.chatbot.BlobStorage", return_value=blob), patch(
+        "app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock()
+    ), patch(
+        "app.services.chat_attachments.presentations.parse_pool.submit_dedicated", read,
+    ), patch("app.api.routes.chatbot.write_attachment_graph", new_callable=AsyncMock), patch(
+        "app.api.routes.chatbot.SinkOrchestrator", return_value=MagicMock(index=index),
+    ), patch("app.api.routes.chatbot.convert_record_dict_to_record", return_value=MagicMock()), patch(
+        "app.api.routes.chatbot.TransformContext", lambda record, settings: SimpleNamespace(record=record),
+    ):
+        upload = asyncio.ensure_future(chatbot._upload_chat_attachments(req, payload, graph, AsyncMock()))
+        await asyncio.wait_for(store.received.wait(), 5)
+        upload.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(upload, 5)
+        rollbacks_before_the_commit = graph.delete_nodes_and_edges.await_count
+        assert not store.committed.is_set(), "the upload's own undo must not have waited for the late write"
+
+        await asyncio.wait_for(store.committed.wait(), 5)
+        await asyncio.wait_for(asyncio.gather(*getattr(chatbot, "_late_undos", set())), 5)
+        await _pump()
+
+    assert store.documents == set(), "the write that landed after the purge was left behind"
+    assert rollbacks_before_the_commit == 2
+    assert graph.delete_nodes_and_edges.await_count == 4  # undone once more, after the write landed
