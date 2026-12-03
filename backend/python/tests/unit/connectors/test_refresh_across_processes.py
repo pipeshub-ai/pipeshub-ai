@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import inspect
 import multiprocessing
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -17,7 +18,7 @@ import httpx
 import pytest
 
 from app.agents.mcp.models import OAuthTokens
-from tests.support.config_double import bridge_cas_class
+from app.config.configuration_service import NO_CHANGE
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -53,6 +54,19 @@ class _SharedConfig:
         self._writes.append(key)
         return True
 
+    async def update_config(self, key: str, mutate: Any, *, default: Any = None, **_: Any) -> bool:  # noqa: ANN401
+        # Atomic, as the store's compare-and-set: a read-then-write here lets both processes stamp a legacy credential.
+        with self._lock:
+            current = self._data.get(key)
+            updated = mutate(copy.deepcopy(current) if current is not None else default)
+            if inspect.isawaitable(updated):
+                updated = await updated
+            if updated is NO_CHANGE:
+                return True
+            self._data[key] = copy.deepcopy(updated)
+            self._writes.append(key)
+            return True
+
     async def create_config_if_absent(self, key: str, value: Any, *, ttl_seconds: int | None = None) -> bool:  # noqa: ANN401
         with self._lock:
             if key in self._data:
@@ -66,9 +80,6 @@ class _SharedConfig:
 
     async def list_keys_in_directory(self, prefix: str) -> list[str]:
         return [key for key in list(self._data.keys()) if key.startswith(prefix)]
-
-
-bridge_cas_class(_SharedConfig)  # update_config as the store's read-then-write, under the refresh lock
 
 
 class _World:
