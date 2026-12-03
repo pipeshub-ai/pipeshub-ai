@@ -2454,7 +2454,11 @@
         "deleteSuccess": "Gruppe gelöscht",
         "deleteError": "Gruppe konnte nicht gelöscht werden",
         "managePermissions": "Berechtigungen verwalten",
-        "deleteSystemTooltip": "Nur benutzerdefinierte Gruppen können gelöscht werden"
+        "deleteSystemTooltip": "Nur benutzerdefinierte Gruppen können gelöscht werden",
+        "deleteConfirmTitle": "Gruppe löschen?",
+        "deleteConfirmMessage": "„{{name}}“ wird gelöscht und ihre Mitglieder verlieren die Berechtigungen, die sie ihnen gibt. Das kann nicht rückgängig gemacht werden.",
+        "deleteConfirmButton": "Gruppe löschen",
+        "deleting": "Wird gelöscht…"
       },
       "create": {
         "title": "Gruppe erstellen",

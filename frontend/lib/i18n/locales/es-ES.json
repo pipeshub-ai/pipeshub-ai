@@ -2508,7 +2508,11 @@
         "deleteError": "Error al eliminar el grupo",
         "managePermissions": "Gestionar permisos",
         "deleteSystemTooltip": "Solo se pueden eliminar los grupos personalizados",
-        "deleteSuccess": "Grupo eliminado"
+        "deleteSuccess": "Grupo eliminado",
+        "deleteConfirmTitle": "¿Eliminar grupo?",
+        "deleteConfirmMessage": "Se eliminará «{{name}}» y sus miembros perderán los permisos que les otorga. Esta acción no se puede deshacer.",
+        "deleteConfirmButton": "Eliminar grupo",
+        "deleting": "Eliminando…"
       },
       "create": {
         "accessComingSoon": "Permisos de acceso próximamente",
