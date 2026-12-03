@@ -525,7 +525,8 @@ class TestTheRequestLogOfA503:
         assert_text_free([end], *SENTINELS)
 
     async def test_an_arango_strict_read_that_failed_names_no_graph_key(self, caplog: pytest.LogCaptureFixture) -> None:
-        """The real client's own GraphQueryError ("Could not read records/<key>: …") is raised after its record."""
+        """The real client's own GraphUnavailableError ("Could not read records/<key>: …", a GraphQueryError for a server
+        that cannot serve now) is raised after its record."""
         import logging
 
         from app.services.graph_db.arango.arango_http_client import ArangoHTTPClient
@@ -549,7 +550,7 @@ class TestTheRequestLogOfA503:
         graph.get_document = get_document
         status, end = await _request_end(_helper_app(HELPERS["get_document_or_503"](graph)), caplog)
         assert status == 503
-        assert log_record_fields(end)["cause_type"] == "GraphQueryError"
+        assert log_record_fields(end)["cause_type"] == "GraphUnavailableError"
         assert_text_free([end], GRAPH_KEY)
 
     async def test_the_503_keeps_its_cause_and_headers(self) -> None:
