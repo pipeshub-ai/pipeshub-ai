@@ -219,6 +219,7 @@ the auth middleware bound.
 | Event | Level | Fields |
 | --- | --- | --- |
 | `http.request.end` | INFO; DEBUG for a `/health*` answer below 400; INFO for a 4xx (WARNING for `reason=org_mismatch`); WARNING for a 5xx answered without an exception; an unhandled exception: ERROR with its stack (`internal`); an `HTTPException` of 500 or more that was raised: its class's level; WARNING at most, with no second stack, for an exception already logged; INFO with `error_class=cancelled reason=client_disconnect` when the client left before the answer was complete (see "When the client leaves" below) | `method`, `route`, `status`, `duration_ms`, `client_ip`, `outcome`, `error_class` (4xx, 5xx), `reason`, and for an exception the `log_failure` fields plus `cause_type` |
+| `auth.unexpected_error` | ERROR (`internal`) | the `log_failure` fields without `error_message`; the stack with each exception as `Type: <message omitted>`. Written by the auth gate's catch-alls (`auth.py`), which answer the 401 `auth_error` |
 
 - `route` is the template (`/api/v1/kb/{kb_id}`), the same one `MetricsMiddleware` uses (`app/utils/route_template.py`); a request
   refused before routing gets the route it would have reached. `unmatched` when no route matches. The raw path and the query
@@ -255,7 +256,10 @@ the auth middleware bound.
   session is routine; `org_mismatch` (a service token naming another org) is WARNING. Alert on `reason`, not on the level.
   A store or service the check needs that could not answer (`error_class.retry_later`) is not a refusal: the gate answers the
   user-lookup 503 (`Retry-After: 5`, no `reason`, class `unavailable` or `timeout`, no `error_message`); a secret that
-  cannot be read for another reason is `auth_config` (500).
+  cannot be read for another reason is `auth_config` (500), logged without the store's text (its cause is stamped
+  `hide_text`). `auth_error` is an exception the gate did not expect: it is logged once where it is caught, as
+  `auth.unexpected_error` (ERROR, `internal`, no `error_message`, the stack without messages), and the request's line
+  stays the INFO refusal.
 - Code that turns a failure into a response itself (the auth middleware's 401, a route that answers a 200 after a dependency
   failed) hands it over with `mark_request_failure(request, exc=None, /, *, error_class=None, reason=None,
   include_error_text=True)`. The line then logs it as a failure whatever the status: a 2xx or 3xx and a 5xx at the class's
@@ -343,6 +347,11 @@ the auth middleware bound.
   org edge is put back when the graph answers. Where it did not (ArangoDB removes a connector's edges before its node), the
   instance is missing from the connector list but still holds its name: `DELETE /api/v1/connectors/<connector_id>` with the
   logged id starts its removal. The request's failure is on its own line.
+  The same event, without `step`, is a connector or OAuth app route's catch-all (`op=create`, `auth_config`, `filters_sync`,
+  `config`, `rename`, `toggle`, `oauth_app_create`, `oauth_app_update`, `oauth_app_delete`, with `connector_id` or
+  `connector_type`/`config_id`): `unavailable` (or `timeout` for a store that timed out) at WARNING for a store outage, and
+  the request answers 503, except an `op=config` save that signs the connector out or tried to write an OAuth app, which answers
+  500 (a retry would skip the sign-out); `internal` at ERROR for a bug; never the store's error text.
 
 ## Connector sync runs
 
@@ -500,6 +509,9 @@ Levels and outcome:
   owns its state), `superseded` (another run took the state over; the run's result was not recorded). INFO.
 - Handed back without an attempt counted: `skipped`, `retry`; `reason=requeued` is WARNING (waiting on capacity), or the level the
   hand-back asks for (a paused stage job that wakes into the same outage is DEBUG), `contended` INFO.
+- Put back in line until its source's rate limit resets (a content fetch answered 429 with `Retry-After`): `skipped`, `ack`,
+  `reason=rate_limited`, INFO; DEBUG for a record of a connector its source paused, which is not fetched at all (the pause itself
+  is one INFO line when it starts, and one with the count once the worker next sees it has ended).
 - A failure that will be retried: `failure`, `retry`, at WARNING, or ERROR for `internal`/`misconfigured`.
 - Dead-lettered: `reason=terminal` (the content: a corrupt, password-protected or unsupported file) at the class's level, WARNING for
   a user's file; `attempts_exhausted`, `backstop` (handed back too many times) and `unfinished_attempts` (a crash loop) are ERROR:
@@ -1292,6 +1304,11 @@ error middleware's `http.request.error` is the one failure line, at its class's 
 `bad_request`, a key-value store outage ERROR `internal` with one stack), and the access line records the request. A failure
 Node wraps keeps what caused it as the error's `cause`: the AI model registry unreachable (503), a container reload that
 failed, unreadable Slack bot settings (a `JSON.parse` failure reads `response was not valid JSON`, never the stored text).
+
+- **A save that lost every compare-and-set attempt.** The Slack bot, custom system prompt, web search settings and AI models
+  saves answer 409 (`CompareAndSetExhaustedError`), but the `http.request.error` line is ERROR `conflict`, not WARNING: real
+  contention rarely wins every attempt, a stuck store does. The error's metadata has `setting` (`slack_bot`, `system_prompt`,
+  `web_search`, `ai_models`) and `attempts`, never a value.
 
 - **AI model health check.** A model the AI service's health check refuses, when it is added or updated, is answered with the
   reason for the admin's dialog and one WARNING `ai_model.health_check.failed` with `status` (the check's), `model_type` and

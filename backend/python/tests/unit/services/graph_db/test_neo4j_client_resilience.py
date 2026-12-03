@@ -16,11 +16,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from neo4j.exceptions import ClientError, ServiceUnavailable
 
+from app.exceptions.graph_db_exceptions import Neo4jUnavailableError
+from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.services.graph_db.neo4j.neo4j_client import (
     DEFAULT_LIVENESS_CHECK_TIMEOUT,
     DEFAULT_MAX_CONNECTION_LIFETIME,
     Neo4jClient,
+    describe_neo4j_error,
 )
+from app.services.messaging.error_classifier import (
+    MessageErrorClassifier,
+    MessageErrorType,
+)
+from tests.support.raised import raised_from
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -380,9 +388,10 @@ class TestReconnect:
             await client.execute_query("RETURN 1")  # two failures, verify fails, rebuilt, success
             assert len(built) == 2
             built[1].verify_connectivity = AsyncMock(side_effect=ServiceUnavailable("gone again"))
-            with pytest.raises(RuntimeError, match="not rebuilding"):
+            with pytest.raises(Neo4jUnavailableError, match="not rebuilding") as raised:
                 await client.execute_query("RETURN 1")
 
+        assert isinstance(raised.value.__cause__, ServiceUnavailable)
         assert len(built) == 2, "a second rebuild inside the cooldown must not happen"
 
     @pytest.mark.asyncio
@@ -701,3 +710,61 @@ class TestServerTimeoutInASession:
             await client.execute_query("RETURN 1", txn_id=txn, timeout=2.5)
 
         assert driver.sessions[-1].transactions[0].ran == ["RETURN 1"]
+
+
+class TestAServerThatStaysDownIsATypedOutage:
+    """What the client raises once Neo4j cannot be reached is ``Neo4jUnavailableError``: still a RuntimeError for every
+    caller that catches one, and an outage the indexer retries when the processor's catch-all wraps it."""
+
+    @staticmethod
+    def _retried(error: BaseException) -> bool:
+        wrapped = raised_from(DocumentProcessingError("Failed to process document"), error)
+        return MessageErrorClassifier.classify_by_exception(wrapped) == MessageErrorType.TRANSIENT
+
+    @pytest.mark.asyncio
+    async def test_a_rebuild_that_cannot_reach_the_server(self, ensure_db) -> None:
+        outcomes: list = [ServiceUnavailable("a"), ServiceUnavailable("b")]
+        built: list = []
+
+        def factory(*a, **kw) -> MagicMock:
+            built.append(_driver(outcomes, reachable=not built))  # the first driver connects; the rebuilt one cannot
+            return built[-1]
+
+        with patch("app.services.graph_db.neo4j.neo4j_client.AsyncGraphDatabase.driver", side_effect=factory):
+            client = _client()
+            await client.connect()
+            built[0].verify_connectivity = AsyncMock(side_effect=ServiceUnavailable("gone"))
+            with pytest.raises(Neo4jUnavailableError, match="Neo4j reconnection failed") as raised:
+                await client.execute_query("RETURN 1")
+
+        assert isinstance(raised.value, RuntimeError) and isinstance(raised.value.__cause__, ServiceUnavailable)
+        assert self._retried(raised.value)
+
+    @pytest.mark.asyncio
+    async def test_a_lost_driver_that_cannot_reconnect(self, ensure_db) -> None:
+        with patch("app.services.graph_db.neo4j.neo4j_client.AsyncGraphDatabase.driver",
+                   side_effect=lambda *a, **kw: _driver([], reachable=False)):
+            client = _client()
+            with pytest.raises(Neo4jUnavailableError, match="Neo4j reconnection failed") as raised:
+                await client._rebuild_driver_if_unreachable(ServiceUnavailable("down"))
+
+        assert isinstance(raised.value.__cause__, ServiceUnavailable)
+        assert self._retried(raised.value)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("call", ["execute_query", "begin_transaction"])
+    async def test_no_driver_at_all(self, ensure_db, call: str) -> None:
+        with patch("app.services.graph_db.neo4j.neo4j_client.AsyncGraphDatabase.driver",
+                   side_effect=lambda *a, **kw: _driver([], reachable=False)):
+            client = _client()
+            with pytest.raises(Neo4jUnavailableError, match="Neo4j driver not connected") as raised:
+                if call == "execute_query":
+                    await client.execute_query("RETURN 1")
+                else:
+                    await client.begin_transaction(read=[], write=["records"])
+
+        assert self._retried(raised.value)
+
+    def test_it_is_logged_as_unavailable_with_its_text(self) -> None:
+        assert describe_neo4j_error(Neo4jUnavailableError("Neo4j driver not connected")) == (None, "unavailable", {}, False)
+        assert describe_neo4j_error(RuntimeError("Neo4j something else"))[1] == "internal"

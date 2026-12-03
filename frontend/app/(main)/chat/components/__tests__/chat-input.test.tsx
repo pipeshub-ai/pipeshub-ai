@@ -22,7 +22,7 @@ const speech = vi.hoisted(() => ({
   toggle: vi.fn(),
   stop: vi.fn(),
   resetTranscript: vi.fn(),
-  onError: null as null | ((error: string, refusal?: string) => void),
+  onError: null as null | ((error: string, refusal?: string, cause?: unknown) => void),
 }));
 const device = vi.hoisted(() => ({ isMobile: false }));
 const steering = vi.hoisted(() => ({ steerRunningTask: vi.fn() }));
@@ -67,7 +67,7 @@ vi.mock('@/chat/streaming', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-chat-speech-recognition', () => ({
-  useChatSpeechRecognition: (opts: { onError?: (error: string, refusal?: string) => void }) => {
+  useChatSpeechRecognition: (opts: { onError?: (error: string, refusal?: string, cause?: unknown) => void }) => {
     speech.onError = opts.onError ?? null;
     return {
       ...speech.state,
@@ -196,6 +196,7 @@ import { useToastStore } from '@/lib/store/toast-store';
 import { useCommandCatalog } from '@/chat/commands';
 import { useWorkspaceHeads } from '@/chat/builtin-results';
 import { chatSlots, useAuthStore } from '@/config';
+import { HINT_INTERVAL_MS } from '@/chat/hooks/use-rotating-hint';
 import { DRAFT_SAVE_DEBOUNCE_MS } from '@/chat/hooks/use-composer-draft';
 import { loadDraft, saveDraft } from '@/chat/utils/composer-draft';
 import { allowChatDraftWrites, discardAllChatDrafts } from '@/lib/storage/chat-drafts';
@@ -1953,6 +1954,125 @@ describe('ChatInput — connectors and collections', () => {
   });
 });
 
+describe('ChatInput — rotating hints', () => {
+  const shown = () => document.querySelector('.chat-placeholder-shimmer')?.textContent ?? null;
+  const next = () =>
+    act(() => {
+      vi.advanceTimersByTime(HINT_INTERVAL_MS);
+    });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    org.value = { org: { shortName: 'Acme' }, logoUrl: null };
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('teaches @ for sources and / for commands, one at a time, then starts over', async () => {
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    expect(shown()).toBe('Ask or search anything on Acme...');
+    next();
+    expect(shown()).toBe('Type @ to search a collection or app');
+    next();
+    expect(shown()).toBe('Type / to see commands');
+    next();
+    expect(shown()).toBe('Ask or search anything on Acme...');
+  });
+
+  it('keeps the box named by its placeholder while the hint changes', async () => {
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    next();
+    expect(screen.getByRole('textbox', { name: 'Ask or search anything on Acme...' })).toBeTruthy();
+    // Assistive tech hears every hint, the drawn one being hidden from it.
+    const box = screen.getByRole('textbox', { name: 'Ask or search anything on Acme...' });
+    const described = document.getElementById(box.getAttribute('aria-describedby') ?? '');
+    expect(described?.textContent).toBe('Type @ to search a collection or app. Type / to see commands');
+    expect(document.querySelector('.chat-placeholder-shimmer')?.className).toContain('chat-placeholder-rise');
+  });
+
+  it('describes no hint while a message is edited, where neither @ nor / opens a menu', async () => {
+    const store = useChatStore.getState();
+    const slotId = store.createSlot('conv-1');
+    store.updateSlot(slotId, { isInitialized: true });
+    store.setActiveSlot(slotId);
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    expect(screen.getByRole('textbox').getAttribute('aria-describedby')).toBeTruthy();
+    act(() => {
+      useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' });
+    });
+    expect(screen.getByRole('textbox').getAttribute('aria-describedby')).toBeNull();
+  });
+
+  it('has no / hint while the org has no commands', async () => {
+    useFeatureFlagsStore.setState({ agentHarness: null });
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    next();
+    expect(shown()).toBe('Type @ to search a collection or app');
+    next();
+    expect(shown()).toBe('Ask or search anything on Acme...');
+  });
+
+  it('stops while the box holds text, and starts again from the placeholder once it is empty', async () => {
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    next();
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: 'hello' } });
+    expect(shown()).toBe(null);
+    next();
+    fireEvent.change(box, { target: { value: '' } });
+    expect(shown()).toBe('Ask or search anything on Acme...');
+    next();
+    expect(shown()).toBe('Type @ to search a collection or app');
+  });
+
+  it('has no @ hint where @ does not name sources (an agent chat)', async () => {
+    renderInput({ useWorkspacePlaceholder: true, isAgentChat: true, agentId: 'agent-1' });
+    await act(async () => {});
+    expect(shown()).toBe('Ask anything...');
+    next();
+    expect(shown()).toBe('Type / to see commands');
+  });
+
+  it("adds an edition's hints after the sources hint, or shows only them", async () => {
+    const plain = chatSlots.useComposerInput;
+    const input = vi.spyOn(chatSlots, 'useComposerInput');
+    input.mockImplementation((opts) => ({ ...plain(opts), hints: { list: ['Type @ to ask one of your agents'] } }));
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    next();
+    expect(shown()).toBe('Type @ to search a collection or app');
+    next();
+    expect(shown()).toBe('Type @ to ask one of your agents');
+    next();
+    expect(shown()).toBe('Type / to see commands');
+    cleanup();
+
+    input.mockImplementation((opts) => ({ ...plain(opts), hints: { list: ['Type @ to notify a teammate'], only: true } }));
+    renderInput({ useWorkspacePlaceholder: true, placeholder: 'Message the chat, or @PipesHub to ask' });
+    await act(async () => {});
+    expect(shown()).toBe('Message the chat, or @PipesHub to ask');
+    next();
+    expect(shown()).toBe('Type @ to notify a teammate');
+    next();
+    expect(shown()).toBe('Message the chat, or @PipesHub to ask');
+  });
+
+  it('never moves in a composer that does not ask for the hints (a widget, a page box)', async () => {
+    renderInput();
+    await act(async () => {});
+    next();
+    next();
+    expect(shown()).toBe('Ask anything...');
+  });
+});
+
 describe('ChatInput — placeholder', () => {
   const field = (text: string) => screen.getByPlaceholderText(text) as HTMLTextAreaElement;
 
@@ -2239,6 +2359,40 @@ describe('ChatInput — model, voice and search view', () => {
     act(() => speech.onError?.('Request failed', 'This request is not allowed right now. Ask your admin.'));
 
     expect(toastTitles()).toEqual(['This request is not allowed right now. Ask your admin.']);
+  });
+
+  it("says why dictation failed, in the server's words", () => {
+    renderInput();
+    const failure = { type: 'SERVER_ERROR', statusCode: 400, message: 'The audio format is not supported by the speech model.' };
+
+    act(() => speech.onError?.('transcription-failed', undefined, failure));
+
+    expect(toastTitles()).toEqual(['The audio format is not supported by the speech model.']);
+  });
+
+  it('says dictation failed in our own words when the server text is technical', () => {
+    renderInput();
+    const failure = { type: 'SERVER_ERROR', statusCode: 500, message: 'Request failed with status code 500' };
+
+    act(() => speech.onError?.('transcription-failed', undefined, failure));
+
+    expect(toastTitles()).toEqual(["Couldn't turn your speech into text. Please try again."]);
+  });
+
+  it('says when a recording is too long to transcribe', () => {
+    renderInput();
+
+    act(() => speech.onError?.('audio-too-large'));
+
+    expect(toastTitles()).toEqual(['The recording is too long to transcribe. Record a shorter message.']);
+  });
+
+  it('says when voice input stopped for any other reason', () => {
+    renderInput();
+
+    act(() => speech.onError?.('recording-error'));
+
+    expect(toastTitles()).toEqual(['Voice input stopped because of an error. Please try again.']);
   });
 
   it('explains why voice input is off when no speech model is set up', () => {

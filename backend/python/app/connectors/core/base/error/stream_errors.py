@@ -54,6 +54,21 @@ _DEFAULT_CONNECTOR = "the source"
 SOURCE_REFUSAL_HEADER = "X-Source-Refusal"
 _REFUSAL = {SOURCE_REFUSAL_HEADER: "1"}
 
+# On a 429 with Retry-After: the wait holds for every record of the connector (the
+# connector's own hourly or daily pool is spent), not for this record alone, so the
+# indexer stops asking for the connector's records until then. A fixed value, never
+# upstream text.
+SOURCE_PAUSED_SCOPE_HEADER = "X-Source-Paused-Scope"
+SOURCE_PAUSED_SCOPE_CONNECTOR = "connector"
+
+
+def mark_connector_paused(exc: HTTPException) -> HTTPException:
+    """Mark a 429 that carries Retry-After as a pause of the whole connector; any other answer is left as it is."""
+    headers = exc.headers or {}
+    if exc.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value and "Retry-After" in headers:
+        exc.headers = {**headers, SOURCE_PAUSED_SCOPE_HEADER: SOURCE_PAUSED_SCOPE_CONNECTOR}
+    return exc
+
 # Not in HttpStatusCode; a source-side 408 is a timeout like 504.
 _REQUEST_TIMEOUT = 408
 _MAX_HTTP_STATUS = 599

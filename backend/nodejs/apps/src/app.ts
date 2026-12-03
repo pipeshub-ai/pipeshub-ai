@@ -15,12 +15,17 @@ import { Container } from 'inversify';
 import { Logger } from './libs/services/logger.service';
 import { useRateLimitCache } from './libs/middlewares/shared-rate-limit-store';
 import { ICacheService } from './libs/services/cache/cacheService.interface';
+import { ensureSessionClock } from './libs/utils/session-clock';
 import { createHealthRouter } from './modules/tokens_manager/routes/health.routes';
 import { HttpDrain, trackRequests } from './libs/services/http-drain';
 import { ConfigService } from './modules/tokens_manager/services/cm.service';
 import { createCodeGraphRouter } from './modules/enterprise_search/routes/code-graph.routes';
 import { createLocalReposRouter } from './modules/local_repos/routes/local_repos.routes';
 import { createGraphViewRouter } from './modules/enterprise_search/routes/graph-view.routes';
+import {
+  createDataExplorerRouter,
+  dataExplorerEnabled,
+} from './modules/data_explorer/routes/data-explorer.routes';
 import { ErrorMiddleware } from './libs/middlewares/error.middleware';
 import { OAuthTokenService } from './modules/oauth_provider/services/oauth_token.service';
 import { registerOAuthTokenService } from './libs/services/oauth-token-service.provider';
@@ -98,6 +103,7 @@ import {
   createOAuthAppsRouter,
   editionBoot,
   conversationEdition,
+  dataExplorerAccess,
   dynamicClientOrg,
   harnessEdition,
   orgLifecycleHook,
@@ -985,6 +991,16 @@ export class Application {
     // the graph explorer's reads: expand and revalidate (permission-aware, never cached)
     this.app.use('/api/v1/graph', createGraphViewRouter(this.esAgentContainer));
 
+    // the data explorer: mounted only when the operator turned it on (DATA_EXPLORER_ENABLED); off, every route answers 404
+    if (dataExplorerEnabled()) {
+      this.app.use(
+        '/api/v1/data-explorer',
+        createDataExplorerRouter(this.esAgentContainer, {
+          access: dataExplorerAccess,
+        }),
+      );
+    }
+
     // enterprise search connectors routes — pass the crawling container
     // whole so the route factory can resolve any crawling-side service it
     // needs (currently the scheduler).
@@ -1245,6 +1261,9 @@ export class Application {
 
   async start(): Promise<void> {
     try {
+      // Sessions are timed by the document store's clock: read its offset before the first request can start one. If it
+      // cannot be read yet, the server still starts; starting or ending a session answers 503 until a read succeeds.
+      await ensureSessionClock().catch(() => undefined);
       await new Promise<void>((resolve, reject) => {
         // listen reports a bind failure (port in use, address not available) as an 'error' event, not a throw.
         const onError = (error: Error): void => {

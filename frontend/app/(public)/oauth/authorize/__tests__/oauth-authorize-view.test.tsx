@@ -50,6 +50,8 @@ const t = (key: string, opts?: Record<string, string>) => {
     : key;
 };
 vi.mock('react-i18next', () => ({
+  // lib/i18n (reached through lib/api) registers itself with this plugin.
+  initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({ t }),
 }));
 

@@ -37,7 +37,7 @@ USER_CLAIMS = {"userId": "u1", "orgId": "o1", "role": "member"}
 def _token(claims: dict, secret: str = JWT_SECRET, ttl_seconds: int = 600) -> str:
     """Signed when the test runs: a token made at collection expires if a long CI job reaches this file late."""
     now = int(time.time())
-    return jwt.encode({"iat": now, "exp": now + ttl_seconds, **claims}, secret, "HS256")
+    return jwt.encode({"iat": now, "sst": now * 1000, "exp": now + ttl_seconds, **claims}, secret, "HS256")
 
 
 class _Config:
@@ -145,6 +145,7 @@ async def test_an_unexpected_validation_error_is_auth_error() -> None:
     exc = await _refusal(f"Bearer {_token(USER_CLAIMS)}", keys="not-a-mapping")
 
     _same_as_main(exc, 401, "Could not validate credentials", BEARER, "auth_error")
+    assert isinstance(exc.__cause__, AttributeError)
 
 
 @pytest.mark.parametrize("outage", [ConnectionError("kv down"), TimeoutError("kv slow")], ids=["refused", "timeout"])
@@ -171,10 +172,12 @@ def _assert_database_unreachable(exc: HTTPException, outage: Exception) -> None:
 
 
 async def test_an_unexpected_middleware_error_is_auth_error() -> None:
-    with patch("app.api.middlewares.auth.resolve_request_role", new_callable=AsyncMock, side_effect=RuntimeError("bug")):
+    bug = RuntimeError("bug")
+    with patch("app.api.middlewares.auth.resolve_request_role", new_callable=AsyncMock, side_effect=bug):
         exc = await _refusal(f"Bearer {_token(USER_CLAIMS)}")
 
     _same_as_main(exc, 401, "Not authenticated", BEARER, "auth_error")
+    assert exc.__cause__ is bug
 
 
 def _with_user(user: object) -> Request:

@@ -1,4 +1,5 @@
 import { Address } from '../../../libs/utils/address.utils';
+import { attachOrgRemovalHooks } from '../../../libs/utils/session-end-hooks';
 import { generateUniqueSlug } from '../../../libs/repositories/slug/mongo';
 import mongoose, { Document, Schema, Model } from 'mongoose';
 
@@ -101,6 +102,8 @@ orgSchema.pre<IOrg>('save', async function () {
     this.slug = await generateUniqueSlug('Org');
   }
 });
+
+attachOrgRemovalHooks(orgSchema);
 
 export const Org: Model<IOrg> =
   (mongoose.models['org'] as Model<IOrg>) ||

@@ -356,6 +356,7 @@
       "enterPipeshub": "Entrar a Pipeshub",
       "finishing": "Finalizando…",
       "finishFailed": "No se pudo completar la configuración. Comprueba tu conexión e inténtalo de nuevo.",
+      "finishFailedTitle": "No se pudo terminar la configuración",
       "saveLlmFirst": "Guarda el paso de modelo de IA primero para continuar"
     },
     "save": "Guardar",
@@ -443,6 +444,7 @@
     "emptyShared": "Aún no se ha compartido nada contigo",
     "emptySharedHint": "Los artefactos que tus compañeros compartan contigo aparecerán aquí.",
     "notAvailable": "Este artefacto ya no está disponible",
+    "openFailed": "No se pudo abrir este artefacto",
     "deleteTitle": "¿Eliminar artefacto?",
     "deleteConfirmMessage": "«{{name}}» y todas sus versiones se eliminarán de forma permanente. Los chats que lo muestran lo marcarán como no disponible.",
     "deleteSuccess": "«{{name}}» eliminado",
@@ -718,6 +720,7 @@
       "body": "No se pudo mostrar esta parte de la página. Inténtalo de nuevo o vuelve al chat.",
       "retry": "Reintentar",
       "goToChat": "Ir al chat",
+      "reference": "Referencia: {{digest}}",
       "notFoundTitle": "Página no encontrada",
       "notFoundBody": "Esta página no existe o se ha movido."
     },
@@ -996,11 +999,18 @@
     "askAnything": "Pregunta lo que quieras...",
     "askOrSearchWorkspace": "Pregunta o busca lo que quieras en {{workspace}}...",
     "askAboutPaste": "Pregunta sobre el contenido pegado...",
+    "hints": {
+      "sources": "Escribe @ para buscar en una colección o app",
+      "commands": "Escribe / para ver los comandos"
+    },
     "sendMessage": "Enviar mensaje",
     "quick": "Rápido",
     "listening": "Escuchando...",
     "voiceInputNotSupported": "La entrada de voz no es compatible con este navegador",
     "voiceError": "No se pudo acceder al micrófono",
+    "voiceTranscriptionFailed": "No se pudo convertir tu voz en texto. Inténtalo de nuevo.",
+    "voiceTooLong": "La grabación es demasiado larga para transcribirla. Graba un mensaje más corto.",
+    "voiceFailed": "La entrada de voz se detuvo por un error. Inténtalo de nuevo.",
     "noModelsAvailable": "Aún no hay modelos de IA configurados",
     "modelUnavailableGroup": "No disponible: tu organización solo permite este modelo a algunos grupos",
     "failedToLoadModels": "No se pudieron cargar los modelos de IA",
@@ -1432,7 +1442,8 @@
         "instructionsPlaceholder": "Instrucciones que el asistente debe seguir siempre en este proyecto (opcional)",
         "create": "Crear proyecto",
         "creating": "Creando…",
-        "nameRequired": "El nombre es obligatorio"
+        "nameRequired": "El nombre es obligatorio",
+        "createFailed": "No se pudo crear el proyecto. Inténtalo de nuevo."
       },
       "workspace": {
         "failedToLoad": "Error al cargar este proyecto",
@@ -1450,6 +1461,7 @@
         "uploading": "Subiendo…",
         "noFiles": "Aún no hay archivos",
         "removeFile": "Eliminar archivo",
+        "removeFileFailed": "No se pudo quitar el archivo",
         "connectorsTitle": "Conectores",
         "connectorsSubtitle": "Los chats de este proyecto buscan solo en estos conectores.",
         "noConnectorsAvailable": "Aún no hay conectores para añadir.",
@@ -2462,7 +2474,10 @@
         "resendSuccess_many": "Invitación reenviada a {{count}} usuarios",
         "resendPartialError_many": "No se han podido reenviar las invitaciones a {{count}} usuarios",
         "cancelSuccess_many": "{{count}} invitaciones canceladas",
-        "cancelPartialError_many": "No se han podido cancelar {{count}} invitaciones"
+        "cancelPartialError_many": "No se han podido cancelar {{count}} invitaciones",
+        "andMore_one": "y {{count}} más",
+        "andMore_many": "y {{count}} más",
+        "andMore_other": "y {{count}} más"
       },
       "inviteDisabledSmtp": "SMTP no está configurado. Configure el correo electrónico antes de invitar usuarios.",
       "bulkLabel": "Usuarios"
@@ -2793,6 +2808,8 @@
         "deleting": "Eliminando...",
         "edit": "Editar equipo",
         "remove": "Eliminar",
+        "removeAria": "Quitar a {{name}}",
+        "undoRemoveAria": "Deshacer la eliminación de {{name}}",
         "save": "Guardar cambios",
         "saveError": "Error al actualizar el equipo",
         "saveSuccess": "¡Equipo actualizado!",
@@ -3476,7 +3493,10 @@
       "assistantChat": "Chat con el asistente",
       "agents": "Agentes",
       "showMore": "Mostrar más",
-      "moreAgents": "Más agentes"
+      "moreAgents": "Más agentes",
+      "loadListError": "No se pudieron cargar los chats archivados.",
+      "loadConversationError": "No se pudo cargar este chat.",
+      "searchError": "No se pudieron buscar los chats archivados."
     },
     "general": {
       "subtitle": "Your company general information",
@@ -3687,8 +3707,7 @@
       "loadError": "No se pudo cargar la configuración de acceso MCP. Recarga la página para volver a intentarlo.",
       "toasts": {
         "saveSuccess": "Configuración de acceso MCP guardada",
-        "saveError": "No se pudo guardar la configuración de acceso MCP",
-        "saveErrorDescription": "Comprueba tu conexión e inténtalo de nuevo."
+        "saveError": "No se pudo guardar la configuración de acceso MCP"
       },
       "status": {
         "on": "Activado · {{offered}} de {{total}} herramientas ofrecidas",
@@ -3747,7 +3766,6 @@
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
         "saveError": "Failed updating labs settings",
-        "saveErrorDescription": "Some issue has occurred",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
       },
@@ -3895,6 +3913,7 @@
         "syncStartedLongDescription": "This may take a few minutes. You'll be notified when it's done.",
         "syncError": "Failed to start sync",
         "refreshInstancesError": "No se pudieron actualizar las instancias del conector",
+        "connectorListsName": "Lista de conectores",
         "configLoadError": "Failed to load connector configuration",
         "createError": "Failed to create connector",
         "createSuccess": "Instancia del conector «{{name}}» creada correctamente",
@@ -3906,7 +3925,11 @@
         "syncTurnedOn": "La sincronización de {{name}} está activada",
         "syncTurnedOff": "La sincronización de {{name}} está desactivada",
         "syncToggleFailed": "No se pudo cambiar la sincronización de {{name}}",
-        "syncToggleFailedDescription": "Inténtalo de nuevo. Si sigue fallando, revisa la configuración del conector."
+        "syncToggleFailedDescription": "Inténtalo de nuevo. Si sigue fallando, revisa la configuración del conector.",
+        "fullSyncError": "No se ha podido iniciar la sincronización completa",
+        "stopSyncError": "No se ha podido detener la sincronización",
+        "reindexFailedError": "No se han podido reindexar los registros fallidos",
+        "manualIndexError": "No se ha podido iniciar la indexación manual"
       },
       "tabs": {
         "authenticate": "Autenticar",
@@ -4045,7 +4068,8 @@
         "oauthAppNameHelperPersonal": "Solo tú puedes ver y usar esta aplicación OAuth. Puedes volver a elegirla para tus otros conectores de este tipo.",
         "oauthAppYours": "{{name}} · Suya",
         "oauthAppNameRequired": "Introduce un nombre para la nueva app OAuth.",
-        "oauthAppChangeReauthWarning": "Cambiar la aplicación OAuth o sus credenciales obligará a volver a autenticar el conector."
+        "oauthAppChangeReauthWarning": "Cambiar la aplicación OAuth o sus credenciales obligará a volver a autenticar el conector.",
+        "oauthAppsLoadError": "No se han podido cargar las aplicaciones OAuth de este conector."
       },
       "docSection": {
         "title": "Guías de configuración",
@@ -4519,7 +4543,7 @@
       },
       "teamVisibilityDialog": {
         "title": "Todos en tu organización verán estos datos",
-        "noPermissions": "En la Community Edition, el conector {{name}} no aplica permisos. Todo lo que sincroniza un conector de equipo lo puede buscar cualquier persona de tu organización.",
+        "noPermissions": "El conector {{name}} no aplica permisos. Todo lo que sincroniza un conector de equipo lo puede buscar cualquier persona de tu organización.",
         "usePersonal": "Si solo necesitas estos datos para ti, configúralo como conector personal. Usa un conector de equipo solo para datos que toda la organización pueda leer.",
         "teamOnly": "{{name}} solo está disponible como conector de equipo. Conéctalo solo a datos que toda la organización pueda leer y dale credenciales que no puedan leer nada más.",
         "cancel": "Cancelar",
@@ -5159,8 +5183,7 @@
         "deletedDescription": "{{name}} has been removed.",
         "deleteError": "Failed to delete bot",
         "updateError": "Failed to update bot",
-        "createError": "Failed to create bot",
-        "credentialsError": "Please check your credentials and try again."
+        "createError": "Failed to create bot"
       },
       "configPanel": {
         "title": "Bot configuration",
@@ -5323,8 +5346,7 @@
         "saved": "Prompt saved",
         "savedDescription": "The system prompt has been updated",
         "discarded": "Discarded changes",
-        "discardedDescription": "Your edits have been reverted",
-        "saveErrorDescription": "Failed to save prompt"
+        "discardedDescription": "Your edits have been reverted"
       },
       "heading": "Custom system prompt",
       "systemPrompt": "System prompt",
@@ -5372,7 +5394,11 @@
         "saved": "Web search settings saved",
         "savedDescription": "Your changes have been applied successfully.",
         "oneProviderOnly": "Only one web search provider can be active at a time",
-        "settingError": "Failed to update setting"
+        "settingError": "Failed to update setting",
+        "setDefaultError": "No se pudo establecer el proveedor predeterminado",
+        "deleteError": "No se pudo eliminar el proveedor",
+        "saveProviderError": "No se pudo guardar el proveedor.",
+        "configureFirst": "Configura primero {{provider}}"
       },
       "disabledReasons": {
         "notConfigured": "Configure this provider first before enabling it.",
@@ -5457,7 +5483,9 @@
         "validate": "Validate",
         "validSuccess": "{{email}} is valid. Please proceed to receive the verification link.",
         "sending": "Sending…",
-        "sendVerification": "Send verification link"
+        "sendVerification": "Send verification link",
+        "mailFailed": "No se pudo enviar el enlace de verificación a {{email}}. Inténtalo de nuevo en unos minutos.",
+        "sendError": "No se pudo enviar el enlace de verificación. Inténtalo de nuevo."
       },
       "changePassword": {
         "title": "Change password",
@@ -5964,6 +5992,7 @@
         "toggleError": "No se ha podido actualizar la disponibilidad de la skill",
         "deleted": "Skill \"{{name}}\" eliminada",
         "deleteError": "No se ha podido eliminar la skill",
+        "deleteInUse": "Está asignada a: {{names}}. Elimínela de nuevo para desasignarla de ellos, o márquela como obsoleta.",
         "imported": "Skill \"{{name}}\" importada",
         "importError": "No se ha podido importar la skill",
         "resourceAdded": "Recurso añadido",
@@ -6745,6 +6774,7 @@
     "nodeAppGroupSubtitle": "{{count}} aplicaciones",
     "dismiss": "Descartar",
     "saveFailed": "Error al guardar",
+    "resourcesLoadFailed": "No se pudieron cargar los modelos, habilidades y herramientas del editor.",
     "deleteAgentFailed": "No se pudo eliminar el agente",
     "svcAcctEnableFailed": "No se pudo activar el modo de agente de servicio.",
     "svcAcctNameRequired": "Introduzca un nombre de agente antes de activar el modo de agente de servicio.",
@@ -7745,6 +7775,11 @@
     "busyIn_other": "PipesHub está ocupado en este momento. Inténtalo de nuevo en {{count}} segundos.",
     "serverError": "Se produjo un error en el servidor. Inténtalo de nuevo más tarde.",
     "unexpected": "Se produjo un error inesperado.",
+    "paymentRequired": "Esto requiere un cambio en tu plan o en la facturación. Pide ayuda al administrador de tu espacio de trabajo.",
+    "gone": "Esto ya no está disponible.",
+    "preconditionFailed": "Esto ha cambiado desde que lo abriste. Actualiza e inténtalo de nuevo.",
+    "unsupportedMediaType": "Este tipo de archivo o contenido no es compatible.",
+    "notImplemented": "El servidor aún no admite esta acción.",
     "uploadFailed": "La subida no se completó. Inténtalo de nuevo y, si sigue fallando, contacta con tu administrador."
   },
   "errorToast": {
@@ -7870,7 +7905,8 @@
     "peopleCanSee_many": "{{count}} de personas pueden ver este chat",
     "peopleCanSee_other": "{{count}} personas pueden ver este chat",
     "loadingPeople": "Cargando personas…",
-    "membersLoadError": "No pudimos cargar quién tiene acceso. Cierra e inténtalo de nuevo."
+    "membersLoadFailed": "No se pudo cargar quién tiene acceso.",
+    "membersRetry": "Reintentar"
   },
   "demoData": {
     "badge": {
@@ -10898,5 +10934,168 @@
     "deniedTitle": "No se vinculó nada",
     "deniedLine": "El enlace está cancelado. Puedes cerrar esta página.",
     "otherOrg": "Este enlace es de otra organización. Inicia sesión con la cuenta de PipesHub de la organización cuyo bot de Slack lo envió."
+  },
+  "dataExplorer": {
+    "title": "Explorador de datos",
+    "readOnly": "Solo lectura",
+    "clear": "Vaciar la vista",
+    "dismiss": "Cerrar",
+    "gate": {
+      "offTitle": "El explorador de datos está desactivado",
+      "offBody": "Quien opera el servidor puede activarlo con DATA_EXPLORER_ENABLED. Permite a los administradores de la organización revisar los datos guardados de su propia organización.",
+      "adminTitle": "Solo administradores",
+      "adminBody": "El explorador de datos muestra todos los registros guardados de la organización, por eso solo pueden abrirlo sus administradores."
+    },
+    "session": {
+      "subtitle": "Revisa el grafo guardado de tu organización: colecciones, nodos y las aristas entre ellos.",
+      "expired": "Tu sesión del explorador terminó. Inicia otra para seguir.",
+      "refused": "El servidor no aceptó la sesión del explorador. Inicia otra.",
+      "ended": "Terminaste la sesión del explorador.",
+      "reasonLabel": "¿Por qué lo consultas?",
+      "lengthLabel": "Duración de la sesión",
+      "minutes": "{{n}} min",
+      "start": "Iniciar sesión",
+      "startFailed": "No se pudo iniciar la sesión. Inténtalo de nuevo.",
+      "notice": "Cada sesión y cada lectura se registran en el registro de auditoría con tu nombre y el motivo elegido. Los secretos se ocultan y aquí no se puede cambiar ningún dato.",
+      "timerHint": "Tiempo restante de esta sesión del explorador",
+      "end": "Terminar sesión"
+    },
+    "reasons": {
+      "debugging": "Depuración",
+      "debuggingHint": "Algo no va bien en el producto",
+      "incident": "Incidente",
+      "incidentHint": "Una caída o un problema de datos que se está atendiendo",
+      "support": "Soporte",
+      "supportHint": "Responder una pregunta de alguien de la organización",
+      "development": "Desarrollo",
+      "developmentHint": "Crear o probar una función"
+    },
+    "sidebar": {
+      "title": "Colecciones",
+      "refresh": "Actualizar recuentos",
+      "filter": "Filtrar colecciones",
+      "nodes": "Colecciones de nodos",
+      "edges": "Colecciones de aristas",
+      "none": "Ninguna",
+      "openHint": "Cargar una muestra de {{name}}"
+    },
+    "query": {
+      "collection": "Colección",
+      "field": "Campo",
+      "op": "Comparación",
+      "ops": {
+        "eq": "es igual a",
+        "prefix": "empieza por",
+        "contains": "contiene"
+      },
+      "value": "Valor (vacío carga una muestra)",
+      "search": "Buscar",
+      "sample": "Cargar muestra",
+      "history": "Búsquedas recientes",
+      "loadMore": "Cargar más",
+      "filterToggle": "Filtro por campo",
+      "fieldsDeclared": "Campos",
+      "fieldsSeen": "Vistos en nodos cargados",
+      "fieldOther": "Otro campo…",
+      "pickField": "Elegir de la lista"
+    },
+    "views": {
+      "graph": "Grafo",
+      "table": "Tabla",
+      "raw": "Sin procesar"
+    },
+    "errors": {
+      "session": "Tu sesión del explorador terminó.",
+      "refused": "Ya no tienes acceso al explorador de datos.",
+      "off": "El explorador de datos se desactivó en este servidor.",
+      "notFound": "No hay ningún nodo con ese id en esta colección.",
+      "tooSlow": "La lectura tardó demasiado. Acótala con un filtro.",
+      "rateLimited": "Demasiadas lecturas en un minuto. Espera un momento y vuelve a intentarlo.",
+      "unavailable": "El almacén no respondió. No se cambió nada; inténtalo de nuevo.",
+      "invalid": "La solicitud no era válida. Vacía la vista y busca de nuevo.",
+      "full": "La vista tiene el máximo de nodos que puede dibujar (50.000). Oculta nodos o vacía la vista para cargar más."
+    },
+    "inspector": {
+      "empty": "Haz clic en un nodo para ver sus propiedades. Haz doble clic para cargar sus vecinos.",
+      "group": "Grupo",
+      "missing": "No existe",
+      "close": "Cerrar",
+      "groupBody": "Se dibujan {{loaded}} de {{total}} vecinos por {{edge}}. Cárgalos página a página.",
+      "loadMore": "Cargar la página siguiente",
+      "expandAll": "Expandir todo",
+      "focus": "Centrar",
+      "hide": "Ocultar",
+      "edges": "Aristas",
+      "noEdges": "Este nodo no tiene aristas.",
+      "out": "Salientes",
+      "in": "Entrantes",
+      "expand": "Expandir",
+      "properties": "Propiedades",
+      "noProps": "No hay propiedades guardadas.",
+      "copied": "Copiado",
+      "copyId": "Copiar id",
+      "redacted": "oculto",
+      "pending": "Aún sin dibujar",
+      "pendingCount": "{{loaded}} de {{total}} cargados",
+      "edgeBadge": "Relación",
+      "from": "Desde",
+      "to": "Hasta"
+    },
+    "table": {
+      "collection": "Colección",
+      "label": "Etiqueta",
+      "key": "Clave",
+      "edge": "Arista",
+      "from": "Desde",
+      "to": "Hasta",
+      "nodes": "Nodos",
+      "edges": "Aristas",
+      "rows": "{{n}} filas",
+      "empty": "Todavía no hay nada en la vista."
+    },
+    "raw": {
+      "empty": "Todavía no hay respuesta.",
+      "cut": "{{n}} caracteres más no se muestran",
+      "copy": "Copiar JSON"
+    },
+    "canvas": {
+      "label": "Grafo de {{nodes}} nodos y {{edges}} aristas",
+      "emptyTitle": "Empieza por una colección",
+      "emptyBody": "Elige una colección a la izquierda o busca un nodo por un campo. Haz doble clic en un nodo para expandirlo.",
+      "zoomIn": "Acercar",
+      "zoomOut": "Alejar",
+      "fit": "Ajustar a la pantalla",
+      "relayout": "Volver a distribuir",
+      "counts": "Nodos: {{nodes}} · aristas: {{edges}}",
+      "large": "Vista grande",
+      "largeHint": "Las aristas y etiquetas se ocultan mientras mueves un grafo grande, para que vaya fluido.",
+      "keys": {
+        "title": "Atajos",
+        "expand": "expandir",
+        "hide": "ocultar",
+        "fit": "ajustar a la pantalla",
+        "clear": "quitar la selección",
+        "find": "buscar en la vista",
+        "panels": "ocultar o mostrar los paneles laterales"
+      },
+      "noWebglTitle": "Este navegador no puede dibujar el grafo",
+      "noWebglBody": "Dibujar un grafo grande con fluidez requiere WebGL 2, que este navegador o equipo no ofrece (sin aceleración gráfica). Todo lo demás funciona: la tabla muestra los mismos nodos y aristas.",
+      "openTable": "Abrir la tabla",
+      "inView": "aristas en la vista: {{n}}"
+    },
+    "find": {
+      "placeholder": "Buscar en la vista",
+      "count": "{{at}} de {{total}}",
+      "none": "Sin coincidencias",
+      "previous": "Coincidencia anterior",
+      "next": "Siguiente coincidencia",
+      "clear": "Borrar"
+    },
+    "panels": {
+      "hideCollections": "Ocultar colecciones",
+      "showCollections": "Mostrar colecciones",
+      "hideDetails": "Ocultar detalles",
+      "showDetails": "Mostrar detalles"
+    }
   }
 }
