@@ -175,6 +175,7 @@
         "backend/python/tests/unit/harness/test_r47polish_fu1_unread_count.py",
         "backend/python/tests/unit/harness/test_r35_slack_lane.py",
         "backend/python/tests/unit/harness/test_r47journey_journeys.py",
+        "backend/python/tests/unit/harness/test_journey_org_rule_card.py",
         "backend/python/tests/unit/harness/test_r50jfix_journeys.py",
         "backend/python/tests/unit/harness/test_stack_signin.py",
         "backend/nodejs/apps/tests/modules/agent-harness/r34fix-attachment-limits.test.ts",
@@ -822,6 +823,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/admission-quota-ledger*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/org-contention.mongo.itest.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/agent-access.http.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/agent-not-visible-404.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/next-run-readmission.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/inline-claim-hint.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/harness-rollout.test.ts",
@@ -3071,7 +3073,8 @@
         "backend/nodejs/apps/tests/modules/agent-harness/ctl5-harness-brings-features.test.ts",
         "backend/python/tests/unit/deployment/test_process_monitor_harness_switch.py",
         "frontend/app/components/harness-gate/__tests__/harness-off.test.tsx",
-        "backend/nodejs/apps/tests/modules/agent-harness/harness-switch.test.ts"
+        "backend/nodejs/apps/tests/modules/agent-harness/harness-switch.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/agent-not-visible-404.test.ts"
       ]
     },
     {

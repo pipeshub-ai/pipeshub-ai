@@ -27,6 +27,7 @@ import {
   NotFoundError,
   BadRequestError,
   ForbiddenError,
+  ConflictError,
 } from '../../../libs/errors/http.errors';
 import { ADMIN_ACCESS_REQUIRED_MESSAGE } from '../../user_management/services/user-admin.service';
 import { getUserRepository } from '../../../libs/repositories/user';
@@ -847,9 +848,12 @@ export class OAuthAppService {
     }
     // Deleted only once its tokens are gone: a deleted app cannot be found again to retry.
     await this.setStatusAndRevokeTokens(orgId, found, OAuthAppStatus.REVOKED);
+    // A deleted app authenticates nobody, so its secret is not kept until the purge.
     const app = await repo.updateOwned(orgId, found.createdBy, appId, {
       isDeleted: true,
       deletedBy: userId,
+      deletedAt: Date.now(),
+      clientSecretEncrypted: '',
     });
     if (!app) {
       throw new NotFoundError('OAuth app not found');
@@ -911,7 +915,7 @@ export class OAuthAppService {
     }
 
     if (app.status === OAuthAppStatus.SUSPENDED) {
-      throw new BadRequestError('OAuth app is already suspended');
+      throw new ConflictError('OAuth app is already suspended');
     }
 
     const updated = await this.setStatusAndRevokeTokens(
@@ -978,7 +982,7 @@ export class OAuthAppService {
     }
 
     if (app.status === OAuthAppStatus.ACTIVE) {
-      throw new BadRequestError('OAuth app is already active');
+      throw new ConflictError('OAuth app is already active');
     }
 
     const updated = await repo.updateOwned(orgId, app.createdBy, appId, {
@@ -1009,6 +1013,10 @@ export class OAuthAppService {
       throw new InvalidClientError('client_secret is required');
     }
     const app = await this.getAppByClientId(clientId);
+    // A public client, or a deleted app whose secret was cleared, has none to match.
+    if (!app.clientSecretEncrypted) {
+      throw new InvalidClientError('Invalid client credentials');
+    }
 
     const storedSecret = this.encryptionService.decrypt(
       app.clientSecretEncrypted,

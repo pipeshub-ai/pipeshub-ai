@@ -36,6 +36,9 @@ class FakeRepo implements AgentCallRepository {
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
       .slice(0, limit)
   }
+  async deleteForUser(): Promise<number> {
+    return 0
+  }
 }
 
 describe('GET /api/v1/agent-activity', () => {
