@@ -3544,11 +3544,22 @@ def service_agent(stack: Any, journeys: list[Json]) -> Iterator[None]:
         SERVICE_AGENT.clear()
         try:
             if key:
-                stack.api.request("DELETE", f"/api/v1/agents/{key}")
+                cleaned(stack, f"/api/v1/agents/{key}", "the service agent")
         finally:
             # A failed agent delete must not leave the run's service account in the test organization.
             if account:
-                stack.api.request("DELETE", f"{SERVICE_ACCOUNTS}/{account}")
+                cleaned(stack, f"{SERVICE_ACCOUNTS}/{account}", "the service account")
+
+
+def cleaned(stack: Any, path: str, what: str) -> bool:
+    """Deletes what a run made, and says so when it stays: ``Api.request`` answers an HTTP error instead of raising,
+    and a cleanup raises nothing of its own, so the run's real failure is never hidden behind it. Gone already is
+    cleaned (404)."""
+    answer = stack.api.request("DELETE", path)
+    if answer.status < 300 or answer.status == 404:
+        return True
+    print(f"journeys: cleanup left {what} behind: DELETE {path} -> {answer.status}", file=sys.stderr)
+    return False
 
 
 def share_collection(stack: Any, kb_id: str, user_id: str, wait_s: float = 60) -> None:

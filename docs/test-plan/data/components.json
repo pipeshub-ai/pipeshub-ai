@@ -175,6 +175,7 @@
         "backend/python/tests/unit/harness/test_r47polish_fu1_unread_count.py",
         "backend/python/tests/unit/harness/test_r35_slack_lane.py",
         "backend/python/tests/unit/harness/test_r47journey_journeys.py",
+        "backend/python/tests/unit/harness/test_journeys_service_agent_cleanup.py",
         "backend/python/tests/unit/harness/test_r50jfix_journeys.py",
         "backend/python/tests/unit/harness/test_stack_signin.py",
         "backend/nodejs/apps/tests/modules/agent-harness/r34fix-attachment-limits.test.ts",
