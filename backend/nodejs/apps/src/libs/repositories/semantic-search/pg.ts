@@ -187,7 +187,7 @@ export class PgSemanticSearchRepository
     viewerId: string,
     id: string,
     opts: {
-      archived?: boolean;
+      archived?: boolean | 'any';
       populateCitations?: boolean;
       query?: SearchQuery;
     } = {},

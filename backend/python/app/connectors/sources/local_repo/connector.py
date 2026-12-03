@@ -28,6 +28,7 @@ from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME, R
 
 @(
     ConnectorBuilder(LOCAL_REPO_CONNECTOR_NAME)
+    .as_code_repository()
     .in_group("Local Storage")
     .with_supported_auth_types("NONE")
     .with_description("A repository pushed from a developer's machine (pipeshub index). Code is indexed with its language.")

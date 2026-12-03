@@ -750,6 +750,36 @@ describe('OAuthProviderController', () => {
       await controller.token(req, mockRes, mockNext)
 
       expect(mockOAuthTokenService.generateTokens.called).to.be.false
+      // RFC 6749 5.2: the client may no longer use this grant.
+      expect(mockRes.status.calledWith(400)).to.be.true
+      expect(mockRes.json.firstCall.args[0]).to.deep.equal({
+        error: 'unauthorized_client',
+        error_description: 'The identity this application acts as is disabled',
+      })
+    })
+
+    it('refuses a client_credentials grant whose identity is gone as unauthorized_client', async () => {
+      const req = {
+        body: { grant_type: 'client_credentials', client_id: 'cid', client_secret: 'secret' },
+        headers: {},
+      } as any
+      mockOAuthAppService.verifyClientCredentials.resolves({
+        clientId: 'cid',
+        orgId: { toString: () => 'org-1' },
+        allowedScopes: ['org:read'],
+        isConfidential: true,
+        createdBy: { toString: () => 'owner-1' },
+      })
+      mockOAuthAppService.isGrantTypeAllowed.returns(true)
+      const chainable = { select: sinon.stub().returnsThis(), lean: sinon.stub().returnsThis(), exec: sinon.stub().resolves(null) }
+      sinon.stub(Users, 'findOne').returns(chainable as any)
+      sinon.stub(Org, 'findOne').returns(chainable as any)
+
+      await controller.token(req, mockRes, mockNext)
+
+      expect(mockOAuthTokenService.generateTokens.called).to.be.false
+      expect(mockRes.status.calledWith(400)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error).to.equal('unauthorized_client')
     })
 
     it('refuses a client_credentials grant while the identity is being restored', async () => {
@@ -773,6 +803,12 @@ describe('OAuthProviderController', () => {
       await controller.token(req, mockRes, mockNext)
 
       expect(mockOAuthTokenService.generateTokens.called).to.be.false
+      // A state that passes: the client retries, it does not give up on its credentials, and is told why.
+      expect(mockRes.status.calledWith(503)).to.be.true
+      expect(mockRes.json.firstCall.args[0]).to.deep.equal({
+        error: 'temporarily_unavailable',
+        error_description: 'The identity this application acts as is being restored. Try again once that has finished.',
+      })
     })
 
     it('should set cache control headers on success', async () => {
@@ -914,7 +950,18 @@ describe('OAuthProviderController', () => {
       expect(mockRes.json.calledWith({ active: true })).to.be.true
     })
 
-    it('should return inactive on error', async () => {
+    it('should return inactive for a refused token', async () => {
+      mockOAuthAppService.verifyClientCredentials.resolves({})
+      mockOAuthTokenService.introspectToken.rejects(new NotFoundError('Token not found'))
+      const req = {
+        body: { token: 'tok', client_id: 'cid', client_secret: 'secret' },
+      } as any
+
+      await controller.introspect(req, mockRes, mockNext)
+      expect(mockRes.json.calledWith({ active: false })).to.be.true
+    })
+
+    it('should answer 503 temporarily_unavailable when it could not read the token', async () => {
       mockOAuthAppService.verifyClientCredentials.resolves({})
       mockOAuthTokenService.introspectToken.rejects(new Error('fail'))
       const req = {
@@ -922,7 +969,8 @@ describe('OAuthProviderController', () => {
       } as any
 
       await controller.introspect(req, mockRes, mockNext)
-      expect(mockRes.json.calledWith({ active: false })).to.be.true
+      expect(mockRes.status.calledWith(503)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error).to.equal('temporarily_unavailable')
     })
   })
 

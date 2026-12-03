@@ -525,10 +525,11 @@ async def test_grant_artifact_permissions_surfaces_graph_errors():
     gp = _permission_graph()
     gp.get_documents_paginated = AsyncMock(side_effect=RuntimeError("graph down"))
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(HTTPException) as raised:
         await grant_artifact_permissions(
             _json_request({"conversationId": "conv-1", "userIds": ["viewer"]}), gp, _GRANTOR_CLAIMS
         )
+    assert raised.value.status_code == 500 and isinstance(raised.value.__cause__, RuntimeError)
 
 
 @pytest.mark.asyncio

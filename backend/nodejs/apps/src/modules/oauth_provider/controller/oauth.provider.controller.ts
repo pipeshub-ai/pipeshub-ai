@@ -17,6 +17,7 @@ import {
   InvalidGrantError,
   InvalidClientError,
   UnsupportedGrantTypeError,
+  UnauthorizedClientError,
   InvalidScopeError,
   AccessDeniedError,
   InvalidRedirectUriError,
@@ -26,6 +27,7 @@ import {
   BadRequestError,
   ForbiddenError,
   NotFoundError,
+  ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
 import { BaseError } from '../../../libs/errors/base.error';
 import {
@@ -555,6 +557,12 @@ export class OAuthProviderController {
         });
       }
     } catch (error) {
+      // RFC 6749 5.2: a client that authenticated with the Authorization header is told the scheme.
+      if (
+        error instanceof InvalidClientError &&
+        req.headers.authorization?.startsWith('Basic ')
+      )
+        res.setHeader('WWW-Authenticate', 'Basic realm="pipeshub"');
       this.answerFailure(res, error);
     }
   }
@@ -691,9 +699,12 @@ export class OAuthProviderController {
         this.answerRefusal(res, error);
         return;
       }
-      if (!isOAuthRefusal(error))
-        logOAuthServerFailure(this.logger, res, error);
-      // RFC 7662: For other errors, return inactive token to prevent information disclosure
+      // RFC 7662 2.3: an answer we could not compute is an error, never `active: false` (the caller would drop the token).
+      if (!isOAuthRefusal(error)) {
+        answerOAuthServerFailure(this.logger, res, error, 503);
+        return;
+      }
+      // RFC 7662 2.2: a refused token is inactive, told apart from nothing else.
       res.json({ active: false });
     }
   }
@@ -704,7 +715,7 @@ export class OAuthProviderController {
   async register(
     req: Request,
     res: Response,
-    next: NextFunction,
+    _next: NextFunction,
   ): Promise<void> {
     try {
       const created = await this.oauthDcrService.register(req.body);
@@ -717,18 +728,22 @@ export class OAuthProviderController {
         });
         return;
       }
+      // RFC 7591 3.2.2
       if (
         error instanceof BadRequestError ||
         error instanceof InvalidScopeError ||
         error instanceof InvalidRedirectUriError
       ) {
         res.status(400).json({
-          error: 'invalid_client_metadata',
+          error:
+            error instanceof InvalidRedirectUriError
+              ? 'invalid_redirect_uri'
+              : 'invalid_client_metadata',
           error_description: error.message,
         });
         return;
       }
-      next(error);
+      this.answerFailure(res, error);
     }
   }
 
@@ -848,7 +863,7 @@ export class OAuthProviderController {
 
     // Verify grant type is allowed
     if (!this.oauthAppService.isGrantTypeAllowed(app, 'authorization_code')) {
-      throw new UnsupportedGrantTypeError(
+      throw new UnauthorizedClientError(
         'authorization_code grant not allowed for this app',
       );
     }
@@ -971,7 +986,7 @@ export class OAuthProviderController {
 
     // Verify grant type is allowed
     if (!this.oauthAppService.isGrantTypeAllowed(app, 'client_credentials')) {
-      throw new UnsupportedGrantTypeError(
+      throw new UnauthorizedClientError(
         'client_credentials grant not allowed for this app',
       );
     }
@@ -1015,17 +1030,17 @@ export class OAuthProviderController {
       // deleted, disabled or restored — which means one issued now would
       // outlive those decisions instead of being cleaned up by them.
       if (!identity) {
-        throw new BadRequestError(
+        throw new UnauthorizedClientError(
           'The identity this application acts as no longer exists',
         );
       }
       if (identity.isDisabled === true) {
-        throw new BadRequestError(
+        throw new UnauthorizedClientError(
           'The identity this application acts as is disabled',
         );
       }
       if (identity.restoreOpId !== undefined && identity.restoreOpId !== null) {
-        throw new BadRequestError(
+        throw new ServiceUnavailableError(
           'The identity this application acts as is being restored. Try again once that has finished.',
         );
       }
@@ -1071,7 +1086,7 @@ export class OAuthProviderController {
 
     // Verify grant type is allowed
     if (!this.oauthAppService.isGrantTypeAllowed(app, 'refresh_token')) {
-      throw new UnsupportedGrantTypeError(
+      throw new UnauthorizedClientError(
         'refresh_token grant not allowed for this app',
       );
     }
@@ -1129,6 +1144,12 @@ export class OAuthProviderController {
     }
     if (isOAuthRefusal(error)) {
       this.answerRefusal(res, error);
+      return;
+    }
+    // A state that passes (an identity being restored, an instance not set up yet): the client retries, told why in
+    // the error's own sentence, which is our wording (an HttpError), as the error middleware would show it.
+    if (error instanceof ServiceUnavailableError) {
+      answerOAuthServerFailure(this.logger, res, error, 503, error.message);
       return;
     }
     answerOAuthServerFailure(this.logger, res, error);

@@ -10,6 +10,7 @@ from qdrant_client.http.models import (
     BinaryQuantizationConfig,
     BinaryQuantizationEncoding,
     BinaryQuantizationQueryEncoding,
+    Datatype,
     Disabled,
     HnswConfig,
     IntegerIndexParams,
@@ -53,7 +54,7 @@ if TYPE_CHECKING:
 
 _ALL_ENVS = (
     sl.PRESET_ENV, sl.QUANTIZATION_ENV, sl.BINARY_ENCODING_ENV, sl.BINARY_QUERY_ENCODING_ENV,
-    sl.TURBO_BITS_ENV, *sl.TIER_ENVS.values(), QDRANT_OVERSAMPLING_ENV,
+    sl.TURBO_BITS_ENV, *sl.TIER_ENVS.values(), QDRANT_OVERSAMPLING_ENV, q.QDRANT_DENSE_DATATYPE_ENV,
 )
 
 
@@ -201,6 +202,34 @@ class TestQdrantCreate:
         assert kw["hnsw_config"].memory == Memory.CACHED and kw["hnsw_config"].on_disk is True
         # The originals stay memory-mapped from disk: only rescoring reads them.
         assert kw["vectors_config"]["dense"].on_disk is True and kw["vectors_config"]["dense"].memory is None
+
+    @pytest.mark.parametrize("version, config", [
+        ("1.20.2", CollectionConfig(embedding_size=8)),
+        ("1.18.3", CollectionConfig(embedding_size=8)),
+        ("1.20.2", CollectionConfig(embedding_size=8, quantization=QuantizationType.NONE)),
+    ])
+    async def test_dense_originals_are_float16_by_default(self, version, config) -> None:
+        svc = _qdrant(version)
+        await svc.create_collection("c", config)
+        assert svc.client.create_collection.call_args.kwargs["vectors_config"]["dense"].datatype == Datatype.FLOAT16
+
+    @pytest.mark.parametrize("raw, expected", [
+        ("", Datatype.FLOAT16),
+        ("float32", None),
+        (" FLOAT32 ", None),
+        ("bfloat16", Datatype.FLOAT16),
+        ("uint8", Datatype.FLOAT16),
+    ])
+    async def test_dense_datatype_env(self, monkeypatch, raw, expected) -> None:
+        svc = _qdrant()
+        await svc.create_collection("c", CollectionConfig(embedding_size=8))
+        default = svc.client.create_collection.call_args.kwargs["vectors_config"]["dense"]
+        monkeypatch.setenv(q.QDRANT_DENSE_DATATYPE_ENV, raw)
+        await svc.create_collection("c", CollectionConfig(embedding_size=8))
+        dense = svc.client.create_collection.call_args.kwargs["vectors_config"]["dense"]
+        assert dense.datatype == expected
+        # float32 sends no datatype: the request is the one sent before the setting existed.
+        assert dense.model_dump(exclude={"datatype"}) == default.model_dump(exclude={"datatype"})
 
     @pytest.mark.parametrize("config", [
         CollectionConfig(embedding_size=8, quantization=QuantizationType.SCALAR, quantization_configured=True),
@@ -425,6 +454,15 @@ class TestQdrantReconcile:
         fields = [p.field for p in q._pending_storage_patches(_info(_int8(), threads=None), _low_memory())]
         assert fields == ["optimizers.max_optimization_threads", "quantization", "hnsw.memory"]
 
+    async def test_a_live_float32_collection_is_left_alone(self) -> None:
+        # The float16 default applies at creation only: reconcile neither patches the datatype nor recreates.
+        svc = _qdrant()
+        svc.client.get_collection = AsyncMock(return_value=_info(_int8()))
+        assert await svc.reconcile_storage_layout("c", CollectionConfig()) is None
+        svc.client.update_collection.assert_not_awaited()
+        svc.client.create_collection.assert_not_awaited()
+        svc.client.delete_collection.assert_not_called()
+
     async def test_reconcile_refuses_tiers_on_an_old_server(self) -> None:
         svc = _qdrant("1.15.5")
         svc.client.get_collection = AsyncMock(return_value=_info(_int8()))
@@ -558,6 +596,25 @@ class TestMemorySizing:
     def test_cold_originals_without_quantization_leave_the_hot_set(self) -> None:
         fp = collection_footprint("c", _rest(None, dense_extra={"memory": "cold"}))
         assert fp.quantized_vectors_bytes == 0
+
+    @pytest.mark.parametrize("datatype, per_dimension", [
+        ("float16", 2), (Datatype.FLOAT16, 2), (None, 4), ("float32", 4), ("turbo8", 4),
+    ])
+    def test_originals_take_the_bytes_of_their_datatype(self, datatype, per_dimension) -> None:
+        extra = {"memory": "cached", **({"datatype": datatype} if datatype else {})}
+        assert collection_footprint("c", _rest({"scalar": {}}, dense_extra=extra)).original_vectors_bytes == (
+            1000 * 1024 * per_dimension
+        )
+
+    def test_float16_without_quantization_is_what_search_reads(self) -> None:
+        fp = collection_footprint("c", _rest(None, dense_extra={"datatype": "float16"}))
+        assert fp.quantized_vectors_bytes == 1000 * 1024 * 2
+
+    def test_product_quantization_ignores_the_datatype(self) -> None:
+        pq = {"product": {"compression": "x4"}}
+        assert collection_footprint("c", _rest(pq, dense_extra={"datatype": "float16"})).quantized_vectors_bytes == (
+            collection_footprint("c", _rest(pq)).quantized_vectors_bytes
+        )
 
 
 # ---- the other stores ---------------------------------------------------------------------------------------------------------
