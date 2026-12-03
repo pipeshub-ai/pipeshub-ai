@@ -12,6 +12,8 @@ on:
       - 'backend/python/app/utils/sql_tables.py'
       - 'backend/python/app/utils/execute_query.py'
       - 'backend/python/app/utils/sql_call_check.py'
+      - 'backend/python/app/utils/sql_limited_run.py'
+      - 'backend/python/app/utils/sql_table_guard.py'
       - 'backend/python/app/sources/client/postgres/postgres.py'
       - 'backend/python/app/sources/client/mariadb/mariadb.py'
       - 'backend/python/tests/integration/sql_tables/**'
@@ -23,6 +25,8 @@ on:
       - 'backend/python/app/utils/sql_tables.py'
       - 'backend/python/app/utils/execute_query.py'
       - 'backend/python/app/utils/sql_call_check.py'
+      - 'backend/python/app/utils/sql_limited_run.py'
+      - 'backend/python/app/utils/sql_table_guard.py'
       - 'backend/python/app/sources/client/postgres/postgres.py'
       - 'backend/python/app/sources/client/mariadb/mariadb.py'
       - 'backend/python/tests/integration/sql_tables/**'
@@ -84,7 +88,7 @@ jobs:
 
           cases = list(ET.parse(os.environ["REPORT"]).getroot().iter("testcase"))
           skipped = sum(1 for c in cases for s in c.findall("skipped"))
-          if len(cases) < 70 or skipped:
+          if len(cases) < 95 or skipped:
               print(f"::error::{len(cases)} collected, {skipped} skipped")
               sys.exit(1)
           PY

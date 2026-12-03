@@ -15,7 +15,6 @@ from app.utils import sql_call_check
 from app.utils.sql_call_check import (
     CALLS_REFUSED,
     GENERIC_ERROR,
-    POSTGRES_PRECHECK,
     POSTGRES_SEARCH_PATH,
     refused_calls,
     safe_error_text,
@@ -148,38 +147,57 @@ def _client(*, rows: list | Exception | None = None) -> MagicMock:
     return client
 
 
-async def _run(client: MagicMock, *, limited: bool, query: str = "SELECT lower(a) FROM t") -> dict:
+_LIMITED_CALLS: list[tuple[str, list]] = []
+
+
+async def _run(client: MagicMock, *, limited: bool, query: str = "SELECT lower(a) FROM public.t") -> dict:
     from app.utils.execute_query import _execute_postgres_query
+
+    _LIMITED_CALLS.clear()
+
+    async def limited_runner(_client: object, text: str, relations: list, **_kwargs: object):  # noqa: ANN202
+        _LIMITED_CALLS.append((text, list(relations)))
+        return await client.execute_read_only_query(text, timeout_s=1)
 
     builder = MagicMock()
     builder.get_client.return_value = client
     with patch(
         "app.sources.client.postgres.postgres.PostgreSQLClientBuilder.build_from_services",
         new_callable=AsyncMock, return_value=builder,
-    ):
+    ), patch("app.utils.sql_limited_run.run_limited_postgres", side_effect=limited_runner):
         return await _execute_postgres_query(query, MagicMock(), "conn-1", limited=limited)
 
 
 def _query_call(client: MagicMock):  # noqa: ANN202
     calls = [*client.execute_read_only_query.await_args_list, *client.execute_query_raw.await_args_list]
-    assert len(calls) == 1, "the query and its check are one call: one transaction on one connection"
+    assert len(calls) == 1, "the query runs once"
     return calls[0]
 
 
-async def test_a_limited_connector_sets_the_search_path_and_checks_in_the_queries_own_call() -> None:
+async def test_a_limited_connector_runs_its_query_through_the_checked_transaction_with_the_tables_it_reads() -> None:
     client = _client()
-    result = await _run(client, limited=True, query="SELECT strpos(name, 1) || 'x' FROM public.t")
+    result = await _run(client, limited=True, query='SELECT strpos(name, 1) || 1 FROM public.t JOIN "S"."T2" ON true')
     assert result["ok"] is True
-    call = _query_call(client)
-    assert call.kwargs["precheck"] == POSTGRES_PRECHECK
-    assert call.kwargs["search_path"] == POSTGRES_SEARCH_PATH == "pg_catalog, pg_temp"
+    assert _LIMITED_CALLS == [(
+        'SELECT strpos(name, 1) || 1 FROM public.t JOIN "S"."T2" ON true', [("public", "t"), ("S", "T2")],
+    )]
+    assert POSTGRES_SEARCH_PATH == "pg_catalog, pg_temp"
+
+
+async def test_a_limited_query_naming_a_table_without_its_schema_gets_the_text_that_says_to_write_it() -> None:
+    from app.utils.sql_call_check import UNQUALIFIED_TABLES
+    from app.utils.sql_limited_run import TablesUnqualified
+
+    client = _client(rows=TablesUnqualified())
+    result = await _run(client, limited=True, query="SELECT a FROM t")
+    assert result == {"ok": False, "error": UNQUALIFIED_TABLES}
 
 
 async def test_a_connector_with_no_limits_runs_exactly_as_before() -> None:
     client = _client()
     result = await _run(client, limited=False, query="SELECT strpos(name, 1) || 'x' FROM t")
     assert result["ok"] is True
-    assert "precheck" not in _query_call(client).kwargs and "search_path" not in _query_call(client).kwargs
+    assert _LIMITED_CALLS == [] and len(client.execute_read_only_query.await_args_list) == 1
 
 
 async def test_an_installed_guard_does_not_turn_the_check_on_by_itself() -> None:
@@ -200,11 +218,27 @@ async def test_an_installed_guard_does_not_turn_the_check_on_by_itself() -> None
     assert seen["limited"] is False
 
 
-async def test_a_refusing_check_refuses_the_query() -> None:
-    from app.sources.client.postgres.postgres import PrecheckRefused
+async def test_a_refusing_cast_check_refuses_the_query() -> None:
+    from app.utils.sql_limited_run import CallsRefused
 
-    result = await _run(_client(rows=PrecheckRefused()), limited=True)
+    result = await _run(_client(rows=CallsRefused()), limited=True)
     assert result == {"ok": False, "error": CALLS_REFUSED}
+
+
+async def test_a_relation_check_that_refuses_gives_the_fixed_text_of_the_objects() -> None:
+    from app.utils.sql_call_check import OBJECTS_REFUSED
+    from app.utils.sql_limited_run import RelationsRefused
+
+    result = await _run(_client(rows=RelationsRefused()), limited=True)
+    assert result == {"ok": False, "error": OBJECTS_REFUSED}
+
+
+async def test_a_limited_query_whose_tables_cannot_be_resolved_is_refused_before_it_reaches_the_database() -> None:
+    from app.utils.sql_call_check import OBJECTS_REFUSED
+
+    client = _client()
+    result = await _run(client, limited=True, query="SELECT * FROM information_schema.tables")
+    assert result == {"ok": False, "error": OBJECTS_REFUSED} and _LIMITED_CALLS == []
 
 
 class _PgError(Exception):

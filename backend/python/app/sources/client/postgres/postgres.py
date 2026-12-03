@@ -96,26 +96,6 @@ async def connect_to_checked_address(
 
 
 
-class PrecheckRefused(Exception):
-    """The ``precheck`` of a query answered yes: the query was not run."""
-
-
-async def _run_precheck(
-    conn: Any,  # noqa: ANN401
-    precheck: tuple[str, Sequence[Any]] | None,
-    search_path: str | None = None,
-) -> None:
-    """Prepare the transaction the query is about to run in. ``search_path`` is set for the transaction only (what the
-    query names without a schema then resolves only there); ``precheck`` (one statement that answers a boolean, and its
-    parameters) then runs, and a true answer or a missing one refuses the query."""
-    if search_path is not None:
-        await conn.execute("SELECT pg_catalog.set_config('search_path', $1, true)", search_path)
-    if precheck is None:
-        return
-    statement, params = precheck
-    if await conn.fetchval(statement, *params) is not False:
-        raise PrecheckRefused
-
 def _client_timeout(timeout_s: int | None) -> float | None:
     """asyncpg's own timeout, set past the server's so the server's clearer error wins.
 
@@ -311,8 +291,6 @@ class PostgreSQLClient:
         read_only: bool = True,
         timeout_s: int | None = None,
         max_rows: int | None = None,
-        precheck: tuple[str, Sequence[Any]] | None = None,
-        search_path: str | None = None,
     ) -> tuple[list[str], list[tuple[Any, ...]]]:
         """
         Execute a SQL query and return raw columns/rows, read-only unless
@@ -321,9 +299,6 @@ class PostgreSQLClient:
 
         ``timeout_s`` sets the server's statement_timeout for this transaction and
         ``max_rows`` reads at most that many rows through a server-side cursor.
-        ``search_path`` is set for the transaction, then ``precheck`` (a statement answering a boolean, and its parameters)
-        runs in it, on the same connection; a true or missing answer raises ``PrecheckRefused`` and the query is not run. With a precheck a
-        failure is logged by its class only, as its text may hold what the query read.
         """
         if not self.is_connected():
             await self.connect()
@@ -338,7 +313,6 @@ class PostgreSQLClient:
                 async with conn.transaction(readonly=read_only):
                     if timeout_s:
                         await conn.execute(f"SET LOCAL statement_timeout = {int(timeout_s) * 1000}")
-                    await _run_precheck(conn, precheck, search_path)
                     client_timeout = _client_timeout(timeout_s)
                     statement = await conn.prepare(query, timeout=client_timeout)
                     attributes = statement.get_attributes()
@@ -351,10 +325,7 @@ class PostgreSQLClient:
                     raw_rows = [tuple(row) for row in rows]
                     return (columns, raw_rows)
         except Exception as e:
-            if precheck is None and search_path is None:
-                logger.error(f"🔧 [PostgreSQLClient.execute_query_raw] Query execution failed: {e}")
-            else:
-                logger.error("🔧 [PostgreSQLClient.execute_query_raw] Query execution failed: %s", type(e).__name__)
+            logger.error(f"🔧 [PostgreSQLClient.execute_query_raw] Query execution failed: {e}")
             raise
 
     async def execute_read_only_query(
@@ -362,15 +333,13 @@ class PostgreSQLClient:
         query: str,
         timeout_s: int,
         max_rows: int | None = None,
-        precheck: tuple[str, Sequence[Any]] | None = None,
-        search_path: str | None = None,
     ) -> tuple[list[str], list[tuple[Any, ...]]]:
         """Run one row-returning statement in a read-only transaction.
 
         The server rejects writes, DDL and sequence changes (including
         ``SELECT ... INTO`` and data-modifying CTEs), so this does not depend
         on recognising write syntax. Statements that return no columns are
-        refused before they run. ``precheck`` is run first, in the same transaction (see ``execute_query_raw``).
+        refused before they run.
         """
         if not self.is_connected():
             await self.connect()
@@ -380,7 +349,6 @@ class PostgreSQLClient:
         async with self._pool.acquire(timeout=self.pool_acquire_timeout) as conn:
             async with conn.transaction(readonly=True):
                 await conn.execute(f"SET LOCAL statement_timeout = {int(timeout_s) * 1000}")
-                await _run_precheck(conn, precheck, search_path)
                 client_timeout = _client_timeout(timeout_s)
                 statement = await conn.prepare(query, timeout=client_timeout)
                 attributes = statement.get_attributes()
