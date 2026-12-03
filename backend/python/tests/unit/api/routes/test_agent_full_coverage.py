@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from app.utils.user_messages import action_failed
 from tests.support.bound_org import bind_test_org
 from tests.support.edition import (
     org_wide_service_account_agents,  # noqa: F401 - fixture
@@ -448,8 +449,7 @@ class TestServiceAgentKnowledgeUserId:
 
         with pytest.raises(HTTPException) as exc_info:
             await _service_agent_knowledge_user_id({}, AsyncMock(), MagicMock(), "o1")
-        assert exc_info.value.status_code == 500
-        assert "createdBy" in exc_info.value.detail
+        assert (exc_info.value.status_code, exc_info.value.detail) == (500, action_failed("run this agent"))
 
     @pytest.mark.asyncio
     async def test_creator_doc_not_found(self) -> None:
@@ -470,8 +470,7 @@ class TestServiceAgentKnowledgeUserId:
         gp.get_document = AsyncMock(return_value={"orgId": "o1", "email": "a@b.com"})
         with pytest.raises(HTTPException) as exc_info:
             await _service_agent_knowledge_user_id({"createdBy": "ck1"}, gp, MagicMock(), "o1")
-        assert exc_info.value.status_code == 500
-        assert "user id" in exc_info.value.detail
+        assert (exc_info.value.status_code, exc_info.value.detail) == (500, action_failed("run this agent"))
 
     @pytest.mark.asyncio
     async def test_an_unbound_agent_reads_as_its_creator(self) -> None:

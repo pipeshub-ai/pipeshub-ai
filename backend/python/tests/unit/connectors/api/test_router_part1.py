@@ -39,6 +39,7 @@ from app.connectors.api.router import (
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.models.entities import RecordType
+from app.utils.user_messages import action_failed, not_found
 from tests.support.record_access import InMemoryRecordAccess
 
 # ============================================================================
@@ -2094,6 +2095,7 @@ class TestUpdateConnectorInstanceName:
         with pytest.raises(HTTPException) as exc_info:
             await update_connector_instance_name("c1", request, gp)
         assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc_info.value.detail == not_found("This connector")
 
     async def test_team_scope_non_admin_raises_403(self):
         from app.connectors.api.router import update_connector_instance_name
@@ -2138,7 +2140,7 @@ class TestUpdateConnectorInstanceName:
             await update_connector_instance_name("c1", request, gp)
         assert exc_info.value.status_code == HttpStatusCode.UNAUTHORIZED.value
 
-    async def test_update_failure_raises_500(self):
+    async def test_update_of_a_gone_connector_answers_404(self):
         from app.connectors.api.router import update_connector_instance_name
 
         registry = AsyncMock()
@@ -2163,7 +2165,8 @@ class TestUpdateConnectorInstanceName:
         with patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock):
             with pytest.raises(HTTPException) as exc_info:
                 await update_connector_instance_name("c1", request, gp)
-        assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc_info.value.detail == not_found("This connector")
 
     async def test_name_uniqueness_validation_error_raises_400(self):
         from app.connectors.api.router import update_connector_instance_name
@@ -2525,7 +2528,7 @@ class TestConvertBufferToPdfStream:
         with pytest.raises(HTTPException) as exc_info:
             await convert_buffer_to_pdf_stream(12345, "doc.pptx", "pptx")
         assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "Unsupported buffer type" in exc_info.value.detail
+        assert exc_info.value.detail == action_failed("open this file")
 
     async def test_response_with_empty_body_raises(self):
         from app.connectors.api.router import convert_buffer_to_pdf_stream

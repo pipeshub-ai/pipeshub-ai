@@ -176,6 +176,7 @@ from app.utils.user_lookup import (
     get_document_or_503,
     get_user_or_503,
 )
+from app.utils.user_messages import action_failed
 from app.utils.validation_messages import validation_error_text
 
 DEFAULT_CONTEXT_LENGTH = 128000
@@ -775,7 +776,8 @@ async def _upload_chat_attachments(
             raise HTTPException(status_code=404, detail="User not found for attachment upload")
         user_key = user_doc.get("_key") or user_doc.get("id")
         if not user_key:
-            raise HTTPException(status_code=500, detail="Resolved user is missing key/id")
+            logger.error("chat_attachment.user_malformed user_id=%s", user_id)
+            raise HTTPException(status_code=500, detail=action_failed("upload these files"))
 
     now = get_epoch_timestamp_in_ms()
     tracked = await uploads_tracked(config_service)

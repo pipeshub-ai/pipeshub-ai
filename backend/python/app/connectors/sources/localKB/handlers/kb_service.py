@@ -594,7 +594,7 @@ class KnowledgeBaseService:
                 f"❌ User record for {user_id} has no 'id' or '_key' field — "
                 f"keys present: {list(user.keys())}"
             )
-            return None, None, {"success": False, "code": 500, "reason": "Internal error: user record is malformed"}
+            return None, None, {"success": False, "code": 500, "reason": action_failed("check your access")}
 
         # Check permission first — if the user has any role, the KB must exist
         # (see invariant assumption in the docstring above).
