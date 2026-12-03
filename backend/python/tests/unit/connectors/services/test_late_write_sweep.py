@@ -566,3 +566,30 @@ async def test_a_late_storage_release_waits_while_the_delete_recorded_its_releas
         assert await clear_pending_storage_release(config, intent)
         assert await late_write_sweep.release_late_storage(MagicMock(), Graph(), config, ORG, CONNECTOR) == 2
         assert calls == [(ORG, CONNECTOR)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["graph", "storage", "vectors", "storage+vectors"])
+async def test_each_step_of_a_pass_runs_whatever_another_did_and_any_failure_keeps_the_intent(failing: str) -> None:
+    """A storage release that keeps failing (an older storage service, a holder with no path) must not hold back the
+    vector cleanup for the week the intent lives, nor the other way round."""
+    config = await recorded(age_ms=QUIET_MS * 2)
+    graph = Graph(passes=[RuntimeError("graph down") if "graph" in failing else (0, 0)])
+    ran: list[str] = []
+
+    async def release_storage(org_id: str, connector_id: str) -> int:
+        ran.append("storage")
+        if "storage" in failing:
+            raise RuntimeError("relocate route missing")
+        return 0
+
+    async def republish(org_id: str, connector_id: str) -> None:
+        ran.append("vectors")
+        if "vectors" in failing:
+            raise ConnectionError("broker down")
+
+    s = sweeper(graph, config)
+    s.release_storage, s.republish_cleanup = release_storage, republish
+    assert await s.tick() == {"retrying": 1}
+    assert ran == ["storage", "vectors"]
+    assert intent(config) is not None

@@ -183,19 +183,7 @@ class LateWriteSweeper:
                         org_id, connector_id,
                     )
                     return "dropped"
-                # A sync that outlived the delete's bounded stop writes records after its last pass.
-                # Before the block sweep, so it takes the blocks of these records too.
-                late = await self._delete_late_records(org_id, connector_id)
-                removed, left = await self.graph.sweep_deleted_connector_writes(
-                    connector_id, [str(g) for g in intent.get("recordGroupIds") or []],
-                )
-                removed += late
-                # The delete drops these once, best effort; a store without them does nothing.
-                await self.graph.kh_scope_forget(connector_id)
-                if self.release_storage is not None:
-                    removed += await self.release_storage(org_id, connector_id)
-                if self.republish_cleanup is not None:
-                    await self.republish_cleanup(org_id, connector_id)
+                removed, left = await self._sweep_pass(intent, org_id, connector_id)
         except Exception:
             if now - requested >= GIVE_UP_MS:
                 await self._clear(intent)
@@ -232,6 +220,45 @@ class LateWriteSweeper:
             return "given_up"
         await self._reschedule(intent, now)
         return "swept"
+
+    async def _sweep_pass(self, intent: dict[str, Any], org_id: str, connector_id: str) -> tuple[int, int]:
+        """One pass: the graph, the stored files and the vector cleanup. Each is attempted whatever the others did (a
+        storage release that keeps failing must not hold back the vector cleanup), and a failure of any is raised
+        after all ran, so the pass is retried. Returns (removed, left)."""
+        removed = left = 0
+        failures: list[Exception] = []
+
+        async def graph() -> None:
+            nonlocal removed, left
+            # A sync that outlived the delete's bounded stop writes records after its last pass.
+            # Before the block sweep, so it takes the blocks of these records too.
+            late = await self._delete_late_records(org_id, connector_id)
+            removed, left = await self.graph.sweep_deleted_connector_writes(
+                connector_id, [str(g) for g in intent.get("recordGroupIds") or []],
+            )
+            removed += late
+            # The delete drops these once, best effort; a store without them does nothing.
+            await self.graph.kh_scope_forget(connector_id)
+
+        async def storage() -> None:
+            nonlocal removed
+            if self.release_storage is not None:
+                removed += await self.release_storage(org_id, connector_id)
+
+        async def vectors() -> None:
+            if self.republish_cleanup is not None:
+                await self.republish_cleanup(org_id, connector_id)
+
+        for step in (graph, storage, vectors):
+            try:
+                await step()
+            except Exception as exc:  # raised below, after the other steps ran
+                failures.append(exc)
+        if len(failures) == 1:
+            raise failures[0]
+        if failures:
+            raise ExceptionGroup("late-write sweep pass failed", failures)
+        return removed, left
 
     async def _delete_late_records(self, org_id: str, connector_id: str) -> int:
         rows = await self.graph.get_nodes_by_filters(
