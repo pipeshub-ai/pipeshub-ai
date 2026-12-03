@@ -49,6 +49,10 @@ NOT_SOURCE_ACCOUNTS = frozenset({
     Connectors.S3, Connectors.MINIO, Connectors.GCS, Connectors.AZURE_BLOB, Connectors.AZURE_FILES, Connectors.SMB,
     Connectors.CIFS, Connectors.LOCAL_FS, Connectors.LOCAL_REPO, Connectors.WEB, Connectors.RSS,
     Connectors.SNOWFLAKE, Connectors.POSTGRESQL, Connectors.MARIADB, Connectors.DEMO,
+    # Box revokes a grant from a change event, and hides a departed owner's tree, by the user's own node: with its
+    # accounts in the graph the grant sits on the source account and would stay, so Box keeps its users until those
+    # paths read accounts too.
+    Connectors.BOX,
 })
 
 
