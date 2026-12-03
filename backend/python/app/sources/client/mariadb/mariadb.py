@@ -414,10 +414,12 @@ class MariaDBClient:
         *,
         timeout_s: int | None = None,
         max_rows: int | None = None,
+        quiet_errors: bool = False,
     ) -> tuple:
         """Execute a SQL query and return raw columns and rows.
 
-        ``timeout_s`` and ``max_rows`` bound the statement's time and the rows read (see ``execute_query``)."""
+        ``timeout_s`` and ``max_rows`` bound the statement's time and the rows read (see ``execute_query``).
+        ``quiet_errors`` logs a failure by its class only: its text may hold what the query read."""
         logger.debug(
             f"🔧 [MariaDBClient.execute_query_raw] Executing query: {query[:200]}..."
         )
@@ -468,7 +470,10 @@ class MariaDBClient:
                         except Exception:
                             pass
         except Exception as e:
-            logger.error(f"🔧 [MariaDBClient] Query execution failed: {e}")
+            if quiet_errors:
+                logger.error("🔧 [MariaDBClient] Query execution failed: %s", type(e).__name__)
+            else:
+                logger.error(f"🔧 [MariaDBClient] Query execution failed: {e}")
             raise
 
     @contextlib.asynccontextmanager

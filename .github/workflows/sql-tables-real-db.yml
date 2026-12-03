@@ -1,7 +1,8 @@
 name: sql-tables-real-db
 
-# The SQL table parser against real PostgreSQL and MariaDB servers: whatever a server reads from a query text, the
-# parser must have read the same way or refused. Any skip fails the job.
+# The SQL table parser and the function and operator check against real PostgreSQL and MariaDB servers: whatever a
+# server reads from a query text, the parser must have read the same way or refused, and a function or operator that
+# is not the database's own must not run. Any skip fails the job.
 
 on:
   pull_request:
@@ -10,6 +11,9 @@ on:
     paths:
       - 'backend/python/app/utils/sql_tables.py'
       - 'backend/python/app/utils/execute_query.py'
+      - 'backend/python/app/utils/sql_call_check.py'
+      - 'backend/python/app/sources/client/postgres/postgres.py'
+      - 'backend/python/app/sources/client/mariadb/mariadb.py'
       - 'backend/python/tests/integration/sql_tables/**'
       - '.github/workflows/sql-tables-real-db.yml'
   push:
@@ -18,6 +22,9 @@ on:
     paths:
       - 'backend/python/app/utils/sql_tables.py'
       - 'backend/python/app/utils/execute_query.py'
+      - 'backend/python/app/utils/sql_call_check.py'
+      - 'backend/python/app/sources/client/postgres/postgres.py'
+      - 'backend/python/app/sources/client/mariadb/mariadb.py'
       - 'backend/python/tests/integration/sql_tables/**'
       - '.github/workflows/sql-tables-real-db.yml'
   workflow_call:
@@ -77,7 +84,7 @@ jobs:
 
           cases = list(ET.parse(os.environ["REPORT"]).getroot().iter("testcase"))
           skipped = sum(1 for c in cases for s in c.findall("skipped"))
-          if len(cases) < 2 or skipped:
+          if len(cases) < 35 or skipped:
               print(f"::error::{len(cases)} collected, {skipped} skipped")
               sys.exit(1)
           PY

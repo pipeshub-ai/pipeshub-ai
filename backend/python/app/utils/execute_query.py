@@ -370,34 +370,14 @@ def _results_to_markdown(columns: List[str], rows: List[tuple]) -> str:
     return result
 
 
-async def _calls_resolve_to_other_functions(client: "PostgreSQLClient", statement: str) -> bool:
-    """Whether a function ``statement`` calls by name could resolve to something other than the built-in.
+def _limited_failure(label: str, error: BaseException, source_type: str) -> Dict[str, Any]:
+    """The answer to a failed query on a connector that limits tables: the error class is logged, not its text, and the
+    person is shown the database's own text only for a plain mistake in the query (syntax, an unknown column...)."""
+    from app.utils.sql_call_check import GENERIC_ERROR, safe_error_text
 
-    Only when the installed table guard limits tables: it allows plain functions by name, and PostgreSQL resolves an
-    unqualified call through ``search_path``, so a database that holds a function of the same name in a schema on
-    that path (``lower(integer)``...) would run it instead. Fails closed: a failed check counts as a yes."""
-    from app.utils.sql_table_guard import get_sql_table_guard
-    from app.utils.sql_tables import called_function_names
-
-    if not get_sql_table_guard().active:
-        return False
-    names = called_function_names(statement, "postgres")
-    if not names:
-        return False
-    if not all(re.fullmatch(r"[a-z_][a-z0-9_]*", n) for n in names):
-        return True  # a name that cannot be listed safely cannot be checked
-    listed = ", ".join("'" + n + "'" for n in names)
-    probe = (
-        "SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
-        f"WHERE lower(p.proname) IN ({listed}) AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
-        "AND n.nspname = ANY (current_schemas(false)) LIMIT 1"
-    )
-    try:
-        _columns, rows = await client.execute_read_only_query(probe, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=1)
-    except Exception:
-        logger.warning("[_execute_postgres_query] The function check failed; refusing the query", exc_info=True)
-        return True
-    return bool(rows)
+    logger.error("%s query execution failed: %s", label, type(error).__name__)
+    safe = safe_error_text(error, source_type)
+    return {"ok": False, "error": f"{label} query failed: {friendly_sql_error(safe)}" if safe else GENERIC_ERROR}
 
 
 async def _execute_postgres_query(
@@ -406,6 +386,7 @@ async def _execute_postgres_query(
     connector_instance_id: Optional[str] = None,
     *,
     public_only: bool = True,
+    limited: bool = False,
 ) -> Dict[str, Any]:
     """Execute a query against PostgreSQL.
     
@@ -414,6 +395,8 @@ async def _execute_postgres_query(
         config_service: Configuration service for retrieving connection details
         connector_instance_id: Optional connector instance ID
         public_only: Connect to public addresses only (a personal connector)
+        limited: The connector limits which tables a person may read: the functions and operators the text writes are
+            checked in the query's own transaction, and database errors are kept from the person
         
     Returns:
         Dict with 'ok', 'columns', 'rows' or 'error'
@@ -448,15 +431,18 @@ async def _execute_postgres_query(
                 "🔍 [_execute_postgres_query] Multi-statement query detected; "
                 "executing only the final statement"
             )
+        precheck = None
+        if limited:
+            from app.utils.sql_call_check import CALLS_REFUSED, postgres_call_check
+
+            precheck = postgres_call_check(query_to_execute)
+            if precheck is None:
+                return {"ok": False, "error": CALLS_REFUSED}
         await client.connect()
         try:
-            if await _calls_resolve_to_other_functions(client, query_to_execute):
-                return {
-                    "ok": False,
-                    "error": "PostgreSQL query refused: a function it calls has a same-named function in the database that is not the built-in one.",
-                }
             columns, rows = await client.execute_query_raw(
-                query_to_execute, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=SQL_MAX_ROWS + 1
+                query_to_execute, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=SQL_MAX_ROWS + 1,
+                **({"precheck": precheck} if precheck is not None else {}),
             )
         finally:
             await client.close()
@@ -481,6 +467,15 @@ async def _execute_postgres_query(
         return result
             
     except Exception as e:
+        from app.sources.client.postgres.postgres import PrecheckRefused
+
+        if isinstance(e, PrecheckRefused):
+            from app.utils.sql_call_check import CALLS_REFUSED
+
+            logger.warning("[_execute_postgres_query] Query refused by the call check for connector=%s", connector_instance_id)
+            return {"ok": False, "error": CALLS_REFUSED}
+        if limited:
+            return _limited_failure("PostgreSQL", e, "postgres")
         logger.error(f"PostgreSQL query execution failed: {e}", exc_info=True)
         return {
             "ok": False,
@@ -494,6 +489,7 @@ async def _execute_snowflake_query(
     connector_instance_id: Optional[str] = None,
     *,
     public_only: bool = True,
+    limited: bool = False,
 ) -> Dict[str, Any]:
     """Execute a query against Snowflake through the SQL API.
 
@@ -504,6 +500,12 @@ async def _execute_snowflake_query(
     Returns:
         Dict with 'ok', 'columns', 'rows' or 'error'
     """
+    if limited:
+        from app.utils.sql_call_check import refused_calls
+
+        refusal = refused_calls(query, "snowflake")
+        if refusal:
+            return {"ok": False, "error": refusal}
     try:
         from app.sources.external.snowflake.warehouse import connector_runner
 
@@ -525,6 +527,8 @@ async def _execute_snowflake_query(
         }
 
     except Exception as e:
+        if limited:
+            return _limited_failure("Snowflake", e, "snowflake")
         logger.error(f"Snowflake query execution failed: {e}")
         return {
             "ok": False,
@@ -538,6 +542,7 @@ async def _execute_mariadb_query(
     connector_instance_id: Optional[str] = None,
     *,
     public_only: bool = True,
+    limited: bool = False,
 ) -> Dict[str, Any]:
     """Execute a query against MariaDB.
     
@@ -546,10 +551,18 @@ async def _execute_mariadb_query(
         config_service: Configuration service
         connector_instance_id: Optional connector instance ID
         public_only: Connect to public addresses only (a personal connector)
+        limited: The connector limits which tables a person may read: only MariaDB's own functions may be called, and
+            database errors are kept from the person
         
     Returns:
         Dict with 'ok', 'columns', 'rows' or 'error'
     """
+    if limited:
+        from app.utils.sql_call_check import refused_calls
+
+        refusal = refused_calls(query, "mariadb")
+        if refusal:
+            return {"ok": False, "error": refusal}
     try:
         from app.sources.client.mariadb.mariadb import MariaDBClientBuilder
 
@@ -580,7 +593,8 @@ async def _execute_mariadb_query(
 
         async with client:
             columns, rows = await client.execute_query_raw(
-                query, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=SQL_MAX_ROWS + 1
+                query, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=SQL_MAX_ROWS + 1,
+                **({"quiet_errors": True} if limited else {}),
             )
 
         logger.info(
@@ -593,6 +607,8 @@ async def _execute_mariadb_query(
             "rows": rows,
         }
     except Exception as e:
+        if limited:
+            return _limited_failure("MariaDB", e, "mariadb")
         logger.error(f"MariaDB query execution failed: {e}", exc_info=True)
         return {
             "ok": False,
@@ -659,6 +675,7 @@ async def _execute_query_impl(
     connector_instance_id: Optional[str] = None,
     *,
     public_only: bool = True,
+    limited: bool = False,
 ) -> Dict[str, Any]:
     """Main implementation for executing SQL queries.
     
@@ -669,6 +686,7 @@ async def _execute_query_impl(
         connector_instance_id: Connector instance ID (should be provided by the agent
             from the record context; required when multiple connectors of the same
             type exist)
+        limited: The connector limits which tables a person may read (see ``_execute_postgres_query``)
         
     Returns:
         Dict with 'ok', 'markdown_result' or 'error'
@@ -706,6 +724,7 @@ async def _execute_query_impl(
             config_service=config_service,
             connector_instance_id=connector_instance_id,
             public_only=public_only,
+            limited=limited,
         )
     elif source_type == "snowflake":
         result = await _execute_snowflake_query(
@@ -713,6 +732,7 @@ async def _execute_query_impl(
             config_service=config_service,
             connector_instance_id=connector_instance_id,
             public_only=public_only,
+            limited=limited,
         )
     elif source_type == "mariadb":
         result = await _execute_mariadb_query(
@@ -720,6 +740,7 @@ async def _execute_query_impl(
             config_service=config_service,
             connector_instance_id=connector_instance_id,
             public_only=public_only,
+            limited=limited,
         )
     else:
         return {
@@ -965,6 +986,13 @@ def create_execute_query_tool(
                 return {"ok": False, "error": refusal}
 
             from app.modules.agents.privacy.ledger import note_shown
+            from app.utils.sql_table_guard import get_sql_table_guard
+
+            # A connector with limits has the functions and operators its queries call checked; one with none runs as before.
+            guard = get_sql_table_guard()
+            limited = guard.active and await guard.limits_tables(
+                graph_provider=graph_provider, org_id=org_id or "", user_id=user_id or "", connector_id=connector_id,
+            )
 
             # Live rows read with the connector's own credentials: whoever may reach the connector may see them.
             note_shown(nodes=[connector_id])
@@ -975,6 +1003,7 @@ def create_execute_query_tool(
                 config_service=config_service,
                 connector_instance_id=connector_id,
                 public_only=await _connector_is_public_only(graph_provider, connector_id),
+                limited=limited,
             )
             
             logger.info(f"🔍 [execute_sql_query_tool] Got result: ok={result.get('ok')}, row_count={result.get('row_count')}, column_count={result.get('column_count')}")

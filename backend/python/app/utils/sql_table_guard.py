@@ -63,6 +63,19 @@ class SqlTableGuard:
         what it cannot resolve. Default: run it."""
         return None
 
+    async def limits_tables(
+        self,
+        *,
+        graph_provider: IGraphDBProvider | None,
+        org_id: str,
+        user_id: str,
+        connector_id: str,
+    ) -> bool:
+        """Whether this connector limits which tables a person may read. A connector with no limits runs every query
+        as before; one with limits also has the functions and operators its queries call checked, and its database
+        errors kept from the person. A guard that cannot tell answers ``True``. Default: no limits."""
+        return False
+
     async def visible_table_ids(
         self,
         *,
