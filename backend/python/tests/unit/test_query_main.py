@@ -579,6 +579,34 @@ class TestLifespan:
         assert cancelled == [True]
         assert org_lists == [[]]
 
+    async def test_shutdown_stops_the_role_carrier_backfill_worker(self) -> None:
+        from types import SimpleNamespace
+
+        from app.query_main import lifespan
+
+        mock_container = _make_container()
+        mock_container._graph_provider = _make_graph_provider(orgs=[])
+        mock_container.retrieval_service = AsyncMock(return_value=AsyncMock())
+        mock_registry = MagicMock()
+        mock_registry.list_toolsets.return_value = []
+        mock_config_service = MagicMock()
+        mock_config_service.close = AsyncMock()
+        mock_container.config_service.return_value = mock_config_service
+        stopped = AsyncMock()
+        app = MagicMock()
+        app.state = SimpleNamespace()
+        with (
+            patch("app.query_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.query_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]),
+            patch("app.query_main.stop_kafka_consumers", new_callable=AsyncMock),
+            patch("app.query_main.container", mock_container),
+            patch("app.agents.registry.toolset_registry.get_toolset_registry", return_value=mock_registry),
+            patch("app.modules.retrieval.record_query.role_carriers.stop_role_carrier_backfills", stopped),
+        ):
+            async with lifespan(app):
+                stopped.assert_not_awaited()
+        stopped.assert_awaited_once()
+
     async def test_startup_graph_provider_fallback(self):
         """When _graph_provider is not set, lifespan falls back to await graph_provider()."""
         from app.query_main import lifespan

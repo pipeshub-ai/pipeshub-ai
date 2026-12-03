@@ -41,12 +41,11 @@ export async function relayPost(
     }).execute();
     if (response.statusCode >= 400) {
       throw handleBackendError(
+        // The code tools answer `{ error }`; the mapper reads `detail`. The rest
+        // of the response (its Retry-After) is passed on as is.
         {
-          response: {
-            status: response.statusCode,
-            // The code tools answer `{ error }`; the mapper reads `detail`.
-            data: { detail: response.data?.error, ...response.data },
-          },
+          ...response,
+          data: { detail: response.data?.error, ...response.data },
         },
         operation,
       );
@@ -127,10 +126,7 @@ export function createCodeGraphRouter(container: Container): Router {
           maxAttempts: 1,
         }).execute();
         if (response.statusCode >= 400) {
-          throw handleBackendError(
-            { response: { status: response.statusCode, data: response.data } },
-            'Listing code repositories',
-          );
+          throw handleBackendError(response, 'Listing code repositories');
         }
         res.status(200).json(response.data ?? { repos: [] });
       } catch (error) {

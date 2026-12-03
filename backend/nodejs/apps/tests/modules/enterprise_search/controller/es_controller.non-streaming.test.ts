@@ -401,7 +401,9 @@ describe('es_controller non-streaming chat routes', () => {
         const endSession = sinon.spy(session, 'endSession')
         try {
           const r = await run(flow, (ai) => {
-            sinon.stub(mongoose, 'startSession').resolves(session as never)
+            // The request's session, then a fresh one for each later unit (the answer's save), as the driver hands out.
+            const start = sinon.stub(mongoose, 'startSession').callsFake(() => Promise.resolve(fakeReplicaSetSession() as never))
+            start.onFirstCall().resolves(session as never)
             ai.reply(exactPath(flow.aiPath), 200, answer('Saved after commit.'))
           })
 

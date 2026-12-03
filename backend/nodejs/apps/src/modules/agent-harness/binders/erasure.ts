@@ -185,6 +185,7 @@ export const bindSessionErasure: HarnessBinder = ({
             context.container,
             AGENT_HARNESS_SANDBOX_REAPER,
           ),
+          ...(logger !== undefined ? { logger } : {}),
           artifacts: erasure.artifacts,
           traces: erasure.traces ?? null,
           stores: createSessionStoreEraser(journal.cipher, runKeys),

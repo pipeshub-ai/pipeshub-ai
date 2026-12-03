@@ -262,8 +262,7 @@ async def delete_artifact(
 ) -> Response:
     actor = _actor_from_request(request)
     try:
-        # Only what the gallery shows can be deleted here; hidden artifacts go with their chat.
-        await ArtifactGalleryService(graph_provider).get(actor, artifact_id)
+        # The owner may delete a hidden or temporary artifact too; the registry checks ownership.
         await ArtifactRegistryService(graph_provider, blob_store).delete(actor=actor, artifact_id=artifact_id)
     except ArtifactNotFoundError:
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Artifact not found") from None

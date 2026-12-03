@@ -596,8 +596,14 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/connectors/sources/localKB/handlers/kb_service.py", "delete_connector_instance"): "deletes the knowledge base (an app) itself, as above",
     ("app/connectors/services/storage_release.py", "delete_connector_instance"): "finishes the delete of the connector itself, as above",
     ("app/connectors/core/registry/connector_registry.py", "delete_connector_instance"): "takes back a connector instance its own create just wrote, with nothing in it yet",
+    # removes unlinked taxonomy, person, external-org and stub-user nodes with their own leftover edges: none is a record,
+    # record group, group or role, so no point's scope is made of them
+    ("app/services/janitor/tasks/orphan_graph_nodes.py", "delete_orphan_nodes"): "removes no record, group or role, and no edge another node's scope reads",
     # hard-deletes records that are already in the trash: the soft delete moved the generation and removed their points
     ("app/connectors/services/trash_purge.py", "purge_trashed_records"): "removes records already soft-deleted (that moved the generation)",
+    # the indexing status of the record a run just indexed, written only while the record is live: no scope field
+    ("app/modules/transformers/sink_orchestrator.py", "update_node_fields_if"): "the run's own status fields on a live record, no scope field",
+    ("app/modules/transformers/swap_commit.py", "update_node_fields_if"): "a record's switch to its finished replacement copy, no scope field",
     # a push that finds its knowledge base being deleted removes the record it created a moment earlier in the same request;
     # that record was never indexed, so no point or stamp exists for it
     ("app/connectors/sources/localKB/push/service.py", "delete_nodes_and_edges"): "removes a record created in this request, never indexed: no stamp",
@@ -612,7 +618,7 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     # rolls back / deletes conversation attachments: records created by the chat upload, which have no connector and are never stamped
     ("app/api/routes/chatbot.py", "delete_nodes_and_edges"): "conversation attachments: records with no connector and no stamp",
     # teams: a user-to-team permission edge, and a team node
-    ("app/api/routes/entity.py", "delete_nodes"): "a team node",
+    ("app/api/routes/entity.py", "delete_nodes_and_edges"): "a team node and its edges: a team is not a record or group",
     # agent templates, tools, toolsets, knowledge links: the collection is a variable holding agent resources, never records or groups
     ("app/api/routes/agent.py", "delete_nodes"): "agent resources, not records or record groups (the collection is a variable)",
     # the agent routes' bodies, moved into the agents service: the same agent resources
@@ -633,12 +639,28 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/agents/agent_loop/skills/graph_store.py", "delete_nodes"): "skill candidates and skill versions, not records",
     ("app/agents/agent_loop/skills/graph_store.py", "delete_nodes_and_edges"): "a skill and its edges, not a record",
     ("app/agents/agent_loop/skills/graph_store.py", "batch_delete_edges"): "user-to-skill permission edges",
+    # the janitor's purge of deleted agents and templates, and its sweep of skill versions and candidates: agent resources
+    ("app/agents/agent_purge.py", "delete_nodes_and_edges"): "an agent's own tools and children, not records or groups",
+    ("app/agents/agent_purge.py", "delete_node_if_match"): "a deleted agent or template, not a record or group",
+    ("app/agents/knowledge_cleanup.py", "delete_nodes_if"): "an agent knowledge source left with no limit",
+    ("app/services/janitor/tasks/dangling_graph_edges.py", "delete_dangling_edges"): (
+        "only edges with an end that no longer exists; the projector stamps from nodes, and a node that is gone has no points"
+    ),
+    ("app/services/janitor/tasks/skill_orphans.py", "delete_nodes"): "skill versions and candidates, not records",
     # The chat upload, moved out of chatbot.py into the attachment service: conversation attachments as above
     ("app/services/chat_attachments/uploads.py", "batch_create_edges"): (
         "permission and is-of-type edges of conversation attachments: no connector, never stamped"
     ),
     # the organisation-to-app edge of a new connector instance
     ("app/connectors/core/registry/connector_registry.py", "update_node_fields_if_match"): "the permissionModel of a connector instance (an app), written only while its access limit is still the one read; not of a record group",
+    # A deleted user's ownership passing to an heir: user-to-resource permission edges, never hierarchy, group or inherit edges
+    ("app/services/principal_lifecycle/user_transfer.py", "batch_create_edges"): "the heir's OWNER permission edge",
+    ("app/services/principal_lifecycle/user_transfer.py", "batch_delete_edges"): "the deleted user's permission edge",
+    # erases a deleted organisation's whole graph: no connector of it is left to be current
+    ("app/services/principal_lifecycle/org_purge.py", "delete_org_data_page"): "erases the deleted organisation's graph, connectors included",
+    ("app/agents/agent_loop/skills/graph_store.py", "batch_create_edges"): "the heir's owner edge on a skill, not a record",
+    ("app/services/principal_lifecycle/user_purge.py", "delete_nodes_and_edges"): "the purged user's own node, not a record or group",
+    ("app/services/principal_lifecycle/user_purge.py", "update_node"): "soft-deletes a removed user's private agent or template, not a record or group",
     ("app/connectors/core/registry/connector_registry.py", "batch_create_edges"): "the organisation-to-app edge of a new connector instance",
     # the text is a docstring that names batch_create_edges; the edges it describes are permission and type edges
     ("app/agents/agent_loop/artifact_store.py", "batch_create_edges"): "a docstring; the edges are permission and is-of-type edges",

@@ -397,6 +397,8 @@ describe('mail and notification logging', function () {
         insertMany: async () => { throw new Error('notification insert failed'); },
         // This build's consumer stores through insertNew (a row its recipient already has is not stored twice).
         insertNew: async () => { throw new Error('notification insert failed'); },
+        // The consumer checks each row with the repository before it stores it.
+        invalidPaths: () => [],
       } as any);
       await deliver(failureEvent);
       const [line] = atLeastInfo();
@@ -411,6 +413,7 @@ describe('mail and notification logging', function () {
       sinon.stub(notificationRepo, 'getNotificationRepository').returns({
         insertMany: async () => { throw new ValidationError('Notification event refused', []); },
         insertNew: async () => { throw new ValidationError('Notification event refused', []); },
+        invalidPaths: () => [],
       } as any);
       await deliver(failureEvent);
       expect(atLeastInfo().map(level)).to.deep.equal(['warn']);
