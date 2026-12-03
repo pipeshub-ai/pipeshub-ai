@@ -3,7 +3,8 @@ import json
 import re
 from dataclasses import dataclass
 from logging import Logger
-from typing import Any, Callable, Dict, List, Optional
+from types import MappingProxyType
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from aiolimiter import AsyncLimiter
 from kiota_abstractions.base_request_configuration import RequestConfiguration
@@ -147,9 +148,11 @@ class GroupDeltaGetResponse(BaseDeltaFunctionResponse, Parsable):
         writer.write_collection_of_object_values("value", self.value)
 
 class UserListing(list):
-    """The users of one listing, with whether it is known to be complete."""
+    """The users of one listing, with whether it is known to be complete, and each user's sign-in name
+    (userPrincipalName) by object ID: a user's ``email`` is the mail when there is one."""
 
     complete: bool = True
+    principal_names: Mapping[str, str] = MappingProxyType({})
 
 
 async def read_user_status(graph: GraphServiceClient, user_id: str) -> str:
@@ -329,6 +332,9 @@ class MSGraphClient:
 
             listing = UserListing(user_list)
             listing.complete = complete
+            listing.principal_names = {
+                user.id: user.user_principal_name for user in users if user.id and user.user_principal_name
+            }
             return listing
 
         except ODataError as e:

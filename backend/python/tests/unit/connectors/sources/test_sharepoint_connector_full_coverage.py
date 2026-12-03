@@ -1082,6 +1082,7 @@ class TestRunIncrementalSync:
     def _prepare_run(connector, mock_site) -> None:
         connector._reinitialize_credential_if_needed = AsyncMock()
         connector._sync_users = AsyncMock()
+        connector._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
         connector._sync_user_groups = AsyncMock()
         connector._remove_deleted_sites = AsyncMock()
         connector._get_all_sites = AsyncMock(return_value=[mock_site])

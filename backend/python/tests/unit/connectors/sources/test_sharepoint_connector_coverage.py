@@ -1531,6 +1531,7 @@ class TestSharePointRunSyncMultiBatch:
         c.client = MagicMock()
         c.msgraph_client = MagicMock()
         c._sync_users = AsyncMock()  # the users are not what this run test is about
+        c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
 
         def _site(suffix: str):
             site = MagicMock()
