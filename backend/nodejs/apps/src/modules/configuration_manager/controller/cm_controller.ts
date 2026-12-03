@@ -80,6 +80,7 @@ import {
   orgHarnessTurnedOn,
 } from '../../agent-harness/config';
 import { engineRunsServed } from '../../../libs/repositories/agent-harness/engine-runs-probe';
+import { dataExplorerEnabled } from '../../data_explorer/switch';
 import { EnvFlagEnvironment } from '../../../libs/utils/env-flags';
 
 import {
@@ -1379,6 +1380,7 @@ export const getEffectivePlatformFeatureFlags =
             harnessReconcile: false,
             continuePrivately: false,
             engineRuns: false,
+            dataExplorer: dataExplorerEnabled(env),
           })
           .end();
         return;
@@ -1409,6 +1411,8 @@ export const getEffectivePlatformFeatureFlags =
           harnessReconcile,
           continuePrivately,
           engineRuns: engineRunsOn,
+          // The server switch only: the page and the routes still check that the caller is an admin.
+          dataExplorer: dataExplorerEnabled(env),
         })
         .end();
     } catch (error: any) {

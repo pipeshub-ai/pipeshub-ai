@@ -509,6 +509,9 @@ Levels and outcome:
   owns its state), `superseded` (another run took the state over; the run's result was not recorded). INFO.
 - Handed back without an attempt counted: `skipped`, `retry`; `reason=requeued` is WARNING (waiting on capacity), or the level the
   hand-back asks for (a paused stage job that wakes into the same outage is DEBUG), `contended` INFO.
+- Put back in line until its source's rate limit resets (a content fetch answered 429 with `Retry-After`): `skipped`, `ack`,
+  `reason=rate_limited`, INFO; DEBUG for a record of a connector its source paused, which is not fetched at all (the pause itself
+  is one INFO line when it starts, and one with the count once the worker next sees it has ended).
 - A failure that will be retried: `failure`, `retry`, at WARNING, or ERROR for `internal`/`misconfigured`.
 - Dead-lettered: `reason=terminal` (the content: a corrupt, password-protected or unsupported file) at the class's level, WARNING for
   a user's file; `attempts_exhausted`, `backstop` (handed back too many times) and `unfinished_attempts` (a crash loop) are ERROR:
@@ -1174,7 +1177,8 @@ their own HTTP clients.
 - **Destination.** `upstreamFetch` (and so every service command) sends only to a registered PipesHub service
   (`checkUpstreamUrl`): an `http:`/`https:` URL without credentials, on a registered origin and under its base path by whole
   segments. A command checks in `buildUrl`, before its retry loop. A refused URL is never sent and writes no
-  `upstream.call.end`; the request's `http.request.error` reports it once (500, `internal`), without the URL. A redirect is
+  `upstream.call.end`; the request's `http.request.error` reports it once (500, `internal`), without the URL; the reason
+  (`Blocked request: …`) is the error's `cause.reason`, and the client gets a fixed sentence. A redirect is
   followed only to a URL that passes the same check. The registry is `registerAppUpstreams` in `loadAppConfig`; a reload adds
   its bases and keeps the earlier ones, so a container built before it still reaches its service. Calls on an axios instance
   are not checked; a third-party call uses axios or an SDK.

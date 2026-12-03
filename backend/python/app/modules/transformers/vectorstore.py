@@ -25,7 +25,15 @@ import math
 import os
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
+from collections import Counter
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, List, Optional, Tuple
@@ -55,7 +63,9 @@ from app.models.blocks import (
     Block,
     BlockGroup,
     BlocksContainer,
+    BlockSubType,
     BlockType,
+    DataFormat,
     GroupSubType,
     SemanticMetadata,
 )
@@ -93,6 +103,7 @@ from app.modules.parsers.text_splitting import detect_language, split_into_sente
 from app.modules.pipeline.leases import LeaseLost, RecordBusy
 from app.modules.transformers.code_units import (
     RESIDUE_UNIT_KIND,
+    _pieces,
     class_header_unit,
     code_units,
     group_members,
@@ -347,6 +358,15 @@ _DEFAULT_SENTENCE_POINTS_PER_BLOCK = 32
 
 def _sentence_points_per_block() -> int:
     return _env_positive_int("EMBED_SENTENCE_POINTS_PER_BLOCK", _DEFAULT_SENTENCE_POINTS_PER_BLOCK)
+
+
+# Under A, a block with more sentences than this has them packed into this many windows (``_sentence_windows``)
+# rather than one point each: a log or flattened list of thousands of fragments is otherwise thousands of points.
+_DEFAULT_SENTENCE_POINTS_CAP = 256
+
+
+def _sentence_points_cap() -> int:
+    return _env_positive_int("EMBED_SENTENCE_POINTS_CAP", _DEFAULT_SENTENCE_POINTS_CAP)
 
 
 def _sentence_windows(sentences: list[str], max_points: int) -> list[str]:
@@ -1013,14 +1033,20 @@ def _build_text_documents(
     org_id: str,
     language: str,
     window: _Window | None = None,
+    headings: Mapping[int, str] | None = None,
+    packed: Counter | None = None,
 ) -> List[Document]:
     """Sentence-split each text block into embeddable Documents.
 
     Under policies B and C a block over the model's window is cut into as few
     windows as fit, all carrying the block's id and index. Policy W packs the
-    sentences of a block that has many into windows (``_sentence_windows``).
+    sentences of a block that has many into windows (``_sentence_windows``),
+    and A does the same past ``EMBED_SENTENCE_POINTS_CAP`` sentences.
     Under A and W a sentence point with too few letters and digits is not
-    written (``_min_alnum_for_sentence_point``).
+    written (``_min_alnum_for_sentence_point``), and a code block (a diff, a
+    fenced snippet) is cut into whole lines up to 256 tokens instead of
+    sentences, each piece led by ``headings[block.index]``.
+    ``packed`` counts the blocks packed either way.
 
     CPU-bound (regex/rule-based sentence segmentation); callers should run
     this via ``asyncio.to_thread`` to keep the event loop responsive.
@@ -1057,6 +1083,17 @@ def _build_text_documents(
             )
             continue
 
+        if _is_code_text(block):
+            # The sentence splitter cuts code at every line: a 600-line diff was 600 points.
+            pieces = _code_text_pieces(block_text, (headings or {}).get(block.index, ""))
+            documents.extend(
+                Document(page_content=piece, metadata={**metadata, "isBlock": len(pieces) == 1})
+                for piece in pieces
+            )
+            if packed is not None:
+                packed["code"] += 1
+            continue
+
         # The character cap stays as a cheap upper guard for pathological
         # blocks; the ceiling that decides whether this can embed as one
         # document is the model's, in tokens.
@@ -1078,8 +1115,11 @@ def _build_text_documents(
 
         if _word_count(block_text) > _min_words_for_sentence_embeddings():
             sentences = split_into_sentences(block_text, language=language)
-            if policy == "W":
-                sentences = _sentence_windows(sentences, _sentence_points_per_block())
+            cap = _sentence_points_per_block() if policy == "W" else _sentence_points_cap()
+            if len(sentences) > cap:
+                sentences = _sentence_windows(sentences, cap)
+                if packed is not None:
+                    packed["sentences"] += 1
             # One window is the whole block again: the block point below already holds it.
             if len(sentences) > 1:
                 ceiling = _embed_token_ceiling()
@@ -1097,6 +1137,53 @@ def _build_text_documents(
             )
         )
     return documents
+
+
+def _is_code_text(block: object) -> bool:
+    """A text block that holds code: a fenced or indented snippet, a diff."""
+    return getattr(block, "sub_type", None) == BlockSubType.CODE or getattr(block, "format", None) == DataFormat.CODE
+
+
+# The smallest budget code_units._pieces packs to.
+_MIN_CODE_PIECE_TOKENS = 16
+
+
+def _code_text_pieces(text: str, heading: str) -> list[str]:
+    """*text*'s whole lines packed into pieces of up to 256 tokens, each led by *heading*. No line is left out."""
+    # Counted in cl100k: a 512-token piece is over the default local model's 512-token window (bge reads code in
+    # about 1.3x the tokens), and the model drops the rest of the piece from its vector.
+    # A deployment that lowers the model's input (PIPESHUB_EMBED_TOKEN_LIMIT) lowers the piece with it.
+    piece_tokens = min(256, _embed_token_ceiling())
+    heading_cap = min(64, piece_tokens // 4)
+    if heading and _token_len(heading) > heading_cap:
+        # A path or group name this long would leave a piece no room for its lines.
+        heading = _split_to_token_ceiling(heading, heading_cap)[0] if heading_cap else ""
+    room = piece_tokens - (_token_len(heading) + 1 if heading else 0)
+    if room < _MIN_CODE_PIECE_TOKENS:
+        # _pieces never packs below this, so a heading here would push the piece over the limit.
+        heading, room = "", piece_tokens
+    pieces = _pieces(text, room, _token_len, _split_to_token_ceiling)
+    return [f"{heading}\n{p}" if heading else p for p in pieces]
+
+
+def code_text_headings(text_blocks: list, block_groups: list, context: str) -> dict[int, str]:
+    """Block index -> the line that leads a code text block's pieces: "File change: <path>" for a pull or
+    merge request's file change, else the name of the nearest named group above it, else *context* (the
+    record's name and path)."""
+    groups = {g.index: g for g in block_groups if g.index is not None}
+    headings: dict[int, str] = {}
+    for block in text_blocks:
+        if not _is_code_text(block):
+            continue
+        heading, at, seen = "", block.parent_index, set()
+        while not heading and at is not None and at not in seen and at in groups:
+            seen.add(at)
+            group = groups[at]
+            path = getattr(group.file_change_metadata, "path", None)
+            heading = f"File change: {path}" if path else (group.name or "").strip()
+            at = group.parent_index
+        headings[block.index] = heading or context
+    return headings
 
 
 def _record_context_line(record: "Record | None") -> str:
@@ -1387,6 +1474,8 @@ def _process_text_blocks(
     virtual_record_id: str,
     org_id: str,
     window: _Window | None = None,
+    headings: Mapping[int, str] | None = None,
+    packed: Counter | None = None,
 ) -> List[Document]:
     """Detect language and build embeddable Documents for a record's text blocks.
 
@@ -1394,7 +1483,7 @@ def _process_text_blocks(
     ``asyncio.to_thread`` call (see call site in ``index_documents``).
     """
     language = _detect_record_language(text_blocks)
-    return _build_text_documents(text_blocks, virtual_record_id, org_id, language, window)
+    return _build_text_documents(text_blocks, virtual_record_id, org_id, language, window, headings, packed)
 
 
 def _storage_reconcile_enabled() -> bool:
@@ -3835,14 +3924,24 @@ class VectorStore(Transformer):
             # ── Text blocks ──
             if text_blocks:
                 try:
+                    code_text = [b for b in text_blocks if _is_code_text(b)]
+                    # A partial update passes only the changed groups; the heading may come from one left out.
+                    all_groups = getattr(getattr(record, "block_containers", None), "block_groups", None)
+                    headings = code_text_headings(
+                        code_text, all_groups if isinstance(all_groups, list) else block_groups,
+                        _record_context_line(record),
+                    ) if code_text else {}
+                    packed: Counter = Counter()
                     with stage("chunk", detail=f"{len(text_blocks)} text blocks"):
                         text_documents = await asyncio.wait_for(
                             asyncio.to_thread(
                                 _process_text_blocks, text_blocks, virtual_record_id, org_id,
-                                self.model_window,
+                                self.model_window, headings, packed,
                             ),
                             timeout=_TEXT_PROCESSING_TIMEOUT_S,
                         )
+                    if progress is not None:
+                        progress.note_packed(packed)
                     documents_to_embed.extend(text_documents)
                     self.logger.debug("Added text documents for embedding")
                 except asyncio.TimeoutError:

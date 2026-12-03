@@ -52,6 +52,7 @@ set_service_suffix("-qs")
 from app.agent_loop_lib import composition as agent_loop_composition  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.api.routes.code_graph import router as code_graph_router  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.api.routes.control_plane_drivers import router as control_plane_drivers_router  # noqa: E402
+from app.api.routes.data_explorer import router as data_explorer_router  # noqa: E402
 from app.api.routes.entity_tools import router as entity_tools_router  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.api.routes.graph_view import router as graph_view_router  # noqa: E402
 from app.api.routes.harness import router as harness_router  # noqa: E402 - after set_service_suffix(), like the imports around it
@@ -72,6 +73,7 @@ from app.edition_services import (  # noqa: E402 - like the imports around it, a
     register_extra_toolsets,
 )
 from app.health.health import Health
+from app.modules.data_explorer.settings import enabled as data_explorer_enabled  # noqa: E402
 from app.services.messaging.config import get_message_broker_type
 from app.services.messaging.kafka.utils.utils import KafkaUtils
 from app.services.messaging.messaging_factory import MessagingFactory
@@ -776,6 +778,8 @@ app.include_router(skills_router, prefix="/api/v1/skills")
 app.include_router(toolsets_router)
 app.include_router(code_graph_router, prefix="/api/v1")
 app.include_router(graph_view_router, prefix="/api/v1")
+if data_explorer_enabled():  # not mounted at all while off: every route answers 404
+    app.include_router(data_explorer_router, prefix="/api/v1")
 # These routes call whatever provider URL the body names, so only admins may reach them.
 app.include_router(health_router, prefix="/api/v1", dependencies=[Depends(require_admin_caller)])
 # The in-process claimer of durable runs exists only with the agent harness switched on (ADR-OPS-06).

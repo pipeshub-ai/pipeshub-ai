@@ -97,8 +97,8 @@ class Node:
 
 def _token(**claims: object) -> str:
     now = int(time.time())
-    return jwt.encode({"userId": "u-1", "orgId": "o-1", "role": "member", "iat": now, "exp": now + 3600, **claims},
-                      JWT_SECRET, algorithm="HS256")
+    payload = {"userId": "u-1", "orgId": "o-1", "role": "member", "iat": now, "sst": now * 1000, "exp": now + 3600}
+    return jwt.encode({**payload, **claims}, JWT_SECRET, algorithm="HS256")
 
 
 def _oauth() -> str:
@@ -218,16 +218,23 @@ def test_an_undecodable_secret_value_stays_500_not_401_or_503(service) -> None:
     assert "retry-after" not in response.headers
 
 
-@pytest.mark.parametrize("token", [_token, _service_token], ids=["session", "service"])
-def test_a_warm_secret_cache_keeps_answering_during_a_store_outage(service, token) -> None:
-    """A service token skips Node's role check, whose own secret read would otherwise warm the cache for the gate. One
-    token for both requests: a second one minted a second later is a new session-cache key."""
-    bearer = token()
+def test_a_warm_secret_cache_keeps_answering_during_a_store_outage(service) -> None:
+    """A service token skips Node's role check, whose own secret read would otherwise warm the cache for the gate."""
+    bearer = _service_token()
     assert _get(service, bearer).status_code == PASSED
     service.store.error = ConnectionError(STORE_TEXT)
     reads = service.store.reads
     assert _get(service, bearer).status_code == PASSED
     assert service.store.reads == reads
+
+
+def test_a_session_during_a_store_outage_answers_503_with_retry_after(service) -> None:
+    """A session token also needs the session-ended record, read on every request: when the store cannot answer, the
+    session cannot be confirmed, so the answer is retry later, not a pass from the warm secret cache."""
+    bearer = _token()
+    assert _get(service, bearer).status_code == PASSED
+    service.store.error = ConnectionError(STORE_TEXT)
+    _assert_retry_later(_get(service, bearer), UNCONFIRMED)
 
 
 # --- the wrappers keep the gate's headers ---------------------------------------------------------------------------

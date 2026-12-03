@@ -224,7 +224,8 @@ export const createOAuthConfig = (appConfig: AppConfig) =>
     'Failed to create OAuth config',
     (_req, data) =>
       auditSettingsChange('connector_oauth_app', 'create', {
-        target: (data as { oauthConfig?: { _id?: string } }).oauthConfig?._id,
+        target: (data as { oauthConfig?: { _id?: string } } | undefined)
+          ?.oauthConfig?._id,
       }),
   );
 

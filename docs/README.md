@@ -25,6 +25,7 @@ In-repo design docs:
 - [Logging — levels, formats, line shape, field names and the conventions every log line follows](./logging.md)
 - [Query service profiling — one-command load test, flame graphs and resource usage](./query-profiling.md)
 - [Org context — which org and user every request, message and job acts for, in Python and Node](./org-context.md)
+- [Data explorer — an org admin's read-only, time-boxed view of the org's stored graph: switch, sessions, redaction, API](./data-explorer.md)
 - [Context engineering — what the agent loop sends the model on each call](./context-engineering.md)
 - [Multi-agent practices — designing and reviewing the multi-agent runtime](./multi-agent-best-practices.md)
 - [AI models — configuring, discovering and listing chat, embedding, image and speech models](./ai-models.md)
