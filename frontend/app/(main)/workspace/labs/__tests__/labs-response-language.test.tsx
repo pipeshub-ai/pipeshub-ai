@@ -86,6 +86,12 @@ describe('Labs response language', () => {
     expect(post.mock.calls[0]?.[1]).toEqual({ responseLanguage: 'Spanish', expected: { responseLanguage: '' } });
   });
 
+  it('shows a stored language that is not in the list instead of a blank picker', async () => {
+    serve('French (Canada)');
+    page();
+    expect((await picker()).textContent).toContain('French (Canada)');
+  });
+
   it('says the language was saved, not that the upload limit was', async () => {
     useToastStore.getState().clearAll();
     page();

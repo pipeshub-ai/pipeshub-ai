@@ -631,6 +631,10 @@ export default function LabsPage() {
                   <Select.Item value={NO_LANGUAGE}>
                     {t('workspace.labs.responseLanguage.default', 'Match the question (default)')}
                   </Select.Item>
+                  {form.responseLanguage &&
+                    !RESPONSE_LANGUAGES.some((language) => language.value === form.responseLanguage) && (
+                      <Select.Item value={form.responseLanguage}>{form.responseLanguage}</Select.Item>
+                    )}
                   {RESPONSE_LANGUAGES.map((language) => (
                     <Select.Item key={language.value} value={language.value}>
                       {language.label}
