@@ -45,6 +45,7 @@ from app.core.org_context import (
     spawn_detached,
     system,
 )
+from app.core.org_jobs import all_org_ids
 from app.edition import check_runtime_settings
 from app.edition_containers import IndexingAppContainer
 from app.edition_services import (
@@ -695,8 +696,8 @@ async def recover_in_progress_records(
 
         # One organisation at a time: its page read and each record's follow-up are bound to it. The orgId filter
         # keeps a store that scans globally from returning the same records for every org.
-        # Every organisation, active or not, internal or external: the scan this replaces was global, so a stuck record
-        # in any of them is still recovered.
+        # Every organisation, active or not: the scan this replaces was global, so a stuck record in any of them is still
+        # recovered.
         try:
             org_ids = await _all_org_ids(graph_provider)
         except Exception as e:
@@ -965,15 +966,8 @@ def _org_pass_failed(logger: logging.Logger, job: str, org_id: str, exc: Excepti
 
 
 async def _all_org_ids(graph_provider: IGraphDBProvider) -> list[str]:
-    """Every organisation, active or not, internal or external, read under a system context."""
-    found: set[str] = set()
-    with system("recovery_orgs"):
-        for active in (True, False):
-            for is_external in (False, True):
-                for o in await graph_provider.get_all_orgs(active=active, is_external=is_external, raise_on_error=True) or []:
-                    if o.get("_key") or o.get("id"):
-                        found.add(str(o.get("_key") or o.get("id")))
-    return sorted(found)
+    """Every organisation, active or not, read under a system context."""
+    return await all_org_ids(graph_provider, "recovery_orgs")
 
 
 async def _deleted_org_ids(graph_provider: IGraphDBProvider, logger: logging.Logger) -> set[str]:
@@ -983,8 +977,7 @@ async def _deleted_org_ids(graph_provider: IGraphDBProvider, logger: logging.Log
         with system("recovery_orgs"):
             return {
                 str(o.get("_key") or o.get("id"))
-                for is_external in (False, True)
-                for o in await graph_provider.get_all_orgs(active=False, is_external=is_external, raise_on_error=True) or []
+                for o in await graph_provider.get_all_orgs(active=False, raise_on_error=True) or []
                 if isinstance(o, dict) and o.get("isActive") is False and (o.get("_key") or o.get("id"))
             }
     except Exception as e:

@@ -1073,14 +1073,15 @@ class TestRecoverCutShortEnrichment:
 
         assert {o for _, o in seen} == {"org-1"} and {"scan", "update"} <= {k for k, _ in seen}
 
-    async def test_a_stuck_record_of_an_inactive_external_org_is_still_recovered(self) -> None:
+    async def test_a_stuck_record_of_an_inactive_org_is_still_recovered(self) -> None:
         from app.indexing_main import recover_in_progress_records
 
         container = _make_container()
         gp, rows = self._graph([self._twin(0)])
 
         async def orgs(*, active: bool = True, is_external: bool = False, **_: object) -> list[dict]:
-            return [{"_key": "org-1"}] if (active, is_external) == (False, True) else []
+            # Listed only when inactive orgs are asked for; an external organization is never an org to recover.
+            return [{"_key": "org-1"}] if (active, is_external) == (False, False) else []
 
         gp.get_all_orgs = AsyncMock(side_effect=orgs)
 

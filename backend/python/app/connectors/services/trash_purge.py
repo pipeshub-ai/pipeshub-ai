@@ -63,7 +63,8 @@ from app.connectors.services.vector_cleanup_events import (
     build_stored_document_cleanup_events,
 )
 from app.connectors.sources.local_fs.connector import LOCAL_FS_STORAGE_PATH_PREFIX
-from app.core.org_context import for_org, system
+from app.core.org_context import for_org
+from app.core.org_jobs import all_org_ids
 from app.edition_services import get_data_entities_processor_cls
 from app.exceptions.graph_db_exceptions import GraphLockUnavailableError
 from app.modules.indexing.vector_membership_backfill import (
@@ -728,14 +729,9 @@ class TrashPurger:
     async def _org_ids(self) -> list[str]:
         # Raising: an empty answer from a failed read would start, and finish, a run that purged nothing.
         try:
-            with system("trash_purge"):
-                orgs = [
-                    *await self.graph.get_all_orgs(active=False, raise_on_error=True),
-                    *await self.graph.get_all_orgs(active=False, is_external=True, raise_on_error=True),
-                ]
+            return await all_org_ids(self.graph, "trash_purge")
         except Exception as exc:
             raise TrashPurgeError(f"could not list the organizations; no run started: {exc}") from exc
-        return sorted({str(o.get("_key") or o.get("id")) for o in orgs if o.get("_key") or o.get("id")})
 
     async def _read_state(self) -> PurgeState:
         raw = await self.config_service.get_config(STATE_KEY, use_cache=False, raise_on_error=True)
