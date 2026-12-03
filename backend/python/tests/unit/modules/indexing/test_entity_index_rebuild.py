@@ -908,7 +908,7 @@ class TestSweep:
                 store=FakeStore(), lock=FakeLock(),
             )
         assert "concept" in rebuilder._swept_types
-        assert rebuilder._swept_collections["concept"] == "knowledge"
+        assert rebuilder._swept_collections["concept"] == ("knowledge",)
 
     async def test_sweep_is_resumable_across_ticks(self) -> None:
         graph, store = FakeGraph(), FakeStore()

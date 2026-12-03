@@ -727,7 +727,7 @@ async def test_a_member_counts_sums_and_groups_only_what_they_can_read(seeded: G
     tickets = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"field": "record_type", "in": ["ticket"]}],
         "group_by": {"person_role": "assignee"}, "limit": 50,
-    }), window=2)
+    }), window=2, people_and_companies=True)
     assert tickets.total == 4  # t1, t3, t4, t5; t2 is not readable
     assert tickets.approximate is False
     assert {r["record_id"] for r in tickets.rows} == {g.rid(n) for n in ("t1", "t3", "t4", "t5")}
@@ -739,13 +739,13 @@ async def test_a_member_counts_sums_and_groups_only_what_they_can_read(seeded: G
     deals = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"field": "record_type", "in": ["deal"]}, {"organization": {"ids": [g.nid("acme")]}}],
         "aggregate": {"op": "sum", "field": "amount"},
-    }))
+    }), people_and_companies=True)
     assert (deals.total, deals.value) == (1, 1000.0)
     assert [r["record_id"] for r in deals.rows] == [g.rid("d1")]
 
     linked = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"person": {"role": "reporter", "ids": [g.nid("ann")]}}],
-    }))
+    }), people_and_companies=True)
     # Ann reports t4 as herself and t5 as her outsider node.
     assert [r["record_id"] for r in linked.rows] == [g.rid("t4"), g.rid("t5")]
     assert linked.total == 2
@@ -778,16 +778,16 @@ async def test_a_person_condition_and_me_match_every_node_of_the_person(seeded: 
     for ids in ([g.nid("ann")], [g.nid("annx")], ["me"]):
         found = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
             "where": [{"person": {"ids": ids}}], "group_by": {"by_person": True},
-        }))
+        }), people_and_companies=True)
         # t2 is unreadable; t5 is Ann's as the outsider node, d1 as ann and ann2.
         assert {r["record_id"] for r in found.rows} == {g.rid(n) for n in ("t1", "t4", "d1", "t5")}, ids
     editor = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"person": {"role": "editor", "ids": ["me"]}}],
-    }))
+    }), people_and_companies=True)
     assert [r["record_id"] for r in editor.rows] == [g.rid("d1")]
     by_person = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"field": "record_type", "in": ["deal", "ticket"]}], "group_by": {"by_person": True},
-    }))
+    }), people_and_companies=True)
     ann_groups = [grp for grp in by_person.groups if grp.label.startswith("Ann")]
     assert [(grp.key, grp.label) for grp in ann_groups] == [(g.nid("ann"), f"Ann ({g.email('ann')})")]
     # t1, t4, t5 and d1 are Ann's and readable; t2 is not readable.
@@ -885,7 +885,7 @@ async def test_records_not_classified_yet_are_unknown_never_a_miss(seeded: Graph
     g = seeded
     topic = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"entity": {"type": "topic", "id": g.topic}}], "limit": 50,
-    }))
+    }), people_and_companies=True)
     # u2 keeps its topic edge while it is classified again; u1 has none yet.
     assert sorted(r["record_id"] for r in topic.rows) == sorted(g.rid(n) for n in ("t1", "t3", "u2"))
     assert (topic.total, topic.unknown) == (3, {"classification": 1, "classification_failed": 1})
@@ -893,14 +893,14 @@ async def test_records_not_classified_yet_are_unknown_never_a_miss(seeded: Graph
 
     acme = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"organization": {"ids": [g.nid("acme")]}}],
-    }))
+    }), people_and_companies=True)
     assert sorted(r["record_id"] for r in acme.rows) == sorted(g.rid(n) for n in ("t1", "d1"))
     assert acme.unknown == {"classification": 2, "classification_failed": 1}
 
     not_acme = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"field": "source", "in": ["JIRA"]},
                   {"not": {"organization": {"ids": [g.nid("acme")]}}}],
-    }))
+    }), people_and_companies=True)
     assert sorted(r["record_id"] for r in not_acme.rows) == sorted(g.rid(n) for n in ("t3", "f1"))
     assert not_acme.unknown == {"classification": 2, "classification_failed": 1}
 
@@ -909,7 +909,7 @@ async def test_grouping_by_organisation_lists_unplaced_records_apart(seeded: Gra
     g = seeded
     result = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "group_by": {"organization": True}, "limit": 0,
-    }))
+    }), people_and_companies=True)
     assert [(grp.label, grp.count) for grp in result.groups] == [("Acme", 2)]  # t1, d1
     assert [(grp.key, grp.count) for grp in result.unassigned] == [
         ("no_organization", 4), ("classification", 2), ("classification_failed", 1),
