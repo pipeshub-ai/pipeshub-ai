@@ -398,3 +398,11 @@ class TestStoredFireworksEndpointsKeepTheirAccepted:  # what was usable stays so
     def test_a_valid_custom_host_and_port_is_used_as_given(self, stored: str) -> None:
         config = {"isDefault": True, "configuration": {"model": "m", "apiKey": "k", "endpoint": stored}}
         assert str(get_embedding_model("fireworks", config).client.base_url) == "https://gateway.example:8443/v1/"
+
+
+def test_the_fallback_warning_does_not_log_the_stored_endpoint(caplog: pytest.LogCaptureFixture) -> None:
+    stored = "https://user:s3cr3tpw@gateway.example:bad/inference/v1"
+    config = {"isDefault": True, "configuration": {"model": "m", "apiKey": "k", "endpoint": stored}}
+    with caplog.at_level("WARNING"):
+        get_embedding_model("fireworks", config)
+    assert caplog.records and "s3cr3tpw" not in caplog.text and "gateway.example" not in caplog.text

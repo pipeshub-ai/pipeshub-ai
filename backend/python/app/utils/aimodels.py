@@ -849,8 +849,8 @@ def _fireworks_base_url(endpoint: object) -> str:
     parsed = _parse_http_url(value)
     if parsed is None:
         logger.warning(
-            "Fireworks embedding endpoint %r is not an http(s) URL; using %s. Set it to a full URL such as %s",
-            value, FIREWORKS_BASE_URL, FIREWORKS_BASE_URL,
+            "The stored Fireworks embedding endpoint is not an http(s) URL the client can use; using %s. Set it to a full URL such as %s",
+            FIREWORKS_BASE_URL, FIREWORKS_BASE_URL,  # the stored value is not logged: it may carry credentials
         )
         return FIREWORKS_BASE_URL
     if value.endswith("/embeddings"):
