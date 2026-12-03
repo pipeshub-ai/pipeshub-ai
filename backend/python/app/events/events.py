@@ -93,12 +93,11 @@ from app.modules.parse_engine.inspection import (
     inspect_facts,
     wants_inspection,
 )
-from app.modules.parsers.code_parser.lang_config import detect_language
 from app.modules.parsers.code_parser.routing import (
     CodeFileRoute,
-    name_skip,
+    has_grammar,
     plan_code_file,
-    repository_text_skip,
+    repository_skip,
 )
 from app.modules.parsers.code_parser.secret_scan import redact_secrets_bytes
 from app.modules.parsers.encryption import raise_if_password_protected_office
@@ -399,8 +398,10 @@ class EventProcessor:
         event_data: Mapping[str, Any], content: object,
     ) -> bool:
         """Whether a repository file is indexed as its own lines: no reader of the parsing service is involved."""
-        if detect_language(record_name) is not None or (code_ext and detect_language(f"x.{code_ext}") is not None):
-            return False  # source with a grammar is read as code, whatever mime the connector stored for it
+        if has_grammar(record_name, code_ext, extension):
+            # Source the code route parses with a grammar is code. A mime that routes it elsewhere (text/html for a .cc) is the
+            # connector's mislabel and is not corrected here: that file keeps the reader its mime names.
+            return False
         return bool(content) and (
             reads_as_source_text(connector, route, record_name)
             or cls._repository_code_file_as_lines(connector, route, record_name, code_ext, extension, event_data, content)
@@ -414,7 +415,7 @@ class EventProcessor:
         """Whether a repository file read on the code path (a CODE_FILE, which GitHub and GitLab store as ``text/plain``) is a data or
         text file with no grammar: it takes the lines route whatever its stored mime, as its parser label says.
 
-        Generated, LFS-pointer and line-delimited files stay on the code path, which skips them with their reason."""
+        Generated, LFS-pointer and line-delimited files are skipped with their reason here as on the code path."""
         if route is not Route.CODE or not is_repository_connector(connector) or is_document_name(record_name):
             return False
         data = content.encode("utf-8") if isinstance(content, str) else bytes(content)  # type: ignore[call-overload]
@@ -3134,7 +3135,7 @@ class EventProcessor:
                 # A repository's file is source: its lines are kept as they are, whichever reader its type names.
                 # Like any repository text file, it is held to the code size limit and refused when binary.
                 lines_bytes = file_content.encode("utf-8") if isinstance(file_content, str) else bytes(file_content)
-                if (skip := name_skip(record_name, event_data.get("filePath")) or repository_text_skip(lines_bytes)) is not None:
+                if (skip := repository_skip(record_name, event_data.get("filePath"), lines_bytes)) is not None:
                     async for event in self.processor._skip_code_file(
                         record_name, record_id, len(lines_bytes), skip.skip_cause.value, skip.skip_reason,
                         org_id=org_id, virtual_record_id=virtual_record_id,

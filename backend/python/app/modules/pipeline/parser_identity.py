@@ -45,8 +45,7 @@ from app.config.constants.arangodb import (
 )
 from app.config.file_types import Route
 from app.modules.parsers.code_parser.file_role import is_generated_file_name
-from app.modules.parsers.code_parser.lang_config import detect_language
-from app.modules.parsers.code_parser.routing import skipped_by_name
+from app.modules.parsers.code_parser.routing import has_grammar, skipped_by_name
 from app.modules.parsers.file_prep import prepared_labels
 from app.modules.parsers.text.source_text import (
     REWRITING_ROUTES,
@@ -165,6 +164,8 @@ def parser_key(
         mime, ext, code_ext=code_ext, reads_as_code_file=as_code,
         is_code_file_record=record_type == RecordTypes.CODE_FILE.value,
     )
+    if is_repository_connector(connector_name) and skipped_by_name(name):
+        return None  # skipped by its name: no reader runs, so no reader is named (``untracked_key`` labels it)
     if dispatch is not None and _repository_source_text(dispatch, record_type, name, code_ext, connector_name):
         return f"{SOURCE_TEXT_ROUTE}@{PARSER_ROUTE_REV.get(SOURCE_TEXT_ROUTE, 1)}"
     if dispatch is None or dispatch.route in _UNTRACKED_ROUTES:
@@ -193,8 +194,8 @@ def _repository_source_text(
         return False
     if is_document_name(record_name) or skipped_by_name(record_name):
         return False  # a document keeps its reader, and a file skipped by name never reaches the lines reader
-    if detect_language(record_name) is not None or detect_language(f"x.{code_ext}" if code_ext else "") is not None:
-        return False  # source with a grammar is read as code, whatever mime the connector stored for it
+    if has_grammar(record_name, code_ext):
+        return False  # source the code route parses with a grammar is code
     if record_type == RecordTypes.CODE_FILE.value or dispatch.route is Route.CODE:
         # Only what a text or data reader (or the code path's text fallback) reads: a PDF, Office or image file keeps its own key.
         if dispatch.route not in (Route.CODE, *REWRITING_ROUTES):

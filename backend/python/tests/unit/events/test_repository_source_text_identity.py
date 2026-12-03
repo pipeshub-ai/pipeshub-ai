@@ -258,3 +258,34 @@ def test_the_label_is_source_text_exactly_when_the_lines_reader_runs(connector: 
     lines_reader_runs = EventProcessor._reads_as_lines(connector, route, name, code_ext, ext, {}, b"x\n") and name_skip(name) is None
     label = pi.parser_key(mime, ext, name, record_type, service=False, connector_name=connector)
     assert (label == "source_text@1") is lines_reader_runs, (route, label)
+
+
+@pytest.mark.parametrize("connector", ["GITHUB", "GITLAB", "LOCAL REPOSITORY"])
+@pytest.mark.parametrize("name", ["package-lock.json", "yarn.lock", "events.ndjson", "app.min.js"])
+def test_a_repository_file_skipped_by_name_carries_no_reader_label(connector: str, name: str) -> None:
+    ext = name.rsplit(".", 1)[-1]
+    for record_type in ("FILE", "CODE_FILE"):
+        for service in (False, True):
+            assert pi.parser_key("application/json", ext, name, record_type, service=service, connector_name=connector) is None
+    assert pi.parser_key("application/json", "json", "package-lock.json", "FILE", service=False, connector_name="DRIVE") == "json@1"
+
+
+def test_the_grammar_rule_does_not_depend_on_which_languages_exist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A language the registry knows without a grammar (a build file, an interface definition) is lines, whether or not
+    ``detect_language`` calls it a language; a source file with a tree-sitter grammar is code."""
+    from app.events.events import EventProcessor
+    from app.modules.parsers.code_parser import lang_config
+    from app.modules.parsers.code_parser.routing import has_grammar
+
+    monkeypatch.setattr(lang_config, "detect_language", lambda name: "claimed-language" if "." in (name or "") else None)
+    for connector, record_type, route in [("LOCAL REPOSITORY", "FILE", __import__("app.config.file_types", fromlist=["Route"]).Route.TXT)]:
+        for name in ("BUILD.gn", "a.idl", "a.mojom", "a.mm", "a.webidl", "a.pdl"):
+            ext = name.rsplit(".", 1)[-1]
+            assert not has_grammar(name, ext), name
+            assert EventProcessor._reads_as_lines(connector, route, name, ext, ext, {}, b"x\n"), name
+            assert pi.parser_key("text/plain", ext, name, record_type, service=False, connector_name=connector) == "source_text@1", name
+        for name in ("a.py", "a.cc", "a.ts", "a.go", "a.rs", "a.java"):
+            ext = name.rsplit(".", 1)[-1]
+            assert has_grammar(name, ext), name
+            assert not EventProcessor._reads_as_lines(connector, route, name, ext, ext, {}, b"x\n"), name
+            assert pi.parser_key("text/plain", ext, name, record_type, service=False, connector_name=connector) != "source_text@1", name
