@@ -157,6 +157,7 @@ export class ExplorerController {
     this.revoked.clear();
     // As open does: a read the new generation abandons would otherwise keep its guard, and its node could not expand.
     this.inFlight.clear();
+    const startEpoch = this.epoch;
     this.set({ failure: null });
     this.begin();
     try {
@@ -168,6 +169,11 @@ export class ExplorerController {
         return true;
       }
       const model = pathModel(answer, answer.reversed ? to : from);
+      // A node an access re-check took while the answer was on its way breaks the path: no hop of it may come back.
+      if ([...this.revoked].some(([id, at]) => at > startEpoch && model.nodes[id])) {
+        this.set({ path: { from, to, found: false, reversed: false } });
+        return true;
+      }
       model.view = ++this.views;
       // The path replaces the view: groups the old one could not load are not this one's to retry.
       this.unresolved.clear();
@@ -185,9 +191,11 @@ export class ExplorerController {
   /** The same, when the second symbol is an address (a search hit) rather than a node on screen. */
   async findPathToAddress(from: NodeId, request: ResolveRequest): Promise<boolean> {
     this.last = () => this.findPathToAddress(from, request);
-    // Taken before the wait, so a navigation that starts meanwhile wins and this answer is dropped.
+    // Taken before the wait, so a navigation that starts meanwhile wins and this answer is dropped; and, as open
+    // does, the guards of reads this abandons go, even if the lookup then fails and no path search follows.
     this.generation += 1;
     const generation = this.generation;
+    this.inFlight.clear();
     this.begin();
     let nodeId: NodeId;
     try {

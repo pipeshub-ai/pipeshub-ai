@@ -286,6 +286,55 @@ describe('paths, second review', () => {
   });
 });
 
+describe('paths, third review', () => {
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((res, rej) => ((resolve = res), (reject = rej)));
+    return { promise, resolve, reject };
+  };
+
+  it('does not bring back a node an access re-check took while the path answer was on its way', async () => {
+    const answer = deferred<PathResponse>();
+    const api = { expand: vi.fn(fakeExpand([{ from: 'block:a', to: 'block:b' }])), resolve: vi.fn(), revalidate: vi.fn(), path: vi.fn(() => answer.promise) } as unknown as ExplorerApi;
+    const controller = new ExplorerController(api);
+    await controller.open('block:a');
+    const pending = controller.findPath('block:a', 'block:c');
+    controller.revoke(['block:b'], []);
+    answer.resolve({
+      found: true,
+      nodes: [{ id: 'block:a' }, { id: 'block:b' }, { id: 'block:c' }],
+      edges: [{ id: 'e1', from: 'block:a', to: 'block:b', type: 'CALLS' }, { id: 'e2', from: 'block:b', to: 'block:c', type: 'CALLS' }],
+    });
+    await pending;
+    expect(controller.getSnapshot().path).toMatchObject({ found: false });
+    expect(controller.getSnapshot().model.nodes['block:b']).toBeUndefined();
+  });
+
+  it('lets a node expand after a failed lookup of a searched symbol abandoned its expand', async () => {
+    const held = deferred<ExpandResponse>();
+    const real = fakeExpand([{ from: 'block:a', to: 'block:b' }, { from: 'block:b', to: 'block:c' }]);
+    let hold = false;
+    const api = {
+      expand: vi.fn((req: ExpandRequest) => (hold && req.nodeIds.includes('block:b') ? held.promise : real(req))),
+      resolve: vi.fn(async () => { throw { type: 'UNKNOWN_ERROR', message: 'x', statusCode: 404 }; }),
+      revalidate: vi.fn(),
+      path: vi.fn(),
+    } as unknown as ExplorerApi & { expand: ReturnType<typeof vi.fn> };
+    const controller = new ExplorerController(api);
+    await controller.open('block:a');
+    hold = true;
+    const stale = controller.expand(['block:b']);
+    expect(await controller.findPathToAddress('block:a', { source: 'code', repo: 'r', filePath: 'f.ts' })).toBe(false);
+    hold = false;
+    api.expand.mockClear();
+    await controller.expand(['block:b']);
+    expect(api.expand).toHaveBeenCalled();
+    held.resolve(await real({ source: 'code', nodeIds: ['block:b'] }));
+    await stale;
+  });
+});
+
 describe('counts after an access re-check', () => {
   it("takes a revoked link out of its group's count, and drops a group left with nothing", () => {
     let model = mergeExpand(emptyModel(), { source: 'code', nodeIds: ['block:a'], count: true }, {

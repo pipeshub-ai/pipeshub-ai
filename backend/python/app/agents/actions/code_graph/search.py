@@ -160,14 +160,23 @@ async def _by_identifier(
 ) -> dict[str, Any]:
     """Every definition named ``name`` (case-insensitive), exactly, from the index."""
     bare = name.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
+    folded = {"orgId": org_id, "connectorId": connector_id, "nameFolded": bare.lower()}
+    # The name as typed is read on its own first: the case-insensitive read stops at _IDENTIFIER_ROWS, and
+    # ``Disposable`` must not be lost past hundreds of ``disposable`` fields. Same index, one more filter.
+    exact = await graph_provider.get_documents_paginated(
+        collection=_BLOCKS, limit=_IDENTIFIER_ROWS, filters={**folded, "name": bare}, sort_field="_key",
+        raise_on_error=True,
+    )
     rows = await graph_provider.get_documents_paginated(
         collection=_BLOCKS,
         limit=_IDENTIFIER_ROWS,
-        filters={"orgId": org_id, "connectorId": connector_id, "nameFolded": bare.lower()},
+        filters=folded,
         sort_field="_key",
         raise_on_error=True,
     )
-    blocks = [r for r in rows or [] if r.get("orgId") == org_id]
+    seen = {r.get("_key") for r in exact or []}
+    blocks = [r for r in [*(exact or []), *(r for r in rows or [] if r.get("_key") not in seen)]
+              if r.get("orgId") == org_id]
     if repo:
         names = await repo_names(graph_provider, org_id, (b.get("recordGroupId") for b in blocks))
         blocks = [b for b in blocks if _repo_matches(repo, b.get("recordGroupId"), names)]

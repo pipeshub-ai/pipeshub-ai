@@ -13,6 +13,7 @@ import type {
   RevalidateRequest,
   RevalidateResponse,
   SearchMatch,
+  SearchMatches,
   SearchRequest,
 } from './types';
 
@@ -59,13 +60,15 @@ export const GraphApi = {
   },
 
   /** Identifier search only: its hits carry the address (repo, file, qualified name) that resolve turns into a node. */
-  async search(body: SearchRequest, signal?: AbortSignal): Promise<SearchMatch[]> {
-    const { data } = await apiClient.post<{ matches?: SearchMatch[] }>(
+  async search(body: SearchRequest, signal?: AbortSignal): Promise<SearchMatches> {
+    const { data } = await apiClient.post<{ matches?: SearchMatch[]; truncated?: boolean }>(
       `${CODE_URL}/search`,
       { mode: 'identifier', limit: 20, ...body },
       { signal, ...own },
     );
-    return (data?.matches ?? []).filter((m) => m.file_path && m.qualified_name);
+    const matches: SearchMatches = (data?.matches ?? []).filter((m) => m.file_path && m.qualified_name);
+    matches.truncated = Boolean(data?.truncated);
+    return matches;
   },
 
   async path(body: PathRequest, signal?: AbortSignal): Promise<PathResponse> {

@@ -14,7 +14,7 @@ export interface SearchPick {
 
 export interface SearchBoxApi {
   repos: () => Promise<CodeRepoInfo[]>;
-  search: (body: { repo: string; pattern: string; include_tests?: boolean }) => Promise<SearchMatch[]>;
+  search: (body: { repo: string; pattern: string; include_tests?: boolean }) => Promise<SearchMatch[] & { truncated?: boolean }>;
 }
 
 export interface SearchBoxProps {
@@ -65,6 +65,8 @@ export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, d
   const [repo, setRepo] = useState<string>(initialRepo ?? '');
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchMatch[]>([]);
+  // The server had more matches than it sent: say so even when fewer than a page are left after filtering.
+  const [truncated, setTruncated] = useState(false);
   const [state, setState] = useState<State>('idle');
   const [active, setActive] = useState(-1);
   const [dismissed, setDismissed] = useState(false);
@@ -107,6 +109,7 @@ export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, d
         (matches) => {
           if (!alive) return;
           setHits(rankHits(matches, pattern));
+          setTruncated(Boolean(matches.truncated));
           setDismissed(false);
           setActive(0);
           setState('done');
@@ -197,7 +200,7 @@ export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, d
         {state === 'idle' && repo && query.trim().length === 1 ? <Text size="1" color="gray">{t('graph.ui.search.minChars')}</Text> : null}
         {state === 'failed' ? <Text size="1" color="red">{t('graph.error.unavailable')}</Text> : null}
         {state === 'done' && hits.length === 0 ? <Text size="1" color="gray">{t('graph.ui.search.noMatches')}</Text> : null}
-        {state === 'done' && hits.length >= SEARCH_PAGE && !dismissed ? <Text size="1" color="gray">{t('graph.ui.search.more')}</Text> : null}
+        {state === 'done' && hits.length > 0 && (truncated || hits.length >= SEARCH_PAGE) && !dismissed ? <Text size="1" color="gray">{t('graph.ui.search.more')}</Text> : null}
       </div>
       {/* A popover over the page, so typing never pushes the graph down. */}
       {hits.length > 0 && !dismissed ? (

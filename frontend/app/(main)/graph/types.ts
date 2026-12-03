@@ -108,6 +108,9 @@ export interface SearchMatch {
   start_line?: number;
 }
 
+/** Search hits; ``truncated`` when the server had more matches than it returned (past the page or its row cap). */
+export type SearchMatches = SearchMatch[] & { truncated?: boolean };
+
 export interface SearchRequest {
   repo: string;
   pattern: string;

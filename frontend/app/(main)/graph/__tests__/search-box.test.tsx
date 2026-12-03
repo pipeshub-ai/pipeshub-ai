@@ -100,6 +100,18 @@ describe('SearchBox', () => {
     expect(screen.queryByText(en.graph.ui.search.noMatches)).toBeNull();
   });
 
+  it('says there are more matches when the server held some back, even with fewer than a page shown', async () => {
+    setup({ search: vi.fn(async () => Object.assign([hit], { truncated: true })) });
+    await act(async () => undefined);
+    await type('parse');
+    expect(screen.getByText(en.graph.ui.search.more)).toBeTruthy();
+    cleanup();
+    setup({ search: vi.fn(async () => Object.assign([hit], { truncated: false })) });
+    await act(async () => undefined);
+    await type('parse');
+    expect(screen.queryByText(en.graph.ui.search.more)).toBeNull();
+  });
+
   it('drops the answer to an older query', async () => {
     let release!: (m: typeof hit[]) => void;
     const slow = new Promise<typeof hit[]>((resolve) => (release = resolve));

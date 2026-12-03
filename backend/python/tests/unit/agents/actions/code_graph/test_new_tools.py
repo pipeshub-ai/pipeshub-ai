@@ -70,6 +70,20 @@ async def test_identifier_search_puts_the_name_as_typed_before_its_other_cases()
     assert out["total"] == 2 and out["truncated"] is True
 
 
+async def test_identifier_search_reads_the_name_as_typed_past_the_row_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A case-insensitive read capped at one row stops at `Target` (k_other_case sorts first); `target` is read anyway.
+    from app.agents.actions.code_graph import search
+
+    monkeypatch.setattr(search, "_IDENTIFIER_ROWS", 1)
+    graph = QueryGraphProvider()
+    other = _block("k_other_case", "rec-a", "src/a.py", "src_a_target_class", "Target", "class")
+    other.pop("filePath")
+    graph.blocks["k_other_case"] = other
+    out = await search_code_impl(**_ctx(graph), blob_store=None, pattern="target")
+    assert out["matches"][0]["qualified_name"] == "function:target"
+    assert out["truncated"] is True
+
+
 async def test_text_search_finds_lines_in_bodies_under_a_path() -> None:
     out = await search_code_impl(**_ctx(QueryGraphProvider()), blob_store=_blobs(),
                                  pattern='"payments"', mode="text", path="src/")
