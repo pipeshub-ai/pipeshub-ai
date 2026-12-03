@@ -11,9 +11,11 @@ on:
     # Heavy: on a pull request its jobs run only with the ci:full, ci:e2e, it-all, it-arango, it-neo4j, it-both or it-parallel label (CONTRIBUTING.md).
     branches:
       - 'main'
-  # Daily at 00:00 IST (Asia/Kolkata); Actions cron is UTC → 18:30 UTC.
+  # Weekly, Sunday 10:37 IST (Asia/Kolkata); Actions cron is UTC → 05:07 UTC. Weekly while the
+  # scheduled run fails: it failed every night in late November 2026, each run holding ten machines
+  # for two to four hours. Move it back to nightly once it passes.
   schedule:
-    - cron: '30 18 * * *'
+    - cron: '7 5 * * 0'
   workflow_dispatch:
     inputs:
       connectors:

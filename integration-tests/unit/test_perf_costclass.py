@@ -1463,7 +1463,7 @@ def test_workflow_is_valid_scheduled_and_wires_the_unit_tests() -> None:
 
     wf = yaml.safe_load((_ROOT / ".github/workflows/perf-costclass.yml").read_text())
     on = wf.get("on") or wf.get(True)
-    assert {c["cron"] for c in on["schedule"]} == {"30 19 * * *", "0 22 * * 6"}
+    assert {c["cron"] for c in on["schedule"]} == {"37 0 * * *", "0 22 * * 6"}
     assert "workflow_dispatch" in on and "pull_request" not in on
     assert all("uses" in s or "run" in s for s in wf["jobs"]["costclass"]["steps"])
     guards = yaml.safe_load((_ROOT / ".github/workflows/integration-suite-guards.yml").read_text())

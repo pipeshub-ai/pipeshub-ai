@@ -13,7 +13,7 @@ name: Cost-class Indexing Performance
 # integration-suite-guards (integration-tests/unit/test_perf_costclass.py).
 on:
   schedule:
-    - cron: '30 19 * * *'   # nightly smoke, after the nightly integration run
+    - cron: '37 0 * * *'    # nightly smoke, 06:07 IST, when few pull requests are waiting for machines
     - cron: '0 22 * * 6'    # weekly, Saturday
   workflow_dispatch:
     inputs:
@@ -44,7 +44,7 @@ concurrency:
 env:
   PIPESHUB_BASE_URL: http://localhost:3000
   MESSAGE_BROKER: redis
-  SUITE: ${{ github.event_name == 'schedule' && (github.event.schedule == '30 19 * * *' && 'smoke' || 'weekly') || github.event.inputs.suite }}
+  SUITE: ${{ github.event_name == 'schedule' && (github.event.schedule == '37 0 * * *' && 'smoke' || 'weekly') || github.event.inputs.suite }}
   SCENARIO_INPUT: ${{ github.event.inputs.scenario || 'b05' }}
   TIERS_INPUT: ${{ github.event.inputs.tiers || 'T4:4:16' }}
   RUNNER_INPUT: ${{ github.event.inputs.runner }}

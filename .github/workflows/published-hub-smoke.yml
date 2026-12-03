@@ -7,6 +7,7 @@ name: Published Hub first-run
 #   install, which differs from slim only in what the installer turns on).
 # schedule + workflow_dispatch: also full (Hub :latest + Kafka) and slim on
 #   ArangoDB, the graph database customers can pick instead of Neo4j.
+# GitHub-hosted runners, so a pull request from a fork runs it too.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
@@ -52,10 +53,9 @@ jobs:
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
-        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))) &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name))))
       && (github.event_name != 'workflow_dispatch' || contains(fromJSON('["all","slim"]'), github.event.inputs.profiles))
-    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
       PIPESHUB_DEPLOY_TYPE: slim
@@ -68,6 +68,17 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      # A GitHub-hosted runner starts with about 20 GB free; the stack's images need more.
+      - name: Reclaim disk space
+        run: |
+          set -uo pipefail
+          before=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}" || true
+          sudo docker image prune -af || true
+          after=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          echo "free disk: ${before}G -> ${after}G"
 
       - name: First-run smoke
         run: bash deployment/docker-compose/tests/published_hub_smoke.sh
@@ -89,9 +100,10 @@ jobs:
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))) &&
       github.event_name != 'pull_request'
       && (github.event_name != 'workflow_dispatch' || contains(fromJSON('["all","full"]'), github.event.inputs.profiles))
-    # 4 CPU is the installer floor. Full adds Kafka + Zookeeper on the same
-    # size; if this job flakes on RAM, raise the runner before the timeout.
-    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
+    # 4 CPU and 16 GB, a GitHub-hosted runner, is the installer floor. Full adds
+    # Kafka + Zookeeper on the same size; if this job flakes on RAM, give it a
+    # bigger runner before raising the timeout.
+    runs-on: ubuntu-latest
     timeout-minutes: 50
     env:
       PIPESHUB_DEPLOY_TYPE: full
@@ -104,6 +116,17 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
+
+      # A GitHub-hosted runner starts with about 20 GB free; the stack's images need more.
+      - name: Reclaim disk space
+        run: |
+          set -uo pipefail
+          before=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}" || true
+          sudo docker image prune -af || true
+          after=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          echo "free disk: ${before}G -> ${after}G"
 
       - name: First-run smoke
         run: bash deployment/docker-compose/tests/published_hub_smoke.sh
@@ -122,10 +145,9 @@ jobs:
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
-        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))) &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name))))
       && (github.event_name != 'workflow_dispatch' || contains(fromJSON('["all","eval"]'), github.event.inputs.profiles))
-    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
       PIPESHUB_DEPLOY_TYPE: eval
@@ -140,6 +162,17 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      # A GitHub-hosted runner starts with about 20 GB free; the stack's images need more.
+      - name: Reclaim disk space
+        run: |
+          set -uo pipefail
+          before=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}" || true
+          sudo docker image prune -af || true
+          after=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          echo "free disk: ${before}G -> ${after}G"
 
       - name: First-run smoke
         run: bash deployment/docker-compose/tests/published_hub_smoke.sh
@@ -161,7 +194,7 @@ jobs:
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))) &&
       github.event_name != 'pull_request'
       && (github.event_name != 'workflow_dispatch' || contains(fromJSON('["all","arango"]'), github.event.inputs.profiles))
-    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
       PIPESHUB_DEPLOY_TYPE: slim
@@ -175,6 +208,17 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
+
+      # A GitHub-hosted runner starts with about 20 GB free; the stack's images need more.
+      - name: Reclaim disk space
+        run: |
+          set -uo pipefail
+          before=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}" || true
+          sudo docker image prune -af || true
+          after=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          echo "free disk: ${before}G -> ${after}G"
 
       - name: First-run smoke
         run: bash deployment/docker-compose/tests/published_hub_smoke.sh

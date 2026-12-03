@@ -9,8 +9,8 @@ name: Harness E2E
 # deletion checked in PostgreSQL) and on Docker networks with no route out (`airgap`, C15.04).
 #
 # Runs on pull_request, not pull_request_target: no repository secret is used, the model is scripted (no live
-# spend), and every credential is generated for the run inside run.sh. Pull requests from forks are skipped
-# because the runner is self-hosted (as e2e-smoke.yml).
+# spend), and every credential is generated for the run inside run.sh. The pull-request lane (harness) runs on a
+# GitHub-hosted runner, so a pull request from a fork runs it too; the nightly's engine lanes run on runs-on.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
@@ -34,7 +34,8 @@ on:
       - 'deployment/e2e/**'
       - '.github/workflows/harness-e2e.yml'
   schedule:
-    - cron: '0 19 * * *'
+    # 06:07 IST (00:37 UTC), when few pull requests are waiting for machines.
+    - cron: '37 0 * * *'
     # Es-weekly (QA-6): every covering-array row on every stack.
     - cron: '0 2 * * 6'
   workflow_dispatch:
@@ -63,10 +64,9 @@ jobs:
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:harness')) &&
-        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)))) &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name))))
       && github.event.schedule != '0 2 * * 6' && github.event.inputs.lane != 'matrix'
-    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
+    runs-on: ${{ matrix.lane == 'harness' && 'ubuntu-latest' || format('runs-on={0}/runner=4cpu-linux-x64/volume=100gb', github.run_id) }}
     timeout-minutes: ${{ matrix.lane == 'harness' && 45 || 120 }}
     strategy:
       fail-fast: false
@@ -82,6 +82,18 @@ jobs:
       E2E_KEEP_WORK: '1'
       CI: 'true'
     steps:
+      # A GitHub-hosted runner starts with about 20 GB free; the stack's images need more.
+      - name: Reclaim disk space
+        if: matrix.lane == 'harness'
+        run: |
+          set -uo pipefail
+          before=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}" || true
+          sudo docker image prune -af || true
+          after=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          echo "free disk: ${before}G -> ${after}G"
+
       # The runner context is not available in job-level env, so the paths under RUNNER_TEMP are set here.
       - name: Set the run's state directories
         run: |

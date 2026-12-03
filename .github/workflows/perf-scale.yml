@@ -13,7 +13,7 @@ name: Scale and Stress
 # The plan's target of 100,000 files needs a bigger machine — see
 # integration-tests/perf/README.md.
 on:
-  # First of the month, 21:00 UTC, clear of the nightly integration run.
+  # First of the month, 21:00 UTC, clear of the weekly integration run (Sunday 05:07 UTC).
   schedule:
     - cron: '0 21 1 * *'
   workflow_dispatch:

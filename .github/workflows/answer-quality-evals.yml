@@ -9,8 +9,8 @@ name: Answer Quality Evals
 # tools are stubs and the only thing that has to be real is the model. That
 # keeps a nightly run to a few model calls instead of a full environment.
 on:
-  # 02:00 UTC nightly (07:30 IST) — after the integration run at 18:30 UTC has
-  # long finished, so the two never queue behind each other.
+  # 02:00 UTC nightly (07:30 IST), clear of the weekly integration run (Sunday
+  # 05:07 UTC), so the two never queue behind each other.
   schedule:
     - cron: '0 2 * * *'
     # Sunday 03:00 UTC: the full set, an hour after that night's small one.

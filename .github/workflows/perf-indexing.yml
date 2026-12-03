@@ -4,8 +4,8 @@ name: Indexing Performance
 # requests: it holds secrets and only ever checks out this repository's own
 # branches, the same way the scheduled integration run does.
 on:
-  # Saturday 21:00 UTC (Sunday 02:30 IST), clear of the nightly integration run
-  # at 18:30 UTC so the two never share a runner pool's busy hour.
+  # Saturday 21:00 UTC (Sunday 02:30 IST), clear of the weekly integration run
+  # (Sunday 05:07 UTC) so the two never share a runner pool's busy hour.
   schedule:
     - cron: '0 21 * * 6'
   workflow_dispatch:
