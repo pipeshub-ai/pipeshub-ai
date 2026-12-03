@@ -229,6 +229,8 @@ class ReposSync:
         # every repository in turn, and the timestamp backfill reads these after all of them).
         self._targets: dict[int, Target] = {}
         self._tag_commits: dict[tuple[int, str], str] = {}
+        # 40-hex pins a lookup showed to be commits (so no tag answers for them); this run's memory, like the tag cache.
+        self._commit_ids: set[tuple[int, str]] = set()
 
     # ------------------------------------------------------------------
     # 1. Entry point: dispatch + checkpoints
@@ -248,6 +250,7 @@ class ReposSync:
         pin now saved (and prove it), not answer with the commit an earlier run left behind."""
         self._targets.clear()
         self._tag_commits.clear()
+        self._commit_ids.clear()
 
     async def ref_of(self, repo: GhObject) -> str | None:
         """The ref for a repository outside its run (backfill, a stream after a restart), never read from the checkpoint:
@@ -276,8 +279,12 @@ class ReposSync:
                 raise PinError(f"{repo.full_name} has no proof that commit {entry.revision[:10]} is on {entry.ref} yet")
             # No proof and no ref: the id may still be a TAG whose name is 40 hex characters. A run tries the commit first (``PinResolver.resolve``),
             # so a name that is a commit is that commit, never the tag of the same name: ask the same way, and fail closed on a commit with no proof.
+            unproven = f"{repo.full_name} has no proof that commit {entry.revision[:10]} belongs to it yet"
+            if (repo.id, entry.revision) in self._commit_ids:
+                raise PinError(unproven)
             commit = await self.c.runtime.ds_call(self.c.data_source.get_commit, repo.owner.login, repo.name, entry.revision)
             if getattr(commit, "success", False) and getattr(commit, "data", None):
+                self._commit_ids.add((repo.id, entry.revision))
                 raise PinError(f"{repo.full_name} has no proof that commit {entry.revision[:10]} belongs to it yet")
             if getattr(commit, "status_code", None) not in (404, 422):
                 raise PinError(f"could not read commit {entry.revision[:10]} of {repo.full_name}: {getattr(commit, 'error', None)}")

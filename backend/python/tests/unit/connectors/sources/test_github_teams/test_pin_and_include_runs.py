@@ -508,6 +508,43 @@ class TestRefOutsideARun:
         assert await sync.ref_of(make_repo()) == A
         assert len(git.calls) == before  # no commit lookup and no tag lookup the second time
 
+    async def test_an_unproven_forty_hex_commit_is_looked_up_once_not_once_per_read(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=[f"acme/widgets@{C}"]))  # C is a commit of this repository, with no proof stored
+        c.record_sync_point.read_sync_point = AsyncMock(return_value=None)
+        sync = ReposSync(c)
+        for _ in range(3):
+            with pytest.raises(PinError):
+                await sync.ref_of(make_repo())
+        assert git.count("get_commit") == 1
+
+    async def test_a_cached_tag_answer_is_not_reused_in_the_next_run(self) -> None:
+        """``run_sync`` calls ``forget_targets`` once the filters are reloaded: the tag (or the commit) the last run found is looked up again."""
+        git = _git()
+        d = "d" * 40
+        git.refs[f"tags/{d}"] = ("commit", A)
+        c = _connector(git, _filters(pins=[f"acme/widgets@{d}"]))
+        c.record_sync_point.read_sync_point = AsyncMock(return_value=None)
+        sync = ReposSync(c)
+        assert await sync.ref_of(make_repo()) == A  # cached
+        del git.refs[f"tags/{d}"]  # the tag is deleted upstream
+        assert await sync.ref_of(make_repo()) == A  # still this run's answer
+        sync.forget_targets()  # the next run
+        with pytest.raises(PinError):
+            await sync.ref_of(make_repo())
+
+    async def test_a_commit_found_once_is_looked_up_again_in_the_next_run(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=[f"acme/widgets@{C}"]))
+        c.record_sync_point.read_sync_point = AsyncMock(return_value=None)
+        sync = ReposSync(c)
+        with pytest.raises(PinError):
+            await sync.ref_of(make_repo())
+        sync.forget_targets()
+        with pytest.raises(PinError):
+            await sync.ref_of(make_repo())
+        assert git.count("get_commit") == 2
+
     async def test_a_commit_pin_with_a_ref_is_never_answered_by_a_tag_named_like_the_commit(self) -> None:
         git = _git()
         git.refs[f"tags/{C}"] = ("commit", A)  # a tag named C that points at another commit
