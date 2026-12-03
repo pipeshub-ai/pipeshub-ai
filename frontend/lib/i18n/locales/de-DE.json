@@ -1958,7 +1958,6 @@
     "answerFailedRetry": "Erneut versuchen",
     "answerFailedAskAgain": "Erneut fragen",
     "cannotOpenSource": "Sie können dieses Dokument nicht öffnen. Es wurde möglicherweise entfernt, oder Sie haben keinen Zugriff darauf.",
-    "cannotLoadSource": "Diese Datei konnte nicht geladen werden. Versuchen Sie es erneut.",
     "queue": {
       "title": "In der Warteschlange · {{count}}",
       "hint": "Jede wird gesendet, sobald die Antwort davor fertig ist.",

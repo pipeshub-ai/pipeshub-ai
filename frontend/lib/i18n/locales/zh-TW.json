@@ -2041,7 +2041,6 @@
     "answerFailedRetry": "重試",
     "answerFailedAskAgain": "重新提問",
     "cannotOpenSource": "無法開啟此文件。它可能已被刪除，或者您沒有存取權限。",
-    "cannotLoadSource": "無法載入此檔案。請再試一次。",
     "queue": {
       "title": "排隊中 · {{count}}",
       "hint": "每則訊息會在前一個回答完成後送出。",

@@ -2126,7 +2126,6 @@
     "answerFailedRetry": "Zkusit znovu",
     "answerFailedAskAgain": "Zeptat se znovu",
     "cannotOpenSource": "Tento dokument nemůžete otevřít. Mohl být odstraněn, nebo k němu nemáte přístup.",
-    "cannotLoadSource": "Tento soubor se nepodařilo načíst. Zkuste to znovu.",
     "queue": {
       "title": "Ve frontě · {{count}}",
       "hint": "Každá se odešle, až bude hotová odpověď před ní.",

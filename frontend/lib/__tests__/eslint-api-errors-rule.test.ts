@@ -26,8 +26,9 @@ describe('api-errors/no-error-message-fallback', () => {
       'function show(e: unknown) { return e instanceof Error ? e.message : ""; }',
       'const m = value instanceof Error ? value.message : "";',
       'p.then((v) => (v instanceof Error ? v.message : ""));',
-      // A nested parameter that shadows the caught name is another value: its `.message` is not the caught one's.
-      'try { await save(); } catch (err) { set(err instanceof Error ? rows.map((err) => err.message).join() : "x"); }',
+      // A nested parameter that shadows the caught name is another value.
+      'try { await save(); } catch (err) { setError(err instanceof Error ? items.map((err) => err.message).join() : ""); }',
+      // So is a nested catch's own `err`.
       'try { await save(); } catch (err) { set(err instanceof Error ? (() => { try { run(); } catch (err) { return err.message; } })() : "x"); }',
     ],
     invalid: [
@@ -53,7 +54,7 @@ describe('api-errors/no-error-message-fallback', () => {
         errors: [{ messageId: 'instanceofMessage' }],
       },
       {
-        // The test and the read name different copies of the same caught value.
+        // The test reads a copy and the message the original: both are the caught value.
         code: 'try { await save(); } catch (err) { const copy = err; setError(copy instanceof Error ? err.message : "Failed"); }',
         errors: [{ messageId: 'instanceofMessage' }],
       },

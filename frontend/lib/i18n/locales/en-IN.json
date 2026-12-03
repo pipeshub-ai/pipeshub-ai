@@ -1958,7 +1958,6 @@
     "answerFailedRetry": "Try again",
     "answerFailedAskAgain": "Ask again",
     "cannotOpenSource": "You can't open this document. It may have been removed, or you may not have access to it.",
-    "cannotLoadSource": "Couldn't load this file. Try again.",
     "queue": {
       "title": "Queued · {{count}}",
       "hint": "Each one is sent when the answer before it is done.",

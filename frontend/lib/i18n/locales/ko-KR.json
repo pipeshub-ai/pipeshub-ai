@@ -2041,7 +2041,6 @@
     "answerFailedRetry": "다시 시도",
     "answerFailedAskAgain": "다시 질문하기",
     "cannotOpenSource": "이 문서를 열 수 없습니다. 삭제되었거나 액세스 권한이 없을 수 있습니다.",
-    "cannotLoadSource": "이 파일을 불러올 수 없습니다. 다시 시도하세요.",
     "queue": {
       "title": "대기 중 · {{count}}",
       "hint": "각 메시지는 앞의 답변이 끝나면 전송됩니다.",

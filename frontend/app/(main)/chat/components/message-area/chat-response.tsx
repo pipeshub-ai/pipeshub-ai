@@ -516,7 +516,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           name: att.recordName,
           url: '',
           type: att.mimeType,
-          error: getUserFacingErrorMessage(error, t('chat.cannotLoadSource')),
+          error: getUserFacingErrorMessage(error, t('artifacts.previewFailed')),
           isLoading: false,
           hideFileDetails: true,
           showDownload: true,
