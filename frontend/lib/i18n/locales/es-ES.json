@@ -1986,6 +1986,7 @@
     "answerFailedRetry": "Reintentar",
     "answerFailedAskAgain": "Preguntar de nuevo",
     "cannotOpenSource": "No puedes abrir este documento. Es posible que se haya eliminado o que no tengas acceso a él.",
+    "cannotLoadSource": "No se pudo cargar este archivo. Inténtalo de nuevo.",
     "queue": {
       "title": "En cola · {{count}}",
       "hint": "Cada uno se envía cuando termina la respuesta anterior.",

@@ -26,6 +26,9 @@ describe('api-errors/no-error-message-fallback', () => {
       'function show(e: unknown) { return e instanceof Error ? e.message : ""; }',
       'const m = value instanceof Error ? value.message : "";',
       'p.then((v) => (v instanceof Error ? v.message : ""));',
+      // A nested parameter that shadows the caught name is another value: its `.message` is not the caught one's.
+      'try { await save(); } catch (err) { set(err instanceof Error ? rows.map((err) => err.message).join() : "x"); }',
+      'try { await save(); } catch (err) { set(err instanceof Error ? (() => { try { run(); } catch (err) { return err.message; } })() : "x"); }',
     ],
     invalid: [
       {
@@ -47,6 +50,15 @@ describe('api-errors/no-error-message-fallback', () => {
       {
         // A copy of the caught value is still the caught value.
         code: 'try { await save(); } catch (error) { const e = error as Error; setError(e instanceof Error ? `x ${e.message}` : "Failed"); }',
+        errors: [{ messageId: 'instanceofMessage' }],
+      },
+      {
+        // The test and the read name different copies of the same caught value.
+        code: 'try { await save(); } catch (err) { const copy = err; setError(copy instanceof Error ? err.message : "Failed"); }',
+        errors: [{ messageId: 'instanceofMessage' }],
+      },
+      {
+        code: 'try { await save(); } catch (err) { const copy = err as Error; setError(err instanceof Error ? copy.message : "Failed"); }',
         errors: [{ messageId: 'instanceofMessage' }],
       },
     ],

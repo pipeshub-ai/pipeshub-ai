@@ -50,27 +50,33 @@ function isRejectionHandler(fn) {
   return false;
 }
 
-function isCaughtVariable(sourceCode, variable, depth = 0) {
-  if (!variable || depth > 3) return false;
-  return variable.defs.some((def) => {
-    if (def.type === 'CatchClause') return true;
-    if (def.type === 'Parameter') {
-      return isRejectionHandler(def.node) && def.node.params[0] === def.name;
-    }
+/**
+ * The catch or rejection-handler binding `variable` holds, following copies
+ * (`const e = err as Foo`); undefined when it holds something else. Bindings,
+ * not names: a nested parameter that shadows `err` is a different value.
+ */
+function caughtBinding(sourceCode, variable, depth = 0) {
+  if (!variable || depth > 3) return undefined;
+  for (const def of variable.defs) {
+    if (def.type === 'CatchClause') return variable;
+    if (def.type === 'Parameter' && isRejectionHandler(def.node) && def.node.params[0] === def.name) return variable;
     if (def.type === 'Variable' && def.node.id.type === 'Identifier' && def.node.init) {
       const init = unwrap(def.node.init);
-      if (init.type !== 'Identifier') return false;
-      return isCaughtVariable(sourceCode, findVariable(sourceCode, init), depth + 1);
+      if (init.type === 'Identifier') return caughtBinding(sourceCode, findVariable(sourceCode, init), depth + 1);
     }
-    return false;
-  });
+  }
+  return undefined;
 }
 
-/** `node` (after `as`, `!`) is a caught value. */
-function isCaught(sourceCode, node) {
+/** The caught binding `node` (after `as`, `!`) reads, if it reads one. */
+function caughtOrigin(sourceCode, node) {
   const n = unwrap(node);
-  if (!n || n.type !== 'Identifier') return false;
-  return isCaughtVariable(sourceCode, findVariable(sourceCode, n));
+  if (!n || n.type !== 'Identifier') return undefined;
+  return caughtBinding(sourceCode, findVariable(sourceCode, n));
+}
+
+function isCaught(sourceCode, node) {
+  return caughtOrigin(sourceCode, node) !== undefined;
 }
 
 function propertyName(member) {
@@ -78,18 +84,13 @@ function propertyName(member) {
   return member.property.type === 'Identifier' ? member.property.name : undefined;
 }
 
-function sameIdentifier(a, b) {
-  const x = unwrap(a);
-  const y = unwrap(b);
-  return x && y && x.type === 'Identifier' && y.type === 'Identifier' && x.name === y.name;
-}
-
-/** Does `tree` read `<subject>.message`? */
-function readsMessageOf(tree, subject, visitorKeys) {
+/** Does `tree` read `.message` of the caught binding `origin`, through any copy of it? */
+function readsMessageOf(sourceCode, tree, origin) {
+  const visitorKeys = sourceCode.visitorKeys;
   let found = false;
   const visit = (node) => {
     if (found || !node || typeof node.type !== 'string') return;
-    if (node.type === 'MemberExpression' && propertyName(node) === 'message' && sameIdentifier(node.object, subject)) {
+    if (node.type === 'MemberExpression' && propertyName(node) === 'message' && caughtOrigin(sourceCode, node.object) === origin) {
       found = true;
       return;
     }
@@ -118,20 +119,13 @@ const noErrorMessageFallback = {
   },
   create(context) {
     const { sourceCode } = context;
-    const keys = sourceCode.visitorKeys;
     function check(node, test, branches) {
       const t = unwrap(test);
-      if (
-        !t ||
-        t.type !== 'BinaryExpression' ||
-        t.operator !== 'instanceof' ||
-        t.right.type !== 'Identifier' ||
-        t.right.name !== 'Error' ||
-        !isCaught(sourceCode, t.left)
-      ) {
-        return;
-      }
-      if (branches.some((b) => readsMessageOf(b, t.left, keys))) {
+      if (!t || t.type !== 'BinaryExpression' || t.operator !== 'instanceof') return;
+      if (t.right.type !== 'Identifier' || t.right.name !== 'Error') return;
+      const origin = caughtOrigin(sourceCode, t.left);
+      if (!origin) return;
+      if (branches.some((b) => readsMessageOf(sourceCode, b, origin))) {
         context.report({ node, messageId: 'instanceofMessage' });
       }
     }
