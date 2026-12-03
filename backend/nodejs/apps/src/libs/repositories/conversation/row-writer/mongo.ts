@@ -189,6 +189,7 @@ export async function replaceRow(
   newContent: NewMessage,
   tx?: Tx,
   sealed = false,
+  onReplaced?: (previousCitationIds: string[]) => void,
 ): Promise<MessageDto | null> {
   const session = sessionOf(tx);
   // The history comes from the stored row, never from the new content.
@@ -221,7 +222,15 @@ export async function replaceRow(
       },
       { returnDocument: 'after', session, runValidators: true },
     );
-    if (replaced) return messageOf(replaced);
+    if (replaced) {
+      // the citations the replaced version named, read with it
+      onReplaced?.(
+        (existing.citations ?? []).flatMap((c) =>
+          c.citationId ? [String(c.citationId)] : [],
+        ),
+      );
+      return messageOf(replaced);
+    }
     if (attempt >= LABEL_WRITE_ATTEMPTS) throw labelConflict();
   }
 }
@@ -295,17 +304,23 @@ const retireRow = async (
   emptied: Record<string, unknown>,
   removedAt: Date,
   session: Session,
-): Promise<boolean> => {
+): Promise<string[] | null> => {
   const target = { _id, orgId: scope.orgId };
   for (let attempt = 1; ; attempt += 1) {
     const stored = await readWithLabel(
       { ...target, sessionId: scope.sessionId, ...NOT_REMOVED },
       session,
     );
-    if (!stored) return false;
+    if (!stored) return null;
+    // the citations the row named, which its retirement empties
+    const cited = (stored.citations ?? []).flatMap((c) =>
+      c.citationId ? [String(c.citationId)] : [],
+    );
     const labelHistory = archivedLabelHistory(stored, removedAt);
     if (!labelHistory) {
-      return setMessageFields(scope.sessionId, target, emptied, session);
+      return (await setMessageFields(scope.sessionId, target, emptied, session))
+        ? cited
+        : null;
     }
     const retired = await setMessageFields(
       scope.sessionId,
@@ -314,19 +329,19 @@ const retireRow = async (
       session,
       ['provenance'],
     );
-    if (retired) return true;
+    if (retired) return cited;
     if (attempt >= LABEL_WRITE_ATTEMPTS) throw labelConflict();
   }
 };
 
-/** Removes rows of one session, each kept as an emptied, stamped marker; how many it removed. */
+/** Removes rows of one session, each kept as an emptied, stamped marker; how many it removed, and the citations they named. */
 export async function retireRows(
   sessionId: string,
   orgId: string,
   messageIds: readonly string[],
   removedBy: string | undefined,
   tx?: Tx,
-): Promise<number> {
+): Promise<{ retired: number; citationIds: string[] }> {
   const session = sessionOf(tx);
   const removedAt = new Date();
   const emptied = {
@@ -338,15 +353,22 @@ export async function retireRows(
     citations: [],
   };
   let retired = 0;
+  const citationIds: string[] = [];
   // A malformed id names no row.
   for (const id of messageIds.filter((m) => mongoose.isValidObjectId(m))) {
-    if (
-      await retireRow(id, { sessionId, orgId }, emptied, removedAt, session)
-    ) {
+    const cited = await retireRow(
+      id,
+      { sessionId, orgId },
+      emptied,
+      removedAt,
+      session,
+    );
+    if (cited) {
       retired += 1;
+      citationIds.push(...cited);
     }
   }
-  return retired;
+  return { retired, citationIds };
 }
 
 /**

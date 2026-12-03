@@ -1862,23 +1862,20 @@ export class MongoConversationRepository implements ConversationRepository {
     opts?: RowWriteOptions,
   ): Promise<MessageDto | null> {
     // The citations only the replaced version named go once it is replaced (`dropCitations`).
-    const before = await ChatSessionMessage.findOne(
-      { _id: messageId, orgId, ...NOT_REMOVED },
-      { citations: 1 },
-      { session: sessionOf(tx), lean: true },
-    );
+    let previous: string[] = [];
     const replaced = await rows.replaceRow(
       messageId,
       orgId,
       newContent,
       tx,
       opts?.sealed,
+      (ids) => (previous = ids),
     );
-    if (replaced && before) {
+    if (replaced) {
       const keep = new Set(citationIdsOf([newContent]));
       await this.dropCitations(
         orgId,
-        citationIdsOf([before as never]).filter((id) => !keep.has(id)),
+        previous.filter((id) => !keep.has(id)),
         tx,
       );
     }
@@ -1892,14 +1889,15 @@ export class MongoConversationRepository implements ConversationRepository {
     removedBy?: string,
     tx?: Tx,
   ): Promise<number> {
-    // A retired row names no citation any more: those no other message names go, as a deleted row's do.
-    const named = await ChatSessionMessage.find(
-      { _id: { $in: messageIds.filter((m) => mongoose.isValidObjectId(m)) }, orgId, sessionId, ...NOT_REMOVED },
-      { citations: 1 },
-      { session: sessionOf(tx), lean: true },
+    const { retired, citationIds } = await rows.retireRows(
+      sessionId,
+      orgId,
+      messageIds,
+      removedBy,
+      tx,
     );
-    const retired = await rows.retireRows(sessionId, orgId, messageIds, removedBy, tx);
-    if (retired > 0) await this.dropCitations(orgId, citationIdsOf(named as never[]), tx);
+    // A retired row names no citation any more: those no other message names go, as a deleted row's do.
+    if (retired > 0) await this.dropCitations(orgId, citationIds, tx);
     return retired;
   }
 

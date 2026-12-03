@@ -78,9 +78,6 @@ describe('ProjectService.softDelete on a replica set', () => {
     }
   });
 
-  // The unlink reads the project's chats a batch at a time, in the same transaction; here the first read finds none.
-  const unlinkAll = (result: () => Promise<unknown> = () => Promise.resolve([])): sinon.SinonStub =>
-    sinon.stub(ChatSession, 'find').callsFake((() => ({ limit: () => ({ lean: result }) })) as never);
   afterEach(() => sinon.restore());
 
   it('soft-deletes the chats of the project and marks the project deleted inside one committed transaction', async () => {
@@ -88,11 +85,11 @@ describe('ProjectService.softDelete on a replica set', () => {
     const session = makeSession();
     sinon.stub(Project, 'findOne').resolves(project);
     sinon.stub(mongoose, 'startSession').resolves(session as any);
-    const updateManyStub = unlinkAll();
+    const updateManyStub = sinon.stub(ChatSession, 'updateMany').resolves({} as any);
 
     await ProjectService.softDelete(ORG_ID, OWNER_ID, project._id.toString());
 
-    expect((updateManyStub.firstCall.args[2] as { session: unknown }).session).to.equal(session);
+    expect(updateManyStub.firstCall.args[2]).to.deep.equal({ session });
     expect(project.save.firstCall.args[0]).to.deep.equal({ session });
     expect(project.isDeleted).to.equal(true);
     expect(project.deletedBy.toString()).to.equal(OWNER_ID);
@@ -113,7 +110,7 @@ describe('ProjectService.softDelete on a replica set', () => {
     const session = makeSession();
     sinon.stub(Project, 'findOne').resolves(project);
     sinon.stub(mongoose, 'startSession').resolves(session as any);
-    unlinkAll();
+    sinon.stub(ChatSession, 'updateMany').resolves({} as any);
 
     let caught: unknown;
     try {
@@ -134,7 +131,7 @@ describe('ProjectService.softDelete on a replica set', () => {
     const session = makeSession();
     sinon.stub(Project, 'findOne').resolves(project);
     sinon.stub(mongoose, 'startSession').resolves(session as any);
-    unlinkAll(() => Promise.reject(unlinkError));
+    sinon.stub(ChatSession, 'updateMany').rejects(unlinkError);
 
     let caught: unknown;
     try {

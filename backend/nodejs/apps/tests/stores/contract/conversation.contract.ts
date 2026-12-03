@@ -568,7 +568,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const plain = await open(org, u1);
       const elsewhere = await open(other, u1, withAgent('ag'));
       const gone = await open(org, u1, withAgent('ag'));
-      await repo.softDeleteAgent(gone._id, u1);
+      await repo.softDeleteAgent(gone._id, org, u1, 'ag');
       expect(await repo.softDeleteByAgent(org, 'ag', admin)).to.equal(2);
       for (const s of [a1, a2]) expect(await repo.findById(s._id)).to.include({ isDeleted: true, deletedBy: admin });
       const due = (await repo.listPurgeable(Number.MAX_SAFE_INTEGER, null, 10_000)).filter((r) => r.orgId === org);

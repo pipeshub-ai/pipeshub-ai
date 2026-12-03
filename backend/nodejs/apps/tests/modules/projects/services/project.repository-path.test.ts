@@ -59,6 +59,8 @@ describe('ProjectService and the project access adapter under DOC_STORE=postgres
     chats = {
       countByProject: sinon.stub(),
       unlinkProject: sinon.stub(),
+      liveSessionIdsOfProject: sinon.stub(),
+      softDeleteByProject: sinon.stub(),
       bumpAclVersion: sinon.stub().resolves(),
     } as unknown as sinon.SinonStubbedInstance<ConversationRepository>;
     setProjectRepository(projects);
@@ -98,13 +100,16 @@ describe('ProjectService and the project access adapter under DOC_STORE=postgres
     expect(projects.bumpAclVersion.firstCall.args).to.deep.equal([ORG, [p._id]]);
   });
 
-  it('a delete bumps the chats the unlink returned, then the project', async () => {
+  it('a delete soft-deletes the project\'s chats, then bumps those it read before, then the project', async () => {
     const p = live();
     projects.getLive.resolves(p as never);
     projects.markDeleted.resolves({ ...p, isDeleted: true } as never);
     const chat = id();
-    chats.unlinkProject.resolves([chat]);
+    chats.liveSessionIdsOfProject.resolves([chat]);
+    chats.softDeleteByProject.resolves(1);
     await ProjectService.softDelete(ORG, OWNER, p._id);
+    expect(chats.liveSessionIdsOfProject.calledBefore(chats.softDeleteByProject)).to.equal(true);
+    expect(chats.softDeleteByProject.firstCall.args.slice(0, 3)).to.deep.equal([ORG, p._id, OWNER]);
     expect(chats.bumpAclVersion.firstCall.args).to.deep.equal([ORG, [chat]]);
     expect(projects.bumpAclVersion.firstCall.args).to.deep.equal([ORG, [p._id]]);
   });
@@ -143,7 +148,7 @@ describe('ProjectService and the project access adapter under DOC_STORE=postgres
     await refused(ProjectService.removeMember(ORG, OWNER, p._id, member));
     await refused(ProjectService.removeUserFromAllProjects(ORG, id()));
     await refused(ProjectService.softDelete(ORG, OWNER, p._id));
-    for (const write of [projects.update, projects.upsertMembers, projects.removeMember, projects.removeUserFromAll, projects.markDeleted, chats.unlinkProject]) {
+    for (const write of [projects.update, projects.upsertMembers, projects.removeMember, projects.removeUserFromAll, projects.markDeleted, chats.softDeleteByProject]) {
       expect(write.called).to.equal(false);
     }
   });

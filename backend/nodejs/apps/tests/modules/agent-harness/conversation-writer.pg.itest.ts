@@ -550,7 +550,11 @@ for (const bin of pgBins()) {
         const org = hexOrg(), owner = hexOrg();
         const sessionId = await newSession(org, owner);
         const chat = (await conversations.findHarnessSession(sessionId, org))!.session;
-        await transactAs((tx) => repo().softDelete(sessionId, { orgId: org, userId: owner }, tx), org);
+        // The session write matches nothing (as after a concurrent delete) once the answer and its citations are written.
+        const real = getConversationRepository();
+        setConversationRepository(
+          Object.assign(Object.create(real) as object, { patchTurnSession: () => Promise.resolve(false) }) as ConversationRepository,
+        );
         const before = await transactAs(() => repo().countMessages(sessionId, org), org);
         const cited = {
           answer: 'Ship it.',
@@ -563,6 +567,7 @@ for (const bin of pgBins()) {
         try {
           await inOrg(org, () => saveCompleteConversation(chat, cited, org, null)).catch((e: unknown) => (failed = e));
         } finally {
+          setConversationRepository(real);
           if (docStore === undefined) delete process.env.DOC_STORE;
           else process.env.DOC_STORE = docStore;
         }

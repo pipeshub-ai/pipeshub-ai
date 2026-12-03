@@ -303,7 +303,8 @@ describe('Saving chat answers (enterprise search utils)', () => {
 
       await appendMessages(sessionId, orgId, [{ messageType: 'bot_response', content: 'a' } as IMessage])
       const [filter, update] = allocate.firstCall.args as [{ _id: string }, { $inc: { nextSeq: number } }]
-      expect(filter).to.deep.equal({ _id: String(sessionId), orgId: String(orgId) })
+      // a deleted session takes no new rows
+      expect(filter).to.deep.equal({ _id: String(sessionId), orgId: String(orgId), isDeleted: { $ne: true } })
       expect(update.$inc.nextSeq).to.equal(1)
       expect((insert.firstCall.args[0] as InsertedMessage[])[0]?.seq).to.equal(3)
     })
