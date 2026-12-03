@@ -93,8 +93,10 @@ from app.modules.parse_engine.inspection import (
     inspect_facts,
     wants_inspection,
 )
+from app.modules.parsers.code_parser.lang_config import detect_language
 from app.modules.parsers.code_parser.routing import (
     CodeFileRoute,
+    name_skip,
     plan_code_file,
     repository_text_skip,
 )
@@ -397,6 +399,8 @@ class EventProcessor:
         event_data: Mapping[str, Any], content: object,
     ) -> bool:
         """Whether a repository file is indexed as its own lines: no reader of the parsing service is involved."""
+        if detect_language(record_name) is not None or (code_ext and detect_language(f"x.{code_ext}") is not None):
+            return False  # source with a grammar is read as code, whatever mime the connector stored for it
         return bool(content) and (
             reads_as_source_text(connector, route, record_name)
             or cls._repository_code_file_as_lines(connector, route, record_name, code_ext, extension, event_data, content)
@@ -3130,7 +3134,7 @@ class EventProcessor:
                 # A repository's file is source: its lines are kept as they are, whichever reader its type names.
                 # Like any repository text file, it is held to the code size limit and refused when binary.
                 lines_bytes = file_content.encode("utf-8") if isinstance(file_content, str) else bytes(file_content)
-                if (skip := repository_text_skip(lines_bytes)) is not None:
+                if (skip := name_skip(record_name, event_data.get("filePath")) or repository_text_skip(lines_bytes)) is not None:
                     async for event in self.processor._skip_code_file(
                         record_name, record_id, len(lines_bytes), skip.skip_cause.value, skip.skip_reason,
                         org_id=org_id, virtual_record_id=virtual_record_id,

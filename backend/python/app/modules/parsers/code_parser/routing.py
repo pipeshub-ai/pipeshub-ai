@@ -28,7 +28,7 @@ from app.utils.user_errors import (
     unsupported_file_type,
 )
 
-__all__ = ["CodeFilePlan", "CodeFileRoute", "SkipCause", "plan_code_file", "repository_text_skip", "skipped_by_name"]
+__all__ = ["CodeFilePlan", "CodeFileRoute", "SkipCause", "name_skip", "plan_code_file", "repository_text_skip", "skipped_by_name"]
 
 
 class CodeFileRoute(str, Enum):
@@ -163,10 +163,20 @@ def plan_code_file(
     return repository_text_skip(content) or CodeFilePlan(CodeFileRoute.TEXT)
 
 
-def skipped_by_name(record_name: str | None) -> bool:
-    """Whether a repository file is skipped by its name alone (a lock file, a minified bundle, a line-delimited data file)."""
+def name_skip(record_name: str | None, file_path: str | None = None) -> CodeFilePlan | None:
+    """The skip a repository file gets from its name alone (a lock file, a minified bundle, a line-delimited data file), else None."""
     name = record_name or ""
-    return is_generated_file_name(name) or _extension(name) in _DATA_WITHOUT_A_PARSER
+    if is_generated_file_name(name) or (file_path and is_generated_file_name(file_path)):
+        return _skip(SkipCause.GENERATED, GENERATED_FILE_SKIPPED)
+    ext = _extension(name)
+    if ext in _DATA_WITHOUT_A_PARSER:
+        return _skip(SkipCause.NO_PARSER, unsupported_file_type(ext))
+    return None
+
+
+def skipped_by_name(record_name: str | None) -> bool:
+    """Whether a repository file is skipped by its name alone."""
+    return name_skip(record_name) is not None
 
 
 def repository_text_skip(content: bytes) -> CodeFilePlan | None:
