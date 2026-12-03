@@ -21,6 +21,7 @@ import re
 from datetime import MINYEAR, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
+from app.agents.actions.knowledge_graph.ops import INVALID_CALL
 from app.utils.time_conversion import resolve_zone
 
 if TYPE_CHECKING:
@@ -60,7 +61,7 @@ _TIME_RANGE_KEYS = {
 
 
 def _error(message: str) -> str:
-    return json.dumps({"status": "error", "message": message})
+    return json.dumps({"status": "error", "message": message, "error_code": INVALID_CALL})
 
 
 def _calendar_date(value: str, *, is_upper_bound: bool) -> datetime | None:
@@ -217,6 +218,9 @@ def parse_time_range(
     return time_range, None
 
 
+_LEADING_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?!\d)")
+
+
 def agent_today_start(state: Mapping[str, Any], *, now: datetime | None = None) -> datetime:
     """Midnight of the day the agent is told it is, in the user's zone: the
     request's ``current_time`` (a naive value read in its ``timezone``), else
@@ -229,7 +233,11 @@ def agent_today_start(state: Mapping[str, Any], *, now: datetime | None = None) 
         try:
             moment = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
         except ValueError:
-            moment = None
+            # A date the client (or a caller that only knows the day) followed with words: "2026-11-29 (Sunday; ...)".
+            try:
+                moment = datetime.fromisoformat(text[:10]) if _LEADING_DATE.match(text) else None
+            except ValueError:
+                moment = None
     if moment is None:
         moment = now or datetime.now(timezone.utc)
     local = moment.replace(tzinfo=zone) if moment.tzinfo is None else moment.astimezone(zone)

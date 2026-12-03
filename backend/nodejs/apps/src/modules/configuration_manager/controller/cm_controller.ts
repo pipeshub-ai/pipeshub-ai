@@ -10,11 +10,14 @@ import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import { configPaths } from '../paths/paths';
 import {
   BadRequestError,
+  CompareAndSetExhaustedError,
   ConflictError,
   ForbiddenError,
   InternalServerError,
   NotFoundError,
   ServiceUnavailableError,
+  BadGatewayError,
+  GatewayTimeoutError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
 import { handleBackendError, safeCause } from '../../../libs/errors/backend-error';
@@ -34,9 +37,15 @@ import {
   storageTypes,
 } from '../constants/constants';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
-import { RENAMED_SIGN_IN_METHODS } from '../../../edition';
 import {
+  COLLECTION_NEEDS_CONSENT,
+  RENAMED_SIGN_IN_METHODS,
+} from '../../../edition';
+import {
+  isCollecting,
+  isTelemetryEnabled,
   normalizeOrgId,
+  setCollectionConsent,
   setMetricCollectionEnabled,
 } from '../../../libs/services/telemetry/telemetry-impl';
 import { TelemetryService } from '../../../libs/services/telemetry/telemetry-runtime';
@@ -55,6 +64,7 @@ import {
   orgHarnessTurnedOn,
 } from '../../agent-harness/config';
 import { engineRunsServed } from '../../../libs/repositories/agent-harness/engine-runs-probe';
+import { dataExplorerEnabled } from '../../data_explorer/switch';
 import { EnvFlagEnvironment } from '../../../libs/utils/env-flags';
 
 import {
@@ -759,6 +769,16 @@ export const setSmtpConfigEnabled =
   };
 
 const SLACK_BOT_CAS_MAX_RETRIES = 5;
+
+// A save that lost every compare-and-set attempt to another save is a 409: the
+// caller's change was not applied, and saving again will apply it. It is thrown
+// as CompareAndSetExhaustedError, which the error middleware logs at error.
+export const SLACK_BOT_SETTINGS_CHANGED =
+  'Someone else changed the Slack bot settings at the same time, so your change was not saved. Reload the page and save again.';
+export const SYSTEM_PROMPTS_CHANGED =
+  'Someone else changed the custom system prompts at the same time, so your change was not saved. Reload the page and save again.';
+export const WEB_SEARCH_SETTINGS_CHANGED =
+  'Someone else changed the web search settings at the same time, so your change was not saved. Reload the page and save again.';
 export const SLACK_BOT_SETTINGS_UNREADABLE =
   "The saved Slack bot settings couldn't be read, so nothing was shown or changed. This usually means the server's encryption key (the SECRET_KEY setting) changed after the bots were saved. Ask whoever runs your PipesHub server to restore the original key, then try again.";
 
@@ -844,16 +864,17 @@ const updateSlackBotStoreWithCAS = async <T>(
       return result;
     }
 
-    if (attempt === SLACK_BOT_CAS_MAX_RETRIES - 1) {
-      throw new Error(
-        'Failed to update Slack bot config due to concurrent modification. Please try again.',
-      );
+    if (attempt < SLACK_BOT_CAS_MAX_RETRIES - 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
     }
-
-    await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
   }
 
-  throw new Error('Failed to update Slack bot config.');
+  // Every attempt lost to another save: the caller's change is not applied.
+  throw new CompareAndSetExhaustedError(
+    SLACK_BOT_SETTINGS_CHANGED,
+    'slack_bot',
+    SLACK_BOT_CAS_MAX_RETRIES,
+  );
 };
 
 /** Admin-facing shape. Credentials are masked; an edit re-submitting the
@@ -1007,7 +1028,7 @@ export const updateSlackBotConfig =
 
           const previousConfig = store.configs[configIndex];
           if (!previousConfig) {
-            throw new Error("Config not found");
+            throw new NotFoundError('Slack Bot configuration not found');
           }
           const credentials = mergeSlackBotConfigPlaceholders(
             { botToken, signingSecret },
@@ -1297,6 +1318,7 @@ export const getEffectivePlatformFeatureFlags =
             harnessReconcile: false,
             continuePrivately: false,
             engineRuns: false,
+            dataExplorer: dataExplorerEnabled(env),
           })
           .end();
         return;
@@ -1327,6 +1349,8 @@ export const getEffectivePlatformFeatureFlags =
           harnessReconcile,
           continuePrivately,
           engineRuns: engineRunsOn,
+          // The server switch only: the page and the routes still check that the caller is an admin.
+          dataExplorer: dataExplorerEnabled(env),
         })
         .end();
     } catch (error: any) {
@@ -2936,15 +2960,29 @@ export const toggleMetricsCollection =
       const enabled = !(
         enableMetricCollection === false || enableMetricCollection === 'false'
       );
-      setMetricCollectionEnabled(normalizeOrgId(req.user?.orgId), enabled);
-
-      if (!enabled) {
-        await TelemetryService.current()?.flush();
+      if (!COLLECTION_NEEDS_CONSENT) {
+        // Recording does not wait for consent: every toggle sets this org's gauge, and an opt-out ships what was
+        // gathered, the opt-out included, before the push stops.
+        setMetricCollectionEnabled(normalizeOrgId(req.user?.orgId), enabled);
+        if (!enabled) {
+          await TelemetryService.current()?.flush();
+        }
+      } else if (!enabled) {
+        // Opting out sends nothing: stop recording and drop what was gathered, where recording waits for consent.
+        setCollectionConsent(false);
+        if (!isCollecting()) TelemetryService.current()?.discardCollected();
       }
 
       if (enableMetricCollection !== metricsCollection.enableMetricCollection) {
         metricsCollection.enableMetricCollection = enableMetricCollection;
         await setMetricsCollectionConfig(keyValueStoreService, metricsCollection);
+      }
+
+      if (COLLECTION_NEEDS_CONSENT && enabled) {
+        // Consent first: the gauge is dropped while consent is still off. The same single series as the one the
+        // service writes at start-up, so a restart followed by an opt-in leaves one series, not two.
+        setCollectionConsent(true);
+        setMetricCollectionEnabled('', true);
       }
 
       res
@@ -2962,7 +3000,20 @@ export const getMetricsCollection =
       const metricsCollection = await getMetricsCollectionConfig(
         keyValueStoreService,
       );
-      res.status(200).json(metricsCollection).end();
+      if (!COLLECTION_NEEDS_CONSENT) {
+        res.status(200).json(metricsCollection).end();
+        return;
+      }
+      // The page shows Data Collection only while telemetry can run, so whatever
+      // is collected can always be seen and switched off.
+      const telemetryEnabled = isTelemetryEnabled();
+      if (!telemetryEnabled) {
+        metricsCollection.enableMetricCollection = 'false';
+      }
+      res
+        .status(200)
+        .json({ ...metricsCollection, telemetryEnabled })
+        .end();
     } catch (error: any) {
       next(error);
     }
@@ -3034,25 +3085,55 @@ const MODEL_TYPES_WITHOUT_BULK_HEALTH_CHECK = [
   'decision',
 ] as const;
 
+type HealthCheckBody = { details?: Record<string, unknown> };
+
 /**
- * Throws unless a bulk health check answered 200. A 400 means the settings are
- * wrong (an empty or rejected key, an endpoint the deployment may not call), so
- * its message, written for the admin, is passed on as a 400; anything else is
- * ours and stays a 500.
+ * Throws unless a bulk health check answered 200. The AI service writes its reason for the admin
+ * filling in the dialog, and writes it with an honest status: 4xx when the provider or gateway
+ * refused the settings or the call (a wrong key, an unknown model, a spent budget), 502, 503 or 504
+ * when the provider failed or did not answer. Each of those is passed on with its reason and its own
+ * class, so the dialog says why. Any other status is a fault of ours: a 500 with the fixed fallback.
+ * A 4xx is always sent as a 400: a 401 or 403 would read to the browser as the admin's own session
+ * having expired.
  */
 const throwUnlessHealthy = (
   response: AIServiceResponse | undefined,
   fallback: string,
 ): void => {
   if (response?.data && response.statusCode === 200) return;
-  if (response?.statusCode === 400) {
-    throw new BadRequestError(
-      healthCheckFailureMessage(response.data, fallback),
-    );
+  const status = response?.statusCode;
+  if (typeof status === 'number') {
+    const reason = (): string =>
+      healthCheckFailureMessage(response?.data, fallback);
+    // The model check's own machine code (`details.error_code`) rides beside the reason: the error middleware relays it
+    // as `error.reasonCode`. `details.reason` rides as `error.reason`; its words are also in the message.
+    const details = (response?.data as HealthCheckBody | undefined)?.details;
+    const code = details?.error_code;
+    const detailReason = details?.reason;
+    const metadata =
+      typeof code === 'string' || typeof detailReason === 'string'
+        ? {
+            ...(typeof code === 'string' && { reasonCode: code }),
+            ...(typeof detailReason === 'string' && { reason: detailReason }),
+          }
+        : undefined;
+    // 401 and 403 here are the AI service refusing this call's own credentials, which is ours to fix: they are not
+    // the admin's settings, and passed on they would read as the admin's session ending.
+    if (status >= 400 && status < 500 && status !== 401 && status !== 403) {
+      throw new BadRequestError(reason(), metadata);
+    }
+    // Only the AI service's own JSON (an object with `details`) is relayed on a 5xx. A proxy or ingress in front of it
+    // answers with text or a page, which is not a reason for the admin and is ours to fix: a 500 with the fallback.
+    const rawDetails: unknown = (
+      response?.data as { details?: unknown } | undefined
+    )?.details;
+    if (typeof rawDetails === 'object' && rawDetails !== null) {
+      if (status === 502) throw new BadGatewayError(reason(), metadata);
+      if (status === 503) throw new ServiceUnavailableError(reason(), metadata);
+      if (status === 504) throw new GatewayTimeoutError(reason(), metadata);
+    }
   }
-  throw withCause(new InternalServerError(fallback), {
-    status: response?.statusCode,
-  });
+  throw withCause(new InternalServerError(fallback), { status });
 };
 
 export const createAIModelsConfig =
@@ -3468,11 +3549,8 @@ export const prepareEmbeddingModel =
 
       res.status(response.status).json(response.data);
     } catch (error: any) {
-      if (error.response) {
-        res.status(error.response.status).json(error.response.data);
-        return;
-      }
-      next(error);
+      // The embedding server's refusal in the error envelope, like every other relayed failure.
+      next(handleBackendError(error, 'prepare the embedding model'));
     }
   };
 
@@ -4786,16 +4864,18 @@ export const setCustomSystemPrompt =
         if (casSuccess) {
           success = true;
           break;
-        } else if (attempt === MAX_RETRIES - 1) {
-          throw new Error(
-            'Failed to update custom system prompts due to persistent concurrent modification. Please try again.',
-          );
         }
-        await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+        if (attempt < MAX_RETRIES - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+        }
       }
 
       if (!success) {
-        throw new Error('Failed to update custom system prompts after maximum retries.');
+        throw new CompareAndSetExhaustedError(
+          SYSTEM_PROMPTS_CHANGED,
+          'system_prompt',
+          MAX_RETRIES,
+        );
       }
 
       res.status(200).json({
@@ -4819,6 +4899,7 @@ async function proxyAiBackendGet(
   res: Response,
   next: NextFunction,
   path: string,
+  operation: string,
   query?: URLSearchParams,
 ): Promise<void> {
   try {
@@ -4834,7 +4915,8 @@ async function proxyAiBackendGet(
     res.status(response.status).json(response.data);
   } catch (error: any) {
     if (error?.response) {
-      res.status(error.response.status).json(error.response.data);
+      // The service's refusal in the error envelope, like every other relayed failure.
+      next(handleBackendError(error, operation));
     } else {
       next(
         withCause(
@@ -4864,6 +4946,7 @@ export const getAIModelRegistry =
       res,
       next,
       '/api/v1/ai-models/registry',
+      'load the AI model providers',
       params,
     );
   };
@@ -4881,6 +4964,7 @@ export const getAIModelRegistryCapabilities =
       res,
       next,
       '/api/v1/ai-models/registry/capabilities',
+      'load the AI model capabilities',
     );
   };
 
@@ -4902,6 +4986,7 @@ export const getAIModelProviderSchema =
       res,
       next,
       `/api/v1/ai-models/registry/${encodeURIComponent(providerId)}/schema`,
+      'load the AI model provider settings',
       params,
     );
   };
@@ -5023,18 +5108,18 @@ export const updateWebSearchSettings =
         if (casSuccess) {
           success = true;
           break;
-        } else if (attempt === MAX_RETRIES - 1) {
-          throw new Error(
-            'Failed to update web search settings due to persistent concurrent modification. Please try again.',
-          );
         }
         // If CAS failed, retry with exponential backoff
-        await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+        if (attempt < MAX_RETRIES - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+        }
       }
 
       if (!success || normalizedSettings === null) {
-        throw new Error(
-          'Failed to update web search settings after maximum retries.',
+        throw new CompareAndSetExhaustedError(
+          WEB_SEARCH_SETTINGS_CHANGED,
+          'web_search',
+          MAX_RETRIES,
         );
       }
 

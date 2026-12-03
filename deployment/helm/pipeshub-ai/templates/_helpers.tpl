@@ -1487,6 +1487,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: QUERY_UVICORN_WORKERS
               value: {{ .Values.config.queryUvicornWorkers | quote }}
             {{- end }}
+            - name: CONNECTOR_SYNC_STALE_AFTER_SEC
+              value: {{ .Values.config.connectorSyncStaleAfterSec | quote }}
             - name: PIPESHUB_AGENT_TRANSPORT
               value: {{ .Values.config.agentTransport | quote }}
             - name: PIPESHUB_ACCESSIBLE_RECORDS_CACHE
@@ -1506,6 +1508,15 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.distributedIndexingConcurrency | quote }}
             - name: MCP_ALLOW_CUSTOM_STDIO
               value: {{ .Values.config.mcpAllowCustomStdio | toString | lower | quote }}
+            {{- /* Only when set: an unset key leaves the app default, so a value supplied through extraEnvFrom still applies. */}}
+            {{- if not (kindIs "invalid" .Values.config.mcpAllowPrivateNetworkUrls) }}
+            - name: MCP_ALLOW_PRIVATE_NETWORK_URLS
+              value: {{ .Values.config.mcpAllowPrivateNetworkUrls | toString | lower | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.config.apiToolsetsAllowPrivateNetworkUrls) }}
+            - name: API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS
+              value: {{ .Values.config.apiToolsetsAllowPrivateNetworkUrls | toString | lower | quote }}
+            {{- end }}
             # Coding sandbox. The service has no default: unset, unknown, or
             # "local" without SANDBOX_ALLOW_LOCAL drops the code tools.
             - name: SANDBOX_MODE
@@ -1624,6 +1635,34 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: PARSE_POOL_WORKERS
               value: {{ .Values.config.parsePoolWorkers | quote }}
             {{- end }}
+            {{- if ne (toString .Values.config.indexingSpoolDir) "" }}
+            - name: INDEXING_SPOOL_DIR
+              value: {{ .Values.config.indexingSpoolDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.indexingSpoolThresholdBytes) "" }}
+            - name: INDEXING_SPOOL_THRESHOLD_BYTES
+              value: {{ .Values.config.indexingSpoolThresholdBytes | int64 | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.indexingSpoolBudgetBytes) "" }}
+            - name: INDEXING_SPOOL_BUDGET_BYTES
+              value: {{ .Values.config.indexingSpoolBudgetBytes | int64 | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.githubFullSyncContentSource) "" }}
+            - name: GITHUB_FULL_SYNC_CONTENT_SOURCE
+              value: {{ .Values.config.githubFullSyncContentSource | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorCacheDir) "" }}
+            - name: PIPESHUB_CONNECTOR_CACHE_DIR
+              value: {{ .Values.config.connectorCacheDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorScratchDir) "" }}
+            - name: PIPESHUB_CONNECTOR_SCRATCH_DIR
+              value: {{ .Values.config.connectorScratchDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorCacheMaxBytes) "" }}
+            - name: PIPESHUB_CONNECTOR_CACHE_MAX_BYTES
+              value: {{ .Values.config.connectorCacheMaxBytes | quote }}
+            {{- end }}
             {{- if ne (toString .Values.config.embeddingServerMaxConcurrency) "" }}
             - name: EMBEDDING_SERVER_MAX_CONCURRENCY
               value: {{ .Values.config.embeddingServerMaxConcurrency | quote }}
@@ -1718,6 +1757,13 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                 secretKeyRef:
                   name: {{ include "pipeshub-ai.secretName" . }}
                   key: sandbox-broker-component-key
+                  optional: true
+            # Only while the broker's key is rotated: the key it replaced (runbooks.md, "Rotating a component key").
+            - name: SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.secretName" . }}
+                  key: sandbox-broker-component-key-previous
                   optional: true
             
             # Public endpoints
@@ -1877,6 +1923,38 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             # in collections a different strategy would not resolve.
             - name: VECTOR_COLLECTION_STRATEGY
               value: {{ .Values.vectorDb.collectionStrategy | default "single" | quote }}
+            {{- /* The names Compose passes; an empty value stays unset so the code's default applies. */}}
+            {{- $vdb := .Values.vectorDb | default dict }}
+            {{- $vmem := $vdb.memory | default dict }}
+            {{- $vtune := $vdb.autotune | default dict }}
+            {{- $vectorEnv := dict
+                  "VECTOR_STORAGE_PRESET" $vdb.storagePreset
+                  "VECTOR_QUANTIZATION" $vdb.quantization
+                  "VECTOR_BINARY_ENCODING" $vdb.binaryEncoding
+                  "VECTOR_BINARY_QUERY_ENCODING" $vdb.binaryQueryEncoding
+                  "VECTOR_TURBO_BITS" $vdb.turboBits
+                  "VECTOR_MEMORY_ORIGINALS" $vmem.originals
+                  "VECTOR_MEMORY_QUANTIZED" $vmem.quantized
+                  "VECTOR_MEMORY_HNSW" $vmem.hnsw
+                  "VECTOR_MEMORY_PAYLOAD" $vmem.payload
+                  "VECTOR_MEMORY_PAYLOAD_INDEXES" $vmem.payloadIndexes
+                  "VECTOR_MEMORY_SPARSE_INDEX" $vmem.sparseIndex
+                  "VECTOR_STORAGE_AUTOTUNE" $vtune.mode
+                  "VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY" $vtune.allowLossy
+                  "VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S" $vtune.minIntervalSeconds
+                  "VECTOR_STORAGE_RECONCILE_ENABLED" $vdb.reconcileEnabled
+                  "VECTOR_DB_MEMORY_CHECK_INTERVAL_S" $vdb.memoryCheckIntervalSeconds
+                  "VECTOR_INDEXING_CONCURRENCY" $vdb.indexingConcurrency
+                  "VECTOR_SEARCH_CONCURRENCY" $vdb.searchConcurrency
+                  "VECTOR_SLOW_CALL_SECONDS" $vdb.slowCallSeconds
+                  "QDRANT_OVERSAMPLING" $vdb.qdrantOversampling
+                  "QDRANT_WAL_CAPACITY_MB" $vdb.qdrantWalCapacityMb }}
+            {{- range $name, $value := $vectorEnv }}
+            {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
+            - name: {{ $name }}
+              value: {{ toString $value | quote }}
+            {{- end }}
+            {{- end }}
 
             - name: HOME
               value: /home/user
@@ -1895,6 +1973,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.maxAuthRequestsPerMinute | default 10 | quote }}
             - name: ADDRESS_RATE_LIMIT_PER_MINUTE
               value: {{ .Values.addressRateLimitPerMinute | default 60 | quote }}
+            - name: DATA_EXPLORER_ENABLED
+              value: {{ (.Values.dataExplorer).enabled | default false | quote }}
+            - name: DATA_EXPLORER_SESSION_MAX_MINUTES
+              value: {{ (.Values.dataExplorer).sessionMaxMinutes | default 120 | quote }}
 {{- end }}
 
 {{/*

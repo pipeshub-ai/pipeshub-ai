@@ -80,6 +80,8 @@ import {
 const brokerImages = (
   authority: () => HarnessAuthority,
   dependencies: HarnessBindingContext['dependencies'],
+  logger: Logger | undefined,
+  reader: string,
 ): EngineImageSource | null =>
   dependencies.sandboxBrokerEndpoint === undefined
     ? null
@@ -87,7 +89,7 @@ const brokerImages = (
         dependencies.sandboxBrokerEndpoint,
         () => authority().workerCredential(),
         fetch,
-        { ttlMs: 0 },
+        { ttlMs: 0, reader, ...(logger !== undefined ? { logger } : {}) },
       );
 
 export const bindExecutionStore: HarnessBinder = ({
@@ -203,6 +205,8 @@ export const bindChildRuns: HarnessBinder = ({
             () =>
               context.container.get<HarnessAuthority>(AGENT_HARNESS_AUTHORITY),
             dependencies,
+            logger,
+            'child_runs',
           ),
           engineAccess: context.container.isBound(AGENT_HARNESS_MODEL_ACCESS)
             ? (subject) =>
@@ -239,6 +243,8 @@ export const bindExecution: HarnessBinder = (context) => {
     engineImages: brokerImages(
       () => container.get<HarnessAuthority>(AGENT_HARNESS_AUTHORITY),
       dependencies,
+      logger,
+      'execution',
     ),
     budgets: context.budgets,
     claimFloorEvery: claimFloorEvery(),
@@ -324,6 +330,12 @@ function bindMemories(
     runs: executionStore,
     ...(dependencies.memory.choices !== undefined
       ? { choices: dependencies.memory.choices }
+      : {}),
+    // A run's forget is made only from its person's approval journaled in the run (ADR-MEM-04 D3).
+    journal: executions,
+    // A run's memory search acts as its person, as a schedule's firing does (ADR-MEM-03 D3).
+    ...(dependencies.schedules?.actors !== undefined
+      ? { actors: dependencies.schedules.actors }
       : {}),
     logger,
   });

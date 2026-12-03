@@ -6,6 +6,7 @@
 import type { TFunction } from 'i18next';
 import { toAccountsError } from '../ai-accounts/api';
 import type { AccountsError } from '../ai-accounts/types';
+import { withReference } from '../ai-accounts/failure-text';
 import { isObject, text } from './pick';
 
 export interface HarnessError extends AccountsError {
@@ -49,13 +50,21 @@ export async function harnessCall<T>(run: () => Promise<T>, write = false): Prom
   }
 }
 
-/** The sentence for a refusal: the feature's copy for its code, else the generic copy (and, on a write, the server's words). */
+/**
+ * The sentence for a refusal: the feature's copy for its code (and, on a write, the server's words); else the
+ * server's own reason when it sent a readable one; else the generic copy. Both of the last two carry the
+ * reference the server logged the failure under.
+ */
 export function refusalText(t: TFunction, copy: Readonly<Record<string, string>>, error: HarnessError): string {
   const key = error.code !== null ? copy[error.code] : undefined;
   if (key !== undefined) {
     return error.kind === 'invalid' && error.message ? `${t(key)} ${error.message}` : t(key);
   }
-  if (error.kind === 'invalid' && error.message) return error.message;
+  if (error.message) return withReference(t, error.message, error.requestId);
+  return withReference(t, genericText(t, error), error.requestId);
+}
+
+function genericText(t: TFunction, error: HarnessError): string {
   switch (error.kind) {
     case 'unavailable':
       return t('aiAccounts.common.unavailable');

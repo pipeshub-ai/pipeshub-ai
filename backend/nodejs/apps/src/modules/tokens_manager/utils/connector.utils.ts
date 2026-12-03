@@ -26,6 +26,7 @@ import {
   NotFoundError,
 } from '../../../libs/errors/http.errors';
 import {
+  BackendCallOptions,
   handleBackendError as mapBackendError,
   retryAfterToSeconds,
   SERVICE_UNAVAILABLE_MESSAGE,
@@ -41,8 +42,11 @@ export { retryAfterToSeconds, SERVICE_UNAVAILABLE_MESSAGE };
  * to a getter, and the suites for the modules that call this replace the
  * property with a stub.
  */
-export const handleBackendError = (error: unknown, operation: string): Error =>
-  mapBackendError(error, operation);
+export const handleBackendError = (
+  error: unknown,
+  operation: string,
+  options?: BackendCallOptions,
+): Error => mapBackendError(error, operation, options);
 
 /**
  * Names the connector (and record) a request is about on every line it writes: the service call
@@ -115,8 +119,8 @@ export interface ConnectorInstanceSummary {
 
 /**
  * Throws what Python answered when it refuses the read (a 404 for a connector
- * the caller cannot open stays a 404), and a 500 only for a 200 with no
- * `connector` body.
+ * the caller cannot open stays a 404), and a 500 for a 2xx with no
+ * `connector` body (other statuses map through `handleBackendError`).
  */
 export const fetchConnectorInstanceSummary = async (
   connectorId: string,
@@ -133,7 +137,7 @@ export const fetchConnectorInstanceSummary = async (
   );
 
   if (!(response.statusCode >= 200 && response.statusCode < 300)) {
-    throw handleBackendError(response, 'getting connector');
+    throw handleBackendError(response, 'load this connector');
   }
 
   const data = response.data as

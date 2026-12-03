@@ -64,6 +64,10 @@ class TestDecisions(unittest.TestCase):
         checks = runs("backend/nodejs/apps/src/modules/storage/mimetypes/file-types.generated.ts")
         self.assertTrue({"node_unit", "python_unit"} <= checks)
 
+    def test_the_minted_token_shapes_run_both_principal_kind_tests(self) -> None:
+        checks = runs("backend/nodejs/apps/tests/modules/oauth_provider/fixtures/minted-token-shapes.json")
+        self.assertTrue({"node_unit", "python_unit"} <= checks)
+
     def test_a_python_only_change_runs_no_node_or_frontend(self) -> None:
         checks = runs("backend/python/app/connectors/sources/jira/connector.py")
         self.assertTrue(PYTHON_CHECKS <= checks)
@@ -86,7 +90,7 @@ class TestDecisions(unittest.TestCase):
     def test_a_compose_file_the_graph_legs_start_runs_them(self) -> None:
         for name in ("messaging", "vector-db", "graph-db"):
             with self.subTest(name=name):
-                self.assertIn("matrix_graph", runs(f"deployment/docker-compose/docker-compose.integration.{name}.yml"))
+                self.assertIn("matrix_graph", runs(f"deployment/docker-compose/integration/docker-compose.integration.{name}.yml"))
 
     def test_node_storage_runs_the_storage_legs_only(self) -> None:
         self.assertEqual(runs("backend/nodejs/apps/src/modules/storage/storage.service.ts") & MATRIX, {"matrix_storage"})
@@ -419,7 +423,7 @@ class TestIntegrationShards(unittest.TestCase):
             "integration-tests/conftest.py",
             "integration-tests/retrieval/test_x.py",
             "integration-tests/uv.lock",
-            "deployment/docker-compose/docker-compose.integration.neo4j.yml",
+            "deployment/docker-compose/integration/docker-compose.integration.neo4j.yml",
             ".github/workflows/integration-tests.yml",
             "scripts/shard_balance.py",
         ):

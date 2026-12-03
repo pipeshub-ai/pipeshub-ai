@@ -20,6 +20,8 @@
 #   ./install.sh --rotate-signing-secrets  # replace JWT/cookie signing secrets (logs everyone out)
 #   ./install.sh --enable-engines   # turn coding engines (Codex, OpenCode) on, at install or later
 #   ./install.sh --disable-engines  # turn them off again (gVisor and engine images stay)
+#   ./install.sh --add-claude-code [PATH]  # build Claude Code's image from your own claude binary
+#   ./install.sh --doctor           # check whether coding engines are ready, one line per check with its fix
 #   ./install.sh --stop          # stop the running stack (data preserved)
 #   ./install.sh --uninstall     # stop the stack and remove all data volumes
 #   ./install.sh --help
@@ -73,7 +75,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_GVISOR_RELEASE PIPESHUB_GVISOR_BASE_URL PIPESHUB_GVISOR_BIN_DIR PIPESHUB_GVISOR_SHA512 \
               SANDBOX_MODE SANDBOX_BROKER_WAIT_SECS DOCKER_HOST MONGO_URI \
               PIPESHUB_ENGINES HARNESS_ENGINE_RUNS PIPESHUB_APP_PINNED AGENT_HARNESS_WORKER_ENABLED \
-              HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR; do
+              HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -101,10 +103,17 @@ success() { printf "${GREEN}  ✔${RESET} %s\n" "$*"; }
 warn()    { printf "${YELLOW}  !${RESET} %s\n" "$*"; }
 error()   { printf "${RED}  ✖${RESET} %s\n" "$*" >&2; }
 header()  { printf "\n${BOLD}${CYAN}%s${RESET}\n${DIM}" "$*"; printf '─%.0s' {1..60}; printf "${RESET}\n"; }
-die()     { error "$*"; exit 1; }
+# --doctor exits 2 when it could not check (Docker not answering, no install here, an option it refuses), never 1,
+# which means "not ready". Read from the arguments before anything can die: the override check and the parser come
+# before the parsed flag is known.
+DIE_STATUS=1
+for _arg in "$@"; do [[ "$_arg" != --doctor ]] || DIE_STATUS=2; done
+die()     { error "$*"; exit "$DIE_STATUS"; }
 
 # ── constants ─────────────────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Where the installer was run from: a relative path an option names is read from there.
+INVOKED_DIR="$(pwd)"
 cd "$SCRIPT_DIR" || exit 1
 ENV_FILE="${SCRIPT_DIR}/.env"
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
@@ -173,6 +182,9 @@ FLAG_SKIP_GVISOR=false
 FLAG_INSTALL_GVISOR=false
 FLAG_ENABLE_ENGINES=false
 FLAG_DISABLE_ENGINES=false
+FLAG_ADD_CLAUDE_CODE=false
+CLAUDE_CODE_BINARY=""
+FLAG_DOCTOR=false
 # Coding engines: asked for in this run (the flag or the wizard's yes); host changes allowed for them (gVisor and
 # the packages it unpacks with); and whether a missing prerequisite stops the run (--enable-engines on an install).
 ENGINES_REQUESTED=false
@@ -227,6 +239,19 @@ Options:
       --disable-engines
                        Turn coding engines off (HARNESS_ENGINE_RUNS=false, PIPESHUB_ENGINES=off)
                        and restart the app; gVisor and the engine images stay
+      --add-claude-code [PATH]
+                       Build Claude Code's engine image from your own claude binary (PipesHub
+                       never ships it). PATH is the binary; without it, the newest version
+                       under ~/.local/share/claude/versions/ that this release accepts. Its
+                       sha256 must be one of the tested versions the app image's allowlist
+                       pins (otherwise it names them: install one with claude install VERSION).
+                       Needs an existing install, python3 and docker build; the binary is
+                       never run. Ends with the --doctor lines when the app is up
+      --doctor         Check whether coding engines are ready: one line per check, with its fix.
+                       Asks the running app (its readiness check, inside the app container) and
+                       changes nothing. Exits 0 ready, 1 not ready, 2 when the app could not be
+                       asked. --enable-engines, an install and --upgrade run it at the end while
+                       engines are on
       --stop           Stop the running stack (data preserved)
       --uninstall      Stop and remove ALL data volumes (irreversible)
       --delete-postgres  With --uninstall: also delete the PostgreSQL data volume. Without it, --yes keeps that volume and an
@@ -285,6 +310,13 @@ while [[ $# -gt 0 ]]; do
     --install-gvisor)    FLAG_INSTALL_GVISOR=true ;;
     --enable-engines)    FLAG_ENABLE_ENGINES=true ;;
     --disable-engines)   FLAG_DISABLE_ENGINES=true ;;
+    --add-claude-code)
+      FLAG_ADD_CLAUDE_CODE=true
+      if [[ $# -ge 2 && "$2" != -* ]]; then
+        CLAUDE_CODE_BINARY="$2"; shift
+        [[ "$CLAUDE_CODE_BINARY" == /* ]] || CLAUDE_CODE_BINARY="${INVOKED_DIR}/${CLAUDE_CODE_BINARY}"
+      fi ;;
+    --doctor)            FLAG_DOCTOR=true ;;
     --stop)              FLAG_STOP=true ;;
     --uninstall)         FLAG_UNINSTALL=true ;;
     --delete-postgres)   FLAG_DELETE_POSTGRES=true ;;
@@ -303,6 +335,13 @@ if [[ -n "$OFFLINE_BUNDLE" ]]; then
   fi
 fi
 
+if $FLAG_DOCTOR; then
+  for _f in FLAG_UPGRADE FLAG_STOP FLAG_UNINSTALL FLAG_RECONFIGURE FLAG_PRINT_ENV_ONLY FLAG_ROTATE_SIGNING_SECRETS \
+            FLAG_ENABLE_ENGINES FLAG_DISABLE_ENGINES FLAG_BUILD FLAG_INSTALL_GVISOR FLAG_ADD_CLAUDE_CODE; do
+    [[ "${!_f}" == false ]] || die "--doctor only checks; run it on its own (./install.sh --doctor)."
+  done
+fi
+
 if $FLAG_ROTATE_SIGNING_SECRETS && $FLAG_STOP; then
   die "--rotate-signing-secrets cannot be combined with --stop."
 fi
@@ -311,6 +350,14 @@ if $FLAG_ROTATE_SIGNING_SECRETS && $FLAG_UNINSTALL; then
 fi
 if $FLAG_ENABLE_ENGINES && $FLAG_DISABLE_ENGINES; then
   die "--enable-engines and --disable-engines cannot be combined."
+fi
+if $FLAG_ADD_CLAUDE_CODE; then
+  for _flag in "$FLAG_ENABLE_ENGINES:--enable-engines" "$FLAG_DISABLE_ENGINES:--disable-engines" "$FLAG_STOP:--stop" \
+      "$FLAG_UNINSTALL:--uninstall" "$FLAG_PRINT_ENV_ONLY:--print-env-only" "$FLAG_UPGRADE:--upgrade" \
+      "$FLAG_RECONFIGURE:--reconfigure" "$FLAG_ROTATE_SIGNING_SECRETS:--rotate-signing-secrets" "$FLAG_BUILD:--build"; do
+    [[ "${_flag%%:*}" == true ]] && die "--add-claude-code runs on its own; run ${_flag#*:} separately."
+  done
+  [[ -z "$OFFLINE_BUNDLE" ]] || die "--add-claude-code runs on its own; run --offline-bundle separately."
 fi
 if $FLAG_ENABLE_ENGINES || $FLAG_DISABLE_ENGINES; then
   $FLAG_STOP && die "--enable-engines / --disable-engines cannot be combined with --stop."
@@ -1571,6 +1618,157 @@ engines_ensure_images() { # args: [build]
   ENGINE_IMAGES="$effective"
 }
 
+# CC-VERSIONS: the Claude Code versions an allowlist accepts (`supply: admin`, D29), newest first, one per line:
+# "version<TAB>binaryDigest<TAB>image<TAB>entry as canonical JSON". Exit 3: no allowlist at that path ("-" reads stdin).
+CLAUDE_CODE_ACCEPTED_PY='
+import json, sys
+path = sys.argv[1]
+try:
+    data = sys.stdin.read() if path == "-" else open(path).read()
+except FileNotFoundError:
+    sys.exit(3)
+for entry in json.loads(data)["engines"]:
+    if entry.get("kind") == "claude_code" and entry.get("supply") == "admin":
+        print("\t".join((entry["version"], entry["binaryDigest"], entry["image"],
+                         json.dumps(entry, sort_keys=True, separators=(",", ":")))))
+'
+
+# Finds the admin's claude binary and hashes it; never runs it. The accepted versions on stdin (CLAUDE_CODE_ACCEPTED_PY's
+# lines). args: PATH or "" (then the newest file named as a version in the versions folder, preferring one accepted).
+# Prints "ok version path digest" (the digest is an accepted one), "digest version path digest" (named as an accepted
+# version, another digest), "version name path digest" (no accepted version; name "?" when the file is not named as a
+# version), "missing path" or "none folder", tab-separated.
+CLAUDE_CODE_PICK_PY='
+import hashlib, os, re, sys
+given = sys.argv[1]
+accepted = [line.split("\t")[:2] for line in sys.stdin.read().splitlines() if line.strip()]
+names = [version for version, _ in accepted]
+VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
+def out(*fields):
+    print("\t".join(fields))
+    sys.exit(0)
+def order(name):
+    return tuple(int(part) for part in name.split("."))
+if given:
+    path = given
+    if not os.path.isfile(path):
+        out("missing", given)
+else:
+    # Under sudo the binary is the invoking user'"'"'s, not root'"'"'s.
+    user = os.environ.get("SUDO_USER") if hasattr(os, "geteuid") and os.geteuid() == 0 else None
+    home = os.path.expanduser("~" + user) if user else os.path.expanduser("~")
+    folder = os.path.join(home, ".local", "share", "claude", "versions")
+    try:
+        found = [n for n in os.listdir(folder) if VERSION.fullmatch(n) and os.path.isfile(os.path.join(folder, n))]
+    except OSError:
+        found = []
+    if not found:
+        out("none", folder)
+    path = os.path.join(folder, max([n for n in found if n in names] or found, key=order))
+real = os.path.realpath(path)
+digest = hashlib.sha256()
+with open(real, "rb") as handle:
+    for chunk in iter(lambda: handle.read(1 << 20), b""):
+        digest.update(chunk)
+sha = "sha256:" + digest.hexdigest()
+name = os.path.basename(real)
+matched = [version for version, pinned in accepted if pinned == sha]
+if matched:
+    out("ok", matched[0], real, sha)
+if name in names:
+    out("digest", name, real, sha)
+out("version", name if VERSION.fullmatch(name) else "?", real, sha)
+'
+
+# CC-VERSIONS (--add-claude-code): builds Claude Code's run image from the admin's own binary. The accepted versions are
+# the app image's allowlist (the one its worker reads), read with its own python as --enable-engines reads it; the
+# binary must hash to one of them, and engine-build.sh checks the digest again before docker build. The build files are a
+# checkout that pins exactly those versions, else the app image's own. 0, or 1 with the reason in ENGINES_FAIL.
+claude_code_add() { # args: [binary path]
+  local given="$1" root image pins="" checkout="" src="" rc=0 line status version path digest accepted newest img effective
+  ENGINES_FAIL=""
+  python3 -c 'import json' >/dev/null 2>&1 \
+    || { ENGINES_FAIL="--add-claude-code needs python3 on this host: it hashes your claude binary, and engine-build.sh reads the allowlist with it"; return 1; }
+  root="$(engines_repo_root)"
+  image="$(engines_app_image)"
+  if docker image inspect "$image" >/dev/null 2>&1; then
+    pins="$(docker run --rm -i --pull=never --network none --entrypoint python "$image" -I -c "$CLAUDE_CODE_ACCEPTED_PY" \
+      "$ENGINES_IMAGE_ALLOWLIST" </dev/null 2>/dev/null)" || rc=$?
+    if (( rc == 3 )); then
+      ENGINES_FAIL="${image} has no engine allowlist (${ENGINES_IMAGE_ALLOWLIST}); upgrade PipesHub (./install.sh --upgrade)"; return 1
+    elif (( rc != 0 )); then
+      ENGINES_FAIL="could not read the engine allowlist in ${image} with its own python"; return 1
+    fi
+  elif [[ -n "$root" && "${IMAGE_SOURCE:-prebuilt}" == local ]]; then
+    pins="$(python3 -I -c "$CLAUDE_CODE_ACCEPTED_PY" "${root}/backend/python/harness_engines/allowlist.json" </dev/null)" \
+      || { ENGINES_FAIL="could not read ${root}/backend/python/harness_engines/allowlist.json"; return 1; }
+    src="$root"
+  else
+    ENGINES_FAIL="the app image ${image} is not present locally, and its allowlist names the Claude Code versions its worker accepts; pull or load it first (./install.sh --upgrade)"
+    return 1
+  fi
+  if [[ -z "$pins" ]]; then
+    ENGINES_FAIL="${image} accepts no Claude Code version you supply; upgrade PipesHub (./install.sh --upgrade)"; return 1
+  fi
+  accepted="$(printf '%s\n' "$pins" | cut -f1 | tr '\n' ' ')"
+  accepted="${accepted% }"
+  newest="${accepted%% *}"
+  line="$(printf '%s\n' "$pins" | python3 -I -c "$CLAUDE_CODE_PICK_PY" "$given")" \
+    || { ENGINES_FAIL="could not read the claude binary${given:+ at ${given}}"; return 1; }
+  IFS=$'\t' read -r status version path digest <<< "$line"
+  [[ "$version" != "?" ]] || version=""
+  case "$status" in
+    ok) ;;
+    missing)
+      ENGINES_FAIL="${version} is not a file. Pass the claude binary itself, e.g. ~/.local/share/claude/versions/${newest}" ;;
+    none)
+      ENGINES_FAIL="no Claude Code binary in ${version}. Install a version this release accepts (${accepted}) with: claude install ${newest}; or pass the binary: ./install.sh --add-claude-code PATH" ;;
+    digest)
+      ENGINES_FAIL="${path} is named Claude Code ${version} but is not the binary PipesHub tested (its ${digest} is not the pinned one). Reinstall it from Anthropic with: claude install ${version}" ;;
+    *)
+      ENGINES_FAIL="${path} is ${version:+Claude Code ${version}, }not a version this release accepts (${digest}). Accepted: ${accepted}. Install one with: claude install ${newest}, then re-run ./install.sh --add-claude-code" ;;
+  esac
+  [[ "$status" == ok ]] || return 1
+  success "${path} is Claude Code ${version}, the binary PipesHub tested (${digest})"
+  img="$(printf '%s\n' "$pins" | awk -F '\t' -v v="$version" '$1 == v {print $3; exit}')"
+  effective="$(engines_effective_images "$img")"
+  if docker image inspect "$effective" >/dev/null 2>&1; then
+    success "${effective} is already on this Docker host; nothing to build."
+  else
+    if [[ -z "$src" && -n "$root" ]]; then
+      checkout="$(python3 -I -c "$CLAUDE_CODE_ACCEPTED_PY" "${root}/backend/python/harness_engines/allowlist.json" </dev/null 2>/dev/null || true)"
+      [[ "$checkout" == "$pins" ]] && src="$root"
+    fi
+    if [[ -z "$src" ]]; then
+      if ! image_can engine-build-files "$(app_image_capabilities)"; then
+        ENGINES_FAIL="${image} does not carry the engine build files; upgrade PipesHub, or run --add-claude-code from a clone of the repository at the release the app runs"
+        return 1
+      fi
+      rc=0
+      engines_copy_source "$image" || rc=$?
+      if (( rc != 0 )); then
+        ENGINES_FAIL="could not copy the engine build files out of ${image}"; return 1
+      fi
+      src="$ENGINES_SRC_DIR"
+    fi
+    sh "${src}/deployment/sandbox-images/check-build-files.sh" "${src}/backend/python/harness_engines" claude_code </dev/null \
+      || { ENGINES_FAIL="the Claude Code build files are incomplete (listed above)"; return 1; }
+    docker build --help >/dev/null 2>&1 || { ENGINES_FAIL="building Claude Code's image needs docker build, which this host lacks"; return 1; }
+    info "Building ${img} from your claude binary with engine-build.sh (nothing is downloaded but the image's base layers; a few minutes)..."
+    if ! sh "${src}/deployment/sandbox-images/engine-build.sh" claude_code --version "$version" --binary "$path" </dev/null; then
+      ENGINES_FAIL="engine-build.sh claude_code failed (output above)"; return 1
+    fi
+    docker image inspect "$img" >/dev/null 2>&1 || { ENGINES_FAIL="engine-build.sh claude_code did not produce ${img}"; return 1; }
+    if [[ "$effective" != "$img" ]]; then
+      docker tag "$img" "$effective" || { ENGINES_FAIL="could not tag ${img} as ${effective}"; return 1; }
+      info "Tagged it ${effective}, the name HARNESS_ENGINE_IMAGE_REGISTRY makes the worker run; push it there for other hosts."
+    fi
+    success "Built ${effective}."
+  fi
+  # Informational, as at the end of --enable-engines: the image is built either way, and the lines say what is left.
+  engines_doctor_after_run 0
+}
+
 # gVisor's download is a .tar.bz2: install what unpacks it with the host's package manager, or say what is missing.
 ensure_gvisor_tools() { # args: sudo_prefix("" | sudo)
   local sudo="$1" pkg missing=()
@@ -1680,6 +1878,180 @@ engines_check_broker_after_launch() {
   engines_set_env PIPESHUB_ENGINES on
   engines_compose up -d --no-deps pipeshub-ai || die "Could not restart pipeshub-ai with coding engines on (output above)."
   engines_warn_without_gvisor
+}
+
+# ── Coding engines doctor (--doctor) ──────────────────────────────────────────
+# The app's readiness CLI (engine-readiness.ts) runs in the app container and its JSON is read there by the image's own
+# python, so the host needs no python and never handles a credential: the CLI reads the worker credential itself and
+# prints none. The reply, one record a line, fields split by tabs and never empty ("-"): "line MARK LABEL TEXT FIX"
+# (MARK ok, fail, unknown or skip), "ready 0|1 ENGINES" and "reason TEXT" (the CLI's own one-line error). Its first line
+# is "pxh-doctor 1", so compose's own failure is never read as the CLI's exit code. Exit: 0 ready, 1 not ready, 3 the
+# app could not be asked, 4 no readiness CLI in this image (a release before it), 5 an answer it cannot read.
+# A fix is shown as a server command only when this installer takes it; any other points to the admin guide.
+ENGINES_DOCTOR_PY='
+import json, os, subprocess, sys
+print("pxh-doctor\t1", flush=True)
+allowlist, cli = sys.argv[1], sys.argv[2:]
+if not os.path.isfile(cli[1]):
+    sys.exit(4)
+GUIDE = "https://github.com/pipeshub-ai/pipeshub-ai/blob/main/docs/agent-harness-v2/guides/admin-guide.md"
+COMMANDS = ("./install.sh --enable-engines", "./install.sh --install-gvisor", "./install.sh --add-claude-code")
+def clean(text):
+    return "".join(ch for ch in str(text) if ch.isprintable() and ch != "\t")[:300] or "-"
+try:
+    done = subprocess.run(cli + ["--json"], capture_output=True, text=True, timeout=120)
+except (OSError, subprocess.SubprocessError):
+    print("reason\tthe readiness check did not run to its end")
+    sys.exit(3)
+if done.returncode not in (0, 1):
+    said = [line.strip() for line in done.stderr.splitlines() if line.strip()]
+    if said:
+        print("reason\t" + clean(said[0]))
+    sys.exit(3 if done.returncode == 3 else 5)
+try:
+    answer = json.loads(done.stdout)
+    setup = answer["setup"]
+    checks = {check["id"]: check for check in setup["checks"]}
+    ready = setup["ready"] is True
+    ready_engines = ", ".join(clean(kind) for kind in setup["readyEngines"])
+except (ValueError, KeyError, TypeError):
+    sys.exit(5)
+versions = {}
+try:
+    with open(allowlist) as handle:
+        for entry in json.load(handle).get("engines", []):
+            versions.setdefault(entry.get("kind"), entry.get("version"))
+except (OSError, ValueError, AttributeError):
+    pass
+views = {e.get("kind"): e for e in (answer.get("engines") or []) if isinstance(e, dict)}
+def fix(check):
+    found = check.get("fix") or {}
+    kind, value = found.get("kind"), clean(found.get("value", ""))
+    if kind == "server_command":
+        return value if value in COMMANDS else "see " + GUIDE
+    if kind == "app_link" and value.startswith("/"):
+        return "open " + value + " in PipesHub"
+    if kind == "doc_link" and value.startswith("https://"):
+        return "see " + value
+    return "see " + GUIDE
+def emit(mark, label, text, how="-"):
+    print("\t".join(("line", mark, label, text, how)))
+def worst(states):
+    return "action_needed" if "action_needed" in states else "unknown" if "unknown" in states else "ok"
+WORDS = {
+    "engine_sandbox": ("Sandbox broker and egress proxy", "ready", "no engine sandbox on this server", "the sandbox broker could not be asked"),
+    "engine_runs": ("Engine runs", "on", "off", "no worker has reported yet (it may still be starting)"),
+    "isolation": ("gVisor", "installed", "not installed", "could not be read"),
+    "images": ("Engine images", "", "missing", "could not be read"),
+    "models": ("Model access", "ok", "the configured models reach no engine", "could not be read"),
+    "labs": ("Labs: Agent harness", "on", "off", "could not be read"),
+}
+images = checks.get("images") or {}
+claude = [e for e in (images.get("engines") or []) if e.get("kind") == "claude_code"]
+# Claude Code is built from a claude binary the admin supplies, never by this installer: while its image is missing it
+# has its own line, and the other lines speak for the engines the installer can set up.
+skip = ("claude_code",) if claude and claude[0].get("state") == "action_needed" else ()
+if not any(check.get("engines") for check in checks.values()):
+    emit("fail", "Engine profile", "allows no coding engine", "see " + GUIDE)
+for cid in ("engine_sandbox", "engine_runs", "isolation", "images", "models", "labs"):
+    label, ok_word, bad_word, unknown_word = WORDS[cid]
+    check = checks.get(cid)
+    if check is None:
+        emit("unknown", label, "not reported by this PipesHub version")
+        continue
+    state, listed = check.get("state"), None
+    if "engines" in check:
+        listed = [e for e in check.get("engines") or [] if e.get("kind") not in skip]
+        if not listed:
+            continue
+        state = worst([e.get("state") for e in listed])
+        failing = ", ".join(clean(e.get("kind")) for e in listed if e.get("state") == "action_needed")
+        if cid == "images":
+            ok_word = ", ".join(clean(e.get("kind")) + (" " + clean(versions[e.get("kind")]) if versions.get(e.get("kind")) else "") for e in listed)
+            bad_word += ": " + failing
+        elif any(e.get("state") == "ok" for e in listed):
+            bad_word += " for " + failing
+    if state == "ok":
+        emit("ok", label, ok_word)
+    elif state == "action_needed":
+        emit("fail", label, bad_word, fix(check))
+    else:
+        emit("unknown", label, unknown_word)
+if skip:
+    version = (views.get("claude_code") or {}).get("version") or versions.get("claude_code")
+    emit("skip", "Claude Code", "needs your own claude binary" + (" " + clean(version) if version else ""), "./install.sh --add-claude-code")
+print("\t".join(("ready", "1" if ready else "0", ready_engines or "-")))
+sys.exit(0 if ready else 1)
+'
+ENGINES_DOCTOR_CLI=dist/scripts/engine-readiness.js
+
+engines_doctor_line() { # args: mark label text fix("-": none)
+  local sym color how=""
+  case "$1" in
+    ok)   sym="✓"; color="$GREEN" ;;
+    fail) sym="✗"; color="$RED" ;;
+    skip) sym="–"; color="$DIM" ;;
+    *)    sym="?"; color="$YELLOW" ;;
+  esac
+  [[ "${4:--}" == - ]] || how=" → $4"
+  printf "  %s%s%s %-32s %s%s\n" "$color" "$sym" "$RESET" "$2" "$3" "$how"
+}
+
+# One line per readiness check, with its fix. args: seconds to keep asking an app that does not answer yet (0: once).
+# Returns 0 ready, 1 not ready, 2 not asked (the app not running, too old, or not answering).
+engines_doctor() { # args: wait_secs
+  local wait="${1:-0}" started=$SECONDS out rc cid kind mark label text how ready="" ready_engines="" reason=""
+  if [[ "$(env_unquoted AGENT_HARNESS_WORKER_ENABLED true)" == false ]]; then
+    engines_doctor_line fail "Agent harness" "off" "PIPESHUB_AGENT_HARNESS=on ./install.sh --upgrade --enable-engines"
+    warn "Coding engines are not ready: they run in the agent harness, which is off on this install."
+    return 1
+  fi
+  if ! cid="$(engines_compose ps -q pipeshub-ai 2>/dev/null)"; then
+    warn "Docker did not say whether PipesHub is running (docker compose ps failed); check Docker, then re-run ./install.sh --doctor."
+    return 2
+  fi
+  if [[ -z "$cid" ]]; then
+    warn "PipesHub is not running in ${SCRIPT_DIR} (project ${PROJECT_NAME}): start it with ./install.sh, then run ./install.sh --doctor."
+    return 2
+  fi
+  while :; do
+    rc=0
+    out="$(engines_compose exec -T -w /app/backend pipeshub-ai \
+      python3 -I -c "$ENGINES_DOCTOR_PY" "$ENGINES_IMAGE_ALLOWLIST" node "$ENGINES_DOCTOR_CLI" 2>/dev/null)" || rc=$?
+    [[ "$out" == "pxh-doctor"$'\t'"1"* ]] || rc=255
+    if (( rc == 3 || rc == 255 )) && (( SECONDS - started < wait )); then sleep 5; continue; fi
+    break
+  done
+  case "$rc" in
+    0|1) ;;
+    3)
+      while IFS=$'\t' read -r kind text; do [[ "$kind" == reason ]] && reason="$text"; done <<< "$out"
+      warn "The app could not be asked whether coding engines are ready${reason:+: ${reason}}"
+      warn "It may still be starting: re-run ./install.sh --doctor in a minute (logs: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} logs --tail 50 pipeshub-ai)."
+      return 2 ;;
+    4) warn "This PipesHub version has no readiness check; upgrade with ./install.sh --upgrade."; return 2 ;;
+    5) warn "The app's readiness answer could not be read; upgrade with ./install.sh --upgrade."; return 2 ;;
+    *) warn "The app container did not run the readiness check; it may still be starting (logs: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} logs --tail 50 pipeshub-ai)."; return 2 ;;
+  esac
+  while IFS=$'\t' read -r kind mark label text how; do
+    case "$kind" in
+      line)  engines_doctor_line "$mark" "$label" "$text" "$how" ;;
+      ready) ready="$mark"; ready_engines="$label" ;;
+    esac
+  done <<< "$out"
+  if [[ "$rc" == 0 && "$ready" == 1 ]]; then
+    success "Coding engines are ready: ${ready_engines}"
+    return 0
+  fi
+  warn "Coding engines are not ready: fix the ✗ lines above, then re-run ./install.sh --doctor."
+  return 1
+}
+
+# The doctor at the end of a run that leaves engines on: informational, so it never fails a run that otherwise
+# succeeded. In a subshell, so nothing it calls can end the run.
+engines_doctor_after_run() { # args: wait_secs
+  printf "\n  %sCoding engines check%s\n" "$BOLD" "$RESET"
+  ( engines_doctor "${1:-0}" ) || true
 }
 
 # List working directories of RUNNING containers in a Compose project that were
@@ -2013,9 +2385,26 @@ if [[ "$PROJECT_NAME" != "$DEFAULT_PROJECT" && -z "${PIPESHUB_PORT:-}" ]]; then
 fi
 
 # ==============================================================================
-# 2b. EARLY-EXIT COMMANDS (--stop, --uninstall)
+# 2b. EARLY-EXIT COMMANDS (--doctor, --stop, --uninstall)
 # These run without resource checks since they operate on an existing deployment.
 # ==============================================================================
+if $FLAG_DOCTOR; then
+  header "Coding engines"
+  if [[ ! -f "$ENV_FILE" ]]; then
+    warn "PipesHub is not installed in ${SCRIPT_DIR} (no .env): install it with ./install.sh, then run ./install.sh --doctor."
+    exit 2
+  fi
+  set -a
+  # shellcheck source=/dev/null
+  . "$ENV_FILE"
+  set +a
+  engines_compose_files
+  export COMPOSE_PROFILES="${COMPOSE_PROFILES:-}"
+  _doctor_rc=0
+  engines_doctor 0 || _doctor_rc=$?
+  exit "$_doctor_rc"
+fi
+
 if $FLAG_STOP; then
   header "Stopping PipesHub"
   if [[ -f "$ENV_FILE" ]]; then set -a; . "$ENV_FILE"; set +a; fi
@@ -2159,6 +2548,11 @@ fi
 # --enable-engines / --disable-engines on an install that is already set up (no --upgrade, no wizard): only the
 # engine steps run (section 4b), and the resource checks do not apply.
 ENGINES_ONLY=false
+if $FLAG_ADD_CLAUDE_CODE; then
+  [[ -f "$ENV_FILE" ]] || die "--add-claude-code builds Claude Code for an existing install, and ${ENV_FILE} is not there; run ./install.sh first."
+  $INSTALL_SEPARATE && die "--add-claude-code builds Claude Code for the install this directory manages; run it from the separate instance's own directory."
+  ENGINES_ONLY=true
+fi
 if { $FLAG_ENABLE_ENGINES || $FLAG_DISABLE_ENGINES; } && [[ -f "$ENV_FILE" ]] \
     && ! $FLAG_UPGRADE && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   ENGINES_ONLY=true
@@ -2339,6 +2733,18 @@ else
   fi
 fi
 
+# ==============================================================================
+# 4a. CLAUDE CODE FROM THE ADMIN'S OWN BINARY (--add-claude-code)
+# Builds its run image only: no .env change and no restart (the broker finds the image when a run asks for it).
+# ==============================================================================
+if $FLAG_ADD_CLAUDE_CODE; then
+  header "Claude Code"
+  engines_compose_files
+  export COMPOSE_PROFILES="${COMPOSE_PROFILES:-}"
+  claude_code_add "$CLAUDE_CODE_BINARY" || die "$ENGINES_FAIL"
+  exit 0
+fi
+
 if $FLAG_ENABLE_ENGINES; then
   ENGINES_REQUESTED=true
   ENGINES_HOST_OK=true
@@ -2500,6 +2906,7 @@ if $ENGINES_ONLY; then
   engines_warn_without_gvisor
   info "An org admin turns on Workspace > Labs > Agent harness (Beta), then gives an agent an engine profile."
   trap - EXIT
+  engines_doctor_after_run "${ENGINES_DOCTOR_WAIT_SECS:-60}"
   exit 0
 fi
 
@@ -3840,6 +4247,9 @@ QDRANT_MARKER="/qdrant/storage/.pipeshub-qdrant-version"
 # The release that last finished opening it (the guard's watcher writes it once Qdrant answers /readyz; this installer
 # after each step). A release that started and never finished is opened again before anything newer.
 QDRANT_OPENED="/qdrant/storage/.pipeshub-qdrant-opened"
+# The 1.16 release whose move off RocksDB a successful scan found finished (the guard writes it, and this installer once
+# its 1.16 step's scan finds no RocksDB data): the guard's readiness probe reads it, not the opened record, for 1.16.
+QDRANT_DRAINED="/qdrant/storage/.pipeshub-qdrant-drained"
 # An upgrade's point counts under the release it started from, kept on the volume until the pinned release has counted
 # the same, so a rerun after an interruption or a stopped comparison still compares against the original counts.
 QDRANT_BASELINE="/qdrant/storage/.pipeshub-qdrant-upgrade-baseline"
@@ -3933,9 +4343,34 @@ stop_qdrant_probe() {
   docker rm -f "$(qdrant_probe_name)" >/dev/null 2>&1 || true
 }
 
+# When run_qdrant_step must give up (SECONDS); empty outside a step. Each probe request gets at most what is left of it,
+# and at most QDRANT_PROBE_REQUEST_SECS, so a Qdrant that accepts a connection and never answers cannot hold the step.
+QDRANT_STEP_DEADLINE=""
+QDRANT_PROBE_REQUEST_SECS=30
+qdrant_probe_request_secs() {
+  local left="$QDRANT_PROBE_REQUEST_SECS"
+  if [[ -n "$QDRANT_STEP_DEADLINE" ]]; then
+    left=$(( QDRANT_STEP_DEADLINE - SECONDS ))
+    (( left <= QDRANT_PROBE_REQUEST_SECS )) || left="$QDRANT_PROBE_REQUEST_SECS"
+  fi
+  (( left > 0 )) || return 1
+  printf '%s' "$left"
+}
+
+# What is left of the step for work that may rightly take most of it (a scan of the whole volume), with no per-request
+# cap: QDRANT_STEP_READY_SECS outside a step. Fails when nothing is left.
+qdrant_step_secs_left() {
+  local left="$QDRANT_STEP_READY_SECS"
+  [[ -z "$QDRANT_STEP_DEADLINE" ]] || left=$(( QDRANT_STEP_DEADLINE - SECONDS ))
+  (( left > 0 )) || return 1
+  printf '%s' "$left"
+}
+
 # HTTP on the probe's own loopback: the image has bash but no curl, and the probe has no network.
 qdrant_probe_http() {
-  docker exec "$(qdrant_probe_name)" bash -c \
+  local secs
+  secs="$(qdrant_probe_request_secs)" || return 1
+  docker exec "$(qdrant_probe_name)" timeout "$secs" bash -c \
     'exec 3<>/dev/tcp/127.0.0.1/6333 &&
      printf "%s %s HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s" \
        "$1" "$2" "${#3}" "$3" >&3 && cat <&3' \
@@ -3943,44 +4378,155 @@ qdrant_probe_http() {
 }
 qdrant_probe_get() { qdrant_probe_http GET "$1"; }
 
-# "collection points" per line, sorted, by exact count; fails while a collection is red or not yet loaded.
+# The collection names of a /collections reply, one per line, each as the JSON spells it (its escapes kept). Scanned, not
+# grepped: a name may hold an escaped quote, a backslash or a tab, and a JSON string holds no raw newline, so each line is
+# one whole name. The same spelling on every release, so the counts of two releases are compared name for name.
+qdrant_json_names() { # args: body
+  local rest="$1" name c
+  while [[ "$rest" == *'"name":"'* ]]; do
+    rest="${rest#*\"name\":\"}"
+    name=""
+    while [[ -n "$rest" ]]; do
+      c="${rest:0:1}"
+      if [[ "$c" == '\' ]]; then
+        name+="${rest:0:2}"
+        rest="${rest:2}"
+        continue
+      fi
+      [[ "$c" != '"' ]] || break
+      name+="$c"
+      rest="${rest:1}"
+    done
+    rest="${rest:1}"
+    printf '%s\n' "$name"
+  done
+}
+
+# The UTF-8 bytes of a code point, percent-encoded.
+qdrant_utf8_percent() { # args: code point
+  local cp="$1"
+  if (( cp < 0x80 )); then
+    printf '%%%02X' "$cp"
+  elif (( cp < 0x800 )); then
+    printf '%%%02X%%%02X' $(( 0xC0 | cp >> 6 )) $(( 0x80 | (cp & 0x3F) ))
+  elif (( cp < 0x10000 )); then
+    printf '%%%02X%%%02X%%%02X' $(( 0xE0 | cp >> 12 )) $(( 0x80 | (cp >> 6 & 0x3F) )) $(( 0x80 | (cp & 0x3F) ))
+  else
+    printf '%%%02X%%%02X%%%02X%%%02X' $(( 0xF0 | cp >> 18 )) $(( 0x80 | (cp >> 12 & 0x3F) )) \
+      $(( 0x80 | (cp >> 6 & 0x3F) )) $(( 0x80 | (cp & 0x3F) ))
+  fi
+}
+
+# A collection name, as qdrant_json_names spells it, as one URL path segment: its JSON escapes decoded (\uXXXX and
+# surrogate pairs to UTF-8) and every byte a path does not carry as is percent-encoded. Fails on an escape JSON has not.
+qdrant_url_segment() { # args: JSON-escaped name
+  local LC_ALL=C s="$1" out="" c i=0 cp lo hex
+  while (( i < ${#s} )); do
+    c="${s:i:1}"
+    if [[ "$c" != '\' ]]; then
+      case "$c" in
+        [A-Za-z0-9._~-]) out+="$c" ;;
+        *) printf -v c '%%%02X' "'$c"; out+="$c" ;;
+      esac
+      (( i += 1 ))
+      continue
+    fi
+    c="${s:i+1:1}"
+    case "$c" in
+      '"' | '\' | /) printf -v c '%%%02X' "'$c"; out+="$c"; (( i += 2 )) ;;
+      b) out+=%08; (( i += 2 )) ;;
+      f) out+=%0C; (( i += 2 )) ;;
+      n) out+=%0A; (( i += 2 )) ;;
+      r) out+=%0D; (( i += 2 )) ;;
+      t) out+=%09; (( i += 2 )) ;;
+      u)
+        hex="${s:i+2:4}"
+        [[ "$hex" =~ ^[0-9A-Fa-f]{4}$ ]] || return 1
+        cp=$(( 16#$hex ))
+        (( i += 6 ))
+        if (( cp >= 0xD800 && cp <= 0xDBFF )); then
+          hex="${s:i+2:4}"
+          [[ "${s:i:2}" == '\u' && "$hex" =~ ^[0-9A-Fa-f]{4}$ ]] || return 1
+          lo=$(( 16#$hex ))
+          (( lo >= 0xDC00 && lo <= 0xDFFF )) || return 1
+          cp=$(( 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00) ))
+          (( i += 6 ))
+        elif (( cp >= 0xDC00 && cp <= 0xDFFF )); then
+          return 1  # a low surrogate with no high one before it: not a character, and UTF-8 cannot encode it
+        fi
+        out+="$(qdrant_utf8_percent "$cp")"
+        ;;
+      *) return 1 ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+# "collection points" per line, sorted, by exact count; fails while a collection is red or not yet loaded. Names are
+# read whole, one per line (Qdrant allows spaces in one), and sent as one path segment each.
 qdrant_probe_counts() {
-  local body names name status count out=""
+  local body names name path reply status count out=""
   body="$(qdrant_probe_get /collections)" || return 1
   [[ "$body" == *'"status":"ok"'* ]] || return 1
-  names="$(printf '%s' "$body" | grep -o '"name":"[^"]*"' | cut -d'"' -f4 || true)"
-  for name in $names; do
-    status="$(qdrant_probe_get "/collections/${name}" | grep -o '"result":{"status":"[a-z]*"' | cut -d'"' -f6)"
+  names="$(qdrant_json_names "$body")"
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    path="$(qdrant_url_segment "$name")" || return 1
+    # Each reply is kept whole and its request's own status checked: in a pipeline, a request that printed part of a
+    # reply and then timed out would still yield the number in it, and a count from a failed request is no count.
+    reply="$(qdrant_probe_get "/collections/${path}")" || return 1
+    status="$(grep -o '"result":{"status":"[a-z]*"' <<<"$reply" | cut -d'"' -f6)" || true
     [[ -n "$status" && "$status" != "red" ]] || return 1
-    count="$(qdrant_probe_http POST "/collections/${name}/points/count" '{"exact":true}' \
-      | grep -o '"count":[0-9]*' | head -1 | cut -d: -f2)"
+    reply="$(qdrant_probe_http POST "/collections/${path}/points/count" '{"exact":true}')" || return 1
+    count="$(grep -o '"count":[0-9]*' <<<"$reply" | head -1 | cut -d: -f2)" || true
     [[ -n "$count" ]] || return 1
     out+="${name} ${count}"$'\n'
-  done
+  done <<<"$names"
   printf '%s' "$out" | sort
 }
 
-# RocksDB still holds data while a segment has an .sst file or a non-empty RocksDB log. 1.16 leaves (and, opening a
-# segment a newer release built, creates) an empty RocksDB directory with neither, so its files alone mean nothing.
-# Returns 0 while RocksDB holds data, 1 once it holds none, and 2 when the probe could not be inspected: an exec that
-# failed printed nothing, and that is not "none" (1.17 cannot open storage 1.16 has not moved off RocksDB).
+# The storage guard's rocksdb_state (deployment/helm/pipeshub-ai/files/qdrant-storage-guard.sh), word for word, so the
+# installer and the guard finish 1.16 by one rule; the installer tests keep the two equal.
+QDRANT_ROCKSDB_STATE="$(cat <<'ROCKSDB'
+rocksdb_state() {
+  [ -d "$storage/collections" ] || { echo none; return 0; }
+  # With $scan_timeout set, each scan runs under timeout, which ends its whole process group (the nested finds too), so
+  # a hung scan fails ("could not inspect") instead of holding the caller for ever. Unset, the scans run as they are.
+  sst="$(${scan_timeout:+timeout "$scan_timeout"} find "$storage/collections" -path '*/segments/*' -name '*.sst' -print)" || return 2
+  [ -z "$sst" ] || { echo data; return 0; }
+  # Each MANIFEST's directory is scanned with its path passed whole (a collection name may hold a newline). With -exec
+  # ... {} + find's own status fails when any scan it runs fails, so a failed scan is "could not inspect", never "none".
+  logs="$(${scan_timeout:+timeout "$scan_timeout"} find "$storage/collections" -path '*/segments/*' -name 'MANIFEST-*' -exec sh -c '
+    for manifest do find "${manifest%/*}" -maxdepth 1 -name "[0-9]*.log" -size +0c -print || exit 1; done' sh {} +)" || return 2
+  if [ -z "$logs" ]; then echo none; else echo data; fi
+}
+ROCKSDB
+)"
+
+# Runs it in the probe: returns 0 while RocksDB holds data, 1 once it holds none, and 2 when the storage could not be
+# inspected (the exec, or any scan in it, failed), which is not "none": 1.17 cannot open storage 1.16 has not moved off
+# RocksDB.
+# The scan gets everything left of the step (not the HTTP probes' per-request cap: a large volume can take longer than
+# that to walk, and would then time out on every try), so a slow or stalled find cannot hold the step past its deadline,
+# and one that runs out of time fails (2), which the step treats as not yet inspected.
 qdrant_probe_rocksdb_state() {
-  local found
-  found="$(docker exec "$(qdrant_probe_name)" sh -ec '
-    [ -d /qdrant/storage/collections ] || exit 0
-    find /qdrant/storage/collections -path "*/segments/*" -name "*.sst" -print
-    find /qdrant/storage/collections -path "*/segments/*" -name "MANIFEST-*" \
-      -exec sh -c '"'"'find "$(dirname "$1")" -maxdepth 1 -name "[0-9]*.log" -size +0c -print'"'"' _ {} \;' \
-    2>/dev/null)" || return 2
-  [[ -n "$found" ]] && return 0
-  return 1
+  local state secs
+  secs="$(qdrant_step_secs_left)" || return 2
+  state="$(docker exec "$(qdrant_probe_name)" timeout "$secs" sh -c "${QDRANT_ROCKSDB_STATE}"'
+storage=/qdrant/storage
+rocksdb_state' 2>/dev/null)" || return 2
+  case "$state" in
+    data) return 0 ;;
+    none) return 1 ;;
+    *) return 2 ;;
+  esac
 }
 
 # Opens the volume with one release, without a network or an API key, until every collection has loaded. On 1.16
 # that includes its move off RocksDB, which 1.17 needs finished. The volume records the release before it opens
 # it: a step cut short may already have converted the storage, so a rerun must not go back to the release before.
 run_qdrant_step() { # args: volume version [image]
-  local volume="$1" version="$2" image="${3:-qdrant/qdrant:v$2}" probe i rocksdb
+  local volume="$1" version="$2" image="${3:-qdrant/qdrant:v$2}" probe rocksdb left
   probe="$(qdrant_probe_name)"
   stop_qdrant_probe
   info "Opening the Qdrant volume with Qdrant ${version}..."
@@ -3990,7 +4536,9 @@ run_qdrant_step() { # args: volume version [image]
     --ulimit nofile=50000:50000 --memory "${QDRANT_MEMORY_LIMIT:-6G}" \
     -v "${volume}:/qdrant/storage" "$image" ./qdrant >/dev/null \
     || die "Could not start ${image}. On an air-gapped host, docker load it first."
-  for (( i = 0; i < QDRANT_STEP_READY_SECS; i += 5 )); do
+  # A wall-clock deadline: the time the probe requests take counts, and each is cut off at what is left of it.
+  QDRANT_STEP_DEADLINE=$(( SECONDS + QDRANT_STEP_READY_SECS ))
+  while (( SECONDS < QDRANT_STEP_DEADLINE )); do
     [[ "$(docker inspect -f '{{.State.Running}}' "$probe" 2>/dev/null)" == "true" ]] || break
     if qdrant_probe_get /readyz | head -1 | grep -q ' 200' && qdrant_probe_counts >/dev/null; then
       rocksdb=1
@@ -4000,14 +4548,23 @@ run_qdrant_step() { # args: volume version [image]
       fi
       # Only a successful inspection that found nothing finishes 1.16; a failed one is tried again until the timeout.
       if (( rocksdb == 1 )); then
-        # The caller counts on the probe still running; Qdrant ignores the record file.
+        # The caller counts on the probe still running; Qdrant ignores the record files.
+        if (( $(qdrant_minor "$version") == 16 )); then
+          qdrant_volume_write "$volume" "$image" "$QDRANT_DRAINED" "$version" \
+            || die "Could not record on ${volume} that Qdrant ${version} finished moving it off RocksDB; run install.sh again."
+        fi
         qdrant_volume_write "$volume" "$image" "$QDRANT_OPENED" "$version" \
           || die "Could not record on ${volume} that Qdrant ${version} finished opening it; run install.sh again."
+        QDRANT_STEP_DEADLINE=""
         return 0
       fi
     fi
-    sleep 5
+    # Never past the deadline: the wait between tries is cut to what is left of it, and skipped once nothing is.
+    left=$(( QDRANT_STEP_DEADLINE - SECONDS ))
+    (( left > 0 )) || break
+    sleep "$(( left < 5 ? left : 5 ))"
   done
+  QDRANT_STEP_DEADLINE=""
   docker logs --tail 40 "$probe" 2>&1 || true
   stop_qdrant_probe
   return 1
@@ -4067,11 +4624,12 @@ upgrade_qdrant_storage_locked() {
   # Without a record on the volume: what the operator says opened it (PIPESHUB_QDRANT_STORAGE_VERSION, which the
   # guard reads too), then what this installer last recorded in .env.
   if [[ -z "$from" ]]; then
-    from="$(get_existing_val PIPESHUB_QDRANT_STORAGE_VERSION "${PIPESHUB_QDRANT_STORAGE_VERSION:-}")"
+    # Unquoted, as Compose and the guard read it: PIPESHUB_QDRANT_STORAGE_VERSION="1.19.2" names 1.19.2.
+    from="$(env_unquoted PIPESHUB_QDRANT_STORAGE_VERSION "${PIPESHUB_QDRANT_STORAGE_VERSION:-}")"
     from_src="PIPESHUB_QDRANT_STORAGE_VERSION"
   fi
   if [[ -z "$from" ]]; then
-    from="$(get_existing_val QDRANT_STORAGE_VERSION "")"
+    from="$(env_unquoted QDRANT_STORAGE_VERSION "")"
     from_src="QDRANT_STORAGE_VERSION in ${ENV_FILE}"
   fi
   if [[ -z "$from" && -n "$ran" ]]; then
@@ -4083,13 +4641,16 @@ upgrade_qdrant_storage_locked() {
     # so does one that opened it and was then killed. A wrong guess either way opens storage with the wrong release.
     die "No record of the Qdrant release that last opened ${volume}, and this project's Qdrant container (${unproven}, $(cut -d' ' -f1-2 <<<"$state")) shows no run that opened it. Set PIPESHUB_QDRANT_STORAGE_VERSION in ${ENV_FILE} to the release that last opened it (docker logs of that container say which) and run install.sh again. Nothing was changed."
   fi
+  local guessed=false
   if [[ -z "$from" ]]; then
     from="$QDRANT_UNRECORDED_VERSION"
     from_src="the release PipesHub shipped before it recorded one"
+    guessed=true
     warn "No record of the Qdrant release that last opened ${volume}; taking ${from}, the one PipesHub shipped."
     warn "If it was a different release, set PIPESHUB_QDRANT_STORAGE_VERSION in ${ENV_FILE} and run install.sh again."
   fi
-  from_minor="$(qdrant_minor "$from")"
+  # `|| from_minor=""`: under set -e a failing assignment would end the installer before the message below.
+  from_minor="$(qdrant_minor "$from")" || from_minor=""
   [[ -n "$from_minor" ]] || die "${from_src} names ${from}, which is not a Qdrant release (for example 1.15.5)."
   if [[ -n "$ran" ]] && (( $(qdrant_minor "$ran") < from_minor )); then
     warn "This project's Qdrant container runs ${ran}, older than ${from}, the release that last opened ${volume}."
@@ -4108,7 +4669,9 @@ upgrade_qdrant_storage_locked() {
   fi
   # 1.16 is the release that moves the storage off RocksDB, after /readyz already answers; only run_qdrant_step waits
   # for that, so a volume on 1.16 is walked even when the pinned release is the next minor.
-  if (( target_minor - from_minor <= 1 )) && [[ -z "$pending" ]] && (( from_minor != 16 || target_minor == 16 )); then
+  # A guessed source (no record, no setting, no container to tell) is opened by the walk before anything trusts it: the
+  # shortcut would write it down as the release that opened the volume without ever opening it.
+  if (( target_minor - from_minor <= 1 )) && [[ -z "$pending" ]] && ! $guessed && (( from_minor != 16 || target_minor == 16 )); then
     # The guard in the qdrant command refuses a volume with collections and no record, and the next minor after a start
     # that never finished; give it the release found here, which is what the operator or PipesHub says opened it.
     if [[ "$from_src" != "the volume's record" ]]; then
@@ -4123,22 +4686,8 @@ upgrade_qdrant_storage_locked() {
 
   info "Qdrant ${from} (${from_src}) -> ${target}: Qdrant upgrades one minor release at a time, so ${volume} is"
   info "opened by each release in between first. This takes a few minutes per release on a large collection."
-  info "Stopping the app and Qdrant while the storage is upgraded..."
-  "${compose_cmd[@]}" stop pipeshub-ai qdrant >/dev/null 2>&1 \
-    || die "Could not stop PipesHub and Qdrant (docker compose -p ${PROJECT_NAME} stop); nothing was changed."
-  # An interrupted run can leave its own probe running on the volume, which Compose does not manage. The copy and
-  # every step below must be of a volume nothing has open: no running container of this project's app or Qdrant, and
-  # no running container of any project that mounts the volume.
-  stop_qdrant_probe
-  local holders
-  holders="$( { docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-                  --filter "label=com.docker.compose.service=qdrant"
-                docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-                  --filter "label=com.docker.compose.service=pipeshub-ai"
-                docker ps -q --filter "volume=${volume}"; } 2>/dev/null | sort -u | tr '\n' ' ')"
-  [[ -z "${holders// /}" ]] \
-    || die "Containers still running on ${volume} after docker compose stop (${holders% }); stop them (docker ps --filter volume=${volume}) and run install.sh again. Nothing was changed."
-
+  # Sized and asked before anything is stopped: an operator who declines here leaves PipesHub running as it was.
+  # (Sizing a running volume read-only is only an estimate of the copy, which is taken once it is stopped.)
   need="$(docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint du "qdrant/qdrant:v${from}" \
     -sk /qdrant/storage 2>/dev/null | cut -f1)" || need=""
   mkdir -p "$MONGO_BACKUP_DIR"
@@ -4155,6 +4704,29 @@ upgrade_qdrant_storage_locked() {
     read -r reply
     [[ "${reply:-Y}" =~ ^[Nn] ]] && { do_backup=false; backup=""; }
   fi
+  info "Stopping the app and Qdrant while the storage is upgraded..."
+  "${compose_cmd[@]}" stop pipeshub-ai qdrant >/dev/null 2>&1 \
+    || die "Could not stop PipesHub and Qdrant (docker compose -p ${PROJECT_NAME} stop); nothing was changed."
+  # An interrupted run can leave its own probe running on the volume, which Compose does not manage. The copy and
+  # every step below must be of a volume nothing has open: no running container of this project's app or Qdrant, and
+  # no running container of any project that mounts the volume.
+  stop_qdrant_probe
+  # Each lookup on its own, its failure fatal: piped together, one that failed read as "nothing running".
+  local holders="" ids filter
+  for filter in "service=qdrant" "service=pipeshub-ai" "volume"; do
+    if [[ "$filter" == volume ]]; then
+      ids="$(docker ps -q --filter "volume=${volume}" 2>/dev/null)" || ids="!"
+    else
+      ids="$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+        --filter "label=com.docker.compose.${filter}" 2>/dev/null)" || ids="!"
+    fi
+    [[ "$ids" != "!" ]] \
+      || die "Could not list the containers running on ${volume} (docker ps); nothing was changed. Run install.sh again once Docker answers."
+    holders+="${ids//$'\n'/ } "
+  done
+  [[ -z "${holders// /}" ]] \
+    || die "Containers still running on ${volume} after docker compose stop (${holders% }); stop them (docker ps --filter volume=${volume}) and run install.sh again. Nothing was changed."
+
   # Agreed to go on: an unmarked volume gets the release this walk starts from, just before it is copied, so the copy
   # says what it holds and, restored, its own record wins over .env. Not as a finished open: that release may be a
   # guess (1.15.5), so the walk opens it again first, here and after a restore. Not before the prompts: a run stopped
@@ -4164,6 +4736,11 @@ upgrade_qdrant_storage_locked() {
   marker_now="$(qdrant_volume_release "$volume" "$image" "$QDRANT_MARKER")" \
     && opened_now="$(qdrant_volume_release "$volume" "$image" "$QDRANT_OPENED")" \
     || die "Could not run ${image} to read ${volume}'s Qdrant release again. On an air-gapped host, docker load it first."
+  # One change is expected, not a race: the Qdrant still running during the prompts finished opening the volume, so its
+  # watcher recorded the started release as opened. Taken as the new state; any other change stops the run.
+  if [[ -n "$marker_read" && "$marker_now" == "$marker_read" && "$opened_now" != "$opened" && "$opened_now" == "$marker_read" ]]; then
+    opened="$opened_now"
+  fi
   [[ "$marker_now" == "$marker_read" && "$opened_now" == "$opened" ]] \
     || die "${volume}'s Qdrant record changed while this run waited (it now says ${marker_now:-nothing}; another install.sh run?). This run changed nothing; run install.sh again."
   local marked_here=false
@@ -4194,7 +4771,9 @@ upgrade_qdrant_storage_locked() {
     from="${base_from:-$from}"
     info "Qdrant ${from}: $(printf '%s\n' "$before" | grep -c . || true) collections counted when this upgrade began."
   else
-    before="$(qdrant_probe_counts)"
+    # Stopped before the message: set -e on a bare assignment would leave the probe running on the volume, silently.
+    before="$(qdrant_probe_counts)" \
+      || { stop_qdrant_probe; die "Qdrant ${from} opened ${volume} but did not answer every point count; nothing was upgraded. Run install.sh again."; }
     qdrant_volume_write "$volume" "$image" "$QDRANT_BASELINE" "${from}"$'\n'"${before}" \
       || die "Could not record ${volume}'s point counts before upgrading it; nothing was upgraded. Run install.sh again."
     info "Qdrant ${from}: $(printf '%s\n' "$before" | grep -c . || true) collections counted before upgrading."
@@ -4213,7 +4792,8 @@ upgrade_qdrant_storage_locked() {
       run_qdrant_step "$volume" "$step" \
         || die "Qdrant ${step} did not open ${volume} within ${QDRANT_STEP_READY_SECS}s. The volume records ${step}; run install.sh again to resume from it${backup:+, or restore ${backup}}."
     fi
-    after="$(qdrant_probe_counts)"
+    after="$(qdrant_probe_counts)" \
+      || { stop_qdrant_probe; die "Qdrant ${step} opened ${volume} but did not answer every point count. The volume records ${step}; run install.sh again to resume from it${backup:+, or restore ${backup}}."; }
     stop_qdrant_probe
     if [[ "$after" == "$before" ]]; then
       success "Qdrant storage opened by ${step}: $(printf '%s\n' "$after" | grep -c . || true) collections, point counts unchanged."
@@ -4241,17 +4821,19 @@ upgrade_qdrant_storage_locked() {
 # The guard in the qdrant command rewrites the volume's record as Qdrant starts; .env follows it once it has.
 record_qdrant_storage_version() {
   [[ -n "$QDRANT_TARGET_VERSION" ]] || return 0
-  local i marker=""
-  for (( i = 0; i < 30; i++ )); do
-    marker="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" exec -T qdrant \
-      cat "$QDRANT_MARKER" 2>/dev/null | tr -d '[:space:]')" || marker=""
-    if [[ "$marker" == "$QDRANT_TARGET_VERSION" ]]; then
-      persist_env_var QDRANT_STORAGE_VERSION "$marker"
+  local i opened=""
+  # The opened record, not the marker: the guard writes the marker before Qdrant opens the volume, so a start that then
+  # fails would leave .env naming a release that never finished opening it. Until it appears, .env keeps what it had.
+  for (( i = 0; i < 120; i++ )); do
+    opened="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" exec -T qdrant \
+      cat "$QDRANT_OPENED" 2>/dev/null | tr -d '[:space:]')" || opened=""
+    if [[ "$opened" == "$QDRANT_TARGET_VERSION" ]]; then
+      persist_env_var QDRANT_STORAGE_VERSION "$opened"
       return 0
     fi
     sleep 1
   done
-  warn "Qdrant has not recorded ${QDRANT_TARGET_VERSION} in its volume; its storage guard may have refused to start it."
+  warn "Qdrant ${QDRANT_TARGET_VERSION} has not recorded a finished open of its volume yet; ${ENV_FILE} keeps the release it had. Its storage guard may have refused to start it."
   warn "Its reason: docker compose -p ${PROJECT_NAME} logs qdrant"
 }
 
@@ -4587,13 +5169,15 @@ if project_has_pinned_container_names; then
   warn_pinned_container_rename
 fi
 
-ensure_mongo_root_user
-migrate_mongo_to_replset
-upgrade_qdrant_storage
-
-# Baseline before anything starts, so the post-start checks below can tell a
-# crash loop from restarts this run had nothing to do with.
-snapshot_mongo_restarts
+# MongoDB's one-time fixes, which can stop the app and change its data: run once the images are verified, so a refused
+# image leaves a running deployment and its data as they were (refuse_image says so), and before anything starts.
+prepare_mongo_for_launch() {
+  ensure_mongo_root_user
+  migrate_mongo_to_replset
+  # Baseline before anything starts, so the post-start checks below can tell a
+  # crash loop from restarts this run had nothing to do with.
+  snapshot_mongo_restarts
+}
 
 if $_USE_BUILD; then
   $FLAG_UPGRADE && info "Rebuilding image from source for tag: ${IMAGE_TAG:-local}..."
@@ -4608,6 +5192,10 @@ if $_USE_BUILD; then
   # A local build has no registry digest or release signature to pin.
   env_file_set PIPESHUB_APP_PINNED ""
   env_file_set PIPESHUB_SANDBOX_PINNED ""
+  # Before anything starts: Compose would start the pinned Qdrant on storage the walk has not yet upgraded. Before
+  # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's cannot be undone.
+  upgrade_qdrant_storage
+  prepare_mongo_for_launch
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
   if ! compose_up_with_mongo_heal "up --build" --build; then
@@ -4653,6 +5241,11 @@ else
     fi
   fi
   pin_release_images "$_DO_PULL" "$([[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] && echo true || echo false)"
+  # After the images are verified (a refused image must leave the running deployment and its storage untouched) and
+  # before anything starts (Compose would start the pinned Qdrant on storage the walk has not yet upgraded). Before
+  # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.
+  upgrade_qdrant_storage
+  prepare_mongo_for_launch
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
   info "Starting containers..."
@@ -4962,6 +5555,16 @@ fi
 if $ENGINES_REQUESTED || [[ -n "$(env_unquoted PIPESHUB_ENGINES)$(env_unquoted HARNESS_ENGINE_RUNS)" ]]; then
   printf "  ${CYAN}Coding engines:${RESET} %s\n" "$(engines_state_line)"
 fi
+_ENGINES_ON=false
+if [[ "$(env_unquoted HARNESS_ENGINE_RUNS)" == true || "$(env_unquoted PIPESHUB_ENGINES)" == on ]]; then _ENGINES_ON=true; fi
+if $_ENGINES_ON; then
+  if $CONTAINER_HEALTHY; then
+    engines_doctor_after_run "${ENGINES_DOCTOR_WAIT_SECS:-60}"
+  else
+    printf "\n"
+    info "Check coding engines once PipesHub is healthy: ./install.sh --doctor"
+  fi
+fi
 
 printf "\n  ${BOLD}Useful commands${RESET}\n"
 printf "  ${DIM}%s${RESET}\n\n" "$(printf '─%.0s' {1..53})"
@@ -4975,6 +5578,10 @@ else
   printf "  ${DIM}# From the install directory (curl | bash does not cd your shell)${RESET}\n"
 fi
 printf "  cd %q\n\n" "$BANNER_CLI_DIR"
+if $_ENGINES_ON; then
+  printf "  %s# Check whether coding engines are ready%s\n" "$DIM" "$RESET"
+  printf "  ./install.sh --doctor\n\n"
+fi
 printf "  ${DIM}# Stop (data preserved)${RESET}\n"
 printf "  ./install.sh --stop\n\n"
 printf "  ${DIM}# Upgrade to latest images (or rebuild from source if IMAGE_SOURCE=local)${RESET}\n"

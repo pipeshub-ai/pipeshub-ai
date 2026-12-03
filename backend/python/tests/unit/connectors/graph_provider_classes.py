@@ -16,6 +16,7 @@ A method added to the interface fails `test_every_provider_method_is_classified`
 """
 
 READS = frozenset("""
+    explorer_collection_counts explorer_edge_counts explorer_find_nodes explorer_neighbours
     kh_pages_read_grants kh_refresh_plans
     check_access check_agent_permission check_api_toolset_in_use check_collection_has_document check_connector_in_use
     check_connector_name_exists check_connector_name_uniqueness check_edge_exists check_mcp_instance_in_use
@@ -24,7 +25,7 @@ READS = frozenset("""
     filter_accessible_virtual_record_ids filter_linked_record_ids filter_nodes_with_permission_role find_blocks_by_external_ref_prefix find_duplicate_records
     find_file_by_name_in_parent find_folder_by_name_in_parent find_legacy_taxonomy_nodes find_merged_taxonomy_nodes_with_edges find_named_entities
     find_named_entities_by_alias find_named_entities_by_key_prefix find_next_queued_duplicate find_organizations find_orphan_named_entities find_people
-    find_slack_burst_record_by_ts find_taxonomy_nodes find_team_by_name find_uncalled_blocks find_users get_accessible_connector_types
+    find_slack_burst_record_by_ts get_slack_message_records_in_span find_taxonomy_nodes find_team_by_name find_uncalled_blocks find_users get_accessible_connector_types
     get_accessible_containers get_accessible_virtual_record_ids get_account_type get_address_links_batch get_agent
     get_all_agent_templates get_all_agents
     get_agents_by_model_key get_agents_by_web_search_provider get_all_documents get_all_orgs get_app_creator_user
@@ -46,15 +47,15 @@ READS = frozenset("""
     get_named_entity_mentions_in_records get_named_entity_values_in_records get_neighbors_by_relationship_types
     get_neighbors_for_nodes_by_relationship_types get_node_depths_batch get_node_relations_batch get_nodes_by_field_in
     get_nodes_by_field_prefix get_nodes_by_filters get_nodes_updated_since get_org_apps get_organization_record_reach get_organization_users get_page_token_db
-    get_parent_record_ids_by_relation_type get_permitted_entity_records get_person_by_email get_person_by_source_key get_purgeable_trashed_records
+    get_parent_record_ids_by_relation_type get_people_by_emails get_permitted_entity_records get_person_by_email get_person_by_source_key get_purgeable_trashed_records
     get_record_by_conversation_index get_record_by_external_id get_record_by_external_revision_id get_record_by_id
     get_record_by_issue_key get_record_by_path get_record_by_weburl get_record_content_revs get_record_group_by_external_id
-    get_record_group_by_id get_record_group_path get_record_group_virtual_record_ids get_record_key_by_external_id
+    get_record_group_by_id get_record_group_grantees get_record_group_path get_record_group_virtual_record_ids get_record_key_by_external_id
     get_record_owner_source_user_email get_record_parent_adjacency get_record_parent_info get_record_path
     get_record_path_segments get_record_people get_record_taxonomy_links get_records_by_file_path get_records_by_parent
     get_records_by_parent_record get_records_by_record_group get_records_by_record_ids get_records_by_record_type
     get_records_by_status get_records_by_virtual_record_id get_records_by_weburls get_records_for_named_entities
-    get_records_in_delete_batch get_records_linking_to_weburls get_records_pending_duplicate_reconcile get_ref_access
+    get_records_in_delete_batch get_records_linking_to_weburls get_records_owned_by get_records_pending_duplicate_reconcile get_ref_access
     get_related_node_field get_revision_pointers get_selection_nodes
     get_stage_states_with_records get_structure_of_nodes get_switch_pointers get_sync_point get_taxonomy_entities_for_record
     get_taxonomy_entity_membership get_team_owner_removal_info get_team_permissions_and_owner_count get_team_users
@@ -63,9 +64,10 @@ READS = frozenset("""
     get_users_by_emails get_user_connector_instances get_user_directory_groups get_user_group_by_external_id get_user_groups get_user_kb_permission
     get_user_granted_records get_user_permission_app_ids get_user_sync_state get_user_teams get_users get_users_with_permission_to_node
     get_virtual_record_holders get_virtual_record_ids_for_record_ids get_virtual_record_ids_in_use has_nodes_by_filters
-    has_records_indexed_since is_named_entity_write_retryable is_record_descendant_of is_record_folder is_transient_error
+    has_records_indexed_since is_named_entity_write_retryable is_record_descendant_of is_record_folder is_transaction_timeout is_transient_error
     is_trash_walk_index_ready is_write_conflict list_accessible_artifacts list_kb_permissions code_path_scope_pending
     list_unsupported_page get_records_with_refresh_intent
+    deterministic_edge_key transaction_memory_cap transaction_timeout_seconds
     get_record_group_organization get_record_organizations get_record_people
     list_sync_points list_trashed_records list_user_knowledge_bases opens_explicit_transaction page_record_ids_by_type query_named_entities
     resolve_named_entity_redirects search_nodes_by_field_terms stage_state_org_for_virtual_record validate_folder_exists_in_kb validate_folder_for_upload
@@ -74,6 +76,7 @@ READS = frozenset("""
 """.split())
 
 HARMLESS = frozenset("""
+    ensure_record_group_walk_index drop_record_group_walk_index
     stamp_external_org_parents
     delete_agent delete_agent_template update_agent update_agent_template
     add_named_entity_aliases add_taxonomy_aliases add_user_to_all_team apply_verified_user_email backfill_app_org_ids
@@ -92,7 +95,7 @@ HARMLESS = frozenset("""
     name_knowledge_hub_parents normalize_folder_mime_types organization_exists page_entity_index_source
     page_records_for_vector_membership_backfill permission_hierarchy_view permission_stamp_graph store_time
     lock_external_app_memberships lock_grant_apps reap_stale_external_app_relations restore_external_memberships stash_external_memberships external_memberships_kept record_purge_failure records_accept_indexed_copy reindex_record_group_records
-    reindex_single_record remove_authenticated_as remove_kb_permission remove_sync_point
+    reindex_single_record remove_authenticated_as remove_listed_authenticator_links remove_kb_permission remove_sync_point
     replace_named_entity_values reset_indexing_status_for_connector retag_push_record rollback_transaction
     schedule_named_entity_persist_retry schedule_named_entity_reextract schedule_named_entity_reproject set_record_properties
     stage_state_compare_and_set stage_state_create stage_state_get stage_states_delete_for_virtual_records
@@ -112,7 +115,8 @@ STRUCTURAL = frozenset("""
     delete_nodes_and_edges delete_parent_child_edge_to_record delete_record delete_record_by_external_id
     delete_records_and_relations delete_records_recursive delete_single_record drop_redundant_group_edges link_record_to_group
     migrate_legacy_kb_to_app migrate_legacy_relation_edge purge_trash_kept_record_groups purge_trashed_records
-    remove_unlinked_user_access_to_connector remove_user_access_to_connector remove_user_access_to_record replace_edges_to
+    remove_grants_on_records_owned_by remove_unlinked_user_access_to_connector remove_user_access_to_connector
+    remove_user_access_to_record replace_edges_to
     replace_record_permissions restore_records
     soft_delete_records split_link_edges take_back_kept_record_group unlink_nodes_missed_by_full_sync update_edge
     upsert_record_under_parent

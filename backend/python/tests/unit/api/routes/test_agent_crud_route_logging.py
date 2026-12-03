@@ -107,7 +107,6 @@ def _end(caplog: pytest.LogCaptureFixture) -> tuple[logging.LogRecord, dict[str,
     ("GET", "/private", None),
     ("PUT", "/private", {"name": "renamed"}),
     ("DELETE", "/private", None),
-    ("GET", "/sa/internal/service-account", None),
 ])
 def test_the_request_line_names_the_agent(graph: InMemoryGraph, caplog, method: str, path: str, body: dict | None) -> None:
     response = _client(graph).request(method, BASE + path, headers=as_user("alice"), json=body)
@@ -150,7 +149,6 @@ _OUTAGES = [
     ("PUT", "/template/tpl", {"name": "T2"}, "update_agent_template"),
     ("POST", "/template/create", {"name": "T", "description": "d", "systemPrompt": "p"}, "batch_upsert_nodes"),
     ("POST", "/create", {"name": "Helper"}, "batch_upsert_nodes"),
-    ("GET", "/sa/internal/service-account", None, "get_agent"),
     ("GET", "/web-search-usage/duckduckgo", None, "get_agents_by_web_search_provider"),
     ("GET", "/model-usage/m1", None, "get_agents_by_model_key"),
     ("GET", "/private", None, "check_agent_permission"),
@@ -196,7 +194,7 @@ def test_a_failed_toolset_replace_is_logged_once(graph: InMemoryGraph, caplog) -
         {"name": "Slack", "instanceId": "inst-1", "tools": [{"name": "send"}]},
     ]})
 
-    assert response.status_code == 500
+    assert response.status_code == 503
     assert _loud(caplog) == [EVENT], f"one failure, logged by {_loud(caplog)}"
     failure_line(_records(caplog), EVENT, "unavailable", logging.WARNING, SENTINEL)
     assert _end(caplog)[1].get("agent_id") == "private"
@@ -393,7 +391,7 @@ def test_an_mcp_write_failing_on_update_keeps_its_cause(graph: InMemoryGraph, ca
         {"instanceId": "i1", "name": "github", "tools": [{"name": "issues"}]},
     ]})
 
-    assert response.status_code == 500
+    assert response.status_code == 503
     assert _loud(caplog) == [EVENT]
     fields = failure_line(_records(caplog), EVENT, "unavailable", logging.WARNING, SENTINEL)
     assert fields.get("cause_type") == "ConnectionError"
@@ -431,7 +429,7 @@ def test_a_rollback_that_fails_after_a_failed_save_is_its_own_line(graph: InMemo
 
     response = _client(graph).put(f"{BASE}/private", headers=as_user("alice"), json=_SLACK)
 
-    assert response.status_code == 500
+    assert response.status_code == 503
     assert sorted(_loud(caplog)) == [ROUTE_FAILED, EVENT]
     fields = failure_line(_records(caplog), ROUTE_FAILED, "unavailable", logging.WARNING, SENTINEL)
     assert (fields.get("op"), fields.get("agent_id")) == ("rollback", "private")
@@ -443,7 +441,7 @@ def test_a_cleanup_that_fails_after_a_failed_save_is_its_own_line(graph: InMemor
 
     response = _client(graph).put(f"{BASE}/private", headers=as_user("alice"), json=_SLACK)
 
-    assert response.status_code == 500
+    assert response.status_code == 503
     cleanups = [r for r in _records(caplog) if r.getMessage() == ROUTE_FAILED]
     assert cleanups and set(_loud(caplog)) == {ROUTE_FAILED, EVENT}
     for record in cleanups:

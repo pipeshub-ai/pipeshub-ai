@@ -42,7 +42,10 @@ from app.agents.actions.knowledge_graph.models import (
     NodeRow,
     PaginationInfo,
 )
-from app.agents.actions.knowledge_graph.navigator import GraphNavigator, ListingFailedError
+from app.agents.actions.knowledge_graph.navigator import (
+    GraphNavigator,
+    ListingFailedError,
+)
 from app.agents.actions.knowledge_graph.ops.time_range import (
     parse_time_range,
     time_range_to_kh_filters,
@@ -76,7 +79,12 @@ from app.api.middlewares.request_log import (
     mark_request_failure,
 )
 from app.api.middlewares.token_policy import has_service_scope
-from app.config.configuration_service import ConfigurationService, delete_config_confirmed
+from app.api.request_body import read_json_object, text_field
+from app.config import file_types
+from app.config.configuration_service import (
+    ConfigurationService,
+    delete_config_confirmed,
+)
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
     AppStatus,
@@ -95,11 +103,98 @@ from app.config.constants.service import (
     config_node_constants,
 )
 from app.config.redaction import REDACTED_PLACEHOLDER
-from app.connectors.core.registry.code_indexing_flags import (
-    code_indexing_filters_changed,
-    sync_filters_changed_beyond_branch,
+from app.connectors.api.connector_stats_cache import connector_stats
+from app.connectors.core.address_policy import public_only_for_scope
+from app.connectors.core.base.connector.connector_service import (
+    BaseConnector,
+    ConnectionCheckResult,
+    ConnectorInitError,
+    action_items_json,
+    dispose_connector,
 )
+from app.connectors.core.base.connector.instance_lock import connector_init_lock
+from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
+from app.connectors.core.base.error.stream_errors import (
+    connection_failure,
+    not_downloadable,
+    outage_status_for,
+    to_internal_service_error,
+    to_stream_error,
+)
+from app.connectors.core.base.token_service.oauth_service import (
+    OAuthProvider,
+    OAuthStateError,
+    OAuthStoreUnavailableError,
+    OAuthToken,
+    read_oauth_config,
+)
+from app.connectors.core.constants import (
+    AuthFieldKeys,
+    ConnectorErrorCodes,
+    ConnectorRegistryAuthMetadataKeys,
+    ConnectorRequestKeys,
+    ConnectorStateKeys,
+    OAuthConfigKeys,
+)
+from app.connectors.core.factory.connector_factory import ConnectorFactory
+from app.connectors.core.registry.auth_builder import AuthType
+from app.connectors.core.registry.code_indexing_flags import (
+    code_filters_need_full_sync,
+    exclude_path_problems,
+)
+from app.connectors.core.registry.connector_builder import ConnectorScope
+from app.connectors.core.registry.connector_registry import (
+    ConnectorInstanceNotDeletedError,
+    ConnectorRegistry,
+)
+from app.connectors.core.registry.filters import (
+    SyncFilterKey,
+    sync_filter_selection_problems,
+)
+from app.connectors.core.registry.folder_scope import (
+    folder_path_problems,
+    saved_folder_values,
+)
+from app.connectors.core.registry.sync_field_validation import (
+    sync_custom_field_problems,
+)
+from app.connectors.core.sync.sync_coordinator import (
+    connector_processes,
+    get_coordinator,
+)
+from app.connectors.core.sync.sync_dispatcher import get_dispatcher
+from app.connectors.core.sync.sync_runner import (
+    STALE_SYNC_REPAIR_INTERVAL_SEC,
+    repair_stale_sync,
+    stale_sync_after_ms,
+    sync_progress_is_stale,
+    write_app_status,
+)
+from app.connectors.services.event_service import evict_cached_connector
+from app.connectors.services.kafka_service import KafkaService
 from app.connectors.services.reindex_events import build_reindex_event
+from app.connectors.services.vector_cleanup_events import (
+    build_soft_delete_events,
+    build_stored_document_cleanup_events,
+)
+from app.connectors.services.vector_store_rebuild import (
+    VectorStoreRebuildBusyError,
+    VectorStoreRebuildConflictError,
+    acquire_rebuild_lock,
+    assert_no_indexing_in_flight,
+    list_rebuild_apps,
+    precision_wait_in_force,
+    release_rebuild_lock,
+    schedule_vector_store_job_async,
+    start_vector_store_cleanup,
+    start_vector_store_reindex,
+)
+from app.connectors.sources.atlassian.core.auth_fields import (
+    apply_confluence_jira_scope,
+)
+from app.core.org_context import current_org_id, system
+from app.core.org_jobs import for_each_org, of_org
+from app.core.signed_url import SIGNED_URL_PURPOSE, SignedUrlHandler
 from app.edition_config import (
     allowed_connector_list_scopes,
     annotate_oauth_inheritance,
@@ -119,78 +214,37 @@ from app.edition_config import (
     strip_redacted_fields,
     vector_store_rebuild_available,
 )
-from app.connectors.api.connector_stats_cache import connector_stats
-from app.edition_services import get_data_entities_processor_cls
-from app.connectors.core.base.connector.connector_service import (
-    BaseConnector,
-    ConnectionCheckResult,
-    ConnectorInitError,
-    action_items_json,
-    dispose_connector,
-)
-from app.connectors.core.base.connector.instance_lock import connector_init_lock
-from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
-from app.services.rate_budget import account_scope
-from app.connectors.core.base.error.stream_errors import not_downloadable, to_internal_service_error, to_stream_error
-from app.connectors.core.base.token_service.oauth_service import (
-    OAuthProvider,
-    OAuthStateError,
-    OAuthStoreUnavailableError,
-    OAuthToken,
-    read_oauth_config,
-)
-from app.connectors.core.constants import (
-    AuthFieldKeys,
-    ConnectorErrorCodes,
-    ConnectorRegistryAuthMetadataKeys,
-    ConnectorRequestKeys,
-    ConnectorStateKeys,
-    OAuthConfigKeys,
-)
-from app.connectors.core.factory.connector_factory import ConnectorFactory
-from app.connectors.core.registry.auth_builder import AuthType
-from app.connectors.core.address_policy import public_only_for_scope
-from app.connectors.core.registry.connector_builder import ConnectorScope
-from app.connectors.core.registry.connector_registry import ConnectorInstanceNotDeletedError, ConnectorRegistry
-from app.connectors.core.registry.filters import SyncFilterKey, sync_filter_selection_problems
-from app.connectors.core.registry.sync_field_validation import sync_custom_field_problems
-from app.connectors.sources.atlassian.core.auth_fields import apply_confluence_jira_scope
-from app.connectors.core.sync.sync_coordinator import get_coordinator
-from app.edition_services import max_connector_workers, sync_executor_enabled
-from app.connectors.core.sync.sync_dispatcher import get_dispatcher
-from app.connectors.core.sync.sync_runner import write_app_status
-from app.connectors.core.registry.folder_scope import folder_path_problems, saved_folder_values
-from app.connectors.services.kafka_service import KafkaService
-from app.connectors.services.event_service import evict_cached_connector
-from app.connectors.services.vector_cleanup_events import (
-    build_soft_delete_events,
-    build_stored_document_cleanup_events,
-)
-from app.connectors.services.vector_store_rebuild import (
-    VectorStoreRebuildBusyError,
-    VectorStoreRebuildConflictError,
-    acquire_rebuild_lock,
-    assert_no_indexing_in_flight,
-    precision_wait_in_force,
-    list_rebuild_apps,
-    release_rebuild_lock,
-    schedule_vector_store_job_async,
-    start_vector_store_cleanup,
-    start_vector_store_reindex,
-)
 from app.edition_containers import ConnectorAppContainer
-from app.core.org_context import current_org_id, system
-from app.core.org_jobs import for_each_org, of_org
-from app.core.signed_url import SIGNED_URL_PURPOSE, SignedUrlHandler
+from app.edition_services import (
+    get_data_entities_processor_cls,
+    max_connector_workers,
+    sync_executor_enabled,
+)
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.service import KnowledgePublications
-from app.models.entities import ArtifactRecord, Record, RecordType
+from app.models.entities import (
+    ArtifactRecord,
+    Record,
+    RecordType,
+    deserialize_artifact_versions,
+)
+from app.modules.authz.chat_content_access import (
+    SERVED_VERSION,
+    can_read_record,
+    is_chat_content,
+    resolve_read_access,
+    served_version,
+)
 from app.modules.demo_data.access import refuse_hidden_demo_record
-from app.services.artifact_registry.models import Actor
-from app.utils.untrusted_content import untrusted_content_headers
-from app.services.artifact_registry.viewer_access import artifact_viewer_access, is_artifact_record
+from app.modules.indexing import refresh_intent
 from app.modules.pipeline.models import RETRYABLE_STAGES
+from app.modules.pipeline.parse_now import ParseNow, optional_redis
 from app.modules.pipeline.state import stage_summaries
+from app.services.artifact_registry.models import Actor
+from app.services.artifact_registry.viewer_access import (
+    artifact_viewer_access,
+    is_artifact_record,
+)
 from app.services.cache.invalidation_hooks import notify_kb_records_changed
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import (
@@ -202,35 +256,45 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.permissions import access_status
 from app.services.permissions.currency import MODE_KEY, chosen_mode
 from app.services.permissions.mode import AclFilterMode
-from app.services.storage_documents import BoundReadChanged, BoundReadOutOfRange, StorageDocumentInfo
-from app.utils.byte_range import ByteRange, resolve_range
-from app.utils.content_tag import SERVED_VERSION_TIMEOUT_SECONDS, content_tag, if_none_match_matches, preview_pdf_pipeline
-from app.services.permissions.structure_generation import note_structure_change, store_now
+from app.services.permissions.structure_generation import (
+    note_structure_change,
+    store_now,
+)
+from app.services.rate_budget import account_scope
+from app.services.storage_documents import (
+    BoundReadChanged,
+    BoundReadOutOfRange,
+    StorageDocumentInfo,
+)
 from app.services.vector_db.rebuild_state import PHASE_DROPPING, get_cleanup_phase
-from app.utils.api_call import make_api_call
+from app.sources.client.http.address_guard import (
+    AddressNotAllowedError,
+    check_url_allowed,
+)
+from app.telemetry.modules.soft_delete_metrics import record_soft_deleted
+from app.utils.api_call import ResponseTooLargeError, make_api_call, relay_stored_file
+from app.utils.byte_range import ByteRange, resolve_range
 from app.utils.chat_helpers import (
     accessible_node_ids,
     keep_context_blocks_inside_connection,
     keep_row_summaries_inside_connection,
     record_to_text,
 )
-from app.utils.render_budget import FETCH_MAX_CHARS
+from app.utils.content_tag import (
+    SERVED_VERSION_TIMEOUT_SECONDS,
+    content_tag,
+    if_none_match_matches,
+    preview_pdf_pipeline,
+)
+from app.utils.credential_refresh_log import token_endpoint_error_class
+from app.utils.desktop_state import mark_desktop_state, strip_desktop_state
 from app.utils.egress_ips import get_egress_ips
 from app.utils.error_class import log_failure
 from app.utils.fetch_full_record import _fetch_multiple_records_impl
-from app.modules.pipeline.parse_now import ParseNow, optional_redis
-from app.utils.not_indexed import not_indexed_note
-from app.utils.user_messages import (
-    DATABASE_UNREACHABLE,
-    EPUB_PREVIEW_UNAVAILABLE,
-    action_failed,
-    not_found,
-    provider_failure,
-)
 from app.utils.filename_utils import upload_extension
 from app.utils.jwt import generate_jwt
 from app.utils.logger import create_logger
-from app.sources.client.http.address_guard import AddressNotAllowedError, check_url_allowed
+from app.utils.not_indexed import not_indexed_note
 from app.utils.oauth_config import (
     OAUTH_APP_OWNER_FIELD,
     SALESFORCE_LOGIN_URL_ERROR,
@@ -242,16 +306,14 @@ from app.utils.oauth_config import (
     oauth_app_usable_by,
     pin_oauth_urls,
 )
-from app.telemetry.modules.soft_delete_metrics import record_soft_deleted
-from app.utils.credential_refresh_log import token_endpoint_error_class
-from app.utils.desktop_state import mark_desktop_state, strip_desktop_state
 from app.utils.oauth_errors import authorization_error_class, authorization_error_code
 from app.utils.oauth_redirect import resolve_oauth_base_url
+from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
+from app.utils.render_budget import FETCH_MAX_CHARS
 from app.utils.retry import retry_async
 from app.utils.streaming import create_stream_record_response, start_streaming_response
-from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
-from app.modules.indexing import refresh_intent
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.untrusted_content import untrusted_content_headers
 from app.utils.user_lookup import (
     await_or_503,
     check_record_access_or_503,
@@ -260,6 +322,14 @@ from app.utils.user_lookup import (
     get_record_or_503,
     get_user_or_503,
     raise_if_unavailable,
+    read_or_503,
+)
+from app.utils.user_messages import (
+    DATABASE_UNREACHABLE,
+    EPUB_PREVIEW_UNAVAILABLE,
+    action_failed,
+    not_found,
+    provider_failure,
 )
 from harness_core.knowledge.errors import PublicationAnswerOnly
 from harness_core.knowledge.publications import require_raw
@@ -424,6 +494,26 @@ def _refuse_epub_pdf_preview(file_extension: str | None) -> None:
         )
 
 
+async def _record_as_of(graph_provider: IGraphDBProvider, record: dict, version: int) -> dict:
+    """An artifact's record as of `version`: what a reader who may open no later version is told of it."""
+    current = record.get("version")
+    if not isinstance(current, int) or version == current:
+        return record
+    record_id = record.get("id") or record.get("_key")
+    artifact = await graph_provider.get_document(record_id, CollectionNames.ARTIFACTS.value) if record_id else None
+    entry = next(
+        (e for e in deserialize_artifact_versions((artifact or {}).get("versions")) if e.get("registryVersion") == version),
+        {},
+    )
+    return {
+        **record,
+        "version": version,
+        "sizeInBytes": entry.get("sizeBytes"),
+        "updatedAtTimestamp": entry.get("createdAt") or record.get("createdAtTimestamp"),
+        **({"mimeType": entry["mimeType"]} if entry.get("mimeType") else {}),
+    }
+
+
 async def _recover_artifact_version(
     record: Record,
     org_id: str,
@@ -540,6 +630,29 @@ async def _stream_artifact_from_storage(
         "scopes": ["storage:token"],
     }
     storage_token = await generate_jwt(config_service, jwt_payload)
+
+    mime = record.mime_type if record.mime_type else "application/octet-stream"
+
+    needs_conversion = False
+    if convert_to == MimeTypes.PDF.value:
+        needs_conversion, record_name, file_extension = get_pdf_conversion_info(
+            record, mime_type=mime
+        )
+
+    if not needs_conversion:
+        # The file goes through in chunks: this process never holds it whole.
+        try:
+            return await relay_stored_file(
+                buffer_url, storage_token, media_type=mime,
+                headers=untrusted_content_headers(mime), max_bytes=_relay_cap(record),
+            )
+        except Exception as e:
+            logger.error(
+                "Failed to fetch artifact buffer for record %s: %s",
+                record.id, str(e), exc_info=True,
+            )
+            raise _relay_failure(e) from e
+
     try:
         response = await make_api_call(route=buffer_url, token=storage_token)
     except Exception as e:
@@ -557,30 +670,37 @@ async def _stream_artifact_from_storage(
     else:
         buffer = response["data"]
 
-    mime = record.mime_type if record.mime_type else "application/octet-stream"
-
-    if convert_to == MimeTypes.PDF.value:
-        needs_conversion, record_name, file_extension = get_pdf_conversion_info(
-            record, mime_type=mime
+    try:
+        return await convert_buffer_to_pdf_stream(
+            buffer or b"", record_name, file_extension
         )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(
+            f"Error converting artifact to PDF: {str(e)}", exc_info=True
+        )
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+            detail="Failed to convert artifact to PDF",
+        ) from e
 
-        if needs_conversion:
-            try:
-                return await convert_buffer_to_pdf_stream(
-                    buffer or b"", record_name, file_extension
-                )
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.error(
-                    f"Error converting artifact to PDF: {str(e)}", exc_info=True
-                )
-                raise HTTPException(
-                    status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                    detail="Failed to convert artifact to PDF",
-                ) from e
 
-    return Response(content=buffer or b"", media_type=mime, headers=untrusted_content_headers(mime))
+def _relay_failure(exc: BaseException) -> HTTPException:
+    """The answer for a stored file that could not be relayed: 413 for a capped type over its limit, else the usual mapping."""
+    if isinstance(exc, ResponseTooLargeError):
+        return HTTPException(
+            status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
+            detail="This file is larger than the size limit for its type.",
+        )
+    return to_internal_service_error(exc)
+
+
+def _relay_cap(record: Record) -> int | None:
+    """The size a capped text type (.log, .cfg) is held to, else None: checked against Content-Length before relaying."""
+    name = getattr(record, "record_name", None) or ""
+    extension = name.rsplit(".", 1)[-1] if "." in name else None
+    return file_types.TEXT_LOG_HARD_LIMIT_BYTES if file_types.is_bounded_text(extension) else None
 
 
 async def get_graph_provider(request: Request) -> IGraphDBProvider:
@@ -911,27 +1031,25 @@ async def get_record_content_internal(
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
 
         # Org mismatch: reject rather than widen. A record with no org cannot be
-        # confined to one, so it is refused as well.
+        # confined to one, so it is refused as well. Same response as a missing
+        # record, as `stream_record` gives, so no caller can probe another org's ids.
         if not record.org_id or record.org_id != org_id:
             logger.warning(
                 "get_record_content_internal: org mismatch record=%s record_org=%r token_org=%s",
                 record_id, record.org_id, org_id,
             )
-            raise HTTPException(
-                status_code=HttpStatusCode.FORBIDDEN.value,
-                detail="Record does not belong to your organization",
-            )
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
 
-        # Independent ACL check — never trust the caller.
-        access = await check_record_access_or_503(graph_provider, user_id, org_id, record_id)
-        if not access:
+        # Independent ACL check — never trust the caller. Denied reads look
+        # exactly like a missing record so the route is no existence oracle.
+        # The check is of the version served.
+        if not await read_or_503(can_read_record(
+            graph_provider, user_id=user_id, org_id=org_id, record=record, version=version,
+        )):
             logger.warning(
                 "get_record_content_internal: access denied user=%s record=%s", user_id, record_id,
             )
-            raise HTTPException(
-                status_code=HttpStatusCode.FORBIDDEN.value,
-                detail="You do not have permission to access this record",
-            )
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
         await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
 
         return await _resolve_record_content_response(
@@ -1078,7 +1196,7 @@ async def get_validated_connector_instance(
     )
 
     if not instance:
-        logger.error(f"Connector instance {connector_id} not found or access denied")
+        logger.info(f"Connector instance {connector_id} not found or access denied")
         raise HTTPException(
             status_code=HttpStatusCode.NOT_FOUND.value,
             detail=not_found("This connector")
@@ -1443,6 +1561,34 @@ def _require_valid_auth_config(connector_type: str, auth_config: dict[str, Any])
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problems[0])
 
 
+async def _owe_full_sync(
+    connector_registry: ConnectorRegistry, connector_id: str, user_id: str, org_id: str, is_admin: bool, logger: logging.Logger,  # noqa: FBT001
+) -> None:
+    """Record that the next sync must be a full one, before the filters that make it so are saved.
+
+    Written first, so a failure here refuses the save and a retry still sees the change; written after, a failed write would leave the new
+    filters stored with no sync owed, and the retry (which compares equal values) would never write it.
+
+    The caller writes it once more in its instance update after the save. The route checks ``isActive`` only once, so an enable racing
+    the save can start a sync that sees this flag, clears it and reads the old filters; the second write keeps a full sync owed for
+    the new ones. At worst a run that already read the new filters runs full once more.
+    """
+    owed = await connector_registry.update_connector_instance(
+        connector_id=connector_id,
+        updates={ConnectorStateKeys.PENDING_FULL_SYNC: True},
+        user_id=user_id,
+        org_id=org_id,
+        is_admin=is_admin,
+        raise_on_error=True,
+    )
+    if not owed:
+        logger.error(f"Failed to record the full sync owed to connector {connector_id}")
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+            detail=action_failed("save this connector's settings"),
+        )
+
+
 async def _validate_sync_filter_selections(
     connector_registry: ConnectorRegistry,
     connector_type: str,
@@ -1465,9 +1611,15 @@ async def _validate_sync_filter_selections(
     exact-match on the registered name ("GitHub Teams"), so an upper- or lower-cased
     variant resolves to no metadata and skips validation entirely.
     """
+    sync_values = ((config.get("filters") or {}).get("sync") or {}).get("values") or {}
+    # Exclude entries are checked whatever the metadata says: a connector the registry does not know cannot be the reason a
+    # pattern git reads differently is stored (and stored values are never judged again).
+    path_problems = exclude_path_problems(sync_values, stored_sync_values) if new_folder_rules and isinstance(sync_values, dict) else []
     metadata = await connector_registry.get_connector_metadata(connector_type)
     if not isinstance(metadata, dict):
-        return  # unknown connector type: nothing to validate against
+        if path_problems:
+            raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=path_problems[0])
+        return  # unknown connector type: nothing else to validate against
     schema_fields = (
         metadata.get("config", {})
         .get("filters", {})
@@ -1488,6 +1640,10 @@ async def _validate_sync_filter_selections(
         stored=saved_folder_values(stored_sync_values, sync_values),
         new_rules=new_folder_rules and folder_field is not None,
     )
+    problems += path_problems
+    connector_cls = ConnectorFactory.get_connector_class(connector_type.replace(" ", ""))
+    if connector_cls is not None:
+        problems += connector_cls.sync_filter_problems(sync_values)
     if problems:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problems[0])
 
@@ -1589,8 +1745,10 @@ async def get_signed_url(
 
         mint_user = caller_user or path_user
         if not is_scoped:
-            access = await check_record_access_or_503(graph_provider, mint_user, caller_org, record_id)
-            if not access:
+            if not await read_or_503(can_read_record(
+                graph_provider,
+                user_id=mint_user, org_id=caller_org, record=record,
+            )):
                 raise HTTPException(
                     status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"
                 )
@@ -1676,23 +1834,18 @@ async def stream_record_internal(
                 "scopes": ["storage:token"],
             }
             token = await generate_jwt(config_service, jwt_payload)
+            # Get the correct MIME type from the record
+            mime_type = get_mime_type_from_record(record)
             try:
-                response = await make_api_call(route=buffer_url, token=token)
+                return await relay_stored_file(
+                    buffer_url, token, media_type=mime_type, max_bytes=_relay_cap(record),
+                )
             except Exception as e:
                 logger.error(
                     "Failed to fetch KB buffer for record %s: %s",
                     record.id, str(e), exc_info=True,
                 )
-                raise to_internal_service_error(e) from e
-            if isinstance(response["data"], dict):
-                data = response['data'].get('data')
-                buffer = bytes(data) if isinstance(data, list) else data
-            else:
-                buffer = response['data']
-
-            # Get the correct MIME type from the record
-            mime_type = get_mime_type_from_record(record)
-            return Response(content=buffer or b'', media_type=mime_type)
+                raise _relay_failure(e) from e
 
         connector_id = record.connector_id
         connector_instance = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value)
@@ -1703,17 +1856,24 @@ async def stream_record_internal(
             )
 
         connector_registry: ConnectorRegistry = request.app.state.connector_registry
-        connector_obj = await _get_streaming_connector(
-            container=container,
-            connector_id=connector_id,
-            connector_instance=connector_instance,
-            connector_registry=connector_registry,
-            graph_provider=graph_provider,
-            user_id=token_user_id or "",
-            org_id=effective_org_id,
-            is_admin=True,
-            logger=logger,
-        )
+        try:
+            connector_obj = await _get_streaming_connector(
+                container=container,
+                connector_id=connector_id,
+                connector_instance=connector_instance,
+                connector_registry=connector_registry,
+                graph_provider=graph_provider,
+                user_id=token_user_id or "",
+                org_id=effective_org_id,
+                is_admin=True,
+                logger=logger,
+            )
+        except HTTPException as e:
+            # A connector that cannot start refuses every record, not this one: the indexer fails a 403 for good
+            # but retries a 409 (as for a reconnect), so restoring the account's access recovers the record.
+            if e.status_code != HttpStatusCode.FORBIDDEN.value:
+                raise
+            raise HTTPException(HttpStatusCode.CONFLICT.value, e.detail, headers=e.headers) from e
 
         with streaming_for_indexing(), account_scope(getattr(connector_obj, "rate_budget", None)):
             return await _invoke_connector_stream(
@@ -1813,12 +1973,13 @@ async def download_file(
                 status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"
             )
 
-        if not is_scoped:
-            access = await check_record_access_or_503(graph_provider, user_id, record_org, record_id)
-            if not access:
-                raise HTTPException(
-                    status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"
-                )
+        if not is_scoped and not await read_or_503(can_read_record(
+            graph_provider,
+            user_id=user_id, org_id=record_org, record=record,
+        )):
+            raise HTTPException(
+                status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"
+            )
 
         connector_id = record.connector_id
         await refuse_hidden_demo_record(
@@ -1893,18 +2054,22 @@ async def stream_record(
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
 
         # Permission check: Verify user has access to this record
-        # This handles both KB-level and direct record permissions
-
-        access_check = await check_record_access_or_503(graph_provider, user_id, org_id, record_id)
-        if not access_check:
+        # This handles both KB-level and direct record permissions.
+        # Of an artifact, the version served is one the reader may open: the one
+        # asked for, or with none asked the newest they may open.
+        # Called without FastAPI (internal callers, tests) the parameter is its `Query` default.
+        version = version if isinstance(version, int) else None
+        granted = await read_or_503(resolve_read_access(
+            graph_provider, user_id=user_id, org_id=org_id, record=record,
+            version=version, newest_readable=True,
+        ))
+        if granted is None:
             logger.warning(f"User {user_id} does not have access to record {record_id}")
             await _publication_raw_read(
                 graph_provider, config_service, org_id, user_id, record_id, allow_full=True,
-                denied=HTTPException(
-                    status_code=HttpStatusCode.FORBIDDEN.value,
-                    detail="You do not have permission to access this record"
-                ),
+                denied=HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"),
             )
+        version = served_version(granted, version)
         await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
         await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
         if isinstance(record, ArtifactRecord):
@@ -2207,13 +2372,17 @@ async def get_record_by_id(
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
 
-        has_access = await check_record_access_or_503(graph_provider, user_id, org_id, record_id)
+        # Of an artifact, the record is told as of the newest version the reader may open, as the stream serves it.
+        has_access = await read_or_503(resolve_read_access(
+            graph_provider, user_id=user_id, org_id=org_id, record=record_id, newest_readable=True,
+        ))
         logger.debug(f"🚀 has_access: {has_access}")
         if not has_access:
             await _publication_raw_read(
                 graph_provider, container.config_service(), org_id, user_id, record_id, allow_full=True,
                 denied=HTTPException(status_code=404, detail="You do not have access to this record"),
             )
+        served = has_access.pop(SERVED_VERSION, None) if has_access else None
         doc = await get_document_or_503(graph_provider, record_id, CollectionNames.RECORDS.value)
         await refuse_hidden_demo_record(
             graph_provider, container.config_service(), org_id, user_id, (doc or {}).get("connectorId")
@@ -2230,6 +2399,8 @@ async def get_record_by_id(
         hide_source_paths(request, has_access, (doc or {}).get("connectorId"))
         record: object = cast("dict[str, object]", has_access).get("record")
         if isinstance(record, dict):
+            if isinstance(served, int):
+                record = await _record_as_of(graph_provider, record, served)
             has_access["record"] = api_record(record)
         has_access["stageStates"] = await _stage_states_of(graph_provider, record)
         return has_access
@@ -2258,18 +2429,24 @@ async def get_record_content(
     org_id = request.state.user.get("orgId")
 
     try:
-        # The one own-access check, `check_access` as the agent's fetch_record runs it; the fetch below reuses its
-        # answer. Without own access, a live `full` publication may still disclose the record (P2.13).
-        accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id)
+        doc = await get_document_or_503(graph_provider, record_id, CollectionNames.RECORDS.value)
+        if doc is None:
+            accessible: set[str] = set()
+        elif is_chat_content(doc):
+            # A chat attachment or artifact is the edition's to grant (a shared chat's member
+            # reads one the graph gives them nothing on), as every other read of it is.
+            granted = await read_or_503(can_read_record(graph_provider, user_id=user_id, org_id=org_id, record=doc))
+            accessible = {record_id} if granted else set()
+        else:
+            # The one own-access check, `check_access` as the agent's fetch_record runs it; the fetch below reuses
+            # its answer.
+            accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id)
         if record_id not in accessible:
+            # Without own access, a live `full` publication may still disclose the record (P2.13).
             await _publication_raw_read(
                 graph_provider, container.config_service(), org_id, user_id, record_id, allow_full=True,
-                denied=HTTPException(
-                    status_code=HttpStatusCode.FORBIDDEN.value,
-                    detail="You do not have permission to access this record",
-                ),
+                denied=HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"),
             )
-        doc = await get_document_or_503(graph_provider, record_id, CollectionNames.RECORDS.value)
         await refuse_hidden_demo_record(
             graph_provider, container.config_service(), org_id, user_id, (doc or {}).get("connectorId")
         )
@@ -2350,12 +2527,13 @@ async def _knowledge_graph_context(
     if not user_key:
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="User not found")
 
-    catalog = await ConnectorCatalog.build(
+    catalog = await await_or_503(ConnectorCatalog.build(
         {},
         graph_provider=graph_provider,
         user_key=user_key,
         org_id=org_id,
-    )
+        raise_on_error=True,
+    ))
     return user_id, org_id, user_key, catalog
 
 
@@ -2940,6 +3118,11 @@ def _parse_reindex_body(request_body: dict | None) -> tuple[int, list[str] | Non
     if not request_body:
         return 0, None
     depth = request_body.get("depth", 0)
+    if isinstance(depth, bool) or not isinstance(depth, int):
+        raise HTTPException(
+            status_code=HttpStatusCode.UNPROCESSABLE_ENTITY.value,
+            detail="depth must be a whole number.",
+        )
     raw_filters = request_body.get("statusFilters")
     if raw_filters is None:
         return depth, None
@@ -3018,11 +3201,7 @@ async def reindex_single_record(
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
 
-        request_body: dict | None = None
-        try:
-            request_body = await request.json()
-        except (json.JSONDecodeError, TypeError):
-            request_body = None
+        request_body = await read_json_object(request, required=False)
         depth, status_filters = _parse_reindex_body(request_body)
 
         logger.info(
@@ -3156,11 +3335,7 @@ async def reindex_record_group(
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
 
-        request_body: dict | None = None
-        try:
-            request_body = await request.json()
-        except json.JSONDecodeError:
-            request_body = None
+        request_body = await read_json_object(request, required=False)
         depth, status_filters = _parse_reindex_body(request_body)
 
         logger.info(
@@ -3431,11 +3606,7 @@ async def reindex_connector(
         if not user_id or not org_id:
             raise HTTPException(status_code=401, detail="User not authenticated")
 
-        request_body: dict | None = None
-        try:
-            request_body = await request.json()
-        except (json.JSONDecodeError, TypeError):
-            request_body = None
+        request_body = await read_json_object(request, required=False)
         status_filters = _parse_status_filters(request_body)
         stages = _parse_stages(request_body)
 
@@ -4614,7 +4785,7 @@ async def _handle_oauth_config_creation(
     to write, before the write: a write that answers failure may still have landed.
 
     Raises:
-        HTTPException: 500 when the app could not be saved.
+        HTTPException: 500 when the store refused the save without raising. A failed store call raises its own error.
     """
     # Only OAUTH links an OAuth app (not OAUTH_ADMIN_CONSENT or others).
     if auth_type.upper() != AuthType.OAUTH:
@@ -4935,6 +5106,16 @@ async def _full_save_oauth_app(
 _CREATED_BUT_NOT_SAVED = (
     "The connector was created, but its settings were not saved. Open it to finish setting it up, or delete it."
 )
+
+
+def _created_but_not_saved() -> HTTPException:
+    """The 500 of a create that left its connector behind. Not ``retry_safe``, so the request log's hand-over keeps it a 500
+    when an outage caused it: a 503 says to send the create again, which would answer "name already used"."""
+    error = HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=_CREATED_BUT_NOT_SAVED)
+    error.retry_safe = False  # type: ignore[attr-defined]
+    return error
+
+
 _APP_KEPT = "Its OAuth app was saved: pick that app when you try again."
 _APP_MAYBE_SAVED = "Its OAuth app may have been saved: check the app list before you try again."
 
@@ -4965,14 +5146,10 @@ class _SavedApp:
         return HTTPException(status_code=error.status_code, detail=f"{error.detail} {note}", headers=error.headers)
 
 
-def _create_failure_detail(
-    *, rolled_back: bool, settings_not_saved: bool, app_kept: bool, app_maybe_saved: bool,
-) -> str | None:
-    """What a create that failed after its instance write answers, or None to answer the failure's own error. Whatever
-    failed, a connector left behind is named (else the retry's "name already used" is the first sign), and so is an app
-    the create saved or may have saved (else the retry's "app name already exists" is)."""
-    if not rolled_back:
-        return _CREATED_BUT_NOT_SAVED
+def _create_failure_detail(*, settings_not_saved: bool, app_kept: bool, app_maybe_saved: bool) -> str | None:
+    """What a create that failed after its instance write, and took it back, answers, or None to answer the failure's own
+    error. An app the create saved or may have saved is named (else the retry's "app name already exists" is the first
+    sign of it). A create whose rollback stopped answers ``_created_but_not_saved`` instead."""
     if settings_not_saved:
         return "The connector's settings could not be saved, so it was not created. " + (_APP_KEPT if app_kept else "Try again.")
     if app_kept:
@@ -5207,9 +5384,9 @@ async def create_connector_instance(
                 detail="User not authenticated"
             )
 
-        body = await request.json()
+        body = await read_json_object(request)
         connector_type = body.get(ConnectorRequestKeys.CONNECTOR_TYPE)
-        instance_name = (body.get(ConnectorRequestKeys.INSTANCE_NAME) or "").strip()
+        instance_name = text_field(body, ConnectorRequestKeys.INSTANCE_NAME)
         config = _trim_connector_config(body.get(ConnectorRequestKeys.CONFIG, {})) if body.get(ConnectorRequestKeys.CONFIG) else {}
         if isinstance(config, dict):
             # A null auth on create means no auth section yet.
@@ -5217,7 +5394,7 @@ async def create_connector_instance(
         oauth_config_id = body.get(ConnectorRequestKeys.OAUTH_CONFIG_ID)
         selected_auth_type = body.get(ConnectorRequestKeys.AUTH_TYPE)
         base_url = body.get(ConnectorRequestKeys.BASE_URL, "")
-        scope = (body.get(ConnectorRequestKeys.SCOPE) or ConnectorScope.PERSONAL.value).lower()
+        scope = (text_field(body, ConnectorRequestKeys.SCOPE) or ConnectorScope.PERSONAL.value).lower()
 
         # ============================================================
         # 2. Validate Request Parameters
@@ -5326,6 +5503,12 @@ async def create_connector_instance(
             _require_valid_auth_config(connector_type, config[OAuthConfigKeys.AUTH])
         # Before the instance exists, so a refused save leaves nothing behind.
         _reject_auth_the_connector_refuses(connector_type, _auth_section(config) or None, None)
+        # Filters can arrive with the new connector too: the same Exclude Paths admission as on every save (a new connector
+        # has no stored value, so every entry is judged).
+        if isinstance(config, dict):
+            create_problems = exclude_path_problems(_saved_sync_values(config), {})
+            if create_problems:
+                raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=create_problems[0])
 
         # ============================================================
         # 8. Create Connector Instance in Database
@@ -5338,7 +5521,8 @@ async def create_connector_instance(
                 created_by=user_id,
                 org_id=org_id,
                 is_admin=is_admin,
-                selected_auth_type=selected_auth_type
+                selected_auth_type=selected_auth_type,
+                raise_on_error=True,
             )
         except ValueError as e:
             logger.error("create_connector_instance rejected: %s", e, exc_info=True)
@@ -5348,9 +5532,7 @@ async def create_connector_instance(
             ) from e
         except ConnectorInstanceNotDeletedError as e:
             # The instance write failed part way and its node could not be removed (logged by the registry).
-            raise HTTPException(
-                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=_CREATED_BUT_NOT_SAVED
-            ) from e
+            raise _created_but_not_saved() from e
 
         if not instance:
             raise HTTPException(
@@ -5429,9 +5611,9 @@ async def create_connector_instance(
                 logger.info(f"Stored initial config for instance {connector_id}")
                 await _store_config_action_items(request, connector_type, connector_id, _auth_section(prepared_config), logger)
         except Exception as failure:
-            rolled_back = await undo.run(connector_registry, config_service, logger)
+            if not await undo.run(connector_registry, config_service, logger):
+                raise _created_but_not_saved() from failure
             detail = _create_failure_detail(
-                rolled_back=rolled_back,
                 settings_not_saved=bool(undo.config_path) and isinstance(failure, OAuthStoreUnavailableError),
                 app_kept=bool(undo.created_app_id),
                 app_maybe_saved=any(app_id != named_app_id for app_id in undo.attempted_app_ids),
@@ -5466,7 +5648,7 @@ async def create_connector_instance(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error creating connector instance: {e}")
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="create")
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("set up this connector")
@@ -5515,7 +5697,7 @@ async def get_connector_instance(
         )
 
         if not connector:
-            logger.error(f"Connector instance {connector_id} not found or access denied")
+            logger.info(f"Connector instance {connector_id} not found or access denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail=not_found("This connector")
@@ -5605,7 +5787,7 @@ async def get_connector_instance_config(
             is_admin=is_admin
         )
         if not instance:
-            logger.error(f"Connector instance {connector_id} not found or access denied")
+            logger.info(f"Connector instance {connector_id} not found or access denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail=not_found("This connector")
@@ -5799,22 +5981,39 @@ async def stop_connector_sync(
         # then a per-process dict. Repairing writes IDLE over a sync still
         # running elsewhere, and unlike the case below there is no claim left to
         # decline the follow-up, so a genuinely concurrent second sync can start.
-        if max_connector_workers() > 1 or sync_executor_enabled():
+        if connector_processes(max_connector_workers()) > 1 or sync_executor_enabled():
             if coordinator is None or not getattr(
                 coordinator, "reports_liveness", False
             ):
-                logger.warning(
-                    "Not repairing %s: sync state in another process cannot be "
-                    "told from a stale status here", connector_id,
-                )
+                # The stop was sent above, to this worker only. A running sync moves its
+                # heartbeat every minute, so a status with none for the stale window is left by a worker that died, and
+                # is repaired while the document still shows that run.
+                now = get_epoch_timestamp_in_ms()
+                # Not owing a resync: the person asked to stop, and the flag was cleared above.
+                if sync_progress_is_stale(app_doc, now, logger) and await repair_stale_sync(
+                    graph_provider, connector_id, app_doc, now, owe_resync=False,
+                ):
+                    logger.warning("Repaired a sync status with no progress for the stale window", extra={"connector_id": connector_id})
+                    return {
+                        "success": True,
+                        "stopped": False,
+                        "status": AppStatus.IDLE.value,
+                        "message": "The sync had made no progress for a long time and was marked failed.",
+                    }
+                logger.info("Stop sent; the sync may be running in another worker", extra={"connector_id": connector_id})
+                message = "Stop sent, but another worker may be running this sync, and this one cannot stop it there."
+                # The periodic repair only picks up a running status: a queued or locked connector is not promised it.
+                if app_doc.get("status") in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value):
+                    message += (
+                        " If no sync is running, the connector is marked failed automatically within "
+                        f"{STALE_SYNC_REPAIR_INTERVAL_SEC // 60} minutes after it has shown no progress for "
+                        f"{stale_sync_after_ms() // 60000} minutes."
+                    )
                 return {
                     "success": True,
                     "stopped": False,
                     "status": app_doc.get("status"),
-                    "message": (
-                        "Could not determine whether a sync is running on "
-                        "another process. Nothing was changed."
-                    ),
+                    "message": message,
                 }
 
         # Second: a transient error inside request_stop returns False, which is
@@ -5936,7 +6135,7 @@ async def update_connector_instance_auth_config(
         is_admin = is_request_admin(request)
         connector_type = instance.get("type", "")
 
-        body = await request.json()
+        body = await read_json_object(request)
         base_url = body.get("baseUrl", "")
 
         if "auth" not in body:
@@ -6116,7 +6315,7 @@ async def update_connector_instance_auth_config(
         new_config[OAuthConfigKeys.AUTH]["connectorScope"] = connector_scope
 
         # Save configuration
-        if not await config_service.set_config(config_path, new_config):
+        if not await config_service.set_config(config_path, new_config, raise_on_error=True):
             raise HTTPException(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                 detail=action_failed("save this connector's sign-in details"),
@@ -6144,7 +6343,8 @@ async def update_connector_instance_auth_config(
             updates=updates,
             user_id=user_id,
             org_id=org_id,
-            is_admin=is_admin
+            is_admin=is_admin,
+            raise_on_error=True,
         )
         if not updated_instance:
             logger.error(f"Failed to update {instance.get('name')} connector instance")
@@ -6165,7 +6365,7 @@ async def update_connector_instance_auth_config(
             raise
         raise explained from e
     except Exception as e:
-        logger.error(f"Error updating auth config for instance {connector_id}: {e}")
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="auth_config", connector_id=connector_id)
         error = HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("save this connector's sign-in details")
@@ -6213,7 +6413,7 @@ async def update_connector_instance_filters_sync_config(
         org_id = request.state.user.get("orgId")
         is_admin = is_request_admin(request)
 
-        body = await request.json()
+        body = await read_json_object(request)
 
         if "sync" not in body and "filters" not in body:
             raise HTTPException(
@@ -6245,9 +6445,6 @@ async def update_connector_instance_filters_sync_config(
         # refused below must leave it as it was.
         new_config = copy.deepcopy(existing_config) if existing_config else {}
 
-        # Snapshot old sync filters before merge
-        old_sync_filters = existing_config.get("filters", {}).get("sync", {})
-        old_indexing_filters = existing_config.get("filters", {}).get("indexing", {})
         stored_sync_values = _saved_sync_values(existing_config)
 
         # Update sync section if provided
@@ -6275,19 +6472,19 @@ async def update_connector_instance_filters_sync_config(
                 stored_sync_values=stored_sync_values, new_folder_rules=True,
             )
 
-        # Only delete sync points and edges when sync filters change
-        new_sync_filters = new_config.get("filters", {}).get("sync", {})
-        first_time_sync_filters = not old_sync_filters and bool(new_sync_filters)
-        sync_filters_changed = sync_filters_changed_beyond_branch(old_sync_filters, new_sync_filters)
-        # Turning "Index Test Files" on applies to files already synced only if
-        # they are synced again: a record's indexing status is set at sync time (P-6).
-        code_filters_changed = code_indexing_filters_changed(
-            old_indexing_filters, new_config.get("filters", {}).get("indexing", {}),
-        )
-        needs_full_resync = sync_filters_changed or first_time_sync_filters or code_filters_changed
+        # Sync points and edges are deleted only when the filters change what is indexed (one rule for every
+        # route that saves filters).
+        needs_full_resync = code_filters_need_full_sync(existing_config, new_config)
         secret_auth_fields = await _secret_auth_field_names(connector_registry, instance.get("type", ""))
+        if needs_full_resync:
+            await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
         # Save configuration
-        await config_service.set_config(config_path, new_config)
+        if not await config_service.set_config(config_path, new_config, raise_on_error=True):
+            logger.error(f"Failed to save filters-sync config for instance {connector_id}")
+            raise HTTPException(
+                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+                detail=action_failed("save what this connector syncs"),
+            )
         logger.info(f"Updated filters-sync config for instance {connector_id}")
 
         if needs_full_resync:
@@ -6302,16 +6499,16 @@ async def update_connector_instance_filters_sync_config(
             "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
             "updatedBy": user_id
         }
-
-        # Set pendingFullSync flag when sync filters change to ensure next sync is a full sync
         if needs_full_resync:
-            updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True
+            updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True  # Again, after the save: see _owe_full_sync.
+
         updated_instance = await connector_registry.update_connector_instance(
             connector_id=connector_id,
             updates=updates,
             user_id=user_id,
             org_id=org_id,
-            is_admin=is_admin
+            is_admin=is_admin,
+            raise_on_error=True,
         )
         if not updated_instance:
             logger.error(f"Failed to update {instance.get('name')} connector instance")
@@ -6330,7 +6527,7 @@ async def update_connector_instance_filters_sync_config(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error updating filters-sync config for instance {connector_id}: {e}")
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="filters_sync", connector_id=connector_id)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("save what this connector syncs")
@@ -6368,6 +6565,7 @@ async def update_connector_instance_config(
     connector_registry = request.app.state.connector_registry
     saved_app = _SavedApp()
     config_saved = False
+    signs_out = False
 
     try:
         # Use dependency to validate and retrieve connector instance
@@ -6378,7 +6576,7 @@ async def update_connector_instance_config(
         is_admin = is_request_admin(request)
         connector_type = instance.get("type", "")
 
-        body = await request.json()
+        body = await read_json_object(request)
         base_url = body.get("baseUrl", "")
         oauth_config_id = body.get("oauthConfigId")  # Reference to stored OAuth config
 
@@ -6494,11 +6692,12 @@ async def update_connector_instance_config(
         if auth_updated:
             new_auth_type = None
             if OAuthConfigKeys.AUTH in body and ConnectorRequestKeys.AUTH_TYPE in body.get(OAuthConfigKeys.AUTH, {}):
-                new_auth_type = body[OAuthConfigKeys.AUTH].get(ConnectorRequestKeys.AUTH_TYPE, "").upper()
+                new_auth_type = text_field(body[OAuthConfigKeys.AUTH], ConnectorRequestKeys.AUTH_TYPE).upper()
             elif ConnectorRequestKeys.AUTH_TYPE in body:
-                new_auth_type = body.get(ConnectorRequestKeys.AUTH_TYPE, "").upper()
+                new_auth_type = text_field(body, ConnectorRequestKeys.AUTH_TYPE).upper()
 
-            if new_auth_type:
+            # A sent authType that is null or empty is a change too, so it can't clear the stored one.
+            if new_auth_type is not None:
                 existing_auth_type = instance.get("authType", "").upper()
                 if new_auth_type != existing_auth_type:
                     logger.error(f"Cannot change auth type from '{existing_auth_type}' to '{new_auth_type}'. Auth type cannot be changed after connector creation.")
@@ -6562,7 +6761,7 @@ async def update_connector_instance_config(
                         )
 
                         if not shared_oauth_config:
-                            logger.error(f"OAuth config {oauth_config_id} not found or access denied")
+                            logger.info(f"OAuth config {oauth_config_id} not found or access denied")
                             raise HTTPException(
                                 status_code=HttpStatusCode.NOT_FOUND.value,
                                 detail=f"OAuth config {oauth_config_id} not found or access denied"
@@ -6704,8 +6903,13 @@ async def update_connector_instance_config(
             new_config[OAuthConfigKeys.CREDENTIALS] = None
             new_config["oauth"] = None
 
+        # This route saves filters too: the same rule as the filters route decides whether the next sync is a full one.
+        full_sync_owed = isinstance(body.get("filters"), dict) and code_filters_need_full_sync(existing_config, new_config)
+        if full_sync_owed:
+            await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
         # Save configuration
-        config_saved = await config_service.set_config(config_path, new_config)
+        signs_out = auth_credentials_changed
+        config_saved = await config_service.set_config(config_path, new_config, raise_on_error=True)
         if not config_saved:
             logger.error(f"Failed to save config for instance {connector_id}")
             raise HTTPException(
@@ -6741,12 +6945,15 @@ async def update_connector_instance_config(
                 "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
                 "updatedBy": user_id
             }
+        if full_sync_owed:
+            updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True  # Again, after the save: see _owe_full_sync.
         updated_instance = await connector_registry.update_connector_instance(
             connector_id=connector_id,
             updates=updates,
             user_id=user_id,
             org_id=org_id,
-            is_admin=is_admin
+            is_admin=is_admin,
+            raise_on_error=True,
         )
         if not updated_instance:
             logger.error(f"Failed to update {instance.get('name')} connector instance")
@@ -6761,18 +6968,27 @@ async def update_connector_instance_config(
             "message": "Configuration saved successfully."
         }
 
-    except HTTPException as e:
-        explained = e if config_saved else saved_app.explain(e)
-        if explained is e:
-            raise
-        raise explained from e
     except Exception as e:
-        logger.error(f"Error updating config for instance {connector_id}: {e}")
+        # The new credentials may be stored already (here, or in an app whose write answer was lost): a retry then sees no
+        # change and skips the sign-out, leaving the connector active with no tokens. So no failure of such a save answers a
+        # 503 (an outage HTTPException, say from the instance update's org edge read, included): a 4xx keeps its answer.
+        retry_unsafe = bool(signs_out or saved_app.attempted_app_ids)
+        if isinstance(e, HTTPException) and (e.status_code < HttpStatusCode.INTERNAL_SERVER_ERROR.value or not retry_unsafe):
+            explained = e if config_saved else saved_app.explain(e)
+            if explained is e:
+                raise
+            raise explained from e
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="config", connector_id=connector_id)
         error = HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("save this connector's settings")
         )
-        raise (error if config_saved else saved_app.explain(error)) from e
+        if not config_saved:
+            error = saved_app.explain(error)
+        if retry_unsafe:
+            # Not retry_safe, so an outage keeps this a 500 (as _created_but_not_saved).
+            error.retry_safe = False  # type: ignore[attr-defined]
+        raise error from e
 
 @router.put("/api/v1/connectors/{connector_id}/name", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(require_connector_not_locked)])
 async def update_connector_instance_name(
@@ -6804,10 +7020,10 @@ async def update_connector_instance_name(
                 status_code=HttpStatusCode.UNAUTHORIZED.value,
                 detail="User not authenticated"
             )
-        body = await request.json()
-        instance_name = (body or {}).get("instanceName", "")
+        body = await read_json_object(request)
+        instance_name = text_field(body, "instanceName")
 
-        if not instance_name or not instance_name.strip():
+        if not instance_name:
             logger.error("instanceName is required")
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
@@ -6821,7 +7037,7 @@ async def update_connector_instance_name(
             is_admin=is_admin
         )
         if not instance:
-            logger.error(f"Connector instance {connector_id} not found or access denied")
+            logger.info(f"Connector instance {connector_id} not found or access denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail=not_found("This connector")
@@ -6859,7 +7075,8 @@ async def update_connector_instance_name(
                 updates=updates,
                 user_id=user_id,
                 org_id=org_id,
-                is_admin=is_admin
+                is_admin=is_admin,
+                raise_on_error=True,
             )
         except ValueError as e:
             # Handle name uniqueness validation error
@@ -6889,7 +7106,7 @@ async def update_connector_instance_name(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error updating instance name for {connector_id}: {e}")
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="rename", connector_id=connector_id)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("rename this connector")
@@ -7024,7 +7241,7 @@ async def _get_and_validate_connector_instance(
     )
 
     if not instance:
-        logger.error(f"Connector instance {connector_id} not found or access denied")
+        logger.info(f"Connector instance {connector_id} not found or access denied")
         raise HTTPException(
             status_code=HttpStatusCode.NOT_FOUND.value,
             detail=not_found("This connector")
@@ -8356,6 +8573,16 @@ async def get_filter_field_options(
                 search=search,
                 cursor=cursor,
             )
+        except HTTPException:
+            raise
+        except Exception as e:
+            mapped = (isinstance(e, ConnectorInitError) and outage_status_for(e)) or connection_failure(
+                e, connector=connector.display_name
+            )
+            if mapped is None:
+                raise
+            _log_mapped_failure(logger, "connector.filter_options_failed", e, mapped, connector_id=connector_id)
+            raise mapped from e
         finally:
             if scope_paths:
                 with contextlib.suppress(AttributeError):
@@ -8373,7 +8600,7 @@ async def get_filter_field_options(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error getting filter field options for {filter_key}: {e}", exc_info=True)
+        log_failure(logger, "connector.filter_options_failed", e, connector_id=connector_id, filter_key=filter_key)
 
         # Raise as HTTP 500 for proper error tracking and monitoring
         raise HTTPException(
@@ -8454,7 +8681,7 @@ async def save_connector_instance_filters(
         # Get and validate user context
         user_context = _get_user_context(request)
 
-        body = await request.json()
+        body = await read_json_object(request)
         filter_selections = body.get("filters", {})
 
         if not filter_selections:
@@ -8687,6 +8914,29 @@ async def _ensure_connector_initialized(
         )
 
 
+def _raise_setup_failure(
+    error: Exception, connector: BaseConnector, logger: logging.Logger, connector_id: str
+) -> None:
+    """Raise the answer for a connector that failed to start, or return when it has none (a bug)."""
+    if isinstance(error, ConnectorInitError):
+        message = str(error)  # user-written message
+        answer = outage_status_for(error) or HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=message)
+        _log_mapped_failure(logger, "connector.init_failed", error, answer, connector_id=connector_id)
+        raise answer from error
+    mapped = connection_failure(error, connector=connector.display_name)
+    if mapped is not None:
+        _log_mapped_failure(logger, "connector.init_failed", error, mapped, connector_id=connector_id)
+        raise mapped from error
+
+
+def _log_mapped_failure(
+    logger: logging.Logger, event: str, error: BaseException, answer: HTTPException, **fields: object
+) -> None:
+    """The failure line for a mapped answer, classed as answered: a 403 the source marked as its rate limit is a 429."""
+    rate_limited = answer.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value
+    log_failure(logger, event, error, error_class="rate_limited" if rate_limited else None, **fields)
+
+
 async def _build_and_store_connector(
     container: ConnectorAppContainer,
     connector_id: str,
@@ -8779,21 +9029,11 @@ async def _build_and_store_connector(
         logger.info(f"Calling init() for connector {connector_id}")
         try:
             is_initialized = await connector.init()
-        except ConnectorInitError as init_error:
-            # Connector surfaced a specific, actionable reason (e.g. multi-site OAuth
-            # ambiguity). Show it to the user instead of the generic message.
-            error_msg = str(init_error)  # user-written message
-            log_failure(logger, "connector.init_failed", init_error, connector_id=connector_id)
-            with contextlib.suppress(Exception):
-                await dispose_connector(connector)
-            raise HTTPException(
-                status_code=HttpStatusCode.BAD_REQUEST.value,
-                detail=error_msg
-            ) from init_error
-        except Exception:
+        except Exception as init_error:
             # A half-initialised connector can own open clients (e.g. an HTTP session).
             with contextlib.suppress(Exception):
                 await dispose_connector(connector)
+            _raise_setup_failure(init_error, connector, logger, connector_id)
             raise
 
         if not is_initialized:
@@ -8821,24 +9061,16 @@ async def _build_and_store_connector(
                     status_code=HttpStatusCode.BAD_REQUEST.value,
                     detail=error_msg
                 )
-        except ConnectorInitError as init_error:
-            error_msg = str(init_error)  # user-written message
-            logger.error(f"❌ {error_msg}")
-            with contextlib.suppress(Exception):
-                await dispose_connector(connector)
-            raise HTTPException(
-                status_code=HttpStatusCode.BAD_REQUEST.value,
-                detail=error_msg
-            ) from init_error
         except HTTPException:
             raise
         except Exception as test_error:
-            logger.error(
-                "❌ Connection test failed for connector %s", connector_id, exc_info=True
-            )
             # Cleanup on failure
             with contextlib.suppress(Exception):
                 await dispose_connector(connector)
+            _raise_setup_failure(test_error, connector, logger, connector_id)
+            logger.error(
+                "❌ Connection test failed for connector %s", connector_id, exc_info=True
+            )
             raise HTTPException(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                 detail=action_failed("connect to this connector")
@@ -8909,8 +9141,10 @@ async def toggle_connector_instance(
     }
 
 
+    # Read by the catch-all's log line, which an error before the body is read also reaches.
+    toggle_type = None
     try:
-        body = await request.json()
+        body = await read_json_object(request)
         toggle_type = body.get("type")
         full_sync = body.get("fullSync", False)
         if not toggle_type or toggle_type not in ["sync", "agent"]:
@@ -8959,7 +9193,7 @@ async def toggle_connector_instance(
             is_admin=is_admin
         )
         if not instance:
-            logger.error(f"Connector instance {connector_id} not found or access denied")
+            logger.info(f"Connector instance {connector_id} not found or access denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail=not_found("This connector")
@@ -9139,6 +9373,7 @@ async def toggle_connector_instance(
                     org_id=org_id,
                     is_admin=is_admin,
                     transaction=txn,
+                    raise_on_error=True,
                 )
                 if not success:
                     await graph_provider.rollback_transaction(txn)
@@ -9153,7 +9388,8 @@ async def toggle_connector_instance(
                 updates=updates,
                 user_id=user_id,
                 org_id=org_id,
-                is_admin=is_admin
+                is_admin=is_admin,
+                raise_on_error=True,
             )
         if not success:
             logger.error(f"Failed to update {instance.get('name')} connector instance status")
@@ -9230,7 +9466,7 @@ async def toggle_connector_instance(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to toggle connector instance {connector_id} {toggle_type}: {e}")
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="toggle", connector_id=connector_id, toggle_type=toggle_type)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("turn this connector on or off")
@@ -9281,7 +9517,7 @@ async def delete_connector_instance(
         )
 
         if not instance:
-            logger.error(f"Connector instance {connector_id} not found or access denied")
+            logger.info(f"Connector instance {connector_id} not found or access denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail=not_found("This connector")
@@ -9643,8 +9879,8 @@ async def check_connector_connection(connector_type: str, request: Request) -> d
             detail=f"{connector_type} has no connection check"
         )
 
-    body = _trim_connector_config(await request.json())
-    auth = body.get(OAuthConfigKeys.AUTH) if isinstance(body, dict) else None
+    body = _trim_connector_config(await read_json_object(request))
+    auth = body.get(OAuthConfigKeys.AUTH)
     if not isinstance(auth, dict):
         raise HTTPException(
             status_code=HttpStatusCode.BAD_REQUEST.value,
@@ -9673,7 +9909,7 @@ async def check_connector_connection(connector_type: str, request: Request) -> d
         # An instance keeps its own scope: a member's personal connector stays personal.
         scope = instance.get("scope") or ConnectorScope.PERSONAL.value
         config_service = resolve_config_service(container, org_id)
-        saved = await config_service.get_config(_get_config_path_for_instance(connector_id)) or {}
+        saved = await await_or_503(read_oauth_config(config_service, _get_config_path_for_instance(connector_id)))
         stored_auth = _auth_section(cast(object, saved))
         # The auth type is fixed once a connector exists: the instance's wins.
         fixed_type = instance.get("authType") or stored_auth.get("authType")
@@ -9761,6 +9997,8 @@ async def get_active_agent_instances(
                 "success": True,
                 **connectors
             }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting active agent instances: {str(e)}")
         raise HTTPException(
@@ -10222,134 +10460,129 @@ async def _create_or_update_oauth_config(
             failure may still have landed)
 
     Returns:
-        OAuth config ID if created/updated successfully, None otherwise
+        OAuth config ID if created/updated successfully; None when the app to update is gone or the store answers
+        False without raising. A failed store call raises.
     """
     if logger is None:
         import logging
         logger = logging.getLogger(__name__)
 
-    # Raised before the try below, which turns every failure into a None return.
     _check_oauth_app_urls(connector_type, auth_config)
 
-    try:
-        # Get OAuth field names from registry (dynamic, no hardcoding)
-        oauth_field_names = _get_oauth_field_names_from_registry(connector_type)
+    # Get OAuth field names from registry (dynamic, no hardcoding)
+    oauth_field_names = _get_oauth_field_names_from_registry(connector_type)
 
-        # Get OAuth configs for this connector type
-        oauth_config_path = _get_oauth_config_path(connector_type)
-        # Uncached: the whole list is written back, and people now save their own apps into it. A failed
-        # read raises (into the None below): read as empty, the write would drop every other app.
-        oauth_configs = await config_service.get_config(oauth_config_path, default=[], use_cache=False, raise_on_error=True)
+    # Get OAuth configs for this connector type
+    oauth_config_path = _get_oauth_config_path(connector_type)
+    # Uncached: the whole list is written back, and people now save their own apps into it. A failed
+    # read raises: read as empty, the write would drop every other app.
+    oauth_configs = await config_service.get_config(oauth_config_path, default=[], use_cache=False, raise_on_error=True)
 
-        if not isinstance(oauth_configs, list):
-            oauth_configs = []
+    if not isinstance(oauth_configs, list):
+        oauth_configs = []
 
-        if oauth_app_id:
-            # Update existing OAuth config (when user selects existing OAuth app and provides credentials)
-            # This allows overriding/updating existing OAuth config credentials
-            oauth_config = None
-            for idx, oauth_cfg in enumerate(oauth_configs):
-                if oauth_cfg.get("_id") == oauth_app_id and _may_edit_oauth_app(
-                    oauth_cfg, user_id=user_id, org_id=org_id, is_admin=is_admin, connector_scope=connector_scope
-                ):
-                    # Update the config with new credentials from form
-                    if OAuthConfigKeys.CONFIG not in oauth_cfg:
-                        oauth_cfg[OAuthConfigKeys.CONFIG] = {}
+    if oauth_app_id:
+        # Update existing OAuth config (when user selects existing OAuth app and provides credentials)
+        # This allows overriding/updating existing OAuth config credentials
+        oauth_config = None
+        for idx, oauth_cfg in enumerate(oauth_configs):
+            if oauth_cfg.get("_id") == oauth_app_id and _may_edit_oauth_app(
+                oauth_cfg, user_id=user_id, org_id=org_id, is_admin=is_admin, connector_scope=connector_scope
+            ):
+                # Update the config with new credentials from form
+                if OAuthConfigKeys.CONFIG not in oauth_cfg:
+                    oauth_cfg[OAuthConfigKeys.CONFIG] = {}
 
-                    # Update all OAuth credential fields dynamically from auth_config
-                    # This allows overriding existing OAuth config credentials
-                    for field_name in oauth_field_names:
-                        # Try both camelCase and snake_case variants
-                        value = auth_config.get(field_name) or auth_config.get(
-                            field_name.replace("Id", "_id").replace("Secret", "_secret")
-                        )
-                        # Update field if value is provided (including empty strings for clearing)
-                        if value is not None:
-                            oauth_cfg[OAuthConfigKeys.CONFIG][field_name] = value
-                            # The app's top-level provider URLs, which some readers use,
-                            # follow a new value; the fill-in below keeps an existing one.
-                            if value and field_name in (AuthFieldKeys.AUTHORIZE_URL, AuthFieldKeys.TOKEN_URL):
-                                oauth_cfg[field_name] = value
-                        # If value is None and field exists, keep existing value
+                # Update all OAuth credential fields dynamically from auth_config
+                # This allows overriding existing OAuth config credentials
+                for field_name in oauth_field_names:
+                    # Try both camelCase and snake_case variants
+                    value = auth_config.get(field_name) or auth_config.get(
+                        field_name.replace("Id", "_id").replace("Secret", "_secret")
+                    )
+                    # Update field if value is provided (including empty strings for clearing)
+                    if value is not None:
+                        oauth_cfg[OAuthConfigKeys.CONFIG][field_name] = value
+                        # The app's top-level provider URLs, which some readers use,
+                        # follow a new value; the fill-in below keeps an existing one.
+                        if value and field_name in (AuthFieldKeys.AUTHORIZE_URL, AuthFieldKeys.TOKEN_URL):
+                            oauth_cfg[field_name] = value
+                    # If value is None and field exists, keep existing value
 
-                    # Ensure OAuth infrastructure fields (prefer config URLs, then registry)
-                    await _update_oauth_infrastructure_fields(oauth_cfg, connector_type, config_service, base_url)
+                # Ensure OAuth infrastructure fields (prefer config URLs, then registry)
+                await _update_oauth_infrastructure_fields(oauth_cfg, connector_type, config_service, base_url)
 
-                    oauth_cfg["updatedAtTimestamp"] = get_epoch_timestamp_in_ms()
-                    oauth_cfg["updatedBy"] = user_id
-                    # The planned name: the request's, or the app's own when it sent none.
-                    oauth_cfg[OAUTH_INSTANCE_NAME] = instance_name
-                    oauth_configs[idx] = oauth_cfg
-                    oauth_config = oauth_cfg
-                    logger.info(f"Updated existing OAuth config for connector {connector_type}")
-                    break
+                oauth_cfg["updatedAtTimestamp"] = get_epoch_timestamp_in_ms()
+                oauth_cfg["updatedBy"] = user_id
+                # The planned name: the request's, or the app's own when it sent none.
+                oauth_cfg[OAUTH_INSTANCE_NAME] = instance_name
+                oauth_configs[idx] = oauth_cfg
+                oauth_config = oauth_cfg
+                logger.info(f"Updated existing OAuth config for connector {connector_type}")
+                break
 
-            if not oauth_config:
-                if owner_user_id and not _has_required_oauth_credentials(auth_config, connector_type):
-                    # Gone since the save was planned: part of a client is no app to sign in with.
-                    logger.warning(f"OAuth app to update is gone for {connector_type}; part of a client creates nothing")
-                    return None
-                logger.warning(f"OAuth config not found or access denied for {connector_type}, will create new one if credentials provided")
-                oauth_app_id = None  # Will create new one below if credentials are provided
+        if not oauth_config:
+            if owner_user_id and not _has_required_oauth_credentials(auth_config, connector_type):
+                # Gone since the save was planned: part of a client is no app to sign in with.
+                logger.warning(f"OAuth app to update is gone for {connector_type}; part of a client creates nothing")
+                return None
+            logger.warning(f"OAuth config not found or access denied for {connector_type}, will create new one if credentials provided")
+            oauth_app_id = None  # Will create new one below if credentials are provided
 
-        if not oauth_app_id:
-            # Create new OAuth config
-            logger.info(f"Auto-creating OAuth config for connector {connector_type}")
+    if not oauth_app_id:
+        # Create new OAuth config
+        logger.info(f"Auto-creating OAuth config for connector {connector_type}")
 
-            now = get_epoch_timestamp_in_ms()
-            new_oauth_config = {
-                "_id": _generate_oauth_config_id(),
-                OAUTH_INSTANCE_NAME: instance_name,
-                "connectorType": connector_type,
-                "userId": user_id,
-                "orgId": org_id,
-                "config": {},
-                "createdAtTimestamp": now,
-                "updatedAtTimestamp": now,
-                "createdBy": user_id,
-                "updatedBy": user_id,
-                # Without connectorScope, scope-filtered lists (the connector
-                # panel's OAuth app picker) never show this app.
-                **oauth_create_extra_fields(
-                    connector_scope=connector_scope,
-                    oauth_instance_name=instance_name,
-                ),
-            }
-            if owner_user_id:
-                new_oauth_config[OAUTH_APP_OWNER_FIELD] = owner_user_id
+        now = get_epoch_timestamp_in_ms()
+        new_oauth_config = {
+            "_id": _generate_oauth_config_id(),
+            OAUTH_INSTANCE_NAME: instance_name,
+            "connectorType": connector_type,
+            "userId": user_id,
+            "orgId": org_id,
+            "config": {},
+            "createdAtTimestamp": now,
+            "updatedAtTimestamp": now,
+            "createdBy": user_id,
+            "updatedBy": user_id,
+            # Without connectorScope, scope-filtered lists (the connector
+            # panel's OAuth app picker) never show this app.
+            **oauth_create_extra_fields(
+                connector_scope=connector_scope,
+                oauth_instance_name=instance_name,
+            ),
+        }
+        if owner_user_id:
+            new_oauth_config[OAUTH_APP_OWNER_FIELD] = owner_user_id
 
-            # Populate all OAuth credential fields dynamically from auth_config first
-            for field_name in oauth_field_names:
-                # Try both camelCase and snake_case variants
-                value = auth_config.get(field_name) or auth_config.get(
-                    field_name.replace("Id", "_id").replace("Secret", "_secret")
-                )
-                if value is not None:
-                    new_oauth_config[OAuthConfigKeys.CONFIG][field_name] = value
+        # Populate all OAuth credential fields dynamically from auth_config first
+        for field_name in oauth_field_names:
+            # Try both camelCase and snake_case variants
+            value = auth_config.get(field_name) or auth_config.get(
+                field_name.replace("Id", "_id").replace("Secret", "_secret")
+            )
+            if value is not None:
+                new_oauth_config[OAuthConfigKeys.CONFIG][field_name] = value
 
-            # Then set infrastructure fields (prefer config URLs, then registry)
-            await _update_oauth_infrastructure_fields(new_oauth_config, connector_type, config_service, base_url)
+        # Then set infrastructure fields (prefer config URLs, then registry)
+        await _update_oauth_infrastructure_fields(new_oauth_config, connector_type, config_service, base_url)
 
-            # A person's own app is never the org's default, which others' connectors may fall back to.
-            if not owner_user_id:
-                ensure_oauth_default(oauth_configs, new_oauth_config, org_id)
+        # A person's own app is never the org's default, which others' connectors may fall back to.
+        if not owner_user_id:
+            ensure_oauth_default(oauth_configs, new_oauth_config, org_id)
 
-            oauth_configs.append(new_oauth_config)
-            oauth_app_id = new_oauth_config["_id"]
-            logger.info(f"Created new OAuth config for connector {connector_type}")
+        oauth_configs.append(new_oauth_config)
+        oauth_app_id = new_oauth_config["_id"]
+        logger.info(f"Created new OAuth config for connector {connector_type}")
 
-        if attempted_app_ids is not None:
-            attempted_app_ids.append(oauth_app_id)
-        # Save OAuth configs. The store reports a failed write by returning False.
-        if not await config_service.set_config(oauth_config_path, oauth_configs):
-            logger.error(f"Failed to save OAuth config for connector {connector_type}")
-            return None
-        logger.info(f"Successfully saved OAuth config for connector {connector_type}")
-        return oauth_app_id
-
-    except Exception as e:
-        logger.error(f"Error creating/updating OAuth config: {e}", exc_info=True)
+    if attempted_app_ids is not None:
+        attempted_app_ids.append(oauth_app_id)
+    # A failed write raises (an outage answers 503); False is a store that refused without raising.
+    if not await config_service.set_config(oauth_config_path, oauth_configs, raise_on_error=True):
+        logger.error(f"Failed to save OAuth config for connector {connector_type}")
         return None
+    logger.info(f"Successfully saved OAuth config for connector {connector_type}")
+    return oauth_app_id
 
 
 async def _get_oauth_configs_from_etcd(
@@ -10513,8 +10746,8 @@ async def create_oauth_config(
         user_context = _get_user_context(request)
         _validate_admin_only(is_admin=user_context["is_admin"], action="create OAuth configurations")
 
-        body = await request.json()
-        oauth_instance_name = (body.get(OAUTH_INSTANCE_NAME) or "").strip()
+        body = await read_json_object(request)
+        oauth_instance_name = text_field(body, OAUTH_INSTANCE_NAME)
         config = strip_redacted_fields(body.get(ConnectorRequestKeys.CONFIG, {}) or {})
         base_url = body.get(ConnectorRequestKeys.BASE_URL, "")
         connector_registry = getattr(request.app.state, "connector_registry", None)
@@ -10593,7 +10826,7 @@ async def create_oauth_config(
 
         # Save to etcd
         config_path = _get_oauth_config_path(connector_type)
-        success = await config_service.set_config(config_path, existing_configs)
+        success = await config_service.set_config(config_path, existing_configs, raise_on_error=True)
 
         if not success:
             logger.error(f"Failed to save OAuth config for {connector_type}")
@@ -10614,7 +10847,7 @@ async def create_oauth_config(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error creating OAuth config for {connector_type}: {e}")
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="oauth_app_create", connector_type=connector_type)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("save this sign-in app")
@@ -10783,7 +11016,7 @@ async def get_oauth_config_by_id(
 
         # Someone else's own app answers like a missing one.
         if not oauth_config or not oauth_app_usable_by(oauth_config, user_context["user_id"]):
-            logger.error("OAuth config not found or access denied")
+            logger.info("OAuth config not found or access denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail="OAuth config not found or access denied"
@@ -10874,7 +11107,7 @@ async def update_oauth_config(
         user_context = _get_user_context(request)
         _validate_admin_only(is_admin=user_context["is_admin"], action="update OAuth configurations")
 
-        body = await request.json()
+        body = await read_json_object(request)
         new_name = body.get(OAUTH_INSTANCE_NAME)
         new_config = body.get(ConnectorRequestKeys.CONFIG)
         base_url = body.get(ConnectorRequestKeys.BASE_URL, "")
@@ -10894,7 +11127,7 @@ async def update_oauth_config(
                 user_context["org_id"],
                 config_id,
             )
-            logger.error("OAuth config not found or access denied")
+            logger.info("OAuth config not found or access denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail="OAuth config not found or access denied"
@@ -10928,7 +11161,7 @@ async def update_oauth_config(
 
         # Save to etcd
         config_path = _get_oauth_config_path(connector_type)
-        success = await config_service.set_config(config_path, oauth_configs)
+        success = await config_service.set_config(config_path, oauth_configs, raise_on_error=True)
 
         if not success:
             logger.error(f"Failed to update OAuth config {config_id} for {connector_type}")
@@ -10949,7 +11182,7 @@ async def update_oauth_config(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error updating OAuth config {config_id} for {connector_type}: {e}")
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="oauth_app_update", connector_type=connector_type, config_id=config_id)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("save this sign-in app")
@@ -11002,7 +11235,7 @@ async def delete_oauth_config(
                 user_context["org_id"],
                 config_id,
             )
-            logger.error("OAuth config not found or access denied")
+            logger.info("OAuth config not found or access denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail="OAuth config not found or access denied"
@@ -11013,7 +11246,7 @@ async def delete_oauth_config(
 
         # Save to etcd (if empty array, still save it)
         config_path = _get_oauth_config_path(connector_type)
-        success = await config_service.set_config(config_path, oauth_configs)
+        success = await config_service.set_config(config_path, oauth_configs, raise_on_error=True)
 
         if not success:
             logger.error(f"Failed to delete OAuth config {config_id} for {connector_type}")
@@ -11032,7 +11265,7 @@ async def delete_oauth_config(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error deleting OAuth config {config_id} for {connector_type}: {e}")
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="oauth_app_delete", connector_type=connector_type, config_id=config_id)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("delete this sign-in app")

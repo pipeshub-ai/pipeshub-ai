@@ -23,6 +23,7 @@ import {
   SettingsRow,
 } from '../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 import { labsChanges, useLabsStore } from './store';
 import { LabsApi, bytesToMb, isLabsChanged, type AvailableFlag } from './api';
 import { isBetaFlag } from './beta';
@@ -32,6 +33,7 @@ import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/s
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { VectorStoreActions } from '../connectors/components/vector-store-actions';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { LabsExtras } from '@/config';
 
 // ========================================
 // Local Sub-components
@@ -79,6 +81,9 @@ function FeatureFlagRow({
 }) {
   const { t } = useTranslation();
   const label = flag.label || flag.key;
+  const description = flag.descriptionKey
+    ? t(flag.descriptionKey, { defaultValue: flag.description, description: flag.description })
+    : flag.description;
   return (
     <Flex
       align="center"
@@ -108,7 +113,7 @@ function FeatureFlagRow({
             </Badge>
           ) : null}
         </Flex>
-        {flag.description && (
+        {description && (
           <Text
             size="1"
             style={{
@@ -119,7 +124,7 @@ function FeatureFlagRow({
               fontWeight: 300,
             }}
           >
-            {flag.description}
+            {description}
           </Text>
         )}
       </Box>
@@ -329,24 +334,34 @@ export default function LabsPage() {
     window.addEventListener(LABS_SETTINGS_CHANGED, reload);
     return () => window.removeEventListener(LABS_SETTINGS_CHANGED, reload);
   }, []);
+  // A failed read must not look like an empty or finished form.
+  const [loadFailed, setLoadFailed] = useState(false);
+  // The store outlives the page: don't offer an earlier visit's form while the first load is pending.
+  useEffect(() => {
+    setLoading(true);
+  }, [setLoading]);
 
   useEffect(() => {
     if (!isProfileInitialized || isAdmin === false) {
       return;
     }
+    let cancelled = false;
     const fetchConfig = async () => {
       try {
         const [settingsResult, flagsResult] = await Promise.allSettled([
           LabsApi.getSettings(),
           LabsApi.getAvailableFlags(),
         ]);
-
-        const settings = settingsResult.status === 'fulfilled' ? settingsResult.value : null;
-        const flags = flagsResult.status === 'fulfilled' ? flagsResult.value : [];
+        if (cancelled) return;
+        if (settingsResult.status === 'rejected') throw settingsResult.reason;
+        if (flagsResult.status === 'rejected') throw flagsResult.reason;
+        const settings = settingsResult.value;
+        const flags = flagsResult.value;
+        setLoadFailed(false);
 
         // Merge server-provided flag values with descriptor defaults so every
         // available flag has an effective boolean value in the form.
-        const serverFlags = settings?.featureFlags ?? {};
+        const serverFlags = settings.featureFlags ?? {};
         const featureFlags: Record<string, boolean> = {};
         for (const def of flags) {
           featureFlags[def.key] =
@@ -357,19 +372,24 @@ export default function LabsPage() {
 
         setForm(
           {
-            fileSizeLimitMb: settings ? bytesToMb(settings.fileUploadMaxSizeBytes) : '',
+            fileSizeLimitMb: bytesToMb(settings.fileUploadMaxSizeBytes),
             featureFlags,
             resets: [],
           },
           flags,
-          settings?.featureFlagOverrides ?? {},
-          settings?.fileUploadMaxSizeBytes ?? null,
+          settings.featureFlagOverrides ?? {},
+          settings.fileUploadMaxSizeBytes ?? null,
         );
       } catch {
+        if (cancelled) return;
+        setLoadFailed(true);
         setLoading(false);
       }
     };
     fetchConfig();
+    return () => {
+      cancelled = true;
+    };
   }, [isProfileInitialized, isAdmin, setForm, setLoading, reloads]);
 
   // ── Validation ─────────────────────────────────────────────
@@ -420,10 +440,12 @@ export default function LabsPage() {
           // Falls through to the generic failure below.
         }
       }
+      if (isUntoldFailure(error)) return;
+      // A quiet call: the server's reason and reference show here, with Try again.
       addToast({
         variant: 'error',
         title: t('workspace.labs.toasts.saveError'),
-        description: t('workspace.labs.toasts.saveErrorDescription'),
+        description: describeFailure(error, t('errorToast.somethingWentWrongDescription')),
         action: {
           label: t('message.tryAgain'),
           onClick: () => handleSaveRef.current(),
@@ -471,6 +493,22 @@ export default function LabsPage() {
     return (
       <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
         <LottieLoader variant="loader" size={48} showLabel />
+      </Flex>
+    );
+  }
+
+  if (loadFailed) {
+    return (
+      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', width: '100%' }}>
+        <Text size="2" role="alert" style={{ color: 'var(--slate-11)' }}>
+          {t('workspace.labs.loadError')}
+        </Text>
+        <Button variant="soft" onClick={() => {
+          setLoading(true);
+          setReloads((n) => n + 1);
+        }}>
+          {t('action.tryAgain')}
+        </Button>
       </Flex>
     );
   }
@@ -553,7 +591,7 @@ export default function LabsPage() {
 
         {/* ── Feature Flags Section ── */}
         {availableFlags.length > 0 && (
-          <Box style={{ marginBottom: 'var(--space-5)' }}>
+          <Box data-testid="labs-flags-section" style={{ marginBottom: 'var(--space-5)' }}>
             <SettingsSection
               title={t('workspace.labs.featureFlags.title', 'Feature flags')}
               description={t(
@@ -566,6 +604,9 @@ export default function LabsPage() {
             </SettingsSection>
           </Box>
         )}
+
+        {/* ── Sections an edition adds after the feature flags ── */}
+        <LabsExtras />
 
         {/* ── Vector Store Section ── */}
         {savedForm.featureFlags.ENABLE_VECTOR_STORE_REBUILD === true && (

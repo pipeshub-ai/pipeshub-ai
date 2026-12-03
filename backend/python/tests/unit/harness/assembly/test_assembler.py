@@ -124,6 +124,22 @@ async def test_a_run_that_can_never_execute_is_refused(change: str, error_type: 
     assert refused.value.error_type == error_type
 
 
+@pytest.mark.parametrize(("read", "error_type"), [("get_agent", "agent_not_found"),
+                                                   ("check_agent_permission", "agent_access_revoked")])
+async def test_an_agent_read_that_fails_keeps_the_runs_refusal(read: str, error_type: str) -> None:
+    """The worker keeps its final refusal when the agent cannot be read (the routes answer 503, the run does not retry)."""
+    services = w.Services()
+
+    async def as_the_providers_answer(*_: object, raise_on_error: bool = False, **__: object) -> None:
+        if raise_on_error:
+            raise ConnectionError("graph down")
+
+    setattr(services.graph, read, as_the_providers_answer)
+    with pytest.raises(RunRefused) as refused:
+        _ = await _build(services, tool_ids=[JIRA_SEARCH])
+    assert refused.value.error_type == error_type
+
+
 async def test_d8_observation_covers_real_descriptors_and_manifests(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PIPESHUB_ENABLE_LAZY_TOOLS", "false")  # listed at the claim, as D-LAZY-4 keeps it here
     runtime = await _build(w.Services(), tool_ids=[JIRA_SEARCH, MCP_PRS], mcp=[w.MCP])

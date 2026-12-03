@@ -13,6 +13,7 @@ import { expect } from 'chai';
 import { Pool } from 'pg';
 import { runCli } from '../../../src/scripts/docstore-migrate/cli';
 import { loadConfig } from '../../../src/scripts/docstore-migrate/config';
+import { isMapped } from '../../../src/scripts/docstore-migrate/mapping';
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 import { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime';
 import { verifyAll } from '../../../src/scripts/docstore-migrate/verify';
@@ -257,6 +258,44 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(v.code).to.equal(1);
         const c = v.out.collections.find((x: any) => x.collection === 'citations');
         expect(c.diffCount + c.invariantViolations.length + c.countMismatches.length).to.be.greaterThan(0);
+      });
+
+      it('the isolation probe reads as every organisation and names the rows of other organisations it can see', async () => {
+        expect((await run(['bulk'])).code).to.equal(0);
+        const orgs = Number((await stack.admin((c) => c.query('SELECT count(*)::int AS n FROM identity.orgs'))).rows[0].n);
+        expect((await run(['verify'])).out.isolation).to.deep.equal({ probed: orgs, failures: [] });
+        // a policy that lets the application read every account: each organisation that other organisations' accounts exist for sees them
+        const seeing = Number((await stack.admin((c) => c.query('SELECT count(*)::int AS n FROM identity.orgs o WHERE EXISTS (SELECT 1 FROM identity.users u WHERE u.org_id <> o.org_id)'))).rows[0].n);
+        expect(seeing).to.be.greaterThan(0);
+        await stack.admin((c) => c.query('CREATE POLICY probe_leak ON identity.users FOR SELECT TO pipeshub_node USING (true)'));
+        try {
+          const v = await run(['verify']);
+          expect(v.code).to.equal(1);
+          expect(v.out.isolation.failures.filter((f: string) => /^identity\.users: organisation \S+ can see \d+ rows of another organisation$/.test(f))).to.have.length(seeing);
+        } finally {
+          await stack.admin((c) => c.query('DROP POLICY probe_leak ON identity.users'));
+        }
+      });
+
+      it('a probe read that runs past its statement timeout is a named failure for that table, and the tables after it are still probed', async () => {
+        expect((await run(['bulk'])).code).to.equal(0);
+        const sql = async (q: string, p: unknown[] = []): Promise<any[]> => (await stack.admin((c) => c.query(q, p))).rows;
+        const [{ org_id: org }] = await sql('SELECT org_id FROM identity.users WHERE org_id IN (SELECT org_id FROM identity.user_activities) ORDER BY org_id LIMIT 1');
+        const [{ n }] = await sql('SELECT count(*)::int AS n FROM identity.user_activities WHERE org_id = $1', [org]);
+        // a later table (activities are probed after accounts) loses a row, so its probe result shows that it still ran
+        await sql('DELETE FROM identity.user_activities WHERE org_id = $1 AND id = (SELECT id FROM identity.user_activities WHERE org_id = $1 ORDER BY id LIMIT 1)', [org]);
+        // the organisation's account reads wait 20 s once per statement (an InitPlan), past the application login's 15 s budget
+        await sql(`CREATE POLICY probe_slow ON identity.users AS RESTRICTIVE FOR SELECT TO pipeshub_node USING (current_setting('app.org_id', true) <> '${String(org)}' OR (SELECT true FROM pg_sleep(20)))`);
+        try {
+          const v = await run(['verify']);
+          expect(v.code).to.equal(1);
+          expect(v.out.isolation.failures.filter((f: string) => f.includes(`organisation ${String(org)} `))).to.deep.equal([
+            `identity.users: organisation ${String(org)} could not be probed: the read ran past its statement timeout`,
+            `identity.user_activities: organisation ${String(org)} sees ${String(n - 1)} rows, the source has ${String(n)}`,
+          ]);
+        } finally {
+          await sql('DROP POLICY probe_slow ON identity.users');
+        }
       });
 
       it('preflight refuses a target that is too small', async () => {
@@ -657,6 +696,14 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
 
       it('credentials are copied in small batches and the newest credential of an account still wins; pending device sign-ins come along', async () => {
         const one = { MIGRATE_BATCH_SIZE: '1' };
+        if (!isMapped('userCredentials')) {
+          // a build whose edition replaces the collection carries it through its own carrier: the generic copy leaves it alone
+          expect((await run(['bulk'], one)).code).to.equal(0);
+          expect(Number((await stack.admin((c) => c.query('SELECT count(*)::int AS n FROM identity.user_credentials'))).rows[0].n)).to.equal(0);
+          const v = await run(['verify'], one);
+          expect(v.code, JSON.stringify(v.out.global?.filter((g: any) => !g.ok))).to.equal(0);
+          return;
+        }
         const dup = (await mongo.client.db(DB).collection<any>('userCredentials').findOne({ isDeleted: { $ne: true } }))!;
         await mongo.client.db(DB).collection<any>('userCredentials').insertOne({ ...dup, _id: new ObjectId(), hashedPassword: '$2b$10$newest-wins', updatedAt: new Date(Date.now() + 1000) });
         expect((await run(['bulk'], one)).code).to.equal(0);
@@ -843,6 +890,13 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       it('credentials followed: a changed password reaches PostgreSQL, a changed address leaves the row alone, a removed account leaves no credential', async () => {
         expect((await run(['follow', 'start'])).code).to.equal(0);
         expect((await run(['bulk'])).code).to.equal(0);
+        if (!isMapped('userCredentials')) {
+          // a build whose edition replaces the collection follows it through its own carrier: the generic follower leaves it alone
+          expect((await run(['follow', 'run', '--until-idle', '3'])).code).to.equal(0);
+          expect(Number((await stack.admin((c) => c.query('SELECT count(*)::int AS n FROM identity.user_credentials'))).rows[0].n)).to.equal(0);
+          expect((await run(['verify'])).code).to.equal(0);
+          return;
+        }
         const db = mongo.client.db(DB);
         const users = db.collection<any>('users');
         // the winning credential of the first three accounts that have a row

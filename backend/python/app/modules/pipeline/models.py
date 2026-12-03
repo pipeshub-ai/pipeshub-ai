@@ -175,6 +175,16 @@ class StageJob(BaseModel):
         return stage_state_key(self.virtual_record_id, self.rev, self.stage)
 
     @property
+    def budget_key(self) -> str:
+        """What the send budget is kept under: the content the stage reads, not the record that carries it. A record's
+        virtual id is minted afresh on some updates, reindexes and replacements, and identical copies of a file are
+        records of their own; each would otherwise start a fresh 3 sends. The digests cover every block the parser
+        produced (128-bit each, hashed whole with the org and stage), so only identical content shares a budget, and
+        never across orgs."""
+        material = "\x1f".join((self.org_id, self.stage, str(self.stage_version), self.text_digest, self.blocks_digest))
+        return "b" + hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    @property
     def view(self) -> "RecordView":
         return RecordView(
             org_id=self.org_id,
@@ -242,6 +252,10 @@ class RecordView(BaseModel):
     has_images: bool
 
 
+# What a job refused for budget waits for (``StageResult.waited_for``); the pause wall's failure reason names it.
+MODEL_BUDGET = "model budget"
+
+
 class StageResult(BaseModel):
     model_config = _WIRE
 
@@ -276,6 +290,21 @@ class StageResult(BaseModel):
     # What a PAUSED outcome waited for when it was not the model provider (``vector or graph database``): the failure
     # message names it, so a record that failed on a store outage does not blame the model.
     waited_for: str | None = None
+    # How long the run's last failed request took (seconds): a provider slow to fail is given a longer backoff.
+    latency_s: float | None = Field(default=None, ge=0)
+
+    @classmethod
+    def paused_for_budget(cls, reason: str | None = None, *, output: str | None = None) -> "StageResult":
+        """The model gateway refused a call for budget: the job waits, as for any dependency that is down (backing off, no
+        attempt spent, ended by the pause wall with a reason that names the budget). A refused request sent no
+        paid work, so it is not a send."""
+        return cls(
+            outcome=StageOutcome.PAUSED,
+            reason=reason or f"Waiting for {MODEL_BUDGET}: the model gateway refused the call for budget",
+            sent=False,
+            waited_for=MODEL_BUDGET,
+            output=output,
+        )
 
     @classmethod
     def paused_for(

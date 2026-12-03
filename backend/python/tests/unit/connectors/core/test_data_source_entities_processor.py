@@ -1088,6 +1088,24 @@ class TestOnNewRecordGroupsAdvanced:
 # ===========================================================================
 
 
+class TestOnNewRecordGroupsKeepsAStoredAccessOnlyFlag:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("stored", "written", "kept"), [(True, False, True), (False, True, True), (False, False, False)])
+    async def test_a_sync_can_set_the_flag_but_not_clear_one_that_was_stored(self, stored, written, kept) -> None:
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        existing_rg = MagicMock()
+        existing_rg.id = "rg-1"
+        existing_rg.name = "Repo"
+        existing_rg.access_only = stored
+        tx_store.get_record_group_by_external_id.return_value = existing_rg
+        rg = RecordGroup(external_group_id="ext-g1", name="Repo", group_type="DRIVE", connector_name=ConnectorsEnum.GOOGLE_MAIL,
+                         connector_id="conn-1", access_only=written)
+        await proc.on_new_record_groups([(rg, [])])
+        assert tx_store.batch_upsert_record_groups.await_args.args[0][0].access_only is kept
+
+
 class TestOnNewRecordGroupsMovesBlobsOnRename:
     @pytest.mark.asyncio
     async def test_existing_group_with_new_name_calls_move_record_tree(self):
@@ -3904,6 +3922,20 @@ class TestGetUsers:
         tx_store.get_users.assert_awaited_once_with("org-1", active=True, raise_on_error=False)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("raise_on_error", [False, True])
+    async def test_get_all_users_reads_the_inactive_ones_too(self, raise_on_error: bool) -> None:
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        mock_users = [User(email="on@test.com"), User(email="off@test.com")]
+        tx_store.get_users.return_value = mock_users
+
+        result = await proc.get_all_users(raise_on_error=raise_on_error)
+
+        assert result == mock_users
+        tx_store.get_users.assert_awaited_once_with("org-1", active=False, raise_on_error=raise_on_error)
+
+    @pytest.mark.asyncio
     async def test_get_all_app_users(self):
         """Returns app users for a connector."""
         proc = _make_processor()
@@ -4274,6 +4306,7 @@ class TestProcessRecordSQLTypes:
         existing = MagicMock()
         existing.id = "existing-id"
         existing.weburl = "https://existing-url.com/page"
+        existing.hide_weburl = False
         existing.external_revision_id = "rev-old"
         existing.record_group_id = None
         tx_store.get_record_by_external_id.return_value = existing
@@ -4286,6 +4319,30 @@ class TestProcessRecordSQLTypes:
 
         assert result is not None
         assert result.weburl == "https://existing-url.com/page"
+
+    @pytest.mark.asyncio
+    async def test_a_stored_link_carried_over_keeps_its_stored_visibility(self) -> None:
+        """A record sent without a link takes the stored one, hidden if the stored record hides it."""
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+
+        existing = MagicMock()
+        existing.id = "existing-id"
+        existing.weburl = "https://console.example.com/bucket/item.pdf"
+        existing.hide_weburl = True
+        existing.external_revision_id = "rev-old"
+        existing.record_group_id = None
+        tx_store.get_record_by_external_id.return_value = existing
+
+        record = _make_record()
+        record.weburl = ""
+        record.external_revision_id = "rev-new"
+
+        result, _ = await proc._process_record(record, [], tx_store)
+
+        assert result is not None
+        assert result.weburl == "https://console.example.com/bucket/item.pdf"
+        assert result.hide_weburl is True
 
     @pytest.mark.asyncio
     async def test_existing_record_weburl_updated_when_incoming_set(self):

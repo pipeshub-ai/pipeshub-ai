@@ -110,6 +110,13 @@ from app.services.parsing.interface import (
     UnreadableFileError,
     damaged_file_reason,
 )
+from app.services.parsing.text_fallback import (
+    indexed_as_text_note,
+    is_content_rejection,
+    note_parse,
+    read_text,
+    record_text_fallback,
+)
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.resource_governor.kinds import ParseKind
@@ -125,9 +132,14 @@ from app.utils.libreoffice_convert import (
     convert_with_libreoffice,
 )
 from app.utils.llm import get_embedding_model_config, get_llm, get_llm_for_role
+from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import enhance_tables_with_llm
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from app.utils.user_errors import SCANNED_DOCUMENT_NEEDS_OCR, text_file_too_large
+from app.utils.user_errors import (
+    SCANNED_DOCUMENT_NEEDS_OCR,
+    text_file_too_large,
+    unreadable_pages_note,
+)
 
 if TYPE_CHECKING:
     from app.modules.pipeline.ingress import StageIngress
@@ -175,6 +187,8 @@ class Processor:
         self.indexing_pipeline = indexing_pipeline
         self.graph_provider = graph_provider
         self.parsers = parsers
+        # Records this run wrote a plain-text note for (read by the event processor when the run ends).
+        self.fallback_noted: set[str] = set()
         self.config_service = config_service
         self.document_extraction = document_extractor
         self.sink_orchestrator = sink_orchestrator
@@ -428,8 +442,12 @@ class Processor:
 
         self.logger.debug("Gmail Message processing completed successfully using HTML processing.")
 
-    async def process_pdf_with_pdf_plumber(self, recordName, recordId, pdf_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None) -> AsyncGenerator[Dict[str, Any], None]:
-        """Process PDF using PdfPlumber+OpenCV processor, yielding phase completion events."""
+    async def process_pdf_with_pdf_plumber(self, recordName, recordId, pdf_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, spool_handle: Optional[SpoolHandle] = None) -> AsyncGenerator[Dict[str, Any], None]:
+        """Process PDF using PdfPlumber+OpenCV processor, yielding phase completion events.
+
+        ``spool_handle`` is the record's spool file when its download was large: the parse jobs then carry its path
+        and ``pdf_binary`` is not used. The caller keeps the handle until the parse is done.
+        """
         self.logger.debug(f"Starting PDF document processing for record: {recordId}")
         try:
             self.logger.debug("Processing PDF binary content using PdfPlumber+OpenCV processor")
@@ -442,10 +460,11 @@ class Processor:
             )
 
             # Phase 1: Parse PDF layout (no LLM calls)
-            parsed_data = await processor.parse_document(record_name, pdf_binary)
+            source = spool_handle if spool_handle is not None else pdf_binary
+            parsed_data = await processor.parse_document(record_name, source)
             # Pages drawn as outlines have no text layer; read them with OCR, replacing their regions.
-            await ocr_textless_pages(pdf_binary, parsed_data, self.config_service, self.logger)
-            pdf_binary = None
+            await ocr_textless_pages(source, parsed_data, self.config_service, self.logger)
+            pdf_binary = source = spool_handle = None
 
             # Signal parsing complete
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -615,6 +634,7 @@ class Processor:
 
             if provider == OCRProvider.VLM_OCR.value:
                 pages = ocr_result.get("pages", [])
+                unreadable_pages = ocr_result.get("unreadable_pages") or []
                 self.logger.debug(f"Processing {len(pages)} pages from VLM OCR")
 
                 # Phase 1: Parse all pages with Docling (no LLM calls yet)
@@ -702,6 +722,9 @@ class Processor:
                 ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
                 pipeline = self._pipeline()
                 await pipeline.apply(ctx)
+
+                if unreadable_pages:
+                    await self._note_unreadable_pages(recordId, unreadable_pages)
 
                 # Signal indexing complete
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -807,7 +830,7 @@ class Processor:
             yield event
 
     async def process_docx_document(
-        self, recordName, recordId, version, source, orgId, docx_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
+        self, recordName, recordId, version, source, orgId, docx_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, spool_handle: Optional[SpoolHandle] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Process DOCX document, yielding phase completion events.
 
@@ -818,6 +841,8 @@ class Processor:
             source (str): Source of the document
             orgId (str): Organization ID
             docx_binary (bytes): Binary content of the DOCX file
+            spool_handle: The record's spool file, when its download was large: Docling then reads the file by its
+                path and ``docx_binary`` is not used. The caller keeps the handle until the parse is done.
         """
         self.logger.debug(
             f"Starting DOCX document processing for record: {recordId}"
@@ -834,8 +859,8 @@ class Processor:
             # Docling falls back to the extension when it cannot tell the format from
             # the bytes, so the name must say DOCX, as it does for PPTX below.
             doc_name = recordName if recordName.lower().endswith(".docx") else f"{recordName}.docx"
-            conv_res = await processor.parse_document(doc_name, docx_binary)
-            docx_binary = None
+            conv_res = await (processor.parse_document(doc_name, docx_binary) if spool_handle is None else processor.parse_spooled(doc_name, spool_handle))
+            docx_binary = spool_handle = None
 
             # Signal parsing complete after Docling parsing
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -1511,9 +1536,13 @@ class Processor:
         return result
 
     async def process_excel_document(
-        self, recordName, recordId, version, source, orgId, excel_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
+        self, recordName, recordId, version, source, orgId, excel_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, spool_handle: Optional[SpoolHandle] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
-        """Process Excel document, yielding phase completion events."""
+        """Process Excel document, yielding phase completion events.
+
+        ``spool_handle`` is the record's spool file when its download was large: the load worker then opens it by
+        path and ``excel_binary`` is not used. The caller keeps the handle until the load is done.
+        """
         self.logger.debug(
             f"Starting Excel document processing for record: {recordId}"
         )
@@ -1524,7 +1553,7 @@ class Processor:
                 "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
             )
             parser = cast(ExcelParser, self.parsers[ExtensionTypes.XLSX.value])
-            if not excel_binary:
+            if not excel_binary and spool_handle is None:
                 self.logger.debug(f"No Excel binary found for record: {recordId}")
                 await self._mark_record(
                     recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
@@ -1536,8 +1565,11 @@ class Processor:
             # Phase 1: Load workbook (no LLM calls), on a parser of its own —
             # self.parsers is shared by concurrent records.
             document_parser: ExcelParser = parser.new_document_parser()
-            await asyncio.to_thread(document_parser.load_workbook_from_binary, excel_binary)
-            excel_binary = None
+            if spool_handle is not None:
+                await asyncio.to_thread(document_parser.load_workbook_from_spool, spool_handle)
+            else:
+                await asyncio.to_thread(document_parser.load_workbook_from_binary, excel_binary)
+            excel_binary = spool_handle = None
 
             # Signal parsing complete after workbook is loaded
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -1812,42 +1844,59 @@ class Processor:
                         details={"error": str(e)},
                     ) from e
 
-            # Use the unified HTML parser interface
-            self.logger.debug("Processing HTML content")
-            html_content = await asyncio.to_thread(fit_inline_images, html_content)
-            html_parser = self.parsers[ExtensionTypes.HTML.value]
-            html_content = await _html_pass(html_parser, "clean_html", html_content)
-            html_content = await _html_pass(html_parser, "replace_relative_image_urls", html_content)
+            note_parse("html")
+            try:
+                # Use the unified HTML parser interface
+                self.logger.debug("Processing HTML content")
+                html_content = await asyncio.to_thread(fit_inline_images, html_content)
+                html_parser = self.parsers[ExtensionTypes.HTML.value]
+                html_content = await _html_pass(html_parser, "clean_html", html_content)
+                html_content = await _html_pass(html_parser, "replace_relative_image_urls", html_content)
 
-            # Extract image URLs and convert to base64 (mirrors the Markdown flow)
-            caption_map: Dict[str, str] = {}
-            modified_html, images = await offload_if_large(
-                html_parser.extract_and_replace_images, html_content
-            )
-
-            if images:
-                image_parser = self.parsers[ExtensionTypes.PNG.value]
-                urls_to_convert = [image["url"] for image in images]
-                base64_urls = await image_parser.urls_to_base64(
-                    urls_to_convert, allow_remote_fetch=allow_remote_fetch
+                # Extract image URLs and convert to base64 (mirrors the Markdown flow)
+                caption_map: Dict[str, str] = {}
+                modified_html, images = await offload_if_large(
+                    html_parser.extract_and_replace_images, html_content
                 )
 
-                for i, image in enumerate(images):
-                    if base64_urls[i]:
-                        caption_map[image["new_alt_text"]] = base64_urls[i]
+                if images:
+                    image_parser = self.parsers[ExtensionTypes.PNG.value]
+                    urls_to_convert = [image["url"] for image in images]
+                    base64_urls = await image_parser.urls_to_base64(
+                        urls_to_convert, allow_remote_fetch=allow_remote_fetch
+                    )
 
-                self.logger.debug(
-                    f"Extracted {len(images)} images from HTML, "
-                    f"converted {len([u for u in base64_urls if u])} to base64"
+                    for i, image in enumerate(images):
+                        if base64_urls[i]:
+                            caption_map[image["new_alt_text"]] = base64_urls[i]
+
+                    self.logger.debug(
+                        f"Extracted {len(images)} images from HTML, "
+                        f"converted {len([u for u in base64_urls if u])} to base64"
+                    )
+
+                block_containers = await html_parser.parse_to_blocks(
+                    modified_html,
+                    caption_map=caption_map if caption_map else None,
+                    name=recordName,
                 )
-
-            block_containers = await html_parser.parse_to_blocks(
-                modified_html,
-                caption_map=caption_map if caption_map else None,
-                name=recordName,
-            )
-            # Otherwise held through the whole sink, with every image in the page.
-            del html_content, modified_html, images, caption_map
+                # Otherwise held through the whole sink, with every image in the page.
+                del html_content, modified_html, images, caption_map
+            except Exception as parse_error:
+                # ``is_content_rejection`` keeps every IndexingError out except a plain DocumentProcessingError (a
+                # reader such as Docling refusing the content).
+                if not is_content_rejection(parse_error):
+                    raise
+                # A page the HTML reader cannot take is still text worth searching.
+                raw = bytes(html_binary) if isinstance(html_binary, (bytes, bytearray)) else str(html_binary).encode("utf-8")
+                text = await read_text(raw, recordName)
+                if not text:
+                    raise
+                async for event in self._read_as_text(
+                    recordName, recordId, text, virtual_record_id, "html", event_type, prev_virtual_record_id, parse_error,
+                ):
+                    yield event
+                return
 
             # Signal parsing complete
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -1886,11 +1935,23 @@ class Processor:
     ) -> AsyncGenerator[PipelineEvent, None]:
         """An Outlook .msg file, read as the HTML page of its headers, body and attachment list."""
         content = msg_binary.encode("utf-8") if isinstance(msg_binary, str) else bytes(msg_binary)
-        # A damaged file raises UnreadableFileError, which comes back from the worker intact.
-        html = await asyncio.to_thread(
-            parse_pool.run_blocking, msg_to_html, content,
-            label=recordName, size=len(content), timeout=MSG_PARSE_TIMEOUT_SECONDS, kind=ParseKind.TEXT,
-        )
+        note_parse("msg")
+        try:
+            # A damaged file raises UnreadableFileError, which comes back from the worker intact.
+            html = await asyncio.to_thread(
+                parse_pool.run_blocking, msg_to_html, content,
+                label=recordName, size=len(content), timeout=MSG_PARSE_TIMEOUT_SECONDS, kind=ParseKind.TEXT,
+            )
+        except UnreadableFileError as unreadable:
+            # Not a real .msg: indexed as the text it is when it decodes as text, else the file's own reason stands.
+            text = await read_text(content, recordName)
+            if text is None:
+                raise
+            async for event in self._read_as_text(
+                recordName, recordId, text, virtual_record_id, "msg", event_type, prev_virtual_record_id, unreadable,
+            ):
+                yield event
+            return
         content = msg_binary = None
         async for event in self.process_html_document(
             recordName, recordId, version, source, orgId, html, virtual_record_id, event_type,
@@ -2455,7 +2516,7 @@ class Processor:
             ) from e
 
     async def process_pptx_document(
-        self, recordName, recordId, version, source, orgId, pptx_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
+        self, recordName, recordId, version, source, orgId, pptx_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, spool_handle: Optional[SpoolHandle] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Process PPTX document, yielding phase completion events.
 
@@ -2466,6 +2527,8 @@ class Processor:
             source (str): Source of the document
             orgId (str): Organization ID
             pptx_binary (bytes): Binary content of the PPTX file
+            spool_handle: The record's spool file, when its download was large: Docling then reads the file by its
+                path and ``pptx_binary`` is not used. The caller keeps the handle until the parse is done.
         """
         self.logger.debug(
             f"Starting PPTX document processing for record: {recordId}"
@@ -2480,8 +2543,8 @@ class Processor:
             # Phase 1: Parse document with Docling (no LLM calls)
             if not recordName.lower().endswith(".pptx"):
                 recordName = f"{recordName}.pptx"
-            conv_res = await processor.parse_document(recordName, pptx_binary)
-            pptx_binary = None
+            conv_res = await (processor.parse_document(recordName, pptx_binary) if spool_handle is None else processor.parse_spooled(recordName, spool_handle))
+            pptx_binary = spool_handle = None
 
             # Signal parsing complete after Docling parsing
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -2632,6 +2695,35 @@ class Processor:
                 details={"error": str(e)},
             ) from e
 
+    async def _note_unreadable_pages(self, recordId: str, pages: list[int]) -> None:
+        """Say on the record which pages OCR could not read whole; marked fresh so the end of the run keeps it."""
+        self.__dict__.setdefault("fallback_noted", set()).add(recordId)
+        try:
+            await self.graph_provider.update_node(
+                recordId, CollectionNames.RECORDS.value, {"indexingNote": unreadable_pages_note(pages)},
+            )
+        except Exception as exc:
+            self.logger.warning("Could not note the unread pages of %s: %s", recordId, type(exc).__name__)
+
+    async def _read_as_text(
+        self, recordName: str, recordId: str, text: str, virtual_record_id: str, extension: str,
+        event_type: Optional[str], prev_virtual_record_id: Optional[str], rejection: BaseException,
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """Index *text* (a file's bytes a typed reader rejected) as plain text, and note on the record that it was."""
+        record_text_fallback(extension, extension, rejection)
+        self.__dict__.setdefault("fallback_noted", set()).add(recordId)
+        async for event in self.process_plain_text_document(
+            recordName, recordId, text, virtual_record_id, event_type, prev_virtual_record_id,
+        ):
+            if event.event == IndexingEvent.INDEXING_COMPLETE:
+                try:
+                    await self.graph_provider.update_node(
+                        recordId, CollectionNames.RECORDS.value, {"indexingNote": indexed_as_text_note(extension)},
+                    )
+                except Exception as exc:
+                    self.logger.warning("Could not note that %s was indexed as text: %s", recordId, type(exc).__name__)
+            yield event
+
     async def process_structured_document(
         self,
         recordName: str,
@@ -2660,13 +2752,22 @@ class Processor:
             elif isinstance(file_content, str):
                 file_content = file_content.encode("utf-8")
 
+            note_parse(extension)
             try:
                 result = await parser.parse(file_content, recordName)
             except ParseError as e:
                 # Whitespace, or a YAML file of comments only: nothing to index, as for an empty text file.
-                if e.code != ParseErrorCode.EMPTY_CONTENT:
+                if e.code == ParseErrorCode.EMPTY_CONTENT:
+                    result = None
+                elif is_content_rejection(e) and (text := await read_text(bytes(file_content), recordName)) is not None:
+                    # Text the typed parser rejects is indexed as the text it is, as the parsing service does.
+                    async for event in self._read_as_text(
+                        recordName, recordId, text, virtual_record_id, extension, event_type, prev_virtual_record_id, e,
+                    ):
+                        yield event
+                    return
+                else:
                     raise
-                result = None
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             block_containers = result.block_container if result is not None else None

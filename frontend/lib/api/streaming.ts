@@ -47,6 +47,7 @@ import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { streamingFetch, isElectron } from '@/lib/electron';
 import { generateRequestId } from '@/lib/utils/request-id';
 import { uiLanguageHeader } from './ui-language';
+import { i18n } from '@/lib/i18n';
 import { busyMessage, parseRetryAfter } from './api-error';
 import { sessionUnavailableMessage } from './session-notice';
 
@@ -131,7 +132,7 @@ async function readUploadHttpError(response: Response): Promise<UploadHttpError>
   if (!message) {
     message = [429, 503, 504].includes(response.status)
       ? busyMessage(parseRetryAfter(retryAfter))
-      : "The upload didn't go through. Please try again, and if it keeps failing, contact your admin.";
+      : i18n.t('apiError.uploadFailed');
   }
   return new UploadHttpError({ status: response.status, message, code, retryAfter });
 }
@@ -287,6 +288,8 @@ export interface SSEEvent<T = unknown> {
 export interface SSEStreamingOptions<T = unknown> {
   onEvent: (event: SSEEvent<T>) => void;
   onError: (error: Error) => void;
+  /** Called once with the response of a successful request, before its body is read. */
+  onResponse?: (response: Response) => void;
   signal?: AbortSignal;
 }
 
@@ -390,7 +393,7 @@ export async function streamSSERequest<T = unknown>(
   body: Record<string, unknown>,
   options: SSEStreamingOptions<T>
 ): Promise<void> {
-  const { onEvent, onError, signal } = options;
+  const { onEvent, onError, onResponse, signal } = options;
 
   let responseStarted = false;
   try {
@@ -422,6 +425,7 @@ export async function streamSSERequest<T = unknown>(
       throw await streamHttpError(response, CHAT_STREAM_ERROR_MESSAGES);
     }
     responseStarted = true;
+    onResponse?.(response);
 
     const reader = response.body?.getReader();
     if (!reader) {

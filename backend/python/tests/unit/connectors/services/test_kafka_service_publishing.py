@@ -176,3 +176,12 @@ class TestNotifications:
         service = KafkaService(MagicMock(), getLogger("test"))
         with pytest.raises(RuntimeError, match="set_producer"):
             await service.publish_events(Topic.RECORD_EVENTS.value, [_event("r1")])
+
+
+def test_a_membership_refresh_is_keyed_by_its_virtual_record() -> None:
+    """As the sync that moves a record publishes it, so two refreshes of one record keep their order where the broker routes by key."""
+    from app.connectors.services.kafka_service import KafkaService
+
+    event = {"eventType": "syncVectorMembership", "timestamp": 1, "payload": {"virtualRecordId": "v1", "recordId": "r1", "orgId": "o"}}
+    assert KafkaService._event_key(event) == "v1"
+    assert KafkaService._event_key({"eventType": "newRecord", "timestamp": 1, "payload": {"recordId": "r1", "virtualRecordId": "v1"}}) == "r1"

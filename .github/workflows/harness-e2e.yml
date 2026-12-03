@@ -250,7 +250,9 @@ jobs:
           done
           SANDBOX_DOCKER_IMAGE="$E2E_SANDBOX_IMAGE" docker compose --file deployment/docker-compose/docker-compose.yml \
             --profile sandbox build sandbox-image
-          for engine in opencode codex claude-code; do sh "deployment/sandbox-images/$engine/build.sh"; done
+          # Claude Code is built only from the admin's own binary (D29: nothing downloads it), which CI never has;
+          # its rows are reported blocked (rows.py `_engine_on_host`).
+          for engine in opencode codex; do sh "deployment/sandbox-images/$engine/build.sh"; done
 
       - name: Start a MongoDB replica set and Redis
         run: |

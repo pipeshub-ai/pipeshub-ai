@@ -83,3 +83,8 @@ async def kv_list_keys(store: "PostgresKeyValueStore[bytes]", directory: str) ->
     """Every key the PostgreSQL key-value store holds under ``directory``, for a tool that compares the whole store with another
     (``app.scripts.kv_redis_to_postgres``). This build's keys all show to one listing."""
     return await store.list_keys_in_directory(directory)
+
+
+async def kv_copy_prepare(store: "PostgresKeyValueStore[bytes]", key: str, value: bytes) -> None:
+    """Runs before ``app.scripts.kv_redis_to_postgres`` writes ``value`` to ``key`` (and before its rolled-back check of that write),
+    bound to the org ``kv_key_org`` names. This build's store admits every entry the login may write, so it does nothing."""

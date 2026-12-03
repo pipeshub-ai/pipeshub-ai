@@ -1,13 +1,13 @@
 import { injectable, inject } from 'inversify';
 import { Request, Response, NextFunction } from 'express';
 import { Logger } from '../../../libs/services/logger.service';
-import { forOrg } from '../../../libs/context/orgContext';
+import { forOrg, getCurrentOrgId } from '../../../libs/context/orgContext';
 import { getIdentityLookup } from '../../../libs/repositories/identity-lookup';
 import { docStore } from '../../../libs/repositories/store-select';
 import {
   OAuthAppService,
   APP_WORKSPACE_MISMATCH_MESSAGE,
-  getWorkspaceMismatchDetails,
+  UNKNOWN_CLIENT_MESSAGE,
   isAppUsableInOrg,
 } from '../services/oauth.app.service';
 import { OAuthTokenService } from '../services/oauth_token.service';
@@ -111,27 +111,48 @@ export class OAuthProviderController {
     // BEFORE redirecting any error. If invalid, show error directly.
     let app;
     let validatedRedirectUri: string | null = null;
+    // Bound from the verified session by the middleware in front of this route.
+    const callerOrgId = getCurrentOrgId() ?? '';
 
     try {
-      // Validate client first
+      // Looked up within the caller's workspace, before the redirect URI: a client of
+      // another workspace must answer exactly as an unknown one, whatever URI is sent.
       ({ app } = await this.oauthDcrService.resolveAuthorizeClient(
         query.client_id,
+        callerOrgId,
       ));
+      if (!req.user || !callerOrgId || !isAppUsableInOrg(app, callerOrgId)) {
+        throw new InvalidClientError(UNKNOWN_CLIENT_MESSAGE);
+      }
 
       // Validate redirect URI - MUST be done before any error redirect
       this.oauthAppService.validateRedirectUriForApp(app, query.redirect_uri);
       validatedRedirectUri = query.redirect_uri;
-
-      // Answered here, not by redirect, so the person reads it on the consent page.
-      if (!req.user || !isAppUsableInOrg(app, req.user.orgId)) {
-        res.status(403).json({
-          error: 'access_denied',
-          error_description: APP_WORKSPACE_MISMATCH_MESSAGE,
-          ...getWorkspaceMismatchDetails(app),
-        });
-        return;
-      }
     } catch (error) {
+      // Only someone who also belongs to the owning workspace is told to switch to it,
+      // and only when the build supplies the fields for that.
+      if (error instanceof InvalidClientError && req.user && callerOrgId) {
+        const details = await this.oauthAppService.workspaceSwitchDetails(
+          query.client_id,
+          {
+            userId: req.user.userId,
+            email: req.user.email,
+            orgId: callerOrgId,
+          },
+        );
+        if (details) {
+          this.logger.debug('oauth.request.refused', {
+            code: 'access_denied',
+          });
+          markRequestError(res, 'forbidden');
+          res.status(403).json({
+            ...details,
+            error: 'access_denied',
+            error_description: APP_WORKSPACE_MISMATCH_MESSAGE,
+          });
+          return;
+        }
+      }
       // RFC 6749 Section 4.1.2.1: If redirect_uri is invalid/missing or client_id is invalid,
       // MUST NOT redirect. Display error directly to user.
       if (
@@ -281,21 +302,19 @@ export class OAuthProviderController {
         consent, // 'granted' or 'denied'
       } = req.body;
 
-      // Validate client
-      const client =
-        await this.oauthDcrService.resolveAuthorizeClient(client_id);
+      // Within the caller's workspace, before the redirect URI, as on the GET.
+      const callerOrgId = getCurrentOrgId() ?? '';
+      const client = await this.oauthDcrService.resolveAuthorizeClient(
+        client_id,
+        callerOrgId,
+      );
       const { app } = client;
+      if (!req.user || !callerOrgId || !isAppUsableInOrg(app, callerOrgId)) {
+        throw new InvalidClientError(UNKNOWN_CLIENT_MESSAGE);
+      }
 
       // Validate redirect URI
       this.oauthAppService.validateRedirectUriForApp(app, redirect_uri);
-
-      if (!req.user || !isAppUsableInOrg(app, req.user.orgId)) {
-        res.status(403).json({
-          error: 'access_denied',
-          error_description: APP_WORKSPACE_MISMATCH_MESSAGE,
-        });
-        return;
-      }
 
       // Check consent
       if (consent !== 'granted') {
@@ -478,8 +497,8 @@ export class OAuthProviderController {
         }
       };
 
-      // The endpoint has no session: on PostgreSQL the grant runs as the org that granted it (the org of the authorization code or the
-      // refresh token). A device poll finds the approving org itself, after the approval is claimed.
+      // The endpoint has no session: on PostgreSQL the grant runs as the org that granted it (the org of the authorization code, the
+      // refresh token or the device authorization).
       const tokenResponse = await this.runGrantInOrg(
         tokenRequest,
         clientId,
@@ -511,6 +530,7 @@ export class OAuthProviderController {
       grant_type: string;
       code?: string;
       refresh_token?: string;
+      device_code?: string;
     },
     clientId: string,
     grant: () => Promise<TokenResponse>,
@@ -527,6 +547,12 @@ export class OAuthProviderController {
       orgId = await lookup.resolveRefreshOrg(tokenRequest.refresh_token);
     else if (tokenRequest.grant_type === 'client_credentials')
       orgId = (await lookup.resolveClient(clientId))?.orgId ?? null;
+    else if (
+      tokenRequest.grant_type ===
+        'urn:ietf:params:oauth:grant-type:device_code' &&
+      tokenRequest.device_code
+    )
+      orgId = await lookup.resolveDeviceOrg(tokenRequest.device_code, clientId);
     return orgId ? forOrg(orgId, 'oauth.token', grant) : grant();
   }
 
@@ -684,6 +710,7 @@ export class OAuthProviderController {
       const frontendUrl = (req as Request & { oauthFrontendUrl?: string })
         .oauthFrontendUrl;
       if (!frontendUrl) {
+        // eslint-disable-next-line no-restricted-syntax -- our fault, not the caller's: answered as the 500 sentence
         throw new Error('frontendUrl is not configured');
       }
       const result = await this.oauthDeviceService.createAuthorization(

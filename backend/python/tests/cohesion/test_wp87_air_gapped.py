@@ -138,8 +138,11 @@ def _allowlist_images() -> dict[str, str]:
 
 
 def test_ag3_the_engine_image_table_is_the_release_allowlist() -> None:
+    """Every listed version's image, so each Claude Code version the release accepts has its row (CC-VERSIONS)."""
+    from harness_engines.release import release_allowlist
+
     documented = {row[1].strip("`") for row in _table("### Coding-engine images")}
-    assert documented == set(_allowlist_images().values())
+    assert documented == {r.image for r in release_allowlist()}
 
 
 @dataclass

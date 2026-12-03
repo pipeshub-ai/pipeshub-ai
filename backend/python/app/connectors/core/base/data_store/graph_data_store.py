@@ -1,11 +1,12 @@
 import asyncio
+import contextlib
 import contextvars
 import functools
 import inspect
 import logging
 import random
 import re
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Iterator
 from contextlib import asynccontextmanager, suppress
 from logging import Logger
 from typing import Any, AsyncContextManager, Optional, TypeVar
@@ -22,6 +23,12 @@ from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.data_store.data_store import (
     DataStoreProvider,
     TransactionStore,
+)
+from app.connectors.core.sync.run_context import (
+    GraphTimeoutBudget,
+    bind_timeout_budget,
+    current_timeout_budget,
+    reset_timeout_budget,
 )
 from app.core.org_context import bound_org_id
 from app.exceptions.graph_db_exceptions import GraphMemoryLimitError, GraphWriteError
@@ -40,6 +47,8 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db import edge_effects
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.transaction_timeout import transaction_timeout_limit
+from app.services.graph_db.errors import UniqueConstraintViolation
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.taxonomy import MAX_TAXONOMY_ALIASES
 from app.services.permissions.mode import scope_fields_enabled
@@ -65,10 +74,53 @@ _RETRY_MAX_DELAY = 4.0
 _RETRY_JITTER = 0.2
 
 
+# A transaction that ran out of time cost a whole transaction timeout (120 s by default on Neo4j). A decorated
+# write gets one more attempt, if the run's budget (run_context.GraphTimeoutBudget) has one left, after a wait
+# long enough for a competing writer (indexing on the same nodes) to commit; the retried attempt's transactions
+# run under a 30 s limit, so a store that is still busy fails it in seconds, not minutes.
+_TIMEOUT_ATTEMPTS = 2
+_TIMEOUT_RETRY_DELAY = 5.0
+_RETRY_TRANSACTION_TIMEOUT = 30.0
+
+
 def _retry_delay(failed_attempt: int) -> float:
     """Seconds to wait after the failed attempt with this 0-based number."""
     nominal = min(_RETRY_MAX_DELAY, _RETRY_BASE_DELAY * (2 ** failed_attempt))
     return nominal * random.uniform(1 - _RETRY_JITTER, 1 + _RETRY_JITTER)
+
+
+def _timeout_delay() -> float:
+    """Seconds to wait before running a timed-out transaction again."""
+    return _TIMEOUT_RETRY_DELAY * random.uniform(1 - _RETRY_JITTER, 1 + _RETRY_JITTER)
+
+
+async def wait_out_timeout() -> None:
+    """The wait before a timed-out transaction runs again."""
+    await asyncio.sleep(_timeout_delay())
+
+
+def take_timeout_retry() -> bool:
+    """Claim one retry of a timed-out write from the run's budget (or the outermost write's, outside a run)."""
+    budget = current_timeout_budget()
+    return budget is not None and budget.take()
+
+
+def retried_transaction_timeout() -> contextlib.AbstractContextManager[None]:
+    """The shorter server-side limit a retried write's transactions run under."""
+    return transaction_timeout_limit(_RETRY_TRANSACTION_TIMEOUT)
+
+
+@contextlib.contextmanager
+def retries_timeouts(*, explicit: bool | None = None) -> Iterator[None]:
+    """Marks a block whose timed-out writes the caller writes again, so a handler inside it logs one as a warning.
+    *explicit* is what the block's transaction asked for, so the handler classifies its timeout as the caller does."""
+    token = _RETRIES_TIMEOUTS.set(True)
+    explicit_token = _RETRIED_EXPLICIT.set(explicit)
+    try:
+        yield
+    finally:
+        _RETRIED_EXPLICIT.reset(explicit_token)
+        _RETRIES_TIMEOUTS.reset(token)
 
 
 def ensure_written(result: bool | None, what: str) -> None:
@@ -142,6 +194,19 @@ def _is_retryable(instance: object, exception: Exception) -> bool:
     return isinstance(store, DataStoreProvider) and store.is_transient_error(exception) is True
 
 
+def is_timeout(instance: object, exception: BaseException, *, explicit: bool | None = None) -> bool:
+    """Whether the instance's data store says this failure is a transaction that ran out of
+    time and rolled back whole (``is_transaction_timeout``), and not a conflict, which keeps
+    its own budget. *explicit* is what the failed block passed to ``transaction``: a block that
+    asked for a real transaction rolled back whole even where transactions are off by default."""
+    store = getattr(instance, "data_store_provider", None)
+    return (
+        isinstance(store, DataStoreProvider) and isinstance(exception, Exception)
+        and not _is_retryable(instance, exception)
+        and store.is_transaction_timeout(exception, explicit=explicit) is True
+    )
+
+
 def _error_kind(error: BaseException) -> str:
     """The error's type and the store's code, never its text: a driver's message carries the query's keys and values."""
     code = getattr(error, "code", None)
@@ -157,28 +222,47 @@ def is_retryable(instance: object, exception: Exception) -> bool:
 _ON_LAST_ATTEMPT: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "retry_on_deadlock_on_last_attempt", default=True
 )
+# True inside a block whose caller writes a timed-out write again (the decorator with a timeout attempt left,
+# or on_new_records' slice loop); whether it does also depends on the run's budget.
+_RETRIES_TIMEOUTS: contextvars.ContextVar[bool] = contextvars.ContextVar("retries_graph_timeouts", default=False)
+# What the transaction of the innermost retries_timeouts block asked for; the decorator does not know its own.
+_RETRIED_EXPLICIT: contextvars.ContextVar[bool | None] = contextvars.ContextVar("retried_graph_explicit", default=None)
 
 
 def will_retry(instance: object, exception: Exception) -> bool:
     """Whether the retry_on_deadlock call this runs in will run again after this
     failure. A handler inside one logs such a failure as a warning: the decorator
     reports each retry, and an error there alerted on syncs that then succeeded."""
-    return not _ON_LAST_ATTEMPT.get() and _is_retryable(instance, exception)
+    if _is_retryable(instance, exception):
+        return not _ON_LAST_ATTEMPT.get()
+    budget = current_timeout_budget()
+    return _RETRIES_TIMEOUTS.get() and budget is not None and budget.retries > 0 and is_timeout(
+        instance, exception, explicit=_RETRIED_EXPLICIT.get()
+    )
 
 
-def retry_on_deadlock(max_retries: int = _RETRY_ATTEMPTS):
+def retry_on_deadlock(max_retries: int = _RETRY_ATTEMPTS, *, timeout_attempts: int = _TIMEOUT_ATTEMPTS):
     """
-    Decorator that retries an async function on deadlocks and write conflicts.
+    Decorator that retries an async function on deadlocks and write conflicts,
+    and on a transaction that ran out of time.
 
     When one is detected, the entire function is re-executed from scratch,
     which naturally creates a fresh transaction on retry. Besides Neo4j's
     deadlock error, it retries whatever the decorated object's
-    ``data_store_provider`` reports as transient.
+    ``data_store_provider`` reports as transient, and, on a budget of its own,
+    what it reports as a transaction timeout.
 
     Waits between attempts follow ``_retry_delay``: about 11.5s in all by default.
+    A timeout is retried only while the run's ``GraphTimeoutBudget`` has a retry
+    left (two per run, shared by every write and attempt): it waits
+    ``_timeout_delay`` first, and the retried attempt's transactions run under
+    ``_RETRY_TRANSACTION_TIMEOUT``. The outermost decorated call outside a run
+    binds a budget of its own, so a conflict rerun never resets it.
 
     Args:
-        max_retries: Maximum number of attempts (default: 6)
+        max_retries: Maximum number of attempts on conflicts (default: 6)
+        timeout_attempts: Maximum number of attempts on timeouts (default: 2);
+            1 for a method that retries its timeouts itself
 
     Usage:
         @retry_on_deadlock()
@@ -189,39 +273,61 @@ def retry_on_deadlock(max_retries: int = _RETRY_ATTEMPTS):
     """
     if max_retries < 1:
         raise ValueError("max_retries must be at least 1")
+    if timeout_attempts < 1:
+        raise ValueError("timeout_attempts must be at least 1")
     def decorator(func):
         @functools.wraps(func)
         async def wrapper(*args, **kwargs):
             logger = logging.getLogger(func.__module__)
-            last_exception = None
-            for attempt in range(max_retries):
-                last_attempt = _ON_LAST_ATTEMPT.set(attempt == max_retries - 1)
-                try:
-                    return await func(*args, **kwargs)
-                except Exception as e:
-                    last_exception = e
-                    retryable = _is_retryable(args[0] if args else None, e)
-
-                    if retryable and attempt < max_retries - 1:
-                        backoff = _retry_delay(attempt)
-                        logger.warning(
-                            f"Deadlock or write conflict in {func.__name__} "
-                            f"(attempt {attempt + 1}/{max_retries}), "
-                            f"retrying in {backoff:.1f}s: {_error_kind(e)}"
-                        )
-                        await asyncio.sleep(backoff)
-                        continue
-                    else:
-                        if retryable:
+            instance = args[0] if args else None
+            own_budget = bind_timeout_budget(GraphTimeoutBudget()) if current_timeout_budget() is None else None
+            # Called inside a block that writes its timed-out writes again: that block retries, from outside the
+            # transaction the timeout ended, so a retry here would only fail in it.
+            outer_retries = _RETRIES_TIMEOUTS.get()
+            timeout_tries = 1 if outer_retries else timeout_attempts
+            attempt = timeouts = 0
+            try:
+                while True:
+                    last_attempt = _ON_LAST_ATTEMPT.set(attempt == max_retries - 1)
+                    retrying = _RETRIES_TIMEOUTS.set(outer_retries or timeouts < timeout_tries - 1)
+                    try:
+                        with retried_transaction_timeout() if timeouts else contextlib.nullcontext():
+                            return await func(*args, **kwargs)
+                    except Exception as e:
+                        if _is_retryable(instance, e):
+                            if attempt < max_retries - 1:
+                                backoff = _retry_delay(attempt)
+                                logger.warning(
+                                    f"Deadlock or write conflict in {func.__name__} "
+                                    f"(attempt {attempt + 1}/{max_retries}), "
+                                    f"retrying in {backoff:.1f}s: {_error_kind(e)}"
+                                )
+                                attempt += 1
+                                await asyncio.sleep(backoff)
+                                continue
                             logger.error(
                                 f"Deadlock or write conflict persists in {func.__name__} "
                                 f"after {max_retries} attempts: {_error_kind(e)}"
                             )
+                        elif timeout_tries > 1 and is_timeout(instance, e):
+                            if timeouts < timeout_tries - 1 and take_timeout_retry():
+                                timeouts += 1
+                                logger.warning(
+                                    f"Graph transaction timed out in {func.__name__} "
+                                    f"(attempt {timeouts}/{timeout_tries}), retrying: {_error_kind(e)}"
+                                )
+                                await wait_out_timeout()
+                                continue
+                            logger.error(
+                                f"Graph transaction timed out in {func.__name__}, no retry left: {_error_kind(e)}"
+                            )
                         raise
-                finally:
-                    _ON_LAST_ATTEMPT.reset(last_attempt)
-
-            raise last_exception
+                    finally:
+                        _RETRIES_TIMEOUTS.reset(retrying)
+                        _ON_LAST_ATTEMPT.reset(last_attempt)
+            finally:
+                if own_budget is not None:
+                    reset_timeout_budget(own_budget)
         return wrapper
     return decorator
 
@@ -494,6 +600,19 @@ class GraphTransactionStore(TransactionStore):
             connector_id, CollectionNames.APPS.value, {}, expected, transaction=self.txn,
         )
 
+    async def set_app_access_limit(self, connector_id: str, access_limit: str | None, permission_model: str) -> None:
+        """Write the connector's ``accessLimit`` (None: no limit) and its ``permissionModel`` in one write, and raise when the app
+        document was not written. Both decide who reads the connector's records, so its structure generation moves in this
+        transaction."""
+        self.structural_connectors.add(connector_id)
+        ensure_written(
+            await self.graph_provider.update_node(
+                connector_id, CollectionNames.APPS.value,
+                {"accessLimit": access_limit, "permissionModel": permission_model}, transaction=self.txn,
+            ),
+            f"the access limit of connector {connector_id}",
+        )
+
     async def batch_update_nodes(self, nodes: list[dict], collection: str) -> bool | None:
         return await self.graph_provider.batch_update_nodes(nodes, collection, transaction=self.txn)
 
@@ -508,9 +627,11 @@ class GraphTransactionStore(TransactionStore):
             key, CollectionNames.RECORDS.value, transaction=self.txn, raise_on_error=raise_on_error
         )
 
-    async def get_app_by_id(self, connector_id: str) -> Optional[AppMetadata]:
+    async def get_app_by_id(self, connector_id: str, *, raise_on_error: bool = False) -> Optional[AppMetadata]:
         """Get app metadata by connector ID."""
-        doc = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value, transaction=self.txn)
+        doc = await self.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=raise_on_error,
+        )
         return AppMetadata.from_db_document(doc) if doc else None
 
     async def get_record_by_external_id(
@@ -588,6 +709,17 @@ class GraphTransactionStore(TransactionStore):
         """Find the Slack burst MessageRecord whose startTs <= ts <= endTs."""
         return await self.graph_provider.find_slack_burst_record_by_ts(
             connector_id, channel_id, ts, transaction=self.txn
+        )
+
+    async def get_slack_message_records_in_span(
+        self,
+        connector_id: str,
+        external_group_id: str,
+        start_ms: int,
+        end_ms: int,
+    ) -> list[Record]:
+        return await self.graph_provider.get_slack_message_records_in_span(
+            connector_id, external_group_id, start_ms, end_ms, transaction=self.txn
         )
 
     async def get_file_record_by_id(self, id: str) -> Optional[FileRecord]:
@@ -692,6 +824,24 @@ class GraphTransactionStore(TransactionStore):
 
     async def remove_unlinked_user_access_to_connector(self, connector_id: str) -> int:
         return await self.graph_provider.remove_unlinked_user_access_to_connector(connector_id, transaction=self.txn)
+
+    async def remove_grants_on_records_owned_by(
+        self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
+    ) -> int:
+        return await self.graph_provider.remove_grants_on_records_owned_by(
+            connector_id, owner_ids, owned_group_ids, transaction=self.txn,
+        )
+
+    async def get_records_owned_by(
+        self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        return await self.graph_provider.get_records_owned_by(connector_id, owner_ids, owned_group_ids, transaction=self.txn)
+
+    async def get_people_by_emails(self, emails: list[str], org_id: str) -> dict[str, list[str]]:
+        return await self.graph_provider.get_people_by_emails(emails, org_id, transaction=self.txn)
+
+    async def get_record_group_grantees(self, connector_id: str, external_group_ids: list[str]) -> dict[str, list[str]]:
+        return await self.graph_provider.get_record_group_grantees(connector_id, external_group_ids, transaction=self.txn)
 
     async def get_user_granted_records(self, connector_id: str, user_id: str) -> list[dict[str, Any]]:
         return await self.graph_provider.get_user_granted_records(connector_id, user_id, transaction=self.txn)
@@ -1023,6 +1173,9 @@ class GraphTransactionStore(TransactionStore):
     def is_transient_error(self, error: BaseException) -> bool:
         return self.graph_provider.is_transient_error(error)
 
+    def is_transaction_timeout(self, error: BaseException) -> bool:
+        return self.graph_provider.is_transaction_timeout(error, explicit=self.explicit)
+
     async def upsert_person_by_source_key(self, person: Person, *, raise_on_error: bool = False) -> str | None:
         key = await self.graph_provider.upsert_person_by_source_key(
             person, transaction=self.txn, raise_on_error=raise_on_error
@@ -1148,7 +1301,7 @@ class GraphTransactionStore(TransactionStore):
             return True
 
         except Exception as e:
-            if self.graph_provider.is_transient_error(e) is True:
+            if self.graph_provider.is_transient_error(e) is True or self.is_transaction_timeout(e) is True:
                 raise  # the transaction is aborted; its owner runs it again
             if isinstance(e, GraphMemoryLimitError):
                 raise  # the transaction is aborted and sending it again fails the same way
@@ -1735,6 +1888,9 @@ class GraphDataStore(DataStoreProvider):
             return self.graph_provider.opens_explicit_transaction(explicit) is True
         return self.graph_provider.is_transient_error(error, explicit=explicit)
 
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        return self.graph_provider.is_transaction_timeout(error, explicit=explicit)
+
     async def compare_and_set_indexing_status(
         self, record_ids: list[str], expected: str, new_status: str
     ) -> list[str]:
@@ -1789,7 +1945,10 @@ class GraphDataStore(DataStoreProvider):
             # each such cancel leaked one of the pool's 100 connections until
             # every query waited out the 60s acquisition timeout -- which
             # produced more record timeouts, more cancels, more leaks.
-            if isinstance(e, Exception) and self.graph_provider.is_write_conflict(e):
+            if isinstance(e, UniqueConstraintViolation):
+                # Whoever opened this decides what it means: a taken handle is retried or answered.
+                self.logger.info("Transaction hit a unique constraint, rolling back")
+            elif isinstance(e, Exception) and self.graph_provider.is_write_conflict(e):
                 self.logger.warning("Transaction hit a write conflict, rolling back: %s", _error_kind(e))
             elif isinstance(e, Exception):
                 self.logger.error(f"❌ Transaction error, rolling back: {str(e)}")
@@ -2142,6 +2301,36 @@ for _name, _of in _CONNECTOR_WRITERS.items():
     _wrap_connector_writer(_name, _of)
 
 
+# writers that name their connector and answer how many edges they removed: a call that removed none changed nothing, so it
+# moves nothing (a connector check runs them every sync)
+_CONNECTOR_WRITERS_WHEN_REMOVED: dict[str, Callable[[dict], str | None]] = {
+    # every grant on the records an owner holds: any of them may be the last on its record
+    "remove_grants_on_records_owned_by": lambda b: b["connector_id"],
+}
+
+
+def _wrap_connector_writer_when_removed(name: str, connector_of: Callable[[dict], str | None]) -> None:
+    original = getattr(GraphTransactionStore, name)
+    signature = inspect.signature(original)
+
+    @functools.wraps(original)
+    async def wrapper(self: GraphTransactionStore, *args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        removed = await original(self, *args, **kwargs)
+        if removed and self.tracked:
+            bound = signature.bind(self, *args, **kwargs)
+            bound.apply_defaults()
+            connector_id = connector_of(dict(bound.arguments))
+            if connector_id:
+                self.structural_connectors.add(str(connector_id))
+        return removed
+
+    setattr(GraphTransactionStore, name, wrapper)
+
+
+for _name, _of in _CONNECTOR_WRITERS_WHEN_REMOVED.items():
+    _wrap_connector_writer_when_removed(_name, _of)
+
+
 # stored key -> what a document without it means
 # Every node field the projector reads (`ScopeProjector` / `StampNode`): the rule, the model, deleted, placeholder; the place comes from edges and
 # from the parent id a connector writes.
@@ -2250,8 +2439,13 @@ _HARMLESS_WRITERS = frozenset({
     "name_default_knowledge_base",
     # an empty write that only locks the app document
     "lock_app_if_unchanged",
+    # writes the app document, and adds its connector to `structural_connectors` itself (it is not a provider method, so
+    # `_CONNECTOR_WRITERS` cannot list it)
+    "set_app_access_limit",
 })
-CLASSIFIED_WRITERS = frozenset(_STRUCTURAL_WRITERS) | frozenset(_CONNECTOR_WRITERS) | _HARMLESS_WRITERS
+CLASSIFIED_WRITERS = (
+    frozenset(_STRUCTURAL_WRITERS) | frozenset(_CONNECTOR_WRITERS) | frozenset(_CONNECTOR_WRITERS_WHEN_REMOVED) | _HARMLESS_WRITERS
+)
 
 
 def _scoped(name: str) -> None:

@@ -172,6 +172,9 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("PUT", "/api/v1/oauth-clients/:appId/token-identity", admin="invalid"),
     AdminRoute("GET", "/api/v1/personal-access-tokens/admin"),
     AdminRoute("DELETE", "/api/v1/personal-access-tokens/admin/:tokenId", admin="invalid"),
+    # Publishing is an admin's; a member is refused before the prompt is looked up.
+    AdminRoute("POST", "/api/v1/prompt-library/:promptId/publish"),
+    AdminRoute("POST", "/api/v1/prompt-library/:promptId/unpublish"),
     AdminRoute("GET", "/api/v1/service-tokens"),
     AdminRoute("POST", "/api/v1/service-tokens", admin="invalid"),
     AdminRoute("GET", "/api/v1/service-tokens/scopes"),
@@ -328,6 +331,8 @@ PYTHON_BEHIND_NODE_ADMIN = frozenset({
     "connectors_main.py::vector_db_memory_check",
 })
 
+_AGENT_CREDENTIALS = "admin-only where agent credentials are (an edition setting); otherwise any editor of the agent"
+
 # Python handlers that ask whether the caller is an admin but let members
 # through for some inputs, so there is no single "member is refused" request.
 # helper/admin_route_conditional_table.py holds the live cases for each one.
@@ -376,6 +381,14 @@ PYTHON_CONDITIONAL_ADMIN = {
     "api/routes/toolsets.py::update_toolset_instance": "a personal toolset is its owner's",
     "api/routes/toolsets.py::delete_toolset_instance": "a personal toolset is its owner's",
     "api/routes/toolsets.py::update_toolset_tool_rules": "a personal toolset's rules are its owner's",
+    # A service account agent's own credentials answer for everyone who uses the agent. Where the edition
+    # says so (`agent_credentials_admin_only`), only an org admin sets them; otherwise any editor of it does.
+    "api/routes/toolsets.py::authenticate_agent_toolset": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::get_agent_toolset_oauth_url": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::handle_toolset_oauth_callback": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::reauthenticate_agent_toolset": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::remove_agent_toolset_credentials": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::update_agent_toolset_credentials": _AGENT_CREDENTIALS,
     # Record reads: the caller's own access to the record decides, admin or not.
     # The admin flag only reaches the connector loader, which refuses nobody on it.
     "connectors/api/router.py::download_file": "signed link and record permission",
@@ -487,6 +500,9 @@ SWITCHED_OFF: tuple[SwitchedOff, ...] = (
                 "the agent harness is off on this stack"),
     SwitchedOff(_HARNESS, 404, HARNESS_OFF_FOR_ORG,
                 "the agent harness is off for the test org"),
+    # prompt_library/utils/prompt-library-feature.ts: off until an admin turns on its Labs flag.
+    SwitchedOff("/api/v1/prompt-library", 403, "The prompt library is turned off",
+                "the prompt library is off for the test org"),
 )
 
 # Rows a downstream build adds (helper/suite_extensions.py). Last, so the
