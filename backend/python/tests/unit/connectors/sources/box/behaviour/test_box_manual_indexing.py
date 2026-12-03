@@ -1,9 +1,12 @@
-"""Box's indexing switches as a sync applies them: Enable Manual Indexing (as every connector offers it) and Index Items
-Shared With Me. There is no switch for what a user shares: their own content stays in their drive's group. A record a switch keeps out is stored AUTO_INDEX_OFF, so "Manual index"
-can index it later; every other record is sent for indexing as usual.
+"""Box's one indexing switch as a sync applies it: Enable Manual Indexing, as every connector offers it. A record it keeps
+out is stored AUTO_INDEX_OFF, so "Manual index" can index it later; otherwise every record is sent for indexing.
 
-alice and dan sync. alice owns Docs (shared with bob), notes.txt, and link.txt (shared by link). eve,
-who has no PipesHub account and is not walked, owns Eve's (shared with alice, so shared with her)."""
+There is no switch for shared items: each item is stored once, as its owner's, and everyone who sees it gets access to
+that record, so "shared by me" or "shared with me" would depend on who looks. Values saved for the old switches are
+ignored.
+
+alice and dan sync. alice owns Docs (shared with bob), notes.txt, and link.txt (shared by link). eve, who has no
+PipesHub account and is not walked, owns Eve's (shared with alice)."""
 
 from __future__ import annotations
 
@@ -76,36 +79,20 @@ async def test_manual_indexing_off_indexes_as_if_unset(box_api, db, checkpoints)
     assert OFF not in status.values()
 
 
-def test_box_offers_no_switch_for_what_a_user_shares() -> None:
+def test_box_offers_only_enable_manual_indexing() -> None:
     fields = BoxConnector._connector_metadata["config"]["filters"]["indexing"]["schema"]["fields"]
-    assert [f["name"] for f in fields] == ["enable_manual_sync", "shared_with_me"]
+    assert [f["name"] for f in fields] == ["enable_manual_sync"]
 
 
-async def test_a_shared_by_me_value_saved_before_is_ignored(box_api, db, checkpoints) -> None:
-    status = await synced(box_api, db, checkpoints, shared=False)
-
-    assert status[LINKED] != OFF and status[DOCS] != OFF
-    assert OFF not in status.values()
-
-
-async def test_shared_with_me_off_holds_back_only_what_others_shared(box_api, db, checkpoints) -> None:
-    status = await synced(box_api, db, checkpoints, shared_with_me=False)
-
-    assert status[EVES] == OFF
-    assert status[NOTES] != OFF and status[DOCS] != OFF
-
-
-@pytest.mark.parametrize("values", [{"shared_with_me": True}, {}])
-async def test_switches_on_hold_nothing_back(values: dict[str, bool], box_api, db, checkpoints) -> None:
+@pytest.mark.parametrize("values", [{"shared": False}, {"shared_with_me": False}, {"shared": False, "shared_with_me": False}])
+async def test_values_saved_for_the_old_sharing_switches_are_ignored(values: dict[str, bool], box_api, db, checkpoints) -> None:
     status = await synced(box_api, db, checkpoints, **values)
 
+    assert status[LINKED] != OFF and status[DOCS] != OFF and status[EVES] != OFF
     assert OFF not in status.values()
 
 
-@pytest.mark.parametrize("values", [
-    {"enable_manual_sync": True}, {"shared_with_me": False},
-    {"enable_manual_sync": True, "shared_with_me": False},
-])
+@pytest.mark.parametrize("values", [{"enable_manual_sync": True}, {"enable_manual_sync": True, "shared_with_me": False}])
 async def test_manual_index_indexes_what_a_switch_held_back(values: dict[str, bool], box_api, db, checkpoints) -> None:
     """"Manual index" reindexes the AUTO_INDEX_OFF records: the reindex re-reads each one at the source and writes it
     again, and the switch that held it back on the sync does not hold it back again."""
