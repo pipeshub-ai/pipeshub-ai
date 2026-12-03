@@ -14,6 +14,7 @@ import pytest
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import snapshot_walk, store
 from app.connectors.sources.local_repo.connector import LocalRepoConnector
+from tests.support.eventually import until
 from tests.support.read_while_held import returns_while_held
 from tests.unit.connectors.sources.local_folder.harness import FilterCollection, mod
 from tests.unit.connectors.sources.local_repo.test_connector import (
@@ -650,28 +651,29 @@ async def test_a_stream_cancelled_while_its_object_is_being_opened_does_not_leak
     c, graph = connector()
     await c.run_sync()
     before = len(os.listdir("/proc/self/fd"))
-    entered, go = threading.Event(), threading.Event()
     real = c._open_for_reading
+    attempt: dict[str, threading.Event] = {}
 
     def slow(rel):
-        entered.set()
-        assert go.wait(20)
-        return real(rel)
+        mine = dict(attempt)  # this attempt's events
+        mine["entered"].set()
+        assert mine["go"].wait(20)
+        try:
+            return real(rel)
+        finally:
+            mine["finished"].set()  # the descriptor is open (or the open failed): what is left is the cleanup
 
     monkeypatch.setattr(c, "_open_for_reading", slow)
     for _ in range(3):
-        entered.clear()
+        attempt.update(entered=threading.Event(), go=threading.Event(), finished=threading.Event())
         task = asyncio.create_task(c.stream_record(graph.records["a.py"]))
-        await asyncio.to_thread(entered.wait, 20)  # the worker thread is inside the open
+        assert await asyncio.to_thread(attempt["entered"].wait, 20)  # the worker thread is inside the open
         task.cancel()
-        go.set()
+        attempt["go"].set()
         with pytest.raises(asyncio.CancelledError):
             await task
-        go.clear()
-    for _ in range(100):  # the worker threads finish, and the callbacks close what they opened
-        if len(os.listdir("/proc/self/fd")) <= before and not getattr(c, "_opened", {}):
-            break
-        await asyncio.sleep(0.02)
+        assert await asyncio.to_thread(attempt["finished"].wait, 20)  # this attempt's worker is done before the next starts
+        assert await until(lambda: len(os.listdir("/proc/self/fd")) <= before and not getattr(c, "_opened", {}))  # and so is its cleanup
     assert len(os.listdir("/proc/self/fd")) <= before and not getattr(c, "_opened", {})
 
 
