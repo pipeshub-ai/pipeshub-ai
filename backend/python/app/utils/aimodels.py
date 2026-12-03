@@ -520,6 +520,10 @@ class CredentialsRequiredError(ValueError):
     """The admin has to enter credentials; the message is safe to show them."""
 
 
+class ModelSettingsError(ValueError):
+    """A model's settings are missing a field or hold one that is not valid; the message is safe to show the admin."""
+
+
 def _create_bedrock_client(
     configuration: Mapping[str, Any], *, allow_ambient: bool, service_name: str = "bedrock-runtime",
     sdk_retries: int | None = None,
@@ -559,6 +563,13 @@ def _create_bedrock_client(
     return session.client(service_name, config=_bedrock_client_config(sdk_retries))
 
 
+_EMBEDDING_MODEL_NAME_MISSING = "Enter the embedding model's name, then try again."
+_VERTEX_KEY_FILE_INVALID = (
+    "The Vertex AI service account JSON isn't a valid service account key. "
+    "Upload the JSON key file downloaded from Google Cloud, then try again."
+)
+
+
 def _create_vertex_credentials(service_account_json: str) -> Any:
     """Build GCP credentials from a service-account JSON string (from UI config).
 
@@ -569,14 +580,23 @@ def _create_vertex_credentials(service_account_json: str) -> Any:
 
     from google.oauth2 import service_account
 
-    info = json.loads(service_account_json)
+    try:
+        info = json.loads(service_account_json)
+    except ValueError as e:
+        raise ModelSettingsError(_VERTEX_KEY_FILE_INVALID) from e
+    # A key file is a JSON object; `null`, a list or a string would fail inside google-auth with an AttributeError.
+    if not isinstance(info, dict):
+        raise ModelSettingsError(_VERTEX_KEY_FILE_INVALID)
     # google-auth sends the signed token request to the key file's own token_uri.
-    if isinstance(info, dict):
-        require_allowed_endpoint(info.get("token_uri"))
-    return service_account.Credentials.from_service_account_info(
-        info,
-        scopes=["https://www.googleapis.com/auth/cloud-platform"],
-    )
+    require_allowed_endpoint(info.get("token_uri"))
+    try:
+        return service_account.Credentials.from_service_account_info(
+            info,
+            scopes=["https://www.googleapis.com/auth/cloud-platform"],
+        )
+    except (ValueError, KeyError, TypeError) as e:
+        # google-auth's own text quotes the missing field names; the admin only needs to know the file is not a key.
+        raise ModelSettingsError(_VERTEX_KEY_FILE_INVALID) from e
 
 
 _VERTEX_LOCATION = re.compile(r"[a-z0-9-]+")
@@ -832,6 +852,10 @@ def _get_embedding_model_impl(
     configuration = config['configuration']
     require_allowed_endpoint(configuration.get("endpoint"))
     is_default = config.get("isDefault")
+    if model_name is None and not iter_model_names(configuration):
+        # A saved or submitted config with no model name is the admin's to fix; the no-config default is
+        # `get_default_embedding_model`, which never comes here.
+        raise ModelSettingsError(_EMBEDDING_MODEL_NAME_MISSING)
     model_name = select_model_name(
         configuration,
         model_name,
@@ -1080,13 +1104,13 @@ def _get_embedding_model_impl(
 
         sa_json = configuration.get("serviceAccountJson")
         if not sa_json:
-            raise ValueError(
+            raise ModelSettingsError(
                 "Vertex AI requires a service account JSON. "
                 "Please upload a valid service account JSON key file."
             )
         project = configuration.get("project")
         if not project:
-            raise ValueError(
+            raise ModelSettingsError(
                 "Vertex AI requires a GCP Project ID. "
                 "Please provide the Google Cloud project that hosts Vertex AI."
             )
@@ -1100,7 +1124,7 @@ def _get_embedding_model_impl(
         _set_embedding_dimensions_kwarg(vertex_emb_kwargs, dimensions, key="output_dimensionality")
         return GoogleGenerativeAIEmbeddings(**vertex_emb_kwargs)
 
-    raise ValueError(f"Unsupported embedding config type: {provider}")
+    raise ModelSettingsError("PipesHub doesn't support this embedding provider. Choose another provider, then try again.")
 
 # Bedrock/Anthropic snapshot suffixes (e.g. 20250219) are not x.y minors.
 _CLAUDE_SNAPSHOT_DATE_MIN = 100
@@ -2626,13 +2650,13 @@ def _get_generator_model_impl(
 
         sa_json = configuration.get("serviceAccountJson")
         if not sa_json:
-            raise ValueError(
+            raise ModelSettingsError(
                 "Vertex AI requires a service account JSON. "
                 "Please upload a valid service account JSON key file."
             )
         project = configuration.get("project")
         if not project:
-            raise ValueError(
+            raise ModelSettingsError(
                 "Vertex AI requires a GCP Project ID. "
                 "Please provide the Google Cloud project that hosts Vertex AI."
             )
@@ -3577,6 +3601,35 @@ def get_tts_model(
 # ---------------------------------------------------------------------------
 
 
+# What a speech-to-text provider's 4xx means for the person who recorded: a key it rejected is the admin's to fix,
+# a request it could not read is the recording's fault.
+_STT_KEY_REJECTED_STATUSES = frozenset({401, 403})
+_STT_AUDIO_UNREADABLE_STATUSES = frozenset({400, 413, 415, 422})
+
+
+def stt_refusal_reason(status: int | None) -> str | None:
+    """``"key_rejected"`` or ``"audio_unreadable"`` for a speech-to-text provider's HTTP status, else ``None``."""
+    if status in _STT_KEY_REJECTED_STATUSES:
+        return "key_rejected"
+    if status in _STT_AUDIO_UNREADABLE_STATUSES:
+        return "audio_unreadable"
+    return None
+
+
+class SpeechToTextError(RuntimeError):
+    """A transcription the provider answered with an HTTP error, or audio that could not be decoded.
+
+    ``status_code`` is the provider's status when it answered. ``reason`` is ``"key_rejected"``,
+    ``"audio_unreadable"`` or ``None`` (any other failure). The message is for the log only: it may
+    quote the provider.
+    """
+
+    def __init__(self, message: str, *, status_code: int | None = None, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.reason = reason if reason is not None else stt_refusal_reason(status_code)
+
+
 class STTAdapter:
     """Thin wrapper around an STT provider SDK that returns a transcript."""
 
@@ -3791,9 +3844,10 @@ async def _transcode_to_wispr_wav(audio: bytes) -> bytes:
     stdout, stderr = await process.communicate(input=audio)
     if process.returncode != 0:
         err_msg = (stderr or b"").decode("utf-8", errors="replace").strip()
-        raise RuntimeError(
+        raise SpeechToTextError(
             f"ffmpeg failed to transcode audio for Wispr Flow (exit {process.returncode}): "
-            f"{err_msg or 'no stderr output'}"
+            f"{err_msg or 'no stderr output'}",
+            reason="audio_unreadable",
         )
     if not stdout:
         raise RuntimeError(
@@ -3875,9 +3929,10 @@ class _WisprFlowSTTAdapter(STTAdapter):
                 response.status_code,
                 response.text[:500],
             )
-            raise RuntimeError(
+            raise SpeechToTextError(
                 f"Wispr Flow transcription failed (upstream {response.status_code})"
-                + (f": {snippet}" if snippet else "")
+                + (f": {snippet}" if snippet else ""),
+                status_code=response.status_code,
             )
 
         try:
@@ -3942,6 +3997,11 @@ def _gemini_stt_mime(mime: str, filename: str | None = None) -> str:
         # Typical MediaRecorder default when the pipeline drops audio/*
         return "audio/webm"
     return _GEMINI_STT_MIME_MAP.get(normalized, normalized or "audio/mp3")
+
+
+def _gemini_key_invalid(status: int, message: str) -> bool:
+    """Gemini answers a wrong API key with 400 INVALID_ARGUMENT, which would otherwise read as unreadable audio."""
+    return status == 400 and "api key not valid" in message.lower()
 
 
 class _GeminiSTTAdapter(STTAdapter):
@@ -4016,9 +4076,11 @@ class _GeminiSTTAdapter(STTAdapter):
                 response.status_code,
                 response.text[:500],
             )
-            raise RuntimeError(
+            raise SpeechToTextError(
                 f"Gemini STT transcription failed (upstream {response.status_code})"
-                + (f": {snippet}" if snippet else "")
+                + (f": {snippet}" if snippet else ""),
+                status_code=response.status_code,
+                reason="key_rejected" if _gemini_key_invalid(response.status_code, snippet) else None,
             )
 
         try:
@@ -4149,9 +4211,10 @@ class _OpenRouterSTTAdapter(STTAdapter):
                 response.status_code,
                 response.text[:500],
             )
-            raise RuntimeError(
+            raise SpeechToTextError(
                 f"OpenRouter STT transcription failed (upstream {response.status_code})"
-                + (f": {snippet}" if snippet else "")
+                + (f": {snippet}" if snippet else ""),
+                status_code=response.status_code,
             )
 
         try:

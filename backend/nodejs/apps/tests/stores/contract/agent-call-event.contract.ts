@@ -99,6 +99,19 @@ export function describeAgentCallContract(fx: AgentCallFixture): void {
     expect(await ids({ from: new Date(Date.now() - 60_000), to: new Date(Date.now() + 60_000) })).to.have.length(3);
   });
 
+  it("deleteForUser removes one person's calls in their org only", async () => {
+    const org = fx.newId(), other = fx.newId();
+    const mine = call(org), theirs = call(org);
+    await repo.record(mine);
+    await repo.record({ ...mine, method: 'GET', statusCode: 200, rollup: true });
+    await repo.record(theirs);
+    await repo.record({ ...call(other), userId: mine.userId });
+    expect(await repo.deleteForUser(org, mine.userId)).to.equal(2);
+    expect((await repo.list(org, {}, 10)).map((r) => r.userId)).to.deep.equal([theirs.userId]);
+    expect(await repo.list(other, {}, 10)).to.have.length(1);
+    expect(await repo.deleteForUser(org, mine.userId)).to.equal(0);
+  });
+
   it('pages newest first with a (createdAt, id) cursor and no row twice', async () => {
     const org = fx.newId(), tokens: string[] = [];
     for (let i = 0; i < 5; i++) {
