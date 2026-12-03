@@ -147,6 +147,26 @@ async def _bump_epochs(keys: Callable[[ModuleType], list[str]]) -> None:
         _logger.warning("permission epoch bump failed: %s", type(e).__name__)
 
 
+async def _retire_connector_epoch(connector_id: str, org_id: str) -> None:
+    """As :func:`_bump_epochs` for one connector's epoch, which then expires (``epochs.RETIRED_TTL_S``). Never raises."""
+    counters = _epochs["counters"]
+    if counters is None:
+        return
+    from app.services.permissions import epochs
+
+    try:
+        key = epochs.connector_epoch_key(org_id, connector_id)
+    except ValueError:
+        _epoch_failures["count"] += 1
+        _logger.warning("permission epoch not moved: the event names no usable organisation or id")
+        return
+    try:
+        await counters.retire([key], epochs.RETIRED_TTL_S)
+    except Exception as e:
+        _epoch_failures["count"] += 1
+        _logger.warning("permission epoch bump failed: %s", type(e).__name__)
+
+
 async def notify_connector_sync_completed(connector_id: str, org_id: str | None = None) -> None:
     """A connector finished syncing: its record set may have changed."""
     await _bump_acl_version(org_id)
@@ -187,7 +207,8 @@ async def notify_connector_slice_committed(connector_ids: Iterable[str | None], 
 
 
 async def notify_connector_deleted(connector_id: str, org_id: str) -> None:
-    """A connector's graph rows are gone: its cache entries and its epoch go too."""
+    """A connector's graph rows are gone: its cache entries and its epochs go too (its permission epoch moves once more, then expires)."""
+    await _retire_connector_epoch(connector_id, org_id)
     invalidator = _state["invalidator"]
     if invalidator is None:
         return

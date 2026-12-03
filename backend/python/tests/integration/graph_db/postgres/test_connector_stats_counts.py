@@ -420,3 +420,14 @@ async def test_a_pass_whose_drain_finds_the_org_held_counts_no_app(w: World, pg_
     await settle(w, pg_db)
     for app in (APP, KB_APP):
         assert await kept(w, app) == await walk(w, app), app
+
+
+async def test_a_deleted_connector_leaves_no_counts_and_no_mark(w: World, pg_db) -> None:
+    await world(w, pg_db)
+    await settle(w, pg_db)
+    app_rows = "SELECT (SELECT count(*) FROM graph.stats_counts WHERE org_id = $1 AND app_id = $2) + (SELECT count(*) FROM graph.stats_apps WHERE org_id = $1 AND app_id = $2)"
+    assert await pg_db.run(lambda tx: tx.fetchval(app_rows, w.org, KB_APP)) > 1
+    assert (await w.p.delete_connector_instance(KB_APP, w.org))["success"] is True
+    await settle(w, pg_db)
+    assert await pg_db.run(lambda tx: tx.fetchval(app_rows, w.org, KB_APP)) == 0
+    assert await kept(w, APP) == await walk(w, APP)          # the other connector still counts as the walk does
