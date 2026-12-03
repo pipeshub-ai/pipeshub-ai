@@ -127,9 +127,11 @@ def value_problems(sync_values: Mapping[str, Any]) -> list[str]:
     entry = sync_values.get(CREATED_BY_FILTER)
     raw = entry.get("value") if isinstance(entry, dict) else None
     items = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
+    # The form saves a picked person as {id, label}; the sync reads its id (FilterCollection), so the id is checked.
+    saved = [value["id"] if isinstance(value, dict) and "id" in value else value for value in items]
     return [
         f"Created by: entry {n} is not an Entra user object ID, a sign-in name or an email."
-        for n, value in enumerate(items, start=1)
+        for n, value in enumerate(saved, start=1)
         if not (isinstance(value, str) and not value.strip()) and creator_value(value) is None
     ]
 

@@ -292,3 +292,37 @@ class TestSystemAccount:
         system = user(name="System Account", **carries)
         assert creator_keys(system) == ()
         assert scope(ANA, "ana@contoso.com", operator="not_in").located(USERS).outcome(item(system)) is ScopeOutcome.KEEP
+
+
+class TestPickedEntries:
+    """The form saves a person picked from the list as {id, label}; the id is what is checked and matched."""
+
+    OBJECT_ID = "5f0b2c1e-9a3d-4e7f-8b6a-1c2d3e4f5a6b"
+
+    def test_a_picked_person_passes_the_save_check(self) -> None:
+        values = {"created_by": {"operator": "in", "type": "list", "value": [{"id": self.OBJECT_ID, "label": "Ann"}]}}
+        assert value_problems(values) == []
+
+    def test_a_picked_entry_with_a_bad_id_is_refused_by_position(self) -> None:
+        values = {"created_by": {"operator": "in", "type": "list", "value": ["ann@acme.test", {"id": "nope", "label": "x"}]}}
+        assert value_problems(values) == ["Created by: entry 2 is not an Entra user object ID, a sign-in name or an email."]
+
+    def test_a_picked_person_is_matched_by_its_id(self) -> None:
+        filters = FilterCollection.from_dict(
+            {"created_by": {"operator": "in", "type": "list", "value": [{"id": self.OBJECT_ID, "label": "Ann"}]}}
+        )
+        assert CreatedByScope.from_filters(filters).chosen == frozenset({f"id:{self.OBJECT_ID}"})
+
+    def test_the_created_by_field_is_a_picker(self) -> None:
+        from app.connectors.core.registry.filters import OptionSourceType
+        from app.connectors.sources.microsoft.sharepoint_online.connector import (
+            SharePointConnector,
+        )
+
+        filters = SharePointConnector._connector_metadata["config"]["filters"]
+        fields = [
+            f for section in filters.values() if isinstance(section, dict)
+            for f in section.get("schema", {}).get("fields", []) if f.get("name") == "created_by"
+        ]
+        assert len(fields) == 1
+        assert fields[0]["optionSourceType"] == OptionSourceType.DYNAMIC.value
