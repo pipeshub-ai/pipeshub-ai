@@ -23,11 +23,11 @@ from app.utils.sql_limits import (
     truncation_note,
 )
 from app.utils.logger import create_logger
+from app.utils.sql_limited_run import CallsRefused, RelationsRefused, TablesUnqualified
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
     from app.modules.transformers.blob_storage import BlobStorage
-    from app.sources.client.postgres.postgres import PostgreSQLClient
 
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.address_policy import connector_public_only
@@ -370,12 +370,37 @@ def _results_to_markdown(columns: List[str], rows: List[tuple]) -> str:
     return result
 
 
+async def _run_limited(client: Any, query: str, source_type: str) -> tuple[list[str], list[Any]]:  # noqa: ANN401
+    """Run ``query`` on a connector that limits tables: the tables it reads are locked and checked in its own
+    transaction first (``app.utils.sql_limited_run``). A query whose tables cannot be resolved is refused."""
+    from app.utils.sql_limited_run import run_limited_mariadb, run_limited_postgres
+    from app.utils.sql_tables import query_relations
+
+    relations = query_relations(query, source_type)
+    if relations is None:
+        raise RelationsRefused
+    runner = run_limited_postgres if source_type == "postgres" else run_limited_mariadb
+    return await runner(client, query, relations, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=SQL_MAX_ROWS + 1)
+
+
 def _limited_failure(label: str, error: BaseException, source_type: str) -> Dict[str, Any]:
     """The answer to a failed query on a connector that limits tables: the error class is logged, not its text, and the
     person is shown a fixed text of ours for that class, never the database's text."""
-    from app.utils.sql_call_check import GENERIC_ERROR, safe_error_text
+    from app.utils.sql_call_check import (
+        CALLS_REFUSED,
+        GENERIC_ERROR,
+        OBJECTS_REFUSED,
+        UNQUALIFIED_TABLES,
+        safe_error_text,
+    )
 
     logger.error("%s query execution failed: %s", label, type(error).__name__)
+    if isinstance(error, RelationsRefused):
+        return {"ok": False, "error": OBJECTS_REFUSED}
+    if isinstance(error, TablesUnqualified):
+        return {"ok": False, "error": UNQUALIFIED_TABLES}
+    if isinstance(error, CallsRefused):
+        return {"ok": False, "error": CALLS_REFUSED}
     safe = safe_error_text(error, source_type)
     return {"ok": False, "error": f"{label} query failed: {safe}" if safe else GENERIC_ERROR}
 
@@ -431,18 +456,14 @@ async def _execute_postgres_query(
                 "🔍 [_execute_postgres_query] Multi-statement query detected; "
                 "executing only the final statement"
             )
-        limits: dict[str, Any] = {}
-        if limited:
-            from app.utils.sql_call_check import POSTGRES_PRECHECK, POSTGRES_SEARCH_PATH
-
-            # Names the text leaves without a schema resolve from pg_catalog only; the tables carry their schema.
-            limits = {"precheck": POSTGRES_PRECHECK, "search_path": POSTGRES_SEARCH_PATH}
         await client.connect()
         try:
-            columns, rows = await client.execute_query_raw(
-                query_to_execute, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=SQL_MAX_ROWS + 1,
-                **limits,
-            )
+            if limited:
+                columns, rows = await _run_limited(client, query_to_execute, "postgres")
+            else:
+                columns, rows = await client.execute_query_raw(
+                    query_to_execute, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=SQL_MAX_ROWS + 1,
+                )
         finally:
             await client.close()
 
@@ -466,13 +487,6 @@ async def _execute_postgres_query(
         return result
             
     except Exception as e:
-        from app.sources.client.postgres.postgres import PrecheckRefused
-
-        if isinstance(e, PrecheckRefused):
-            from app.utils.sql_call_check import CALLS_REFUSED
-
-            logger.warning("[_execute_postgres_query] Query refused by the call check for connector=%s", connector_instance_id)
-            return {"ok": False, "error": CALLS_REFUSED}
         if limited:
             return _limited_failure("PostgreSQL", e, "postgres")
         logger.error(f"PostgreSQL query execution failed: {e}", exc_info=True)
@@ -591,10 +605,12 @@ async def _execute_mariadb_query(
         logger.info(f"🔍 [_execute_mariadb_query] Executing query: {query}")
 
         async with client:
-            columns, rows = await client.execute_query_raw(
-                query, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=SQL_MAX_ROWS + 1,
-                **({"quiet_errors": True} if limited else {}),
-            )
+            if limited:
+                columns, rows = await _run_limited(client, query, "mariadb")
+            else:
+                columns, rows = await client.execute_query_raw(
+                    query, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=SQL_MAX_ROWS + 1,
+                )
 
         logger.info(
             f"🔍 [_execute_mariadb_query] Query returned {len(columns)} columns, {len(rows)} rows"

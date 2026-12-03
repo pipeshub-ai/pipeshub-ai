@@ -21,8 +21,9 @@ from __future__ import annotations
 from app.utils.sql_tables import QueryCalls, called_names
 
 __all__ = [
-    "CALLS_REFUSED", "GENERIC_ERROR", "POSTGRES_CAST_CHECK", "POSTGRES_PRECHECK", "POSTGRES_SEARCH_PATH",
-    "UNQUALIFIED_TABLES", "refused_calls", "safe_error_text",
+    "CALLS_REFUSED", "GENERIC_ERROR", "MARIADB_RELATION_CHECK", "MARIADB_TABLE_ENGINES", "OBJECTS_REFUSED",
+    "POSTGRES_CAST_CHECK", "POSTGRES_RELATION_CHECK", "POSTGRES_SEARCH_PATH", "UNQUALIFIED_TABLES", "refused_calls",
+    "safe_error_text",
 ]
 
 CALLS_REFUSED = "The query was not run: it calls a function or operator that is not one of the database's own."
@@ -140,7 +141,51 @@ POSTGRES_CAST_CHECK = (
     ")"
 )
 POSTGRES_SEARCH_PATH = "pg_catalog, pg_temp"
-POSTGRES_PRECHECK: tuple[str, tuple[()]] = (POSTGRES_CAST_CHECK, ())
+OBJECTS_REFUSED = (
+    "The query was not run: it reads a view, or a table with row-level security or with a column of a custom type. "
+    "Only plain tables can be read on this connector."
+)
+
+# What a limited PostgreSQL query may read, checked in the query's own transaction after each referenced relation is
+# locked (``LOCK TABLE ... IN ACCESS SHARE MODE`` runs no code of the relation and keeps it from being replaced until the
+# transaction ends). ``$1`` and ``$2`` are the schemas and names, exactly as the server spells them. Answers true to
+# refuse: a relation that is not found, is not a plain or partitioned table, has row-level security on it (a policy
+# runs expressions of its own), has a live column whose type is not in ``pg_catalog`` (the type's functions, casts and
+# domain checks are then another role's code), or has such a child (inheritance or partition), whatever its depth.
+POSTGRES_RELATION_CHECK = """
+WITH RECURSIVE wanted AS (
+    SELECT a.s, b.r FROM pg_catalog.unnest($1::pg_catalog.text[]) WITH ORDINALITY AS a(s, i)
+    JOIN pg_catalog.unnest($2::pg_catalog.text[]) WITH ORDINALITY AS b(r, j) ON a.i = b.j
+), found AS (
+    SELECT c.oid FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    JOIN wanted w ON w.s = n.nspname AND w.r = c.relname
+), tree(oid) AS (
+    SELECT oid FROM found
+    UNION
+    SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN tree t ON i.inhparent = t.oid
+)
+SELECT (SELECT pg_catalog.count(*) FROM found) <> (SELECT pg_catalog.count(*) FROM wanted)
+    OR EXISTS (
+        SELECT 1 FROM tree t JOIN pg_catalog.pg_class c ON c.oid = t.oid
+        WHERE c.relkind NOT IN ('r', 'p') OR c.relrowsecurity OR c.relforcerowsecurity
+            OR EXISTS (
+                SELECT 1 FROM pg_catalog.pg_attribute a
+                JOIN pg_catalog.pg_type ty ON ty.oid = a.atttypid
+                JOIN pg_catalog.pg_namespace tn ON tn.oid = ty.typnamespace
+                WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped AND tn.nspname <> 'pg_catalog'
+            )
+    )
+"""
+
+# MariaDB: the metadata lock on each referenced table is taken by a statement that reads no row (``WHERE 0`` stops
+# before any row, view definition or function is evaluated) in the query's own transaction, and is kept until it ends;
+# only then is the kind of each table read. Only base tables of these engines are read: another engine (CONNECT,
+# FEDERATED, SPIDER...) reads from somewhere else.
+MARIADB_TABLE_ENGINES = frozenset({"innodb", "myisam", "aria", "memory"})
+MARIADB_RELATION_CHECK = (
+    "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"
+)
 UNQUALIFIED_TABLES = "Write each table with its schema, for example schema.table."
 
 

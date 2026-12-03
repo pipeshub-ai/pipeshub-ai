@@ -35,8 +35,8 @@ _ALLOWED_FUNCTION_NODES = (
     "Count", "Sum", "Avg", "Min", "Max", "Stddev", "StddevPop", "StddevSamp", "Variance", "VariancePop",
     "ArrayAgg", "GroupConcat", "LogicalAnd", "LogicalOr", "PercentileCont", "PercentileDisc", "RowNumber", "Rank",
     "DenseRank", "Ntile", "Lag", "Lead", "FirstValue", "LastValue", "NthValue",
-    # conditionals and casts
-    "Case", "If", "Coalesce", "Nullif", "Nvl2", "Greatest", "Least", "Cast", "TryCast", "Exists",
+    # conditionals, boolean connectives and casts
+    "And", "Or", "Case", "If", "Coalesce", "Nullif", "Nvl2", "Greatest", "Least", "Cast", "TryCast", "Exists",
     # text
     "Lower", "Upper", "Length", "Trim", "Substring", "Concat", "ConcatWs", "Replace", "Left", "Right", "Initcap",
     "Pad", "Reverse", "Ascii", "Chr", "StrPosition", "SplitPart", "RegexpLike", "RegexpReplace", "MD5", "ToChar",
@@ -323,7 +323,7 @@ def called_names(query: str, source_type: str) -> QueryCalls | None:
     return QueryCalls(frozenset(names), frozenset(spaced), frozenset(quoted))
 
 
-def parse_query_tables(query: str, source_type: str) -> ParsedQuery | None:
+def _parse_query_tables(query: str, source_type: str) -> ParsedQuery | None:
     """The tables and table-reading functions of ``query``, or ``None`` when it cannot be resolved (a text the
     databases and the parser could read differently counts as not resolved: see ``lexes_unambiguously``)."""
     import sqlglot
@@ -362,7 +362,12 @@ def parse_query_tables(query: str, source_type: str) -> ParsedQuery | None:
                 functions.append(f"{catalog_name + '.' if catalog_name else ''}{schema_name or ''}.{this.name}")
             if schema is None and catalog is None and _identifier_key(this, source_type) in _visible_ctes(table, source_type):
                 continue  # a name of a ``WITH`` query in scope, by the database's own rules for names
-            tables.append(TableName(name=this.name, schema=schema_name, catalog=catalog_name))
+            tables.append(TableName(
+                name=this.name, schema=schema_name, catalog=catalog_name,
+                name_quoted=bool(this.args.get("quoted")),
+                schema_quoted=bool(schema is not None and schema.args.get("quoted")),
+                catalog_quoted=bool(catalog is not None and catalog.args.get("quoted")),
+            ))
         # Row sources that are not ``Table`` nodes: Snowflake's ``TABLE(...)`` reads its argument as a relation
         # (a table name, ``RESULT_SCAN``, ``INFORMATION_SCHEMA.QUERY_HISTORY()``), so only a plain table function
         # may sit inside it.
@@ -371,10 +376,22 @@ def parse_query_tables(query: str, source_type: str) -> ParsedQuery | None:
             refused = _refused_function(function, source_type)
             if refused:
                 functions.append(refused)
+        # A bare name that is the name or alias of a table of the query is, when it is no column, the table's whole row
+        # (``m::text``, ``row_to_json(m)``): a cast on the table's row type is code of whoever owns the table, and it can
+        # be created at any moment, so no check made before the query can vouch for it.
+        row_names = {
+            key for t in tree.find_all(exp.Table)
+            for key in (_identifier_key(t.args.get("alias").this if t.args.get("alias") else t.this, source_type),)
+            if key is not None
+        }
+        for column in tree.find_all(exp.Column):
+            if column.args.get("table") is None and _identifier_key(column.this, source_type) in row_names:
+                functions.append("whole-row reference")
+                break
     return ParsedQuery(tables=tuple(dict.fromkeys(tables)), functions=tuple(dict.fromkeys(functions)))
 
 
-def unqualified_table_spans(query: str, source_type: str) -> list[tuple[TableName, int]] | None:
+def _unqualified_table_spans(query: str, source_type: str) -> list[tuple[TableName, int]] | None:
     """Every table ``query`` names without a schema (a ``WITH`` query in scope is not a table), with the offset in
     ``query`` where its name starts, or ``None`` when the text cannot be read or an offset cannot be trusted. A caller
     that must write the schema in front of each such name inserts text at those offsets and changes nothing else."""
@@ -407,5 +424,42 @@ def unqualified_table_spans(query: str, source_type: str) -> list[tuple[TableNam
             expected = f'"{this.name}"' if this.args.get("quoted") else this.name
             if written.replace('""', '"') != expected and written.lower() != expected.lower():
                 return None
-            spans.append((TableName(name=this.name), start))
+            spans.append((TableName(name=this.name, name_quoted=bool(this.args.get("quoted"))), start))
     return sorted(spans, key=lambda item: item[1])
+
+
+def parse_query_tables(query: str, source_type: str) -> ParsedQuery | None:
+    """The tables and table-reading functions of ``query``, or ``None`` when it cannot be resolved (a text the
+    databases and the parser could read differently counts as not resolved: see ``lexes_unambiguously``).
+
+    Anything the parser or this module raises on a text it does not expect is also "not resolved": a caller refuses, and
+    the exception (whose text may quote the query) goes nowhere."""
+    try:
+        return _parse_query_tables(query, source_type)
+    except Exception:  # noqa: BLE001 - fail closed, whatever the parser raises on an odd text
+        return None
+
+
+def unqualified_table_spans(query: str, source_type: str) -> list[tuple[TableName, int]] | None:
+    """See ``_unqualified_table_spans``; ``None`` also when the parser raises."""
+    try:
+        return _unqualified_table_spans(query, source_type)
+    except Exception:  # noqa: BLE001 - fail closed
+        return None
+
+
+def query_relations(query: str, source_type: str) -> tuple[tuple[str | None, str], ...] | None:
+    """The ``(schema, name)`` of every table ``query`` reads, as the database compares them (see ``fold_name``), or
+    ``None`` when the query cannot be resolved, reads a table function or system schema, or names a table in a
+    way that cannot be resolved. A table with no schema has ``None`` for it."""
+    parsed = parse_query_tables(query, source_type)
+    if parsed is None or parsed.functions:
+        return None
+    relations: dict[tuple[str | None, str], None] = {}
+    for table in parsed.tables:
+        resolved = table.resolved(source_type)
+        if resolved is None:
+            return None
+        name, schema, _catalog = resolved
+        relations[(schema, name)] = None
+    return tuple(relations)
