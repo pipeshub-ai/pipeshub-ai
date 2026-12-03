@@ -42815,6 +42815,10 @@ paths:
                     type: boolean
                     description: Whether an organization has been created
                     example: true
+                  telemetry:
+                    type: boolean
+                    description: Whether this deployment records telemetry, so the sign-up page shows what creating a workspace shares with PipesHub
+                    example: true
         '400':
           $ref: '#/components/responses/XssRejected'
         '500':
@@ -42960,6 +42964,11 @@ paths:
                     Domain of the site that linked to the signup page. Kept only when `ref` is
                     absent or not a valid tag, and only if it is a plain domain name.
                   example: "news.ycombinator.com"
+                contactOptOut:
+                  type: boolean
+                  description: |
+                    True when the admin ticked "Don't email me" in the sign-up notice. Recorded on the
+                    workspace-created telemetry event so PipesHub does not email them; any other value is ignored.
                 sendEmail:
                   type: boolean
                   description: When true, an account-creation mail is sent to `contactEmail` after the org is created.

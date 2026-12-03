@@ -81,6 +81,7 @@ import {
   signupSource,
 } from '../../../libs/services/telemetry/telemetry-impl';
 import { ORG_CREATED_EVENT } from '../constants/constants';
+import { isCollecting } from '../../../libs/services/telemetry/flag';
 import { audit } from '../../../libs/services/audit';
 import { withCause } from '../../../libs/errors/base.error';
 import { hardenedProfile } from '../../../libs/utils/security-profile';
@@ -271,7 +272,8 @@ export class OrgController {
   async checkOrgExistence(res: Response): Promise<void> {
     const count = await getOrgRepository().countLive();
 
-    res.status(200).json({ exists: count != 0 });
+    // `telemetry` tells the sign-up page whether to show what creating the workspace shares with PipesHub.
+    res.status(200).json({ exists: count != 0, telemetry: isCollecting() });
   }
 
   async createOrg(req: ContainerRequest, res: Response): Promise<void> {
@@ -380,6 +382,9 @@ export class OrgController {
         email: contactEmail,
         domain: domainFromEmail(contactEmail),
         fullName: adminFullName,
+        // The admin asked not to be emailed (sign-up notice); outreach must skip this contact.
+        contact_opt_out:
+          (req.body as { contactOptOut?: unknown }).contactOptOut === true,
         channel: source.channel,
         ...(source.referrerDomain !== undefined
           ? { referrer_domain: source.referrerDomain }
