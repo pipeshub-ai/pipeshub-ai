@@ -4090,9 +4090,7 @@ async function performFeedbackUpdate(params: {
   }
 
   // A reader rating another person's answer is told nothing of the asker's run: the stored entry keeps it.
-  const asker = rowOwnerOf(String(conversation.initiator))(
-    typeof message.toObject === 'function' ? message.toObject() : message,
-  );
+  const asker = rowOwnerOf(String(conversation.initiator))(message);
   if (asker !== String(userId)) {
     const {
       runId: _runId,
