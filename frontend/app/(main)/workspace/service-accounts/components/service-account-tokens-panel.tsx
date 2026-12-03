@@ -17,6 +17,7 @@ import type { CheckedState } from '@radix-ui/react-checkbox';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConfirmationDialog, FormField, FormFieldTextField, WorkspaceRightPanel } from '../../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { ServiceTokensApi } from '../api';
 import type {
   ServiceAccount,
@@ -115,12 +116,7 @@ export function ServiceAccountTokensPanel({
       setTokens(tokenList.tokens ?? []);
       setAvailableScopes(scopeList.scopes ?? []);
     } catch (err: unknown) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.serviceAccounts.tokens.loadErrorTitle'),
-        description: err instanceof Error ? err.message : undefined,
-        duration: 4000,
-      });
+      toastApiFailure(err, t('workspace.serviceAccounts.tokens.loadErrorTitle'));
     } finally {
       setIsLoading(false);
     }
@@ -167,12 +163,7 @@ export function ServiceAccountTokensPanel({
       setSelectedScopes([]);
       void refresh();
     } catch (err: unknown) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.serviceAccounts.tokens.mintErrorTitle'),
-        description: err instanceof Error ? err.message : undefined,
-        duration: 5000,
-      });
+      toastApiFailure(err, t('workspace.serviceAccounts.tokens.mintErrorTitle'));
     } finally {
       setIsMinting(false);
     }
@@ -192,12 +183,7 @@ export function ServiceAccountTokensPanel({
         setRevokeTarget(null);
         void refresh();
       } catch (err: unknown) {
-        addToast({
-          variant: 'error',
-          title: t('workspace.serviceAccounts.tokens.revokeErrorTitle'),
-          description: err instanceof Error ? err.message : undefined,
-          duration: 4000,
-        });
+        toastApiFailure(err, t('workspace.serviceAccounts.tokens.revokeErrorTitle'));
       } finally {
         setIsRevoking(false);
       }

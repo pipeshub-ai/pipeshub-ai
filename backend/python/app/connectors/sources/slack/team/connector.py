@@ -129,6 +129,7 @@ from app.connectors.sources.slack.common.token_renewal import (
     RENEWABLE_ERRORS,
     RenewingSlackDataSource,
     SlackTokenRenewal,
+    source_outage,
 )
 from app.exceptions.non_retryable import NonRetryableError
 from app.models.blocks import (
@@ -607,6 +608,8 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         FilterOperator.LAST_180_DAYS: 180 * 86400,
         FilterOperator.LAST_365_DAYS: 365 * 86400,
     }
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync reads messages from the sync window on, and a thread only
@@ -5395,55 +5398,47 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         if filter_key != "channel_ids":
             raise ValueError(f"Unknown filter key: {filter_key}")
 
-        try:
-            page  = max(1, page)
-            limit = max(1, min(limit, 100))
+        page  = max(1, page)
+        limit = max(1, min(limit, 100))
 
-            if not self.channel_filter_cache or not search or not search.strip():
-                await self._populate_channel_filter_cache()
+        if not self.channel_filter_cache or not search or not search.strip():
+            await self._populate_channel_filter_cache()
 
-            channels = list(self.channel_filter_cache.values())
-            channels.sort(key=lambda c: (c.get("label", "").lower(), c.get("id", "")))
+        channels = list(self.channel_filter_cache.values())
+        channels.sort(key=lambda c: (c.get("label", "").lower(), c.get("id", "")))
 
-            if search and search.strip():
-                sl = search.strip().lower()
-                channels = [
-                    c for c in channels
-                    if sl in c.get("label", "").lower() or sl in c.get("id", "").lower()
-                ]
-
-            # Frontend uses cursor-based "Load More"; page offset is the fallback
-            # for the very first request when no cursor has been issued yet.
-            if cursor:
-                try:
-                    offset = max(0, int(cursor))
-                except ValueError:
-                    offset = 0
-            else:
-                offset = (page - 1) * limit
-
-            page_items = channels[offset : offset + limit]
-            options = [
-                FilterOption(id=item["id"], label=item["label"])
-                for item in page_items
+        if search and search.strip():
+            sl = search.strip().lower()
+            channels = [
+                c for c in channels
+                if sl in c.get("label", "").lower() or sl in c.get("id", "").lower()
             ]
 
-            next_offset = offset + len(page_items)
-            has_more    = next_offset < len(channels)
-            next_cursor = str(next_offset) if has_more else None
+        # Frontend uses cursor-based "Load More"; page offset is the fallback
+        # for the very first request when no cursor has been issued yet.
+        if cursor:
+            try:
+                offset = max(0, int(cursor))
+            except ValueError:
+                offset = 0
+        else:
+            offset = (page - 1) * limit
 
-            return FilterOptionsResponse(
-                success=True, options=options, page=page, limit=limit,
-                has_more=has_more,
-                cursor=next_cursor,
-            )
+        page_items = channels[offset : offset + limit]
+        options = [
+            FilterOption(id=item["id"], label=item["label"])
+            for item in page_items
+        ]
 
-        except Exception as exc:
-            self.logger.error(f"get_filter_options: {exc}", exc_info=True)
-            return FilterOptionsResponse(
-                success=False, options=[], page=page, limit=limit,
-                has_more=False, message=str(exc),
-            )
+        next_offset = offset + len(page_items)
+        has_more    = next_offset < len(channels)
+        next_cursor = str(next_offset) if has_more else None
+
+        return FilterOptionsResponse(
+            success=True, options=options, page=page, limit=limit,
+            has_more=has_more,
+            cursor=next_cursor,
+        )
 
     # =========================================================================
     # 14.  BaseConnector interface
@@ -5464,6 +5459,11 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         if not resp or not resp.success:
             error = getattr(resp, "error", "no response")
             self.logger.error(f"Slack connection test failed: {error}")
+            outage = source_outage(resp)
+            if outage is not None:
+                raise ConnectorInitError(
+                    f"Slack did not answer the connection test (HTTP {outage.status_code}). Try again in a few minutes."
+                ) from outage
             if error in SLACK_AUTH_ERRORS:
                 raise ConnectorInitError(self._token_refused_message(error))
             raise ConnectorInitError(

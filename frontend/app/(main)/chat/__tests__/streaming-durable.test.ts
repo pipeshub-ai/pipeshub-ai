@@ -133,6 +133,31 @@ describe('reattaching the in-flight run (F-13, F-1)', () => {
     expect(useChatStore.getState().unreadConversationIds.has(SESSION_ID)).toBe(true);
   });
 
+  it('a reattach that fails with an API error shows its reason; an unexpected error shows the chat fallback', async () => {
+    const { ChatApi } = await import('../api');
+    const { processError } = await import('@/lib/api/api-error');
+    const { AxiosError } = await import('axios');
+    const refused = new AxiosError('Request failed with status code 409');
+    refused.response = {
+      status: 409,
+      statusText: '',
+      headers: {},
+      config: {},
+      data: { error: { code: 'RUN_GONE', message: 'This run was moved to another conversation.' } },
+    } as never;
+    const resume = vi.spyOn(ChatApi, 'resumeDurableAgentRun');
+
+    resume.mockRejectedValueOnce(processError(refused));
+    const refusedSlot = newSlot();
+    await resumeActiveDurableRunForSlot(refusedSlot, AGENT, SESSION_ID, RUN_ID);
+    expect(texts(refusedSlot).at(-1)).toEqual(['assistant', 'This run was moved to another conversation.']);
+
+    resume.mockRejectedValueOnce(new TypeError("Cannot read properties of undefined (reading 'parts')"));
+    const brokenSlot = newSlot();
+    await resumeActiveDurableRunForSlot(brokenSlot, AGENT, SESSION_ID, RUN_ID);
+    expect(texts(brokenSlot).at(-1)).toEqual(['assistant', 'An error occurred. Please try again.']);
+  });
+
   it('asks nothing for a conversation with no run in flight', async () => {
     const api = fakeApi({});
     const slotId = newSlot();

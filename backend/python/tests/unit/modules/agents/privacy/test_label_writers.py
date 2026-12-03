@@ -376,10 +376,11 @@ class TestCoMentions:
     async def test_names_and_counts_name_every_readable_record_they_come_from(self, monkeypatch: Any) -> None:  # noqa: ANN401
         from app.agents.actions.knowledge_graph.ops import co_mentions
         from app.modules.retrieval.entity_permissions import EntityRecordPage
+        from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
         records = [{"_key": k, "virtualRecordId": f"v-{k}", "recordName": k, "recordType": "FILE"} for k in ("r1", "r2", "r3")]
         monkeypatch.setattr(co_mentions, "load_entity_access_context", AsyncMock(return_value=MagicMock(org_id="org")))
-        monkeypatch.setattr(co_mentions, "_named_entities_enabled", AsyncMock(return_value=True))
+        monkeypatch.setattr(co_mentions, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
         monkeypatch.setattr(co_mentions, "resolve_frontend_url", AsyncMock(return_value=None))
         monkeypatch.setattr(
             co_mentions, "list_accessible_entity_records",
