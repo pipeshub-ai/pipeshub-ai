@@ -1263,3 +1263,54 @@ class TestRecordTrashedWhileIndexed:
         orch.graph_provider.update_node_fields_if.return_value = False
 
         assert await orch._update_indexing_status(_trashed_ctx()) is False
+
+
+class TestStoreWritesOutlastACancel:
+    """Store writes run in tasks of their own, so a cancelled run waits for a write the store already holds."""
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_waits_for_the_blob_write_it_interrupts(self) -> None:
+        import asyncio
+
+        order: list[str] = []
+        started = asyncio.Event()
+
+        async def blob_write(_ctx: object) -> None:
+            started.set()
+            await asyncio.sleep(0.2)
+            order.append("written")
+
+        orch = _make_orchestrator(graph_doc={"indexingStatus": "IN_PROGRESS"})
+        orch.blob_storage.apply = AsyncMock(side_effect=blob_write)
+        ctx = _make_ctx()
+        ctx.settings = {"sink_only": True}
+        run = asyncio.create_task(orch.index(ctx))
+        await asyncio.wait_for(started.wait(), 5)
+        run.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await run
+        order.append("cancel seen")
+
+        assert order == ["written", "cancel seen"]
+        orch.graph_provider.batch_update_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_finished_swap_ends_in_the_run_that_began_it(self) -> None:
+        from app.modules.indexing import keep_old_copy
+
+        orch = _make_orchestrator(graph_doc={"indexingStatus": "IN_PROGRESS"})
+        orch.swap = MagicMock()
+        orch.swap.commit = AsyncMock(return_value=True)
+        orch.swap.finish = AsyncMock(side_effect=lambda *_a, **_k: keep_old_copy.end_swap())
+        ctx = _make_ctx()
+        ctx.record.virtual_record_id = "vr-new"
+        ctx.settings = {"sink_only": True}
+        keep_old_copy.begin_swap(keep_old_copy.SwapRun("rec-001", "org-1", "vr-old", "vr-new"))
+        try:
+            await orch.index(ctx)
+
+            orch.swap.finish.assert_awaited_once()
+            assert keep_old_copy.current_swap() is None
+        finally:
+            keep_old_copy.end_swap()
