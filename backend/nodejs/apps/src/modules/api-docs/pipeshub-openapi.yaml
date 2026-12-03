@@ -6626,6 +6626,23 @@ components:
         client_secret:
           type: string
           description: Client secret (can also be sent via Basic auth header)
+        client_assertion_type:
+          type: string
+          maxLength: 128
+          description: |
+            `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` when the client authenticates
+            with `client_assertion` (`private_key_jwt`, RFC 7523 Section 2.2)
+        client_assertion:
+          type: string
+          minLength: 1
+          maxLength: 8192
+          description: |
+            A JWT the client signs with a key from its metadata document's `jwks_uri` or `jwks`
+            (`private_key_jwt`). Required, with `client_assertion_type`, on the authorization_code and
+            refresh_token grants of a client whose `client_id` is a metadata document URL declaring
+            `token_endpoint_auth_method: private_key_jwt`. `iss` and `sub` must be the `client_id`,
+            `aud` the token endpoint URL or the issuer, `exp` at most one hour after `iat` (or from
+            now), and `jti` unique. When `client_id` is left out it is read from `sub`.
         refresh_token:
           type: string
           description: Refresh token (required for refresh_token grant)
@@ -7155,8 +7172,14 @@ components:
           type: array
           items:
             type: string
-          description: Supported client authentication methods
-          example: ["none", "client_secret_basic", "client_secret_post"]
+          description: Supported client authentication methods. `private_key_jwt` is listed unless `PIPESHUB_ENABLE_CIMD=false`; it is accepted only from metadata document clients that declare it.
+          example: ["none", "client_secret_basic", "client_secret_post", "private_key_jwt"]
+        token_endpoint_auth_signing_alg_values_supported:
+          type: array
+          items:
+            type: string
+          description: Algorithms a `private_key_jwt` `client_assertion` may be signed with. Omitted when `PIPESHUB_ENABLE_CIMD=false`.
+          example: ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"]
         subject_types_supported:
           type: array
           items:
@@ -34418,6 +34441,8 @@ paths:
         Can be provided via:
         - HTTP Basic auth: `Authorization: Basic base64(client_id:client_secret)`
         - Request body: `client_id` and `client_secret` parameters
+        - `private_key_jwt` (RFC 7523 Section 2.2), for a client whose `client_id` is a metadata
+          document URL declaring it: `client_assertion_type` and a signed `client_assertion`
 
         **PKCE Verification:**
         If authorization used PKCE, the `code_verifier` must be provided and will be
@@ -34496,6 +34521,10 @@ paths:
             header, an unknown or inactive client, a wrong `client_secret`, or a confidential client
             using `authorization_code`, `refresh_token` or `device_code` without `client_secret`. Also
             a `client_credentials` request without `client_secret` ("client_secret is required").
+            Also, for a metadata document client that declares `private_key_jwt`, a missing, expired,
+            replayed or wrongly signed `client_assertion`, one whose `iss`, `sub` or `aud` is wrong,
+            or one whose `sub` is not the `client_id` sent. Also any client whose `client_id` is a
+            metadata document URL while `PIPESHUB_ENABLE_CIMD=false`.
             When the client sent its credentials in the Basic header, the answer carries
             `WWW-Authenticate: Basic realm="pipeshub"` (RFC 6749 Section 5.2).
           headers:
@@ -34527,7 +34556,16 @@ paths:
             The identity a `client_credentials` app acts as is being restored, or PipesHub reports a service it
             depends on as unavailable. Flat OAuth body `{ "error": "temporarily_unavailable", "error_description": ... }`
             with the reason ("The identity this application acts as is being restored. Try again once that has
-            finished."); retry later. Any other failure on PipesHub's side is the `500`.
+            finished."); retry later.
+
+            Also when a metadata document client's host could not answer for now (unreachable, timed out,
+            or it answered 408, 429 or 5xx) when PipesHub fetched the client's document or `jwks_uri` to
+            authenticate it, or when PipesHub's shared cache could not record the `client_assertion` as
+            used. The client was not refused: keep the code or refresh token, and retry with a newly
+            signed `client_assertion` (a new `jti`): the one sent may already be recorded as used. The
+            `error_description` is then "The authorization server could not complete the request".
+
+            Any other failure on PipesHub's side is the `500`.
           content:
             application/json:
               schema:
