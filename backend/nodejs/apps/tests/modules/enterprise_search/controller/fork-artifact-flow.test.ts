@@ -11,6 +11,7 @@ import {
   useConversationExtensions,
 } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
+import { ChatAnswerClosure } from '../../../../src/modules/enterprise_search/schema/chat.answer.closure.schema'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
@@ -55,6 +56,8 @@ describe('fork route: the artifacts of a forked chat', () => {
   const seed = (content: string) => {
     store = new InMemoryChatStore()
     store.install()
+    // A fork that fails half-way is discarded with its answer closures, which the in-memory store does not keep.
+    sinon.stub(ChatAnswerClosure, 'deleteMany').resolves({ deletedCount: 0 } as never)
     const chat = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'Report', sessionType: 'chat' })
     store.addMessage(chat, { messageType: 'user_query', content: 'write a report' })
     const bot = store.addMessage(chat, { messageType: 'bot_response', content })

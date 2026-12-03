@@ -285,7 +285,6 @@ async def _routed_as(
 ])
 @pytest.mark.parametrize(("ext", "content"), [
     ("json", b'{\n  "b": 1,\n  "a": 2\n}\n'), ("yaml", b"b: 1\n# kept\na: 2\n"), ("yml", b"b: 1\n"), ("txt", b"a note\n * star\n"),
-    ("idl", b"interface A {\n * x\n};\n"),
 ])
 async def test_a_repository_data_or_text_file_takes_the_lines_route_whatever_its_stored_mime_and_record_type(
     connector: str, record_type: str, ext: str, content: bytes, service: str,
@@ -345,6 +344,28 @@ async def test_a_repository_lines_file_is_indexed_while_the_parsing_circuit_is_o
                 await _drain(events)
                 processor.process_plain_text_document.assert_called_once()
 
+
+@pytest.mark.parametrize("connector", ["GITHUB", "GITLAB"])
+async def test_a_repository_line_span_source_is_read_by_the_code_reader_not_the_lines_reader(connector: str) -> None:
+    """An .idl has a line-span language, so it is code with no symbols (as the registry says), not a data or text file."""
+    routed = await _routed_as("CODE_FILE", "idl", "text/plain", connector, b"interface A {\n * x\n};\n")
+    assert routed == ["process_code_document"]
+    from app.modules.pipeline import parser_identity as pi
+
+    for service in (False, True):  # the label is not the lines reader's: the code reader builds this record
+        assert pi.parser_key("text/plain", "idl", "a.idl", "CODE_FILE", service=service, connector_name=connector) is None
+
+
+@pytest.mark.parametrize("mime", [None, "text/plain", "text/markdown", "application/json", "application/yaml", "image/png"])
+def test_a_markdown_extension_is_labelled_as_md_is_whatever_its_stored_mime(mime: str | None) -> None:
+    """`.markdown` is `.md`'s other name: the parsing service and the identity key read it exactly as they read `.md`."""
+    from app.config import file_types
+    from app.modules.pipeline import parser_identity as pi
+
+    assert file_types.parse_format(mime, "markdown") == file_types.parse_format(mime, "md")
+    for service in (False, True):
+        assert pi.parser_key(mime, "markdown", "a.markdown", "FILE", service=service) == \
+            pi.parser_key(mime, "md", "a.md", "FILE", service=service)
 
 def _build_log(lines: int = 12_000) -> bytes:
     return b"".join(f"line {n:05d} of the build output, padded to make the file longer than the log cap\n".encode() for n in range(1, lines + 1))
@@ -457,3 +478,21 @@ async def test_the_lines_route_skips_lfs_pointers_and_generated_content_as_the_c
         assert seen == [] and skipped == [cause]
     else:  # a code file: its code path skips it itself, so nothing is indexed as lines either way
         assert seen == []
+
+
+@pytest.mark.parametrize("service", ["false", "true"])
+@pytest.mark.parametrize("name", ["BUILD.gn", "a.gni", "a.mojom", "a.test-mojom", "a.idl", "a.webidl", "a.pdl", "a.grdp", "a.m", "a.mm"])
+async def test_a_local_repository_line_span_language_file_is_still_read_as_lines(name: str, service: str) -> None:
+    """A pushed repository keeps these as FILE records: their language has no grammar, and the lines route reads them verbatim
+    (the txt reader would turn a `*` comment line into a list item)."""
+    ext = name.rsplit(".", 1)[-1]
+    routed = await _routed_as("FILE", ext, "text/plain", "LOCAL REPOSITORY", b"interface A {\n * x\n};\n", service=service, name=name)
+    assert routed == ["process_plain_text_document"], routed
+
+
+@pytest.mark.parametrize("connector", ["GITHUB", "GITHUB TEAMS", "GITLAB", "GITLAB PERSONAL"])
+@pytest.mark.parametrize("name", ["BUILD.gn", "a.mojom", "a.idl", "a.mm"])
+async def test_a_git_host_line_span_language_file_stays_with_the_code_reader(connector: str, name: str) -> None:
+    ext = name.rsplit(".", 1)[-1]
+    routed = await _routed_as("CODE_FILE", ext, "text/plain", connector, b"interface A {\n};\n", name=name)
+    assert routed == ["process_code_document"], routed

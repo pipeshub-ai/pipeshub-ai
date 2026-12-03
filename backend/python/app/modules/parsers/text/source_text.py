@@ -27,8 +27,6 @@ REWRITING_ROUTES = frozenset({Route.TXT, Route.JSON, Route.YAML, Route.HTML, Rou
 
 
 # Read as documents even in a repository: Markdown keeps its structure, and a table its rows.
-# `.markdown` is Markdown's other name; the file-type registry (pinned by its own tests) does not list it.
-_MARKDOWN_ALIAS = "markdown"
 _DOCUMENT_ROUTES = frozenset({Route.MD, Route.MDX, Route.CSV, Route.TSV})
 
 
@@ -37,8 +35,6 @@ def is_document_name(record_name: str | None) -> bool:
     _, dot, ext = (record_name or "").rpartition(".")
     if not dot:
         return False
-    if ext.lower() == _MARKDOWN_ALIAS:
-        return True
     found = file_types.by_extension(ext.lower())
     return found is not None and found.route in _DOCUMENT_ROUTES
 

@@ -165,6 +165,22 @@ describe('AccessCheckDialog', () => {
     await waitFor(() => expect(document.activeElement?.textContent).toBe('Result'));
   });
 
+  it("a refusal shows the server's reason and reference under the dialog's own sentence", async () => {
+    explainAccess.mockRejectedValue({
+      type: 'AUTHORIZATION_ERROR',
+      message: 'Checking access needs the Connector admin role',
+      statusCode: 403,
+      requestId: 'req-x1',
+    });
+    await open();
+
+    await check();
+
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'We could not check. Try again.Checking access needs the Connector admin role. Reference: req-x1'
+    );
+  });
+
   it('reads the people only once the dialog is open', async () => {
     renderDialog();
     await settle();

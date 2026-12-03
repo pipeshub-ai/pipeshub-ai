@@ -136,6 +136,16 @@ class TestCrlfAndWindows:
         assert _code(out) == "after"
 
 
+class TestExactPath:
+    async def test_a_text_file_at_the_exact_path_is_not_replaced_by_a_code_file_at_a_shorter_suffix(self) -> None:
+        graph = QueryGraphProvider()
+        graph.add_text_file("rec-t", "vendor/src/b.py", virtual_record_id="v-t")  # src/b.py is an indexed code file
+        out = await _read(graph=graph, file_path="vendor/src/b.py", lines="5-15")
+        assert "error" not in out
+        assert out["source"] == "indexed_text" and out["file_path"] == "vendor/src/b.py"
+        assert _code(out) == "\n".join(GN_LINES[4:15])
+
+
 class TestOutline:
     async def test_a_text_file_has_line_spans_and_no_symbols(self) -> None:
         out = await outline_impl(graph_provider=_graph(), connector_id=CONN, blob_store=_store(),
@@ -267,3 +277,38 @@ class TestSearchProvenance:
         out = await search_code_impl(graph_provider=QueryGraphProvider(), blob_store=blob, connector_id=CONN, org_id=ORG,
                                      user_id=USER, pattern=":needle", mode="text", path="src/b.py")
         assert out["matches"] and "source" not in out["matches"][0]
+
+
+def test_a_line_indented_past_a_window_keeps_its_indentation() -> None:
+    from app.modules.parsers.text.plain_text_parser import _numbered_windows
+
+    windows = _numbered_windows(" " * 4010 + "x\nnext\n")
+    assert "".join(text for _, text in windows).startswith(" " * 4010 + "x")
+    assert windows[0][0] == 1
+
+
+_WHITESPACE_SCANS = ("strip", "lstrip", "rstrip", "isspace", "search", "match", "fullmatch", "findall")
+
+
+def test_a_long_line_is_scanned_for_text_once_however_many_windows_it_spans() -> None:
+    import sys
+
+    from app.modules.parsers.text import plain_text_parser as parser
+
+    text = " " * (parser.WINDOW_CHARS * 50) + "x\nnext\n"  # one line over 50 windows, then one more line, then the end
+    calls = 0
+
+    def count(frame, event, arg) -> None:
+        nonlocal calls
+        if event == "c_call" and getattr(arg, "__name__", "") in _WHITESPACE_SCANS:
+            calls += 1
+
+    sys.setprofile(count)
+    try:
+        windows = parser._numbered_windows(text)
+    finally:
+        sys.setprofile(None)
+    assert len(windows) > 50
+    # Three scans close a window, one scans a line: a scan per window of a long line (strip, isspace or a regex) is over this.
+    assert calls <= 3 * len(windows) + len(text.split("\n")), calls
+    assert "".join(w for _, w in windows) == text.rstrip("\n")

@@ -36,6 +36,11 @@ def _split_line(line: str) -> list[str]:
     return parts
 
 
+def _has_text(line: str) -> bool:
+    """Whether a line holds anything but whitespace; it scans the whole line, so it is asked once per line."""
+    return bool(line.strip())
+
+
 def _numbered_windows(text: str) -> list[tuple[int, str]]:
     """``(line number of its first line, window)`` pieces of *text*: whole lines, each at most ``WINDOW_CHARS``.
 
@@ -47,22 +52,25 @@ def _numbered_windows(text: str) -> list[tuple[int, str]]:
     current: list[str] = []
     size = 0
     first = 1
+    of_text_line = False  # a piece of a line that has text elsewhere: its whitespace is the line's indentation
 
     def flush() -> None:
-        nonlocal size
+        nonlocal size, of_text_line
         if current:
             joined = "".join(current)
             lead = len(joined) - len(joined.lstrip("\n"))
             body = joined.strip("\n")  # a line keeps its own "\r": only the break between windows goes
-            if body.strip():
+            if body.strip() or (of_text_line and body):
                 out.append((first + joined[:lead].count("\n"), body))
         current.clear()
         size = 0
+        of_text_line = False
 
     lines = text.split("\n")
     last = len(lines) - 1
     for number, line in enumerate(lines, start=1):
         whole = line + "\n" if number - 1 < last else line  # the break goes with the line it ends
+        line_has_text = _has_text(line)  # once per line: every piece of a line shares it
         for piece in _split_line(whole) if len(whole) > WINDOW_CHARS else [whole]:
             if current and size + len(piece) > WINDOW_CHARS:
                 flush()
@@ -70,6 +78,7 @@ def _numbered_windows(text: str) -> list[tuple[int, str]]:
                 first = number
             current.append(piece)
             size += len(piece)
+            of_text_line = of_text_line or line_has_text
     flush()
     return out
 

@@ -19,6 +19,7 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.messaging.config import MessageBrokerType
 from app.services.messaging.worker_loop import WorkerLoop
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.settle import settle
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -946,7 +947,10 @@ class TestRecoverInProgressRecords:
         # get_document is called once for the unconditional status recheck,
         # but the connector-existence check is skipped since origin is
         # UPLOAD, not CONNECTOR.
-        gp.get_document.assert_awaited_once()
+        # Points repair, later in the pass, also reads the org node: only the record reads count here.
+        assert [c.args for c in gp.get_document.await_args_list if c.args[1] == CollectionNames.RECORDS.value] == [
+            ("r1", CollectionNames.RECORDS.value)
+        ]
         producer = mock_container.kafka_consumers[0][2]
         producer.send_event.assert_awaited_once()
 
@@ -971,7 +975,10 @@ class TestRecoverInProgressRecords:
         # get_document is called once for the unconditional status recheck,
         # but the connector-existence check is skipped since connectorId is
         # missing.
-        gp.get_document.assert_awaited_once()
+        # Points repair, later in the pass, also reads the org node: only the record reads count here.
+        assert [c.args for c in gp.get_document.await_args_list if c.args[1] == CollectionNames.RECORDS.value] == [
+            ("r1", CollectionNames.RECORDS.value)
+        ]
         producer = mock_container.kafka_consumers[0][2]
         producer.send_event.assert_awaited_once()
 
@@ -4703,6 +4710,53 @@ class TestSharedConsumerResourcesCloseLast:
         )
 
         shared.cleanup.assert_awaited_once()
+
+    async def test_the_consumers_drain_together_and_the_shared_resources_close_after_the_last(self) -> None:
+        """Each consumer drains for up to SHUTDOWN_TASK_TIMEOUT: one after another, four of them outlast the
+        process monitor's wait and the records still running are killed and counted as crashes."""
+        from app.indexing_main import _stop_consumers_then_shared_resources
+
+        order: list[str] = []
+        stage_draining = asyncio.Event()
+        tracker = MagicMock()
+        tracker.cleanup = AsyncMock(side_effect=lambda: order.append("tracker"))
+
+        async def record_stop() -> None:
+            await settle(stage_draining.wait())  # returns only once the stage consumer drains alongside it
+            order.append("record")
+
+        async def stage_stop() -> None:
+            stage_draining.set()
+            order.append("stage")
+
+        record = MagicMock(concurrency_manager=None, retry_manager=tracker, stop=record_stop)
+        stage = MagicMock(concurrency_manager=None, retry_manager=tracker, stop=stage_stop)
+
+        await _stop_consumers_then_shared_resources([("record", record), ("pipeline.classify", stage)], MagicMock())
+
+        assert order == ["stage", "record", "tracker"]  # "record" only once "stage" had started, while it waited
+
+    async def test_a_consumer_that_fails_to_stop_does_not_keep_the_others_running(self) -> None:
+        from app.indexing_main import _stop_consumers_then_shared_resources
+
+        logger = MagicMock()
+        broken = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock(side_effect=RuntimeError("x")))
+        healthy = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock())
+
+        await _stop_consumers_then_shared_resources([("record", broken), ("priority", healthy)], logger)
+
+        healthy.stop.assert_awaited_once()
+        assert logger.error.call_args.args[1] == "record"
+
+    async def test_a_cancel_from_one_consumers_stop_still_propagates_once_the_others_stopped(self) -> None:
+        from app.indexing_main import _stop_consumers_then_shared_resources
+
+        cancelled = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock(side_effect=asyncio.CancelledError))
+        healthy = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock())
+
+        with pytest.raises(asyncio.CancelledError):
+            await _stop_consumers_then_shared_resources([("record", cancelled), ("priority", healthy)], MagicMock())
+        healthy.stop.assert_awaited_once()
 
 
 class TestWorkerLoopClosesAfterItsClients:

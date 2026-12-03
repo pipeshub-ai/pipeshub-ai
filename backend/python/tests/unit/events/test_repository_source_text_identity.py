@@ -154,6 +154,7 @@ async def test_a_repository_file_takes_only_a_twin_copy_built_as_its_lines(
     ep.sync_vector_membership = AsyncMock()
     ep._sync_entities_for_attached_copy = AsyncMock()
     ep._vrid_has_stored_content = AsyncMock(return_value=True)
+    ep._vrid_has_points_in = AsyncMock(return_value=True)
     ep.update_record_fields = AsyncMock(side_effect=lambda doc, fields, **_k: world.state.update(fields) or True)
     decision = await ep._reuse_finished_duplicate(
         world.state, DuplicateMatch(record=_twin(identity), same_collection=True, is_processed=True),
@@ -170,14 +171,25 @@ async def test_another_connectors_json_twin_is_shared_as_before(monkeypatch: pyt
                                                            "recordName": "a.txt"}) is True
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("identity", "shares"), [("inproc:source_text@1", False), ("inproc:json@1", True), (None, False)])  # an unlabelled repository twin is judged by its type
+async def test_another_connectors_file_never_takes_a_repository_copy_built_as_lines_with_identity_writes_off(
+    monkeypatch: pytest.MonkeyPatch, identity: str | None, shares: bool,
+) -> None:
+    """A Drive file with the same bytes as a repository file keeps its own reader: the lines copy is not its copy."""
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "false")
+    world = World(node={"connectorName": "DRIVE", "origin": "CONNECTOR"})
+    twin = {**_twin(identity), "mimeType": "application/json"}
+    assert await world.ep._twin_shares_parser(world.state, twin) is shares
+
+
 # ------------------------------------------------------------------------------------------------ the label of a run
 
 
 @pytest.mark.parametrize(("connector", "record_type"), CONNECTORS)
 @pytest.mark.parametrize(("mime", "ext", "name"), [
     ("application/json", "json", "a.json"), ("text/html", "html", "a.html"), ("application/yaml", "yaml", "a.yaml"),
-    ("text/plain", "txt", "notes.txt"), ("text/plain", "idl", "a.idl"), ("text/plain", "gn", "BUILD.gn"),
-    ("text/plain", "mojom", "a.mojom"),
+    ("text/plain", "txt", "notes.txt"),
 ])
 def test_every_repository_connector_labels_its_text_and_data_files_source_text(
     connector: str, record_type: str, mime: str, ext: str, name: str,

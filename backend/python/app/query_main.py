@@ -48,6 +48,7 @@ set_service_suffix("-qs")
 from app.agent_loop_lib import composition as agent_loop_composition  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.api.routes.code_graph import router as code_graph_router  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.api.routes.control_plane_drivers import router as control_plane_drivers_router  # noqa: E402
+from app.api.routes.data_explorer import router as data_explorer_router  # noqa: E402
 from app.api.routes.entity_tools import router as entity_tools_router  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.api.routes.graph_view import router as graph_view_router  # noqa: E402
 from app.api.routes.harness import router as harness_router  # noqa: E402 - after set_service_suffix(), like the imports around it
@@ -68,6 +69,7 @@ from app.edition_services import (  # noqa: E402 - like the imports around it, a
     register_extra_toolsets,
 )
 from app.health.health import Health
+from app.modules.data_explorer.settings import enabled as data_explorer_enabled  # noqa: E402
 from app.services.messaging.config import get_message_broker_type
 from app.services.messaging.kafka.utils.utils import KafkaUtils
 from app.services.messaging.messaging_factory import MessagingFactory
@@ -476,6 +478,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     start_cleanup_task()
 
+    # Sandboxes and conversions a killed worker left behind; a live sibling worker's are kept by their owner marker.
+    try:
+        from app.services.janitor.temp_dirs import startup_temp_sweep
+
+        await startup_temp_sweep(app_container, logger)
+    except Exception as e:
+        logger.error(f"Temp sweep at startup failed: {e}", exc_info=True)
+
     # Admin alerts when code runs keep waiting for a sandbox; one worker of
     # the container evaluates, the others wait to take over.
     from app.services.sandbox_alerts.loop import graph_org_ids, run_sandbox_alert_loop
@@ -565,6 +575,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 await warmup_task
             except (asyncio.CancelledError, Exception):
                 pass
+
+    try:
+        # The record query's role-carrier backfill worker; its connector goes back to the queue as it stops.
+        from app.modules.retrieval.record_query.role_carriers import (
+            stop_role_carrier_backfills,
+        )
+
+        await stop_role_carrier_backfills()
+    except Exception as e:
+        logger.error(f"Error stopping the role-carrier backfill: {type(e).__name__}")
 
     try:
         from app.agent_loop_lib.sandbox.live_limit import get_live_limit
@@ -744,6 +764,8 @@ app.include_router(skills_router, prefix="/api/v1/skills")
 app.include_router(toolsets_router)
 app.include_router(code_graph_router, prefix="/api/v1")
 app.include_router(graph_view_router, prefix="/api/v1")
+if data_explorer_enabled():  # not mounted at all while off: every route answers 404
+    app.include_router(data_explorer_router, prefix="/api/v1")
 # These routes call whatever provider URL the body names, so only admins may reach them.
 app.include_router(health_router, prefix="/api/v1", dependencies=[Depends(require_admin_caller)])
 # The in-process claimer of durable runs exists only with the agent harness switched on (ADR-OPS-06).

@@ -81,6 +81,11 @@ const chatSessionSchema = new Schema<IChatSessionDocument>(
     ],
     isDeleted: { type: Boolean, default: false },
     deletedBy: { type: Schema.Types.ObjectId },
+    // When the delete happened (ms); the purge takes the session once the grace window has passed. A deleted session
+    // without it was deleted before the field existed and waits for the backfill task.
+    deletedAt: { type: Number, select: false },
+    // When the people the chat was shared with lost access to its attachments and artifacts; unset while owed.
+    accessRevokedAt: { type: Number, select: false },
     // Written with `isDeleted` by every delete that enqueues erasure (E7B). A
     // deleted session without it was deleted before erasure existed: only the
     // operator's backfill (enterprise_search/ops/erasure-backfill-cli) erases those, never a sweep.
@@ -205,6 +210,10 @@ chatSessionSchema.index(
 );
 
 schemaExtensions.chatSession(chatSessionSchema);
+chatSessionSchema.index(
+  { deletedAt: 1, _id: 1 },
+  { name: 'deleted_purge', partialFilterExpression: { isDeleted: true } },
+);
 
 export const ChatSession: Model<IChatSessionDocument> =
   mongoose.model<IChatSessionDocument>('ChatSession', chatSessionSchema);
