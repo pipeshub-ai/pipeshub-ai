@@ -240,6 +240,9 @@ class OAuthConfig:
     token_endpoint_auth_method: str = "client_secret_post"
     # A person's own connector, whose token URL may be an address they typed: public addresses only.
     public_only: bool = False
+    # Seconds to assume a token lasts when the provider's response gives no expires_in. Without
+    # one a token is never refreshed ahead of time, only after the provider rejects it.
+    default_expires_in: Optional[int] = None
 
     def generate_state(self) -> str:
         """Generate random state for CSRF protection"""
@@ -366,6 +369,14 @@ class OAuthToken:
             except OverflowError:
                 raise MalformedTokenError("created_at") from None
         return token
+
+
+def with_default_expiry(token: OAuthToken, config: object) -> OAuthToken:
+    """Give a token the provider sent without an expiry the config's default lifetime, if it has one."""
+    default = getattr(config, "default_expires_in", None)
+    if token.expires_in is None and isinstance(default, int) and default > 0:
+        token.expires_in = default
+    return token
 
 
 class OAuthProvider:
@@ -542,7 +553,7 @@ class OAuthProvider:
 
         _require_access_token(normalized_data)
         token = OAuthToken.from_dict(normalized_data)
-        return token
+        return with_default_expiry(token, self.config)
 
     async def refresh_access_token(self, refresh_token: str, *, persist: bool = True) -> OAuthToken:
         """Refresh access token using refresh token. ``persist=False``: the caller stores the token itself
@@ -568,7 +579,7 @@ class OAuthProvider:
         normalized_data = self.config.normalize_token_response(token_data)
         _require_access_token(normalized_data)
         # Create new token with current timestamp
-        token = OAuthToken.from_dict(normalized_data)
+        token = with_default_expiry(OAuthToken.from_dict(normalized_data), self.config)
 
         # Handle different OAuth providers:
         # - Google: doesn't return refresh_token on refresh, so preserve the old one

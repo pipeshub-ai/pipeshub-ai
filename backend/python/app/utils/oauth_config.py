@@ -175,6 +175,11 @@ def _override_oauth_host_with_instance(url: str, instance_url: str) -> str:
 
 SALESFORCE_PRODUCTION_LOGIN_HOST = "login.salesforce.com"
 _SALESFORCE_DOMAIN = "salesforce.com"
+# Salesforce token responses carry no expires_in: each org sets its own session timeout, two hours
+# unless changed. An hour keeps the scheduled refresh (ten minutes before expiry) inside the default
+# and the one-hour setting; an org with a shorter timeout still refreshes when a call is rejected.
+SALESFORCE_DEFAULT_TOKEN_LIFETIME_S = 3600
+_SALESFORCE_TOKEN_DOMAINS = (_SALESFORCE_DOMAIN, "salesforce.mil")
 _DNS_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _HTTPS_DEFAULT_PORT = 443
 SALESFORCE_LOGIN_URL_ERROR = (
@@ -414,6 +419,8 @@ def get_oauth_config(auth_config: dict) -> OAuthConfig:
                 oauth_config.additional_params["notion_version"] = "2025-09-03"
             if any(_is_host_or_subdomain(hostname, host) for host in _BASIC_AUTH_ONLY_TOKEN_HOSTS):
                 oauth_config.token_endpoint_auth_method = "client_secret_basic"
+            if any(_is_host_or_subdomain(hostname, host) for host in _SALESFORCE_TOKEN_DOMAINS):
+                oauth_config.default_expires_in = SALESFORCE_DEFAULT_TOKEN_LIFETIME_S
         except Exception:
             # If URL parsing fails, skip the provider-specific configuration
             pass
