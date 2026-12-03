@@ -399,8 +399,8 @@ from app.utils.user_messages import action_failed, folder_in_trash
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 
-    from app.services.graph_db.copy_fence import CopyFence
     from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
+    from app.services.graph_db.copy_fence import CopyFence
 
 # Constants for ArangoDB document ID format
 ARANGO_ID_PARTS_COUNT = 2  # ArangoDB document IDs are in format "collection/key"
