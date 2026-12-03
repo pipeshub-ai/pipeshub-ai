@@ -1,4 +1,5 @@
 import { Document, Schema, Types, Model } from 'mongoose';
+import { attachMembershipEndHooks } from '../../../libs/utils/session-end-hooks';
 import mongoose from 'mongoose';
 import { jurisdictions } from '../../../libs/utils/juridiction.utils';
 
@@ -114,6 +115,8 @@ userSchema.pre<User>('save', async function () {
 });
 
 applyServiceAccountRules(userSchema);
+
+attachMembershipEndHooks(userSchema);
 
 export const Users: Model<User> =
   (mongoose.models['users'] as Model<User>) ||

@@ -98,8 +98,13 @@ export const handleConnectorResponse = (
   if (connectorResponse && !isSuccess) {
     throw handleBackendError(connectorResponse, operation);
   }
+  if (statusCode === 204) {
+    res.status(204).end();
+    return;
+  }
   const connectorsData = connectorResponse.data;
-  if (!connectorsData) {
+  // Only a missing body is "not found": a JSON `false` or `0` is the answer.
+  if (connectorsData === undefined || connectorsData === null) {
     throw new NotFoundError(`${operation} failed: ${failureMessage}`);
   }
   res.status(statusCode ?? 200).json(connectorsData);

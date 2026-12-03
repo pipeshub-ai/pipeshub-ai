@@ -256,6 +256,18 @@ export class HarnessForbiddenError extends Error {
   }
 }
 
+/**
+ * An agent that does not exist or that the caller may not use, answered as missing (404) so the answer does not
+ * say whether it exists. A `HarnessForbiddenError` on purpose: every refusal classifier (admission, scheduled runs)
+ * still reads it as the agent refused, not as an outage.
+ */
+export class AgentNotVisibleError extends HarnessForbiddenError {
+  constructor() {
+    super('Agent not found');
+    this.name = 'AgentNotVisibleError';
+  }
+}
+
 export type JournalRejectionCode = Unprefixed<
   ErrorCodeOf<'journal_rejected'>,
   'JOURNAL_'
