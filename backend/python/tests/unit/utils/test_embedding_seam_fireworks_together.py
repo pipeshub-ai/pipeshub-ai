@@ -20,6 +20,7 @@ from app.services.llm_gateway.wire import has_wire_hook
 from app.utils.aimodels import get_embedding_model
 from app.utils.custom_embeddings import TogetherEmbeddings
 from app.utils.embedding_response_decoder import EmbeddingResponseError
+from tests.support.log_capture import assert_text_free
 from tests.unit.utils.embedding_fake_server import (
     FakeEmbeddingServer,
     content_vector,
@@ -405,4 +406,4 @@ def test_the_fallback_warning_does_not_log_the_stored_endpoint(caplog: pytest.Lo
     config = {"isDefault": True, "configuration": {"model": "m", "apiKey": "k", "endpoint": stored}}
     with caplog.at_level("WARNING"):
         get_embedding_model("fireworks", config)
-    assert caplog.records and "s3cr3tpw" not in caplog.text and "gateway.example" not in caplog.text
+    assert_text_free(caplog.records, "s3cr3tpw", "gateway.example")
