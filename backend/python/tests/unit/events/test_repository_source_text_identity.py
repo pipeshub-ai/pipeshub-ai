@@ -6,7 +6,7 @@ written only while ``RECORD_PARSER_IDENTITY_WRITE`` is on, and it is off by defa
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -300,3 +300,14 @@ def test_the_grammar_rule_does_not_depend_on_which_languages_exist(monkeypatch: 
             assert has_grammar(name, ext), name
             assert not EventProcessor._reads_as_lines(connector, route, name, ext, ext, {}, b"x\n"), name
             assert pi.parser_key("text/plain", ext, name, record_type, service=False, connector_name=connector) != "source_text@1", name
+
+
+@pytest.mark.asyncio
+async def test_an_unlabelled_repository_twin_whose_type_cannot_be_derived_is_not_shared_with_another_connectors_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "false")
+    world = World(node={"connectorName": "DRIVE", "origin": "CONNECTOR"})
+    twin = {**_twin(None), "mimeType": "application/x-unknown-thing", "recordName": "noext"}
+    with patch.object(pi, "graph_parser_key", return_value=None):
+        assert await world.ep._twin_shares_parser(world.state, twin) is False

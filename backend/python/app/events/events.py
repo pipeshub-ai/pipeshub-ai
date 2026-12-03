@@ -536,6 +536,8 @@ class EventProcessor:
                 twin_key = parser_identity.graph_parser_key(
                     twin, await self._files_document(_record_key(twin)), service=self._use_service_pipeline(),
                 )
+                if twin_key is None:
+                    return False  # its type cannot be derived: nothing says its copy was not built as lines
                 return not parser_identity.is_source_text_key(twin_key)
             return parser_identity.twin_may_share(self._source_text_key(), twin, None)
         if parser_identity.run_path_decided():
