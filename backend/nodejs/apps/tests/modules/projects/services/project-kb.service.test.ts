@@ -608,6 +608,7 @@ describe('ProjectKnowledgeBaseService', () => {
         HttpMethod.DELETE,
         HEADERS,
         { userIds: [principalId], teamIds: [] },
+        { timeoutMs: ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS },
       ]);
     });
 

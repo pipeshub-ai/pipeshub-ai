@@ -23,9 +23,9 @@ from pydantic import (
     model_validator,
 )
 
+from app.agents.agent_loop.cancellation.policy import CancelRequester
 from app.agents.agent_loop.cancellation.registry import (
     RunCancellationRegistry,
-    RunOwner,
 )
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
@@ -68,6 +68,9 @@ from app.models.blocks import (
     DataFormat,
 )
 from app.models.record_convert import convert_record_dict_to_record
+from app.modules.agents.caller_policy import guard_agent_route
+from app.modules.agents.chat_extension import get_chat_extension
+from app.modules.agents.privacy.ledger import with_unopened_provenance
 from app.modules.parsers import parse_pool
 from app.modules.parsers.parse_pool import ParseWorkerError
 from app.modules.parsers.parse_pool_lanes import interactive_parsing
@@ -80,6 +83,10 @@ from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
 )
 from app.modules.retrieval.filter_schema import validate_request_filters
 from app.modules.retrieval.retrieval_service import RetrievalService
+from app.modules.retrieval.selection_scope import (
+    SelectionTooLargeError,
+    outside_connection,
+)
 from app.modules.transformers.blob_storage import BlobStorage
 from app.modules.transformers.graphdb import GraphDBTransformer
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
@@ -88,7 +95,11 @@ from app.modules.transformers.transformer import (
     TransformContext,
 )
 from app.schedules.firing import scheduled_turn
-from app.services.artifact_registry.access import is_direct_share, reader_edge
+from app.services.artifact_registry.access import (
+    SHARED_VERSION,
+    is_direct_share,
+    reader_edge,
+)
 from app.services.artifact_registry.copies import (
     COPY_LIMIT,
     ArtifactCopier,
@@ -100,6 +111,10 @@ from app.services.artifact_registry.registry import ArtifactRegistryService
 from app.services.artifact_registry.viewer_access import artifact_viewer_access
 from app.services.cache.invalidation_hooks import notify_principals_changed
 from app.services.chat_attachments import documents, presentations
+from app.services.chat_attachments.abandoned import (
+    CarriedLookupError,
+    NodeCarriedLookup,
+)
 from app.services.chat_attachments.erasure import ERASE_PAGE as ATTACHMENT_ERASE_PAGE
 from app.services.chat_attachments.erasure import (
     AttachmentEraser,
@@ -117,7 +132,10 @@ from app.services.chat_attachments.uploads import (
     write_attachment_graph,
 )
 from app.services.featureflag.platform_settings import is_user_context_enabled
-from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.graph_db.interface.graph_db_provider import (
+    ACCESS_CHECK_READ_TIMEOUT_SECONDS,
+    IGraphDBProvider,
+)
 from app.services.model_identity.boundary import (
     UNATTRIBUTED_SERVICE,
     principal_from_request_user,
@@ -141,7 +159,6 @@ from app.utils.attachment_mime_types import (
     TEXT_ATTACHMENT_MIME_TYPES,
 )
 from app.utils.attachment_utils import is_chat_attachment, keep_accessible_attachments
-from app.utils.chat_helpers import accessible_node_ids
 from app.utils.concurrency import gather_with_concurrency
 from app.utils.entity_vector_store import (  # noqa: F401 - warm_up is imported from here by query_main
     load_entity_vector_store,
@@ -164,6 +181,7 @@ from app.utils.user_lookup import (
     get_document_or_503,
     get_user_or_503,
 )
+from app.utils.user_messages import action_failed
 from app.utils.validation_messages import validation_error_text
 
 DEFAULT_CONTEXT_LENGTH = 128000
@@ -203,6 +221,10 @@ class ChatQuery(BaseModel):
     # to (Node `ProjectService.buildContext`). Additive — rendered as its
     # own prompt section, never merged into system_prompt/instructions.
     projectInstructions: str | None = Field(default=None, max_length=8000)
+    # The project those instructions came from (Node `applyProjectScope`): an
+    # answer given them is labelled with it, so only people who can open the
+    # project read that answer.
+    projectId: str | None = None
     attachments: list[dict[str, Any]] = []
     # AG-UI is the only supported SSE wire protocol. This field is
     # accepted but ignored — `resolve_protocol` always returns "agui".
@@ -230,6 +252,9 @@ class ChatQuery(BaseModel):
     # that predate this field or don't need cancellation (the agent loop
     # generates one itself — see `stream_bridge.py`).
     runId: str | None = None
+    # The chat's ACL version from Node (always present on Node requests).
+    # Keys the chat-content access cache; absent means "do not cache".
+    aclVersion: int | None = None
     # Set by Node for a project-scoped chat (see `applyProjectScope`,
     # project-context.ts). When true and the effective `filters` carry no
     # apps/kb, `get_accessible_virtual_record_ids` returns no records instead
@@ -849,12 +874,14 @@ async def _upload_chat_attachments(
     # have no User node and skip permission edges, so the lookup is skipped.
     user_key: str | None = None
     if not is_service_account:
-        user_doc = await get_user_or_503(graph_provider, user_id)
+        # The person's record in this org (a person in two orgs has one in each): the attachment's owner edge starts there.
+        user_doc = await get_user_or_503(graph_provider, user_id, org_id=org_id)
         if not user_doc:
             raise HTTPException(status_code=404, detail="User not found for attachment upload")
         user_key = user_doc.get("_key") or user_doc.get("id")
         if not user_key:
-            raise HTTPException(status_code=500, detail="Resolved user is missing key/id")
+            logger.error("chat_attachment.user_malformed user_id=%s", user_id)
+            raise HTTPException(status_code=500, detail=action_failed("upload these files"))
 
     now = get_epoch_timestamp_in_ms()
     tracked = await uploads_tracked(config_service)
@@ -1174,11 +1201,28 @@ async def _upload_chat_attachments(
 class AttachmentPermissionRequest(BaseModel):
     userIds: list[str]
     recordIds: list[str]
+    # Revoke only: also every other user holding a READER grant on the records (a deleted chat's viewers).
+    allReaders: bool = False
 
 
 class ArtifactPermissionRequest(BaseModel):
     conversationId: str
     userIds: list[str]
+    allReaders: bool = False
+
+
+async def _with_all_readers(
+    graph_provider: IGraphDBProvider, user_ids: list[str], record_ids: list[str],
+) -> list[str]:
+    """``user_ids`` and every user with a permission edge on the records. The revoke keeps OWNER and direct-share
+    edges, so only the grants a conversation gave are taken. A failed read raises: nobody is left out silently."""
+    found = list(user_ids)
+    for record_id in dict.fromkeys(record_ids):
+        users = await graph_provider.get_users_with_permission_to_node(
+            record_id, CollectionNames.RECORDS.value, raise_on_error=True,
+        )
+        found.extend(u.user_id for u in users if u.user_id)
+    return list(dict.fromkeys(found))
 
 
 _PERMISSION_EDGE_LOOKUP_CONCURRENCY = 16
@@ -1196,14 +1240,14 @@ def _permission_grantor(claims: Mapping[str, Any]) -> tuple[str, str]:
 
 
 async def _resolve_user_keys(
-    graph_provider: IGraphDBProvider, user_ids: list[str]
+    graph_provider: IGraphDBProvider, org_id: str, user_ids: list[str]
 ) -> list[str]:
     """Resolve auth `userId`s to the User node's internal `_key`/`id` — permission
     edges MATCH the User node, not the auth `userId`. Unresolvable users are logged
     and skipped rather than failing the whole batch."""
     user_keys: list[str] = []
     for user_id in user_ids:
-        user_doc = await _user_doc(graph_provider, user_id)
+        user_doc = await _user_doc(graph_provider, user_id, org_id)
         if not user_doc:
             logger.warning("User not found for permission grant/revoke, skipping: %s", user_id)
             continue
@@ -1215,10 +1259,10 @@ async def _resolve_user_keys(
     return user_keys
 
 
-async def _user_doc(graph_provider: IGraphDBProvider, user_id: str) -> dict[str, Any] | None:
-    """Another user's graph record (not the caller's, so no ensurer). An outage is a 503, not "not found": a revoke
-    that skipped the user would answer 0 and leave their READER edges."""
-    return await await_or_503(graph_provider.get_user_by_user_id(user_id, raise_on_error=True))
+async def _user_doc(graph_provider: IGraphDBProvider, user_id: str, org_id: str) -> dict[str, Any] | None:
+    """Another user's graph record in ``org_id`` (not the caller's, so no ensurer). An outage is a 503, not "not found":
+    a revoke that skipped the user would answer 0 and leave their READER edges."""
+    return await await_or_503(graph_provider.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id))
 
 
 async def _permission_edge(
@@ -1248,12 +1292,12 @@ async def _get_permission_edges(
 
 
 async def _records_owned_by(
-    graph_provider: IGraphDBProvider, grantor_user_id: str, record_ids: list[str]
+    graph_provider: IGraphDBProvider, org_id: str, grantor_user_id: str, record_ids: list[str]
 ) -> set[str]:
     """Only records the grantor OWNS may be shared onward. Attachment recordIds come
     from the client's message body, so without this a sharer could hand out (or
     strip) access to records they cannot see themselves."""
-    grantor_keys = await _resolve_user_keys(graph_provider, [grantor_user_id])
+    grantor_keys = await _resolve_user_keys(graph_provider, org_id, [grantor_user_id])
     if not grantor_keys or not record_ids:
         return set()
     edges = await _get_permission_edges(
@@ -1306,6 +1350,7 @@ async def _grant_reader_permissions(
 
     owned = await _records_owned_by(
         graph_provider,
+        org_id,
         grantor_user_id,
         list(dict.fromkeys([rid for _, rid in missing] + [rid for (_, rid), _ in direct_only])),
     )
@@ -1325,13 +1370,16 @@ async def _grant_reader_permissions(
         if record_id in owned
     ]
     edges += [
-        reader_edge(user_key, record_id, direct=True, chat=True, now=ts, created_at=edge.get("createdAtTimestamp"))
+        reader_edge(
+            user_key, record_id, direct=True, chat=True, now=ts, created_at=edge.get("createdAtTimestamp"),
+            shared_version=edge.get(SHARED_VERSION),
+        )
         for (user_key, record_id), edge in direct_only
         if record_id in owned
     ]
     if edges:
         await graph_provider.batch_create_edges(edges, CollectionNames.PERMISSION.value)
-        await notify_principals_changed(org_id)  # a new READER grant
+        await notify_principals_changed(org_id, user_ids=user_ids)  # a new READER grant
     return len(edges)
 
 
@@ -1365,12 +1413,16 @@ async def _revoke_reader_permissions(
 
     owned = await _records_owned_by(
         graph_provider,
+        org_id,
         grantor_user_id,
         list(dict.fromkeys([rid for _, rid in readers] + [rid for (_, rid), _ in also_direct])),
     )
     ts = get_epoch_timestamp_in_ms()
     direct_kept = [
-        reader_edge(user_key, record_id, direct=True, chat=False, now=ts, created_at=edge.get("createdAtTimestamp"))
+        reader_edge(
+            user_key, record_id, direct=True, chat=False, now=ts, created_at=edge.get("createdAtTimestamp"),
+            shared_version=edge.get(SHARED_VERSION),
+        )
         for (user_key, record_id), edge in also_direct
         if record_id in owned
     ]
@@ -1389,7 +1441,7 @@ async def _revoke_reader_permissions(
     if edges:
         await graph_provider.batch_delete_edges(edges, CollectionNames.PERMISSION.value)
     if edges or direct_kept:
-        await notify_principals_changed(org_id)  # a narrowing PERMISSION write
+        await notify_principals_changed(org_id, user_ids=user_ids)  # a narrowing PERMISSION write
     return len(edges) + len(direct_kept)
 
 
@@ -1437,7 +1489,7 @@ async def _attachment_caller(
     if user.get("isServiceAccount"):
         return org_id, None, True
     user_id = user.get("userId")
-    user_doc = await get_caller_user(graph_provider, user_id) if user_id else None
+    user_doc = await get_caller_user(graph_provider, user_id, org_id=org_id) if user_id else None
     return org_id, (user_doc or {}).get("_key") or (user_doc or {}).get("id"), False
 
 
@@ -1472,7 +1524,7 @@ async def _grantor_chat_attachments(
     """The attachment routes take record ids from the client; only this org's chat
     attachments the grantor uploaded may be shared or unshared through them, never
     a collection file or connector record the grantor happens to own."""
-    grantor_keys = await _resolve_user_keys(graph_provider, [grantor_user_id])
+    grantor_keys = await _resolve_user_keys(graph_provider, org_id, [grantor_user_id])
     return await _owned_chat_attachments(
         graph_provider, org_id, grantor_keys[0] if grantor_keys else None, record_ids,
     )
@@ -1484,7 +1536,7 @@ async def _org_user_keys(
     """User node keys for the ids that are users of this org; others are skipped."""
     keys: list[str] = []
     for user_id in dict.fromkeys(user_ids):
-        user_doc = await _user_doc(graph_provider, user_id)
+        user_doc = await _user_doc(graph_provider, user_id, org_id)
         user_key = (user_doc or {}).get("_key") or (user_doc or {}).get("id")
         if not user_key or user_doc.get("orgId") != org_id:
             logger.warning("Not a user of this org, skipping: %s", user_id)
@@ -1496,12 +1548,126 @@ async def _org_user_keys(
 # Records read per address; an address that fills it is treated as unreadable.
 _RECORDS_PER_URL_LIMIT = 50
 
+# The access route answers within this, or says the check is unavailable. A statement limit stops
+# work a slow graph is still doing; this also ends the wait on one that stopped answering at all
+# (a paused server, a dead connection), so abandoned checks don't pile up behind the readers.
+RECORD_ACCESS_BUDGET_SECONDS = 5.0
+
+# One request carries every record id one read of a reader needs, up to this many: the reader and their grants are
+# resolved once, and the ids are checked a chunk at a time, a few chunks at once.
+RECORD_ACCESS_MAX_IDS = 10_000
+_RECORD_ACCESS_CHUNK = 500
+_RECORD_ACCESS_PARALLEL = 4
+
+# How long a reader may rely on an answer of this route. A permission change that goes through the graph moves its
+# epochs sooner; this bounds the rest (a change made where no epoch moves).
+RECORD_ACCESS_VALID_MS = 30_000
+
+
+class KnowledgeLimitBody(BaseModel):
+    """What the token the reader's own request came with may reach (``KnowledgeLimit`` in the API): ids of whole apps
+    and collections, record groups, and records."""
+
+    apps: list[str] = Field(default_factory=list, max_length=50)
+    recordGroups: list[str] = Field(default_factory=list, max_length=50)
+    records: list[str] = Field(default_factory=list, max_length=50)
+
 
 class RecordAccessRequest(BaseModel):
-    recordIds: list[str] = Field(default_factory=list, max_length=500)
+    recordIds: list[str] = Field(default_factory=list, max_length=RECORD_ACCESS_MAX_IDS)
     # Addresses of records known only by link (a tool's reference data): readable
     # when every live record stored at the address is readable.
     webUrls: list[str] = Field(default_factory=list, max_length=500)
+    # The reader's own request came with a token limited to these sources (a connected app or a personal access
+    # token): what lies outside them is unreadable for this read, as for every other read by that token.
+    knowledgeLimit: KnowledgeLimitBody | None = None
+
+
+class InactiveReaderError(Exception):
+    """The reader's account was removed or switched off: nothing is theirs to read."""
+
+
+def _is_live_account(user: Mapping[str, Any]) -> bool:
+    # Soft-delete clears `isActive`; switching an account off sets `isDisabled`. Absence reads as live: nodes
+    # written before these fields carry neither.
+    return user.get("isActive") is not False and user.get("isDisabled") is not True
+
+
+async def readable_for_reader(
+    graph_provider: IGraphDBProvider,
+    node_ids: set[str],
+    user_id: str,
+    org_id: str,
+    *,
+    timeout: float | None = None,
+) -> dict[str, str]:
+    """The nodes among ``node_ids`` (records, record groups, apps) the reader may open, each with its
+    current name, by the same ``check_access`` as search. The reader and their grants are read once;
+    the ids are then checked ``_RECORD_ACCESS_CHUNK`` at a time, ``_RECORD_ACCESS_PARALLEL`` at once,
+    each statement under ``timeout``. A chunk that cannot be checked fails the whole answer
+    (``PermissionVerificationUnavailableError``), never a part of it; a removed or switched-off
+    account raises ``InactiveReaderError``. A placeholder is not a record to read."""
+    if not node_ids or not user_id or not org_id:
+        return {}
+    from app.edition_config import user_lookup_scope
+
+    try:
+        user = await get_caller_user(graph_provider, user_id, raise_on_error=True, **user_lookup_scope(org_id))
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError() from exc  # the driver text stays on the cause, off the message
+    if user and not _is_live_account(user):
+        raise InactiveReaderError(user_id)
+    user_key = (user or {}).get("id") or (user or {}).get("_key")
+    if not user_key:
+        return {}
+    limit = {"timeout": timeout} if timeout is not None else {}
+    try:
+        access = await graph_provider.get_knowledge_hub_access_v3(user_key, org_id, **limit)
+    except PermissionVerificationUnavailableError:
+        raise
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError() from exc  # the driver text stays on the cause, off the message
+    ids = sorted(node_ids)
+    gate = asyncio.Semaphore(_RECORD_ACCESS_PARALLEL)
+
+    async def one(chunk: list[str]) -> dict[str, str]:
+        async with gate:
+            found = await graph_provider.check_access(user_key, org_id, node_ids=chunk, access=access, **limit)
+        return {node_id: found.names.get(node_id, "") for node_id in found.node_ids - found.placeholder_ids}
+
+    readable: dict[str, str] = {}
+    for part in await asyncio.gather(
+        *(one(ids[i : i + _RECORD_ACCESS_CHUNK]) for i in range(0, len(ids), _RECORD_ACCESS_CHUNK))
+    ):
+        readable.update(part)
+    return readable
+
+
+async def deleted_among(graph_provider: IGraphDBProvider, ids: list[str]) -> set[str]:
+    """Of ``ids`` (asked, and not readable), those whose record is marked deleted, and those that name
+    no record, record group or app at all: gone. Said apart from the ones the reader may not open, so an
+    answer whose only missing source was deleted stays with its asker. A lookup that fails says none."""
+    if not ids:
+        return set()
+    try:
+        rows = await graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORDS.value, "id", ids, return_fields=["id", "isDeleted"], raise_on_error=True,
+        )
+        found = {str(r.get("id")): r for r in rows or [] if r.get("id")}
+        deleted = {i for i, r in found.items() if r.get("isDeleted") is True}
+        rest = [i for i in ids if i not in found]
+        for collection in (CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value):
+            if not rest:
+                break
+            named = await graph_provider.get_nodes_by_field_in(
+                collection, "id", rest, return_fields=["id"], raise_on_error=True,
+            )
+            have = {str(r.get("id")) for r in named or [] if r.get("id")}
+            rest = [i for i in rest if i not in have]
+    except Exception:
+        logger.warning("record access: could not tell deleted records apart; none is excused", exc_info=True)
+        return set()
+    return deleted | set(rest)
 
 
 @router.post("/chat/records/access")
@@ -1514,33 +1680,52 @@ async def check_viewer_record_access(
     """Which of these records the viewer named in the service token may read, by
     the same `check_access` as search and `fetch_record`. Node signs the viewer's
     own ids after authenticating them, so a shared chat is rendered for the person
-    looking at it. An access check that cannot answer is a 503, never a guess."""
+    looking at it, each readable asked node under its current name. One request
+    answers for every id of one read (up to `RECORD_ACCESS_MAX_IDS`), says which of
+    the rest are deleted, and until when (`validUntil`, epoch ms) the answer holds.
+    An access check that cannot answer is a 503, never a guess; a viewer whose
+    account was removed or switched off is refused (403)."""
     org_id, viewer_id = _permission_grantor(claims)
     payload = await _parse_body(request, RecordAccessRequest, "Invalid request payload")
     ids = list(dict.fromkeys(r for r in payload.recordIds if r))
     urls = list(dict.fromkeys(u for u in payload.webUrls if u))
     by_url: dict[str, list[str]] = {}
-    if urls:
-        try:
-            # Deleted records too: a deleted record's address is that record's, as its id is.
-            # Known limit: a record removed outright leaves no row, so its address reads as unmatched
-            # (a web page). Answers that cite it by record id are still hidden; only one that names it
-            # by address alone is not.
-            rows = await graph_provider.get_records_by_weburls(
-                urls, org_id, per_address=_RECORDS_PER_URL_LIMIT, include_deleted=True,
-            )
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail="Access check unavailable") from exc
-        for row in rows:
-            by_url.setdefault(row.get("webUrl"), []).append(row["id"])
     try:
-        readable = await accessible_node_ids(
-            graph_provider, set(ids) | {r for rs in by_url.values() for r in rs}, viewer_id, org_id,
-        )
-    except PermissionVerificationUnavailableError as exc:
+        async with asyncio.timeout(RECORD_ACCESS_BUDGET_SECONDS):
+            if urls:
+                try:
+                    # Deleted records too: a deleted record's address is that record's, as its id is.
+                    # Known limit: a record removed outright leaves no row, so its address reads as unmatched
+                    # (a web page). Answers that cite it by record id are still hidden; only one that names it
+                    # by address alone is not.
+                    rows = await graph_provider.get_records_by_weburls(
+                        urls, org_id, per_address=_RECORDS_PER_URL_LIMIT, include_deleted=True,
+                    )
+                except Exception as exc:
+                    raise HTTPException(status_code=503, detail="Access check unavailable") from exc
+                for row in rows:
+                    by_url.setdefault(row.get("webUrl"), []).append(row["id"])
+            readable = await readable_for_reader(
+                graph_provider, set(ids) | {r for rs in by_url.values() for r in rs}, viewer_id, org_id,
+                timeout=ACCESS_CHECK_READ_TIMEOUT_SECONDS,
+            )
+            if payload.knowledgeLimit is not None and readable:
+                limit = payload.knowledgeLimit.model_dump()
+                # A limit that names nothing reaches nothing.
+                outside = (
+                    await outside_connection(graph_provider, viewer_id, org_id, list(readable), limit)
+                    if any(limit.values()) else set(readable)
+                )
+                readable = {r: name for r, name in readable.items() if r not in outside}
+            deleted = await deleted_among(graph_provider, [r for r in ids if r not in readable])
+    except InactiveReaderError as exc:
+        raise HTTPException(status_code=403, detail="The reader's account is not active") from exc
+    except (TimeoutError, PermissionVerificationUnavailableError, SelectionTooLargeError) as exc:
         raise HTTPException(status_code=503, detail="Access check unavailable") from exc
     return {
         "accessible": [r for r in ids if r in readable],
+        # Current names, only of the asked nodes the viewer may open, so a shared chat names them as they are now.
+        "names": {r: readable[r] for r in ids if r in readable},
         "accessibleUrls": [
             u for u in urls
             if by_url.get(u)
@@ -1550,6 +1735,8 @@ async def check_viewer_record_access(
         ],
         # An address no record is stored at (a public web page): not a record to lose.
         "unmatchedUrls": [u for u in urls if not by_url.get(u)],
+        "deleted": [r for r in ids if r in deleted],
+        "validUntil": get_epoch_timestamp_in_ms() + RECORD_ACCESS_VALID_MS,
     }
 
 
@@ -1577,12 +1764,16 @@ async def revoke_attachment_permissions(
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
     claims: Mapping[str, Any] = Depends(require_service_token(TokenScopes.CONVERSATION_PERMISSIONS)),
 ) -> dict[str, Any]:
-    """Revoke READER on chat attachment records from users a conversation was unshared from."""
+    """Revoke READER on chat attachment records from users a conversation was unshared from, or with
+    ``allReaders`` from everyone it gave access to (its delete)."""
     org_id, grantor_user_id = _permission_grantor(claims)
     payload = await _parse_body(request, AttachmentPermissionRequest, "Invalid request payload")
     record_ids = await _grantor_chat_attachments(graph_provider, org_id, grantor_user_id, payload.recordIds)
+    user_ids = (
+        await _with_all_readers(graph_provider, payload.userIds, record_ids) if payload.allReaders else payload.userIds
+    )
     revoked = await _revoke_reader_permissions(
-        graph_provider, org_id, grantor_user_id, payload.userIds, record_ids
+        graph_provider, org_id, grantor_user_id, user_ids, record_ids
     )
     return {"revoked": revoked}
 
@@ -1635,17 +1826,21 @@ async def revoke_artifact_permissions(
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
     claims: Mapping[str, Any] = Depends(require_service_token(TokenScopes.CONVERSATION_PERMISSIONS)),
 ) -> dict[str, Any]:
-    """Revoke READER on a conversation's artifacts from users it was unshared from."""
+    """Revoke READER on a conversation's artifacts from users it was unshared from, or with ``allReaders``
+    from everyone it gave access to (its delete)."""
     org_id, grantor_user_id = _permission_grantor(claims)
     payload = await _parse_body(request, ArtifactPermissionRequest, "Invalid request payload")
-    if not payload.userIds:
+    if not payload.userIds and not payload.allReaders:
         return {"revoked": 0}
 
     record_ids = await _get_artifact_record_ids_for_conversation(
         graph_provider, org_id, payload.conversationId
     )
+    user_ids = (
+        await _with_all_readers(graph_provider, payload.userIds, record_ids) if payload.allReaders else payload.userIds
+    )
     revoked = await _revoke_reader_permissions(
-        graph_provider, org_id, grantor_user_id, payload.userIds, record_ids
+        graph_provider, org_id, grantor_user_id, user_ids, record_ids
     )
     return {"revoked": revoked}
 
@@ -1701,7 +1896,7 @@ async def erase_artifacts(
             swept = await AttachmentEraser(
                 graph_provider,
                 blob_storage,
-                lambda user_id, record_ids: _records_owned_by(graph_provider, user_id, record_ids),
+                lambda user_id, record_ids: _records_owned_by(graph_provider, org_id, user_id, record_ids),
             ).erase_conversation_uploads(org_id, payload.conversationId)
             candidates, more_candidates = await erase_session_skill_candidates(
                 graph_provider, org_id, payload.conversationId,
@@ -1921,7 +2116,7 @@ async def erase_attachments(
     eraser = AttachmentEraser(
         graph_provider,
         BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider),
-        lambda user_id, record_ids: _records_owned_by(graph_provider, user_id, record_ids),
+        lambda user_id, record_ids: _records_owned_by(graph_provider, org_id, user_id, record_ids),
     )
     report = await eraser.erase(
         org_id, [AttachmentRef(record_id=item.recordId, owner_id=item.ownerId) for item in payload.attachments]
@@ -2048,23 +2243,30 @@ async def delete_chat_attachment(
         or not await _owned_chat_attachments(graph_provider, org_id, caller_key, [record_id])
     ):
         raise HTTPException(status_code=404, detail="Attachment not found")
+    # A sent message still shows this attachment; it goes with that conversation's purge.
+    try:
+        carried = await NodeCarriedLookup(config_service)(org_id, [record_id])
+    except CarriedLookupError as exc:
+        raise HTTPException(status_code=503, detail="Attachment use check unavailable") from exc
+    if record_id in carried:
+        raise HTTPException(status_code=409, detail="The attachment is part of a sent message")
 
     container: QueryAppContainer = request.app.container
     eraser = AttachmentEraser(
         graph_provider,
         BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider),
-        lambda user_id, record_ids: _records_owned_by(graph_provider, user_id, record_ids),
+        lambda user_id, record_ids: _records_owned_by(graph_provider, org_id, user_id, record_ids),
     )
     await eraser.erase_record(org_id, record_id, record)
 
 
-async def _load_user_doc(graph_provider: IGraphDBProvider, user_id: str | None) -> dict | None:
+async def _load_user_doc(graph_provider: IGraphDBProvider, user_id: str | None, org_id: str | None) -> dict | None:
     """Deferred so the graph call happens inside the coroutine, not when the
     task is created — enrichment is best-effort and its failures are handled
     by the caller's `gather(..., return_exceptions=True)`."""
     if not user_id:
         return None
-    return await get_caller_user(graph_provider, user_id)
+    return await get_caller_user(graph_provider, user_id, org_id=org_id)
 
 
 async def _load_org_doc(graph_provider: IGraphDBProvider, org_id: str | None) -> dict | None:
@@ -2179,6 +2381,16 @@ async def _stream_chat_via_agent_loop(
     user_id = user.get("userId")
     protocol = resolve_protocol(query_info.protocol, request)
 
+    chat_extension = get_chat_extension()
+    preflight = await chat_extension.preflight(
+        query_info, graph_provider=graph_provider, config_service=config_service,
+        user_id=user_id, org_id=org_id, logger=logger_,
+    )
+    if preflight is not None:
+        async for chunk in preflight:
+            yield chunk
+        return
+
     # LLM init, system prompts, user/org enrichment, and the entity vector
     # store are independent of each other and all sit before the first
     # streamed byte, so they run as one wave instead of serial round trips.
@@ -2189,7 +2401,7 @@ async def _stream_chat_via_agent_loop(
         )
     )
     prompts_task = asyncio.ensure_future(load_system_prompts(config_service, logger_))
-    user_doc_task = asyncio.ensure_future(_load_user_doc(graph_provider, user_id))
+    user_doc_task = asyncio.ensure_future(_load_user_doc(graph_provider, user_id, org_id))
     org_doc_task = asyncio.ensure_future(_load_org_doc(graph_provider, org_id))
     user_context_flag_task = asyncio.ensure_future(is_user_context_enabled(config_service))
     # Optional — backs the knowledgegraph search_entities /
@@ -2217,10 +2429,12 @@ async def _stream_chat_via_agent_loop(
         if error_code == "unknown":
             user_message = CHAT_MODEL_START_FAILED
         if protocol == "agui":
-            evt = frame(AGUIEventType.RUN_ERROR, message=user_message, code="llm_initialization_failed")
+            evt = frame(AGUIEventType.RUN_ERROR, **with_unopened_provenance(
+                {"message": user_message, "code": "llm_initialization_failed"},
+            ))
             yield f"event: {evt['event']}\ndata: {json.dumps(evt['data'])}\n\n"
         else:
-            yield create_sse_event("error", {"error": user_message})
+            yield create_sse_event("error", with_unopened_provenance({"error": user_message}))
         return
 
     system_prompts_config: dict[str, Any] = await prompts_task
@@ -2249,15 +2463,19 @@ async def _stream_chat_via_agent_loop(
     if query_info.strictScope:
         effective_filters["strictScope"] = True
 
+    extension_fields = chat_extension.query_fields(query_info)
     attachments, previous_conversations = await keep_accessible_attachments(
         graph_provider,
         org_id=org_id,
         user_id=user_id,
         is_service_account=bool(user.get("isServiceAccount")),
         attachments=query_info.attachments,
-        previous_conversations=query_info.previousConversations,
+        # The edition may rewrite the history the run reads (shared-chat rows): filter that copy.
+        previous_conversations=extension_fields.pop("previous_conversations", query_info.previousConversations),
         logger=logger_,
         connection_sources=connection_limit(user),
+        conversation_id=query_info.conversationId,
+        acl_version=query_info.aclVersion,
     )
     query_dict = {
         "query": query_info.query,
@@ -2274,16 +2492,19 @@ async def _stream_chat_via_agent_loop(
         "currentTime": query_info.currentTime,
         "conversationId": query_info.conversationId,
         "projectInstructions": query_info.projectInstructions,
+        "projectId": query_info.projectId,
         "attachments": attachments,
         "enableRecordIdShortening": query_info.enableRecordIdShortening,
         "includeRetrievalContext": query_info.includeRetrievalContext,
         "keywordSearchBudget": query_info.keywordSearchBudget,
         "runId": query_info.runId,
+        "aclVersion": query_info.aclVersion,
         "is_service_account": bool(user.get("isServiceAccount")),
         "resolvedFlowRules": resolved.flow if resolved is not None else None,
         "scheduleFiring": scheduled_turn(request.headers),
         "nodeAuthorization": request.headers.get("authorization"),
     }
+    query_dict.update(extension_fields)
     user_info = {
         "userId": user_id,
         "orgId": org_id,
@@ -2335,6 +2556,13 @@ async def resolved_turn_or_401(
         raise HTTPException(status_code=refused.http_status, detail=refused.detail()) from None
 
 
+def _invalid_parameters(e: Exception) -> HTTPException:
+    """A 400 that names no field or value; the reason goes to the server log, without the values sent."""
+    reason = e.errors(include_url=False, include_input=False) if isinstance(e, ValidationError) else type(e).__name__
+    logger.warning("Invalid request parameters: %s", reason)
+    return HTTPException(status_code=400, detail="Invalid request parameters")
+
+
 async def _parse_chat_query(
     request: Request,
     cancellation_registry: RunCancellationRegistry,
@@ -2345,7 +2573,9 @@ async def _parse_chat_query(
     """Request prelude shared by `/chat` and `/chat/stream`: parse, validate,
     verify the turn Node resolved, reject a `runId` that is already running,
     and record the session."""
-    query_info = await _parse_body(request, ChatQuery, "Invalid request parameters")
+    query_info = await _parse_body(
+        request, get_chat_extension().chat_query_model(ChatQuery), "Invalid request parameters",
+    )
 
     resolved = await resolved_turn_or_401(request, agent_id=None, conversation_id=query_info.conversationId)
 
@@ -2357,7 +2587,7 @@ async def _parse_chat_query(
 
     _chat_user = getattr(request.state, "user", {}) or {}
     # The auth layer may still accept a session for a short while after the account is switched off.
-    require_live_person(await get_user_or_503(graph_provider, _chat_user.get("userId")))
+    require_live_person(await get_user_or_503(graph_provider, _chat_user.get("userId"), org_id=bound_org_id()))
     _chat_email = _chat_user.get("email")
     _search_type = "web_search" if query_info.chatMode == "web_search" else "internal_search"
     record_event("chat_session_started", {
@@ -2374,7 +2604,11 @@ async def _parse_chat_query(
 
 @router.post(
     "/chat",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_CHAT)), Depends(require_identified_caller)],
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.CONVERSATION_CHAT)),
+        Depends(require_identified_caller),
+        Depends(guard_agent_route),
+    ],
 )
 @inject
 async def askAI(
@@ -2406,13 +2640,19 @@ async def askAI(
         cancellation_registry=cancellation_registry,
         resolved=resolved,
     ))
-    outcome = await collect_stream_outcome(stream, request.is_disconnected)
+    outcome = await collect_stream_outcome(
+        stream, request.is_disconnected, keep_events=get_chat_extension().completion_events(),
+    )
     return outcome.to_response()
 
 
 @router.post(
     "/chat/stream",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_CHAT)), Depends(require_identified_caller)],
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.CONVERSATION_CHAT)),
+        Depends(require_identified_caller),
+        Depends(guard_agent_route),
+    ],
 )
 @inject
 async def askAIStream(
@@ -2483,7 +2723,7 @@ async def cancel_chat_stream(
     cancel_request = await _parse_body(request, CancelRunRequest, "Invalid request parameters")
 
     user = getattr(request.state, "user", {}) or {}
-    requester = RunOwner(
+    requester = CancelRequester(
         user_id=user.get("userId", ""),
         org_id=user.get("orgId", ""),
         conversation_id=cancel_request.conversationId,

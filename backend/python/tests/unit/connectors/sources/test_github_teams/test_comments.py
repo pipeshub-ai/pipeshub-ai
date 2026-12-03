@@ -17,26 +17,21 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
 from fastapi import HTTPException
 
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.data_processor.pr_links import Linked
 from app.connectors.core.base.error.stream_errors import to_stream_error
+from app.connectors.sources.github_teams import comments as comments_module
 from app.connectors.sources.github_teams.comments import (
     CommentsHelper,
     _file_type_from_url,
     _image_format_from_bytes,
     _is_github_attachment_url,
 )
-from app.connectors.sources.github_teams import comments as comments_module
-from app.connectors.sources.github_teams.constants import (
-    PR_DIFF_TEXT_MAX_BYTES,
-    PR_FILE_INLINE_CONTENT_MAX_BYTES,
-)
-from app.models.blocks import GroupSubType, GroupType
+from app.connectors.sources.github_teams.constants import PR_DIFF_TEXT_MAX_BYTES
+from app.models.blocks import GroupSubType
 from app.models.entities import FileRecord
-
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -920,83 +915,6 @@ class TestCommentBlockFailures:
             )
         assert exc.value.status_code == HttpStatusCode.NOT_FOUND.value
 
-    async def test_oversized_file_omits_full_content(self) -> None:
-        c = make_mock_connector()
-        helper = CommentsHelper(c)
-        c.runtime.ds_call.side_effect = _dispatch(c, {
-            "list_issue_comments": ok_response([]),
-            "get_pull_reviews": ok_response([]),
-            "get_pull_review_comments": ok_response([]),
-            "get_pull_file_changes": ok_response([
-                SimpleNamespace(filename="big.bin", status="modified", patch=None, changes=12),
-            ]),
-            "get_file_contents": ok_response(
-                SimpleNamespace(size=10**9, decoded_content=b"x", content=None),
-            ),
-        })
-        record, pull_request = _pr_blocks_fixture()
-        pull_request.head = SimpleNamespace(sha="abc")
-
-        block_groups, _ = await helper.build_pr_comment_and_diff_blocks(
-            "acme", "widgets", 1, pull_request, parent_index=0, record=record,
-        )
-
-        group = next(bg for bg in block_groups if bg.name == "File change: big.bin")
-        assert "omitted" in group.data
-        assert "bytes" in group.data
-        assert group.type == GroupType.TEXT_SECTION
-        assert group.sub_type == GroupSubType.PR_FILE_CHANGE
-        assert "Full File Content:\n" not in group.data
-
-    async def test_listing_line_count_does_not_omit_small_file(self) -> None:
-        c = make_mock_connector()
-        helper = CommentsHelper(c)
-        c.runtime.ds_call.side_effect = _dispatch(c, {
-            "list_issue_comments": ok_response([]),
-            "get_pull_reviews": ok_response([]),
-            "get_pull_review_comments": ok_response([]),
-            "get_pull_file_changes": ok_response([
-                SimpleNamespace(filename="a.py", status="modified", patch=None, changes=10**7),
-            ]),
-            "get_file_contents": ok_response(
-                SimpleNamespace(size=8, decoded_content=b"print(1)", content=None),
-            ),
-        })
-        record, pull_request = _pr_blocks_fixture()
-        pull_request.head = SimpleNamespace(sha="abc")
-
-        block_groups, _ = await helper.build_pr_comment_and_diff_blocks(
-            "acme", "widgets", 1, pull_request, parent_index=0, record=record,
-        )
-        group = next(bg for bg in block_groups if bg.name == "File change: a.py")
-        assert "print(1)" in group.data
-        assert "omitted" not in group.data
-
-    async def test_decoded_byte_length_omits_when_contents_size_missing(self) -> None:
-        c = make_mock_connector()
-        helper = CommentsHelper(c)
-        huge = b"x" * (PR_FILE_INLINE_CONTENT_MAX_BYTES + 1)
-        c.runtime.ds_call.side_effect = _dispatch(c, {
-            "list_issue_comments": ok_response([]),
-            "get_pull_reviews": ok_response([]),
-            "get_pull_review_comments": ok_response([]),
-            "get_pull_file_changes": ok_response([
-                SimpleNamespace(filename="big.py", status="modified", patch=None),
-            ]),
-            "get_file_contents": ok_response(
-                SimpleNamespace(decoded_content=huge, content=None),
-            ),
-        })
-        record, pull_request = _pr_blocks_fixture()
-        pull_request.head = SimpleNamespace(sha="abc")
-
-        block_groups, _ = await helper.build_pr_comment_and_diff_blocks(
-            "acme", "widgets", 1, pull_request, parent_index=0, record=record,
-        )
-        group = next(bg for bg in block_groups if bg.name == "File change: big.py")
-        assert "omitted" in group.data
-        assert huge.decode() not in group.data
-
     async def test_file_without_name_is_skipped(self) -> None:
         c = make_mock_connector()
         helper = CommentsHelper(c)
@@ -1015,9 +933,9 @@ class TestCommentBlockFailures:
         )
         assert not any(bg.name and bg.name.startswith("File change") for bg in block_groups)
 
-    async def test_file_without_diff_has_its_content_inlined(self) -> None:
-        # GitHub leaves ``patch`` out when a diff is too large to show; the
-        # file's text at the PR head is then the only view of the change.
+    async def test_file_without_diff_is_named_and_not_fetched(self) -> None:
+        # GitHub leaves ``patch`` out when a diff is too large to show. The
+        # group says so; get_file_contents is not mocked, so a fetch fails the test.
         c = make_mock_connector()
         helper = CommentsHelper(c)
         c.runtime.ds_call.side_effect = _dispatch(c, {
@@ -1027,7 +945,6 @@ class TestCommentBlockFailures:
             "get_pull_file_changes": ok_response([
                 SimpleNamespace(filename="a.py", status="modified", patch=None, size=10),
             ]),
-            "get_file_contents": ok_response(SimpleNamespace(decoded_content=b"print(1)", content=None)),
         })
         record, pull_request = _pr_blocks_fixture()
         pull_request.head = SimpleNamespace(sha="abc")
@@ -1036,7 +953,7 @@ class TestCommentBlockFailures:
             "acme", "widgets", 1, pull_request, parent_index=0, record=record,
         )
         group = next(bg for bg in block_groups if bg.name == "File change: a.py")
-        assert "print(1)" in group.data
+        assert group.data == "[modified file]\n\nDiff:\n(no textual diff available — binary or too large)"
 
     async def test_file_with_diff_is_not_fetched_or_inlined(self) -> None:
         # The diff and review comments describe the change; the whole file at
@@ -1131,7 +1048,7 @@ class TestCommentBlockFailures:
         ))
         assert group.data == "[changed file]\n\nFile mode or type changed."
 
-    async def test_renamed_file_with_changes_but_no_diff_is_inlined(self) -> None:
+    async def test_renamed_file_with_changes_but_no_diff_is_not_fetched(self) -> None:
         # Renamed and edited, with a diff too large for GitHub to show.
         c = make_mock_connector()
         helper = CommentsHelper(c)
@@ -1145,7 +1062,6 @@ class TestCommentBlockFailures:
                     status="renamed", patch=None, additions=4000, deletions=3000,
                 ),
             ]),
-            "get_file_contents": ok_response(SimpleNamespace(decoded_content=b"print(2)", content=None)),
         })
         record, pull_request = _pr_blocks_fixture()
         pull_request.head = SimpleNamespace(sha="abc")
@@ -1154,11 +1070,12 @@ class TestCommentBlockFailures:
             "acme", "widgets", 1, pull_request, parent_index=0, record=record,
         )
         group = next(bg for bg in block_groups if bg.name == "File change: gen/new.py")
-        assert "Full File Content:\n```python\nprint(2)\n```" in group.data
+        assert group.data == (
+            "[renamed file]\n\nRenamed from gen/old.py.\n\n"
+            "Diff:\n(no textual diff available — binary or too large)"
+        )
 
-    async def test_binary_file_without_diff_is_not_inlined(self) -> None:
-        # A binary file has no diff either; decoding it as text would index
-        # a page of replacement characters.
+    async def test_binary_file_without_diff_is_not_fetched(self) -> None:
         c = make_mock_connector()
         helper = CommentsHelper(c)
         c.runtime.ds_call.side_effect = _dispatch(c, {
@@ -1168,9 +1085,6 @@ class TestCommentBlockFailures:
             "get_pull_file_changes": ok_response([
                 SimpleNamespace(filename="logo.png", status="added", patch=None),
             ]),
-            "get_file_contents": ok_response(SimpleNamespace(
-                size=16, decoded_content=b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", content=None,
-            )),
         })
         record, pull_request = _pr_blocks_fixture()
         pull_request.head = SimpleNamespace(sha="abc")
@@ -1181,29 +1095,6 @@ class TestCommentBlockFailures:
         group = next(bg for bg in block_groups if bg.name == "File change: logo.png")
         assert "Full File Content" not in group.data
         assert "no textual diff available" in group.data
-
-    async def test_decode_content_file_from_decoded_and_base64(self) -> None:
-        helper = CommentsHelper(make_mock_connector())
-        decoded = helper._decode_content_file(SimpleNamespace(decoded_content=b"hello", content=None))
-        assert decoded == "hello"
-        import base64
-        raw = base64.b64encode(b"world").decode()
-        assert helper._decode_content_file(SimpleNamespace(decoded_content=None, content=raw)) == "world"
-        assert helper._decode_content_file(SimpleNamespace(decoded_content=None, content=None)) is None
-
-    async def test_decode_content_file_exception_returns_none(self) -> None:
-        helper = CommentsHelper(make_mock_connector())
-
-        class _Bad:
-            path = "a.py"
-
-            @property
-            def decoded_content(self) -> bytes:
-                raise RuntimeError("decode failed")
-
-            content = "%%%not-base64%%%"
-
-        assert helper._decode_content_file(_Bad()) is None
 
     async def test_commit_fetch_failure_fails_the_stream(self) -> None:
         c = make_mock_connector()
@@ -1246,7 +1137,6 @@ def _dispatch(c: object, mapping: dict[str, object]) -> object:
 
 async def _pr_file_groups(
     files: list[SimpleNamespace], *, review_comments: list[SimpleNamespace] | None = None,
-    contents: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """The file-change groups of a PR with *files*, by file name."""
     c = make_mock_connector()
@@ -1256,7 +1146,6 @@ async def _pr_file_groups(
         "get_pull_reviews": ok_response([]),
         "get_pull_review_comments": ok_response(review_comments or []),
         "get_pull_file_changes": ok_response(files),
-        **(contents or {}),
     })
     record, pull_request = _pr_blocks_fixture()
     pull_request.head = SimpleNamespace(sha="abc")
@@ -1305,38 +1194,6 @@ class TestPullRequestDiffLimit:
         with_text = sum(patch in g.data for g in groups.values())
         assert with_text == PR_DIFF_TEXT_MAX_BYTES // len(patch.encode())
         assert sum("Diff: omitted" in g.data for g in groups.values()) == 3000 - with_text
-
-    async def test_inlined_file_text_counts_toward_the_limit(self, monkeypatch) -> None:
-        monkeypatch.setattr(comments_module, "PR_DIFF_TEXT_MAX_BYTES", PR_FILE_INLINE_CONTENT_MAX_BYTES + 10)
-        content = b"y" * PR_FILE_INLINE_CONTENT_MAX_BYTES
-        groups = await _pr_file_groups(
-            [_changed("big.py", None), _changed("small.py", "z" * 20)],
-            contents={"get_file_contents": ok_response(SimpleNamespace(decoded_content=content, content=None))},
-        )
-
-        # A single long line is fenced in pieces, all of it kept.
-        assert sum(len(run) for run in groups["big.py"].data.split() if set(run) == {"y"}) == len(content)
-        assert "Diff: omitted" in groups["small.py"].data
-
-    async def test_inlined_text_is_measured_after_redaction(self, monkeypatch) -> None:
-        # Redaction can lengthen a short secret, so text that fit before it may not after.
-        monkeypatch.setattr(comments_module, "PR_DIFF_TEXT_MAX_BYTES", PR_FILE_INLINE_CONTENT_MAX_BYTES)
-        monkeypatch.setattr(comments_module, "redact_secrets", lambda text: SimpleNamespace(text=text + "!!"))
-        content = b"y" * PR_FILE_INLINE_CONTENT_MAX_BYTES
-        groups = await _pr_file_groups(
-            [_changed("big.py", None)],
-            contents={"get_file_contents": ok_response(SimpleNamespace(decoded_content=content, content=None))},
-        )
-
-        assert "y" * 100 not in groups["big.py"].data
-        assert "Full File Content: omitted (this pull request's changes exceed" in groups["big.py"].data
-
-    async def test_no_contents_request_once_an_inlined_file_cannot_fit(self, monkeypatch) -> None:
-        # get_file_contents is not mocked, so a request for it fails the test.
-        monkeypatch.setattr(comments_module, "PR_DIFF_TEXT_MAX_BYTES", PR_FILE_INLINE_CONTENT_MAX_BYTES - 1)
-        groups = await _pr_file_groups([_changed("big.py", None)])
-
-        assert "Full File Content: omitted (this pull request's changes exceed" in groups["big.py"].data
 
 
 class TestAttachmentIndexingFilter:

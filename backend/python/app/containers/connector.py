@@ -18,8 +18,13 @@ from app.core.org_jobs import for_each_org
 from app.core.signed_url import SignedUrlConfig, SignedUrlHandler
 from app.edition_services import bootstrap_guard
 from app.health.health import Health
+from app.migrations.agent_org_id_backfill import run_agent_org_id_backfill
 from app.migrations.all_team_migration import run_all_team_migration
 from app.migrations.app_org_id_migration import run_app_org_id_migration
+from app.migrations.artifact_deleted_at_backfill import run_artifact_deleted_at_backfill
+from app.migrations.dangling_team_edges_migration import (
+    run_dangling_team_edges_migration,
+)
 from app.migrations.service_account_kind_migration import (
     run_service_account_kind_migration,
 )
@@ -34,6 +39,7 @@ from app.migrations.local_repo_browse_migration import run_local_repo_browse_mig
 from app.migrations.node_relation_migration import run_node_relation_migration
 from app.migrations.record_link_migration import run_record_link_migration
 from app.migrations.redundant_group_edges_migration import run_redundant_group_edges_migration
+from app.modules.agents.chat_extension import get_chat_extension
 from app.services.graph_db.graph_db_provider_factory import GraphDBProviderFactory
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.config import Topic
@@ -134,6 +140,15 @@ class ConnectorAppContainer(BaseAppContainer):
         config_service=config_service,
     )
 
+    # The org purge erases an org's record vectors from here; built on first use only. Its entity points go with
+    # each connector's and knowledge base's delete, in the indexing service.
+    collection_registry = providers.Resource(
+        container_utils.create_collection_registry,
+        logger=logger,
+        config_service=config_service,
+        vector_db_service=vector_db_service,
+    )
+
     # Connector-specific wiring configuration
     wiring_config = containers.WiringConfiguration(
         modules=[
@@ -188,6 +203,9 @@ async def _kh_graph_migrations(
     steps = [
         ("Record link", run_record_link_migration, ()),
         ("Folder mimeType", run_folder_mime_type_migration, ()),
+        ("Artifact deletedAt backfill", run_artifact_deleted_at_backfill, ()),
+        ("Dangling team edges", run_dangling_team_edges_migration, ()),
+        ("Agent orgId backfill", run_agent_org_id_backfill, ()),
     ]
     if kb_apps_done:
         steps += [
@@ -296,6 +314,7 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
 
     logger.info("🚀 Initializing application resources")
     try:
+        get_chat_extension().install(container)
         await Health.system_health_check(container)
 
         if not bootstrap:
@@ -451,6 +470,13 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                     logger.error(f"❌ All team migration failed: {error_msg}")
             except Exception as e:
                 logger.error(f"❌ All team migration error: {e}")
+
+            try:
+                await get_chat_extension().run_startup_migrations(
+                    data_store.graph_provider, config_service, logger,
+                )
+            except Exception as e:
+                logger.error(f"Edition startup migrations error: {e}")
 
             # Run KB apps migration (legacy recordGroup-based KBs -> per-KB app
             # instances). Must run after the graph provider/schema are ready;

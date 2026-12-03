@@ -44,6 +44,7 @@ def _make_orchestrator(
     graph_provider = AsyncMock()
     graph_provider.get_document = AsyncMock(return_value=graph_doc)
     graph_provider.batch_update_nodes = AsyncMock(return_value=True)
+    graph_provider.update_node_fields_if = AsyncMock(return_value=True)
 
     orch = SinkOrchestrator(
         graphdb=graphdb,
@@ -179,7 +180,7 @@ class TestApply:
             graph_doc={"indexingStatus": "IN_PROGRESS"},
             vector_result=True,
         )
-        orch.graph_provider.batch_update_nodes.return_value = False
+        orch.graph_provider.update_node_fields_if.return_value = False
         ctx = _make_ctx()
         ctx.record.virtual_record_id = "vr-1"
         ctx.record.org_id = "org-1"
@@ -208,7 +209,7 @@ class TestSkipBlob:
 
         orch.blob_storage.apply.assert_not_awaited()
         orch.vector_store.apply.assert_awaited_once_with(ctx)
-        orch.graph_provider.batch_update_nodes.assert_awaited()
+        orch.graph_provider.update_node_fields_if.assert_awaited()
 
     @pytest.mark.asyncio
     async def test_skip_blob_reindexes_even_if_completed(self):
@@ -798,7 +799,7 @@ class TestIndexedWriteWhenEnrichmentFollows:
 
         await orch._update_indexing_status(ctx)
 
-        (row,) = orch.graph_provider.batch_update_nodes.await_args.args[0]
+        row = orch.graph_provider.update_node_fields_if.await_args.args[2]
         assert row["indexingStatus"] == "COMPLETED"
         assert row["extractionStatus"] == "QUEUED"
         # An indexed record was parsed, whichever pipeline parsed it.
@@ -818,7 +819,7 @@ class TestIndexedWriteWhenEnrichmentFollows:
         ):
             await orch._update_indexing_status(ctx)
 
-        (row,) = orch.graph_provider.batch_update_nodes.await_args.args[0]
+        row = orch.graph_provider.update_node_fields_if.await_args.args[2]
         assert row["extractionStatus"] == "NOT_STARTED"
         assert row["extractionDeferred"] is True
         # The dispatch reads the same decision, so it cannot queue what this left unqueued.
@@ -832,7 +833,7 @@ class TestIndexedWriteWhenEnrichmentFollows:
 
         await orch._update_indexing_status(ctx)
 
-        (row,) = orch.graph_provider.batch_update_nodes.await_args.args[0]
+        row = orch.graph_provider.update_node_fields_if.await_args.args[2]
         assert "extractionStatus" not in row
         assert row["processingStartedAt"] is None
 
@@ -844,7 +845,7 @@ class TestIndexedWriteWhenEnrichmentFollows:
 
         await orch._update_indexing_status(ctx)
 
-        (row,) = orch.graph_provider.batch_update_nodes.await_args.args[0]
+        row = orch.graph_provider.update_node_fields_if.await_args.args[2]
         assert row["isVLMOcrProcessed"] is True
 
 
@@ -871,7 +872,7 @@ class TestTheReplaySetIsWrittenAfterTheCompletedWrite:
     @staticmethod
     def _orchestrator(order: list[str]) -> SinkOrchestrator:
         orch = _make_orchestrator(graph_doc={"indexingStatus": "IN_PROGRESS"}, vector_result=True)
-        orch.graph_provider.batch_update_nodes = AsyncMock(side_effect=lambda *a, **k: order.append("completed") or True)
+        orch.graph_provider.update_node_fields_if = AsyncMock(side_effect=lambda *a, **k: order.append("completed") or True)
         orch._save_reconciliation_metadata = AsyncMock(side_effect=lambda *a, **k: order.append("metadata"))
         orch._sync_record_identity_entities = AsyncMock(side_effect=lambda *a, **k: order.append("identity"))
         return orch
@@ -891,9 +892,9 @@ class TestTheReplaySetIsWrittenAfterTheCompletedWrite:
 
         # The record's own entity points go first (a handed-back write leaves the record retryable); the entry is last.
         assert order == ["identity", "completed", "metadata", "remember"]
-        written = orch.graph_provider.batch_update_nodes.await_args.args[0][0]
+        written = orch.graph_provider.update_node_fields_if.await_args.args[2]
         assert remembered == [("rec-7", written["lastIndexTimestamp"])]
-        assert "lastDelivery" not in str(orch.graph_provider.batch_update_nodes.await_args)
+        assert "lastDelivery" not in str(orch.graph_provider.update_node_fields_if.await_args)
 
     @pytest.mark.asyncio
     async def test_a_failed_metadata_save_leaves_no_entry(self) -> None:
@@ -926,7 +927,7 @@ class TestTheReplaySetIsWrittenAfterTheCompletedWrite:
     @pytest.mark.asyncio
     async def test_a_record_that_no_longer_exists_is_not_remembered(self) -> None:
         orch = _make_orchestrator(graph_doc={"indexingStatus": "IN_PROGRESS"}, vector_result=True)
-        orch.graph_provider.batch_update_nodes = AsyncMock(return_value=False)
+        orch.graph_provider.update_node_fields_if = AsyncMock(return_value=False)
         remembered: list[str] = []
 
         async def remember(record_id: str, completed_at_ms: int) -> None:
@@ -1121,7 +1122,7 @@ class TestIndexedCopyFlag:
 
         await orch._update_indexing_status(ctx)
 
-        (row,) = orch.graph_provider.batch_update_nodes.await_args.args[0]
+        row = orch.graph_provider.update_node_fields_if.await_args.args[2]
         assert row["indexingStatus"] == "COMPLETED"
         assert row["hasIndexedCopy"] is True
 
@@ -1137,7 +1138,7 @@ class TestIndexedWriteWhenRecordWasDeleted:
             "app.modules.transformers.sink_orchestrator.notify_record_indexed", notify
         )
         orch = _make_orchestrator()
-        orch.graph_provider.batch_update_nodes.return_value = False
+        orch.graph_provider.update_node_fields_if.return_value = False
         ctx = _make_ctx()
 
         await orch._update_indexing_status(ctx)
@@ -1145,3 +1146,171 @@ class TestIndexedWriteWhenRecordWasDeleted:
         orch.graph_provider.batch_upsert_nodes.assert_not_awaited()
         notify.assert_not_awaited()
         assert ctx.record.indexing_status != "COMPLETED"
+
+
+def _trashed_ctx() -> MagicMock:
+    ctx = _make_ctx("rec-t")
+    ctx.record.virtual_record_id = "vr-new"
+    ctx.record.org_id = "org-1"
+    ctx.record.connector_id = "kb-1"
+    return ctx
+
+
+_TRASHED_DOC = {
+    "indexingStatus": "IN_PROGRESS", "isDeleted": True, "virtualRecordId": "vr-old",
+    "deleteBatchId": "batch-1", "deleteSource": "USER",
+}
+
+
+class TestRecordTrashedWhileIndexed:
+    """A trash that lands while vectors are written: the record is not marked COMPLETED, and the vectors written
+    after its trash removed the ones it knew of are removed through the trash's own event."""
+
+    @pytest.mark.asyncio
+    async def test_the_completed_write_is_conditional_on_the_record_not_being_trashed(self) -> None:
+        from app.services.graph_db.conditions import NOT_TRUE, Cond
+
+        orch = _make_orchestrator()
+        await orch._update_indexing_status(_make_ctx())
+
+        args = orch.graph_provider.update_node_fields_if.await_args.args
+        assert args[1] == "records" and "id" not in args[2]
+        assert args[3] == [Cond("isDeleted", NOT_TRUE)]
+        orch.graph_provider.batch_update_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_completed_write_refused_when_trashed_publishes_soft_delete(self) -> None:
+        orch = _make_orchestrator(graph_doc=_TRASHED_DOC)
+        orch.graph_provider.update_node_fields_if.return_value = False
+        orch.trash_cleanup_publisher = AsyncMock(return_value=True)
+
+        assert await orch._update_indexing_status(_trashed_ctx()) is False
+
+        (events,) = orch.trash_cleanup_publisher.await_args.args
+        (event,) = events
+        assert event["eventType"] == "softDeleteRecords"
+        assert event["payload"]["virtualRecordIds"] == ["vr-new", "vr-old"]
+        assert event["payload"]["orgId"] == "org-1"
+        assert event["payload"]["connectorId"] == "kb-1"
+        assert (event["payload"]["batchId"], event["payload"]["deleteSource"]) == ("batch-1", "USER")
+
+    @pytest.mark.asyncio
+    async def test_finish_refused_after_move_publishes_new_vrid_cleanup(self) -> None:
+        from app.modules.indexing import keep_old_copy
+
+        orch = _make_orchestrator(graph_doc={**_TRASHED_DOC, "virtualRecordId": "vr-new"})
+        orch.swap = MagicMock()
+        orch.swap.commit = AsyncMock(return_value=False)
+        orch.trash_cleanup_publisher = AsyncMock(return_value=True)
+        swap = keep_old_copy.SwapRun("rec-t", "org-1", "vr-old", "vr-new", False)
+
+        with patch.object(keep_old_copy, "current_swap", return_value=swap):
+            assert await orch._update_indexing_status(_trashed_ctx()) is False
+
+        (events,) = orch.trash_cleanup_publisher.await_args.args
+        assert events[0]["payload"]["virtualRecordIds"] == ["vr-new"]
+        orch.graph_provider.update_node_fields_if.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_record_gone_from_the_graph_publishes_nothing(self) -> None:
+        orch = _make_orchestrator(graph_doc=None)
+        orch.graph_provider.update_node_fields_if.return_value = False
+        orch.trash_cleanup_publisher = AsyncMock(return_value=True)
+
+        assert await orch._update_indexing_status(_trashed_ctx()) is False
+
+        orch.trash_cleanup_publisher.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("publisher", [AsyncMock(return_value=False), AsyncMock(side_effect=ConnectionError("down"))])
+    async def test_publish_failure_raises_indexing_error(self, publisher: AsyncMock) -> None:
+        from app.exceptions.indexing_exceptions import IndexingError
+
+        orch = _make_orchestrator(graph_doc=_TRASHED_DOC)
+        orch.graph_provider.update_node_fields_if.return_value = False
+        orch.trash_cleanup_publisher = publisher
+
+        with pytest.raises(IndexingError) as raised:
+            await orch._update_indexing_status(_trashed_ctx())
+        assert not isinstance(raised.value, RecordDeletedError)
+
+    @pytest.mark.asyncio
+    async def test_the_redelivery_that_finds_the_record_trashed_publishes_the_cleanup(self) -> None:
+        orch = _make_orchestrator(graph_doc=_TRASHED_DOC)
+        orch.trash_cleanup_publisher = AsyncMock(return_value=True)
+
+        with pytest.raises(RecordDeletedError):
+            await orch.index(_trashed_ctx())
+
+        orch.trash_cleanup_publisher.assert_awaited_once()
+        orch.vector_store.apply.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_sink_only_run_of_a_trashed_record_publishes_nothing(self) -> None:
+        orch = _make_orchestrator(graph_doc=_TRASHED_DOC)
+        orch.trash_cleanup_publisher = AsyncMock(return_value=True)
+        ctx = _trashed_ctx()
+        ctx.settings = {"sink_only": True}
+
+        with pytest.raises(RecordDeletedError):
+            await orch.index(ctx)
+
+        orch.trash_cleanup_publisher.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_without_a_publisher_the_record_still_ends_deleted(self) -> None:
+        orch = _make_orchestrator(graph_doc=_TRASHED_DOC)
+        orch.graph_provider.update_node_fields_if.return_value = False
+
+        assert await orch._update_indexing_status(_trashed_ctx()) is False
+
+
+class TestStoreWritesOutlastACancel:
+    """Store writes run in tasks of their own, so a cancelled run waits for a write the store already holds."""
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_waits_for_the_blob_write_it_interrupts(self) -> None:
+        import asyncio
+
+        order: list[str] = []
+        started = asyncio.Event()
+
+        async def blob_write(_ctx: object) -> None:
+            started.set()
+            await asyncio.sleep(0.2)
+            order.append("written")
+
+        orch = _make_orchestrator(graph_doc={"indexingStatus": "IN_PROGRESS"})
+        orch.blob_storage.apply = AsyncMock(side_effect=blob_write)
+        ctx = _make_ctx()
+        ctx.settings = {"sink_only": True}
+        run = asyncio.create_task(orch.index(ctx))
+        await asyncio.wait_for(started.wait(), 5)
+        run.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await run
+        order.append("cancel seen")
+
+        assert order == ["written", "cancel seen"]
+        orch.graph_provider.batch_update_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_finished_swap_ends_in_the_run_that_began_it(self) -> None:
+        from app.modules.indexing import keep_old_copy
+
+        orch = _make_orchestrator(graph_doc={"indexingStatus": "IN_PROGRESS"})
+        orch.swap = MagicMock()
+        orch.swap.commit = AsyncMock(return_value=True)
+        orch.swap.finish = AsyncMock(side_effect=lambda *_a, **_k: keep_old_copy.end_swap())
+        ctx = _make_ctx()
+        ctx.record.virtual_record_id = "vr-new"
+        ctx.settings = {"sink_only": True}
+        keep_old_copy.begin_swap(keep_old_copy.SwapRun("rec-001", "org-1", "vr-old", "vr-new"))
+        try:
+            await orch.index(ctx)
+
+            orch.swap.finish.assert_awaited_once()
+            assert keep_old_copy.current_swap() is None
+        finally:
+            keep_old_copy.end_swap()

@@ -22,7 +22,7 @@ from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from tests.support import plan_gate
 
-from .pg_support import new_org
+from .pg_support import new_org, statements, window_classes
 from .test_kg_derivation import ctx, edge
 from .test_kg_read import _admin, flip
 
@@ -245,14 +245,14 @@ async def test_a_wide_depth_bound_reads_at_most_a_window_of_candidates_per_state
     monkeypatch.setattr(kh_listing, "WINDOW_MAX", 10)
     monkeypatch.setattr(kh_listing, "MAX_SCANNED", 20)
     reads: list[int] = []
-    real = kh_listing.KhListingMixin._kq_page
+    real = kh_listing.HeldProfile.fetch
 
-    async def spy(self, sql, values, transaction) -> list:
-        got = await real(self, sql, values, transaction)
+    async def spy(self, sql, values) -> list:
+        got = await real(self, sql, values)
         if "kg.listing_page" in sql:
             reads.append(len(got))
         return got
-    monkeypatch.setattr(kh_listing.KhListingMixin, "_kq_page", spy)
+    monkeypatch.setattr(kh_listing.HeldProfile, "fetch", spy)
     with ctx(org):
         page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=7, max_depth=2, **order)
     assert [r["id"] for r in page["rows"]] == ["x4", "x3", "x2", "x1", "x0", "r9"]        # the window after them is b* rows only
@@ -265,7 +265,7 @@ async def test_a_wide_depth_bound_reads_at_most_a_window_of_candidates_per_state
 @pytest.mark.parametrize("wide", [False, True], ids=["by_class", "by_window"])
 async def test_a_wide_depth_bound_whose_first_window_fills_the_page_counts_on_no_further_than_count_scan(pg_db, monkeypatch, wide) -> None:
     """The first window (100 candidates) fills a page of 2. The count reads on past it only up to COUNT_SCAN candidates in all (110 here: one more window of 10, not of
-    800), and asks the access check about no more than those (``by_window``: too many classes, so every window is asked); the total is then a lower bound."""
+    800), and asks the access check about no more than those (``by_window``: too many classes for the connector, so each window is decided by the classes it holds); the total is then a lower bound."""
     p, org = prov(pg_db), new_org()
     every = await _wide_world(p, pg_db, org)
     carried, _, _ = await walk(p, org, 2, granted_ids=every, max_depth=3)
@@ -273,12 +273,13 @@ async def test_a_wide_depth_bound_whose_first_window_fills_the_page_counts_on_no
     monkeypatch.setattr(kh_listing, "COUNT_SCAN", 110)
     if wide:
         monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    by_window = window_classes(monkeypatch)
     reads: list[int] = []
     asked: list[str] = []
-    real_page, real_check = kh_listing.KhListingMixin._kq_page, PostgresGraphProvider._kh_v3_accessible_rows
+    real_page, real_check = kh_listing.HeldProfile.fetch, PostgresGraphProvider._kh_v3_accessible_rows
 
-    async def page_spy(self, sql, values, transaction) -> list:
-        got = await real_page(self, sql, values, transaction)
+    async def page_spy(self, sql, values) -> list:
+        got = await real_page(self, sql, values)
         if "kg.listing_page" in sql:
             reads.append(len(got))
         return got
@@ -286,12 +287,14 @@ async def test_a_wide_depth_bound_whose_first_window_fills_the_page_counts_on_no
     async def check_spy(self, user_key, org_id, node_ids, vrids, **kw) -> list:
         asked.extend(node_ids)
         return await real_check(self, user_key, org_id, node_ids, vrids, **kw)
-    monkeypatch.setattr(kh_listing.KhListingMixin, "_kq_page", page_spy)
+    monkeypatch.setattr(kh_listing.HeldProfile, "fetch", page_spy)
     monkeypatch.setattr(PostgresGraphProvider, "_kh_v3_accessible_rows", check_spy)
-    with ctx(org):
+    with statements(monkeypatch) as seen, ctx(org):
         page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=2, max_depth=3)
     assert [r["id"] for r in page["rows"]] == carried[:2]
     assert reads[0] == 100 and sum(reads) <= 110, reads
+    # too many classes for the connector (CLASS_MAX 0): each window is decided by the classes it holds, none of its rows by the check's kg read
+    assert (by_window["windows"] > 0 and seen["kg.listing_classes_of"] > 0 and by_window["walked"] == 0) if wide else by_window["windows"] == 0, (by_window, seen)
     # the records asked: the windows' candidates (a group is asked after them, for the page rows' arrows)
     assert len({i for i in asked if i in set(every) and not i.startswith("g")}) <= 110, len(asked)
     assert page.get("totalCapped") and 2 <= page["total"] < len(carried)
@@ -300,7 +303,7 @@ async def test_a_wide_depth_bound_whose_first_window_fills_the_page_counts_on_no
 @pytest.mark.parametrize("wide", [False, True], ids=["by_class", "by_window"])
 async def test_a_later_page_of_a_wide_depth_bound_has_the_listings_total(pg_db, monkeypatch, wide) -> None:
     """A depth bound too wide to carry (WITHIN_MAX 3, 129 rows within) counts its total on a later page too, from the start of the listing, as the first page does: the
-    same exact total while the listing fits COUNT_SCAN candidates, and a lower bound with ``totalCapped`` past them (``by_window``: too many classes, every window asked)."""
+    same exact total while the listing fits COUNT_SCAN candidates, and a lower bound with ``totalCapped`` past them (``by_window``: too many classes for the connector, each window decided by its own classes)."""
     p, org = prov(pg_db), new_org()
     every = await _wide_world(p, pg_db, org)
     monkeypatch.setattr(kh_listing, "WITHIN_MAX", 3)
@@ -313,8 +316,11 @@ async def test_a_later_page_of_a_wide_depth_bound_has_the_listings_total(pg_db, 
             after = {k: first["rows"][-1][k] for k in ("nullRank", "sortKey", "id")}
             later = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=7, max_depth=3, after=after, include_total=True)
         return first, later
-    first, later = await pages()
+    by_window = window_classes(monkeypatch)
+    with statements(monkeypatch) as seen:
+        first, later = await pages()
     assert first["total"] == later["total"] == 129 and later["counts"] == first["counts"] and not first.get("totalCapped") and not later.get("totalCapped")
+    assert (by_window["windows"] > 0 and seen["kg.listing_classes_of"] > 0 and by_window["walked"] == 0) if wide else by_window["windows"] == 0, (by_window, seen)
     monkeypatch.setattr(kh_listing, "COUNT_SCAN", 40)
     first, later = await pages()
     assert later.get("totalCapped") and 7 <= later["total"] < 129, later["total"]
@@ -488,8 +494,10 @@ async def test_an_arrow_the_check_decides_asks_about_one_readable_child_not_the_
             inside.pop()
     monkeypatch.setattr(kh_listing.access_sql, "accessible_rows", check)
     monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_arrows_read", arrows)
+    by_window = window_classes(monkeypatch)
     with ctx(org):
         page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=granted), limit=50)
+    assert (by_window["windows"] > 0 and by_window["walked"] == 0) if served else by_window["windows"] == 0, by_window
     assert {r["id"]: r["hasChildren"] for r in page["rows"] if r["id"] in kids} == {"all": True, "last": True, "none": False}, page["rows"]
     # all00 alone for ``all``; every child of ``last`` and ``none`` (their first is not readable), each once
     assert sorted(asked) == sorted(["all00", *(f"{f}{i:02d}" for f in ("last", "none") for i in range(12))]), asked
@@ -589,6 +597,7 @@ async def test_every_listing_statement_reads_the_connector_by_an_index_and_never
                        ("count by key", kgl.count_sql("", "$4", "$5", "$6", "$7", by_sk=True), [org, app_sk, 10_001, [1, 2], [3], [app_sk + 1], []])]
         for name, sql, args in statements:
             await con.execute("SET enable_seqscan = off")      # a statement with an index it can use has a plan without a scan, whatever the size of the tables the planner is guessing at
+            await con.execute(f"SET enable_sort = {'off' if name == 'classes' else 'on'}")      # the connector's classes are read with sorts off (``class_sets``)
             plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args))
             seq = [n for n in _nodes(plan) if n.get("Node Type") == "Seq Scan" and n.get("Relation Name") in ("records", "links", "node_keys")]
             assert not seq, f"{name} ({'after' if analyzed else 'before'} ANALYZE): sequential scan of {[n['Relation Name'] for n in seq]}"
@@ -834,7 +843,7 @@ async def _open_to_all(org: str, rec: str) -> None:
 @pytest.mark.parametrize("wide", [False, True], ids=["by_class", "by_window"])
 async def test_a_connector_this_process_distrusts_is_listed_and_counted_by_the_walk(pg_db, monkeypatch, wide) -> None:
     """Once the walk has disagreed with kg about a connector, its listing is the walk's (as ``read.decide``), whatever the mode still says: the page, the total and the rows left to the
-    access check (``by_window``: too many classes for the statement, so every window is asked)."""
+    access check (``by_window``: too many classes for the statement: a distrusted connector is never decided by the classes of its windows either)."""
     p, org = prov(pg_db), new_org()
     await seed(p, pg_db, org, 12, readable=7)
     await _open_to_all(org, "r0010")
@@ -851,8 +860,10 @@ async def test_a_connector_this_process_distrusts_is_listed_and_counted_by_the_w
         asked.append(list(i))
         return await real(tx, o, i, a)
     monkeypatch.setattr(kg_read, "decide", spy)
+    by_window = window_classes(monkeypatch)
     ids, _, first = await walk(p, org, 4, granted=7)
     assert ids == readable and first["total"] == 7 and not first.get("totalCapped") and first["counts"] == {"record": 7}
+    assert by_window["windows"] == 0, by_window      # a distrusted connector's windows are never decided by class, however many classes it has
     assert not {i for a in asked for i in a if i.startswith("r")}            # the records are asked of the live check directly, not through kg
 
 
@@ -1024,7 +1035,7 @@ async def test_a_change_to_the_whole_connector_that_commits_after_the_check_is_n
 
 @pytest.mark.parametrize("mode", ["served", "by_window", "not_served"])
 async def test_concurrent_pages_never_wait_for_a_second_pooled_connection(pg_db, monkeypatch, mode) -> None:
-    """A page holds one pooled connection (its snapshot) and reads everything on it, the access checks included (``by_window``: every window asked of the access check;
+    """A page holds one pooled connection (its snapshot) and reads everything on it, the access checks included (``by_window``: every window decided by its own classes;
     ``not_served``: the arrows' sample too). With a pool of two and four pages at once, a page that waited for a second connection would wait as long as the pool lets it:
     every connection would be held by a page waiting the same way."""
     import asyncio
@@ -1037,6 +1048,7 @@ async def test_concurrent_pages_never_wait_for_a_second_pooled_connection(pg_db,
         await _admin("UPDATE kg.projection_state SET mode = 'shadow' WHERE org_id = $1 AND app_sk <> 0", org)
     if mode == "by_window":
         monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    by_window = window_classes(monkeypatch)
     small = KernelDB(dataclasses.replace(DbConfig.from_env("connectors"), pool_max=2))
     await small.start()
     try:
@@ -1048,6 +1060,7 @@ async def test_concurrent_pages_never_wait_for_a_second_pooled_connection(pg_db,
         pages = await asyncio.wait_for(asyncio.gather(*(one() for _ in range(4))), 30)
     finally:
         await small.close()
+    assert (by_window["windows"] > 0) == (mode == "by_window"), by_window
     for page in pages:
         assert {r["id"] for r in page["rows"]} == {"fold", "c0024"} and page["total"] == 2
         assert next(r for r in page["rows"] if r["id"] == "fold")["hasChildren"] is True
@@ -1240,3 +1253,50 @@ async def test_a_name_search_in_a_callers_transaction_lists_what_its_later_state
         finally:
             await p.rollback_transaction(tid)
     assert fired and [r["id"] for r in page["rows"]] == ["n00"] and page["total"] == 1, (fired, page["rows"], page["total"])
+
+
+def _asked_currency(monkeypatch) -> list[list[str]]:
+    """The connectors each kg currency read (``kg.serving_state``, the statement of ``drainer.serving_apps``) asks about, in order."""
+    from app.core.db import uow
+    asked: list[list[str]] = []
+    real = uow.Tx._run
+
+    async def run(self, op, sql, *args, **kw):  # noqa: ANN202
+        if "pipeshub:kg.serving_state */" in (sql or ""):
+            asked.append(list(args[1]))
+        return await real(self, op, sql, *args, **kw)
+    monkeypatch.setattr(uow.Tx, "_run", run)
+    return asked
+
+
+async def test_a_page_asks_whether_kg_serves_each_connector_once_and_the_next_page_sees_a_changed_mode(pg_db, monkeypatch) -> None:
+    """A page reads one snapshot, and its head, its grant read and the access check of each window all ask whether kg serves the connector: the first answer is
+    kept on the page's unit, so each connector is asked about once a page. The next page is a new unit: a connector taken out of service in between is seen there."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 12, readable=9)
+    monkeypatch.setattr(kh_listing, "COUNT_SCAN", 5)
+    asked = _asked_currency(monkeypatch)
+    with ctx(org):
+        served = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=9), limit=3)
+    assert served["total"] == 9 and not served.get("totalCapped"), served
+    flat = [a for batch in asked for a in batch]
+    assert flat.count("app1") == 1, asked
+    await _admin("UPDATE kg.projection_state SET mode = 'shadow' WHERE org_id = $1 AND app_sk <> 0", org)
+    asked.clear()
+    with ctx(org):
+        walked = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=9), limit=3)
+    assert walked["totalCapped"] is True and 0 < walked["total"] <= 9, walked      # not served: counted by the scan, as a connector kg does not serve
+    assert [a for batch in asked for a in batch].count("app1") == 1, asked
+
+
+@pytest.mark.parametrize("isolation", ["read_committed", "repeatable_read"])
+async def test_a_unit_that_reads_at_each_statement_asks_every_time_and_a_snapshot_asks_once(pg_db, monkeypatch, isolation) -> None:
+    from app.services.graph_db.postgres.kg import drainer
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 2)
+    asked = _asked_currency(monkeypatch)
+    with ctx(org):
+        async with pg_db.uow(isolation=isolation) as tx:
+            first, second = await drainer.serving_apps(tx, org, ["app1"]), await drainer.serving_apps(tx, org, ["app1"])
+    assert first == second == {"app1"}
+    assert len(asked) == (2 if isolation == "read_committed" else 1), asked

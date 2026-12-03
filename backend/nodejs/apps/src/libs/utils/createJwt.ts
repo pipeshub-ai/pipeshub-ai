@@ -1,6 +1,8 @@
 import jwt from 'jsonwebtoken';
 import { TokenScopes } from '../enums/token-scopes.enum';
 import { deriveUserActionSecret } from './jwtKeys';
+import { TOKEN_CLASS, TOKEN_CLASS_CLAIM } from '../services/token-class';
+import { sessionNow } from './session-clock';
 
 const signUserActionToken = (
   payload: object,
@@ -184,11 +186,14 @@ export const refreshTokenJwtGenerator = (
   orgId: string,
   scopedJwtSecret: string,
   session?: RefreshTokenSession,
+  sst?: number,
 ) => {
   const claims = {
     userId: userId,
     orgId: orgId,
     scopes: [TokenScopes.TOKEN_REFRESH],
+    // When the session began (ms). A sign-in starts it; a refresh passes the refresh token's own through unchanged.
+    sst: sst ?? sessionNow(),
     ...(session ? { sid: session.sid, jti: session.jti } : {}),
   };
   if (session?.expiresAtSeconds !== undefined) {
@@ -270,6 +275,7 @@ export const authJwtGenerator = (
   accountType?: string | null,
   role?: 'admin' | 'member' | null,
   expiresIn?: string,
+  sst?: number,
 ) => {
   // Read expiry time from environment variable, default to 24h if not set
   const configured = process.env.ACCESS_TOKEN_EXPIRY;
@@ -283,10 +289,13 @@ export const authJwtGenerator = (
     email,
     fullName,
     accountType,
+    // When the session began (ms): set at sign-in, copied unchanged by a refresh.
+    sst: sst ?? sessionNow(),
   };
   if (role === 'admin' || role === 'member') {
     payload.role = role;
   }
+  payload[TOKEN_CLASS_CLAIM] = TOKEN_CLASS.session;
 
   return jwt.sign(payload, scopedJwtSecret, {
     expiresIn: expiryTime,
@@ -407,10 +416,16 @@ export const jwtGeneratorForEmailVerified = (
   email: string,
   scopedJwtSecret: string,
   hashProof: string[] = [],
+  sst?: number,
 ) => {
   const expiryTime = (process.env.EMAIL_VERIFIED_TOKEN_EXPIRY || '30d') as string;
   return signUserActionToken(
-    { email, scopes: [TokenScopes.EMAIL_VERIFIED], hashProof },
+    {
+      email,
+      scopes: [TokenScopes.EMAIL_VERIFIED],
+      hashProof,
+      sst: sst ?? sessionNow(),
+    },
     scopedJwtSecret,
     { expiresIn: expiryTime } as jwt.SignOptions,
   );

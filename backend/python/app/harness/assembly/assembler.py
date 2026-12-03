@@ -140,6 +140,7 @@ from app.harness.labels import (
     inherited_label,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
+from app.harness.memory_asks import memory_asks
 from app.harness.presentation import PipesHubPresenter
 from app.harness.quarantine import bind_summarizer
 from app.harness.reconcile import build_reconcile_hooks
@@ -201,9 +202,11 @@ from harness_core.kernel.durable.effects import UNKNOWN_TOOL, classify_tool_effe
 from harness_core.kernel.task_ledger import TaskLedger
 from harness_core.logs import HarnessLog
 from harness_core.memories import (
+    FORGET_MEMORY_TOOL,
     MEMORY_SCOPES,
     RECALL_MEMORIES_TOOL,
     REMEMBER_TOOL,
+    ForgetMemoryTool,
     MemoryContextHost,
     MemoryContextShaper,
     MemoryRecallStep,
@@ -782,6 +785,11 @@ class PipesHubRuntimeAssembler:
         rules = schedule_asks(
             rules, offered=tools.registry.has(SCHEDULE_CREATE_TOOL), read=schedule_reader(tools.registry),
         )
+        rules = memory_asks(
+            rules,
+            tool_id=FORGET_MEMORY_TOOL_ID,
+            source=memory.source if memory is not None and tools.registry.has(FORGET_MEMORY_TOOL) else None,
+        )
         return AssembledRuntime(
             model=model_port,
             model_policy=model_policy,
@@ -837,8 +845,10 @@ class PipesHubRuntimeAssembler:
             inputs=PipesHubInputRenderer(
                 env, built.presenter, log, counted=claim.journal_accepts(ATTACHMENT_COUNT)
             ),
-            history=LegacyHistory(env, log),
+            history=LegacyHistory(env, log, answers_only=run.history_answers_only),
             audience=run.history_audience,
+            # A chat others read: earlier turns as their questions and answers' text only (``x.pipeshub.history``).
+            answers_only_history=run.history_answers_only,
             delegation=None
             if command
             else with_code_task(
@@ -1019,6 +1029,7 @@ class PipesHubRuntimeAssembler:
             hooks=sandbox.hooks.registry,
             provider=_transport_provider(),
             context_window=env.context.configured_context_window,
+            context=env.context,
         )
         # ADR-MEM-02: the lasting facts the person said in passing, proposed as their memories before settlement.
         post_run = [
@@ -1162,6 +1173,7 @@ async def load_run_tools(
     log: HarnessLog | None = None,
     check_skills: bool = True,
     plan: bool = True,
+    forget: bool = True,
     lazy_mcp: bool = False,
 ) -> RunTools:
     """Sources, then the catalog the pin allows, then the pinned items at their pinned digests (CPD-7).
@@ -1217,6 +1229,11 @@ async def load_run_tools(
     recall = recall_memories_tool(memory, registry, env.context.tool_state)
     if recall is not None:
         sourced.append(recall)
+        by_source["memory"] = by_source.get("memory", 0) + 1
+    # ADR-MEM-04 D4: an engine passes forget=False; a forget is asked for in chat, of the chat's own model.
+    forgetting = forget_memory_tool(memory, registry, run, claim) if forget else None
+    if forgetting is not None:
+        sourced.append(forgetting)
         by_source["memory"] = by_source.get("memory", 0) + 1
     scheduling = await schedule_tools(services, run, claim, registry)
     if scheduling:
@@ -1689,6 +1706,27 @@ def recall_memories_tool(
     )
 
 
+FORGET_MEMORY_TOOL_ID: Final = f"{PLATFORM}@memory/{FORGET_MEMORY_TOOL}"
+
+
+def forget_memory_tool(
+    memory: _RunMemory | None, registry: ToolRegistry, run: RunContext, claim: NodeClaim
+) -> SourcedTool | None:
+    """Registers ``forget_memory`` (ADR-MEM-04) for a run a person is in, whose pin grants their own scopes: not a
+    child run (a sub-agent, or a ``code_task`` engine child) nor a run a schedule or trigger fired, where nobody is
+    there to decide and the input may be an outside payload. Every call asks its person (``memory_asks``)."""
+    child = claim.spec.run_kind == "child" or run.sub_agent is not None
+    if (
+        memory is None
+        or child
+        or getattr(claim, "trigger_context", None) is not None
+        or not set(memory.write_scopes) & {"user", "session"}
+    ):
+        return None
+    registry.register_tool(ForgetMemoryTool(memory.source, tool_id=FORGET_MEMORY_TOOL_ID))
+    return SourcedTool(FORGET_MEMORY_TOOL, FORGET_MEMORY_TOOL_ID, None, provenance=NO_CONTENT_RULE)
+
+
 async def schedule_tools(
     services: RunServices, run: RunContext, claim: NodeClaim, registry: ToolRegistry
 ) -> list[SourcedTool]:
@@ -1799,8 +1837,11 @@ def _sub_agent_spec(
             loop=ReActLoop(),
         )
     from app.agents.agent_loop.factory import session_tool_grant
+    from app.harness.assembly.deep import without_coordinator_memory_tools
 
-    names = [n for n in spec.tool_names if TAG_UI_ONLY not in registry.tags_for_name(n)]
+    names = without_coordinator_memory_tools(
+        [n for n in spec.tool_names if TAG_UI_ONLY not in registry.tags_for_name(n)]
+    )
     # The child's session list is fixed at its first request (R4): what the loop granted it mid-run is in it now.
     names = session_tool_grant(names, env.context, registry) if names else names
     return spec.model_copy(update={"tool_names": names, "max_turns": claim.spec.budgets.max_turns}), domain

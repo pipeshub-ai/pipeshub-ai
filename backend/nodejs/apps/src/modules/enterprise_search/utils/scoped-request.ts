@@ -4,6 +4,7 @@ import {
   AuthenticatedUserRequest,
 } from '../../../libs/middlewares/types';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
+import { ensureSessionClock } from '../../../libs/utils/session-clock';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { resolveSoleOrgId as soleOrgId } from '../../slack_link/sole-org';
@@ -17,6 +18,10 @@ import {
   liveLinkedAccount,
   slackIdentityLinks,
 } from '../../configuration_manager/slack-identity/slack-linked-account';
+import {
+  TOKEN_CLASS,
+  TOKEN_CLASS_CLAIM,
+} from '../../../libs/services/token-class';
 
 /**
  * Turns a scoped service token (`/internal/...` routes: the Slack bot) into the user request the chat handlers expect.
@@ -111,13 +116,13 @@ export const bindScopedRequestToSlackAccount = async (
   }
   const account = await linkedUser(orgId, identity, links);
   if (account) {
-    actAsUser(req, appConfig, account);
+    await actAsUser(req, appConfig, account);
     return;
   }
   throw new UnauthorizedError(SLACK_LINK_REQUIRED_MESSAGE);
 };
 
-const actAsUser = (
+const actAsUser = async (
   req: AuthenticatedServiceRequest | AuthenticatedUserRequest,
   appConfig: AppConfig,
   user: {
@@ -128,7 +133,9 @@ const actAsUser = (
     mobile?: string;
     userSlug?: string;
   },
-): void => {
+): Promise<void> => {
+  // The token starts a session: only once the shared session clock has been read (503 until then).
+  await ensureSessionClock();
   const authTokenService = new AuthTokenService(
     appConfig.jwtSecret,
     appConfig.scopedJwtSecret,
@@ -147,6 +154,7 @@ const actAsUser = (
       mobile: user.mobile,
       userSlug: user.userSlug,
       role: 'member',
+      [TOKEN_CLASS_CLAIM]: TOKEN_CLASS.run,
     },
     STAND_IN_TOKEN_TTL_SECONDS,
   );
