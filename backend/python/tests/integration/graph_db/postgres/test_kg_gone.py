@@ -10,12 +10,12 @@ from app.services.graph_db.postgres.kg.worker import KgWorker
 
 from .kg_fresh import differences
 from .pg_support import new_org
-from .test_kg_derivation import ctx, held, prov
+from .test_kg_derivation import ctx, edge, held, prov
 from .test_kg_projection_races import drop_only, world2
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
 
-APP1_NODES = ("app1", "g1", "g2", "fold", "f1", "f2")
+APP1_NODES = ("app1", "g1", "g2", "fold", "f1", "f2", "f3")
 
 
 @pytest.fixture(autouse=True)
@@ -62,15 +62,19 @@ async def kept_of(p, org: str, app: str, sk: int) -> dict[str, int]:
 async def test_a_deleted_connector_leaves_no_row_keyed_by_it_and_the_other_connector_keeps_its_keys(pg_db) -> None:
     p, org = prov(pg_db), new_org()
     await world2(p, org)
+    with ctx(org):                                     # a record the connector stats count (the world's are a folder, a deleted file and a placeholder)
+        await p.batch_upsert_nodes([{"_key": "f3", "recordName": "Three", "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"}], "records")
+        await p.batch_create_edges([edge("f3", "records", "g1", "recordGroups"), edge("g1", "recordGroups", "app1", "apps")], "belongsTo")
     await settle(pg_db, org)
     before = await keys(p, org)
     sk = before["app1"]
     kept = await kept_of(p, org, "app1", sk)
-    assert kept["node_keys"] == len(APP1_NODES) and kept["projection_state"] and kept["counts"] and kept["stats_apps"], kept    # the world made them
+    assert kept["node_keys"] == len(APP1_NODES) and kept["projection_state"] and kept["counts"] and kept["stats_apps"] and kept["stats_counts"], kept    # the world made them
     with ctx(org):
         assert (await p.delete_connector_instance("app1", org))["success"] is True
     await settle(pg_db, org)
-    assert set((await kept_of(p, org, "app1", sk)).values()) == {0}, await kept_of(p, org, "app1", sk)
+    left = await kept_of(p, org, "app1", sk)
+    assert {k: n for k, n in left.items() if n} == {}
     after = await keys(p, org)
     assert {k: v for k, v in before.items() if k not in APP1_NODES} == after                 # every other key is the one it was
     assert not await differences(p, org)
