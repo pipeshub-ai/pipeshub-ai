@@ -57,12 +57,31 @@ def test_the_service_account_is_deleted_after_the_agent() -> None:
     assert api.deletes == ["/api/v1/agents/agent-1", f"{journeys.SERVICE_ACCOUNTS}/acct-1"]
 
 
-def test_the_service_account_is_deleted_even_when_the_agent_delete_fails() -> None:
+def test_the_service_account_is_deleted_even_when_the_agent_delete_fails(capsys: pytest.CaptureFixture[str]) -> None:
+    """A transport failure on the agent delete is reported, not raised: the run still writes its report, and the
+    account delete is still made."""
     api = _Api(fail_agent_delete=True)
-    with pytest.raises(TimeoutError), journeys.service_agent(_stack(api), [{"shape": "service"}]):
+    with journeys.service_agent(_stack(api), [{"shape": "service"}]):
         pass
-    assert f"{journeys.SERVICE_ACCOUNTS}/acct-1" in api.deletes
+    assert api.deletes == ["/api/v1/agents/agent-1", f"{journeys.SERVICE_ACCOUNTS}/acct-1"]
     assert journeys.SERVICE_AGENT == {}
+    assert "cleanup left the service agent behind: DELETE /api/v1/agents/agent-1 -> TimeoutError" in capsys.readouterr().err
+
+
+def test_a_refused_connection_on_cleanup_is_reported(monkeypatch: pytest.MonkeyPatch,
+                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    import urllib.error
+
+    api = _Api(fail_agent_delete=False)
+
+    def refused(method: str, path: str, body: Json | None = None) -> SimpleNamespace:
+        api.deletes.append(path)
+        raise urllib.error.URLError("connection refused")
+
+    with journeys.service_agent(_stack(api), [{"shape": "service"}]):
+        monkeypatch.setattr(api, "request", refused)
+    assert api.deletes == ["/api/v1/agents/agent-1", f"{journeys.SERVICE_ACCOUNTS}/acct-1"]
+    assert "-> URLError" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("status", [500, 403])

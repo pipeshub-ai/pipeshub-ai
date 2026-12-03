@@ -3553,9 +3553,14 @@ def service_agent(stack: Any, journeys: list[Json]) -> Iterator[None]:
 
 def cleaned(stack: Any, path: str, what: str) -> bool:
     """Deletes what a run made, and says so when it stays: ``Api.request`` answers an HTTP error instead of raising,
-    and a cleanup raises nothing of its own, so the run's real failure is never hidden behind it. Gone already is
-    cleaned (404)."""
-    answer = stack.api.request("DELETE", path)
+    and a cleanup raises nothing of its own, so the run's real failure is never hidden behind it and its report is
+    still written. A transport failure (a read that timed out, a connection refused through ``Http``'s retries) is an
+    ``OSError`` and is reported the same way. Gone already is cleaned (404)."""
+    try:
+        answer = stack.api.request("DELETE", path)
+    except OSError as error:
+        print(f"journeys: cleanup left {what} behind: DELETE {path} -> {type(error).__name__}: {error}", file=sys.stderr)
+        return False
     if answer.status < 300 or answer.status == 404:
         return True
     print(f"journeys: cleanup left {what} behind: DELETE {path} -> {answer.status}", file=sys.stderr)
