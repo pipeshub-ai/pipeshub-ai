@@ -584,6 +584,7 @@ def get_mimetype_enum_for_box(entry_type: str, filename: str = None) -> MimeType
         .add_filter_field(CommonFields.modified_date_filter("Filter files and folders by modification date."))
         .add_filter_field(CommonFields.created_date_filter("Filter files and folders by creation date."))
         .add_filter_field(CommonFields.file_extension_filter())
+        .add_filter_field(CommonFields.enable_manual_sync_filter())
         .add_filter_field(FilterField(
             name="shared",
             display_name="Index Items Shared by Me",
@@ -1299,6 +1300,9 @@ class BoxConnector(FolderIdScoped, BaseConnector):
 
             # Respect indexing filters for shared / shared_with_me (same as Drive)
             if self.indexing_filters:
+                # Box has no per-type switch: FILES answers "off" only while manual indexing is on, as for Drive and
+                # Dropbox, so every record waits for "Manual index".
+                files_disabled = not self.indexing_filters.is_enabled(IndexingFilterKey.FILES, default=True)
                 shared_disabled = (
                     file_record.is_shared
                     and not is_shared_with_me
@@ -1308,7 +1312,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                     is_shared_with_me
                     and not self.indexing_filters.is_enabled(IndexingFilterKey.SHARED_WITH_ME, default=True)
                 )
-                if shared_disabled or shared_with_me_disabled:
+                if files_disabled or shared_disabled or shared_with_me_disabled:
                     file_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
 
             # Link shared-with-me records to the user's "Shared with Me" record group (for future collaboration sync)
