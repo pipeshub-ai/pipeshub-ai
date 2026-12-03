@@ -11,6 +11,8 @@ import mongoose from 'mongoose';
 import sinon from 'sinon';
 import { ChatSession } from '../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../src/modules/enterprise_search/schema/chat.session.message.schema';
+import { Conversation } from '../../src/modules/enterprise_search/schema/conversation.schema';
+import { AgentConversation } from '../../src/modules/enterprise_search/schema/agent.conversation.schema';
 import { MongoService } from '../../src/libs/services/mongo.service';
 import { MongoUnitOfWork } from '../../src/libs/repositories/mongo';
 import { MongoConversationRepository } from '../../src/libs/repositories/conversation/mongo';
@@ -222,5 +224,19 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       }).explain('queryPlanner');
       expect(JSON.stringify(plan)).to.not.include('COLLSCAN');
     });
+  });
+
+  it('counts an upload a legacy chat not migrated yet carries', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId();
+    const carrying = (recordId: string) => ({ messages: [{ attachments: [{ recordId }] }] });
+    await Conversation.collection.insertOne({ orgId: org, ...carrying('chat-1') });
+    await AgentConversation.collection.insertOne({ orgId: org, ...carrying('agent-1') });
+    // A migrated copy's messages live in the sessions, so it alone does not count.
+    await Conversation.collection.insertOne({ orgId: org, isMigrated: true, ...carrying('migrated-1') });
+
+    const carried = await repo.listCarriedAttachments(org.toHexString(), ['chat-1', 'agent-1', 'migrated-1', 'none']);
+
+    expect(carried.sort()).to.deep.equal(['agent-1', 'chat-1']);
   });
 });

@@ -169,6 +169,7 @@ import { CitationMessageRowKeyContext } from './response-tabs/citations/citation
 import { useInlineCitationPopoverStore } from './response-tabs/citations/citation-popover-store';
 import { useNarrationGlide } from './narration-glide';
 import { useMinutesLeft } from './use-minutes-left';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 
 /** The question's time: the clock today, the date and the clock before today. */
 function formatQuestionTime(isoString: string): string {
@@ -515,7 +516,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           name: att.recordName,
           url: '',
           type: att.mimeType,
-          error: error instanceof Error ? error.message : 'Failed to load file',
+          error: getUserFacingErrorMessage(error, t('artifacts.previewFailed')),
           isLoading: false,
           hideFileDetails: true,
           showDownload: true,
@@ -1044,7 +1045,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           if (rowSlotId) void answerQuestionCard(rowSlotId, message, nextAnswers, ext.decorateResumeRequest);
         }}
       />
-      <CardSendNotice sendKey={questionSendKeyOfRow} refusalText={(code) => admissionRefusalText(code ?? 'FAILED')} />
+      <CardSendNotice sendKey={questionSendKeyOfRow} refusalText={(code, message) => admissionRefusalText(code ?? 'FAILED', null, message)} />
       </Flex>
     );
   };

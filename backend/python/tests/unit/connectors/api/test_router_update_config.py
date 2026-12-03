@@ -22,6 +22,7 @@ from app.connectors.api.router import (
     update_connector_instance_config,
 )
 from app.models.entities import RecordType
+from app.utils.user_messages import not_found
 
 # ---------------------------------------------------------------------------
 # Module-level patch target
@@ -919,7 +920,7 @@ class TestUpdateConfigInstanceUpdateFailure:
     @pytest.mark.asyncio
     @patch(f"{_ROUTER}.get_epoch_timestamp_in_ms", return_value=1234567890)
     @patch(f"{_ROUTER}.get_validated_connector_instance", new_callable=AsyncMock)
-    async def test_update_returns_none_raises_500(self, mock_get_inst, mock_ts):
+    async def test_update_returning_none_answers_404(self, mock_get_inst, mock_ts):
         mock_get_inst.return_value = _instance(auth_type="OAUTH")
 
         config_service = _build_config_service()
@@ -942,8 +943,8 @@ class TestUpdateConfigInstanceUpdateFailure:
 
         with pytest.raises(HTTPException) as exc:
             await update_connector_instance_config("conn1", request)
-        assert exc.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "Failed to update" in exc.value.detail
+        assert exc.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc.value.detail == not_found("This connector")
 
     @pytest.mark.asyncio
     @patch(f"{_ROUTER}.get_epoch_timestamp_in_ms", return_value=9999)
@@ -966,7 +967,7 @@ class TestUpdateConfigInstanceUpdateFailure:
 
         with pytest.raises(HTTPException) as exc:
             await update_connector_instance_config("conn1", request)
-        assert exc.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+        assert exc.value.status_code == HttpStatusCode.NOT_FOUND.value
 
 
 # ============================================================================

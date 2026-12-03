@@ -347,6 +347,7 @@
       "enterPipeshub": "Enter Pipeshub",
       "finishing": "Finishing…",
       "finishFailed": "Couldn't finish setup. Check your connection and try again.",
+      "finishFailedTitle": "Couldn't finish setup",
       "saveLlmFirst": "Save the AI model step first to continue"
     },
     "save": "Save",
@@ -433,6 +434,7 @@
     "emptyShared": "Nothing shared with you yet",
     "emptySharedHint": "Artifacts your teammates share with you will show up here.",
     "notAvailable": "This artifact is no longer available",
+    "openFailed": "Couldn't open this artifact",
     "deleteTitle": "Delete artifact?",
     "deleteConfirmMessage": "\"{{name}}\" and all its versions will be permanently deleted. Chats that show it will mark it as no longer available.",
     "deleteSuccess": "\"{{name}}\" deleted",
@@ -706,6 +708,7 @@
       "body": "This part of the page couldn't be shown. Try again, or go back to chat.",
       "retry": "Try again",
       "goToChat": "Go to chat",
+      "reference": "Reference: {{digest}}",
       "notFoundTitle": "Page not found",
       "notFoundBody": "This page doesn't exist or has moved."
     },
@@ -988,6 +991,9 @@
     "listening": "Listening...",
     "voiceInputNotSupported": "Voice input is not supported in this browser",
     "voiceError": "Could not access microphone",
+    "voiceTranscriptionFailed": "Couldn't turn your speech into text. Please try again.",
+    "voiceTooLong": "The recording is too long to transcribe. Record a shorter message.",
+    "voiceFailed": "Voice input stopped because of an error. Please try again.",
     "noModelsAvailable": "No AI models are configured yet",
     "modelUnavailableGroup": "Unavailable: your organisation lets only some groups use this model",
     "failedToLoadModels": "Failed to load AI models",
@@ -1457,7 +1463,8 @@
         "instructionsPlaceholder": "Instructions the assistant should always follow in this project (optional)",
         "create": "Create project",
         "creating": "Creating…",
-        "nameRequired": "Name is required"
+        "nameRequired": "Name is required",
+        "createFailed": "Couldn't create the project. Try again."
       },
       "workspace": {
         "failedToLoad": "Failed to load this project",
@@ -1475,6 +1482,7 @@
         "uploading": "Uploading…",
         "noFiles": "No files yet",
         "removeFile": "Remove file",
+        "removeFileFailed": "Couldn't remove the file",
         "connectorsTitle": "Connectors",
         "connectorsSubtitle": "Chats in this project search only these connectors.",
         "noConnectorsAvailable": "No connectors to add yet.",
@@ -1568,7 +1576,7 @@
         "failed": "Failed to delete project",
         "filesDeleted": "Files uploaded to the project are permanently deleted.",
         "membersLoseAccess": "Everyone it's shared with loses access.",
-        "chatsKept": "Chats are kept, but are no longer part of a project."
+        "chatsDeleted": "Everyone's chats in the project are deleted too."
       },
       "roles": {
         "owner": "Owner",
@@ -2262,6 +2270,8 @@
         "removeUserThisOrg": "this organisation",
         "removeUserErases": "Their private chats, uploaded files, workspaces, code sandboxes and engine sign-ins are erased. This can't be undone.",
         "removeUserSharedChats": "Chats they shared with others are not erased. They move to an admin, so the people they were shared with keep them.",
+        "removeUserDeleteData": "Also delete their data",
+        "removeUserDeleteDataHint": "Knowledge bases, agents, templates, skills and projects only they could reach are deleted when the account is purged, instead of moving to you. Anything shared with others still moves to an admin.",
         "removeButton": "Remove",
         "cancelButton": "Cancel",
         "removeSuccess": "User removed successfully",
@@ -3844,6 +3854,7 @@
         "syncStartedLongDescription": "This may take a few minutes. You'll be notified when it's done.",
         "syncError": "Failed to start sync",
         "refreshInstancesError": "Failed to refresh connector instances",
+        "connectorListsName": "Connector list",
         "configLoadError": "Failed to load connector configuration",
         "createError": "Failed to create connector",
         "createSuccess": "Connector instance '{{name}}' created successfully",
@@ -3855,7 +3866,11 @@
         "syncTurnedOn": "Sync is on for {{name}}",
         "syncTurnedOff": "Sync is off for {{name}}",
         "syncToggleFailed": "Couldn't change sync for {{name}}",
-        "syncToggleFailedDescription": "Try again. If it keeps failing, check the connector's settings."
+        "syncToggleFailedDescription": "Try again. If it keeps failing, check the connector's settings.",
+        "fullSyncError": "Failed to start full sync",
+        "stopSyncError": "Failed to stop sync",
+        "reindexFailedError": "Failed to reindex failed records",
+        "manualIndexError": "Failed to start manual indexing"
       },
       "tabs": {
         "authenticate": "Authenticate",
@@ -3994,7 +4009,8 @@
         "oauthAppNameHelperPersonal": "Only you can see and use this OAuth app. You can choose it again for your other connectors of this type.",
         "oauthAppYours": "{{name}} · Yours",
         "oauthAppNameRequired": "Enter a name for the new OAuth app.",
-        "oauthAppChangeReauthWarning": "Changing the OAuth app or its credentials will require you to authenticate your connector again."
+        "oauthAppChangeReauthWarning": "Changing the OAuth app or its credentials will require you to authenticate your connector again.",
+        "oauthAppsLoadError": "Could not load OAuth apps for this connector."
       },
       "docSection": {
         "title": "Setup guides",
@@ -6679,6 +6695,7 @@
     "nodeAppGroupSubtitle": "{{count}} apps",
     "dismiss": "Dismiss",
     "saveFailed": "Save failed",
+    "resourcesLoadFailed": "Couldn't load the builder's models, skills and tools.",
     "deleteAgentFailed": "Failed to delete agent",
     "svcAcctEnableFailed": "Failed to enable service agent mode.",
     "svcAcctNameRequired": "Please enter an agent name before enabling service agent mode.",
@@ -7748,7 +7765,22 @@
     "busyIn_other": "PipesHub is busy right now. Please try again in {{count}} seconds.",
     "serverError": "Server error. Please try again later.",
     "unexpected": "An unexpected error occurred.",
-    "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin."
+    "paymentRequired": "This needs a change to your plan or billing. Ask your workspace admin.",
+    "gone": "This is no longer available.",
+    "preconditionFailed": "This changed since you opened it. Refresh and try again.",
+    "unsupportedMediaType": "This type of file or content is not supported.",
+    "notImplemented": "The server does not support this yet.",
+    "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin.",
+    "stream": {
+      "sessionExpired": "Your session has expired. Sign in again to continue.",
+      "forbidden": "You don't have access to this. Ask a workspace admin if you need it.",
+      "offline": "Couldn't reach PipesHub. Check your internet connection, then try again.",
+      "interrupted": "The connection to PipesHub dropped before this finished. Please try again.",
+      "unavailable": "PipesHub is having trouble right now. Please try again in a minute.",
+      "chatInterrupted": "The answer was interrupted before it finished. Click Regenerate or send your message again.",
+      "chatUnavailable": "PipesHub couldn't answer right now. Please try again in a minute.",
+      "uploadStalled": "PipesHub stopped responding before this upload finished. Please upload these files again."
+    }
   },
   "errorToast": {
     "reconnecting": "Reconnecting…",
@@ -7871,7 +7903,8 @@
     "peopleCanSee_one": "{{count}} person can see this chat",
     "peopleCanSee_other": "{{count}} people can see this chat",
     "loadingPeople": "Loading people…",
-    "membersLoadError": "We could not load who has access. Close and try again."
+    "membersLoadFailed": "Couldn't load who has access.",
+    "membersRetry": "Try again"
   },
   "graph": {
     "status": {
@@ -10716,5 +10749,168 @@
     "deniedTitle": "Nothing was linked",
     "deniedLine": "The link is cancelled. You can close this page.",
     "otherOrg": "This link is for another organization. Sign in to the PipesHub account of the organization whose Slack bot sent it."
+  },
+  "dataExplorer": {
+    "title": "Data explorer",
+    "readOnly": "Read-only",
+    "clear": "Clear the view",
+    "dismiss": "Dismiss",
+    "gate": {
+      "offTitle": "The data explorer is turned off",
+      "offBody": "Your server operator can turn it on with DATA_EXPLORER_ENABLED. It lets org admins look through the stored data of their own organization.",
+      "adminTitle": "Admins only",
+      "adminBody": "The data explorer shows every stored record of the organization, so only org admins can open it."
+    },
+    "session": {
+      "subtitle": "Look through your organization's stored graph: collections, nodes and the edges between them.",
+      "expired": "Your explorer session ended. Start a new one to keep exploring.",
+      "refused": "The server did not accept the explorer session. Start a new one.",
+      "ended": "You ended the explorer session.",
+      "reasonLabel": "Why are you looking?",
+      "lengthLabel": "Session length",
+      "minutes": "{{n}} min",
+      "start": "Start session",
+      "startFailed": "The session could not be started. Try again.",
+      "notice": "Every session and every read is written to the audit log with your name and the reason you chose. Secrets are masked, and nothing here can change data.",
+      "timerHint": "Time left in this explorer session",
+      "end": "End session"
+    },
+    "reasons": {
+      "debugging": "Debugging",
+      "debuggingHint": "Something looks wrong in the product",
+      "incident": "Incident",
+      "incidentHint": "An outage or data problem being handled now",
+      "support": "Support",
+      "supportHint": "Answering a question from someone in the org",
+      "development": "Development",
+      "developmentHint": "Building or testing a feature"
+    },
+    "sidebar": {
+      "title": "Collections",
+      "refresh": "Refresh counts",
+      "filter": "Filter collections",
+      "nodes": "Node collections",
+      "edges": "Edge collections",
+      "none": "None",
+      "openHint": "Load a sample of {{name}}"
+    },
+    "query": {
+      "collection": "Collection",
+      "field": "Field",
+      "op": "Comparison",
+      "ops": {
+        "eq": "equals",
+        "prefix": "starts with",
+        "contains": "contains"
+      },
+      "value": "Value (empty loads a sample)",
+      "search": "Search",
+      "sample": "Load sample",
+      "history": "Recent searches",
+      "loadMore": "Load more",
+      "filterToggle": "Field filter",
+      "fieldsDeclared": "Fields",
+      "fieldsSeen": "Seen on loaded nodes",
+      "fieldOther": "Other field…",
+      "pickField": "Pick from the list"
+    },
+    "views": {
+      "graph": "Graph",
+      "table": "Table",
+      "raw": "Raw"
+    },
+    "errors": {
+      "session": "Your explorer session ended.",
+      "refused": "You no longer have access to the data explorer.",
+      "off": "The data explorer was turned off on this server.",
+      "notFound": "No node with that id in this collection.",
+      "tooSlow": "That read took too long. Narrow it with a filter.",
+      "rateLimited": "Too many reads in a minute. Wait a moment and try again.",
+      "unavailable": "The store did not answer. Nothing was changed; try again.",
+      "invalid": "The request was not valid. Clear the view and search again.",
+      "full": "The view holds the most nodes it can draw (50,000). Hide some nodes or clear the view to load more."
+    },
+    "inspector": {
+      "empty": "Click a node to see its properties. Double-click it to expand its neighbours.",
+      "group": "Group",
+      "missing": "Missing",
+      "close": "Close",
+      "groupBody": "{{loaded}} of {{total}} {{edge}} neighbours are drawn. Load them a page at a time.",
+      "loadMore": "Load next page",
+      "expandAll": "Expand all",
+      "focus": "Focus",
+      "hide": "Hide",
+      "edges": "Edges",
+      "noEdges": "This node has no edges.",
+      "out": "Outgoing",
+      "in": "Incoming",
+      "expand": "Expand",
+      "properties": "Properties",
+      "noProps": "No stored properties.",
+      "copied": "Copied",
+      "copyId": "Copy id",
+      "redacted": "hidden",
+      "pending": "Not drawn yet",
+      "pendingCount": "{{loaded}} of {{total}} loaded",
+      "edgeBadge": "Relationship",
+      "from": "From",
+      "to": "To"
+    },
+    "table": {
+      "collection": "Collection",
+      "label": "Label",
+      "key": "Key",
+      "edge": "Edge",
+      "from": "From",
+      "to": "To",
+      "nodes": "Nodes",
+      "edges": "Edges",
+      "rows": "{{n}} rows",
+      "empty": "Nothing in the view yet."
+    },
+    "raw": {
+      "empty": "No answer yet.",
+      "cut": "{{n}} more characters not shown",
+      "copy": "Copy JSON"
+    },
+    "canvas": {
+      "label": "Graph of {{nodes}} nodes and {{edges}} edges",
+      "emptyTitle": "Start from a collection",
+      "emptyBody": "Pick a collection on the left, or search for a node by a field. Double-click a node to expand it.",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "fit": "Fit to screen",
+      "relayout": "Lay out again",
+      "counts": "Nodes {{nodes}} · edges {{edges}}",
+      "large": "Large view",
+      "largeHint": "Edges and labels are hidden while you move a large graph, so it stays smooth.",
+      "keys": {
+        "title": "Shortcuts",
+        "expand": "expand",
+        "hide": "hide",
+        "fit": "fit to screen",
+        "clear": "clear selection",
+        "find": "find in view",
+        "panels": "hide or show the side panels"
+      },
+      "noWebglTitle": "This browser cannot draw the graph",
+      "noWebglBody": "Drawing a large graph smoothly needs WebGL 2, which this browser or machine does not offer (no graphics acceleration). Everything else works: the table shows the same nodes and edges.",
+      "openTable": "Open the table",
+      "inView": "edges in view: {{n}}"
+    },
+    "find": {
+      "placeholder": "Find in view",
+      "count": "{{at}} of {{total}}",
+      "none": "No match",
+      "previous": "Previous match",
+      "next": "Next match",
+      "clear": "Clear"
+    },
+    "panels": {
+      "hideCollections": "Hide collections",
+      "showCollections": "Show collections",
+      "hideDetails": "Hide details",
+      "showDetails": "Show details"
+    }
   }
 }

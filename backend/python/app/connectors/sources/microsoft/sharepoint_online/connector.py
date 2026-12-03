@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import re
-import tempfile
 import traceback
 import urllib.parse
 import uuid
@@ -69,6 +68,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     not_found_at_source,
@@ -214,6 +214,12 @@ from app.services.notification.types import NotificationOutcome, NotificationSev
 from app.utils import error_class
 from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response, stream_content
+from app.utils.temp_sweep import (
+    SHAREPOINT_PEM_PREFIX,
+    drop_owner_marker,
+    owned_named_tempfile,
+    remove_owned,
+)
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 
@@ -1068,7 +1074,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 combined_pem = f"{private_key_pem.strip()}\n{certificate_pem.strip()}\n"
 
                 # Create a single temporary file with both private key and certificate
-                self.temp_cert_file = tempfile.NamedTemporaryFile(mode='w', suffix='.pem', delete=False)
+                self.temp_cert_file = owned_named_tempfile(prefix=SHAREPOINT_PEM_PREFIX, suffix='.pem')
 
                 # Write combined PEM to temp file
                 self.temp_cert_file.write(combined_pem)
@@ -1095,10 +1101,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 self.logger.error(f"Traceback: {traceback.format_exc()}")
                 # Clean up temp file if created
                 if self.temp_cert_file:
-                    try:
-                        os.unlink(self.temp_cert_file.name)
-                    except OSError:  # <--- The fix
-                        pass
+                    remove_owned(self.temp_cert_file.name)
                 if isinstance(cert_error, ConnectorInitError):
                     raise
                 raise ConnectorInitError(
@@ -1131,10 +1134,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             await self._notify_token_failure(*self._token_failure_notice(token_error, for_sharepoint=False))
             # Clean up temp certificate file if it was created
             if self.temp_cert_file:
-                try:
-                    os.unlink(self.temp_cert_file.name)
-                except OSError:
-                    pass
+                remove_owned(self.temp_cert_file.name)
             # An AADSTS code not in the table may be transient (e.g. AADSTS90033), so it stays a 5xx.
             problem = known_sign_in_problem(token_error)
             if problem:
@@ -5122,6 +5122,8 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             if places is not None:
                 _FOLDER_PLACES.reset(places)
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A run that skipped part of the source removes nothing it did not see."""
         return FullSyncCoverage(complete=self._health.complete)
@@ -5144,6 +5146,8 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             async for _ in self._sharepoint_rest_pages(f"{root_url}/_api/web/roleassignments?$top=1"):
                 pass
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"❌ SharePoint connection test failed: {sanitize_azure_error(e)}")
             return False
         if await graph_sites_fullcontrol_missing(self.client, self.rate_limiter):
@@ -5429,6 +5433,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                     if os.path.exists(self.certificate_path):
                         os.remove(self.certificate_path)
                         self.logger.info(f"✅ Removed temporary certificate file: {self.certificate_path}")
+                    drop_owner_marker(self.certificate_path)
                 except Exception as cert_error:
                     self.logger.warning(f"⚠️ Error removing temporary certificate: {cert_error}")
 

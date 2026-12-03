@@ -28,6 +28,7 @@ import { useConnectorsStore } from '../../store';
 import { ConnectorsApi } from '../../api';
 import type { FilterSchemaField } from '../../types';
 import { isMeaningfulFilterRow } from '../../utils/sync-filter-save-guards';
+import { withServerReason } from '../../utils/failure-messages';
 import {
   FOLDER_PATH_PROBLEM_KEYS,
   folderPathProblems,
@@ -569,12 +570,12 @@ function useDynamicFilterOptions(
         } else if (!prevCursorForAppend) {
           pageRef.current = res.page || pageRef.current + 1;
         }
-      } catch {
+      } catch (error) {
         if (requestSeq !== requestSeqRef.current) return;
         if (!append) {
           setOptions([]);
           setHasMore(false);
-          setEmptyMessage(t('workspace.connectors.filters.optionsLoadFailed'));
+          setEmptyMessage(withServerReason(t('workspace.connectors.filters.optionsLoadFailed'), error));
         }
       } finally {
         if (append) appendFetchingRef.current = false;

@@ -490,8 +490,22 @@ export class ProjectService {
     if (!found) {
       return;
     }
-    const project = found;
-    // Read before the unlink, which takes `projectId` off them.
+    await this.markDeletedFor(orgId, found._id, userId);
+  }
+
+  /**
+   * Deletes a live project of the org with its chats, recorded as by `deletedBy`; no access check (the caller decided,
+   * as a user purge does for a removed owner's private projects). False when it was not live.
+   */
+  static async markDeletedFor(
+    orgId: string,
+    projectId: string,
+    deletedBy: string,
+  ): Promise<boolean> {
+    const project = { _id: projectId };
+    let marked = false;
+    // shortcut: no org check on the project id; callers pass ids listed in `orgId`. Check it here if that changes.
+    // Read before the delete, so the bump below reaches every chat it took.
     const chatIds = keepsAclVersions()
       ? (
           await ChatSession.find({ projectId: project._id }, { _id: 1 })
@@ -501,11 +515,55 @@ export class ProjectService {
       : [];
 
     await unitOfWork.run(async (tx) => {
-      await getConversationRepository().unlinkProject(project._id, tx);
-      await getProjectRepository().markDeleted(project._id, userId, tx);
+      await getConversationRepository().softDeleteByProject(
+        orgId,
+        project._id,
+        deletedBy,
+        tx,
+      );
+      marked = !!(await getProjectRepository().markDeleted(
+        project._id,
+        deletedBy,
+        tx,
+      ));
     });
     await bumpAclVersions('chat', { _id: { $in: chatIds } });
     await bumpAclVersions('project', { _id: project._id });
+    return marked;
+  }
+
+  /**
+   * One page of the organisation's projects deleted within the window, removed for good. Their chats are soft-deleted
+   * again first (the delete did it; this catches one written since), so the chat purge takes them after its own grace
+   * window. A dry run only counts. Projects deleted before deletes recorded their time are never purged undated: only a
+   * live run that takes them (`deletedSince` null) dates them now, so they go one grace window after that.
+   */
+  static async purgeDeleted(
+    orgId: string,
+    window: {
+      deletedBefore: Date;
+      deletedSince: Date | null;
+      limit: number;
+      dryRun: boolean;
+    },
+  ): Promise<{ found: number; purged: number; more: boolean }> {
+    if (window.deletedSince === null && !window.dryRun)
+      await getProjectRepository().dateUndatedDeletes(orgId, new Date());
+    const ids = await getProjectRepository().listPurgeable(
+      orgId,
+      window.deletedBefore,
+      window.deletedSince,
+      window.limit,
+    );
+    if (window.dryRun) {
+      return { found: ids.length, purged: 0, more: false };
+    }
+    let purged = 0;
+    for (const id of ids) {
+      await getConversationRepository().softDeleteByProject(orgId, id, null);
+      if (await getProjectRepository().purge(orgId, id)) purged += 1;
+    }
+    return { found: ids.length, purged, more: ids.length === window.limit };
   }
 
   /** Assembled once per AI call site by `applyProjectScope`. Returns undefined fields rather than throwing on an empty project. */

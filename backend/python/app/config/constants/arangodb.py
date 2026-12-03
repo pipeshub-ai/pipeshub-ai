@@ -739,6 +739,8 @@ class EventTypes(Enum):
     PURGE_PAID_RESULTS = "purgePaidResults"
     PURGE_PAID_RESULTS_BATCH = "purgePaidResultsBatch"
     BUILD_CODE_EDGES = "buildCodeEdges"
+    # A record that stays but is no longer indexed: its vectors, entity point and stored content go.
+    DEINDEX_RECORD = "deindexRecord"
 
 
 class AccountType(Enum):

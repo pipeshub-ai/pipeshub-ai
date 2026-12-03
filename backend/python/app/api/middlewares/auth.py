@@ -1,3 +1,4 @@
+import asyncio
 import os
 from collections.abc import Callable, Coroutine, Iterable, Mapping
 from dataclasses import dataclass
@@ -34,6 +35,7 @@ from app.api.middlewares.token_policy import (
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
 from app.core.org_context import OrgContext, set_request_context
+from app.utils import error_class
 from app.utils.logging_fields import log_once
 from app.utils.request_context import get_context as get_request_context
 from app.utils.request_context import set_context_org
@@ -269,6 +271,7 @@ async def isJwtTokenValid(request: Request) -> dict:
         except Exception as e:
             # An outage is retried; any other failed read is a config fault, never the token's.
             raise_if_unavailable(e)
+            error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
             raise ValueError("Secret keys configuration could not be read") from e
 
         if not secret_keys:
@@ -328,7 +331,7 @@ async def isJwtTokenValid(request: Request) -> dict:
             status.HTTP_500_INTERNAL_SERVER_ERROR, "Authentication configuration error", reason="auth_config",
         ) from e
     except Exception as e:
-        logger.error(f"Unexpected error during authentication: {e}", exc_info=True)
+        error_class.log_failure(logger, "auth.unexpected_error", e, error_class="internal", include_error_text=False)
         raise _invalid_credentials("auth_error") from e
 
 
@@ -364,7 +367,7 @@ async def authMiddleware(request: Request) -> Request:
         raise e
     except Exception as e:
         raise_if_unavailable(e)
-        logger.error(f"Unexpected error in authentication middleware: {e}", exc_info=True)
+        error_class.log_failure(logger, "auth.unexpected_error", e, error_class="internal", include_error_text=False)
         raise AuthRejected(status.HTTP_401_UNAUTHORIZED, "Not authenticated", reason="auth_error", headers=_BEARER) from e
 
     return request
@@ -434,7 +437,95 @@ async def resolve_request_role(request: Request, payload: dict[str, Any]) -> str
         payload["user"], lambda: fetch_caller_role(request, config_service)
     )
     _refuse_unconfirmed(caller, "Your session has ended. Please sign in again.", "session_ended")
+    # Node's answer above may be up to ``SESSION_CHECK_CACHE_SECONDS`` old; a sign-out, password change, role change,
+    # lock or deletion since then is read here, on every request, from the store Node writes it to, so the token is
+    # refused at once.
+    await _refuse_if_session_ended(config_service, payload)
     return normalize_auth_role(payload.get("role"))
+
+
+#: Where Node records when an account's session last ended: ``<prefix><orgId>/<userId>`` holds
+#: ``{"at": epoch ms, "type": what ended it}``, and ``<prefix><orgId>/_org`` the same for a whole organisation that was
+#: removed (``SESSION_ENDED_PREFIX`` in the Node API). ``at`` is the latest such time. Plaintext, see ``UNENCRYPTED_PREFIXES``.
+SESSION_ENDED_PREFIX = "/services/platform/sessionEnded/"
+ORG_SESSION_ENDED_KEY = "_org"
+
+#: How long the store may take to answer before the request is told to come back (it is not left waiting on a store
+#: that retries for a minute).
+SESSION_ENDED_READ_TIMEOUT_SECONDS = 1.5
+
+
+def _epoch_ms(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _session_end_time(recorded: object) -> float | None:
+    """The time in what Node stored (a record, or a bare number from before records), or None when there is none."""
+    if isinstance(recorded, dict):
+        return _epoch_ms(recorded.get("at"))
+    return _epoch_ms(recorded)
+
+
+def unconfirmed_caller() -> AuthRejected:
+    """Node, or the store it records session ends in, could not say whether the caller is still signed in or what
+    role they hold: retry, don't refuse.
+
+    A new exception per call: an exception carries its request's traceback and must not be shared."""
+    return AuthRejected(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "We couldn't confirm your sign-in just now. Please try again in a few seconds.",
+        reason="unconfirmed",
+        headers={"Retry-After": "5"},
+    )
+
+
+async def _read_session_end(config_service: ConfigurationService, key: str) -> object:
+    try:
+        return await asyncio.wait_for(
+            config_service.get_config(key, use_cache=False, raise_on_error=True, keep_in_cache=False),
+            timeout=SESSION_ENDED_READ_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:  # a timeout or any store failure is "cannot confirm"
+        raise unconfirmed_caller() from exc
+
+
+async def _refuse_if_session_ended(config_service: ConfigurationService, payload: dict[str, Any]) -> None:
+    """Refuses a session token whose session began at or before the latest time anything ended it.
+
+    The session began at the token's ``sst`` (set at sign-in, never renewed by a refresh); a sign-out, password change,
+    role change, lock, deletion, a membership ending or the organisation being removed after that ends it, whatever
+    came after. A token with no ``sst`` is from before sessions had one and is refused. A store that cannot be read
+    is not "nothing happened": the answer is 503, quickly, with ``Retry-After``.
+    """
+    user_id, org_id = payload.get("userId"), payload.get("orgId")
+    if not isinstance(user_id, str) or not isinstance(org_id, str) or not user_id or not org_id:
+        return
+    started = _epoch_ms(payload.get("sst"))
+    if started is None:
+        raise _session_ended("no_session_start")
+    for key in (f"{SESSION_ENDED_PREFIX}{org_id}/{user_id}", f"{SESSION_ENDED_PREFIX}{org_id}/{ORG_SESSION_ENDED_KEY}"):
+        ended = _session_end_time(await _read_session_end(config_service, key))
+        if ended is not None and ended >= started:
+            _session_checks.forget(payload["user"])
+            raise _session_ended("session_ended")
+
+
+def _session_ended(reason: str) -> AuthRejected:
+    return AuthRejected(
+        status.HTTP_401_UNAUTHORIZED,
+        "Your session has ended. Please sign in again.",
+        reason=reason,
+        headers=_BEARER,
+    )
 
 
 def _refuse_unconfirmed(caller: CallerRole, rejected_detail: str, rejected_reason: str) -> None:
@@ -442,12 +533,7 @@ def _refuse_unconfirmed(caller: CallerRole, rejected_detail: str, rejected_reaso
         raise AuthRejected(status.HTTP_401_UNAUTHORIZED, rejected_detail, reason=rejected_reason, headers=_BEARER)
     if caller.status is CallerRoleStatus.UNKNOWN:
         # Without Node's answer a revoked token looks exactly like a valid one.
-        raise AuthRejected(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "We couldn't confirm your sign-in just now. Please try again in a few seconds.",
-            reason="unconfirmed",
-            headers={"Retry-After": "5"},
-        )
+        raise unconfirmed_caller()
 
 
 @dataclass(frozen=True)
