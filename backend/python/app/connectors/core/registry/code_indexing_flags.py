@@ -30,15 +30,37 @@ def code_indexing_flags(indexing_filters: FilterCollection | None) -> tuple[bool
     )
 
 
+_CODE_INDEXING_KEYS = (IndexingFilterKey.CODE_FILES.value, IndexingFilterKey.TEST_FILES.value)
+
+
+def _stored_values(stored: dict | None) -> dict:
+    """The filter rows of a stored indexing config: wrapped in ``values`` as saved, or flat."""
+    stored = stored or {}
+    values = stored.get("values")
+    return values if isinstance(values, dict) else stored
+
+
+def _stored_code_flags(values: dict) -> tuple[bool, bool]:
+    return code_indexing_flags(FilterCollection.from_dict(values) if values else None)
+
+
 def code_indexing_filters_changed(old: dict | None, new: dict | None) -> bool:
-    """Whether a save changed which code files are indexed, as stored ``filters.indexing`` sections (``{"values": {...}}``).
+    """Whether a save changed which code files are indexed, as stored config dicts.
 
-    Compared as the connector reads them (``code_indexing_flags``), so an absent row and its default are the same setting."""
-    def flags(section: dict | None) -> tuple[bool, bool]:
-        values = (section or {}).get("values")
-        return code_indexing_flags(FilterCollection.from_dict(values if isinstance(values, dict) else {}))
+    Compares the effective flags, so a save that only rewrites the rows, or drops a
+    row that was at its default, changes nothing, and switching manual sync mode does.
+    A config with no code row on either side is not a code connector's: its mode
+    switch is not a code change.
+    """
+    old_values, new_values = _stored_values(old), _stored_values(new)
+    if not any(key in values for values in (old_values, new_values) for key in _CODE_INDEXING_KEYS):
+        return False
+    return _stored_code_flags(old_values) != _stored_code_flags(new_values)
 
-    return flags(old) != flags(new)
+
+def indexing_filters_changed(old: dict | None, new: dict | None) -> bool:
+    """Whether a save changed any indexing filter row, as stored config dicts (wrapped in ``values`` or flat)."""
+    return _stored_values(old) != _stored_values(new)
 
 
 _REF_KEYS = (SyncFilterKey.BRANCH.value, SyncFilterKey.PINNED_REVISIONS.value)

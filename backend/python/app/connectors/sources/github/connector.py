@@ -177,6 +177,7 @@ class GitHubPersonalProjectsSync(ProjectsSync):
 
 @(
     ConnectorBuilder("Github")
+    .as_code_repository()
     .in_group("Github")
     .with_description("Sync content from your Github instance")
     .with_categories(["Knowledge Management"])

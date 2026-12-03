@@ -4,6 +4,7 @@ import sinon from 'sinon'
 import { Types } from 'mongoose'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
+import { ChatAnswerClosure } from '../../../../src/modules/enterprise_search/schema/chat.answer.closure.schema'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { ConflictError, ForbiddenError, NotFoundError, InternalServerError } from '../../../../src/libs/errors/http.errors'
 import {
@@ -378,6 +379,8 @@ describe('copySessionUpToMessage', () => {
     store.install()
     const { source, rows, owner, orgId } = seed(store, FORK_COPY_BATCH_SIZE + 5)
     ;(ChatSessionMessage.insertMany as unknown as sinon.SinonStub).onSecondCall().rejects(new InternalServerError('disk full'))
+    // Discarding the fork also drops its answers' closures, which the in-memory store does not hold.
+    sinon.stub(ChatAnswerClosure, 'deleteMany').resolves({ deletedCount: 0 } as never)
     // The harness already stubs these writes; read its stubs rather than wrapping them again.
     const deleteMessages = ChatSessionMessage.deleteMany as unknown as sinon.SinonStub
     const deleteSession = ChatSession.deleteOne as unknown as sinon.SinonStub
@@ -572,7 +575,7 @@ describe('copySessionUpToMessage with artifacts', () => {
     const artifacts = await copyArtifactsForFork(
       source,
       String(forkPoint._id),
-      new Types.ObjectId(),
+      new Types.ObjectId().toHexString(),
       copyArtifacts as never,
     )
     return copySessionUpToMessage(
@@ -694,7 +697,7 @@ describe('copySessionUpToMessage with artifacts', () => {
       return { copies: [copied], failed: [] }
     })
 
-    const artifacts = await copyArtifactsForFork(seeded.source, String(seeded.forkPoint._id), new Types.ObjectId(forkId), copyArtifacts as never)
+    const artifacts = await copyArtifactsForFork(seeded.source, String(seeded.forkPoint._id), forkId, copyArtifacts as never)
     const result = await copySessionUpToMessage(
       seeded.source,
       String(seeded.forkPoint._id),
@@ -717,7 +720,7 @@ describe('copySessionUpToMessage with artifacts', () => {
     const copyArtifacts = sinon.stub()
 
     try {
-      await copyArtifactsForFork(seeded.source, String(new Types.ObjectId()), new Types.ObjectId(), copyArtifacts as never)
+      await copyArtifactsForFork(seeded.source, String(new Types.ObjectId()), new Types.ObjectId().toHexString(), copyArtifacts as never)
       expect.fail('expected a 404')
     } catch (error) {
       expect(error).to.be.instanceOf(NotFoundError)

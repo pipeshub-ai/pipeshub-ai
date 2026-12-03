@@ -1,6 +1,4 @@
 import asyncio
-import shutil
-import tempfile
 import uuid
 from logging import Logger
 from typing import TYPE_CHECKING, AsyncGenerator, Dict, List, Optional, Sequence, Tuple
@@ -164,11 +162,13 @@ from app.sources.client.google.send_safe_http import install_send_safe_http
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     to_stream_error,
 )
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
+from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 
@@ -1736,6 +1736,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
             message = message_for_connection_failure(e, personal=True)
             if message:
                 raise ConnectorInitError(message) from e
+            if is_source_outage(e):
+                raise
             return False
 
         if not (about or {}).get("user"):
@@ -1913,7 +1915,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
         record: Record,
     ) -> StreamingResponse:
         extension = resolve_extension(file_metadata) or "bin"
-        directory = tempfile.mkdtemp()
+        directory = owned_mkdtemp(CONVERSION_PREFIX, pin_while_alive=False)
         try:
             input_path = safe_conversion_input(directory, extension)
             try:
@@ -1940,8 +1942,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     )
                 raise
             pdf_path = await self._convert_to_pdf(input_path, directory)
-        except Exception:
-            shutil.rmtree(directory, ignore_errors=True)
+        except BaseException:  # cancellation too: a client that went away
+            remove_owned(directory)
             raise
 
         async def file_iterator() -> AsyncGenerator[bytes, None]:
@@ -1950,7 +1952,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     while chunk := await asyncio.to_thread(pdf_file.read, 1024 * 1024):
                         yield chunk
             finally:
-                shutil.rmtree(directory, ignore_errors=True)
+                remove_owned(directory)
 
         return create_stream_record_response(
             file_iterator(),
@@ -2410,6 +2412,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
         await report.finish(complete=complete)
         if not complete:
             raise incomplete_run_error(self._sync_ledger)
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A run that left part of Drive unread must not have the links of what it did not see removed. Items it
