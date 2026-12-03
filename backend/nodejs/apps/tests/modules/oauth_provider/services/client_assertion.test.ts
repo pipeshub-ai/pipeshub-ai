@@ -110,8 +110,10 @@ describe('client_assertion (private_key_jwt for metadata document clients)', () 
       [sign({ sub: 'https://evil.example.com/c.json' }), 'subject'],
       [sign({ iat: now - 900, exp: now - 600 }), 'expired'],
       [sign({ exp: now + 7200 }), 'lives too long'],
-      // A future iat must not let the id be kept for a year.
-      [sign({ iat: now + 365 * 86400, exp: now + 365 * 86400 + 300 }), 'lives too long'],
+      // A future iat must not let the id be kept for a year, nor pass because exp - iat is negative.
+      [sign({ iat: now + 365 * 86400, exp: now + 365 * 86400 + 300 }), 'issued in the future'],
+      [sign({ iat: now + 365 * 86400, exp: now + 300 }), 'issued in the future'],
+      [sign({ iat: now + 120 }), 'issued in the future'],
       [sign({ jti: undefined }), 'must have a jti'],
       [sign({}, { kid: 'unknown' }), 'no key "unknown"'],
       [sign({}, { alg: 'RS512' }), 'may not use'],
@@ -124,6 +126,14 @@ describe('client_assertion (private_key_jwt for metadata document clients)', () 
       expect(err, msg).to.be.instanceOf(InvalidClientError)
       expect(err.message, msg).to.include(msg)
     }
+  })
+
+  it('accepts an assertion without iat (it is optional) and one with iat within the clock tolerance', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const noIat = jwt.sign({ iss: ID, sub: ID, aud: TOKEN_ENDPOINT, exp: now + 300, jti: 'no-iat' }, privateKey, { algorithm: 'RS256', keyid: 'k1', noTimestamp: true })
+    expect(jwt.decode(noIat, { json: true })?.iat).to.equal(undefined)
+    await verifyClientAssertion(doc, request(noIat), AUDIENCES)
+    await verifyClientAssertion(doc, request(sign({ iat: now + 30 })), AUDIENCES)
   })
 
   it('refuses a replayed assertion', async () => {

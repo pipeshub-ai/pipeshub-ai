@@ -127,6 +127,13 @@ export async function verifyClientAssertion(
   if (typeof payload.exp !== 'number') {
     throw new InvalidClientError('client_assertion must have an exp');
   }
+  // iat is optional (RFC 7523 section 3), but one from the future is not an assertion made now.
+  if (payload.iat !== undefined && typeof payload.iat !== 'number') {
+    throw new InvalidClientError('client_assertion iat must be a number');
+  }
+  if (payload.iat !== undefined && payload.iat > nowS + CLOCK_TOLERANCE_S) {
+    throw new InvalidClientError('client_assertion is issued in the future');
+  }
   // Measured from now as well as from iat: a future iat must not stretch how long the id is kept.
   if (
     payload.exp - nowS > MAX_ASSERTION_LIFETIME_S ||
