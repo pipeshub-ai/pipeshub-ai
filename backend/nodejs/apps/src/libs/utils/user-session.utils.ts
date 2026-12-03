@@ -2,15 +2,17 @@ import { Logger } from '../services/logger.service';
 import { makeOrgContext, runWithOrgContext } from '../context/orgContext';
 import { getActivityRepository } from '../repositories/activity';
 import { isValidId } from '../repositories/ids';
+import { getOrgRepository } from '../repositories/org';
 import { getUserRepository } from '../repositories/user';
-import { activityEndsSession } from './userActivities.utils';
+import { activityEndsSession, hasSessionStart } from './userActivities.utils';
 
 /** The claims of a user session JWT that decide whether it still holds. */
 export interface SessionClaims {
   userId?: unknown;
   orgId?: unknown;
   role?: unknown;
-  iat?: number;
+  /** When the session began, in milliseconds: the token's `sst` claim. */
+  sst?: number;
 }
 
 /**
@@ -21,7 +23,7 @@ export interface SessionClaims {
 export interface AcceptedSession {
   userId: string;
   orgId: string;
-  iat?: number;
+  sst?: number;
   email?: string;
 }
 
@@ -29,6 +31,8 @@ type SessionUser = { isDisabled?: boolean; kind?: string };
 type SessionActivity = { activityType?: string; createdAt?: Date | null };
 
 export const SESSION_EXPIRED_MESSAGE = 'Session expired, please login again';
+export const ORG_REMOVED_SESSION_MESSAGE =
+  'Organization not found or has been removed';
 
 function hasValidJwtRole(role: unknown): role is 'admin' | 'member' {
   return role === 'admin' || role === 'member';
@@ -40,11 +44,11 @@ function asVerified<T>(
   userId: string | undefined,
   fn: () => Promise<T>,
 ): Promise<T> {
-  if (!orgId) return fn();
+  if (orgId === undefined || orgId === '') return fn();
   return runWithOrgContext(
     makeOrgContext({
       orgId,
-      userId: userId || null,
+      userId: userId !== undefined && userId !== '' ? userId : null,
       kind: 'user',
       source: 'jwt',
     }),
@@ -55,10 +59,16 @@ function asVerified<T>(
 function sessionRefusal(
   user: SessionUser | null,
   latestActivity: SessionActivity | null,
-  issuedAtSeconds: number | undefined,
+  orgActive: boolean,
+  sessionStart: number | undefined,
 ): string | null {
   if (!user) {
     return 'User not found, please login again';
+  }
+
+  // A removed organisation ends every session of it at once.
+  if (!orgActive) {
+    return ORG_REMOVED_SESSION_MESSAGE;
   }
 
   // Sessions already handed out have to be stopped too, not only the next
@@ -76,7 +86,12 @@ function sessionRefusal(
     return 'Service accounts cannot sign in';
   }
 
-  if (latestActivity && activityEndsSession(latestActivity, issuedAtSeconds)) {
+  // A token that does not say when its session began is from before it did: it fails closed.
+  if (!hasSessionStart(sessionStart)) {
+    return SESSION_EXPIRED_MESSAGE;
+  }
+
+  if (latestActivity && activityEndsSession(latestActivity, sessionStart)) {
     return SESSION_EXPIRED_MESSAGE;
   }
 
@@ -100,20 +115,27 @@ export async function findSessionRefusal(
 
   const userId = claims.userId as string;
   const orgId = claims.orgId as string;
+  // The claims are not checked here to be present: a token without them reads no activity and no organisation.
+  const hasUser = Boolean(userId);
+  const hasOrg = Boolean(orgId);
   // The account and its latest session-invalidating activity are independent
   // reads: asked together they cost one round trip to the database on every
   // authenticated request instead of two. A failed read propagates (callers
   // refuse the request): treating it as no logout would revive ended sessions.
-  const [user, latestActivity] = await asVerified(orgId, userId, () =>
-    Promise.all([
-      getUserRepository().getLiveById(userId),
-      userId && orgId
-        ? getActivityRepository().latestSessionEnding(userId, orgId)
-        : Promise.resolve(null),
-    ]),
+  const [user, latestActivity, orgActive] = await asVerified(
+    orgId,
+    userId,
+    () =>
+      Promise.all([
+        getUserRepository().getLiveById(userId),
+        hasUser && hasOrg
+          ? getActivityRepository().latestSessionEnding(userId, orgId)
+          : Promise.resolve(null),
+        hasOrg ? getOrgRepository().isActive(orgId) : Promise.resolve(true),
+      ]),
   );
 
-  return sessionRefusal(user, latestActivity, claims.iat);
+  return sessionRefusal(user, latestActivity, orgActive, claims.sst);
 }
 
 /**
@@ -150,16 +172,20 @@ async function findSessionRefusalsInOrg(
   );
   // An activity older than the oldest token cannot end any of these sessions,
   // so only newer ones are read.
-  const oldestIssuedAtMs = Math.min(
-    ...sessions.map((s) => (s.iat ?? 0) * 1000),
+  const oldestSessionStart = Math.min(
+    ...sessions.map((s) => (hasSessionStart(s.sst) ? s.sst : 0)),
   );
+  const orgId = sessions[0]?.orgId;
 
-  const [users, activities] = await Promise.all([
+  const [users, activities, orgActive] = await Promise.all([
     getUserRepository().listLiveFieldsByIds(userIds, ['isDisabled', 'kind']),
     getActivityRepository().listSessionEndingSince(
       userIds,
-      new Date(oldestIssuedAtMs),
+      new Date(oldestSessionStart),
     ),
+    orgId !== undefined && orgId !== ''
+      ? getOrgRepository().isActive(orgId)
+      : Promise.resolve(true),
   ]);
 
   const usersById = new Map<string, SessionUser>(
@@ -178,7 +204,8 @@ async function findSessionRefusalsInOrg(
     sessionRefusal(
       usersById.get(s.userId) ?? null,
       latestActivityBySession.get(`${s.orgId}:${s.userId}`) ?? null,
-      s.iat,
+      orgActive,
+      s.sst,
     ),
   );
 }

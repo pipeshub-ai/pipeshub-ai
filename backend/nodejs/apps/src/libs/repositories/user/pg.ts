@@ -4,6 +4,7 @@
  * read the organisation the request is running as. An address is unique inside the organisation, removed accounts included.
  * The last-admin rule is serialised by locking the organisation row (`lockOrgAdminChanges`).
  */
+import { markMembershipsEnded } from '../../utils/session-ended-marker';
 import {
   assertReservedEmailDomainBelongsToServiceAccount,
   assertServiceAccountRole,
@@ -846,7 +847,7 @@ export class PgUserRepository implements UserRepository, Importable {
   ): Promise<UserDto | null> {
     const oid = oidOf(id);
     if (oid === undefined) return null;
-    return inUnit(tx, { write: true }, async (k) => {
+    const updated = await inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const cur = await k.query<UserRow>(
         `/* pipeshub:identity.user_lock_live */ SELECT ${COLS} FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND NOT u.is_deleted FOR UPDATE`,
@@ -870,8 +871,13 @@ export class PgUserRepository implements UserRepository, Importable {
         `/* pipeshub:identity.user_update */ UPDATE identity.users u SET ${sets.join(', ')}, updated_at = $${String(cols.length + 3)} WHERE u.org_id = $1 AND u.id = $2::text RETURNING ${COLS}`,
         [k.orgId, oid, ...cols.map(([, , v]) => v), new Date()],
       );
-      return rows[0] ? dto(rows[0]) : null;
+      const row = rows[0] ? dto(rows[0]) : null;
+      if (row && fields.isDeleted === true) {
+        k.afterCommit(() => markMembershipsEnded([{ orgId, userId: row._id }]));
+      }
+      return row;
     });
+    return updated;
   }
 
   async markDeleted(
@@ -881,7 +887,7 @@ export class PgUserRepository implements UserRepository, Importable {
   ): Promise<UserDto | null> {
     const oid = oidOf(id);
     if (oid === undefined) return null;
-    return inUnit(undefined, { write: true }, async (k) => {
+    const removed = await inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const sets = ['is_deleted = true', 'updated_at = $3'];
       const values: unknown[] = [k.orgId, oid, new Date()];
@@ -898,8 +904,13 @@ export class PgUserRepository implements UserRepository, Importable {
         `/* pipeshub:identity.user_mark_deleted */ UPDATE identity.users u SET ${sets.join(', ')} WHERE u.org_id = $1 AND u.id = $2::text${extra?.onlyMember ? " AND u.role <> 'admin'" : ''} RETURNING ${COLS}`,
         values,
       );
-      return rows[0] ? dto(rows[0]) : null;
+      const row = rows[0] ? dto(rows[0]) : null;
+      // The person's sessions end with the membership, in the Python services too (once this commits).
+      if (row)
+        k.afterCommit(() => markMembershipsEnded([{ orgId, userId: row._id }]));
+      return row;
     });
+    return removed;
   }
 
   async restoreByEmails(

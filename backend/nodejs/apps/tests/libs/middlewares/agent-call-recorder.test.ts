@@ -136,7 +136,7 @@ describe('Agent call recorder', () => {
 
   it('writes nothing for a session call', async () => {
     sinon.stub(jwt, 'decode').returns({ userId: 'u1', orgId: 'org1' })
-    tokenService.verifyToken.resolves({ userId: 'u1', orgId: 'org1', role: 'member', iat: Math.floor(Date.now() / 1000) })
+    tokenService.verifyToken.resolves({ userId: 'u1', orgId: 'org1', role: 'member', iat: Math.floor(Date.now() / 1000), sst: Date.now() })
     sinon.stub(UserActivities, 'findOne').returns(query(null))
     const base = await start()
     const res = await call(`${base}/api/v1/knowledgeBase/kb42/records`)
