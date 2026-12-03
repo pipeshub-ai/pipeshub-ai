@@ -978,7 +978,7 @@ class EntityEventService(BaseEventService):
         self.logger.info("Deleted user %s: %d per-user connection(s) removed", user_key, removed)
         heir = _heir_of(payload)
         if heir:
-            heir_doc = await self.graph_provider.get_user_by_user_id(heir, raise_on_error=True) or {}
+            heir_doc = await self.graph_provider.get_user_by_user_id(heir, raise_on_error=True, org_id=org_id) or {}
             heir_key = str(heir_doc.get("id") or heir_doc.get("_key") or "")
             config_service = self.app_container.config_service()
 
