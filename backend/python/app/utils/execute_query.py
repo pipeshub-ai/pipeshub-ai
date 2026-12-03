@@ -27,6 +27,7 @@ from app.utils.logger import create_logger
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
     from app.modules.transformers.blob_storage import BlobStorage
+    from app.sources.client.postgres.postgres import PostgreSQLClient
 
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.address_policy import connector_public_only
@@ -369,7 +370,7 @@ def _results_to_markdown(columns: List[str], rows: List[tuple]) -> str:
     return result
 
 
-async def _calls_resolve_to_other_functions(client: Any, statement: str) -> bool:
+async def _calls_resolve_to_other_functions(client: "PostgreSQLClient", statement: str) -> bool:
     """Whether a function ``statement`` calls by name could resolve to something other than the built-in.
 
     Only when the installed table guard limits tables: it allows plain functions by name, and PostgreSQL resolves an
