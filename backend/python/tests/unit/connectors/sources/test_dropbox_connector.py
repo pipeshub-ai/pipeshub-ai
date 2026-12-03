@@ -104,6 +104,7 @@ def mock_data_entities_processor():
     proc.org_id = "org-123"
     proc.on_new_app_users = AsyncMock()
     proc.on_new_record_groups = AsyncMock()
+    proc.skips_permission_writes = AsyncMock(return_value=False)
     proc.on_new_records = AsyncMock()
     proc.on_new_user_groups = AsyncMock()
     proc.on_record_deleted = AsyncMock()
@@ -1313,6 +1314,7 @@ def _make_connector():
     dep.on_new_app_users = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.reindex_existing_records = AsyncMock()
     dsp = MagicMock()
@@ -1731,6 +1733,7 @@ def mock_data_entities_processor_fullcov():
     proc.org_id = "org-123"
     proc.on_new_app_users = AsyncMock()
     proc.on_new_record_groups = AsyncMock()
+    proc.skips_permission_writes = AsyncMock(return_value=False)
     proc.on_new_records = AsyncMock()
     proc.on_new_user_groups = AsyncMock()
     proc.on_record_deleted = AsyncMock()
@@ -2639,6 +2642,22 @@ class TestHandleGroupMembershipEvent:
 
         await connector._handle_group_membership_event(event, "group_remove_member")
         connector.data_entities_processor.on_user_group_member_removed.assert_called_once()
+
+    async def test_failed_removal_names_the_group_not_the_member(self, connector) -> None:
+        # The error's text is logged when the event is queued for the next run (docs/logging.md, "Personal data").
+        from app.ee.permission_sync.dropbox_team import GroupAccessRemovalError
+
+        gp = _make_group_participant("g1", "TestGroup")
+        up = _make_user_participant("user@test.com", "Ann Example")
+        event = _make_event("group_remove_member", participants=[gp, up])
+        connector.data_entities_processor.on_user_group_member_removed.side_effect = LookupError(
+            "no user with email user@test.com"
+        )
+
+        with pytest.raises(GroupAccessRemovalError) as raised:
+            await connector._handle_group_membership_event(event, "group_remove_member")
+        assert str(raised.value) == "Could not remove a member from group g1: LookupError"
+        assert raised.value.group_id == "g1"
 
     async def test_missing_group_id(self, connector):
         up = _make_user_participant("user@test.com", "User")
