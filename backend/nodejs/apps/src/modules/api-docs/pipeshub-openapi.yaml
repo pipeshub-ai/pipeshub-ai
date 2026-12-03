@@ -34527,7 +34527,8 @@ paths:
           description: |
             A metadata document client's host could not answer for now (unreachable, timed out, or it
             answered 408, 429 or 5xx) when PipesHub fetched the client's document or `jwks_uri` to
-            authenticate it. The client was not refused: keep the code or refresh token and retry.
+            authenticate it, or PipesHub's shared cache could not record the `client_assertion` as
+            used. The client was not refused: keep the code or refresh token and retry.
             Flat OAuth body `{ "error": "temporarily_unavailable", "error_description": "The
             authorization server could not complete the request" }`.
           content:
