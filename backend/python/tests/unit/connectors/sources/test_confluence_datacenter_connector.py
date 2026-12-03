@@ -14,10 +14,12 @@ from app.config.constants.arangodb import Connectors, ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.atlassian.confluence_datacenter.connector import (
     CONTENT_EXPAND_PARAMS,
-    PSEUDO_USER_GROUP_PREFIX,
     TIME_OFFSET_HOURS,
     ConfluenceDataCenterConnector,
     ContentListing,
+)
+from app.ee.permission_sync.confluence_datacenter import (
+    PSEUDO_USER_GROUP_PREFIX,
 )
 from app.models.entities import (
     AppUser,
@@ -52,6 +54,7 @@ def _make_mock_deps():
     data_entities_processor.on_new_user_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
     data_entities_processor.on_new_record_groups = AsyncMock()
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
     data_entities_processor.on_record_deleted = AsyncMock()
     data_entities_processor.get_all_active_users = AsyncMock(return_value=[])
     data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
@@ -1388,6 +1391,7 @@ def _make_mock_deps_cov():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
@@ -2110,6 +2114,26 @@ class TestCreatePermissionFromPrincipal:
             "user", "acc-1", PermissionType.READ, create_pseudo_group_if_missing=False
         )
         assert perm is None
+
+    @pytest.mark.asyncio
+    async def test_user_key_that_is_a_username_is_not_logged(self, caplog) -> None:
+        # On Data Center the principal id is the user key, which can be the username (docs/logging.md).
+        from tests.support.log_capture import assert_not_logged
+
+        caplog.set_level(logging.DEBUG, logger="test.confluence.coverage")
+        c = _conn()
+        c.data_entities_processor.get_user_by_source_id = AsyncMock(return_value=None)
+        c.data_entities_processor.get_user_group_by_external_id = AsyncMock(return_value=None)
+        pseudo_group = MagicMock()
+        pseudo_group.source_user_group_id = "jsmith"
+        c._create_pseudo_group = AsyncMock(return_value=pseudo_group)
+
+        assert await c._create_permission_from_principal("user", "jsmith", PermissionType.READ) is None
+        perm = await c._create_permission_from_principal(
+            "user", "jsmith", PermissionType.READ, create_pseudo_group_if_missing=True
+        )
+        assert perm is not None and perm.entity_type == EntityType.GROUP
+        assert_not_logged([r for r in caplog.records if r.levelno == logging.DEBUG], "jsmith")
 
     @pytest.mark.asyncio
     async def test_user_not_found_create_pseudo(self):
@@ -3551,6 +3575,7 @@ def _make_mock_deps_fullcov():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.on_record_content_update = AsyncMock()
     dep.on_updated_record_permissions = AsyncMock()
