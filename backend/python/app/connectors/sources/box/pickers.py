@@ -234,10 +234,12 @@ def _decode_users_cursor(cursor: str | None, term: str) -> tuple[str | None, int
     return None, 0
 
 
-def _scan_page(options: list[FilterOption], limit: int, cursor: str | None) -> FilterOptionsResponse:
+def _scan_page(options: list[FilterOption], limit: int, cursor: str | None, *, searched: bool) -> FilterOptionsResponse:
+    """A page of a scan. An empty listing (nothing typed) asks for a name, ID or link; an empty search has no message,
+    so the picker shows that nothing matched."""
     return FilterOptionsResponse(
         success=True, options=options, page=1, limit=limit, has_more=cursor is not None, cursor=cursor,
-        message=TYPE_MORE if not options and cursor is None else None,
+        message=TYPE_MORE if not options and cursor is None and not searched else None,
     )
 
 
@@ -605,7 +607,7 @@ class BoxFilterPickers:
                     if option is None or option.id in seen:
                         continue
                     if len(options) == limit:
-                        return _scan_page(options, limit, _encode_cursor(mode, at + index, start + position))
+                        return _scan_page(options, limit, _encode_cursor(mode, at + index, start + position), searched=bool(text))
                     seen.add(option.id)
                     options.append(option)
                 if chunk.more:
@@ -615,7 +617,7 @@ class BoxFilterPickers:
             else:
                 at, offset = at + len(batch), 0
         done = at >= len(readers)
-        return _scan_page(options, limit, None if done else _encode_cursor(mode, at, offset))
+        return _scan_page(options, limit, None if done else _encode_cursor(mode, at, offset), searched=bool(text))
 
     async def _read_each(self, text: str, readers: list[str | None], first_offset: int) -> list[_Chunk]:
         gate = asyncio.Semaphore(_READS_AT_ONCE)

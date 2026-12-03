@@ -908,3 +908,15 @@ async def test_a_folder_whose_owner_cannot_be_read_as_is_offered_by_those_who_ha
 
     assert "1200" in listed and "1200" in searched
 
+
+async def test_a_search_that_matches_nothing_carries_no_hint(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    world.enterprise_search = False
+    connector = await _connector(db, checkpoints)
+
+    got = await connector.get_filter_options(FOLDERS, search="zzzz-nothing")
+
+    # The picker says "no results" for a search; the hint to type is for an empty listing.
+    assert got.options == [] and got.message is None and not got.has_more
+
