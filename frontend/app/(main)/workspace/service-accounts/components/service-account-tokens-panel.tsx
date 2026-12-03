@@ -26,6 +26,7 @@ import {
 } from '@/app/components/knowledge-limit';
 import { ConfirmationDialog, FormField, FormFieldTextField, WorkspaceRightPanel } from '../../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { ServiceTokensApi } from '../api';
 import type {
@@ -225,7 +226,12 @@ export function ServiceAccountTokensPanel({
         duration: 3000,
       });
     } catch (err: unknown) {
-      toastApiFailure(err, t('workspace.serviceAccounts.tokens.accessErrorTitle'));
+      addToast({
+        variant: 'error',
+        title: t('workspace.serviceAccounts.tokens.accessErrorTitle'),
+        description: getUserFacingErrorMessage(err, t('errorToast.somethingWentWrongDescription')),
+        duration: 5000,
+      });
       // The change may have landed; show the tokens as the server has them.
       void refresh();
     } finally {

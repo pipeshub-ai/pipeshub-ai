@@ -609,6 +609,19 @@ describe('AuthMiddleware', () => {
       expect(req.user.knowledgeLimit).to.equal(null)
     })
 
+    it('marks a service token with no limit as seeing everything its account can (null)', async () => {
+      sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'svc-system:org1', iss: 'https://example.com' })
+      mockOAuthTokenService.verifyAccessToken.resolves({
+        userId: 'user1', orgId: 'org1', client_id: 'svc-system:org1', scope: 'kb:read',
+      })
+      sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'svc@service.pipeshub.internal', role: 'member', kind: 'service' }))
+
+      const req = createMockRequest({ headers: { authorization: 'Bearer phsvc_token' } })
+      await authMiddleware.authenticate(req, createMockResponse(), createMockNext())
+
+      expect(req.user.knowledgeLimit).to.equal(null)
+    })
+
     it("puts a service token's current knowledge limit on req.user", async () => {
       const limit = { apps: ['a'], recordGroups: [], records: [] }
       sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'svc-system:org1', iss: 'https://example.com' })
@@ -621,19 +634,6 @@ describe('AuthMiddleware', () => {
       await authMiddleware.authenticate(req, createMockResponse(), createMockNext())
 
       expect(req.user.knowledgeLimit).to.deep.equal(limit)
-    })
-
-    it('marks a service token with no limit as seeing everything its account can (null)', async () => {
-      sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'svc-system:org1', iss: 'https://example.com' })
-      mockOAuthTokenService.verifyAccessToken.resolves({
-        userId: 'user1', orgId: 'org1', client_id: 'svc-system:org1', scope: 'kb:read',
-      })
-      sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'svc@service.pipeshub.internal', role: 'member', kind: 'service' }))
-
-      const req = createMockRequest({ headers: { authorization: 'Bearer phsvc_token' } })
-      await authMiddleware.authenticate(req, createMockResponse(), createMockNext())
-
-      expect(req.user.knowledgeLimit).to.equal(null)
     })
 
     it("leaves an OAuth app token's req.user without a knowledge limit", async () => {
