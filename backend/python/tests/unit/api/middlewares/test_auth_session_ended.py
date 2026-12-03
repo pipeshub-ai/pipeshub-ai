@@ -145,6 +145,36 @@ async def test_a_removed_organisation_ends_every_session_in_it_and_no_other() ->
     await authMiddleware(_request(token, _Store({other_org: _record(now, "ORG REMOVED")})))
 
 
+# A record can appear after Node's answer for a token is cached, for instance written again from the stored rows when Node starts.
+# It is read on every request, so it counts at once; one older than the session's start never does.
+@pytest.mark.parametrize("key,kind", [(USER_KEY, "LOGOUT"), (USER_KEY, "MEMBERSHIP ENDED"), (ORG_KEY, "ORG REMOVED")])
+async def test_a_record_that_appears_after_the_answer_is_cached_refuses_the_next_request_at_once(
+    key: str, kind: str, _node: AsyncMock
+) -> None:
+    now = int(time.time() * 1000)
+    token = _token(sst=now - 5_000)
+    store = _Store()
+    await authMiddleware(_request(token, store))
+    await authMiddleware(_request(token, store))
+    assert _node.await_count == 1, "the second request used the cached answer"
+    store.ended[key] = _record(now - 1_000, kind)  # after the session began, written later
+    assert (await _refused(token, store)).reason == "session_ended"
+    assert _node.await_count == 1, "refused from the store without waiting for the cached answer to run out"
+
+
+@pytest.mark.parametrize("key,kind", [(USER_KEY, "LOGOUT"), (USER_KEY, "MEMBERSHIP ENDED"), (ORG_KEY, "ORG REMOVED")])
+async def test_a_record_older_than_the_session_start_that_appears_after_the_answer_is_cached_changes_nothing(
+    key: str, kind: str, _node: AsyncMock
+) -> None:
+    now = int(time.time() * 1000)
+    token = _token(sst=now - 5_000)
+    store = _Store()
+    await authMiddleware(_request(token, store))
+    store.ended[key] = _record(now - 5_001, kind)  # a millisecond before the session began
+    await authMiddleware(_request(token, store))
+    assert _node.await_count == 1
+
+
 async def test_a_token_that_does_not_say_when_its_session_began_is_refused() -> None:
     now = int(time.time())
     legacy = jwt.encode({"userId": "u1", "orgId": "o1", "role": "member", "iat": now, "exp": now + 600}, JWT_SECRET, "HS256")
