@@ -132,8 +132,9 @@ async def run(db: KernelDB, org: str, *, stop: asyncio.Event | None = None) -> i
     """One pass over an org: purge its gone connectors, then up to ``PAGES_PER_PASS`` pages of the sweep when one is due. The connectors purged plus the keys dropped."""
     with bind(_ctx(org)):
         done = await purge_apps(db, org)
-        if done:
-            _fast.add(org)                    # a connector just went: the keys of its nodes are free now, wherever the cursor is
+        if done:                              # a connector just went: the keys of its nodes are free now, anywhere in the key range
+            _fast.add(org)
+            _cursor.pop(org, None)
         for _ in range(PAGES_PER_PASS):
             if (stop is not None and stop.is_set()) or (org not in _fast and time.monotonic() < _due.get(org, 0.0)):
                 break

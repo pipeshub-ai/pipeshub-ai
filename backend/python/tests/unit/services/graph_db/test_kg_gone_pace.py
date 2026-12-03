@@ -21,6 +21,7 @@ def pages(monkeypatch: pytest.MonkeyPatch) -> list:
     monkeypatch.setattr(gone, "sweep", sweep)
     monkeypatch.setattr(gone, "_due", {})
     monkeypatch.setattr(gone, "_fast", set())
+    monkeypatch.setattr(gone, "_cursor", {})
     monkeypatch.setattr(gone, "bind", lambda _ctx: contextlib.nullcontext())
     return script
 
@@ -39,6 +40,14 @@ async def test_after_a_purge_empty_full_pages_do_not_pause_the_sweep_until_it_en
     pages += [(0, True), (2, False)]
     assert await gone.run(None, ORG) == 2 and ORG not in gone._fast                  # the sweep ended: back to the idle pace
     assert await gone.run(None, ORG) == 0 and not pages                              # and nothing is due before IDLE_S
+
+
+async def test_a_purge_starts_the_sweep_again_from_the_first_key(pages: list, monkeypatch: pytest.MonkeyPatch) -> None:
+    gone._cursor[ORG] = 12345
+    purged(monkeypatch, 1)
+    pages += [(0, False)]
+    await gone.run(None, ORG)
+    assert ORG not in gone._cursor and not pages
 
 
 async def test_without_a_purge_a_page_that_drops_nothing_waits(pages: list, monkeypatch: pytest.MonkeyPatch) -> None:
