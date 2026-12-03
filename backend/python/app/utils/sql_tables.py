@@ -53,6 +53,8 @@ _ALLOWED_FUNCTION_NODES = (
     # row sources that generate rows from their arguments
     "Unnest", "Explode", "ExplodingGenerateSeries", "GenerateSeries",
 )
+# Row-source and array nodes MariaDB has no built-in function for.
+_NODES_MARIADB_LACKS = ("Unnest", "Explode", "ExplodingGenerateSeries", "GenerateSeries", "Array", "ArraySize", "Struct")
 # Table functions that read nothing from the database: the only ones allowed in ``FROM`` (and in Snowflake's ``TABLE()``).
 _PLAIN_TABLE_FUNCTION_NODES = ("Unnest", "Explode", "ExplodingGenerateSeries", "GenerateSeries")
 # Scalar functions sqlglot has no node for (it reads them as ``Anonymous``), called without a schema.
@@ -83,7 +85,7 @@ def _function_label(node: object) -> str:
     return str(node.name if isinstance(node, exp.Anonymous) else getattr(node, "sql_name", lambda: type(node).__name__)())
 
 
-def _refused_function(node: object) -> str | None:
+def _refused_function(node: object, source_type: str = "") -> str | None:
     """The name of ``node`` when it is a function the allow-list does not cover, else ``None``."""
     from sqlglot import exp
 
@@ -95,6 +97,8 @@ def _refused_function(node: object) -> str | None:
         return None if name.lower() in _PLAIN_FUNCTION_NAMES and isinstance(node.this, str) else _function_label(node)
     if not isinstance(node, _node_types(_ALLOWED_FUNCTION_NODES)):
         return _function_label(node)
+    if source_type == "mariadb" and isinstance(node, _node_types(_NODES_MARIADB_LACKS)):
+        return _function_label(node)  # MariaDB has no such function: the name would reach a stored function
     if isinstance(node, exp.Cast):
         target = node.args.get("to")
         # A cast to a user-defined type or ``regclass`` and kin names an object in the catalog.
@@ -230,22 +234,14 @@ class QueryCalls:
     ``names``: every identifier followed by ``(``, quoted or not, in the case the database compares it in (PostgreSQL
     folds an unquoted name to lower case, Snowflake to upper case, MariaDB compares function names without case).
     ``spaced``: the names among them that have white space or a comment before the ``(``. ``quoted``: the names
-    written quoted. ``operators``: every operator the text may use, written (``||``, ``=``, ``<>``...) or implied by a
-    keyword (``LIKE`` uses ``~~``, ``BETWEEN`` uses ``>=`` and ``<=``...), PostgreSQL only."""
+    written quoted."""
 
     names: frozenset[str] = frozenset()
     spaced: frozenset[str] = frozenset()
     quoted: frozenset[str] = frozenset()
-    operators: frozenset[str] = frozenset()
 
 
 _OPERATOR_CHARS = frozenset("+-*/<>=~!@#%^&|?")
-_MAX_OPERATOR_RUN = 24
-# An operator a keyword stands for: ``a LIKE b`` calls the operator ``~~``, ``a BETWEEN b AND c`` calls ``>=`` and ``<=``...
-_KEYWORD_OPERATORS = {
-    "like": ("~~", "!~~"), "ilike": ("~~*", "!~~*"), "similar": ("~", "!~"), "between": (">=", "<=", "<", ">"),
-    "in": ("=",), "case": ("=",), "distinct": ("=", "<>"), "any": ("=",), "all": ("=",), "some": ("=",),
-}
 
 
 def _fold(name: str, source_type: str) -> str:
@@ -255,11 +251,10 @@ def _fold(name: str, source_type: str) -> str:
 
 
 def called_names(query: str, source_type: str) -> QueryCalls | None:
-    """The function names and operators ``query`` writes, read with a lexer of its own over the text.
+    """The function names ``query`` writes, read with a lexer of its own over the text.
 
     The text must lex the plain way (``lexes_unambiguously``), so one scan of strings, quoted names and comments is the
-    reading every database gives it. ``None`` when the text is not read that way, for ``OPERATOR(...)`` (a call that
-    names its schema) and for an operator written too long to list: a caller must then refuse."""
+    reading every database gives it. ``None`` when the text is not read that way: a caller must then refuse."""
     dialect = _DIALECTS.get(source_type)
     if dialect is None or not isinstance(query, str) or not lexes_unambiguously(query, source_type):
         return None
@@ -313,34 +308,19 @@ def called_names(query: str, source_type: str) -> QueryCalls | None:
     names: set[str] = set()
     spaced: set[str] = set()
     quoted: set[str] = set()
-    operators: set[str] = set()
     for k, (kind, value, _start, end) in enumerate(tokens):
         after = tokens[k + 1] if k + 1 < len(tokens) else None
         if kind in ("word", "quoted"):
             word = _fold(value, source_type) if kind == "word" else value
             if source_type == "mariadb" and kind == "word":
                 word = word.lower()
-            if kind == "word":
-                for op in _KEYWORD_OPERATORS.get(word.lower(), ()):
-                    operators.add(op)
             if after is not None and after[0] == "punct" and after[1] == "(":
-                if word.lower() == "operator" and kind == "word":
-                    return None
                 names.add(word)
                 if kind == "quoted":
                     quoted.add(word)
                 if after[2] != end:
                     spaced.add(word)
-        elif kind == "op" and source_type == "postgres":
-            if len(value) > _MAX_OPERATOR_RUN:
-                return None
-            # The database cuts a run into operators by its own rules: list every piece the run could be.
-            for a in range(len(value)):
-                for b in range(a + 1, len(value) + 1):
-                    operators.add(value[a:b])
-            if "!=" in value:
-                operators.add("<>")
-    return QueryCalls(frozenset(names), frozenset(spaced), frozenset(quoted), frozenset(operators))
+    return QueryCalls(frozenset(names), frozenset(spaced), frozenset(quoted))
 
 
 def parse_query_tables(query: str, source_type: str) -> ParsedQuery | None:
@@ -388,7 +368,44 @@ def parse_query_tables(query: str, source_type: str) -> ParsedQuery | None:
         # may sit inside it.
         functions.extend("TABLE" for source in tree.find_all(exp.TableFromRows) if not isinstance(source.this, table_functions))
         for function in tree.find_all(exp.Func):
-            refused = _refused_function(function)
+            refused = _refused_function(function, source_type)
             if refused:
                 functions.append(refused)
     return ParsedQuery(tables=tuple(dict.fromkeys(tables)), functions=tuple(dict.fromkeys(functions)))
+
+
+def unqualified_table_spans(query: str, source_type: str) -> list[tuple[TableName, int]] | None:
+    """Every table ``query`` names without a schema (a ``WITH`` query in scope is not a table), with the offset in
+    ``query`` where its name starts, or ``None`` when the text cannot be read or an offset cannot be trusted. A caller
+    that must write the schema in front of each such name inserts text at those offsets and changes nothing else."""
+    import sqlglot
+    from sqlglot import exp
+    from sqlglot.errors import SqlglotError
+
+    dialect = _DIALECTS.get(source_type)
+    if dialect is None or not isinstance(query, str) or not lexes_unambiguously(query, source_type):
+        return None
+    try:
+        statements = [s for s in sqlglot.parse(query, read=dialect) if s is not None]
+    except (SqlglotError, RecursionError):
+        return None
+    spans: list[tuple[TableName, int]] = []
+    for tree in statements:
+        for table in tree.find_all(exp.Table):
+            this = table.this
+            if not isinstance(this, exp.Identifier):
+                continue
+            if table.args.get("db") is not None or table.args.get("catalog") is not None:
+                continue
+            if _identifier_key(this, source_type) in _visible_ctes(table, source_type):
+                continue
+            meta = this.meta
+            start, end = meta.get("start"), meta.get("end")
+            if not isinstance(start, int) or not isinstance(end, int) or not 0 <= start <= end < len(query):
+                return None
+            written = query[start:end + 1]
+            expected = f'"{this.name}"' if this.args.get("quoted") else this.name
+            if written.replace('""', '"') != expected and written.lower() != expected.lower():
+                return None
+            spans.append((TableName(name=this.name), start))
+    return sorted(spans, key=lambda item: item[1])

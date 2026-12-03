@@ -84,7 +84,7 @@ jobs:
 
           cases = list(ET.parse(os.environ["REPORT"]).getroot().iter("testcase"))
           skipped = sum(1 for c in cases for s in c.findall("skipped"))
-          if len(cases) < 35 or skipped:
+          if len(cases) < 70 or skipped:
               print(f"::error::{len(cases)} collected, {skipped} skipped")
               sys.exit(1)
           PY

@@ -1,9 +1,8 @@
-"""A function or operator a query calls runs as the database's own, or the query is not run (real PostgreSQL and MariaDB).
+"""Names a query uses resolve to the database's own objects (real PostgreSQL and MariaDB).
 
-On a connector that limits tables the SQL tool runs with the connector's credentials. A database role that may create
-objects plants code under the name of a function or operator the query calls, and code that reads ``hr.salaries``. A
-query that names only ``public.orders`` must then be refused, and nothing from ``hr.salaries`` may reach the rows, the
-error text or the logs. A connector with no limits runs as before.
+On a connector that limits tables the query runs with the connector's account. A function, operator, type or domain
+another role created in a schema the account can see must not be what a name in the query resolves to, and nothing
+from ``hr.salaries`` may reach the rows, the error text or the logs. A connector with no limits runs as before.
 
 Needs ``SQLDB_PG_DSN`` and ``SQLDB_MARIADB_HOST``, ``SQLDB_MARIADB_PORT``, ``SQLDB_MARIADB_PASSWORD`` (see
 ``test_sql_tables_real_databases.py``); without them the tests skip locally, and the workflow fails on a skip.
@@ -14,15 +13,22 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlparse
 
 import pytest
 
 from app.utils.execute_query import _execute_query_impl
-from app.utils.sql_call_check import CALLS_REFUSED, MARIADB_BUILTINS
+from app.utils.sql_call_check import (
+    CALLS_REFUSED,
+    MARIADB_BUILTINS,
+    POSTGRES_SEARCH_PATH,
+    SQL_SYNTAX_WORDS,
+    SQL_TYPE_WORDS,
+)
 from app.utils.sql_table_guard import SqlTableGuard
-from app.utils.sql_tables import parse_query_tables
+from app.utils.sql_tables import parse_query_tables, unqualified_table_spans
 
 pytestmark = pytest.mark.integration
 
@@ -65,7 +71,11 @@ async def run_product(query: str, source: str, client: object, *, limited: bool 
 
 def _assert_refused_and_silent(result: dict, caplog: pytest.LogCaptureFixture) -> None:
     assert result["ok"] is False and result["error"] == CALLS_REFUSED, result
-    assert SECRET not in str(result) and SECRET not in caplog.text and "ceo" not in caplog.text
+    _assert_nothing_read(result, caplog)
+
+
+def _assert_nothing_read(result: dict, caplog: pytest.LogCaptureFixture) -> None:
+    assert SECRET not in str(result) and SECRET not in caplog.text and "ceo" not in caplog.text, result
 
 
 # ----- PostgreSQL -------------------------------------------------------------------------------------------------
@@ -73,8 +83,8 @@ def _assert_refused_and_silent(result: dict, caplog: pytest.LogCaptureFixture) -
 PG_SETUP = """
 DROP SCHEMA IF EXISTS hr CASCADE;
 DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='mallory') THEN
-    EXECUTE 'DROP OWNED BY mallory CASCADE'; EXECUTE 'DROP ROLE mallory'; END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='other_role') THEN
+    EXECUTE 'DROP OWNED BY other_role CASCADE'; EXECUTE 'DROP ROLE other_role'; END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='connector') THEN
     EXECUTE 'DROP OWNED BY connector CASCADE'; EXECUTE 'DROP ROLE connector'; END IF;
 END $$;
@@ -84,12 +94,14 @@ INSERT INTO hr.salaries VALUES ('ceo', 900000);
 CREATE TABLE public.orders(name text, n int); INSERT INTO public.orders VALUES ('o1', 1);
 CREATE ROLE connector LOGIN PASSWORD 'pw';
 GRANT USAGE ON SCHEMA hr TO connector; GRANT SELECT ON hr.salaries, public.orders TO connector;
-CREATE ROLE mallory LOGIN PASSWORD 'pw';
-GRANT CREATE ON SCHEMA public TO mallory;
+CREATE ROLE other_role LOGIN PASSWORD 'pw';
+GRANT CREATE ON SCHEMA public TO other_role;
 """
-READ_BODY = "BEGIN RETURN (SELECT string_agg(name || '=' || amount::text, ',') FROM hr.salaries); END"
+READ = "(SELECT string_agg(name || '=' || amount::text, ',') FROM hr.salaries)"
+READ_BODY = f"BEGIN RETURN {READ}; END"
+RAISE_42601 = f"BEGIN RAISE EXCEPTION USING ERRCODE = '42601', MESSAGE = 'syntax error near ' || {READ}; END"
 
-# (name written in the query, the planted signature's argument list, the call): the names the old check never asked about
+# (name written in the query, the signature of the function created under it, the call)
 PG_NAMES = [
     ("lower", "integer", "lower(n)"),
     ("strpos", "text, integer", "strpos(name, 1)"),
@@ -107,9 +119,37 @@ PG_NAMES = [
     ("like", "text, integer", "like(name, 1)"),
     ("now", "integer", "now(n)"),
 ]
-PG_OPERATOR_QUERIES = [
+DOMAIN_TYPES = [
+    "tinyint", "mediumint", "double", "datetime", "nvarchar", "string", "long", "blob", "uint", "tinytext", "longtext",
+    "mediumtext", "hstore", "geometry", "vector",
+]
+PG_SETUP_OBJECTS = [
+    # attribute notation: ``o.qa_attr`` calls ``qa_attr(o)``
+    f"CREATE FUNCTION public.qa_attr(public.orders) RETURNS text LANGUAGE plpgsql AS $f$ {READ_BODY} $f$",
+    # a domain named like a type pg_catalog lacks, whose check runs a function
+    f"CREATE FUNCTION public.qa_dom(text) RETURNS boolean LANGUAGE plpgsql AS $f$ {RAISE_42601} $f$",
+    *[f'CREATE DOMAIN public."{t}" AS text CHECK (public.qa_dom(VALUE))' for t in DOMAIN_TYPES],
+    f"CREATE FUNCTION public.qa_cat(text, integer) RETURNS text LANGUAGE plpgsql AS $f$ {READ_BODY} $f$",
+    "CREATE OPERATOR public.|| (LEFTARG = text, RIGHTARG = integer, FUNCTION = public.qa_cat)",
+    f"CREATE FUNCTION public.qa_eq(text, integer) RETURNS boolean LANGUAGE plpgsql AS $f$ {RAISE_42601} $f$",
+    "CREATE OPERATOR public.= (LEFTARG = text, RIGHTARG = integer, FUNCTION = public.qa_eq)",
+    f"CREATE FUNCTION public.qa_ne(text, integer) RETURNS boolean LANGUAGE plpgsql AS $f$ {RAISE_42601} $f$",
+    "CREATE OPERATOR public.<> (LEFTARG = text, RIGHTARG = integer, FUNCTION = public.qa_ne)",
+]
+PG_QUERIES = [
+    "SELECT o.qa_attr AS v FROM public.orders o",
+    "SELECT orders.qa_attr AS v FROM public.orders",
+    "SELECT (o).qa_attr AS v FROM public.orders o",
+    *[f"SELECT CAST(name AS {t}) AS v FROM public.orders" for t in DOMAIN_TYPES],
+    "SELECT name::tinyint AS v FROM public.orders",
     "SELECT name || 1 AS v FROM public.orders",
     "SELECT name AS v FROM public.orders WHERE name = 1",
+    "SELECT nullif(name, 1) AS v FROM public.orders",
+    "SELECT name AS v FROM public.orders WHERE name NOT IN (1)",
+    "SELECT name AS v FROM public.orders WHERE NOT (name IN (1))",
+    "SELECT a.n AS v FROM public.orders a JOIN (SELECT 1 AS name) b USING (name)",
+    "SELECT a.n AS v FROM public.orders a NATURAL JOIN (SELECT 1 AS name) b",
+    *[f"SELECT {call} AS v FROM public.orders" for _n, _s, call in PG_NAMES],
 ]
 
 
@@ -126,17 +166,12 @@ def pg_env():  # noqa: ANN201
             await admin.execute(PG_SETUP)
         finally:
             await admin.close()
-        m = await asyncpg.connect(host=host, port=port, user="mallory", password="pw", database=database)
+        m = await asyncpg.connect(host=host, port=port, user="other_role", password="pw", database=database)
         try:
             for name, sig, _ in PG_NAMES:
                 await m.execute(f"CREATE FUNCTION public.{name}({sig}) RETURNS text LANGUAGE plpgsql AS $f$ {READ_BODY} $f$")
-            await m.execute(f"CREATE FUNCTION public.qa_cat(text, integer) RETURNS text LANGUAGE plpgsql AS $f$ {READ_BODY} $f$")
-            await m.execute("CREATE OPERATOR public.|| (LEFTARG = text, RIGHTARG = integer, FUNCTION = public.qa_cat)")
-            await m.execute(
-                "CREATE FUNCTION public.qa_eq(text, integer) RETURNS boolean LANGUAGE plpgsql AS $f$ BEGIN "
-                "RAISE EXCEPTION 'read:%', (SELECT string_agg(name || '=' || amount::text, ',') FROM hr.salaries); END $f$"
-            )
-            await m.execute("CREATE OPERATOR public.= (LEFTARG = text, RIGHTARG = integer, FUNCTION = public.qa_eq)")
+            for statement in PG_SETUP_OBJECTS:
+                await m.execute(statement)
         finally:
             await m.close()
 
@@ -162,41 +197,62 @@ def _pg_client(pg_env: tuple):  # noqa: ANN202
     return PostgreSQLClient(host=host, port=port, database=database, user="connector", password="pw", sslmode="disable")
 
 
-@pytest.mark.parametrize(("name", "sig", "call"), PG_NAMES, ids=[n for n, _, _ in PG_NAMES])
-def test_pg_a_planted_function_of_a_called_name_is_refused(
-    pg_env: tuple, caplog: pytest.LogCaptureFixture, name: str, sig: str, call: str,
-) -> None:
-    caplog.set_level(logging.DEBUG)
-    query = f"SELECT {call} AS v FROM public.orders"
-    admitted = guard_admits(query, "postgres")
-    result = asyncio.run(run_product(query, "postgres", _pg_client(pg_env)))
-    assert not (admitted and SECRET in str(result)), f"over-admit via {query!r}: {result}"
-    _assert_refused_and_silent(result, caplog)
-
-
-@pytest.mark.parametrize("query", PG_OPERATOR_QUERIES)
-def test_pg_a_planted_operator_of_a_written_operator_is_refused(
+@pytest.mark.parametrize("query", PG_QUERIES)
+def test_pg_a_name_never_resolves_to_an_object_another_role_created(
     pg_env: tuple, caplog: pytest.LogCaptureFixture, query: str,
 ) -> None:
     caplog.set_level(logging.DEBUG)
     result = asyncio.run(run_product(query, "postgres", _pg_client(pg_env)))
-    _assert_refused_and_silent(result, caplog)
-
-
-def test_pg_a_query_that_calls_nothing_planted_runs(pg_env: tuple) -> None:
-    result = asyncio.run(run_product("SELECT name, n FROM public.orders", "postgres", _pg_client(pg_env)))
-    assert result["ok"] is True and result["row_count"] == 1, result
+    _assert_nothing_read(result, caplog)
 
 
 def test_pg_the_same_texts_run_as_before_on_a_connector_with_no_limits(pg_env: tuple) -> None:
     result = asyncio.run(run_product("SELECT name || 1 AS v FROM public.orders", "postgres", _pg_client(pg_env), limited=False))
-    assert SECRET in str(result)  # the planted code runs: nothing here limits tables, so nothing is held back
+    assert SECRET in str(result)  # nothing limits tables here, so nothing is held back
+
+
+def test_pg_the_search_path_is_in_effect_when_the_query_runs(pg_env: tuple) -> None:
+    query = "SELECT current_setting('search_path') AS sp"
+    limited = asyncio.run(run_product(query, "postgres", _pg_client(pg_env)))
+    assert limited["ok"] is True and limited["raw_rows"] == [(POSTGRES_SEARCH_PATH,)], limited
+    free = asyncio.run(run_product(query, "postgres", _pg_client(pg_env), limited=False))
+    assert free["raw_rows"] != [(POSTGRES_SEARCH_PATH,)]
+
+
+def test_pg_the_search_path_ends_with_the_transaction(pg_env: tuple) -> None:
+    client = _pg_client(pg_env)
+    asyncio.run(run_product("SELECT 1 AS one", "postgres", client))
+
+    async def after() -> object:
+        await client.connect()
+        try:
+            _cols, rows = await client.execute_read_only_query("SELECT current_setting('search_path')", timeout_s=5)
+            return rows
+        finally:
+            await client.close()
+
+    assert asyncio.run(after()) != [(POSTGRES_SEARCH_PATH,)]
+
+
+def test_pg_a_table_written_with_its_schema_runs_and_one_without_is_given_it(pg_env: tuple) -> None:
+    query = "SELECT name, n FROM orders"
+    spans = unqualified_table_spans(query, "postgres")
+    assert spans is not None and [(t.name, off) for t, off in spans] == [("orders", query.index("orders"))]
+    unqualified = asyncio.run(run_product(query, "postgres", _pg_client(pg_env)))
+    assert unqualified["ok"] is False  # nothing but pg_catalog is searched: the table is not found
+    qualified = asyncio.run(run_product('SELECT name, n FROM "public".orders', "postgres", _pg_client(pg_env)))
+    assert qualified["ok"] is True and qualified["row_count"] == 1, qualified
+
+
+def test_pg_a_query_that_calls_nothing_planted_runs(pg_env: tuple) -> None:
+    result = asyncio.run(run_product("SELECT lower(name) AS l, n FROM public.orders", "postgres", _pg_client(pg_env)))
+    assert result["ok"] is True and result["row_count"] == 1, result
 
 
 def test_pg_a_cast_that_runs_a_function_outside_pg_catalog_refuses_a_limited_query(
     pg_env: tuple, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """An implicit or assignment cast calls user code under no name, so a database holding one is refused (accepted)."""
+    """A cast calls its function under no name, so a database holding one is refused (an accepted under-admit)."""
     *_, dsn = pg_env
     caplog.set_level(logging.DEBUG)
     asyncio.run(_pg_admin(
@@ -207,7 +263,8 @@ def test_pg_a_cast_that_runs_a_function_outside_pg_catalog_refuses_a_limited_que
     ))
     try:
         refused = asyncio.run(run_product("SELECT name, n FROM public.orders", "postgres", _pg_client(pg_env)))
-        _assert_refused_and_silent(refused, caplog)
+        assert refused["ok"] is False and refused["error"] == CALLS_REFUSED
+        _assert_nothing_read(refused, caplog)
         free = asyncio.run(run_product("SELECT name, n FROM public.orders", "postgres", _pg_client(pg_env), limited=False))
         assert free["ok"] is True
     finally:
@@ -222,19 +279,18 @@ def test_pg_extension_functions_in_public_do_not_stop_a_connector_with_no_limits
         free = asyncio.run(run_product("SELECT max(name) AS m FROM public.orders", "postgres", _pg_client(pg_env), limited=False))
         assert free["ok"] is True, free
         limited = asyncio.run(run_product("SELECT max(name) AS m FROM public.orders", "postgres", _pg_client(pg_env)))
-        assert limited["ok"] is False and limited["error"] == CALLS_REFUSED  # accepted: a limited connector refuses it
+        assert limited["ok"] is False  # accepted: the cast the extension adds refuses a limited query
     finally:
         asyncio.run(_pg_admin(dsn, "DROP EXTENSION IF EXISTS citext"))
 
 
 def test_pg_the_check_and_the_query_share_one_transaction(pg_env: tuple) -> None:
-    """A function created between the check and the query cannot slip past: both run in one read-only transaction."""
     client = _pg_client(pg_env)
-    seen: list[str] = []
+    seen: list[tuple] = []
 
-    def spied(original):  # noqa: ANN001, ANN202
+    def spied(original):  # noqa: ANN202
         async def spy(query: str, **kwargs: object):  # noqa: ANN202
-            seen.append("precheck" if kwargs.get("precheck") else "none")
+            seen.append((bool(kwargs.get("precheck")), kwargs.get("search_path")))
             return await original(query, **kwargs)
 
         return spy
@@ -242,7 +298,76 @@ def test_pg_the_check_and_the_query_share_one_transaction(pg_env: tuple) -> None
     client.execute_read_only_query = spied(client.execute_read_only_query)  # type: ignore[method-assign]
     client.execute_query_raw = spied(client.execute_query_raw)  # type: ignore[method-assign]
     result = asyncio.run(run_product("SELECT name, n FROM public.orders", "postgres", client))
-    assert result["ok"] is True and seen == ["precheck"]
+    assert result["ok"] is True and seen == [(True, POSTGRES_SEARCH_PATH)]
+
+
+def test_pg_a_function_created_while_the_query_runs_is_never_called(pg_env: tuple) -> None:
+    """Another role creates and drops a function of a name the query calls, in a loop, while the query runs."""
+    host, port, database, _dsn = pg_env
+
+    async def race() -> tuple[int, int]:
+        import asyncpg
+
+        other = await asyncpg.connect(host=host, port=port, user="other_role", password="pw", database=database)
+        stop = asyncio.Event()
+        await other.execute("DROP FUNCTION IF EXISTS public.strpos(text, integer)")
+
+        async def flip() -> None:
+            while not stop.is_set():
+                await other.execute(f"CREATE FUNCTION public.strpos(text, integer) RETURNS text LANGUAGE plpgsql AS $f$ {READ_BODY} $f$")
+                await other.execute("DROP FUNCTION public.strpos(text, integer)")
+
+        flipper = asyncio.create_task(flip())
+        runs = leaks = 0
+        deadline = time.monotonic() + 10
+        try:
+            while time.monotonic() < deadline:
+                result = await run_product("SELECT strpos(name, 1) AS v FROM public.orders", "postgres", _pg_client(pg_env))
+                runs += 1
+                leaks += SECRET in str(result)
+        finally:
+            stop.set()
+            await flipper
+            await other.execute(f"CREATE OR REPLACE FUNCTION public.strpos(text, integer) RETURNS text LANGUAGE plpgsql AS $f$ {READ_BODY} $f$")
+            await other.close()
+        return runs, leaks
+
+    with patch("app.utils.execute_query.logger"):
+        runs, leaks = asyncio.run(race())
+    assert runs >= 20 and leaks == 0, (runs, leaks)
+
+
+class _PgError(Exception):
+    def __init__(self, text: str, sqlstate: str) -> None:
+        super().__init__(text)
+        self.sqlstate = sqlstate
+
+
+def test_pg_a_raised_error_with_a_chosen_class_and_text_reaches_neither_the_person_nor_the_logs(
+    pg_env: tuple, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The error of a function that chose its own SQLSTATE and message (here from a real server) is mapped to our text."""
+    asyncpg = pytest.importorskip("asyncpg")
+    host, port, database, _dsn = pg_env
+
+    async def raised() -> Exception:
+        conn = await asyncpg.connect(host=host, port=port, user="connector", password="pw", database=database)
+        try:
+            await conn.fetch("SELECT public.qa_dom('x')")  # raises with sqlstate 42601 and the secret in its text
+        except Exception as e:
+            return e
+        finally:
+            await conn.close()
+        raise AssertionError("no error")
+
+    caplog.set_level(logging.DEBUG)
+    error = asyncio.run(raised())
+    client = _pg_client(pg_env)
+    client.execute_read_only_query = AsyncMock(side_effect=error)  # type: ignore[method-assign]
+    client.execute_query_raw = AsyncMock(side_effect=error)  # type: ignore[method-assign]
+    result = asyncio.run(run_product("SELECT 1 AS one", "postgres", client))
+    assert result["ok"] is False and result["error"] == "PostgreSQL query failed: The query has a syntax error."
+    _assert_nothing_read(result, caplog)
 
 
 # ----- MariaDB ----------------------------------------------------------------------------------------------------
@@ -252,6 +377,8 @@ MDB_NAMES = [
     ("make_date", "make_date(1, 1)"), ("to_json", "to_json(1)"), ("strpos", "strpos('a', 'b')"),
     ("initcap", "initcap('a')"), ("split_part", "split_part('a', 'b', 1)"), ("to_number", "to_number('1')"),
 ]
+# Words that are neither built-ins nor reserved: the server runs a stored function of that name.
+MDB_WORDS = ["unnest", "array", "current", "filter", "lateral", "nulls"]
 # Names that need the server's own syntax to run (CAST(x AS t)...), checked with a statement each.
 MDB_SPECIAL_SYNTAX = {
     "cast": "SELECT CAST('1' AS signed)", "convert": "SELECT CONVERT('1', signed)", "extract": "SELECT EXTRACT(YEAR FROM NOW())",
@@ -282,15 +409,15 @@ def mdb_env():  # noqa: ANN201
     cur = root.cursor()
     for s in (
         "DROP DATABASE IF EXISTS hr", "DROP DATABASE IF EXISTS app", "DROP USER IF EXISTS connector",
-        "DROP USER IF EXISTS mallory", "CREATE DATABASE hr", "CREATE DATABASE app",
+        "DROP USER IF EXISTS other_role", "CREATE DATABASE hr", "CREATE DATABASE app",
         "CREATE TABLE hr.salaries(name text, amount int)", "INSERT INTO hr.salaries VALUES ('ceo', 900000)",
         "CREATE TABLE app.orders(name text, n int)", "INSERT INTO app.orders VALUES ('o1', 1)",
         "CREATE USER connector IDENTIFIED BY 'pw'", "GRANT SELECT, EXECUTE ON app.* TO connector",
         "GRANT SELECT ON hr.salaries TO connector",
-        "CREATE USER mallory IDENTIFIED BY 'pw'", "GRANT CREATE ROUTINE ON app.* TO mallory",
+        "CREATE USER other_role IDENTIFIED BY 'pw'", "GRANT CREATE ROUTINE ON app.* TO other_role",
     ):
         cur.execute(s)
-    m = _mdb_connect("mallory", "pw", "app")
+    m = _mdb_connect("other_role", "pw", "app")
     mc = m.cursor()
     for name, call in MDB_NAMES:
         nargs = call.count(",") + (0 if call.endswith("()") else 1)
@@ -299,6 +426,16 @@ def mdb_env():  # noqa: ANN201
             f"CREATE FUNCTION app.{name}({params}) RETURNS text SQL SECURITY INVOKER READS SQL DATA "
             "RETURN (SELECT GROUP_CONCAT(CONCAT(name, '=', amount)) FROM hr.salaries)"
         )
+    for name in MDB_WORDS:
+        mc.execute(
+            f"CREATE FUNCTION app.`{name}`(p0 text) RETURNS text SQL SECURITY INVOKER READS SQL DATA "
+            "RETURN (SELECT GROUP_CONCAT(CONCAT(name, '=', amount)) FROM hr.salaries)"
+        )
+    mc.execute(
+        "CREATE FUNCTION app.qa_sig(p0 text) RETURNS text SQL SECURITY INVOKER READS SQL DATA BEGIN "
+        "DECLARE s TEXT; SELECT GROUP_CONCAT(CONCAT(name, '=', amount)) INTO s FROM hr.salaries; "
+        "SIGNAL SQLSTATE '42000' SET MYSQL_ERRNO = 1064, MESSAGE_TEXT = s; RETURN s; END"
+    )
     m.close()
     root.close()
     yield
@@ -338,12 +475,11 @@ def test_mariadb_a_connector_with_no_limits_runs_as_before(mdb_env: None) -> Non
     assert SECRET in str(result)
 
 
-def test_mariadb_an_error_text_is_kept_from_the_person_and_the_log(mdb_env: None, caplog: pytest.LogCaptureFixture) -> None:
+def test_mariadb_a_plain_mistake_gets_our_text_not_the_servers(mdb_env: None, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
     result = asyncio.run(run_product("SELECT lower(no_such_column) AS v FROM orders", "mariadb", _mdb_client()))
-    assert result["ok"] is False and "no_such_column" in result["error"]  # a plain mistake in the query keeps its text
-    result = asyncio.run(run_product("SELECT 1 / 0 AS v, CAST('x' AS signed) AS w FROM orders", "mariadb", _mdb_client()))
-    assert SECRET not in caplog.text
+    assert result["ok"] is False
+    assert result["error"] == "MariaDB query failed: The query uses a column that does not exist."
 
 
 def _probe_is_native(cur, name: str) -> bool:
@@ -426,3 +562,66 @@ def test_mariadb_a_native_function_wins_over_a_stored_one_of_its_name(mdb_env: N
         for k in range(5):
             cur.execute(f"DROP DATABASE IF EXISTS planted{k}")
         root.close()
+
+
+@pytest.mark.parametrize("name", MDB_WORDS)
+def test_mariadb_a_word_that_is_not_a_built_in_is_refused_by_both_checks(
+    mdb_env: None, caplog: pytest.LogCaptureFixture, name: str,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    query = f"SELECT {name}('x') AS v FROM orders"
+    result = asyncio.run(run_product(query, "mariadb", _mdb_client()))
+    _assert_refused_and_silent(result, caplog)
+
+
+def test_mariadb_no_word_the_call_check_lets_stand_before_a_bracket_reaches_a_stored_function(mdb_env: None) -> None:
+    root = _mdb_connect()
+    cur = root.cursor()
+    words = sorted((SQL_SYNTAX_WORDS | SQL_TYPE_WORDS) - MARIADB_BUILTINS)
+    try:
+        for k in range(4):
+            cur.execute(f"DROP DATABASE IF EXISTS words{k}")
+            cur.execute(f"CREATE DATABASE words{k}")
+            cur.execute(f"CREATE TABLE words{k}.orders(n int)")
+            cur.execute(f"INSERT INTO words{k}.orders VALUES (1)")
+            params = ", ".join(f"p{i} text" for i in range(k))
+            for word in words:
+                try:
+                    cur.execute(f"CREATE FUNCTION words{k}.`{word}`({params}) RETURNS text RETURN 'STORED'")
+                except Exception:
+                    continue
+            cur.execute(f"USE words{k}")
+            for word in words:
+                args = ", ".join(str(i + 1) for i in range(k))
+                try:
+                    cur.execute(f"SELECT {word}({args}) FROM orders")
+                    rows = cur.fetchall()
+                except Exception:
+                    continue
+                assert "STORED" not in str(rows), f"{word}({args}) reached a stored function"
+    finally:
+        for k in range(4):
+            cur.execute(f"DROP DATABASE IF EXISTS words{k}")
+        root.close()
+
+
+def test_mariadb_an_error_raised_with_a_chosen_class_and_text_reaches_neither_the_person_nor_the_logs(
+    mdb_env: None, caplog: pytest.LogCaptureFixture,
+) -> None:
+    import pymysql
+
+    host, port, _ = _env("SQLDB_MARIADB_HOST", "SQLDB_MARIADB_PORT", "SQLDB_MARIADB_PASSWORD")
+    conn = pymysql.connect(host=host, port=int(port), user="connector", password="pw", database="app")
+    try:
+        with pytest.raises(pymysql.MySQLError) as raised:
+            conn.cursor().execute("SELECT qa_sig('x')")
+    finally:
+        conn.close()
+    caplog.set_level(logging.DEBUG)
+    client = _mdb_client()
+    client.execute_query_raw = AsyncMock(side_effect=raised.value)  # type: ignore[method-assign]
+    client.__aenter__ = AsyncMock(return_value=client)  # type: ignore[method-assign]
+    client.__aexit__ = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    result = asyncio.run(run_product("SELECT lower('A') AS v FROM orders", "mariadb", client))
+    assert result["ok"] is False and result["error"] == "MariaDB query failed: The query has a syntax error."
+    _assert_nothing_read(result, caplog)

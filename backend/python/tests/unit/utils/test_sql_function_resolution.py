@@ -15,13 +15,17 @@ from app.utils import sql_call_check
 from app.utils.sql_call_check import (
     CALLS_REFUSED,
     GENERIC_ERROR,
-    POSTGRES_CALL_CHECK,
-    postgres_call_check,
+    POSTGRES_PRECHECK,
+    POSTGRES_SEARCH_PATH,
     refused_calls,
     safe_error_text,
 )
 from app.utils.sql_table_guard import SqlTableGuard
-from app.utils.sql_tables import called_names
+from app.utils.sql_tables import (
+    called_names,
+    parse_query_tables,
+    unqualified_table_spans,
+)
 
 
 class _Limiting(SqlTableGuard):
@@ -77,62 +81,51 @@ def test_a_text_that_is_not_read_the_plain_way_lists_nothing() -> None:
     assert called_names("SELECT $$x$$", "postgres") is None
 
 
-def test_a_qualified_operator_cannot_be_listed() -> None:
-    assert called_names("SELECT a OPERATOR(public.||) b FROM t", "postgres") is None
+# ----- tables written with their schema ---------------------------------------------------------------------------
 
 
-# ----- operators --------------------------------------------------------------------------------------------------
+def _spans(query: str) -> list[tuple[str, int]]:
+    spans = unqualified_table_spans(query, "postgres")
+    assert spans is not None
+    return [(t.name, off) for t, off in spans]
 
 
-@pytest.mark.parametrize(
-    ("query", "operator"),
-    [
-        ("SELECT name || 1 FROM t", "||"),
-        ("SELECT name FROM t WHERE name = 1", "="),
-        ("SELECT a FROM t WHERE a <> 1", "<>"),
-        ("SELECT a FROM t WHERE a != 1", "<>"),
-        ("SELECT a + b, a - b, a * b, a / b, a % b, a ^ b FROM t", "+"),
-        ("SELECT a FROM t WHERE a <@ b", "<@"),
-        ("SELECT a->>'k' FROM t", "->>"),
-        ("SELECT a FROM t WHERE a ~ 'x'", "~"),
-        ("SELECT a FROM t WHERE a LIKE 'x%'", "~~"),
-        ("SELECT a FROM t WHERE a ILIKE 'x%'", "~~*"),
-        ("SELECT a FROM t WHERE a NOT LIKE 'x%'", "!~~"),
-        ("SELECT a FROM t WHERE a BETWEEN 1 AND 2", ">="),
-        ("SELECT a FROM t WHERE a IN (1, 2)", "="),
-        ("SELECT CASE a WHEN 1 THEN 2 END FROM t", "="),
-        ("SELECT a FROM t WHERE a IS DISTINCT FROM b", "="),
-        ("SELECT -a FROM t", "-"),
-    ],
-)
-def test_an_operator_the_text_uses_is_listed(query: str, operator: str) -> None:
-    calls = called_names(query, "postgres")
-    assert calls is not None and operator in calls.operators
+def test_every_table_written_without_a_schema_is_found_with_its_offset() -> None:
+    query = "SELECT * FROM orders o JOIN sales.items i ON true JOIN \"My T\" ON true WHERE EXISTS (SELECT 1 FROM Notes)"
+    assert _spans(query) == [
+        ("orders", query.index("orders")), ("My T", query.index('"My T"')), ("Notes", query.index("Notes")),
+    ]
 
 
-def test_an_operator_in_a_string_or_comment_is_not_listed() -> None:
-    calls = called_names("SELECT 'a || b = c' AS x -- a || b\n FROM t", "postgres")
-    assert calls is not None and not calls.operators & {"||", "="}
+def test_a_with_query_is_not_a_table() -> None:
+    query = "WITH t AS (SELECT * FROM orders) SELECT * FROM t JOIN u ON true"
+    assert [name for name, _ in _spans(query)] == ["orders", "u"]
 
 
-def test_operators_are_only_collected_for_postgresql() -> None:
-    calls = called_names("SELECT a || b FROM t WHERE a = 1", "mariadb")
-    assert calls is not None and calls.operators == frozenset()
+def test_a_table_with_a_schema_or_a_function_row_source_is_left_alone() -> None:
+    assert _spans("SELECT * FROM public.orders, generate_series(1, 2)") == []
 
 
-def test_an_operator_run_too_long_to_list_is_refused() -> None:
-    assert called_names("SELECT a " + "+" * 40 + " b", "postgres") is None
-    assert postgres_call_check("SELECT a " + "+" * 40 + " b") is None
+def test_a_text_that_is_not_read_the_plain_way_has_no_offsets() -> None:
+    assert unqualified_table_spans("SELECT * FROM orders --x", "postgres") is None
+    assert unqualified_table_spans("SELECT 1", "oracle") is None
 
 
-def test_the_postgres_check_is_parameterised_not_joined() -> None:
-    sql, (names, operators) = postgres_call_check("SELECT strpos(name, 1) || 'x' FROM public.orders")  # type: ignore[misc]
-    assert sql == POSTGRES_CALL_CHECK
-    assert "strpos" in names and "||" in operators
-    assert "strpos" not in sql and "||" not in sql
-    assert "$1::text[]" in sql and "$2::text[]" in sql
-    for needle in ("pg_proc", "pg_operator", "pg_cast", "current_schemas(true)", "pg_temp"[:0]):
-        assert needle in sql
+def test_the_offsets_let_a_caller_write_the_schema_and_nothing_else() -> None:
+    query = "SELECT o.a FROM orders o, \"Odd\" WHERE o.b = 'orders'"
+    out = query
+    for _name, off in reversed(_spans(query)):
+        out = out[:off] + '"s".' + out[off:]
+    assert out == "SELECT o.a FROM \"s\".orders o, \"s\".\"Odd\" WHERE o.b = 'orders'"
+    parsed = parse_query_tables(out, "postgres")
+    assert parsed is not None and {(t.schema, t.name) for t in parsed.tables} == {("s", "orders"), ("s", "Odd")}
+
+
+@pytest.mark.parametrize("name", ["unnest", "array", "explode", "generate_series", "struct"])
+def test_the_table_check_does_not_admit_a_function_mariadb_has_no_built_in_for(name: str) -> None:
+    parsed = parse_query_tables(f"SELECT {name}(a) FROM t", "mariadb")
+    assert parsed is None or parsed.functions
+    assert refused_calls(f"SELECT {name}(a) FROM t", "mariadb") == CALLS_REFUSED
 
 
 # ----- the PostgreSQL path ----------------------------------------------------------------------------------------
@@ -173,22 +166,20 @@ def _query_call(client: MagicMock):  # noqa: ANN202
     return calls[0]
 
 
-async def test_a_limited_connector_checks_in_the_queries_own_call() -> None:
+async def test_a_limited_connector_sets_the_search_path_and_checks_in_the_queries_own_call() -> None:
     client = _client()
-    result = await _run(client, limited=True, query="SELECT strpos(name, 1) || 'x' FROM t")
+    result = await _run(client, limited=True, query="SELECT strpos(name, 1) || 'x' FROM public.t")
     assert result["ok"] is True
     call = _query_call(client)
-    statement, params = call.kwargs["precheck"]
-    assert statement == POSTGRES_CALL_CHECK
-    assert "strpos" in params[0] and "||" in params[1]
+    assert call.kwargs["precheck"] == POSTGRES_PRECHECK
+    assert call.kwargs["search_path"] == POSTGRES_SEARCH_PATH == "pg_catalog, pg_temp"
 
 
 async def test_a_connector_with_no_limits_runs_exactly_as_before() -> None:
     client = _client()
-    with patch("app.utils.sql_call_check.postgres_call_check", side_effect=AssertionError("must not be asked")):
-        result = await _run(client, limited=False, query="SELECT strpos(name, 1) || 'x' FROM t")
+    result = await _run(client, limited=False, query="SELECT strpos(name, 1) || 'x' FROM t")
     assert result["ok"] is True
-    assert "precheck" not in _query_call(client).kwargs
+    assert "precheck" not in _query_call(client).kwargs and "search_path" not in _query_call(client).kwargs
 
 
 async def test_an_installed_guard_does_not_turn_the_check_on_by_itself() -> None:
@@ -216,31 +207,26 @@ async def test_a_refusing_check_refuses_the_query() -> None:
     assert result == {"ok": False, "error": CALLS_REFUSED}
 
 
-async def test_a_text_that_cannot_be_listed_is_refused_without_running() -> None:
-    client = _client()
-    result = await _run(client, limited=True, query="SELECT a OPERATOR(public.+) b FROM t")
-    assert result == {"ok": False, "error": CALLS_REFUSED}
-    client.connect.assert_not_awaited()
-
-
 class _PgError(Exception):
     def __init__(self, text: str, sqlstate: str) -> None:
         super().__init__(text)
         self.sqlstate = sqlstate
 
 
-async def test_a_limited_connector_returns_a_generic_error_and_logs_the_class_only(caplog: pytest.LogCaptureFixture) -> None:
+async def test_a_limited_connector_returns_our_text_for_the_class_and_logs_the_class_only(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
-    result = await _run(_client(rows=_PgError("read:ceo=900000", "P0001")), limited=True)
-    assert result == {"ok": False, "error": GENERIC_ERROR}
+    result = await _run(_client(rows=_PgError("read:ceo=900000", "42601")), limited=True)
+    assert result["error"] == "PostgreSQL query failed: The query has a syntax error."
     assert "900000" not in caplog.text and "ceo" not in caplog.text
     assert "_PgError" in caplog.text
     assert not any(r.exc_info for r in caplog.records if r.levelno >= logging.ERROR)
 
 
-async def test_a_limited_connector_still_shows_a_plain_mistake_in_the_query() -> None:
-    result = await _run(_client(rows=_PgError('column "zz" does not exist', "42703")), limited=True)
-    assert result["ok"] is False and 'column "zz" does not exist' in result["error"]
+async def test_a_class_without_a_text_of_ours_gets_the_generic_one(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    result = await _run(_client(rows=_PgError("read:ceo=900000", "P0001")), limited=True)
+    assert result["error"] == GENERIC_ERROR
+    assert "900000" not in caplog.text and "900000" not in str(result)
 
 
 async def test_a_connector_with_no_limits_keeps_its_error_text() -> None:
@@ -248,14 +234,15 @@ async def test_a_connector_with_no_limits_keeps_its_error_text() -> None:
     assert "some detail" in result["error"]
 
 
-def test_only_a_plain_mistake_in_the_query_may_show_its_text() -> None:
-    assert safe_error_text(_PgError("syntax error", "42601"), "postgres") == "syntax error"
+def test_the_text_of_an_error_is_never_used() -> None:
+    assert safe_error_text(_PgError("read:x", "42703"), "postgres") == "The query uses a column that does not exist."
+    assert "read:x" not in (safe_error_text(_PgError("read:x", "42703"), "postgres") or "")
     assert safe_error_text(_PgError("read:x", "P0001"), "postgres") is None
-    assert safe_error_text(_PgError("data", "22P02"), "postgres") is None
     assert safe_error_text(RuntimeError("boom"), "postgres") is None
-    assert safe_error_text(Exception(1064, "syntax"), "mariadb") is not None
-    assert safe_error_text(type("E", (Exception,), {"errno": 1054})("no column"), "mariadb") == "no column"
+    assert safe_error_text(Exception(1064, "ceo=900000"), "mariadb") == "The query has a syntax error."
+    assert safe_error_text(type("E", (Exception,), {"errno": 1054})("no column"), "mariadb") == "The query uses a column that does not exist."
     assert safe_error_text(Exception(1644, "stored function raised"), "mariadb") is None
+    assert safe_error_text(Exception("x"), "snowflake") is None
 
 
 # ----- MariaDB and Snowflake --------------------------------------------------------------------------------------
@@ -352,3 +339,10 @@ def test_the_function_lists_cover_what_the_allow_list_can_admit_in_the_checked_d
 
 async def test_the_default_guard_limits_no_connector() -> None:
     assert await SqlTableGuard().limits_tables(graph_provider=None, org_id="o", user_id="u", connector_id="c") is False
+
+
+async def test_the_default_guard_writes_no_schema() -> None:
+    query = "SELECT * FROM orders"
+    assert await SqlTableGuard().qualify_tables(
+        graph_provider=None, org_id="o", user_id="u", connector_id="c", query=query,
+    ) == query
