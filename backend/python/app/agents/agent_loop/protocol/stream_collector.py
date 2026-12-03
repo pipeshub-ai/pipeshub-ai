@@ -144,6 +144,11 @@ def _status_for_error(error: dict[str, Any], code: str | None) -> int:
     explicit = error.get("status_code")
     if isinstance(explicit, int) and 400 <= explicit <= 599:
         return explicit
+    return error_status(code)
+
+
+def error_status(code: str | None) -> int:
+    """The HTTP status for a chat error code: the reader's to fix below 500, else ours (500 for a code not listed)."""
     return _ERROR_CODE_STATUS.get(code or "", _DEFAULT_ERROR_STATUS)
 
 

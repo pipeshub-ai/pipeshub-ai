@@ -31,8 +31,21 @@ describe('processError code and details', () => {
   it('leaves code undefined for a legacy string error', () => {
     const p = processError(axiosError(500, { error: 'boom' }));
     expect(p.code).toBeUndefined();
+    expect(p.reasonCode).toBeUndefined();
     expect(p.details).toBeUndefined();
     expect(p.message).toBe('boom');
+  });
+
+  it('carries the nested reasonCode beside code', () => {
+    const p = processError(
+      axiosError(502, { error: { code: 'HTTP_BAD_GATEWAY', reasonCode: 'unreachable', message: 'm', requestId: 'r-1' } }),
+    );
+    expect(p).toMatchObject({ statusCode: 502, code: 'HTTP_BAD_GATEWAY', reasonCode: 'unreachable', requestId: 'r-1' });
+  });
+
+  it.each([42, '', null])('ignores a reasonCode that is not a non-empty string (%s)', (reasonCode) => {
+    const p = processError(axiosError(502, { error: { code: 'HTTP_BAD_GATEWAY', reasonCode, message: 'm' } }));
+    expect(p).not.toHaveProperty('reasonCode');
   });
 });
 

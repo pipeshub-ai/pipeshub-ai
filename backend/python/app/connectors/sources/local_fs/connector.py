@@ -566,6 +566,8 @@ class LocalFsConnector(BaseConnector):
             data_store_provider=data_store_provider,
         )
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full run that could not look up the stored record of a file it could not hash has not
         named everything it keeps, so it unlinks nothing."""

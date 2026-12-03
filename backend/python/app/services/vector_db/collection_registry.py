@@ -995,7 +995,9 @@ class CollectionRegistry:
     # Model-change rebuild
     # ------------------------------------------------------------------
 
-    async def recreate_records_collections(self, records_dimension: int) -> list[str]:
+    async def recreate_records_collections(
+        self, records_dimension: int, *, current_strategy: str | None = None
+    ) -> list[str]:
         """Drop and recreate every managed records collection, empty.
 
         Used by the ``deleteVectorCollection`` rebuild flow and by an
@@ -1021,6 +1023,12 @@ class CollectionRegistry:
         would leave the collection gone *and* unmanaged — invisible to the
         model-change guard and to the next rebuild, with nothing left to find
         it by.
+
+        With ``current_strategy`` (the rebuild, which is how a strategy change
+        is carried out), a records collection written by another strategy is
+        dropped and forgotten instead: nothing resolves to it any more, and
+        recreating it would keep an empty collection forever. The current
+        strategy's collections are created by the writers on first use.
         """
         managed = await self.list_managed_collections(fresh=True, strict=True)
         recreated: list[str] = []
@@ -1031,6 +1039,14 @@ class CollectionRegistry:
                     "collections are rebuilt here",
                     entry.name,
                     entry.collection_type,
+                )
+                continue
+            if current_strategy and entry.strategy_name and entry.strategy_name != current_strategy:
+                await self.delete_collection(entry.name)
+                self._logger.info(
+                    "Dropped collection %s of retired strategy %s",
+                    entry.name,
+                    entry.strategy_name,
                 )
                 continue
             await self._drop(entry.name)

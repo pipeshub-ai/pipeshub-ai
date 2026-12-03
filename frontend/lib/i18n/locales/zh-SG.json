@@ -1623,7 +1623,7 @@
         "failed": "删除项目失败",
         "filesDeleted": "上传到项目的文件将被永久删除。",
         "membersLoseAccess": "所有共享对象都将失去访问权限。",
-        "chatsKept": "对话会保留，但不再属于任何项目。"
+        "chatsDeleted": "项目中所有人的对话也会被删除。"
       },
       "roles": {
         "owner": "拥有者",
@@ -2344,6 +2344,8 @@
         "removeUserThisOrg": "此组织",
         "removeUserErases": "此人的私人聊天、上传的文件、工作区、代码沙盒和引擎登录将被清除，且无法撤销。",
         "removeUserSharedChats": "此人与他人共享的聊天不会被清除，而是转给一位管理员，共享对象仍可保留。",
+        "removeUserDeleteData": "同时删除其数据",
+        "removeUserDeleteDataHint": "仅该用户可访问的知识库、智能体、模板、技能和项目将在账户被彻底清除时删除，而不是转给你。与他人共享的内容仍会转给管理员。",
         "removeButton": "移除",
         "cancelButton": "取消",
         "removeSuccess": "用户已成功移除",
@@ -7626,7 +7628,17 @@
     "preconditionFailed": "自你打开后它已被更改。请刷新后重试。",
     "unsupportedMediaType": "不支持此类型的文件或内容。",
     "notImplemented": "服务器暂不支持此操作。",
-    "uploadFailed": "上传未成功。请重试；如果仍然失败，请联系你的管理员。"
+    "uploadFailed": "上传未成功。请重试；如果仍然失败，请联系你的管理员。",
+    "stream": {
+      "sessionExpired": "你的会话已过期。请重新登录以继续。",
+      "forbidden": "你无权访问此内容。如有需要，请联系工作区管理员。",
+      "offline": "无法连接到 PipesHub。请检查你的网络连接，然后重试。",
+      "interrupted": "在此操作完成前，与 PipesHub 的连接已断开。请重试。",
+      "unavailable": "PipesHub 目前遇到问题。请一分钟后重试。",
+      "chatInterrupted": "回答在完成前被中断。请点击“重新生成”或重新发送你的消息。",
+      "chatUnavailable": "PipesHub 目前无法回答。请一分钟后重试。",
+      "uploadStalled": "在此次上传完成前，PipesHub 停止了响应。请重新上传这些文件。"
+    }
   },
   "errorToast": {
     "reconnecting": "正在重新连接…",

@@ -400,6 +400,8 @@ class FolderConnector(BaseConnector):
             raise
         return scan.sha256_fd(fd), binary
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that could not name the records it held back for unreadable files has not read everything, so it unlinks nothing."""
         return FullSyncCoverage(complete=not self._sync_incomplete)

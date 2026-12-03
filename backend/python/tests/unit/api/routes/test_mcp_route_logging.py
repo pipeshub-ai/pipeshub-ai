@@ -145,6 +145,10 @@ def _tools_route(discover: AsyncMock) -> Iterator[None]:
         yield
 
 
+# The tools listing codes a 502 it blames on the server, so the browser can tell it from PipesHub's own failure.
+_UNREACHABLE = {"reasonCode": "unreachable", "message": action_failed("load this MCP server's tools")}
+
+
 # --- test connection (tools refresh) --------------------------------------------------------------------------------
 
 
@@ -155,7 +159,7 @@ async def test_a_dead_server_on_test_connection_is_one_warning_without_its_text(
     with _tools_route(AsyncMock(side_effect=error)):
         response = await _call(_app(FakeConfigService()), "GET", f"{BASE}/instances/inst-1/tools")
 
-    assert (response.status_code, response.json()) == (502, {"detail": action_failed("load this MCP server's tools")})
+    assert (response.status_code, response.json()) == (502, {"detail": _UNREACHABLE})
     record, fields = _end(capture)
     assert _loud(capture) == [record] and record.levelno == logging.WARNING
     assert (fields["status"], fields["error_class"], fields["reason"], fields["mcp_server_id"]) == (
@@ -697,7 +701,7 @@ async def test_test_connection_whose_sign_in_cannot_be_renewed_is_a_bad_gateway(
          _token_endpoint_failing(raised()):
         response = await _call(_app(store), "GET", f"{BASE}/instances/inst-1/tools")
 
-    assert (response.status_code, response.json()) == (502, {"detail": action_failed("load this MCP server's tools")})
+    assert (response.status_code, response.json()) == (502, {"detail": _UNREACHABLE})
     record, fields = _end(capture)
     _assert_quiet_lines(capture, record, cls, refreshes=1)
     assert (fields["error_class"], fields["reason"]) == (cls, "unreachable")
