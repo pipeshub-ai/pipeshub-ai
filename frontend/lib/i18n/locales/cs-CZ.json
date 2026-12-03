@@ -7886,7 +7886,7 @@
       "everything": "Vše, co vidí každý uživatel",
       "everythingHint": "Zahrnuje i zdroje přidané později.",
       "clientCredentials": {
-        "title": "Podrobná oprávnění pro servisní účty jsou k dispozici v edici Enterprise",
+        "title": "Podrobná oprávnění pro servisní účty",
         "description": "Omezte aplikaci, která používá client_credentials, na zdroje, prostory, složky a soubory, které vyberete.",
         "kept_one": "Tato aplikace má dřívější omezení: vidí {{count}} vybranou položku. Nedostane žádné tokeny client_credentials, dokud omezení neodeberete.",
         "kept_few": "Tato aplikace má dřívější omezení: vidí {{count}} vybrané položky. Nedostane žádné tokeny client_credentials, dokud omezení neodeberete.",

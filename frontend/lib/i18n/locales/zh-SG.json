@@ -8055,7 +8055,7 @@
       "everything": "每位用户可见的全部内容",
       "everythingHint": "包括之后添加的来源。",
       "clientCredentials": {
-        "title": "服务账号的细粒度权限仅在企业版（Enterprise Edition）中提供",
+        "title": "服务账号的细粒度权限",
         "description": "将使用 client_credentials 的应用限制为你选择的来源、空间、文件夹和文件。",
         "kept_other": "此应用有之前设置的限制：可以查看 {{count}} 个已选项目。在你移除该限制之前，它无法获得 client_credentials 令牌。",
         "remove": "移除限制",
