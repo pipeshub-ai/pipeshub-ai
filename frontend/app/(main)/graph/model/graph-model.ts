@@ -185,11 +185,17 @@ export function removeNodes(model: GraphModel, ids: readonly NodeId[]): GraphMod
   for (const [key, g] of Object.entries(model.groups)) {
     if (gone.has(g.anchor)) continue;
     const anchors = g.more?.anchors.filter((id) => !gone.has(id)) ?? [];
+    const members = g.members.filter((id) => !gone.has(id));
+    const more = g.more && anchors.length ? { ...g.more, anchors } : undefined;
+    // Ids leave on an access re-check: a link the caller can no longer read leaves the count, and a group left
+    // with nothing and nothing more to read leaves with its heading.
+    if (members.length === 0 && !more) continue;
     groups[key] = {
       ...g,
-      members: g.members.filter((id) => !gone.has(id)),
+      members,
+      total: Math.max(members.length, g.total - (g.members.length - members.length)),
       owns: g.owns.filter((id) => !gone.has(id)),
-      more: g.more && anchors.length ? { ...g.more, anchors } : undefined,
+      more,
     };
   }
   return {

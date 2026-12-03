@@ -38,7 +38,7 @@ def test_a_path_through_something_the_caller_cannot_read_is_no_path() -> None:
     spec.acl = {"alice": {"r_a", "r_h", "r_b"}, "bob": {"r_a", "r_b"}}
     world = World(spec)
     assert hops(path(world, "alice", "a", "b")) == [("a", "h", "CALLS"), ("h", "b", "CALLS")]
-    assert path(world, "bob", "a", "b").json() == {"found": False, "nodes": [], "edges": []}
+    assert path(world, "bob", "a", "b").json() == {"found": False, "limited": False, "nodes": [], "edges": []}
 
 
 def test_a_hidden_or_missing_end_is_the_same_404() -> None:
@@ -52,4 +52,15 @@ def test_no_path_is_an_answer_not_an_error() -> None:
     spec = Spec(records={"r_a": CONN, "r_b": CONN}, blocks={"a": "r_a", "b": "r_b"}, edges=[])
     spec.acl = {"alice": {"r_a", "r_b"}}
     res = path(World(spec), "alice", "a", "b")
-    assert res.status_code == 200 and res.json() == {"found": False, "nodes": [], "edges": []}
+    assert res.status_code == 200 and res.json() == {"found": False, "limited": False, "nodes": [], "edges": []}
+
+
+def test_a_search_that_stopped_at_its_cap_says_so_rather_than_that_there_is_no_path(monkeypatch) -> None:
+    from app.modules.graph_view.sources import code
+
+    async def capped(*_args: object, **_kwargs: object) -> tuple[None, bool]:
+        return None, True
+
+    monkeypatch.setattr(code, "_bfs_edges", capped)
+    res = path(World(personas()), "alice", "secret", "main")
+    assert res.status_code == 200 and res.json() == {"found": False, "limited": True, "nodes": [], "edges": []}

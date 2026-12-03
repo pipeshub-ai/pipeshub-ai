@@ -431,10 +431,10 @@ export function GraphExplorer() {
         onToggleView={() => setTableView((v) => !v)}
       />
       <FamilyChips enabled={shownFamilies} groups={centreGroups} disabled={loading && !hasNodes} onToggle={toggle} />
-      {store.pathFrom && model.nodes[store.pathFrom] ? (
+      {store.pathFrom ? (
         <Callout.Root size="1" color="blue">
           <Flex gap="3" align="center" wrap="wrap">
-            <Callout.Text>{t('graph.path.picking', { name: names[store.pathFrom] })}</Callout.Text>
+            <Callout.Text>{t('graph.path.picking', { name: names[store.pathFrom] ?? store.pathFromName ?? '' })}</Callout.Text>
             <Button size="1" variant="soft" onClick={() => store.setPathFrom(null)}>{t('graph.path.cancel')}</Button>
           </Flex>
         </Callout.Root>
@@ -533,7 +533,7 @@ export function GraphExplorer() {
             onSelect={selectNode}
             readLines={readLines}
             pathFrom={store.pathFrom}
-            onStartPath={store.setPathFrom}
+            onStartPath={(id) => store.setPathFrom(id, names[id])}
             onPathTo={pathTo}
             path={path}
             onClosePath={() => void controller.closePath()}

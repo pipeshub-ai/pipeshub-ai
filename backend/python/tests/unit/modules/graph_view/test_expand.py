@@ -341,6 +341,14 @@ def test_a_count_past_the_cap_is_a_floor(monkeypatch) -> None:
     assert res["anchors"] == [{"id": "block:main", "total": 1, "atLeast": True}]
 
 
+def test_the_cap_holds_only_counted_reads(monkeypatch) -> None:
+    from app.modules.graph_view import service
+    monkeypatch.setattr(service, "COUNT_CAP", 1)
+    # alice's main has three edges: an uncounted read that sees them all reports all three, with no "at least".
+    res = expand(World(personas()), "alice", ["main"], limit=20).json()
+    assert res["anchors"] == [{"id": "block:main", "total": 3}]
+
+
 def test_only_the_first_page_is_counted() -> None:
     world = World(personas())
     first = expand(world, "alice", ["main"], limit=1, count=True).json()

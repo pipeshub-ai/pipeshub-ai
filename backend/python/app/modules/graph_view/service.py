@@ -129,12 +129,13 @@ class GraphViewService:
         shown = await policy.visible(ends)
         if any(i not in shown for i in ends):
             raise GraphViewError(404, NOT_FOUND)
-        found, reversed_ = await self._sources[req.source].path(req, access)
+        found, reversed_, limited = await self._sources[req.source].path(req, access)
         if found is None:
-            return {"found": False, "nodes": [], "edges": []}
+            # ``limited``: the search stopped at its cap, so "no path" is only "none within what was searched".
+            return {"found": False, "limited": limited, "nodes": [], "edges": []}
         kept = await policy.trim(found)
         if len(kept.edges) != len(found.edges):
-            return {"found": False, "nodes": [], "edges": []}
+            return {"found": False, "limited": False, "nodes": [], "edges": []}
         return {
             "found": True,
             "reversed": reversed_,
@@ -162,7 +163,8 @@ def _shape(c: Candidates, q: ExpandQuery) -> ExpandResponse:
     totals = {a: sum(1 for e in counted if a in (e.from_, e.to)) for a in c.anchors}
     # A counted read is exact unless it stopped at its row limit or the scan budget.
     floor = c.truncated or c.incomplete
-    anchors = [Anchor(id=a, total=min(t, COUNT_CAP), **({"atLeast": floor or t > COUNT_CAP} if q.count else {}))
+    # Only a counted read is capped; an uncounted one keeps its page-bounded total, however large.
+    anchors = [Anchor(id=a, total=min(t, COUNT_CAP), atLeast=floor or t > COUNT_CAP) if q.count else Anchor(id=a, total=t)
                for a, t in totals.items()]
     by_id: dict[str, GraphNode] = {n.id: n for n in c.nodes}
     next_offset = q.offset + len(page)

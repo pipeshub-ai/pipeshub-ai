@@ -7,7 +7,7 @@ import en from '@/lib/i18n/locales/en-US.json';
 import { DetailPanel } from '../components/detail-panel';
 import { rankHits } from '../components/search-box';
 import { ExplorerController, GROUP_PAGE, type ExplorerApi } from '../controller';
-import { emptyModel, mergeExpand } from '../model/graph-model';
+import { emptyModel, mergeExpand, removeNodes } from '../model/graph-model';
 import { groupKey } from '../model/group-placement';
 import { displayLabels } from '../model/labels';
 import { useGraphStore } from '../store';
@@ -195,6 +195,120 @@ describe('the details panel', () => {
     ui(<DetailPanel model={model} selection="block:b" pathFrom="block:a" onStartPath={onStartPath} onPathTo={onPathTo} {...actions()} />);
     fireEvent.click(screen.getByRole('button', { name: en.graph.path.toHere }));
     expect(onPathTo).toHaveBeenCalledWith('block:b');
+  });
+});
+
+describe('paths, second review', () => {
+  const found: PathResponse = {
+    found: true,
+    nodes: [{ id: 'block:a', label: 'a' }, { id: 'block:b', label: 'b' }],
+    edges: [{ id: 'e1', from: 'block:a', to: 'block:b', type: 'CALLS' }],
+  };
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => (resolve = r));
+    return { promise, resolve };
+  };
+
+  it('says the search stopped early, rather than that there is no path, when the server says it was limited', () => {
+    ui(<DetailPanel model={emptyModel()} selection={null} path={{ from: 'block:a', to: 'block:b', found: false, reversed: false, limited: true }} onClosePath={vi.fn()} onOpen={vi.fn()} onExpand={vi.fn()} onShowMore={vi.fn()} />);
+    expect(screen.getByText(en.graph.path.limited)).toBeTruthy();
+    expect(screen.queryByText(en.graph.path.none)).toBeNull();
+  });
+
+  it('goes back to the focus from a found path even when a second search then found nothing', async () => {
+    const answers = [found, { found: false, nodes: [], edges: [] }];
+    const api = { expand: vi.fn(fakeExpand([{ from: 'block:a', to: 'block:x' }])), resolve: vi.fn(), revalidate: vi.fn(), path: vi.fn(async () => answers.shift()!) } as unknown as ExplorerApi;
+    const controller = new ExplorerController(api);
+    await controller.open('block:a');
+    await controller.findPath('block:a', 'block:b');
+    await controller.findPath('block:a', 'block:z');
+    expect(controller.getSnapshot().path).toMatchObject({ found: false });
+    await controller.closePath();
+    expect(controller.getSnapshot().path).toBeNull();
+    expect(Object.keys(controller.getSnapshot().model.nodes)).toContain('block:x');
+  });
+
+  it('drops a path to a searched symbol when another view opened while the symbol was being found', async () => {
+    const wait = deferred<{ nodeId: string }>();
+    const api = { expand: vi.fn(fakeExpand([{ from: 'block:a', to: 'block:x' }])), resolve: vi.fn(() => wait.promise), revalidate: vi.fn(), path: vi.fn(async () => found) } as unknown as ExplorerApi & { path: ReturnType<typeof vi.fn> };
+    const controller = new ExplorerController(api);
+    const pending = controller.findPathToAddress('block:a', { source: 'code', repo: 'r', filePath: 'f.ts' });
+    await controller.open('block:x');
+    wait.resolve({ nodeId: 'block:b' });
+    expect(await pending).toBe(false);
+    expect(api.path).not.toHaveBeenCalled();
+  });
+
+  it('lets a node expand after a path search abandoned its earlier expand', async () => {
+    const first = deferred<ExpandResponse>();
+    const real = fakeExpand([{ from: 'block:a', to: 'block:b' }, { from: 'block:b', to: 'block:c' }]);
+    let hold = false;
+    const api = {
+      expand: vi.fn((req: ExpandRequest) => (hold && req.nodeIds.includes('block:b') ? first.promise : real(req))),
+      resolve: vi.fn(),
+      revalidate: vi.fn(),
+      path: vi.fn(async () => found),
+    } as unknown as ExplorerApi & { expand: ReturnType<typeof vi.fn> };
+    const controller = new ExplorerController(api);
+    await controller.open('block:a');
+    hold = true;
+    const stale = controller.expand(['block:b']);
+    await controller.findPath('block:a', 'block:b');
+    hold = false;
+    api.expand.mockClear();
+    await controller.expand(['block:b']);
+    expect(api.expand).toHaveBeenCalled();
+    first.resolve(await real({ source: 'code', nodeIds: ['block:b'] }));
+    await stale;
+  });
+
+  it("does not retry the old view's missing groups after a found path replaced it", async () => {
+    let down = true;
+    const real = fakeExpand([{ from: 'block:a', to: 'block:x' }, { from: 'block:s', to: 'block:a', type: 'INHERITS' }]);
+    const api = {
+      expand: vi.fn(async (req: ExpandRequest) => {
+        if (down && req.edgeTypes?.includes('INHERITS')) throw { type: 'UNKNOWN_ERROR', message: 'x', statusCode: 503 };
+        return real(req);
+      }),
+      resolve: vi.fn(),
+      revalidate: vi.fn(),
+      path: vi.fn(async () => found),
+    } as unknown as ExplorerApi;
+    const controller = new ExplorerController(api);
+    await controller.open('block:a');
+    expect(controller.getSnapshot().failure).toBe('partial');
+    await controller.findPath('block:a', 'block:b');
+    down = false;
+    await controller.expand(['block:b']);
+    expect(controller.getSnapshot().failure).toBeNull();
+    expect(Object.keys(controller.getSnapshot().model.nodes)).not.toContain('block:s');
+  });
+});
+
+describe('counts after an access re-check', () => {
+  it("takes a revoked link out of its group's count, and drops a group left with nothing", () => {
+    let model = mergeExpand(emptyModel(), { source: 'code', nodeIds: ['block:a'], count: true }, {
+      nodes: [{ id: 'block:a' }, { id: 'block:b' }, { id: 'block:c' }],
+      edges: [{ id: 'e1', from: 'block:b', to: 'block:a', type: 'CALLS' }, { id: 'e2', from: 'block:c', to: 'block:a', type: 'CALLS' }],
+      anchors: [{ id: 'block:a', total: 2, atLeast: false }],
+      page: { truncated: false, incomplete: false },
+      graphStatus: 'ready',
+    }, { side: 'in', family: 'calls' });
+    const key = groupKey('block:a', 'in', 'calls');
+    model = removeNodes(model, ['block:b']);
+    expect(model.groups[key]).toMatchObject({ total: 1, exact: true, members: ['block:c'] });
+    model = removeNodes(model, ['block:c']);
+    expect(model.groups[key]).toBeUndefined();
+  });
+});
+
+describe('the path banner', () => {
+  it("keeps the start symbol's name, and forgets it with the symbol", () => {
+    useGraphStore.getState().setPathFrom('block:a', 'Emitter.fire');
+    expect(useGraphStore.getState()).toMatchObject({ pathFrom: 'block:a', pathFromName: 'Emitter.fire' });
+    useGraphStore.getState().forget(['block:a']);
+    expect(useGraphStore.getState()).toMatchObject({ pathFrom: null, pathFromName: null });
   });
 });
 

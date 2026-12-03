@@ -8108,6 +8108,7 @@
       "title": "Wie {{from}} {{to}} erreicht",
       "reversed": "{{to}} erreicht {{from}} nicht, deshalb verläuft dieser Pfad andersherum.",
       "none": "Kein Pfad mit bis zu 6 Schritten verbindet diese beiden im Code, den Sie sehen können.",
+      "limited": "Die Suche hat aufgehört, bevor sie jede Verbindung prüfen konnte, und im geprüften Teil keinen Pfad gefunden. Die beiden können weiter außen trotzdem verbunden sein.",
       "back": "Zurück zum Graphen"
     }
   },

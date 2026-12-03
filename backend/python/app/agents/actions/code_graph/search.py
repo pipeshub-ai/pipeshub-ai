@@ -173,6 +173,9 @@ async def _by_identifier(
         blocks = [b for b in blocks if _repo_matches(repo, b.get("recordGroupId"), names)]
     blocks, hidden = await _in_scope(graph_provider, org_id, blocks, path,
                                      include_tests=include_tests, access=access)
+    # The name as typed before its other cases, so a page of ``limit`` keeps the exact one (``Disposable`` among
+    # hundreds of ``disposable`` fields); file order holds within each, the sort being stable.
+    blocks.sort(key=lambda b: b.get("name") != bare)
     out: dict[str, Any] = {
         "mode": "identifier",
         "connector_id": connector_id,

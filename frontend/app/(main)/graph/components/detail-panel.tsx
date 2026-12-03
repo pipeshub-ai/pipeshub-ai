@@ -76,7 +76,7 @@ export function DetailPanel(props: DetailPanelProps) {
     <Flex direction="column" gap="4">
       <Flex direction="column" gap="2" role="region" aria-label={t('graph.path.title', ends)}>
         <Heading size="3" as="h2">{t('graph.path.title', ends)}</Heading>
-        {!path.found ? <Text size="2" color="gray">{t('graph.path.none')}</Text> : null}
+        {!path.found ? <Text size="2" color="gray">{t(path.limited ? 'graph.path.limited' : 'graph.path.none')}</Text> : null}
         {path.found && path.reversed ? <Text size="2" color="gray">{t('graph.path.reversed', ends)}</Text> : null}
         {path.found ? (
           <ol style={{ margin: 0, paddingInlineStart: 20, display: 'grid', gap: 6 }}>

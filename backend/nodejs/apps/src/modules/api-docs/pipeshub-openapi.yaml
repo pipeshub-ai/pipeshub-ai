@@ -95209,8 +95209,10 @@ paths:
         The hops from `fromId` to `toId`: calls, imports and heritage the way they point, with containment to step
         in and out of a class, up to `maxDepth` hops. When the first does not reach the second, the path the other
         way is returned with `reversed: true`. Every node and edge is checked as `/graph/expand` checks them; a
-        path that passes through anything the caller cannot read is no path (`found: false`). A hidden or missing
-        end is `404` with the same body. Answers are never cached (`Cache-Control: private, no-store`).
+        path that passes through anything the caller cannot read is no path (`found: false`). The search has a
+        frontier and a visited-node cap; when it stops at one without finding a path, the answer is `found: false`
+        with `limited: true`, which means none was found within what was searched, not that none exists. A hidden or
+        missing end is `404` with the same body. Answers are never cached (`Cache-Control: private, no-store`).
       operationId: findGraphPath
       security:
         - bearerAuth: []
@@ -95230,7 +95232,7 @@ paths:
                 maxDepth: { type: integer, minimum: 1, maximum: 8, default: 6 }
       responses:
         '200':
-          description: "The path, or `found: false` when there is none the caller may see"
+          description: "The path, or `found: false` when none was found that the caller may see (`limited: true`: the search stopped at its cap)"
           headers:
             Cache-Control:
               schema: { type: string, example: 'private, no-store' }
@@ -95242,6 +95244,7 @@ paths:
                 properties:
                   found: { type: boolean }
                   reversed: { type: boolean, description: "The path runs from `toId` to `fromId`." }
+                  limited: { type: boolean, description: "With `found: false`: the search stopped at its cap, so a longer search might find a path." }
                   nodes: { $ref: '#/components/schemas/GraphExpandResponse/properties/nodes' }
                   edges: { $ref: '#/components/schemas/GraphExpandResponse/properties/edges' }
         '400':

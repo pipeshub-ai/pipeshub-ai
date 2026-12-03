@@ -30,8 +30,14 @@ export function fakeExpand(links: Link[]) {
     return {
       nodes: [...ids].map((id) => ({ id, label: id })),
       edges: page.map((l) => ({ id: `e:${l.from}>${l.to}:${l.type}`, from: l.from, to: l.to, type: l.type })),
-      // Each anchor's own links in the direction asked: in a batch, A → B is A's outbound link, not B's.
-      anchors: req.nodeIds.map((id) => ({ id, total: Math.min(rows.filter((l) => l.anchor === id).length, offset + limit + 1) })),
+      anchors: req.nodeIds.map((id) => {
+        // Each anchor's own links in the direction asked: in a batch, A → B is A's outbound link, not B's.
+        const touching = rows.filter((l) => l.anchor === id).length;
+        // As the server answers: a counted first page says the whole number, up to 1,000; any other page a bound.
+        return req.count && !req.cursor
+          ? { id, total: Math.min(touching, 1000), atLeast: touching > 1000 }
+          : { id, total: Math.min(touching, offset + limit + 1) };
+      }),
       page: { truncated: more, incomplete: false, ...(more ? { nextCursor: `o:${offset + limit}` } : {}) },
       graphStatus: 'ready',
     };

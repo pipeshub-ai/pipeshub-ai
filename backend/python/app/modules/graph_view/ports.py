@@ -23,6 +23,7 @@ class GraphSource(Protocol):
         """The node id of the symbol, or of a file's first symbol, ``req`` names; the policy still judges it."""
         ...
 
-    async def path(self, req: PathRequest, access: RecordAccess) -> tuple[Candidates | None, bool]:
-        """The hops from ``req.fromId`` to ``req.toId`` (or back, then the flag is true); ``None`` when none."""
+    async def path(self, req: PathRequest, access: RecordAccess) -> tuple[Candidates | None, bool, bool]:
+        """The hops from ``req.fromId`` to ``req.toId`` (or back: the first flag), or ``None`` when none was found;
+        the second flag says the search stopped at a limit, so ``None`` does not prove there is none."""
         ...

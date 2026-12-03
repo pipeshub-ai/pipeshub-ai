@@ -137,37 +137,39 @@ class CodeSource:
                 blocks.sort(key=_file_order)
         return node_id(BLOCK, blocks[0].get("_key") or blocks[0].get("id")) if blocks else None
 
-    async def path(self, req: PathRequest, access: RecordAccess) -> tuple[Candidates | None, bool]:
+    async def path(self, req: PathRequest, access: RecordAccess) -> tuple[Candidates | None, bool, bool]:
         """The code-graph tool's own search between two readable blocks (calls, imports and heritage the way
         they point, containment to step in and out of a class), then the other way round.
 
-        Returns the hops and whether they run from ``toId`` to ``fromId``; ``None`` when there is no path.
+        Returns the hops, whether they run from ``toId`` to ``fromId``, and whether a search stopped at its
+        frontier or row cap (then ``None`` is "none found within what was searched", not "none").
         """
         keys = [p[1] for nid in (req.fromId, req.toId) if (p := parse_id(nid)) and p[0] == BLOCK]
         if len(keys) != 2:
-            return None, False
+            return None, False, False
         start, end = keys
         ends = await _readable_blocks(self._graph, self._org_id, access, keys)
         if start not in ends or end not in ends:
-            return None, False
+            return None, False, False
 
         def implementations(found: list[str]):  # noqa: ANN202 -- the search's own callback shape
             return _override_closure(self._graph, self._org_id, access, found, "inbound")
 
         reversed_ = False
-        edges, _ = await _bfs_edges(self._graph, start, end, max_depth=req.maxDepth, org_id=self._org_id,
-                                    access=access, implementations=implementations)
+        edges, limited = await _bfs_edges(self._graph, start, end, max_depth=req.maxDepth, org_id=self._org_id,
+                                          access=access, implementations=implementations)
         if edges is None:
-            edges, _ = await _bfs_edges(self._graph, end, start, max_depth=req.maxDepth, org_id=self._org_id,
-                                        access=access, implementations=implementations)
+            edges, back_limited = await _bfs_edges(self._graph, end, start, max_depth=req.maxDepth,
+                                                   org_id=self._org_id, access=access, implementations=implementations)
             reversed_ = edges is not None
+            limited = limited or back_limited
         if edges is None:
-            return None, False
+            return None, False, limited
         on_path = sorted({k for e in edges for k in (e["from"], e["to"])} | {start, end})
         blocks = await _readable_blocks(self._graph, self._org_id, access, on_path,
                                         connector_id=ends[start].get("connectorId"))
         if any(k not in blocks for k in on_path):
-            return None, False
+            return None, False, False
         hops = []
         for e in edges:
             # A hop records the way it was walked; the edge is drawn the way it points.
@@ -175,7 +177,7 @@ class CodeSource:
             a, b = node_id(BLOCK, src), node_id(BLOCK, dst)
             hops.append(GraphEdge(id=edge_id(a, b, e["relation"], None), from_=a, to=b, type=e["relation"]))
         ids = [node_id(BLOCK, k) for k in on_path]
-        return Candidates(nodes=[_node(blocks[k]) for k in on_path], edges=hops, anchors=ids), reversed_
+        return Candidates(nodes=[_node(blocks[k]) for k in on_path], edges=hops, anchors=ids), reversed_, False
 
     async def _status(self, group_ids: set[str | None]) -> str:
         store = BuildStateStore(self._graph)

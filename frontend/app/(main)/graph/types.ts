@@ -132,6 +132,8 @@ export interface PathResponse {
   found: boolean;
   /** The path runs from `toId` to `fromId`: the first does not reach the second. */
   reversed?: boolean;
+  /** Not found, and the search stopped at its cap: none within what was searched, not proof there is none. */
+  limited?: boolean;
   nodes: GraphNode[];
   edges: GraphEdge[];
 }

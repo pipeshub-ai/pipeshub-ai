@@ -8108,6 +8108,7 @@
       "title": "How {{from}} reaches {{to}}",
       "reversed": "{{to}} does not reach {{from}}, so this path runs the other way.",
       "none": "No path of up to 6 steps joins these two in the code you can see.",
+      "limited": "The search stopped before it could check every link, and found no path within what it checked. The two may still be joined further out.",
       "back": "Back to the graph"
     }
   },

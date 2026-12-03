@@ -8212,6 +8212,7 @@
       "title": "Cómo {{from}} llega a {{to}}",
       "reversed": "{{to}} no llega a {{from}}, así que este camino va en sentido contrario.",
       "none": "Ningún camino de hasta 6 pasos une estos dos en el código que puedes ver.",
+      "limited": "La búsqueda se detuvo antes de revisar todos los enlaces y no encontró ningún camino en lo que revisó. Puede que los dos estén unidos más allá.",
       "back": "Volver al grafo"
     }
   },

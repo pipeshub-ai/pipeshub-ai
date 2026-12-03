@@ -32,6 +32,8 @@ export interface PathView {
   to: NodeId;
   found: boolean;
   reversed: boolean;
+  /** Not found, and the search stopped at its cap: none within what was searched, not proof there is none. */
+  limited?: boolean;
 }
 
 export interface ExplorerSnapshot {
@@ -112,6 +114,8 @@ export class ExplorerController {
   private unresolved = new Map<string, { anchors: NodeId[]; read: GroupRead }>();
   /** The filters the view on screen was read with: a failed filter change puts the controls back to these. */
   private drawnFilters: Required<FilterPatch> | null = null;
+  /** The model on screen is a found path, not a centre's neighbours: leaving it must re-read the focus. */
+  private onPath = false;
   /** Expands in flight, by anchors and cursor: a second click for the same page waits for the first. */
   private inFlight = new Set<string>();
 
@@ -151,6 +155,8 @@ export class ExplorerController {
     this.generation += 1;
     const generation = this.generation;
     this.revoked.clear();
+    // As open does: a read the new generation abandons would otherwise keep its guard, and its node could not expand.
+    this.inFlight.clear();
     this.set({ failure: null });
     this.begin();
     try {
@@ -158,11 +164,14 @@ export class ExplorerController {
       const answer = await this.api.path({ source: 'code', fromId: from, toId: to, includeTests });
       if (generation !== this.generation) return false;
       if (!answer.found) {
-        this.set({ path: { from, to, found: false, reversed: false } });
+        this.set({ path: { from, to, found: false, reversed: false, limited: Boolean(answer.limited) } });
         return true;
       }
       const model = pathModel(answer, answer.reversed ? to : from);
       model.view = ++this.views;
+      // The path replaces the view: groups the old one could not load are not this one's to retry.
+      this.unresolved.clear();
+      this.onPath = true;
       this.set({ model, path: { from, to, found: true, reversed: Boolean(answer.reversed) }, lastAdded: null, selectionGone: false });
       return true;
     } catch (error) {
@@ -176,22 +185,26 @@ export class ExplorerController {
   /** The same, when the second symbol is an address (a search hit) rather than a node on screen. */
   async findPathToAddress(from: NodeId, request: ResolveRequest): Promise<boolean> {
     this.last = () => this.findPathToAddress(from, request);
+    // Taken before the wait, so a navigation that starts meanwhile wins and this answer is dropped.
+    this.generation += 1;
+    const generation = this.generation;
     this.begin();
     let nodeId: NodeId;
     try {
       ({ nodeId } = await this.api.resolve(request));
     } catch (error) {
-      this.set({ failure: classifyGraphFailure(error as ProcessedError) });
+      if (generation === this.generation) this.set({ failure: classifyGraphFailure(error as ProcessedError) });
       return false;
     } finally {
       this.end();
     }
+    if (generation !== this.generation) return false;
     return this.findPath(from, nodeId);
   }
 
   /** Leave the path: back to the focus's neighbours. */
   async closePath(): Promise<boolean> {
-    if (this.snapshot.path && !this.snapshot.path.found) {
+    if (this.snapshot.path && !this.snapshot.path.found && !this.onPath) {
       // Nothing was drawn for a missing path: the view underneath is still the focus's.
       this.set({ path: null });
       return true;
@@ -442,7 +455,10 @@ export class ExplorerController {
       });
       merged = this.withoutRevoked(merged, startEpoch);
       if (fresh) merged.view = ++this.views;
-      if (fresh) this.drawnFilters = { direction, edgeTypes, includeTests };
+      if (fresh) {
+        this.drawnFilters = { direction, edgeTypes, includeTests };
+        this.onPath = false;
+      }
       if (fresh) this.unresolved.clear();
       settled.forEach((result, i) => {
         const at = `${anchors.join(',')}|${reads[i].side}|${reads[i].family}`;

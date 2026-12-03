@@ -15,6 +15,8 @@ interface GraphState extends GraphUrlState {
   edgeSelection: string | null;
   /** A path is being looked for from this node: the next symbol picked (searched or selected) is its other end. */
   pathFrom: NodeId | null;
+  /** Its name when the search began, so the banner still says it after the node leaves the view. */
+  pathFromName: string | null;
   /** The ids visited, oldest first, and where the person is in them. */
   trail: NodeId[];
   trailIndex: number;
@@ -29,7 +31,7 @@ interface GraphState extends GraphUrlState {
   forward: () => void;
   select: (id: NodeId | null) => void;
   selectEdge: (id: string | null) => void;
-  setPathFrom: (id: NodeId | null) => void;
+  setPathFrom: (id: NodeId | null, name?: string) => void;
   setFilters: (filters: Partial<Pick<GraphUrlState, 'direction' | 'edgeTypes' | 'includeTests'>>) => void;
   /** Revoked or unavailable ids leave the selection, the trail and the focus. */
   forget: (ids: readonly NodeId[]) => void;
@@ -45,6 +47,7 @@ const initial = {
   selection: null as NodeId | null,
   edgeSelection: null as string | null,
   pathFrom: null as NodeId | null,
+  pathFromName: null as string | null,
   trail: [] as NodeId[],
   trailIndex: -1,
   qualityStep: 0,
@@ -85,7 +88,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
   selectEdge: (edgeSelection) => set(edgeSelection ? { edgeSelection, selection: null } : { edgeSelection }),
 
-  setPathFrom: (pathFrom) => set({ pathFrom }),
+  setPathFrom: (pathFrom, name) => set({ pathFrom, pathFromName: pathFrom ? name ?? null : null }),
 
   setFilters: (filters) => set(filters as Partial<GraphState>),
 
@@ -104,7 +107,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       trail: kept,
       trailIndex: index,
       selection: selection !== null && gone.has(selection) ? null : selection,
-      pathFrom: pathFrom !== null && gone.has(pathFrom) ? null : pathFrom,
+      ...(pathFrom !== null && gone.has(pathFrom) ? { pathFrom: null, pathFromName: null } : {}),
       node: focusGone ? (index >= 0 ? kept[index] : null) : node,
     });
   },

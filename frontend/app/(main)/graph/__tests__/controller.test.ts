@@ -62,7 +62,8 @@ describe('ExplorerController', () => {
     const { controller } = setup(fakeExpand([...callers('block:hub', 40), { from: 'block:hub', to: 'block:dep' }]));
     await controller.open('block:hub');
     const { groups } = controller.getSnapshot().model;
-    expect(groups[groupKey('block:hub', 'in', 'calls')]).toMatchObject({ exact: false, total: GROUP_PAGE + 1 });
+    // The first page asks for a count, so the heading has the whole number though only a page is drawn.
+    expect(groups[groupKey('block:hub', 'in', 'calls')]).toMatchObject({ exact: true, total: 40, counted: true });
     expect(groups[groupKey('block:hub', 'in', 'calls')].members).toHaveLength(GROUP_PAGE);
     expect(groups[groupKey('block:hub', 'out', 'calls')]).toMatchObject({ members: ['block:dep'], exact: true, total: 1 });
   });
