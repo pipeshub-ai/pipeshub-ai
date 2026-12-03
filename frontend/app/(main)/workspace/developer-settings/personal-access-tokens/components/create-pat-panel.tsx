@@ -164,6 +164,7 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
           duration: 2500,
         });
       } catch {
+        // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
         addToast({
           variant: 'error',
           title: t('workspace.personalAccessTokens.create.copyErrorTitle'),
