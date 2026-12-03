@@ -4072,6 +4072,19 @@ MONGO_PROBE_WAIT_SECS=60
 REDIS_AOF_HEAL_TRIED=false
 REDIS_AOF_MANIFEST=/data/appendonlydir/appendonly.aof.manifest
 
+# True when no running container mounts the volume; otherwise says why the log is being left alone.
+redis_volume_unused() {
+  local holders
+  if ! holders="$(docker ps -q --filter "volume=$1" 2>/dev/null)"; then
+    warn "Could not list the containers using $1 (docker ps); its log was left as it is."
+    return 1
+  fi
+  if [[ -n "$holders" ]]; then
+    warn "Another running container uses $1; its log was left as it is."
+    return 1
+  fi
+}
+
 # Offered once per run, and only when Redis's own log names a damaged append-only file. The log is copied to the
 # backups folder, then redis-check-aof cuts it at the first bad entry. What is cut is lost, so --yes never does it.
 # Returns 0 when it repaired the log, so the caller can retry the start.
@@ -4096,15 +4109,7 @@ repair_redis_aof() {
   warn "Redis will not start: the end of its append-only log in ${volume} is damaged."
   warn "This usually follows a power loss or crash while Redis was writing."
   docker stop "$id" >/dev/null 2>&1 || { warn "Could not stop Redis to check its log."; return 1; }
-  local holders
-  if ! holders="$(docker ps -q --filter "volume=${volume}" 2>/dev/null)"; then
-    warn "Could not list the containers using ${volume} (docker ps); its log was left as it is."
-    return 1
-  fi
-  if [[ -n "$holders" ]]; then
-    warn "Another running container uses ${volume}; its log was left as it is."
-    return 1
-  fi
+  redis_volume_unused "$volume" || return 1
 
   # Exits non-zero on a damaged log, which is the case being handled. It needs the volume writable even to check.
   report="$(docker run --rm --network none -v "${volume}:/data" --entrypoint redis-check-aof "$image" \
@@ -4145,6 +4150,9 @@ repair_redis_aof() {
     warn "Could not copy the log to ${backup}; nothing was changed. Free disk space and run install.sh again."
     return 1
   fi
+  # Checked again: the prompt can wait for minutes, and a container started meanwhile would be appending while --fix
+  # cuts. shortcut: one can still start between this check and --fix; Docker has no volume lock to close that.
+  redis_volume_unused "$volume" || return 1
   # --fix asks before it truncates; the answer was given above.
   if ! printf 'y\n' | docker run --rm -i --network none -v "${volume}:/data" --entrypoint redis-check-aof "$image" \
       --fix "$REDIS_AOF_MANIFEST" >/dev/null 2>&1; then
