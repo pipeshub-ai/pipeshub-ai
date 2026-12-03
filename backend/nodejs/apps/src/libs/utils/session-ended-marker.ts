@@ -195,14 +195,16 @@ export async function retryStrandedSessionEnds(): Promise<number> {
   const waiting = [...stranded.entries()];
   // one question per organisation in a pass, however many of its records are held
   const asked = new Map<string, Promise<boolean>>();
+  // the guard of the whole pass, read once: a stop during the pass does not leave its later records unchecked
+  const guard = heldGuard;
   for (const [key, { at, type }] of waiting) {
     const org = orgOfKey(key);
-    if (heldGuard !== undefined && org !== undefined) {
+    if (guard !== undefined && org !== undefined) {
       let erased: boolean;
       try {
         let answer = asked.get(org);
         if (answer === undefined) {
-          answer = heldGuard(org);
+          answer = guard(org);
           asked.set(org, answer);
         }
         erased = await answer;

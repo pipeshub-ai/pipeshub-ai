@@ -225,6 +225,38 @@ describe('the session end the Python services read', () => {
       }
     })
 
+    it('checks every record of a pass even when the guard is cleared during it', async () => {
+      let up = false
+      const stored = new Map<string, string>()
+      setSessionEndedReader(async (key) => {
+        if (!up) throw new Error('store down')
+        return stored.get(key) ?? null
+      })
+      setSessionEndedWriter(async (key, v) => {
+        if (!up) throw new Error('store down')
+        stored.set(key, v)
+        return true
+      })
+      const gone = new mongoose.Types.ObjectId()
+      // the live organisation's record is held first, so the erased one comes later in the same pass
+      await markSessionEndingActivities([
+        { orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT },
+        { orgId: gone, userId: USER, activityType: userActivitiesType.LOGOUT },
+      ])
+      expect(strandedCount()).to.equal(2)
+      up = true
+      setHeldRecordGuard(async (orgId) => {
+        setHeldRecordGuard() // cleared mid-pass, as a stop would
+        return orgId === String(gone)
+      })
+      try {
+        expect(await retryStrandedSessionEnds()).to.equal(0)
+        expect([...stored.keys()]).to.deep.equal([`${SESSION_ENDED_PREFIX}${ORG}/${USER}`])
+      } finally {
+        setHeldRecordGuard()
+      }
+    })
+
     it('asks once per organisation in a pass, however many of its records are held', async () => {
       let up = false
       setSessionEndedReader(async () => {
