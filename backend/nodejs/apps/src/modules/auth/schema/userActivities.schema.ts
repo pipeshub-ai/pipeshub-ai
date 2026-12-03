@@ -87,7 +87,7 @@ UserActivitySchema.pre('validate', async function () {
 });
 
 // Every write of a session-ending activity (sign-out, password or role change, lock, deletion...) is also recorded
-// where the Python services read it, so they stop honouring the session at once rather than after their cache time.
+// where the Python services read it, so they apply it at once.
 // Inside a transaction that happens at its commit: a rolled-back write leaves no record.
 UserActivitySchema.post('save', async function (doc: IUserActivity) {
   await afterCommit(doc.$session(), () => markSessionEndingActivities([doc]));

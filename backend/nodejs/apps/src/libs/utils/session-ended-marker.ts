@@ -110,9 +110,7 @@ async function record(key: string, at: number, type: string): Promise<void> {
     const error = await recordOnce(key, at, type);
     if (error === undefined) return;
     if (retry >= RETRY_DELAYS_MS.length) {
-      // Kept and tried again in the background until written, so the record is in place once the store is back. Until
-      // then the Python services refuse the session from Node's own check once its cached answer runs out
-      // (SESSION_CHECK_CACHE_SECONDS).
+      // Kept and tried again in the background until written, so the record is in place once the store is back.
       Logger.getInstance({ service: 'SessionEndedMarker' }).error(
         'session_ended_marker.write_failed',
         { error_type: error instanceof Error ? error.name : typeof error },
@@ -179,7 +177,7 @@ async function recordOnce(
 
 /**
  * Records that these accounts' sessions ended at `at`, by `type`. A failure is logged, not thrown: the event itself is
- * already recorded and enforced by this API; only the Python services' reading of it is late (by their cache time).
+ * already recorded and enforced by this API, and the record is kept and written once the store is back.
  */
 export async function markSessionsEnded(
   accounts: ReadonlyArray<{ orgId: string; userId: string }>,
