@@ -259,6 +259,21 @@ async def test_a_markdown_file_refused_at_registry_version_4_is_requeued_once() 
     assert again.events == []
 
 
+async def test_source_types_and_a_markdown_with_no_stored_extension_are_taken_back_at_version_4() -> None:
+    """The extension is read from the file name, as the gate reads it: the stored field may be empty."""
+    graph = FakeGraph([DRIVE], [
+        _file("r1", "BUILD.gn", ext=None, record_type=RecordType.CODE_FILE),
+        _file("r2", "notes.markdown", ext=None),
+        _file("r3", "node.idl", ext="unknown", record_type=RecordType.CODE_FILE),
+        _file("r4", "plan.docm", ext="docm"),
+    ])
+    config = FakeConfig({FLAG_KEY: {"version": 4, "skipped_disabled": []}})
+
+    _, _, kafka = await _run(graph, config=config)
+
+    assert sorted(kafka.ids()) == ["r1", "r2", "r3"] and graph.status("r4") == FTNS
+
+
 async def test_the_switch_off_skips_it_without_a_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FILE_TYPE_REQUEUE", "false")
     graph = FakeGraph([DRIVE], [_file("r1", "plan.docm", ext="docm")])

@@ -105,7 +105,7 @@ def _gate_inputs(record: Record, stored_mime: object) -> dict[str, Any]:
     if mime == "unknown" or not mime:
         mime = stored_mime or "unknown"
     return {
-        "extension": payload.get("extension", "unknown"),
+        "extension": payload.get("extension") or "unknown",  # an empty field is "unknown" to the handler, which then reads the name
         "mime": mime,
         "record_name": payload.get("recordName"),
         "is_code_file": getattr(record.record_type, "value", record.record_type) == RecordTypes.CODE_FILE.value,
@@ -123,7 +123,9 @@ def is_selected(
         return False, None
     name = inputs["record_name"]
     if only_extensions is not None:
-        extension = str(inputs["extension"] or "").lstrip(".").lower()
+        name_text = inputs["record_name"] if isinstance(inputs["record_name"], str) else ""
+        # The gate reads the name's extension; the stored field only stands in when the name has none.
+        extension = (name_text.rsplit(".", 1)[-1] if "." in name_text else str(inputs["extension"] or "").lstrip(".")).lower()
         if extension not in only_extensions:
             return False, None
     code_file_extension = (

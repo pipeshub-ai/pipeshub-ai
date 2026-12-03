@@ -267,6 +267,9 @@ def test_a_line_indented_past_a_window_keeps_its_indentation() -> None:
     assert windows[0][0] == 1
 
 
+_WHITESPACE_SCANS = ("strip", "lstrip", "rstrip", "isspace", "search", "match", "fullmatch", "findall")
+
+
 def test_a_long_line_is_scanned_for_text_once_however_many_windows_it_spans() -> None:
     import sys
 
@@ -277,7 +280,7 @@ def test_a_long_line_is_scanned_for_text_once_however_many_windows_it_spans() ->
 
     def count(frame, event, arg) -> None:
         nonlocal calls
-        if event == "c_call" and getattr(arg, "__name__", "") in ("strip", "lstrip", "rstrip"):
+        if event == "c_call" and getattr(arg, "__name__", "") in _WHITESPACE_SCANS:
             calls += 1
 
     sys.setprofile(count)
@@ -286,6 +289,6 @@ def test_a_long_line_is_scanned_for_text_once_however_many_windows_it_spans() ->
     finally:
         sys.setprofile(None)
     assert len(windows) > 50
-    # Three scans close a window, one scans a line: a scan per window of a long line would be over this.
+    # Three scans close a window, one scans a line: a scan per window of a long line (strip, isspace or a regex) is over this.
     assert calls <= 3 * len(windows) + len(text.split("\n")), calls
     assert "".join(w for _, w in windows) == text.rstrip("\n")

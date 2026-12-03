@@ -519,7 +519,16 @@ class EventProcessor:
             if not await self._reads_as_source_text_now(doc, _record_key(doc)):
                 # Another connector's file keeps its own reader: a copy labelled as a repository file's lines is not its copy.
                 known = parser_identity.known_identity(twin)
-                return not (known is not None and parser_identity.is_source_text_key(parser_identity.key_of(known)))
+                if known is not None:
+                    return not parser_identity.is_source_text_key(parser_identity.key_of(known))
+                # No label (none is written while identity writes are off): the graph type of a repository twin says how its copy
+                # was built. Any other twin was never read as lines, so nothing is read for it.
+                if not is_repository_connector(twin.get("connectorName")):
+                    return True
+                twin_key = parser_identity.graph_parser_key(
+                    twin, await self._files_document(_record_key(twin)), service=self._use_service_pipeline(),
+                )
+                return not parser_identity.is_source_text_key(twin_key)
             return parser_identity.twin_may_share(self._source_text_key(), twin, None)
         if parser_identity.run_path_decided():
             # This record's own file path decides its parser and the graph holds no path: the graph keys cannot say whether

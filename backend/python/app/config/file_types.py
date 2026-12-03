@@ -26,7 +26,11 @@ if TYPE_CHECKING:
 REGISTRY_VERSION: Final = 5
 # An extension an existing type gained after it was first indexable, with the version that did: the re-queue runs
 # again for it so a record the gate refused before is taken back, with no change to the type's own routing.
-EXTENSION_ADDED_IN: Final = {"markdown": 5}
+EXTENSION_ADDED_IN: Final = {
+    "markdown": 5,
+    # The line-based source types a repository reads as line spans: refused before, taken whole now.
+    **dict.fromkeys(("m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp"), 5),
+}
 TEXT_PLAIN_MIME: Final = "text/plain"
 LINE_SPAN_SERVICE_EXTENSION: Final = "code_lines"
 

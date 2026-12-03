@@ -171,7 +171,7 @@ async def test_another_connectors_json_twin_is_shared_as_before(monkeypatch: pyt
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("identity", "shares"), [("inproc:source_text@1", False), ("inproc:json@1", True), (None, True)])
+@pytest.mark.parametrize(("identity", "shares"), [("inproc:source_text@1", False), ("inproc:json@1", True), (None, False)])  # an unlabelled repository twin is judged by its type
 async def test_another_connectors_file_never_takes_a_repository_copy_built_as_lines_with_identity_writes_off(
     monkeypatch: pytest.MonkeyPatch, identity: str | None, shares: bool,
 ) -> None:
