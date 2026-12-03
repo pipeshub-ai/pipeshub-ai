@@ -1418,35 +1418,226 @@ class TestReindex:
 # ---- Include --------------------------------------------------------------------------------------------------------
 
 
+SUB = f"{DRIVE_ID}:y"
+INNER = f"{DRIVE_ID}:n"
+UNDER_SUB = {"y", "y1"}
+
+
+def with_inner(library: Library) -> None:
+    """Sub also holds y2.pdf and Inner/ (n) with n1.pdf."""
+    add_item(library, file("y2", "y2.pdf", "y"), "/Excluded/Sub")
+    add_item(library, folder("n", "Inner", "y"), "/Excluded/Sub")
+    add_item(library, file("n1", "n1.pdf", "n"), "/Excluded/Sub/Inner")
+
+
+async def included(connector: SharePointConnector, *values: str) -> None:
+    """Everything synced with no filter, then In on ``values`` applied by a full sync."""
+    await sync(connector)
+    set_filter(connector, *values, operator="in")
+    await sync(connector, full=True)
+
+
 class TestInclude:
-    async def test_a_stored_include_stops_the_sync_and_the_reindex_with_a_message(
-        self, connector: SharePointConnector, api: Any, db: Any,  # noqa: ANN401
-    ) -> None:
-        set_filter(connector, EXCLUDED, operator="in")
-        api.requests.clear()
+    def test_include_is_offered(self) -> None:
+        fields = SharePointConnector._connector_metadata["config"]["filters"]["sync"]["schema"]["fields"]
+        field = next(f for f in fields if f["name"] == "folder_ids")
 
-        with pytest.raises(FilterSettingsUnavailableError):
-            await sync(connector)
-        await asyncio.sleep(0)
-
-        assert db.records == {}
-        assert not [r for r in api.graph_calls() if "/users" in r.url.path or "/drives" in r.url.path]
-        stopped = sent(connector, "uses In")
-        assert len(stopped) == 1 and "Not in" in stopped[0]["message"]
-        with pytest.raises(FilterSettingsUnavailableError):
-            await connector.records_outside_sync_filters([], connector.sync_filters)
-        with pytest.raises(FilterSettingsUnavailableError):
-            await connector.reindex_records([_a_file_record()])
-
-    def test_sharepoint_offers_not_in_alone_and_the_include_guard_covers_it(self) -> None:
-        from tests.unit.connectors.core.registry.test_folder_id_include_guard import (
-            _scoped_connectors,
-            _why_not_exclude_only,
-        )
-
+        assert sorted(field["operators"]) == ["in", "not_in"]
+        assert "not available" not in field["description"]
         assert issubclass(SharePointConnector, FolderIdScoped)
-        assert SharePointConnector in _scoped_connectors()
-        assert _why_not_exclude_only(SharePointConnector) is None
+
+    async def test_a_first_sync_under_include_writes_the_chosen_folder_and_the_folders_above_it(
+        self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        set_filter(connector, SUB, operator="in")
+
+        await sync(connector)
+
+        # The library's root and Excluded are kept for their access; Excluded's own file and the rest are not.
+        assert stored(db) == {ROOT_RECORD, "x", "y", "y1"}
+        assert connector.config_service.values[MARK]["applied"] == connector.folder_scope(connector.sync_filters).key()
+        assert token(checkpoints) == "d1"
+        assert sent(connector, "were not found") == []
+
+    async def test_include_set_after_a_sync_removes_the_rest(
+        self, connector: SharePointConnector, db: Any,  # noqa: ANN401
+    ) -> None:
+        await included(connector, SUB)
+
+        assert stored(db) == {ROOT_RECORD, "x", "y", "y1"}
+        assert sent(connector, "was removed")
+
+    async def test_a_page_is_never_left_out(self, connector: SharePointConnector, api: Any, db: Any) -> None:  # noqa: ANN401
+        """Pages are in no folder: In names none that holds them, so they stay, as under Not in."""
+        api.on("GET", PAGES, page([{"id": "pg1", "name": "home.aspx", "title": "Home", "eTag": "pe1",
+                                    "webUrl": f"{SITE_URL}/SitePages/home.aspx", "createdDateTime": CREATED,
+                                    "lastModifiedDateTime": MODIFIED, "createdBy": {"user": {"displayName": "Ana"}}}]))
+
+        await included(connector, SUB)
+
+        assert stored(db) == {ROOT_RECORD, "x", "y", "y1", "pg1"}
+        assert isinstance(db.records["pg1"], SharePointPageRecord)
+
+    async def test_a_file_moved_into_the_chosen_folder_is_written_and_one_moved_out_is_removed(
+        self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        set_filter(connector, SUB, operator="in")
+        await sync(connector)
+        moved_in, moved_out = file("t1", "top.pdf", "y"), file("y1", "y1.pdf", "k")
+        add_item(library, moved_in, "/Excluded/Sub")
+        add_item(library, moved_out, "/Keep")
+        library.changes["d1"] = ([moved_in, moved_out], "d2")
+
+        await sync(connector)
+
+        assert stored(db) == {ROOT_RECORD, "x", "y", "t1"}
+        assert token(checkpoints) == "d2"
+
+    async def test_a_renamed_chosen_folder_stays_chosen(
+        self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        set_filter(connector, SUB, operator="in")
+        await sync(connector)
+        renamed = {**folder("y", "Specs", "x"), "eTag": "e-y2"}
+        add_item(library, renamed, "/Excluded")
+        library.changes["d1"] = ([renamed], "d2")
+
+        await sync(connector)
+
+        assert stored(db) == {ROOT_RECORD, "x", "y", "y1"} and db.records["y"].record_name == "Specs"
+        assert token(checkpoints) == "d2"
+
+    async def test_the_chosen_folder_moved_elsewhere_keeps_its_content(
+        self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        """Sub moves under Keep: Keep is above it now. It is in delta's changes only if it changed, so a full sync
+        writes it; the run of the move keeps Sub and what is in it."""
+        set_filter(connector, SUB, operator="in")
+        await sync(connector)
+        moved = folder("y", "Sub", "k")
+        add_item(library, moved, "/Keep")
+        library.changes["d1"] = ([moved], "d2")
+
+        await sync(connector)
+        assert UNDER_SUB <= stored(db) and "k1" not in stored(db)
+
+        await sync(connector, full=True)
+        assert stored(db) == {ROOT_RECORD, "k", "y", "y1"}
+
+    async def test_a_chosen_folder_deleted_holds_the_filter_and_tells_the_admin_once(
+        self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        set_filter(connector, SUB, operator="in")
+        await sync(connector)
+        library.serve("y", graph_error(404, "itemNotFound"))
+        library.items.pop("y")
+        library.items.pop("y1")
+        library.changes["d1"] = ([{**folder("y", "Sub", "x"), "deleted": {"state": "deleted"}},
+                                  {**file("y1", "y1.pdf", "y"), "deleted": {"state": "deleted"}}], "d2")
+
+        await sync(connector)
+        await sync(connector)
+
+        assert not UNDER_SUB & stored(db) and "x" in stored(db)
+        told = sent(connector, "were not found")
+        assert len(told) == 1 and "entry 1" in told[0]["message"]
+        assert connector.config_service.values[MARK] == {"applied": None}
+
+    async def test_nested_chosen_folders_keep_both(
+        self, connector: SharePointConnector, library: Library, db: Any,  # noqa: ANN401
+    ) -> None:
+        with_inner(library)
+
+        await included(connector, EXCLUDED, INNER)
+
+        assert stored(db) == {ROOT_RECORD, "x", "x1", "y", "y1", "y2", "n", "n1"}
+
+    async def test_a_folder_above_the_chosen_one_that_delta_reports_new_is_listed(
+        self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        """Not in Excluded, then In Sub, met by a run that reads only delta's changes. Excluded is reported (renamed)
+        and is new to the store: it is above Sub, so it is written, and listed, as delta does not report what is in
+        it. Sub and y1 were never synced and are written; x1 is not."""
+        set_filter(connector, EXCLUDED)
+        await sync(connector)
+        assert not UNDER_EXCLUDED & stored(db)
+        set_filter(connector, SUB, operator="in")
+        renamed = {**folder("x", "Excluded 2", children=2), "eTag": "e-x2"}
+        library.items["x"] = renamed
+        library.serve("x", read_of(renamed))
+        library.changes["d1"] = ([renamed], "d2")
+
+        await sync(connector)
+
+        assert {"x", "y", "y1"} <= stored(db) and "x1" not in stored(db)
+        assert token(checkpoints) == "d2"
+
+    async def test_a_folder_moved_out_of_a_chosen_one_keeps_only_the_path_to_the_chosen_folder_in_it(
+        self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        """A folder kept only for a chosen folder in it, moved out of a chosen one. In [Excluded, Inner], Inner inside Sub inside Excluded. Sub moves to the
+        root: delta reports Sub alone. Sub stays, as it holds Inner; y1 and y2 were in scope only through Excluded
+        and go in the same run, contents first."""
+        with_inner(library)
+        await included(connector, EXCLUDED, INNER)
+        moved = folder("y", "Sub")
+        add_item(library, moved, "")
+        library.changes["d1"] = ([moved], "d2")
+
+        await sync(connector)
+
+        assert stored(db) == {ROOT_RECORD, "x", "x1", "y", "n", "n1"}
+        assert db.records["y"].parent_external_record_id == ROOT_RECORD
+        assert token(checkpoints) == "d2"
+
+
+class TestIncludeHeld:
+    async def test_an_entry_not_found_removes_nothing_writes_nothing_new_outside_and_keeps_what_is_stored(
+        self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        library.serve("missing", graph_error(404, "itemNotFound"))
+        await sync(connector)
+        everything = stored(db)
+        set_filter(connector, SUB, f"{DRIVE_ID}:missing", operator="in")
+        await sync(connector, full=True)
+        assert stored(db) == everything and db.deleted == []
+        new_outside, new_inside = file("k2", "k2.pdf", "k"), file("y3", "y3.pdf", "y")
+        edited = file("k1", "keep-v2.pdf", "k", etag="e2")
+        add_item(library, new_outside, "/Keep")
+        add_item(library, new_inside, "/Excluded/Sub")
+        library.items["k1"] = edited
+        library.changes["d1"] = ([new_outside, new_inside, edited], "d2")
+
+        await sync(connector)
+
+        assert stored(db) == everything | {"y3"} and db.deleted == []
+        assert db.records["k1"].record_name == "keep-v2.pdf"
+        assert token(checkpoints) == "d2"
+        told = sent(connector, "were not found")
+        assert len(told) == 1 and "entry 2" in told[0]["message"]
+        assert MARK not in connector.config_service.values or connector.config_service.values[MARK] == {"applied": None}
+
+        set_filter(connector, SUB, operator="in")
+        await sync(connector, full=True)
+        assert stored(db) == {ROOT_RECORD, "x", "y", "y1", "y3"}
+
+
+class TestIncludeReindex:
+    @pytest.mark.parametrize("mode", MODES)
+    async def test_a_record_include_leaves_out_is_never_published(
+        self, connector: SharePointConnector, db: Any, mode: str,  # noqa: ANN401
+    ) -> None:
+        await sync(connector)
+        for record in db.records.values():
+            record.org_id, record.indexing_status = db.org_id, ProgressStatus.QUEUED.value
+        set_filter(connector, SUB, operator="in")
+        connector.config_service.values[MARK] = {"applied": connector.folder_scope(connector.sync_filters).key()}
+        connector.sync_filters = FilterCollection()
+
+        await run_reindex(connector, db, mode, ["k1", "t1", "y1"])
+
+        assert not {"k1", "t1"} & set(published(db))
+        assert "y1" in published(db) or mode == "folder"
 
 
 def _a_file_record() -> Any:  # noqa: ANN401
@@ -2315,3 +2506,273 @@ class TestMarkUnreadableWhileHeld:
         with pytest.raises(FilterSettingsUnavailableError):
             await sync(connector)
         assert len(db.record_batches) == batches
+
+
+KEEP = f"{DRIVE_ID}:k"
+# Every item of the library world, as stored with no filter.
+EVERYTHING = {ROOT_RECORD, "k", "k1", "x", "x1", "y", "y1", "t1"}
+
+
+class TestRootAndZero:
+    async def test_the_library_root_as_the_chosen_folder_keeps_everything(
+        self, connector: Any, library: Library, db: Any,  # noqa: ANN401
+    ) -> None:
+        await included(connector, f"{DRIVE_ID}:{ROOT}")
+        assert stored(db) == EVERYTHING
+        assert db.deleted == []
+        assert sent(connector, "were not found") == []
+
+    async def test_in_with_zero_values_is_no_filter(self, connector: Any, db: Any) -> None:  # noqa: ANN401
+        await sync(connector)
+        set_filter(connector, operator="in")
+        await sync(connector, full=True)
+        assert stored(db) == EVERYTHING and db.deleted == []
+
+
+class TestPagesUnderIn:
+    async def test_pages_stay_under_in(self, connector: Any, api: Any, db: Any) -> None:  # noqa: ANN401
+        """Pages are kept under In, as the field's description says."""
+        api.on("GET", PAGES, page([{"id": "pg1", "name": "home.aspx", "title": "Home", "eTag": "pe1",
+                                    "webUrl": f"{SITE_URL}/SitePages/home.aspx", "createdDateTime": CREATED,
+                                    "lastModifiedDateTime": MODIFIED, "createdBy": {"user": {"displayName": "Ana"}}}]))
+        await included(connector, SUB)
+        assert "pg1" in stored(db)
+
+
+class TestUnknownBecomesKnown:
+    async def test_an_unknown_value_that_becomes_a_folder_applies_and_removes_once(
+        self, connector: Any, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        library.serve("later", graph_error(404, "itemNotFound"))
+        await sync(connector)
+        set_filter(connector, SUB, f"{DRIVE_ID}:later", operator="in")
+        await sync(connector, full=True)
+        assert stored(db) == EVERYTHING and db.deleted == []
+        assert len(sent(connector, "were not found")) == 1
+
+        later = folder("later", "Later")
+        later_file = file("l1", "l1.pdf", "later")
+        add_item(library, later, "")
+        add_item(library, later_file, "/Later")
+        library.changes["d1"] = ([later, later_file], "d2")
+        await sync(connector)
+        await sync(connector)
+        deleted_once = list(db.deleted)
+        await sync(connector, full=True)
+        await sync(connector)
+
+        assert stored(db) == {ROOT_RECORD, "x", "y", "y1", "later", "l1"}
+        assert len(deleted_once) == len(set(deleted_once))
+        assert len(db.deleted) == len(set(db.deleted)), db.deleted
+        assert connector.config_service.values[MARK]["applied"] is not None
+
+
+class TestOperatorSwitch:
+    async def test_in_then_not_in_then_in(self, connector: Any, library: Library, db: Any) -> None:  # noqa: ANN401
+        await included(connector, SUB)
+        assert stored(db) == {ROOT_RECORD, "x", "y", "y1"}
+        set_filter(connector, SUB, operator="not_in")
+        await sync(connector, full=True)
+        assert stored(db) == EVERYTHING - UNDER_SUB
+        set_filter(connector, SUB, operator="in")
+        await sync(connector, full=True)
+        assert stored(db) == {ROOT_RECORD, "x", "y", "y1"}
+
+    async def test_values_added_then_removed(self, connector: Any, library: Library, db: Any) -> None:  # noqa: ANN401
+        await included(connector, SUB)
+        set_filter(connector, SUB, KEEP, operator="in")
+        await sync(connector, full=True)
+        assert stored(db) == {ROOT_RECORD, "x", "y", "y1", "k", "k1"}
+        set_filter(connector, KEEP, operator="in")
+        await sync(connector, full=True)
+        assert stored(db) == {ROOT_RECORD, "k", "k1"}
+
+
+class TestChosenFolderMoves:
+    @pytest.mark.xfail(strict=True, reason="a folder kept only above a chosen folder that moved away stays until a "
+                       "full sync: only that folder's record, with its own access; its other content was never stored")
+    async def test_old_parent_of_a_moved_chosen_folder_goes_without_a_full_sync(
+        self, connector: Any, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        """In [Sub]; Sub moves to the library root. Excluded (x) was kept only as the folder above Sub. Delta
+        reports Sub alone: x goes before the next full sync."""
+        set_filter(connector, SUB, operator="in")
+        await sync(connector)
+        moved = folder("y", "Sub")
+        add_item(library, moved, "")
+        library.changes["d1"] = ([moved], "d2")
+        await sync(connector)
+        await sync(connector)
+        assert stored(db) == {ROOT_RECORD, "y", "y1"}, sorted(stored(db))
+
+    @pytest.mark.xfail(strict=True, reason="the new folder above a moved chosen folder is written by the next "
+                       "full sync; until then the chosen folder hangs under a placeholder")
+    async def test_new_parent_of_a_moved_chosen_folder_is_written_without_a_full_sync(
+        self, connector: Any, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        set_filter(connector, SUB, operator="in")
+        await sync(connector)
+        moved = folder("y", "Sub", "k")
+        add_item(library, moved, "/Keep")
+        library.changes["d1"] = ([moved], "d2")
+        await sync(connector)
+        await sync(connector)
+        assert "k" in stored(db) and "k1" not in stored(db), sorted(stored(db))
+
+    async def test_chosen_folder_moved_under_another_chosen_folder(
+        self, connector: Any, library: Library, db: Any,  # noqa: ANN401
+    ) -> None:
+        await included(connector, SUB, KEEP)
+        moved = folder("y", "Sub", "k")
+        add_item(library, moved, "/Keep")
+        library.changes["d1"] = ([moved], "d2")
+        await sync(connector)
+        assert {"k", "k1", "y", "y1"} <= stored(db) and "x1" not in stored(db)
+        await sync(connector, full=True)
+        assert stored(db) == {ROOT_RECORD, "k", "k1", "y", "y1"}
+
+    async def test_nested_inner_moved_out_of_the_outer_chosen_folder(
+        self, connector: Any, library: Library, db: Any,  # noqa: ANN401
+    ) -> None:
+        with_inner(library)
+        await included(connector, EXCLUDED, INNER)
+        moved = folder("n", "Inner", "k")
+        add_item(library, moved, "/Keep")
+        library.changes["d1"] = ([moved], "d2")
+        await sync(connector)
+        assert {"n", "n1"} <= stored(db) and "k1" not in stored(db)
+        assert {"x", "x1", "y", "y1", "y2"} <= stored(db)
+
+    async def test_chosen_folder_deleted_then_restored(
+        self, connector: Any, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        set_filter(connector, SUB, operator="in")
+        await sync(connector)
+        sub, y1 = library.items["y"], library.items["y1"]
+        library.serve("y", graph_error(404, "itemNotFound"))
+        library.items.pop("y")
+        library.items.pop("y1")
+        library.changes["d1"] = ([{**folder("y", "Sub", "x"), "deleted": {"state": "deleted"}},
+                                  {**file("y1", "y1.pdf", "y"), "deleted": {"state": "deleted"}}], "d2")
+        await sync(connector)
+        assert not UNDER_SUB & stored(db)
+
+        add_item(library, sub, "/Excluded")
+        add_item(library, y1, "/Excluded/Sub")
+        library.changes["d2"] = ([sub, y1], "d3")
+        await sync(connector)
+        await sync(connector)
+        await sync(connector, full=True)
+
+        assert stored(db) == {ROOT_RECORD, "x", "y", "y1"}
+        assert connector.config_service.values[MARK]["applied"] is not None
+
+
+class TestReindexUnderIn:
+    @pytest.mark.parametrize("mode", MODES)
+    async def test_reindex_under_in_publishes_nothing_out_of_scope_including_the_folder_above(
+        self, connector: Any, db: Any, mode: str,  # noqa: ANN401
+    ) -> None:
+        await sync(connector)
+        for record in db.records.values():
+            record.org_id, record.indexing_status = db.org_id, ProgressStatus.QUEUED.value
+        set_filter(connector, SUB, operator="in")
+        connector.config_service.values[MARK] = {"applied": connector.folder_scope(connector.sync_filters).key()}
+        connector.sync_filters = FilterCollection()
+
+        await run_reindex(connector, db, mode, ["k1", "t1", "x1", "y1"])
+
+        assert not {"k1", "t1", "x1"} & set(published(db)), published(db)
+
+    @pytest.mark.parametrize("mode", MODES)
+    async def test_reindex_while_held_publishes_nothing_new_outside(
+        self, connector: Any, library: Library, db: Any, mode: str,  # noqa: ANN401
+    ) -> None:
+        library.serve("missing", graph_error(404, "itemNotFound"))
+        await sync(connector)
+        for record in db.records.values():
+            record.org_id, record.indexing_status = db.org_id, ProgressStatus.QUEUED.value
+        set_filter(connector, SUB, f"{DRIVE_ID}:missing", operator="in")
+        connector.sync_filters = FilterCollection()
+
+        await run_reindex(connector, db, mode, ["k1", "t1", "x1", "y1"])
+
+        # Held: nothing is removed; what may be outside is not published either (unsure).
+        assert not {"k1", "t1", "x1"} & set(published(db)), published(db)
+
+
+class TestChosenFolderInALibraryNotSynced:
+    """An In entry naming a folder of a library this connector does not sync is found (SharePoint reads it): the
+    filter applies, so what it leaves out goes, and the admin is told once which entry adds nothing and how much was
+    removed, never only that content was removed."""
+
+    @staticmethod
+    def other_library(api: Any) -> str:  # noqa: ANN401
+        other = "b!other-drive"
+        api.on("GET", f"/v1.0/drives/{other}/items/z", {
+            "id": "z", "name": "Elsewhere", "eTag": "e-z", "size": 0, "webUrl": f"{SITE_URL}/Other/Elsewhere",
+            "createdDateTime": CREATED, "lastModifiedDateTime": MODIFIED, "folder": {"childCount": 0},
+            "parentReference": {"driveId": other, "id": "other-root", "path": f"/drives/{other}/root:"},
+        })
+        api.on("GET", f"/v1.0/drives/{other}/items/other-root", {
+            "id": "other-root", "name": "root", "root": {}, "folder": {"childCount": 1},
+            "parentReference": {"driveId": other},
+        })
+        return f"{other}:z"
+
+    async def test_only_such_an_entry_removes_what_it_leaves_out_and_says_why(
+        self, connector: Any, api: Any, library: Library, db: Any,  # noqa: ANN401
+    ) -> None:
+        await included(connector, self.other_library(api))
+
+        assert stored(db) <= {ROOT_RECORD}
+        [told] = sent(connector, "libraries not synced")
+        assert "entry 1 (b!other-drive:z) is a folder of a library or site this connector does not sync" in told["message"]
+        assert f"{len(EVERYTHING) - len(stored(db))} item(s) synced before were removed" in told["message"]
+        assert sent(connector, "leaves out was removed") == []
+        assert sent(connector, "were not found") == []
+        assert connector.config_service.values[MARK]["applied"] is not None
+
+        await sync(connector)
+        await sync(connector, full=True)
+
+        assert len(sent(connector, "libraries not synced")) == 1
+
+    async def test_with_a_folder_of_a_synced_library_that_folder_is_kept(
+        self, connector: Any, api: Any, library: Library, db: Any,  # noqa: ANN401
+    ) -> None:
+        await included(connector, SUB, self.other_library(api))
+
+        assert stored(db) == {ROOT_RECORD, "x", "y", "y1"}
+        [told] = sent(connector, "libraries not synced")
+        assert "entry 2 (b!other-drive:z)" in told["message"] and "entry 1" not in told["message"]
+
+    async def test_removing_the_entry_and_adding_it_back_tells_again(
+        self, connector: Any, api: Any, library: Library, db: Any,  # noqa: ANN401
+    ) -> None:
+        other = self.other_library(api)
+        await included(connector, SUB, other)
+        set_filter(connector, SUB, operator="in")
+        await sync(connector, full=True)
+        set_filter(connector, SUB, other, operator="in")
+        await sync(connector, full=True)
+
+        assert len(sent(connector, "libraries not synced")) == 2
+
+    async def test_a_second_such_entry_added_later_is_told_on_its_own(
+        self, connector: Any, api: Any, library: Library, db: Any,  # noqa: ANN401
+    ) -> None:
+        other = self.other_library(api)
+        api.on("GET", "/v1.0/drives/b!other-drive/items/w", {
+            "id": "w", "name": "Further", "eTag": "e-w", "size": 0, "webUrl": f"{SITE_URL}/Other/Further",
+            "createdDateTime": CREATED, "lastModifiedDateTime": MODIFIED, "folder": {"childCount": 0},
+            "parentReference": {"driveId": "b!other-drive", "id": "other-root", "path": "/drives/b!other-drive/root:"},
+        })
+        await included(connector, SUB, other)
+        set_filter(connector, SUB, other, "b!other-drive:w", operator="in")
+        await sync(connector, full=True)
+        await sync(connector, full=True)
+
+        first, second = sent(connector, "libraries not synced")
+        assert "entry 2 (b!other-drive:z)" in first["message"]
+        assert "entry 3 (b!other-drive:w)" in second["message"] and "entry 2" not in second["message"]

@@ -98,6 +98,7 @@ from app.connectors.core.registry.folder_id_scope import (
     ScopeOutcome,
     ScopeRemoval,
     check_records,
+    forget_applied_scope,
     scope_applied,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
@@ -137,6 +138,7 @@ from app.connectors.sources.box.scope import (
     OWNER_FILTER,
     BoxScope,
     Check,
+    box_folder_id,
     owner_key,
     owner_keys,
     owner_view_place,
@@ -561,14 +563,15 @@ def get_mimetype_enum_for_box(entry_type: str, filename: str = None) -> MimeType
             filter_type=FilterType.LIST,
             category=FilterCategory.SYNC,
             description=(
-                "Box folder IDs or folder links to leave out, with everything in them (Not in). Open a folder in Box: "
-                "its ID is the number at the end of the link, app.box.com/folder/<ID>. A folder keeps its ID when it "
-                "is renamed or moved; a copy is a new folder with a new ID. Content already synced that the filter "
-                "leaves out is removed. Include by folder is not available yet; use the owner filter for company "
-                "content."
+                "Box folder IDs or folder links. In syncs only these folders, with everything in them; Not in leaves "
+                "them out, with everything in them. Open a folder in Box: its ID is the number at the end of the "
+                "link, app.box.com/folder/<ID>. A folder keeps its ID when it is renamed or moved; a copy is a new "
+                "folder with a new ID. Content already synced that the filter leaves out is removed. Under In, a "
+                "folder is found once the app can read it as its owner; until every folder is found, the filter "
+                "removes nothing. A folder whose owner the owner filter leaves out adds nothing."
             ),
             option_source_type=OptionSourceType.MANUAL,
-            allowed_operators=[FilterOperator.NOT_IN],
+            allowed_operators=[FilterOperator.IN, FilterOperator.NOT_IN],
         ))
         .add_filter_field(FilterField(
             name=SyncFilterKey.OWNER_IDS.value,
@@ -745,6 +748,12 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         self._governed = False
         self.sync_filters: FilterCollection = FilterCollection()
         self.indexing_filters: FilterCollection = FilterCollection()
+        # The chosen folders of the folder filter's In found this run, by folder ID: the Box id of their owner.
+        self._chosen_folder_owners: dict[str, str] = {}
+        # Chosen folders found this run whose owner the owner filter leaves out: they add nothing (by folder ID).
+        self._chosen_left_out: set[str] = set()
+        # Who owns a chosen folder that is not stored, by folder ID: learned by earlier runs and by this run's walk.
+        self._chosen_owner_hints: dict[str, str] = {}
         # Owners Box hides from their collaborators (inactive, not kept available): Box id to login, from the user list.
         self._hidden_owners: dict[str, str] = {}
         # This run's linked accounts that can sign in, by Box id: the owners a walk may act as.
@@ -1403,9 +1412,27 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             return kept
         if kept:
             self._saw(entry, place)
+            if check.outcome is ScopeOutcome.PASS_THROUGH and place is not None:
+                await self._note_moved_above_chosen(entry, place)
         else:
             await self._left_scope(entry, check, place)
         return kept
+
+    async def _note_moved_above_chosen(self, entry: dict, place: Ancestry) -> None:
+        """A folder the folder filter's In keeps only because it holds a chosen folder, met where it is not stored: what
+        it holds may have been in scope only through the folder it left, so it goes to the removal helper, which places
+        what is stored under it below it and removes what is out of scope now (``remove_records_found_outside``)."""
+        item_id = str(entry.get('id') or '')
+        if not item_id or item_id in self._candidates:
+            return
+        try:
+            stored = await self.data_entities_processor.get_record_by_external_id(self.connector_id, item_id)
+        except Exception as e:
+            error_class.log_failure(self.logger, "box.scope.lookup_failed", e, include_error_text=False)
+            self._read_complete = False
+            return
+        if stored is not None and (stored.parent_external_record_id or None) != (place.parents[0] if place.parents else None):
+            self._candidates.add(item_id)
 
     async def _listed_in_scope(self, entry: dict) -> bool:
         """For a listing outside a walk (the event path's regroup): False for an item the filters leave out by its own ID or by its
@@ -3102,7 +3129,141 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             self._owner_logins = dict(self._owner_state.logins)
             if not scope.owners.exclude and scope.owners.missing:
                 scope = scope.found_owner_keys(self._owner_state.found)
-        self._scope = scope
+        self._scope = await self._locate_chosen_folders(scope)
+
+    async def _locate_chosen_folders(self, scope: BoxScope) -> BoxScope:
+        """Under the folder filter's In: each chosen folder where its owner keeps it, so the folders above it are kept
+        (PASS_THROUGH). A chosen folder is read as its owner: the owner of its stored record, or, for one not stored
+        (its owner left out by the owner filter, say), the owner an earlier run learned (``_chosen_folder_place``).
+        One not found this run holds the filter: the walk reads through what it would leave out. Its applied mark is
+        forgotten first, so the whole pass runs once it is found and takes what was written meanwhile."""
+        self._chosen_folder_owners, self._chosen_left_out, self._chosen_owner_hints = {}, set(), {}
+        folders = scope.folders
+        if folders.exclude or folders.is_everything:
+            return scope
+        self._chosen_owner_hints = await self._read_chosen_owner_hints(folders.folder_ids)
+        found: dict[str, Ancestry | None] = {}
+        for folder_id in sorted(folders.folder_ids):
+            found[folder_id] = await self._chosen_folder_place(folder_id, scope)
+        scope = scope.locate_folders(found)
+        await self._save_chosen_owner_hints(folders.folder_ids)
+        if scope.folders.missing:
+            await forget_applied_scope(self.config_service, self.connector_id, filter_key=FOLDER_FILTER)
+        return scope
+
+    async def _apply_found_after_walk(self) -> BoxScope:
+        """After a full walk that held the folder filter: the chosen folders looked for again. When every one is found
+        now, the rest of the run (its whole pass among it) is under the located scope: the held walk wrote nothing new
+        outside the chosen folders and kept what is stored up to date, so the whole pass removes what is left; the
+        folders above the chosen ones found now are written first, as the walk did not write them. Otherwise the
+        filter stays held this run. The scope to tell the admin about: the folders still not found, not those found."""
+        if not self._scope.folders.missing:
+            return self._scope
+        located = await self._located_after_walk()
+        if not located.folders.missing:
+            self._scope = located
+            await self._write_folders_above_chosen()
+        return located
+
+    async def _located_after_walk(self) -> BoxScope:
+        """The run's scope with the chosen folders not found when it began looked for again, once its walk has read Box:
+        a folder the walk wrote is stored now, and one it met at a user's root has a known owner. While the owner filter
+        leaves owners out, a folder still not found is read as each of them: its owner's content is never walked."""
+        scope = self._scope
+        if not scope.folders.missing:
+            return scope
+        found: dict[str, Ancestry | None] = {
+            folder_id: Ancestry(folder_id, parents, True) for folder_id, parents in scope.folders.located
+        }
+        left_out = [str(u.get('id')) for u in self._listed_users
+                    if u.get('id') and scope.owner_check(u) is ScopeOutcome.SKIP] if not scope.owners.missing else []
+        for folder_id in sorted(scope.folders.missing):
+            found[folder_id] = await self._chosen_folder_place(folder_id, scope, also=left_out)
+        located = scope.locate_folders(found)
+        await self._save_chosen_owner_hints(scope.folders.folder_ids)
+        return located
+
+    def _note_chosen_met(self, entry: dict) -> None:
+        """A chosen folder not found met by the walk (at a user's root): its owner, to read it as next."""
+        item_id = str(entry.get('id') or '')
+        owner = str((entry.get('owned_by') or {}).get('id') or '')
+        if owner and entry.get('type') == 'folder' and item_id in self._scope.folders.missing:
+            self._chosen_owner_hints.setdefault(item_id, owner)
+
+    def _chosen_owners_path(self) -> str:
+        return f"/services/connectors/{self.connector_id}/box/folder_filter_owners"
+
+    async def _read_chosen_owner_hints(self, folder_ids: Iterable[str]) -> dict[str, str]:
+        try:
+            state = await self.config_service.get_config(
+                self._chosen_owners_path(), use_cache=False, keep_in_cache=False, raise_on_error=True,
+            )
+        except Exception as e:  # only a hint: a folder not stored is then not found this run, and the filter holds
+            error_class.log_failure(self.logger, "box.scope.chosen_owners_unread", e, include_error_text=False)
+            return {}
+        owners = state.get("owners") if isinstance(state, dict) else None
+        wanted = set(folder_ids)
+        return {str(k): str(v) for k, v in (owners or {}).items() if k in wanted and v} if isinstance(owners, dict) else {}
+
+    async def _save_chosen_owner_hints(self, folder_ids: Iterable[str]) -> None:
+        """Keep the owner of each chosen folder found, and of each one the walk met, for the runs after this one."""
+        wanted = set(folder_ids)
+        owners = {k: v for k, v in {**self._chosen_owner_hints, **self._chosen_folder_owners}.items() if k in wanted}
+        stored = await self._read_chosen_owner_hints(wanted)
+        if owners == stored:
+            return
+        try:
+            await self.config_service.set_config(self._chosen_owners_path(), {"owners": owners}, keep_in_cache=False)
+        except Exception as e:
+            error_class.log_failure(self.logger, "box.scope.chosen_owners_unsaved", e, include_error_text=False)
+
+    async def _chosen_folder_place(self, folder_id: str, scope: BoxScope, also: Sequence[str] = ()) -> Ancestry | None:
+        """A chosen folder's place, read as its owner: first the owner of its stored record, then the owner learned
+        for it, then ``also``. A read by someone else that names another owner is made again as that owner, whose
+        path holds every folder above it. None: not found (no such owner read it, or it is in the trash). A folder
+        whose owner the owner filter leaves out is found (``_chosen_left_out``): both filters narrow, so it adds
+        nothing, and the folder filter still applies to the rest."""
+        record = await self.data_entities_processor.get_record_by_external_id(
+            self.connector_id, folder_id, raise_on_error=True,
+        )
+        if self.data_source is None or (record is not None and record.mime_type != MimeTypes.FOLDER.value):
+            return None
+        queue = [record.external_record_group_id if record is not None else None,
+                 self._chosen_owner_hints.get(folder_id), *also]
+        tried: set[str] = set()
+        while queue:
+            owner = queue.pop(0)
+            if not owner or owner in tried or not self._may_act_as(owner):
+                continue
+            tried.add(owner)
+            response = await self.data_source.for_user(owner).folders_get_folder_by_id(folder_id, fields=ITEM_FIELDS)
+            if not response.success:
+                self.logger.info("box.scope.chosen_folder_unread", extra={"item_id": folder_id})
+                continue
+            entry = self._to_dict(response.data)
+            if entry.get('item_status') == 'trashed':
+                return None
+            actual = str((entry.get('owned_by') or {}).get('id') or '')
+            if actual != owner:
+                queue.insert(0, actual)
+                continue
+            self._chosen_owner_hints[folder_id] = owner
+            if scope.owner_check(entry.get('owned_by')) is not ScopeOutcome.SKIP:
+                self._chosen_folder_owners[folder_id] = owner
+            elif not scope.owners.missing:
+                # While the owner filter is held it removes nothing, so the admin hears of it only once it applies.
+                self._chosen_left_out.add(folder_id)
+            return owner_view_place(entry)
+        return None
+
+    async def _write_folders_above_chosen(self) -> None:
+        """The folders above each chosen folder found, written where they are not stored: access granted on them reaches
+        the chosen folder only through them. A chosen folder moved, or found only after a run that held the filter,
+        has such folders that no walk or event of this run would write. Each is read as the chosen folder's owner."""
+        for folder_id, owner in sorted(self._chosen_folder_owners.items()):
+            above = dict(self._scope.folders.located).get(folder_id)
+            if above and self._may_act_as(owner):
+                await self._ensure_parent_folders_exist(owner, list(above), ds=self.data_source.for_user(owner))
 
     def _find_chosen_owners(self) -> None:
         """Owners chosen under In are found in a complete user list (by ID or login); others in what a walk meets."""
@@ -3277,8 +3438,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 continue
             async with self._removing(filter_key):
                 placed = await self.folder_ancestry(records)
-                found = [(record, place) for record in records
-                         if (place := placed.get(record.id)) is not None and part.outcome(place) is ScopeOutcome.SKIP]
+                found = [(record, place) for record in records if (place := placed.get(record.id)) is not None
+                         and part.outcome(place) in (ScopeOutcome.SKIP, ScopeOutcome.PASS_THROUGH)]
                 if found:
                     results.append(await self.remove_records_found_outside(part, found))
         return results
@@ -3314,32 +3475,63 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                          "were removed from PipesHub."),
             )
 
-    def _not_found_entries(self) -> str:
-        """The owner filter's entries not found, by position in the saved filter (a value may be an email)."""
-        chosen = self.sync_filters.get(OWNER_FILTER) if self.sync_filters else None
+    def _entries(self, filter_key: str, wanted: Iterable[str]) -> str:
+        """A filter's entries among ``wanted``, by position in the saved filter (an owner value may be an email)."""
+        chosen = self.sync_filters.get(filter_key) if self.sync_filters else None
         values = chosen.as_list() if chosen is not None else []
-        missing = self._scope.owners.missing
-        positions = [str(n) for n, value in enumerate(values, start=1) if owner_key(value) in missing]
+        parse = box_folder_id if filter_key == FOLDER_FILTER else owner_key
+        wanted = set(wanted)
+        positions = [str(n) for n, value in enumerate(values, start=1) if parse(value) in wanted]
         return ("entry " if len(positions) == 1 else "entries ") + ", ".join(positions)
 
-    def _held_message(self) -> str:
-        return (f"Owners: {self._not_found_entries()} of the owner filter match no Box user and no owner of the content "
-                "synced. Until every owner it names is found, the owner filter removes nothing, content outside the "
-                "owners found is not newly synced but what was synced before is kept up to date, and some access "
-                "removed in Box may still show in PipesHub. Check the user IDs and logins in the owner filter.")
+    def _held_message(self, scope: BoxScope) -> str:
+        parts = []
+        if scope.owners.missing:
+            parts.append(
+                f"Owners: {self._entries(OWNER_FILTER, scope.owners.missing)} of the owner filter match no Box user and "
+                "no owner of the content synced. Until every owner it names is found, the owner filter removes nothing, "
+                "content outside the owners found is not newly synced but what was synced before is kept up to date, "
+                "and some access removed in Box may still show in PipesHub. Check the user IDs and logins in the owner "
+                "filter."
+            )
+        if scope.folders.missing:
+            parts.append(
+                f"Folders: {self._entries(FOLDER_FILTER, scope.folders.missing)} of the folder filter were not found. "
+                "A folder is found once the app can read it as its owner in Box. Until every folder it names is found, "
+                "the folder filter removes nothing, content outside the folders found is not newly synced but what was "
+                "synced before is kept up to date. Check the folder IDs and links in the folder filter."
+            )
+        return " ".join(parts)
 
-    async def _report_held(self, *, full: bool) -> None:
-        """While the owner filter is held: one notice for each set of owners not found, naming them by position, and on
-        a full sync the card's item. The card item is set by full syncs only, as the walk's own item is: a run that sets
-        any item replaces the card's list."""
-        missing = self._scope.owners.missing
+    def _left_out_message(self, left_out: Iterable[str]) -> str:
+        return (f"Folders: {self._entries(FOLDER_FILTER, left_out)} of the folder filter are owned by users the owner "
+                "filter leaves out, so nothing in them is synced. The folder filter still applies: content outside the "
+                "other folders it names is not synced, and what was synced before is removed. Change the owner filter "
+                "to sync these folders, or remove them from the folder filter.")
+
+    def _folders_told_path(self) -> str:
+        return f"/services/connectors/{self.connector_id}/box/folder_filter_not_found"
+
+    async def _report_held(self, *, full: bool, scope: BoxScope | None = None) -> None:
+        """While a filter is held: one notice for each set of owners or folders not found, naming them by position, and
+        on a full sync the card's item. The card item is set by full syncs only, as the walk's own item is: a run that
+        sets any item replaces the card's list. ``scope``: the one to report (a full run's, located again after its
+        walk); this run's by default. Chosen folders that add nothing, as the owner filter leaves their owners out, are
+        told once too."""
+        scope = scope or self._scope
         if full:
             replace_action_item(self, SCOPE_HELD_ITEM, ActionItem(
                 code=SCOPE_HELD_ITEM,
-                title="Some owners in the Box owner filter were not found",
-                message=self._held_message(),
-            ) if missing else None)
-        if self._scope.owners.is_everything or frozenset(missing) == self._owner_state.told:
+                title=("Some folders in the Box folder filter were not found" if not scope.owners.missing
+                       else "Some owners in the Box owner filter were not found"),
+                message=self._held_message(scope),
+            ) if scope.held else None)
+        await self._report_owners_held(scope)
+        await self._report_folders_held(scope)
+
+    async def _report_owners_held(self, scope: BoxScope) -> None:
+        missing = scope.owners.missing
+        if scope.owners.is_everything or frozenset(missing) == self._owner_state.told:
             return
         if missing:
             try:
@@ -3347,7 +3539,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                     type=NotificationType.CONNECTOR_WARNING,
                     severity=NotificationSeverity.WARNING,
                     title=f"{self.connector_instance_name or 'Box'}: owners in the owner filter were not found",
-                    message=self._held_message(),
+                    message=self._held_message(scope),
                 )
             except Exception as e:
                 # Told again on the next run.
@@ -3356,6 +3548,41 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         state = replace(self._owner_state, told=frozenset(missing))
         if await self._walk_state.save_owner_scope(state):
             self._owner_state = state
+
+    async def _report_folders_held(self, scope: BoxScope) -> None:
+        """The folders of the folder filter's In not found: told once, and again only when that set changes. Those
+        found whose owner the owner filter leaves out: each told once while it stays so."""
+        path = self._folders_told_path()
+        try:
+            state = await self.config_service.get_config(path, use_cache=False, keep_in_cache=False, raise_on_error=True)
+        except Exception as e:  # the notice waits for a run that can read what was told
+            error_class.log_failure(self.logger, "box.scope.held_notice_unread", e, include_error_text=False)
+            return
+        state = state if isinstance(state, dict) else {}
+        told, told_left_out = sorted(state.get("told") or []), sorted(state.get("left_out") or [])
+        now = sorted(scope.folders.missing)
+        left_out = sorted(self._chosen_left_out & set(scope.folders.folder_ids) - set(now))
+        if told == now and told_left_out == left_out:
+            return
+        name = self.connector_instance_name or 'Box'
+        notices = []
+        if now and told != now:
+            notices.append((f"{name}: folders in the folder filter were not found", self._held_message(scope)))
+        newly_left_out = sorted(set(left_out) - set(told_left_out))
+        if newly_left_out:
+            notices.append((f"{name}: folders in the folder filter add nothing", self._left_out_message(newly_left_out)))
+        for title, message in notices:
+            try:
+                await self.notify(
+                    type=NotificationType.CONNECTOR_WARNING,
+                    severity=NotificationSeverity.WARNING,
+                    title=title,
+                    message=message,
+                )
+            except Exception as e:
+                error_class.log_failure(self.logger, "box.scope.held_notice_failed", e, include_error_text=False)
+                return
+        await self.config_service.set_config(path, {"told": now, "left_out": left_out}, keep_in_cache=False)
 
     def folder_scope(self, sync_filters: FilterCollection | None) -> FolderIdScope:
         """Folder IDs as saved, or parsed from folder links (``scope.box_folder_id``)."""
@@ -3574,6 +3801,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             await self._sync_user_groups()
             if await self._stopped_by_refused_sign_in():
                 return
+            await self._write_folders_above_chosen()
 
             await self._withhold_hidden_content()
             if marks_loaded:
@@ -3625,9 +3853,10 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 checkpoint.swept = await self._sweep_unreached(users, walk, everyone, skip=reread | restored)
                 if await self._stopped_by_refused_sign_in():
                     return
+            reported = await self._apply_found_after_walk()
             await self._remove_out_of_scope(full_pass=True)
             await self._save_owner_state()
-            await self._report_held(full=True)
+            await self._report_held(full=True, scope=reported)
 
             self.logger.info("📦 [Full Sync] Replaying the share history...")
             await self._replay_share_history(reconciler, walk.reached)
@@ -4057,6 +4286,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             await self._sync_user_groups()
             if await self._stopped_by_refused_sign_in():
                 return
+            await self._write_folders_above_chosen()
 
         except Exception as e:
             # Without its text: a store's error can quote what it was given, emails among it.

@@ -169,7 +169,7 @@ class FolderPlaces:
             drive_id and external_id
         ):
             # Not a drive item (a page, a list): no folder of a library holds it.
-            return Ancestry(None, (), True)
+            return Ancestry(None, (), True, outside_folders=True)
         root_prefix = f"{drive_id}:root:"
         if external_id.startswith(root_prefix):
             root_id = external_id[len(root_prefix):]
