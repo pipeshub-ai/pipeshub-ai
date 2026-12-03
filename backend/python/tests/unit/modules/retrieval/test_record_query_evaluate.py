@@ -284,6 +284,17 @@ def test_with_no_role_asked_another_persons_role_does_not_rule_out_a_hit_in_reca
     assert evaluate_all(any_role, row).value is False
 
 
+@pytest.mark.parametrize("role,edge", [("recipient", "ADDRESSED_TO"), ("assignee", "ASSIGNED_TO"),
+                                       ("shared_with", "SHARED_WITH"), ("reviewer", "REVIEWED_BY")])
+def test_someone_else_in_a_role_that_holds_many_people_does_not_rule_out_a_hit_in_recall(role: str, edge: str) -> None:
+    row = _ticket("a", people=[{"role": edge, "id": "bob", "name": "Bob"}])
+    asked = q(where=[{"person": {"role": role, "ids": ["priya"]}}]).where
+    assert evaluate_all(asked, row, recall=True).value is None
+    assert evaluate_all(asked, row).value is False
+    found = q(where=[{"person": {"role": role, "ids": ["bob"]}}]).where
+    assert evaluate_all(found, row, recall=True).value is True
+
+
 class TestRoleCarriers:
     from app.modules.retrieval.record_query.evaluate import ROLE_CARRIERS
 
