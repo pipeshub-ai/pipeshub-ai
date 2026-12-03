@@ -38866,9 +38866,36 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The verification email was not sent because the mail (SMTP) server or the mail service
+            failed; when the SMTP server refused the login or could not be reached, the message says
+            which. The stored address is unchanged.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The mail service could not send the verification email for now: it could not read the
+            email settings, the mail (SMTP) server refused the message for now, or the connection to the
+            SMTP server was lost. After a lost connection the server may already have accepted the
+            message, so the email may still arrive; check the new inbox before asking again. The stored
+            address is unchanged. Retry later.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: The mail service did not answer in time; the verification email may still arrive.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            Internal server error.
+            Internal server error, including a verification email that could not be sent (the
+            stored address is unchanged).
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -39165,8 +39192,10 @@ paths:
 
         **Middleware chain:**
 
-        - `smtpConfigCheck` — verifies SMTP host/port/fromEmail are configured; throws `404` if
-          missing fields, `500` if config fetch fails.
+        - `smtpConfigCheck` — verifies email is set up: `400` with `reasonCode: smtp_not_configured`
+          when host, port or fromEmail is missing, `400` with `reasonCode: email_turned_off` when an
+          admin turned email off; a failed settings read is `502` (`503` with `Retry-After` while the
+          settings service is unavailable).
         - No admin check on the route: any member of the organization may invite.
           Members may invite only as `member` and without `groupIds`; inviting as `admin` or
           assigning groups needs an org admin, and a member asking for either gets `403`.
@@ -39184,8 +39213,9 @@ paths:
         background, so a `200` means "accepted for delivery", not "sent". Emails that
         ultimately cannot be delivered raise an admin notification. Set-password links are
         minted when the email is sent, so no reset token is stored in the broker. If queueing
-        fails for any email, the loop continues and the final response reflects that status
-        code.
+        fails for any email, the loop continues; the accounts stay created and the request
+        answers `500` in the usual error body. Sending the invite again re-invites the pending
+        accounts.
 
         Optional `role` (`admin` | `member`, default `member`) is applied to new invites and
         to restored/pending users when promoting to admin. Inviting as `admin` is rejected
@@ -39284,6 +39314,7 @@ paths:
             - An address that fails the handler's check (`Invalid emails are found`)
             - Organization is an individual account (`accountTypeCheck`)
             - Inviting as admin would exceed the organization limit of 5 admins
+            - Email is not set up (`reasonCode: smtp_not_configured`, "Email is not set up for this organization. An admin can set it up in Mail settings.") or an admin turned it off (`reasonCode: email_turned_off`) (`smtpConfigCheck`)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -39313,7 +39344,6 @@ paths:
           description: |
             Not found. Possible reasons:
 
-            - SMTP configuration missing host, port, or fromEmail (`smtpConfigCheck`)
             - Requester missing from the token context (controller)
             - Organization not found (`accountTypeCheck`)
           content:
@@ -39324,7 +39354,8 @@ paths:
           description: |
             Internal server error. Possible reasons:
 
-            - SMTP config fetch failed (`smtpConfigCheck`)
+            - The email settings answer could not be read (`smtpConfigCheck`)
+            - Queueing an invitation failed; the accounts were created
             - Auth methods fetch failed
             - User ID missing during invite processing
             - A `groupIds` entry that is not an ObjectId (the group update fails)
@@ -39334,8 +39365,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The email settings could not be read (`smtpConfigCheck`): the configuration service failed or
+            refused the server's own token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
+            The configuration service is unavailable while the email settings are read (`smtpConfigCheck`, with `Retry-After`).
+
             On a MongoDB without a replica set, where admin-role changes take turns: "Another administrator change
             for this organisation is in progress. Try again in a moment." No account was restored, created or
             promoted (the restore activity of removed addresses in the batch may already be recorded). Retry after the
@@ -39505,6 +39546,7 @@ paths:
             - `groupIds` is not JSON, or not a JSON array (`groupIds must be a JSON array of group ids, such as ["<id>"]`)
             - `groupIds` is a JSON array with an entry that is not an ObjectId (`groupIds must contain valid MongoDB ObjectIds`)
             - Individual account (`accountTypeCheck`)
+            - Email is not set up (`reasonCode: smtp_not_configured`, "Email is not set up for this organization. An admin can set it up in Mail settings.") or an admin turned it off (`reasonCode: email_turned_off`) (`smtpConfigCheck`)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -39534,9 +39576,23 @@ paths:
           description: |
             Not found. Possible reasons:
 
-            - SMTP configuration missing host, port, or fromEmail (`smtpConfigCheck`)
             - Requester missing from the token context (controller)
             - Organization not found (`accountTypeCheck`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The email settings could not be read (`smtpConfigCheck`): the configuration service failed or
+            refused the server's own token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The configuration service is unavailable while the email settings are read (`smtpConfigCheck`, with `Retry-After`). Nothing was imported.
           content:
             application/json:
               schema:
@@ -39561,8 +39617,10 @@ paths:
 
         **Middleware chain:**
 
-        - `smtpConfigCheck` — verifies SMTP is configured; throws `404` if fields missing,
-          `500` if config fetch fails.
+        - `smtpConfigCheck` — verifies email is set up: `400` with `reasonCode: smtp_not_configured`
+          when host, port or fromEmail is missing, `400` with `reasonCode: email_turned_off` when an
+          admin turned email off; a failed settings read is `502` (`503` with `Retry-After` while the
+          settings service is unavailable).
         - No admin check on the route: any member of the organization may resend an invite to a
           pending user in the same organization, as any member may invite.
         - `accountTypeCheck` — rejects individual account type; throws `400`.
@@ -39573,7 +39631,8 @@ paths:
         - Throws `404` if `req.user` is missing.
         - Throws `404` ("User not found") if the target user is not in the caller's organization.
         - Throws `400` if the user has already logged in (`hasLoggedIn: true`).
-        - Throws `500` if auth methods fetch or email sending fails.
+        - Throws `500` if auth methods fetch fails; a failed send answers `500`, or the mail
+          service's `502`, `503` or `504`.
 
         Returns `{ message: 'Invite sent successfully' }` on success.
       operationId: resendUserInvite
@@ -39610,6 +39669,7 @@ paths:
             - Invalid user ID format (Zod)
             - User has already logged in (`hasLoggedIn: true`)
             - Organization is an individual account (`accountTypeCheck`)
+            - Email is not set up (`reasonCode: smtp_not_configured`, "Email is not set up for this organization. An admin can set it up in Mail settings.") or an admin turned it off (`reasonCode: email_turned_off`) (`smtpConfigCheck`)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -39629,7 +39689,6 @@ paths:
           description: |
             Not found. Possible reasons:
 
-            - SMTP configuration missing fields (`smtpConfigCheck`)
             - Requester missing from the token context (controller)
             - The target user is not in the caller's organization ("User not found")
             - Organization not found (`accountTypeCheck`)
@@ -39650,7 +39709,7 @@ paths:
           description: |
             Internal server error. Possible reasons:
 
-            - SMTP config fetch failed
+            - The email settings answer could not be read (`smtpConfigCheck`)
             - Auth methods fetch failed
             - Email sending failed
 
@@ -39663,7 +39722,26 @@ paths:
           description: |
             The mail (SMTP) server rejected the configured username or password,
             or could not be reached. The message says which, so an admin can fix
-            the mail settings.
+            the mail settings. Also: the mail service failed, or the email settings
+            could not be read (`smtpConfigCheck`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            Retry later. Either the configuration service is unavailable while the email settings are
+            read (`smtpConfigCheck`, with `Retry-After`; nothing was sent), or the mail service could not
+            send the invitation for now: it could not read the email settings, the mail (SMTP) server
+            refused the message for now, or the connection to the SMTP server was lost. After a lost
+            connection the server may already have accepted the message, so the invitation may still
+            arrive.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: The mail service did not answer in time; the invitation may still arrive.
           content:
             application/json:
               schema:
@@ -98850,19 +98928,24 @@ paths:
         Checks run in this order:
         1. The JSON body is parsed before the route is reached. A body that does not parse
            answers `400` (`The request body is not valid JSON.`), whatever the token.
-        2. The stored SMTP configuration must have `host`, `port` and `fromEmail`, otherwise `400` —
-           this check runs before the token check, so it answers `400` to every caller.
-        3. The bearer token must be a scoped token with the `mail:send` scope, otherwise `401`.
-        4. The template is rendered and the message is handed to the SMTP server, with a
+        2. The bearer token must be a scoped token with the `mail:send` scope, otherwise `401`.
+        3. The stored SMTP configuration must have `host`, `port` and `fromEmail`, otherwise `400`
+           with `reasonCode: smtp_not_configured`. Email turned off by an admin is answered the same
+           here: the mail service reads a turned-off configuration as none. When the stored SMTP
+           settings cannot be read and this replica has no loaded copy, the answer is `503` instead
+           (the settings may well exist; retry later).
+        4. The stored SMTP settings are read again (`503` if that read fails; nothing was sent),
+           the template is rendered and the message is handed to the SMTP server, with a
            25 second deadline.
 
-        The body is not validated. Every failure of step 4 answers `500` with code
+        The body is not validated. A failure of step 4 on our side answers `500` with code
         `HTTP_INTERNAL_SERVER_ERROR` and the same generic message; the cause is only written to
         the server log. That includes caller mistakes that would normally be a `400`: an unknown
         or missing `emailTemplateType`, a missing `templateData`, `emailChangeNotice` data
         without `name`, `orgName` and `newEmail`, no usable recipient address, an attachment
-        that points at a local file or a URL. It also covers an SMTP server that refuses the
-        message, cannot be reached or misses the deadline.
+        that points at a local file or a URL. A failure of the SMTP server answers by what it did:
+        `502` when it refused the message or failed, `503` on a temporary refusal or a lost
+        connection, `504` when the deadline passed.
 
         The scope check is `scopes.includes('mail:send')`. When the token's `scopes` claim is a
         string instead of a list this is a substring test, so a token whose `scopes` string
@@ -98886,7 +98969,9 @@ paths:
                 $ref: '#/components/schemas/MailSendEmailResponse'
         '400':
           description: |
-            SMTP is not configured — the stored configuration lacks `host`, `port` or `fromEmail`
+            Email is not set up — the stored configuration lacks `host`, `port` or `fromEmail`, or an
+            admin turned email off (this route cannot tell the two apart) (`HTTP_BAD_REQUEST`,
+            `reasonCode: smtp_not_configured`, "Email is not set up for this organization. An admin can set it up in Mail settings.")
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -98895,12 +98980,6 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Missing token, a token not signed with the scoped-token secret (including user session tokens), an expired token, or a scoped token without the `mail:send` scope
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '404':
-          description: The mail service has no SMTP configuration loaded
           content:
             application/json:
               schema:
@@ -98915,8 +98994,8 @@ paths:
           description: |
             The email could not be rendered or sent (code `HTTP_INTERNAL_SERVER_ERROR`): an
             unknown or missing `emailTemplateType`, a missing `templateData`, incomplete
-            `emailChangeNotice` data, no usable recipient address, a refused attachment, or an
-            SMTP failure other than the two answered `502`.
+            `emailChangeNotice` data, no usable recipient address, a refused attachment, or our
+            own SMTP setup refused (our sender address).
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -98932,6 +99011,24 @@ paths:
               or sending paused after repeated failures (`The email wasn't sent because PipesHub couldn't
               reach the mail (SMTP) server. An admin can check the host and port in Workspace settings >
               Mail.`)
+            - it refused this message or a recipient, or failed (a generic message)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            Retry later. One of:
+            - the stored SMTP settings could not be read, before or during the send (nothing was sent)
+            - the SMTP server refused the message for now (a 4xx reply; nothing was sent)
+            - the connection to the SMTP server was lost; the server may already have accepted the
+              message, so it may still be delivered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: The SMTP server did not finish within the 25 second deadline; it may still deliver the message
           content:
             application/json:
               schema:
