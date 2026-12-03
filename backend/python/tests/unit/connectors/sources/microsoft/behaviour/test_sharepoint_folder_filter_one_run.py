@@ -14,6 +14,7 @@ from sharepoint_behaviour_fakes import DRIVE_ID
 from test_sharepoint_folder_filter_behaviour import (
     EXCLUDED,
     ROOT,
+    ROOT_RECORD,
     Library,
     add_item,
     file,
@@ -35,6 +36,8 @@ from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import httpx
 
     from app.connectors.sources.microsoft.sharepoint_online.connector import (
@@ -56,6 +59,23 @@ def answers_in_turn(api: Any, path: str, *answers: object) -> None:  # noqa: ANN
         return api._render(current, request)
 
     api.on("GET", path, answer)
+
+
+def fail_processing(connector: SharePointConnector, item_id: str) -> Callable[[], None]:
+    """Make processing the item fail, as a failed write of its change does; returns the undo."""
+    process = connector._process_drive_item
+
+    async def failing(item: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if item.id == item_id:
+            raise RuntimeError("write failed")
+        return await process(item, *args, **kwargs)
+
+    connector._process_drive_item = failing
+
+    def undo() -> None:
+        connector._process_drive_item = process
+
+    return undo
 
 
 class TestOneRun:
@@ -160,14 +180,7 @@ class TestOneRun:
         the store, is kept."""
         set_filter(connector, EXCLUDED)
         await sync(connector)
-        process = connector._process_drive_item
-
-        async def fail_k1(item: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-            if item.id == "k1":
-                raise RuntimeError("write failed")
-            return await process(item, *args, **kwargs)
-
-        connector._process_drive_item = fail_k1
+        fail_processing(connector, "k1")
         library.changes["d1"] = ([file("k1", "keep.pdf", ROOT, etag="e2")], "next-p2")
         library.changes["next-p2"] = ([folder("k", "Keep", "x")], "d2")
 
@@ -176,6 +189,85 @@ class TestOneRun:
 
         assert {"k", "k1"} <= stored(db)
         assert db.records["k1"].parent_external_record_id == "k", "neither written nor removed"
+
+    async def test_a_file_a_listing_could_not_write_is_kept_when_a_later_page_moves_its_old_folder_into_x(
+        self, connector: SharePointConnector, library: Library, db: Any,  # noqa: ANN401
+    ) -> None:
+        """Page 1: Sub moves out of x and is listed; keep.pdf, moved from Keep into Sub, is met there but its write
+        fails, so the store still has it under Keep. Page 2 moves Keep into x. keep.pdf is not removed with Keep, and
+        Keep, which still holds it in the store, is kept."""
+        set_filter(connector, EXCLUDED)
+        await sync(connector)
+        fail_processing(connector, "k1")
+        out = folder("y", "Sub", children=2)
+        add_item(library, out, "")
+        add_item(library, file("k1", "keep.pdf", "y", etag="e2"), "/Sub")
+        library.changes["d1"] = ([out], "next-p2")
+        library.changes["next-p2"] = ([folder("k", "Keep", "x")], "d2")
+
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await sync(connector)
+
+        assert library.listings("y") == 1
+        assert {"k", "k1"} <= stored(db)
+        assert db.records["k1"].parent_external_record_id == "k", "neither written nor removed"
+
+    async def test_a_folder_left_unwritten_by_a_failed_listing_is_kept_when_a_later_page_reports_its_old_folder_in_x(
+        self, connector: SharePointConnector, library: Library, db: Any,  # noqa: ANN401
+    ) -> None:
+        """A held run wrote Keep under x, with Inner (i1) still under it. Page 1 moves Inner out to the root; its
+        listing fails on i2, so Inner is left unwritten, still under Keep in the store. Page 2 reports Keep in x
+        again. Neither Inner nor what is under it is removed with Keep."""
+        await inner_and_held_files(connector, library, db)
+        heal(library)
+        fail_processing(connector, "i2")
+        out = folder("i", "Inner", children=2)
+        add_item(library, out, "")
+        library.changes["d4"] = ([out], "next-p2")
+        library.changes["next-p2"] = ([{**folder("k", "Keep", "x"), "eTag": "e-k-2"}], "d5")
+
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await sync(connector)
+
+        assert library.listings("i") == 1
+        assert {"i", "i1"} <= stored(db)
+        assert db.records["i"].parent_external_record_id == "k", "left unwritten"
+
+    async def test_a_file_whose_change_was_not_written_and_cannot_be_read_back_defers_the_runs_removals(
+        self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        """Page 1: keep.pdf moves out of Keep to the root, but its write fails, and so does the read of its stored
+        record, so it cannot be kept out of a removal. Page 2 moves Keep into x: no removal runs in this run, and the
+        token stays. The next run reads both pages again, writes keep.pdf at the root and then removes Keep."""
+        set_filter(connector, EXCLUDED)
+        await sync(connector)
+        restore = fail_processing(connector, "k1")
+        read = db.get_record_by_external_id
+
+        async def k1_unreadable(connector_id: str, external_id: str, **kwargs: Any) -> Any:  # noqa: ANN401
+            if external_id == "k1":
+                raise RuntimeError("store read failed")
+            return await read(connector_id, external_id, **kwargs)
+
+        db.get_record_by_external_id = k1_unreadable
+        library.changes["d1"] = ([file("k1", "keep.pdf", ROOT, etag="e2")], "next-p2")
+        library.changes["next-p2"] = ([folder("k", "Keep", "x")], "d2")
+
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await sync(connector)
+
+        assert {"k", "k1"} <= stored(db)
+        assert db.records["k1"].parent_external_record_id == "k", "neither written nor removed"
+        assert token(checkpoints) == "d1"
+
+        restore()
+        db.get_record_by_external_id = read
+        await sync(connector)
+
+        assert "k1" in stored(db)
+        assert db.records["k1"].parent_external_record_id == ROOT_RECORD
+        assert "k" not in stored(db)
+        assert token(checkpoints) == "d2"
 
     async def test_a_folder_a_held_run_wrote_under_x_is_listed_when_its_parent_comes_back_later_in_the_run(
         self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401

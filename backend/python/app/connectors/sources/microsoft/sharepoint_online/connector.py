@@ -353,7 +353,8 @@ class FolderNotPlaced(RuntimeError):
 
 @dataclass
 class _ListedBelow:
-    """What one library's run listed itself under folders it writes as new (``_list_below``)."""
+    """What one library's run listed itself under folders it writes as new (``_list_below``), and whether a change
+    it could not write leaves a record it cannot protect from removal."""
 
     # Processed by delta or a listing in this run, by external id: a listing does not write these again. Cleared with
     # ``folders`` by a found-outside removal, which may have taken them: a folder back in scope later in the run is
@@ -367,6 +368,10 @@ class _ListedBelow:
     # Listed in this run and left out by the folder filter, by external id. A listing still places these: a folder
     # reported back on a later page puts them in scope again, and delta does not report them again.
     left_out: set[str] = field(default_factory=set)
+    # A change was not written and the store could not say what it holds for that item, so the record cannot be kept
+    # out of a removal (_keep_unwritten): no found-outside removal runs for the rest of the library's run. The token
+    # stays, so the next run reads these changes again and removes then.
+    unprotected: bool = False
 
 
 @dataclass
@@ -1818,8 +1823,8 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 except Exception as item_error:
                     self._health.skipped(f"item {item.id} of library {drive_id}", item_error)
                     item_failed = True
-                    if filtered and getattr(item, 'deleted', None) is None and external_id not in found_outside:
-                        await self._keep_unwritten(external_id, found_outside)
+                    if filtered and getattr(item, 'deleted', None) is None:
+                        await self._keep_unwritten(external_id, found_outside, below)
                     continue
                 if record_update is None:
                     continue
@@ -1839,6 +1844,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                         # The folder is written only after what is under it: left unwritten, it is listed again by
                         # the next run, which reads this page again.
                         item_failed = True
+                        await self._keep_unwritten(external_id, found_outside, below)
                         continue
                     else:
                         # Stored before the folder: a run that stops between leaves it a stand-in, listed again.
@@ -1854,7 +1860,13 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 await asyncio.sleep(0)
 
             yield DRIVE_CHECKPOINT
-            if any(self._folder_scope.outcome(place) is ScopeOutcome.SKIP for _, place in found_outside.values()):
+            if below.unprotected and any(
+                self._folder_scope.outcome(place) is ScopeOutcome.SKIP for _, place in found_outside.values()
+            ):
+                item_failed = True
+                log_event(self.logger, "sharepoint.folder_filter.removal_deferred", level=logging.WARNING,
+                          drive_id=drive_id)
+            elif any(self._folder_scope.outcome(place) is ScopeOutcome.SKIP for _, place in found_outside.values()):
                 # The page's moves in scope are stored now, so a folder they left no longer holds them. The library's
                 # token goes first: delta does not report what a removal took again, so a removal cut short (a failed
                 # delete, a stop or a restart mid-way) followed by the folder moving back would leave it gone. The
@@ -2076,15 +2088,24 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 return
         await self.config_service.set_config(path, {"told": now}, keep_in_cache=False)
 
-    async def _keep_unwritten(self, external_id: str, found_outside: dict[str, tuple[Record, Ancestry]]) -> None:
-        """A listed item whose processing failed may still be stored under the folder it left: it goes in
-        ``found_outside`` as not placed, so no removal in this run takes it, or that folder, along with them."""
+    async def _keep_unwritten(
+        self, external_id: str, found_outside: dict[str, tuple[Record, Ancestry]], below: _ListedBelow,
+    ) -> None:
+        """For every listed item, from delta or a listing, whose change was not written in this run: it may still be
+        stored under the folder it left. Its stored record goes in ``found_outside`` as not placed, so no removal in
+        this run takes it, or a folder that still holds it, along with them. When that record cannot be read, no
+        removal runs for the rest of the library's run (``below.unprotected``)."""
+        entry = found_outside.get(external_id)
+        if entry is not None and self._folder_scope.outcome(entry[1]) is ScopeOutcome.UNKNOWN:
+            return
         try:
             stored = await self.data_entities_processor.get_record_by_external_id(
                 self.connector_id, external_id, raise_on_error=True
             )
         except Exception as e:
-            self.logger.warning(f"Could not read the stored record of {external_id}: {e}")
+            error_class.log_failure(self.logger, "sharepoint.unwritten_record_unread", e, level=logging.WARNING,
+                                    include_error_text=False, item_id=external_id)
+            below.unprotected = True
             return
         if stored is not None:
             found_outside[external_id] = (stored, Ancestry(None, complete=False))
@@ -2206,6 +2227,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                     except Exception as item_error:
                         self._health.skipped(f"item {child.id} of library {drive_id}", item_error)
                         listing.failed = True
+                        await self._keep_unwritten(external_id, found_outside, below)
                         continue
                     if getattr(child, 'package', None) is not None or (
                         getattr(child, 'folder', None) is not None and getattr(child.folder, 'child_count', None) != 0
