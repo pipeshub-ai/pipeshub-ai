@@ -96,4 +96,14 @@ export class MongoAgentCallRepository implements AgentCallRepository {
       return rest;
     });
   }
+
+  async deleteForUser(orgId: string, userId: string): Promise<number> {
+    if (!Types.ObjectId.isValid(orgId) || !Types.ObjectId.isValid(userId))
+      return 0;
+    const res = await AgentCallEvent.deleteMany({
+      orgId: { $eq: new Types.ObjectId(orgId) },
+      userId: { $eq: new Types.ObjectId(userId) },
+    });
+    return res.deletedCount;
+  }
 }

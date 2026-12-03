@@ -117,6 +117,13 @@ on:
       # Where real-graph tests live.
       - 'backend/python/tests/integration/*.py'
       - 'backend/python/tests/integration/graph_db/**'
+      # The cleanup contract (tests/cleanup_contract) and the cleanup code it reaches outside services/graph_db and vector_db.
+      - 'backend/python/tests/cleanup_contract/**'
+      - 'backend/python/app/connectors/services/trash_purge.py'
+      - 'backend/python/app/connectors/services/ungranted_records.py'
+      - 'backend/python/app/connectors/core/sync/full_sync_delete.py'
+      - 'backend/python/app/services/janitor/**'
+      - 'backend/python/app/services/principal_lifecycle/**'
       # Where every suite above finds its backend, and the contracts the
       # harness's graph suites share.
       - 'backend/python/tests/support/it_backends.py'

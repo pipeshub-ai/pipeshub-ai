@@ -17,6 +17,7 @@ import { Logger } from '../src/libs/services/logger.service';
 import * as telemetryModule from '../src/libs/services/telemetry/telemetry.service';
 import * as metricsRefreshModule from '../src/modules/user_management/services/metrics.refresh.service';
 import { KeyValueStoreService } from '../src/libs/services/keyValueStore.service';
+import * as dataEditionModule from '../src/libs/config/data-edition';
 import { OutboxDispatcher } from '../src/libs/services/outbox/outbox.dispatcher';
 import { MigrationService } from '../src/modules/configuration_manager/services/migration.service';
 import { NotificationService } from '../src/modules/notification/service/notification.service';
@@ -419,6 +420,7 @@ describe('Application', () => {
     sandbox.stub(Logger.prototype, 'error');
     sandbox.stub(Logger.prototype, 'warn');
     sandbox.stub(Logger.prototype, 'debug');
+    sandbox.stub(dataEditionModule, 'enforceDataEdition').resolves();
     // A started dispatcher polls the outbox every 2 s for the rest of the worker's life and would
     // claim the rows of a later real-Mongo test file in the same mocha worker.
     sandbox.stub(OutboxDispatcher.prototype, 'start');

@@ -202,7 +202,7 @@ class TestReach:
         p = _neo4j([{"key": "k", "records": 0, "inferred": True}])
         assert await p.get_organization_record_reach("t", ["k"]) == {"k": {"records": 0, "inferred": True}}
         query = p.client.execute_query.await_args.args[0]
-        assert "r.isDeleted IS NULL OR r.isDeleted = false" in query
+        assert "(r.isDeleted IS NULL OR r.isDeleted = false OR NOT r.isDeleted IN [true, false])" in query
         assert "EXISTS {" in query
 
 

@@ -60,6 +60,7 @@ from app.connectors.core.base.data_processor.record_links import mentions_in
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     to_stream_error,
@@ -203,6 +204,7 @@ from app.sources.external.common.atlassian import (
     atlassian_cloud_site_root,
 )
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils.api_call import ApiCallError
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response
@@ -937,6 +939,8 @@ class JiraConnector(BaseConnector):
     def _notification_title(self, event: str) -> str:
         """Title like '{instance or Jira} connector {event}' for multi-instance clarity."""
         return f"{self.connector_instance_name or 'Jira'} connector {event}"
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that kept stored groups, roles, a lead, a project or its issues after a
@@ -1718,8 +1722,9 @@ class JiraConnector(BaseConnector):
             )
 
             if not response or response.status != HttpStatusCode.OK.value:
-                raise RuntimeError(
-                    f"Failed to fetch projects: HTTP {response.status if response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch projects: HTTP {response.status if response else 'No response'}",
+                    status_code=response.status if response else None,
                 )
 
             response_data = self._safe_json_parse(response, "project search")
@@ -1751,7 +1756,7 @@ class JiraConnector(BaseConnector):
             )
         except Exception as e:
             self.logger.error(f"❌ Error fetching projects: {e}")
-            raise RuntimeError(f"Failed to fetch project options: {str(e)}")
+            raise
 
     # ============================================================================
     # Sync Points & Checkpoints
@@ -8318,12 +8323,11 @@ class JiraConnector(BaseConnector):
             datasource = await self._get_fresh_datasource()
             response = await datasource.get_current_user()
             if response.status != HttpStatusCode.OK.value:
-                self.logger.error(
-                    "❌ Connection test failed: /myself returned %s", response.status
-                )
-                return False
+                raise ApiCallError(f"/myself returned {response.status}", status_code=response.status)
             return True
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"❌ Connection test failed: {e}")
             return False
 

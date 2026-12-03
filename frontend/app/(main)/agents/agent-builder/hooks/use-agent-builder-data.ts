@@ -1,6 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { isProcessedError } from '@/lib/api/api-error';
+import { asSentence, describeFailure } from '@/lib/api/error-description';
+import { i18n } from '@/lib/i18n';
 import {
   AgentsApi,
   buildToolsCatalogFromToolsets,
@@ -350,7 +353,9 @@ export function useAgentBuilderData(editingAgentKey: string | null) {
       } catch (e) {
         if (!cancelled) {
           console.error(e);
-          setError('Failed to load builder resources');
+          const failed = i18n.t('agentBuilder.resourcesLoadFailed');
+          const reason = isProcessedError(e) ? describeFailure(e) : '';
+          setError(reason ? `${asSentence(failed)} ${reason}` : failed);
         }
       } finally {
         if (!cancelled) {

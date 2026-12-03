@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.core.org_context import MissingOrgContext, SystemContextNotAllowed
-from app.services.graph_db.conditions import Cond
+from app.services.graph_db.conditions import Cond, EdgeSpec
 from app.services.graph_db.postgres.base import (
     TransactionClosed,
     TransactionOrgMismatch,
@@ -170,6 +170,11 @@ CALLS = [
     ("check_collection_has_document", ("things", "k"), {}),
     ("check_edge_exists", ("x", "y", "belongsTo"), {}),
     ("update_edge", ("things/x", "things/y", {"v": 1}, "belongsTo"), {}),
+    ("update_nodes_if", ("things", {"k": {"v": 1}}, [Cond("v", "is_null")]), {}),
+    ("delete_nodes_if", ("things", ["k"]), {}),
+    ("keys_with_edges", ("things", ["k"]), {}),
+    ("edge_neighbors", ("things", ["k"]), {"match": EdgeSpec()}),
+    ("list_node_collections", (), {}),
 ]
 
 

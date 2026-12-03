@@ -1,3 +1,6 @@
+import os
+from collections.abc import Mapping
+
 from app.config.constants.arangodb import (
     AccessLimit,
     AccessRule,
@@ -9,6 +12,16 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.models.entities import RecordGroupType, RecordType
+
+
+def arango_graph_store(env: Mapping[str, str] | None = None) -> bool:
+    """Whether the graph store is ArangoDB (``DATA_STORE``, which defaults to it). A start of an older release there
+    re-applies its strict schemas to every collection but records and apps (those are generation-guarded), and ArangoDB
+    then refuses every later write to a document carrying a field the older schema lacks. So a field new to another
+    collection is not written on ArangoDB until the release that allows it is the oldest one a deployment can roll
+    back to."""
+    return (os.environ if env is None else env).get("DATA_STORE", "arangodb").strip().lower() == "arangodb"
+
 
 # One list for every status field: the three used to drift apart, and a status
 # a writer can produce but a schema rejects fails the write at runtime.
@@ -96,6 +109,9 @@ user_schema = {
             # survive one. Absent means not disabled, so a node that predates
             # this field, or a person, reads as usable.
             "isDisabled": {"type": "boolean"},
+            # Written only by a connector's user upsert, cleared when a person's account takes the node: the orphan sweep removes
+            # an inactive node with this mark once nothing but its org links it.
+            "connectorStub": {"type": "boolean"},
             # The user's default knowledge base. Claimed here, in one conditional write, before the knowledge base is
             # written, so two writers of one user's default agree on its key and a key is never used twice.
             "defaultKnowledgeBaseId": {"type": "string"},
@@ -203,6 +219,11 @@ app_schema = {
             "isAuthenticated": {"type": "boolean", "default": False},
             "pendingFullSync": {"type": "boolean", "default": False},
             "pendingResync": {"type": ["boolean", "null"]},
+            # When a filter save narrowed the sync scope, changed the indexing filters, and when a full sync last deleted
+            # what it no longer saw (app.connectors.core.sync.full_sync_delete).
+            "scopeChangedAt": {"type": ["number", "null"]},
+            "indexingFiltersChangedAt": {"type": ["number", "null"]},
+            "lastFullSyncDeleteAt": {"type": ["number", "null"]},
             # app.connectors.core.sync.sync_runner: when the last run started and ended, and how.
             "lastSyncStartedAtTimestamp": {"type": ["number", "null"]},
             "lastSyncFinishedAtTimestamp": {"type": ["number", "null"]},
@@ -325,7 +346,7 @@ app_schema = {
 
 # Raised by one with every change to ``app_schema``; applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 2
+APP_SCHEMA_GENERATION = 3
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -384,6 +405,8 @@ record_schema = {
             "deleteBatchId": {"type": ["string", "null"]},
             "purgeAttempts": {"type": ["number", "null"]},
             "purgeLastError": {"type": ["string", "null"]},
+            # When the last purge failed (ms); a stuck record gets its attempts back some days after it.
+            "purgeLastFailedAt": {"type": ["number", "null"]},
             # The source id a trashed record gave up when a live record moved onto it.
             "trashedExternalRecordId": {"type": ["string", "null"]},
             # When a restore brought the record back; see RESTORED_AT_FIELD.
@@ -553,7 +576,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 9
+RECORD_SCHEMA_GENERATION = 10
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 
@@ -1460,6 +1483,7 @@ agent_schema = {
             # their creator. See _enrich_user_info_for_service_account_agent_chat.
             "serviceAccountUserId": {"type": ["string", "null"]},
             "sendUserContext": {"type": "boolean", "default": True},
+            "orgId": {"type": "string"},
             "createdBy": {"type": "string"},
             "updatedBy": {"type": ["string", "null"]},
             "createdAtTimestamp": {"type": "number"},
@@ -1467,7 +1491,6 @@ agent_schema = {
             "deletedAtTimestamp": {"type": "number"},
             "deletedByUserId": {"type": ["string", "null"]},
             "isDeleted": {"type": "boolean", "default": False},
-            "orgId": {"type": "string"},
             # Optional and unset by default; only written when passed in AgentService._create_once extra_fields.
             "handle": {"type": "string", "pattern": "^[a-z0-9-]{2,40}$"},
             "createdVia": {"type": "string", "enum": ["ui", "chat"]},
@@ -1858,6 +1881,7 @@ knowledge_schema = {
         "type": "object",
         "properties": {
             "_key": {"type": "string"},
+            "orgId": {"type": "string"},
             "connectorId": {"type": "string"},
             "filters": {"type": "string"},  # Stringified JSON: '{"recordGroups":[],"records":[],...}'
             "createdBy": {"type": "string"},
@@ -1879,6 +1903,7 @@ toolset_schema = {
         "type": "object",
         "properties": {
             "_key": {"type": "string"},
+            "orgId": {"type": "string"},
             "name": {"type": "string"},  # Normalized name (e.g., "slack")
             "displayName": {"type": "string"},
             "type": {"type": "string"},  # "app", "utility", etc
@@ -1903,6 +1928,7 @@ tool_schema = {
         "type": "object",
         "properties": {
             "_key": {"type": "string"},
+            "orgId": {"type": "string"},
             "name": {"type": "string"},  # e.g., "send_message"
             "fullName": {"type": "string"},  # e.g., "slack.send_message" (for registry lookup)
             "toolsetName": {"type": "string"},  # e.g., "slack"
@@ -1927,6 +1953,7 @@ mcp_server_schema = {
         "type": "object",
         "properties": {
             "_key": {"type": "string"},
+            "orgId": {"type": "string"},
             "name": {"type": "string"},  # Instance display name, snapshotted at attach time
             "displayName": {"type": "string"},
             "typeId": {"type": ["string", "null"]},  # Catalog type id, null for custom servers

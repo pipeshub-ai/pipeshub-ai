@@ -30,6 +30,13 @@ CONNECTOR_PATH = "/services/connectors/c1/config"
 TOOLSET_PATH = "/services/toolsets/inst-1/user-1"
 
 
+
+def _live_graph() -> MagicMock:
+    """A graph that finds the connector live: a refresh does not store into a deleted or deleting one."""
+    graph = MagicMock()
+    graph.get_document = AsyncMock(return_value={"_key": "c1"})
+    return graph
+
 class _SharedConfig:
     """The ConfigurationService calls the refreshers make, on a dict every process sees."""
 
@@ -148,7 +155,7 @@ async def _refresh_connector(world: _World, _index: int) -> str:
     )
 
     _Provider.world = world
-    service = TokenRefreshService(world.config(), MagicMock())
+    service = TokenRefreshService(world.config(), _live_graph())
     with patch.object(TokenRefreshService, "_build_complete_oauth_config", AsyncMock(return_value={})), \
          patch.object(token_refresh_service, "carry_oauth_url_settings"), \
          patch.object(token_refresh_service, "pin_oauth_urls"), \
@@ -258,7 +265,8 @@ class TestNotionConnection:
         path = connection_path("c1", "u1")
         stored = UserConnection(user_id="u1", email="u@example.com", token="at-0", source_user_id="n1",
                                 source_email="u@example.com", connected_at=5, refresh_token="rt-1", method="oauth")
-        world = _World(manager, {path: stored.to_dict()})
+        # A live connector: a connection saved under a connector whose config is gone is undone.
+        world = _World(manager, {path: stored.to_dict(), "/services/connectors/c1/config": {"auth": {}}})
         _race(world, _refresh_notion)
 
         assert list(world.calls) == ["rt-1"]
@@ -332,7 +340,7 @@ class TestStalledTokenRequest:
                 TokenRefreshService,
             )
 
-            service = TokenRefreshService(world.config(), MagicMock())
+            service = TokenRefreshService(world.config(), _live_graph())
             with patch.object(TokenRefreshService, "_build_complete_oauth_config", AsyncMock(return_value={})), \
                  patch.object(token_refresh_service, "carry_oauth_url_settings"), \
                  patch.object(token_refresh_service, "pin_oauth_urls"), \

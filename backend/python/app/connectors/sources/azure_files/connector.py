@@ -49,6 +49,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     to_stream_error,
@@ -613,6 +614,8 @@ class AzureFilesConnector(BaseConnector):
             )
         except Exception as e:
             self.logger.warning(f"Could not send the notification \"{title}\": {e}")
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A run that could not read a share, a folder or an item did not see all of the
@@ -1754,6 +1757,8 @@ class AzureFilesConnector(BaseConnector):
         try:
             problem = await self._access_problem()
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Azure Files connection test failed: {e}", exc_info=True)
             return False
         if problem is None:

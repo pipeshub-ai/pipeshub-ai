@@ -1019,7 +1019,7 @@ async def test_point_reads_return_the_trash_with_its_state(world: _World) -> Non
 
 
 async def test_connector_delete_collects_the_trash(world: _World) -> None:
-    got = await world.graph._collect_connector_entities(world.connector_id)
+    got = await world.graph.collect_connector_entities(world.connector_id)
     keys = set(got["record_keys"])
     assert world.ids["trashed"] in keys and world.ids["live"] in keys
 
