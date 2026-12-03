@@ -15,6 +15,10 @@ shift
 LANGS=("$@")
 [ ${#LANGS[@]} -gt 0 ] || LANGS=(typescript python go)
 
+# A failed lookup must leave no list behind: an earlier run's file would let the
+# checkout and the report go on with its older tags.
+rm -f "$OUT"
+
 latest_tag() {
   local repo=$1 attempt
   for attempt in 1 2 3; do
