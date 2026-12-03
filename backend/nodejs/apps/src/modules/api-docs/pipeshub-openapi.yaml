@@ -34523,7 +34523,8 @@ paths:
             a `client_credentials` request without `client_secret` ("client_secret is required").
             Also, for a metadata document client that declares `private_key_jwt`, a missing, expired,
             replayed or wrongly signed `client_assertion`, one whose `iss`, `sub` or `aud` is wrong,
-            or one whose `sub` is not the `client_id` sent.
+            or one whose `sub` is not the `client_id` sent. Also any client whose `client_id` is a
+            metadata document URL while `PIPESHUB_ENABLE_CIMD=false`.
             When the client sent its credentials in the Basic header, the answer carries
             `WWW-Authenticate: Basic realm="pipeshub"` (RFC 6749 Section 5.2).
           headers:
@@ -34560,7 +34561,8 @@ paths:
             Also when a metadata document client's host could not answer for now (unreachable, timed out,
             or it answered 408, 429 or 5xx) when PipesHub fetched the client's document or `jwks_uri` to
             authenticate it, or when PipesHub's shared cache could not record the `client_assertion` as
-            used. The client was not refused: keep the code or refresh token and retry. The
+            used. The client was not refused: keep the code or refresh token, and retry with a newly
+            signed `client_assertion` (a new `jti`): the one sent may already be recorded as used. The
             `error_description` is then "The authorization server could not complete the request".
 
             Any other failure on PipesHub's side is the `500`.

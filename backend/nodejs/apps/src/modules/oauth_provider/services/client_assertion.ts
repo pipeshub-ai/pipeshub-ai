@@ -39,6 +39,8 @@ interface CachedJwks {
   fetchedAt: number;
 }
 const jwksCache = new Map<string, CachedJwks>();
+// A fetch under way, by jwks_uri: requests that need the same key set at once share it.
+const jwksInFlight = new Map<string, Promise<CachedJwks>>();
 
 // Assertion ids already spent, by client, until they expire, in this process: a cheap first check,
 // and the only one when no shared store is set.
@@ -69,6 +71,7 @@ export function useClientAssertionReplayStore(
 /** Tests start each case from empty caches and no shared store. */
 export function resetClientAssertionState(): void {
   jwksCache.clear();
+  jwksInFlight.clear();
   seenAssertions.clear();
   seenCount = 0;
   nextSweepS = 0;
@@ -78,8 +81,19 @@ export function resetClientAssertionState(): void {
 /** The client a `client_assertion` names, read without verifying it, to find the client when the request carries no `client_id`. */
 export function clientIdOfAssertion(assertion: unknown): string | undefined {
   if (typeof assertion !== 'string') return undefined;
-  const payload = jwt.decode(assertion, { json: true });
-  return typeof payload?.sub === 'string' ? payload.sub : undefined;
+  const payload = decodeAssertion(assertion)?.payload;
+  return typeof payload === 'object' && typeof payload.sub === 'string'
+    ? payload.sub
+    : undefined;
+}
+
+/** The assertion's parts, unverified; null when it is not a JWT. A payload that is not JSON makes the decoder throw. */
+function decodeAssertion(assertion: string): jwt.Jwt | null {
+  try {
+    return jwt.decode(assertion, { complete: true });
+  } catch {
+    return null;
+  }
 }
 
 export interface ClientAssertionRequest {
@@ -109,7 +123,7 @@ export async function verifyClientAssertion(
       'client_assertion is required for this client',
     );
   }
-  const decoded = jwt.decode(assertion, { complete: true });
+  const decoded = decodeAssertion(assertion);
   if (!decoded || typeof decoded.payload === 'string') {
     throw new InvalidClientError('client_assertion is not a JWT');
   }
@@ -166,19 +180,35 @@ export async function verifyClientAssertion(
   if (typeof payload.jti !== 'string' || payload.jti === '') {
     throw new InvalidClientError('client_assertion must have a jti');
   }
+  // jwt.verify refuses an assertion from exp + CLOCK_TOLERANCE_S on, so it is kept until then.
   const untilS = payload.exp + CLOCK_TOLERANCE_S;
-  spendLocally(doc.client_id, payload.jti, untilS, nowS);
-  await spendShared(doc.client_id, payload.jti, untilS - nowS);
+  const { client_id: clientId } = doc;
+  const store = sharedReplayStore;
+  refuseIfSpentLocally(clientId, payload.jti, nowS);
+  if (store === undefined) {
+    // Recorded before anything is awaited, so a concurrent request with the same id sees it.
+    recordSpentLocally(clientId, payload.jti, untilS);
+    return;
+  }
+  // The shared store decides, atomically, also between requests in this process; the id is recorded
+  // here only once it has, so a store failure (503) leaves the assertion usable on a retry.
+  const writeStarted = Date.now();
+  await spendShared(store, clientId, payload.jti, untilS - nowS);
+  recordSpentLocally(clientId, payload.jti, untilS);
+  // The write can take up to its timeout: an assertion that expired meanwhile is refused, as
+  // jwt.verify would refuse it now.
+  if ((checkedAt + (Date.now() - writeStarted)) / 1000 >= untilS) {
+    throw new InvalidClientError('client_assertion is not valid: jwt expired');
+  }
 }
 
 /** Records the id in the shared store, atomically: of two replicas given the same assertion, one wins. */
 async function spendShared(
+  store: ICacheService,
   clientId: string,
   jti: string,
   ttlS: number,
 ): Promise<void> {
-  const store = sharedReplayStore;
-  if (store === undefined) return;
   // Hashed: a client id is a URL and a jti any string; the key needs neither's length or characters.
   const key = createHash('sha256').update(`${clientId}\n${jti}`).digest('hex');
   let saved: boolean;
@@ -186,7 +216,8 @@ async function spendShared(
     saved = await withTimeout(
       store.setIfAbsent(key, 1, {
         namespace: REPLAY_STORE_NAMESPACE,
-        ttl: Math.max(1, ttlS),
+        // Whole seconds (Redis SET EX takes an integer), rounded up so the id is never kept too briefly.
+        ttl: Math.max(1, Math.ceil(ttlS)),
       }),
       REPLAY_STORE_TIMEOUT_MS,
     );
@@ -200,19 +231,18 @@ async function spendShared(
   }
 }
 
-function spendLocally(
+/** Refuses an id this process has seen spent, or one more id from a client at its share or a full cache. */
+function refuseIfSpentLocally(
   clientId: string,
   jti: string,
-  untilS: number,
   nowS: number,
 ): void {
   if (nowS >= nextSweepS) {
     for (const [id, seen] of seenAssertions) forgetExpired(id, seen, nowS);
     nextSweepS = nowS + SWEEP_INTERVAL_S;
   }
-  let seen = seenAssertions.get(clientId);
+  const seen = seenAssertions.get(clientId);
   if (seen !== undefined) forgetExpired(clientId, seen, nowS);
-  if (seen?.size === 0) seen = undefined;
   if (seen?.has(jti)) {
     throw new InvalidClientError('client_assertion has already been used');
   }
@@ -225,12 +255,20 @@ function spendLocally(
       'Too many client assertions; try again shortly',
     );
   }
+}
+
+function recordSpentLocally(
+  clientId: string,
+  jti: string,
+  untilS: number,
+): void {
+  let seen = seenAssertions.get(clientId);
   if (seen === undefined) {
     seen = new Map();
     seenAssertions.set(clientId, seen);
   }
+  if (!seen.has(jti)) seenCount++;
   seen.set(jti, untilS);
-  seenCount++;
 }
 
 function forgetExpired(
@@ -259,6 +297,27 @@ const PRIVATE_JWK_MEMBERS = [
   'k',
 ] as const;
 
+/** Fetches a key set into the cache; one fetch per URI at a time, forgotten once it settles either way. */
+function refreshJwks(uri: string, now: number): Promise<CachedJwks> {
+  const pending = jwksInFlight.get(uri);
+  if (pending !== undefined) return pending;
+  const fetching = (async () => {
+    const entry = { keys: (await fetchClientJwks(uri)).keys, fetchedAt: now };
+    jwksCache.delete(uri);
+    jwksCache.set(uri, entry);
+    while (jwksCache.size > MAX_CACHED_JWKS) {
+      const oldest = jwksCache.keys().next().value;
+      if (oldest === undefined) break;
+      jwksCache.delete(oldest);
+    }
+    return entry;
+  })().finally(() => {
+    jwksInFlight.delete(uri);
+  });
+  jwksInFlight.set(uri, fetching);
+  return fetching;
+}
+
 async function signingKey(
   doc: ClientMetadataDocument,
   kid: string | undefined,
@@ -277,14 +336,7 @@ async function signingKey(
       !cached.keys.some((k) => k.kid === kid) &&
       now - cached.fetchedAt > JWKS_REFETCH_MIN_MS;
     if (cached === undefined || stale || rotated) {
-      cached = { keys: (await fetchClientJwks(uri)).keys, fetchedAt: now };
-      jwksCache.delete(uri);
-      jwksCache.set(uri, cached);
-      while (jwksCache.size > MAX_CACHED_JWKS) {
-        const oldest = jwksCache.keys().next().value;
-        if (oldest === undefined) break;
-        jwksCache.delete(oldest);
-      }
+      cached = await refreshJwks(uri, now);
     }
     keys = cached.keys;
   } else {

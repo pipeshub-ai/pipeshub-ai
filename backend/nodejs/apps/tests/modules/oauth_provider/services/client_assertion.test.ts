@@ -140,6 +140,37 @@ describe('client_assertion (private_key_jwt for metadata document clients)', () 
     await verifyClientAssertion(doc, request(sign({ iat: now + 30 })), AUDIENCES)
   })
 
+  it('refuses the same assertion sent twice at once, with no shared store', async () => {
+    const assertion = sign()
+    const results = await Promise.allSettled([
+      verifyClientAssertion(doc, request(assertion), AUDIENCES),
+      verifyClientAssertion(doc, request(assertion), AUDIENCES),
+    ])
+    expect(results.filter((r) => r.status === 'fulfilled')).to.have.length(1)
+  })
+
+  it('refuses, as invalid_client, an assertion whose payload is not JSON', async () => {
+    const b64 = (v: string) => Buffer.from(v).toString('base64url')
+    const junk = `${b64(JSON.stringify({ alg: 'RS256', kid: 'k1' }))}.${b64('not json')}.${b64('sig')}`
+    expect(clientIdOfAssertion(junk)).to.equal(undefined)
+    const err = await rejection(verifyClientAssertion(doc, request(junk), AUDIENCES))
+    expect(err).to.be.instanceOf(InvalidClientError)
+    expect(err.message).to.include('not a JWT')
+  })
+
+  it('fetches a rotated key set once for requests that arrive together', async () => {
+    await verifyClientAssertion(doc, request(sign()), AUDIENCES)
+    served[JWKS_URI] = { keys: [jwkOf(other.publicKey, 'k2')] }
+    const later = Date.now() + 60_000
+    const now = Math.floor(later / 1000)
+    const fresh = () => sign({ iat: now, exp: now + 300 }, { key: other.privateKey, kid: 'k2' })
+    await Promise.all([
+      verifyClientAssertion(doc, request(fresh()), AUDIENCES, later),
+      verifyClientAssertion(doc, request(fresh()), AUDIENCES, later),
+    ])
+    expect(jwksFetches).to.equal(2)
+  })
+
   it('refuses a replayed assertion', async () => {
     const assertion = sign()
     await verifyClientAssertion(doc, request(assertion), AUDIENCES)
@@ -167,15 +198,56 @@ describe('client_assertion (private_key_jwt for metadata document clients)', () 
       await verifyClientAssertion(doc, request(sign()), AUDIENCES)
     })
 
-    it('keeps the id as long as the assertion lives, plus the clock tolerance', async () => {
-      const shared = new InProcessCacheService()
-      const setIfAbsent = sinon.spy(shared, 'setIfAbsent')
-      useClientAssertionReplayStore(shared)
-      const now = Math.floor(Date.now() / 1000)
-      await verifyClientAssertion(doc, request(sign({ iat: now, exp: now + 300 })), AUDIENCES)
-      const options = setIfAbsent.firstCall.args[2]
-      expect(options?.namespace).to.equal('oauth:client-assertion')
-      expect(options?.ttl).to.be.within(359, 361)
+    it('keeps the id as long as the assertion lives, plus the clock tolerance, in whole seconds', async () => {
+      const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+      try {
+        const shared = new InProcessCacheService()
+        const setIfAbsent = sinon.spy(shared, 'setIfAbsent')
+        useClientAssertionReplayStore(shared)
+        const now = Math.floor(Date.now() / 1000)
+        await verifyClientAssertion(doc, request(sign({ iat: now, exp: now + 300 })), AUDIENCES)
+        const options = setIfAbsent.firstCall.args[2]
+        expect(options?.namespace).to.equal('oauth:client-assertion')
+        expect(options?.ttl).to.equal(360)
+        // A fractional exp (NumericDate allows one) is rounded up, as Redis SET EX takes an integer.
+        await verifyClientAssertion(doc, request(sign({ iat: now, exp: now + 300.5 })), AUDIENCES)
+        expect(setIfAbsent.secondCall.args[2]?.ttl).to.equal(361)
+      } finally {
+        clock.restore()
+      }
+    })
+
+    it('leaves the assertion usable after a store failure, so a retry with it can succeed', async () => {
+      const flaky = new InProcessCacheService()
+      const setIfAbsent = sinon.stub(flaky, 'setIfAbsent')
+      setIfAbsent.onFirstCall().rejects(new Error('connection lost'))
+      setIfAbsent.callThrough()
+      useClientAssertionReplayStore(flaky)
+      const assertion = sign()
+      const err = await rejection(verifyClientAssertion(doc, request(assertion), AUDIENCES))
+      expect(err).to.be.instanceOf(ClientAssertionReplayStoreError)
+      await verifyClientAssertion(doc, request(assertion), AUDIENCES)
+      const again = await rejection(verifyClientAssertion(doc, request(assertion), AUDIENCES))
+      expect(again.message).to.include('already been used')
+    })
+
+    it('refuses an assertion that expired while the store was answering', async () => {
+      const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+      try {
+        const slow = new InProcessCacheService()
+        sinon.stub(slow, 'setIfAbsent').callsFake(async () => {
+          clock.tick(2_000)
+          return true
+        })
+        useClientAssertionReplayStore(slow)
+        const now = Math.floor(Date.now() / 1000)
+        // Valid until exp + 60 s, which falls during the two-second write.
+        const err = await rejection(verifyClientAssertion(doc, request(sign({ iat: now - 120, exp: now - 59 })), AUDIENCES))
+        expect(err).to.be.instanceOf(InvalidClientError)
+        expect(err.message).to.include('expired')
+      } finally {
+        clock.restore()
+      }
     })
 
     it('fails closed, as a store failure, when the store cannot answer', async () => {

@@ -167,7 +167,8 @@ export class OAuthDcrService {
    * Authenticates a metadata document client at the token endpoint. A `none` client is public and
    * proves nothing here (PKCE and the refresh token carry it, as for any public client); a
    * `private_key_jwt` client must send a `client_assertion` signed with one of its keys. Clients
-   * whose id is not a document URL authenticate as before, with their stored secret if any.
+   * whose id is not a document URL authenticate as before, with their stored secret if any. With
+   * CIMD turned off (`PIPESHUB_ENABLE_CIMD=false`), a client whose id is a document URL is refused.
    *
    * The document is fetched for `none` clients too, so their code exchange and refresh depend on
    * the client's host. That is deliberate: the stored app does not record the method, and trusting
@@ -179,7 +180,14 @@ export class OAuthDcrService {
     clientId: string,
     request: ClientAssertionRequest,
   ): Promise<void> {
-    if (!cimdEnabled() || !isClientIdMetadataUrl(clientId)) return;
+    if (!isClientIdMetadataUrl(clientId)) return;
+    // Turned off after such a client was stored: its document, and so the key it may require, is not
+    // read, so the client is refused rather than let refresh without the proof it declared.
+    if (!cimdEnabled()) {
+      throw new InvalidClientError(
+        'Client ID metadata document clients are turned off on this server',
+      );
+    }
     // Fetched again, not taken from the stored app: the document is the client's registration,
     // so a client that rotates keys or changes method is followed at once.
     const doc = await fetchClientMetadataDocument(clientId);

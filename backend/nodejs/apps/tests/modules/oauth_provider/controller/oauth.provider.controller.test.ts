@@ -612,6 +612,8 @@ describe('OAuthProviderController', () => {
         controller = new OAuthProviderController(
           mockLogger, mockOAuthAppService, mockOAuthTokenService, mockAuthCodeService,
           mockScopeValidatorService, dcr, mockOAuthDeviceService,
+          // Token exchange and agent registration: not reached by these grants.
+          {} as any, {} as any,
         )
         mockOAuthAppService.getAppByClientId.resolves({ orgId: 'o1', isConfidential: false, allowedGrantTypes: ['authorization_code', 'refresh_token'], allowedScopes: ['org:read'] })
         mockOAuthAppService.isGrantTypeAllowed.returns(true)
