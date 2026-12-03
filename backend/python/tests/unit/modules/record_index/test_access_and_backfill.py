@@ -48,6 +48,7 @@ class _Graph:
         self.shared = shared or {}
         self.edge_failures = edge_failures
         self.deleted: set[str] = set()
+        self.record_read_fails = False
 
     async def get_edges_from_node(self, node_id: str, edge_collection: str, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
         key = node_id.split("/", 1)[1]
@@ -60,7 +61,12 @@ class _Graph:
         keys = sorted(k for k in self.docs if after is None or k > after)[:limit]
         return [{"_key": k, "orgId": ORG, "isDeleted": k in self.deleted} for k in keys]
 
-    async def get_records_by_record_ids(self, ids: list[str], org_id: str) -> list[dict[str, Any]]:
+    async def get_records_by_record_ids(self, ids: list[str], org_id: str, *, raise_on_error: bool = False) -> list[dict[str, Any]]:
+        if self.record_read_fails:
+            # As the providers do: a failed read answers [] unless the caller asks for the error.
+            if raise_on_error:
+                raise ConnectionError("lost")
+            return []
         return [self.docs[i] for i in ids if i in self.docs and i not in self.deleted]
 
     async def get_record_query_rows(self, org_id: str, *, record_ids: list[str], pushdown: dict) -> list[dict[str, Any]]:
@@ -192,6 +198,19 @@ def test_a_deleted_record_loses_its_document_on_a_restart() -> None:
     graph.deleted.add("r2")
     report = _run(job.run_connector(ORG, "jira-1", restart=True))
     assert set(index.docs) == {"r1"} and report.deleted == 1
+
+
+def test_a_failed_record_read_deletes_no_document_and_keeps_the_checkpoint() -> None:
+    graph = _Graph([_doc("r1"), _doc("r2")])
+    index, checkpoints = _Index(), InMemoryCheckpointStore()
+    job = _backfill(graph, index, checkpoints)
+    _run(job.run_connector(ORG, "jira-1"))
+    saved = dict(checkpoints.saved[(ORG, "jira-1")])
+    graph.record_read_fails = True
+    with pytest.raises(ConnectionError):
+        _run(job.run_connector(ORG, "jira-1", restart=True))
+    assert set(index.docs) == {"r1", "r2"}
+    assert checkpoints.saved[(ORG, "jira-1")] == saved
 
 
 def test_without_a_projector_one_is_built_from_the_graphs_stamp_view(monkeypatch: pytest.MonkeyPatch) -> None:
