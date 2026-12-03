@@ -37645,6 +37645,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The identity service answered the organization create with a success but without the organization
+            (`HTTP_BAD_GATEWAY`, "Something went wrong while PipesHub tried to create the organisation. ...").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /users/health:
     get:
       tags:
