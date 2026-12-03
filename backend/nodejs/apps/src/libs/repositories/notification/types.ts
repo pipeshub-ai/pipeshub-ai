@@ -77,6 +77,8 @@ export interface NotificationRepository {
    * the `_id` it names, or an earlier row of the call stores the same key or id. A row with neither is always stored.
    */
   insertNew(rows: readonly NewNotification[]): Promise<InsertNewResult>;
+  /** The fields of `row` this store would refuse (a missing or malformed id, a value outside its set); empty when it would store it. */
+  invalidPaths(row: NewNotification): string[];
   /** Removes these notifications of the org outright, not as a soft delete, which frees their `dedupeKey`. Returns how many. */
   deleteByIds(orgId: string, ids: readonly string[]): Promise<number>;
   /**
