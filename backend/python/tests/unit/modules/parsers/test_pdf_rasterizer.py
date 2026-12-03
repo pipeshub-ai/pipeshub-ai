@@ -4,6 +4,7 @@ import select
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from concurrent.futures.process import BrokenProcessPool
 from io import BytesIO
 from pathlib import Path
@@ -200,7 +201,7 @@ def test_broken_process_pool_clears_cache_and_reraises():
 
 
 @pytest.fixture
-def wired_governor():
+def wired_governor() -> Iterator[MagicMock]:
     """Wire a mock governor and unwire it after the test, even on failure."""
     governor = MagicMock()
     rasterizer.set_resource_governor(governor)

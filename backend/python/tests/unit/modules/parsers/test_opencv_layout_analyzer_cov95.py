@@ -1561,9 +1561,6 @@ class TestRasterize:
     def test_render_all_pages(self, tmp_path):
         """Verify render all pages behavior."""
         pytest.importorskip("reportlab")
-        import os
-        import tempfile
-
         from reportlab.lib.pagesizes import letter
         from reportlab.pdfgen import canvas
 

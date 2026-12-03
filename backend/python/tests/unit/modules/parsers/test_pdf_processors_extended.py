@@ -51,7 +51,7 @@ class TestOpenCVLayoutAnalyzerAnalyzePage:
         return OpenCVLayoutAnalyzer(logger=_mock_logger(), render_dpi=150)
 
     @staticmethod
-    def _make_blank_page():
+    def _make_blank_page() -> MagicMock:
         """Letter-size page that renders to a blank 80x100 image and has no images."""
         mock_page = MagicMock()
         mock_page.rect.width = 612.0
@@ -65,7 +65,7 @@ class TestOpenCVLayoutAnalyzerAnalyzePage:
         return mock_page
 
     @staticmethod
-    def _stub_cv2_without_contours(mock_cv2):
+    def _stub_cv2_without_contours(mock_cv2) -> None:
         """OpenCV finds no table or text contours, so every text block stays unclaimed."""
         mock_cv2.cvtColor.return_value = np.zeros((100, 80), dtype=np.uint8)
         mock_cv2.adaptiveThreshold.return_value = np.zeros((100, 80), dtype=np.uint8)

@@ -119,7 +119,7 @@ class TestDoclingParseFile:
 
         with pytest.raises(DocumentProcessingError) as exc_info:
             docling_parser.parse_file("/partial.md")
-        
+
         assert "Failed to parse Markdown" in str(exc_info.value)
 
     def test_parse_file_error_status(self, docling_parser):
@@ -130,7 +130,7 @@ class TestDoclingParseFile:
 
         with pytest.raises(DocumentProcessingError) as exc_info:
             docling_parser.parse_file("/error.md")
-        
+
         assert "Failed to parse Markdown" in str(exc_info.value)
 
     def test_parse_file_empty_status(self, docling_parser):
@@ -141,7 +141,7 @@ class TestDoclingParseFile:
 
         with pytest.raises(DocumentProcessingError) as exc_info:
             docling_parser.parse_file("/empty_status.md")
-                
+
         assert "Failed to parse Markdown" in str(exc_info.value)
 
 
