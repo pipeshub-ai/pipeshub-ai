@@ -3,7 +3,7 @@
 """Azure Blob connector fixtures.
 
 The suite runs against a real storage account (AZURE_BLOB_CONNECTION_STRING) or against
-Azurite, the emulator CI starts (deployment/docker-compose/docker-compose.integration.azure-blob-sim.yml,
+Azurite, the emulator CI starts (deployment/docker-compose/integration/docker-compose.integration.azure-blob-sim.yml,
 settings in connectors/azure_blob_sim.env). With the emulator the test process and the
 connector reach it at different addresses: the test process on the published port, the
 connector, which runs inside the compose network, by service name. So the connector is

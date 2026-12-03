@@ -1,7 +1,7 @@
 """connectors/s3_sim.env names the account the S3 simulator seeds, at the address the compose file publishes.
 
 The env file is what the test process signs with and looks for; seed.py is what
-the simulator holds (deployment/docker-compose/s3-sim/). A value changed in one and
+the simulator holds (deployment/docker-compose/integration/s3-sim/). A value changed in one and
 not the other shows up here rather than as a confusing AccessDenied in the s3 suite.
 """
 
@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 
 REPO = Path(__file__).resolve().parents[2]
 ENV_FILE = REPO / "integration-tests" / "connectors" / "s3_sim.env"
-SIM_DIR = REPO / "deployment" / "docker-compose" / "s3-sim"
-COMPOSE = REPO / "deployment" / "docker-compose" / "docker-compose.integration.s3-sim.yml"
+SIM_DIR = REPO / "deployment" / "docker-compose" / "integration" / "s3-sim"
+COMPOSE = REPO / "deployment" / "docker-compose" / "integration" / "docker-compose.integration.s3-sim.yml"
 
 
 def _env() -> dict[str, str]:

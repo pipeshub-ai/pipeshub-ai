@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Certificates for the Azure Files simulator's TLS front (docker-compose.integration.azure-files-sim.yml).
 #
-#   deployment/docker-compose/azure-files-sim/make-certs.sh <out-dir> [<base CA bundle>]
+#   deployment/docker-compose/integration/azure-files-sim/make-certs.sh <out-dir> [<base CA bundle>]
 #
 # Writes to <out-dir>:
 #   tls.pem, tls.key  the front's certificate for its service name (azure-files-tls), signed by a CA made here

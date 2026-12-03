@@ -7,7 +7,7 @@ https://<account>[.<jurisdiction>].r2.cloudflarestorage.com, so the suite runs i
 one of two ways, chosen by R2_SIM_ENDPOINT:
 
 * Simulator (CI): connectors/cloudflare_r2_sim.env, with
-  deployment/docker-compose/docker-compose.integration.r2-sim.yml in the stack.
+  deployment/docker-compose/integration/docker-compose.integration.r2-sim.yml in the stack.
   The connector, inside the compose network, reaches MinIO under the account's
   R2 host names through a TLS front; the test process seeds and clears the same
   buckets on MinIO's published ports. Nothing here is a real credential.

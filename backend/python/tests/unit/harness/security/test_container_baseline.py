@@ -44,12 +44,7 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
 # docker-compose.sandbox-legacy.yml belongs to the legacy Docker proxy (R38-EGRESS). They may not weaken a service the
 # base file hardens (test_no_compose_file_opens_a_hole), but they are not held to the full baseline. The integration
 # fixtures live in integration/ (INTEGRATION_FILES below).
-NOT_SHIPPED = ("docker-compose.build.neo4j.yml", "docker-compose.prod-legacy.yml", "docker-compose.sandbox-legacy.yml",
-               "docker-compose.integration.azure-blob-sim.yml",
-               "docker-compose.integration.azure-files-sim.yml",
-               "docker-compose.integration.gcs-sim.yml",
-               "docker-compose.integration.r2-sim.yml",
-               "docker-compose.integration.s3-sim.yml")
+NOT_SHIPPED = ("docker-compose.build.neo4j.yml", "docker-compose.prod-legacy.yml", "docker-compose.sandbox-legacy.yml")
 
 # Each capability a service adds back, and only those. The reason is beside each in docker-compose.yml; widening
 # one means changing this table in the same review.
@@ -485,6 +480,12 @@ INTEGRATION_FILES = ("integration/docker-compose.integration.arango.yml", "integ
                      "integration/docker-compose.integration.sharepoint-sim.yml",
                      "integration/docker-compose.integration.vector-db.yml",
                      "integration/docker-compose.integration.zammad-sim.yml",
+                     # The blob storage simulators: Azurite, fake-gcs-server, MinIO as R2, moto, connectors-simulator.
+                     "integration/docker-compose.integration.azure-blob-sim.yml",
+                     "integration/docker-compose.integration.azure-files-sim.yml",
+                     "integration/docker-compose.integration.gcs-sim.yml",
+                     "integration/docker-compose.integration.r2-sim.yml",
+                     "integration/docker-compose.integration.s3-sim.yml",
                      # Main's cost-class benchmark stack, started only by integration-tests/perf.
                      "integration/docker-compose.bench.yml")
 # Compose files one directory down: the beta and hot-reload layouts, the test-only overlays the shell suites

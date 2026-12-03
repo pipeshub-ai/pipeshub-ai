@@ -1,7 +1,7 @@
 """The Cloud Storage emulator lane of the gcs suite.
 
 With ``GCS_SIM_URL`` set (connectors/gcs_sim.env), the suite syncs from fake-gcs behind the gcs-sim front of
-deployment/docker-compose/docker-compose.integration.gcs-sim.yml instead of the real bucket, and needs no Google
+deployment/docker-compose/integration/docker-compose.integration.gcs-sim.yml instead of the real bucket, and needs no Google
 credential. Unset, nothing here is used and the suite runs against Cloud Storage as before.
 """
 

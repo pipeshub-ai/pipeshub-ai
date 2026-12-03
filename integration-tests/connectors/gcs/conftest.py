@@ -3,7 +3,7 @@
 """GCS connector fixtures.
 
 Two sources. With GCS_SIM_URL set (connectors/gcs_sim.env), the suite syncs from the Cloud Storage emulator of
-deployment/docker-compose/docker-compose.integration.gcs-sim.yml and needs no credential: the connector signs in with
+deployment/docker-compose/integration/docker-compose.integration.gcs-sim.yml and needs no credential: the connector signs in with
 a key made for the run (connectors/gcs/gcs_sim.py). Otherwise it syncs from the real bucket with
 GCS_SERVICE_ACCOUNT_JSON, as it always has.
 """

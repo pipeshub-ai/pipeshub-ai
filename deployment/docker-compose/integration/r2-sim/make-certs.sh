@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Certificates for the Cloudflare R2 simulator's TLS front (docker-compose.integration.r2-sim.yml).
 #
-#   deployment/docker-compose/r2-sim/make-certs.sh <out-dir> [<base CA bundle>]
+#   deployment/docker-compose/integration/r2-sim/make-certs.sh <out-dir> [<base CA bundle>]
 #
 # Writes to <out-dir>:
 #   tls.pem, tls.key  the front's certificate for the test account's R2 host names, signed by a CA made here

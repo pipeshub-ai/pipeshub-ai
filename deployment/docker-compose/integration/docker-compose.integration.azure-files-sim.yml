@@ -1,7 +1,7 @@
 # Azure Files simulator for the azure_files suites (integration-tests/connectors/azure_files/). An override, used
 # after the stack's own file:
 #
-#   deployment/docker-compose/azure-files-sim/make-certs.sh "$AZURE_FILES_SIM_TLS_DIR"
+#   deployment/docker-compose/integration/azure-files-sim/make-certs.sh "$AZURE_FILES_SIM_TLS_DIR"
 #   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.azure-files-sim.yml up -d
 #
 # Azurite has no File service, so the simulator is pipeshub-ai/connectors-simulator's azurefiles source: the

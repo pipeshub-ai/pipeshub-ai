@@ -879,16 +879,16 @@ jobs:
       - name: Use the Cloudflare R2 simulator
         if: env.NEEDS_R2_SIM == 'true'
         run: |
-          deployment/docker-compose/r2-sim/make-certs.sh "$RUNNER_TEMP/r2-sim-tls"
+          deployment/docker-compose/"$IT_COMPOSE"/r2-sim/make-certs.sh "$RUNNER_TEMP/r2-sim-tls"
           echo "R2_SIM_TLS_DIR=$RUNNER_TEMP/r2-sim-tls" >> "$GITHUB_ENV"
-          echo "R2_SIM_COMPOSE=-f docker-compose.integration.r2-sim.yml" >> "$GITHUB_ENV"
+          echo "R2_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.r2-sim.yml" >> "$GITHUB_ENV"
           grep -Ev '^\s*(#|$)' integration-tests/connectors/cloudflare_r2_sim.env >> "$GITHUB_ENV"
 
       # The env file sets GCS_SIM_URL, so the gcs suite fails rather than skips if the emulator is not up.
       - name: Use the Cloud Storage emulator
         if: env.NEEDS_GCS_SIM == 'true'
         run: |
-          echo "GCS_SIM_COMPOSE=-f docker-compose.integration.gcs-sim.yml" >> "$GITHUB_ENV"
+          echo "GCS_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.gcs-sim.yml" >> "$GITHUB_ENV"
           grep -Ev '^\s*(#|$)' integration-tests/connectors/gcs_sim.env >> "$GITHUB_ENV"
 
       # The env file points the test process at the published port and the connector at the service name. Load it
@@ -896,13 +896,13 @@ jobs:
       - name: Use the Azure Blob simulator
         if: env.NEEDS_AZURE_BLOB_SIM == 'true'
         run: |
-          echo "AZURE_BLOB_SIM_COMPOSE=-f docker-compose.integration.azure-blob-sim.yml" >> "$GITHUB_ENV"
+          echo "AZURE_BLOB_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.azure-blob-sim.yml" >> "$GITHUB_ENV"
           grep -Ev '^\s*(#|$)' integration-tests/connectors/azure_blob_sim.env >> "$GITHUB_ENV"
 
       - name: Use the S3 simulator
         if: env.NEEDS_S3_SIM == 'true'
         run: |
-          echo "S3_SIM_COMPOSE=-f docker-compose.integration.s3-sim.yml" >> "$GITHUB_ENV"
+          echo "S3_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.s3-sim.yml" >> "$GITHUB_ENV"
           grep -Ev '^\s*(#|$)' integration-tests/connectors/s3_sim.env >> "$GITHUB_ENV"
 
       - name: Check out the Azure Files simulator
@@ -923,9 +923,9 @@ jobs:
         if: env.NEEDS_AZURE_FILES_SIM == 'true'
         run: |
           docker build -q -t "$AZURE_FILES_SIM_IMAGE" connectors-simulator-azure-files
-          deployment/docker-compose/azure-files-sim/make-certs.sh "$RUNNER_TEMP/azure-files-sim-tls"
+          deployment/docker-compose/"$IT_COMPOSE"/azure-files-sim/make-certs.sh "$RUNNER_TEMP/azure-files-sim-tls"
           echo "AZURE_FILES_SIM_TLS_DIR=$RUNNER_TEMP/azure-files-sim-tls" >> "$GITHUB_ENV"
-          echo "AZURE_FILES_SIM_COMPOSE=-f docker-compose.integration.azure-files-sim.yml" >> "$GITHUB_ENV"
+          echo "AZURE_FILES_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.azure-files-sim.yml" >> "$GITHUB_ENV"
           grep -Ev '^\s*(#|$)' integration-tests/connectors/azure_files_sim.env >> "$GITHUB_ENV"
 
       - name: Pull pre-built base images

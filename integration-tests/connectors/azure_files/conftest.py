@@ -5,7 +5,7 @@
 Two sources, one suite:
 
 - a real storage account: ``AZURE_FILES_CONNECTION_STRING``, used by the test process and given to the connector;
-- the connectors-simulator azurefiles source (deployment/docker-compose/docker-compose.integration.azure-files-sim.yml),
+- the connectors-simulator azurefiles source (deployment/docker-compose/integration/docker-compose.integration.azure-files-sim.yml),
   when ``AZURE_FILES_SIM_URL`` is set (integration-tests/connectors/azure_files_sim.env). The account is the same on
   both sides, but the endpoints differ: the test process reaches the simulator on its published port over plain
   http, the connector reaches the TLS front by its Docker name (``AZURE_FILES_SIM_CONNECTOR_URL``), since it refuses

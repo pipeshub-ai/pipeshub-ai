@@ -1,7 +1,7 @@
 # Cloudflare R2 simulator for the cloudflare_r2 suite (integration-tests/connectors/cloudflare_r2). An
 # override, used after the stack's own file:
 #
-#   deployment/docker-compose/r2-sim/make-certs.sh "$R2_SIM_TLS_DIR"
+#   deployment/docker-compose/integration/r2-sim/make-certs.sh "$R2_SIM_TLS_DIR"
 #   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.r2-sim.yml up -d
 #
 # The connector builds its address from the account ID and jurisdiction, always

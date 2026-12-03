@@ -3,7 +3,7 @@
 """S3 connector fixtures.
 
 The suite runs against real AWS with the S3_* secrets, or against the S3 simulator
-(moto, deployment/docker-compose/docker-compose.integration.s3-sim.yml) when
+(moto, deployment/docker-compose/integration/docker-compose.integration.s3-sim.yml) when
 S3_TEST_ENDPOINT_URL is set: integration-tests/connectors/s3_sim.env sets it with
 the simulator's fixed keys and names. The connector needs nothing in its config for
 that; the compose file points every S3 connector of the stack at the simulator
