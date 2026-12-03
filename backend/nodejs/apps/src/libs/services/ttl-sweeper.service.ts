@@ -2,7 +2,6 @@ import { Logger } from './logger.service';
 import { spawnDetached, system } from '../context/orgContext';
 import { Tx, withJobsUow } from '../db';
 import { docstoreMetrics } from '../repositories/metrics';
-import { AGENT_CALL_EVENT_RETENTION_DAYS } from '../repositories/agent-call-event/types';
 import { retentionCutoff } from '../../modules/notification/utils/notification-api.utils';
 import { trimActivitiesPage } from '../repositories/activity/pg';
 import { replayWindowSeconds } from '../context/envelope';
@@ -12,8 +11,8 @@ const BATCH = 5000;
 const HOUR_MS = 3600_000;
 const PUBLISHED_OUTBOX_KEEP_MS = 7 * 24 * HOUR_MS;
 const DELEGATION_EVENTS_KEEP_MS = 400 * 24 * HOUR_MS;
-const AGENT_CALL_EVENTS_KEEP_MS =
-  AGENT_CALL_EVENT_RETENTION_DAYS * 24 * HOUR_MS;
+// oauth.agent_call_events (migration oauth_0006) keeps its rows for 30 days, including rows an earlier release wrote.
+const AGENT_CALL_EVENTS_KEEP_MS = 30 * 24 * HOUR_MS;
 // Sign-in history is read only through each person's newest row of a type, which the trim keeps; the rest is history no screen
 // shows. 90 days is three times the longest default token lifetime (REFRESH_TOKEN_EXPIRY, EMAIL_VERIFIED_TOKEN_EXPIRY: 30 days).
 const DEFAULT_ACTIVITY_RETENTION_DAYS = 90;
