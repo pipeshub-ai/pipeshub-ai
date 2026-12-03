@@ -470,3 +470,61 @@ async def test_a_late_storage_release_waits_for_the_pending_one_and_a_failed_one
         outcome.completed = False
         with pytest.raises(RuntimeError):
             await late_write_sweep.release_late_storage(MagicMock(), Graph(), config, ORG, CONNECTOR)
+
+
+@pytest.mark.asyncio
+async def test_each_pass_on_a_gone_connector_sends_its_vector_cleanup_again() -> None:
+    """An indexing run in flight at the delete writes its chunk and entity points after the delete's purge ran."""
+    config, graph = await recorded(age_ms=GRACE_MS + 1), Graph(passes=[(0, 0)])
+    sent: list[tuple[str, str, str | None]] = []
+
+    async def republish(org_id: str, connector_id: str) -> None:
+        sent.append((org_id, connector_id, current_org_id()))
+
+    s = sweeper(graph, config)
+    s.republish_cleanup = republish
+    assert await s.tick() == {"swept": 1}
+    assert sent == [(ORG, CONNECTOR, ORG)]
+
+
+@pytest.mark.asyncio
+async def test_a_vector_cleanup_not_sent_keeps_the_intent_for_retry() -> None:
+    config, graph = await recorded(age_ms=QUIET_MS * 2), Graph(passes=[(0, 0)])
+
+    async def republish(org_id: str, connector_id: str) -> None:
+        raise ConnectionError("broker down")
+
+    s = sweeper(graph, config)
+    s.republish_cleanup = republish
+    assert await s.tick() == {"retrying": 1}
+    assert intent(config) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_connector_still_being_deleted_gets_no_vector_cleanup_from_the_sweep() -> None:
+    config = await recorded(age_ms=GRACE_MS + 1)
+    graph = Graph(app={"_key": CONNECTOR, "status": "DELETING"}, passes=[(0, 0)])
+    republish = AsyncMock()
+    s = sweeper(graph, config)
+    s.republish_cleanup = republish
+    assert await s.tick() == {}
+    republish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_republished_cleanup_is_the_connector_scoped_embeddings_and_entities_purge() -> None:
+    from app.config.constants.arangodb import EventTypes
+    from app.connectors.services.late_write_sweep import republish_vector_cleanup
+
+    producer = SimpleNamespace(send_message=AsyncMock())
+    await republish_vector_cleanup(producer, ORG, CONNECTOR)
+    sent = [c.kwargs for c in producer.send_message.await_args_list]
+    assert [m["topic"] for m in sent] == ["record-events", "record-events"]
+    assert [m["message"]["eventType"] for m in sent] == [
+        EventTypes.DELETE_CONNECTOR_EMBEDDINGS.value, EventTypes.DELETE_CONNECTOR_ENTITIES.value,
+    ]
+    assert all(m["message"]["payload"]["orgId"] == ORG and m["message"]["payload"]["connectorId"] == CONNECTOR for m in sent)
+
+    producer.send_message.side_effect = ConnectionError("broker down")
+    with pytest.raises(ConnectionError):
+        await republish_vector_cleanup(producer, ORG, CONNECTOR)
