@@ -1,4 +1,8 @@
 import { editionBoot } from '../src/config';
+import {
+  resetSessionEndReplay,
+  stopSessionEndReplay,
+} from '../src/libs/utils/session-end-replay';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -424,9 +428,13 @@ describe('Application', () => {
     // A started dispatcher polls the outbox every 2 s for the rest of the worker's life and would
     // claim the rows of a later real-Mongo test file in the same mocha worker.
     sandbox.stub(OutboxDispatcher.prototype, 'start');
+    // start() begins the rewrite of session-end records, which polls the store for the rest of the worker's life; it may start
+    // again for each case and is stopped after it.
+    resetSessionEndReplay();
   });
 
   afterEach(() => {
+    stopSessionEndReplay();
     sandbox.restore();
   });
 

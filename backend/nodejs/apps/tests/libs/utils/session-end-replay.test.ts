@@ -32,6 +32,7 @@ import {
   replaySessionEnds,
   replayWindowMs,
   resetSessionEndReplay,
+  stopSessionEndReplay,
   startSessionEndReplay,
 } from '../../../src/libs/utils/session-end-replay';
 
@@ -906,6 +907,106 @@ describe('session-end records rewritten at start-up', () => {
       expect(await refreshReplayRunning(first.instance)).to.equal(false);
     });
 
+    it('leaves no timer of the replay once it is stopped, whether it waits for the store or for held records', async () => {
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'],
+      });
+      try {
+        // the store never becomes ready: the run polls
+        setSessionEndStoreReady(() => false);
+        const waiting = startSessionEndReplay({
+          windowMs: WINDOW,
+          deps: orgsDeps(),
+          pollMs: 1_000,
+          storeWaitMs: 3_600_000,
+        });
+        await clock.tickAsync(3_000);
+        expect(
+          clock.countTimers(),
+          'the store poll is waiting',
+        ).to.be.greaterThan(0);
+        stopSessionEndReplay();
+        await waiting;
+        expect(clock.countTimers()).to.equal(0);
+        await clock.tickAsync(120_000);
+        expect(clock.countTimers()).to.equal(0);
+
+        // a pass is running with a held record: the renewal timer, the poll and the retry timer exist
+        resetSessionEndReplay();
+        setSessionEndStoreReady(() => true);
+        setSessionEndedReader(async (k) => store.get(k) ?? null);
+        setSessionEndedWriter(async (k, v) => {
+          if (k !== REPLAY_STATE_KEY) throw new TypeError('down');
+          store.set(k, v);
+          return true;
+        });
+        const holding = startSessionEndReplay({
+          windowMs: WINDOW,
+          deps: fakes({
+            orgs: [{ orgId: A, removedAt: null }],
+            activities: {
+              [A]: [
+                {
+                  userId: U1,
+                  activityType: 'LOGOUT',
+                  createdAt: new Date(T - 1_000),
+                },
+              ],
+            },
+          }),
+          pollMs: 1_000,
+          refreshMs: 60_000,
+        });
+        await clock.tickAsync(5_000);
+        expect(strandedCount()).to.equal(1);
+        expect(
+          clock.countTimers(),
+          'renewal, poll and retry timers',
+        ).to.be.greaterThan(1);
+        stopSessionEndReplay();
+        await holding;
+        expect(clock.countTimers()).to.equal(0);
+        await clock.tickAsync(600_000);
+        expect(clock.countTimers()).to.equal(0);
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('does not write the record of a removed organisation that has been erased since the list was read', async () => {
+      store.clear();
+      writes.length = 0;
+      const deps = {
+        ...fakes({ orgs: [{ orgId: A, removedAt: new Date(T - 1_000) }] }),
+        erased: async () => true,
+      };
+      const result = await replaySessionEnds(WINDOW, deps);
+      expect(result.complete).to.equal(true);
+      expect(keys()).to.deep.equal([]);
+      const live = {
+        ...fakes({ orgs: [{ orgId: A, removedAt: new Date(T - 1_000) }] }),
+        erased: async () => false,
+      };
+      writes.length = 0;
+      await replaySessionEnds(WINDOW, live);
+      expect(keys()).to.deep.equal([orgSessionEndedKey(A)]);
+      store.clear();
+      writes.length = 0;
+      const failing = {
+        ...fakes({ orgs: [{ orgId: A, removedAt: new Date(T - 1_000) }] }),
+        erased: async (): Promise<boolean> => {
+          throw new TypeError('store down');
+        },
+      };
+      const error = sinon.stub(Logger.prototype, 'error');
+      const failed = await replaySessionEnds(WINDOW, failing);
+      error.restore();
+      expect(failed.complete, 'unknown: not written, pass run again').to.equal(
+        false,
+      );
+      expect(keys()).to.deep.equal([]);
+    });
+
     it('writes no renewal once the run has finished or given up', async () => {
       let tick = T;
       setSessionClockSource(async () => (tick += 1_000));
@@ -944,9 +1045,10 @@ describe('session-end records rewritten at start-up', () => {
       const after = stateWrites.length;
       const last = state();
       await new Promise((r) => setTimeout(r, 120));
-      expect(stateWrites.length, 'nothing written after the run ended').to.equal(
-        after,
-      );
+      expect(
+        stateWrites.length,
+        'nothing written after the run ended',
+      ).to.equal(after);
       expect(state()).to.deep.equal(last);
     });
 
