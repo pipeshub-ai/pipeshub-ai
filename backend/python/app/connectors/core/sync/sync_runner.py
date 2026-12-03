@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import time
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -965,6 +966,28 @@ async def _lift_access_limit(
         error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="lift_access_limit")
 
 
+async def _finish_then_finalize(
+    on_finished: Callable[[str | None], Awaitable[None]] | None,
+    failure_reason: str | None,
+    graph_provider: IGraphDBProvider,
+    logger: logging.Logger,
+    connector_id: str,
+    *finalize_args: Any,  # noqa: ANN401 - passed through to _finalize unchanged
+    **finalize_kwargs: Any,  # noqa: ANN401 - passed through to _finalize unchanged
+) -> None:
+    # Ahead of _finalize: that releases the lease and re-issues a pending
+    # resync, which must already see what the caller records about this run.
+    try:
+        if on_finished is not None:
+            try:
+                await on_finished(failure_reason)
+            except Exception as e:
+                error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="completion_hook")
+    finally:
+        # A hook that is itself cancelled must not leave the connector SYNCING and its lease held.
+        await _finalize(graph_provider, logger, connector_id, *finalize_args, **finalize_kwargs)
+
+
 async def _note_full_sync_unlinked(connector: "BaseConnector", logger: logging.Logger) -> None:
     """Tell the connector that a full sync of it ran to the end and its unlink ran: every node still linked was written or
     kept as stored by that run. Only here is that known; a connector that keeps evidence of it does so in ``full_sync_unlinked``. Its failure
@@ -1017,8 +1040,11 @@ async def run_sync_task(
     coordinator: SyncCoordinator | None = None,
     close_connector: bool = False,
     resync_spec: object | None = None,
+    on_finished: Callable[[str | None], Awaitable[None]] | None = None,
     sync_points_reset: bool = True,
 ) -> None:
+    """``on_finished`` is awaited once the run ends, with None after a run that succeeded, or a short reason:
+    why a stopped run stopped ("lease_lost", "requested", "shutdown", "cancelled"), the skip code, or "sync failed"."""
     start = time.monotonic()
     stopped = False
     failed = False
@@ -1225,8 +1251,16 @@ async def run_sync_task(
         # request, appDisabled, shutdown) aimed at this task must not be able to
         # kill the IDLE write and leave the connector stuck SYNCING, nor skip
         # the lease release and leave it un-startable for a full TTL.
+        # From the outcome, as the end line and the finalizer read it: a lost lease ends the run without raising.
+        failure_reason = {
+            SyncRunOutcome.SUCCEEDED: None,
+            SyncRunOutcome.SKIPPED: skipped_code,
+            SyncRunOutcome.FAILED: "sync failed",
+        }.get(outcome, stop_cause)
         cleanup = asyncio.get_running_loop().create_task(
-            _finalize(
+            _finish_then_finalize(
+                on_finished,
+                failure_reason,
                 graph_provider,
                 logger,
                 connector_id,
