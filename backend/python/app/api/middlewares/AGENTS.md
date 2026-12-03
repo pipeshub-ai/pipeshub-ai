@@ -56,6 +56,8 @@ flowchart LR
 
 **A valid signature does not prove a session or an OAuth/PAT token is live.** `resolve_request_role` asks Node through `fetch_caller_role`: a refusal is 401, no answer is 503 `unconfirmed` with `Retry-After: 5`. Fail closed; never treat an unknown answer as valid. Session answers are reused for `SESSION_CHECK_CACHE_SECONDS` (default 30). Service tokens are not checked there. `fetch_caller_role` forwards only the `Authorization` and MCP relay headers, never cookies, and only ASCII values (the HTTP client cannot encode the rest). Tested in `test_caller_role.py` and `test_auth_reasons.py`.
 
+**Every check reads the same credential.** A request that sends `Authorization` or the MCP relay header more than once is the 401 `repeated_header` (`repeats_a_credential_header`), refused before the token is read, so no check picks a copy. Tested in `test_auth_single_credential_header.py`.
+
 **The org comes from the verified token, never from the request.** `_bind_org_context` binds the token's `orgId`. A service token without one is 401 except on `PRE_ORG_SERVICE_ROUTES`, which must match docs/org-context.md; `test_org_context_binding.py` pins both.
 
 ## Decisions
@@ -107,6 +109,7 @@ pytest tests/unit/test_query_main.py tests/unit/test_connectors_main.py tests/un
 | `test_auth_catchall_log_once.py` | An unexpected error is the 500 `auth_error`, logged once, text-free; client input (malformed tokens, non-ASCII headers) never reaches a catch-all; a secret store's text stays off the `auth_config` line |
 | `test_auth.py`, `test_auth_real_tokens.py`, `test_token_policy.py` | Token classes and scopes |
 | `test_caller_role.py` | Node lookup, fail-closed, cache, forwarded headers |
+| `test_auth_single_credential_header.py` | A repeated credential header is refused before any check reads it |
 | `test_org_context_binding.py` | The org comes from the token; the pre-org allowlist |
 | `test_body_limit.py` | 413 by declared length and by streamed size |
 | `tests/unit/api/test_route_auth_policy.py` | Every route's token policy; which routes take a service token |
