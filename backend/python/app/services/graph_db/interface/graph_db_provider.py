@@ -5841,7 +5841,9 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None
     ) -> tuple[int, bool]:
         """
-        Delete all sync points for a given connector.
+        Delete the sync points of a given connector, as a full sync's preparation does. A sync point stored with
+        ``keepOnFullSync: true`` is kept: it holds state a full sync must carry over (deleting the connector removes
+        it with the rest, by its connectorId).
 
         Args:
             connector_id (str): The connector ID to delete sync points for
@@ -6266,6 +6268,58 @@ class IGraphDBProvider(ABC):
         linked meanwhile, say by a verified email taking over a stub, keeps them). Before the org's All team passes
         the connector gate, no grant may wait there for a person the connector does not link. Returns how many
         edges were deleted."""
+        raise NotImplementedError
+
+    async def remove_grants_on_records_owned_by(
+        self,
+        connector_id: str,
+        owner_ids: list[str],
+        owned_group_ids: list[str] | None = None,
+        transaction: str | None = None,
+    ) -> int:
+        """Delete every PERMISSION edge into the connector's records that are these owners' content, whoever holds the
+        grant: content the source now shows to no one. A record is theirs when its stored owner (an OWNED_BY entity
+        relation from the record) is one of these users or people, by node id, or when it belongs to one of the
+        connector's record groups whose external id is in ``owned_group_ids`` (an owner's own drive, which also holds
+        records written before owners were stored). The lookups start at the owners' nodes and at those groups. Grants
+        on record groups and inherit edges stay. Returns how many edges were deleted."""
+        raise NotImplementedError
+
+    async def get_records_owned_by(
+        self,
+        connector_id: str,
+        owner_ids: list[str],
+        owned_group_ids: list[str] | None = None,
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """The connector's live records that are these owners' content, found as ``remove_grants_on_records_owned_by``
+        finds them (stored owner or record group), each once, as ``{"externalRecordId", "mimeType"}`` items. A record in
+        the trash is left out. A failed read raises."""
+        raise NotImplementedError
+
+    async def get_people_by_emails(
+        self,
+        emails: list[str],
+        org_id: str,
+        transaction: str | None = None,
+    ) -> dict[str, list[str]]:
+        """The people (``person`` nodes) of ``org_id`` with one of these emails, as ``{email: [person id, ...]}`` with every
+        match in id order: PostgreSQL has no unique (org, email) key for people, so two can share an address, and a
+        caller acting on a person's content must reach both. An email with no person is left out. People's emails are
+        stored lowercased, so ``emails`` must be too. Each email is looked up by the (org, email) business key, never by a
+        scan of every org's people. An empty ``org_id`` raises; another org than the bound one reads nothing. A failed read
+        raises."""
+        raise NotImplementedError
+
+    async def get_record_group_grantees(
+        self,
+        connector_id: str,
+        external_group_ids: list[str],
+        transaction: str | None = None,
+    ) -> dict[str, list[str]]:
+        """For each of the connector's record groups whose external id is one of these, the ids of the users holding a
+        PERMISSION edge on it. A group no user holds a grant on, or that is not stored, is left out. A failed read
+        raises."""
         raise NotImplementedError
 
     async def get_user_granted_records(
@@ -9940,4 +9994,47 @@ class IGraphDBProvider(ABC):
     @abstractmethod
     async def delete_dangling_named_entity_values(self, org_id: str, batch_size: int = 200) -> int:
         """Remove value rows whose record no longer exists; returns how many."""
+        raise NotImplementedError
+
+    # Data explorer: bounded, read-only reads of one org's raw graph, for the operator's explorer
+    # (app/modules/data_explorer). Every one of them raises the store's error when the read fails: an
+    # explorer that showed an outage as an empty graph would mislead the person debugging it.
+    # On Neo4j and ArangoDB a node is in the org when its ``orgId`` is the org's; a neighbour without an
+    # ``orgId`` is shown only through an anchor that is in the org. PostgreSQL scopes by row-level security.
+
+    @abstractmethod
+    async def explorer_collection_counts(self, org_id: str, *, cap: int) -> dict[str, dict[str, int]]:
+        """``{"nodes": {collection: count}, "edges": {collection: count}}`` for the org's non-empty
+        collections. Each count stops at ``cap``: a count equal to ``cap`` means "at least ``cap``"."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def explorer_find_nodes(
+        self, org_id: str, collection: str, *, field: str | None = None, op: str = "eq",
+        value: str | None = None, limit: int = 50, after: str | None = None,
+    ) -> list[dict]:
+        """Up to ``limit`` nodes of ``collection``, each with its ``id``, in id order after ``after``.
+        With ``field``, only nodes whose top-level ``field`` (``id`` included) compares to ``value`` as a
+        string: ``op`` is ``eq``, ``prefix`` or ``contains`` (case-insensitive). The caller validates
+        ``field``; it is passed as data, never pasted into a query."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def explorer_edge_counts(
+        self, org_id: str, collection: str, node_id: str, *, cap: int,
+    ) -> list[dict[str, Any]]:
+        """``[{"edgeCollection", "direction": "out"|"in", "count"}]`` for the edges of one node, one entry
+        per non-empty pair. Each count stops at ``cap``."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def explorer_neighbours(
+        self, org_id: str, collection: str, node_id: str, *, edge_collection: str, direction: str,
+        limit: int = 100, after: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Up to ``limit`` edges of ``edge_collection`` leaving (``out``) or reaching (``in``) the node,
+        each ``{"edge": {"collection", "from", "to", "key", "props"}, "node": {"collection", "id",
+        "doc"}, "cursor"}`` with ``from``/``to`` as ``collection/id`` and ``doc`` the far node (``None`` when
+        that node is missing). An edge whose far node is in another org is left out. Items come in a stable
+        order; ``after`` is the ``cursor`` of the last item of the previous page (opaque, store-specific)."""
         raise NotImplementedError

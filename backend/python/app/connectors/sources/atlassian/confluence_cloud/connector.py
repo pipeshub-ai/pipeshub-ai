@@ -53,6 +53,7 @@ from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
     map_source_status,
+    mark_connector_paused,
     not_downloadable,
     not_found_at_source,
     to_stream_error,
@@ -6118,12 +6119,15 @@ class ConfluenceConnector(BaseConnector):
 
     @staticmethod
     def _quota_http_error(error: AtlassianQuotaExhausted) -> HTTPException:
-        """A 429 with Retry-After, so indexing defers the record instead of failing it."""
-        return HTTPException(
+        """A 429 with Retry-After, so indexing defers the record instead of failing it.
+
+        The quota is the connector's own, so the wait holds for all its records.
+        """
+        return mark_connector_paused(HTTPException(
             status_code=HttpStatusCode.TOO_MANY_REQUESTS.value,
             detail=f"Confluence can't be read right now: {error}. Try again after that.",
             headers={"Retry-After": str(max(1, int(error.reset_at - time.time())))},
-        )
+        ))
 
     async def _fetch_page_content(self, page_id: str, record_type: RecordType) -> str:
         """
@@ -6194,6 +6198,9 @@ class ConfluenceConnector(BaseConnector):
 
         except HTTPException:
             raise
+        except AtlassianQuotaExhausted as e:
+            # Not a failure: the quota resets, and every record of the connector waits for it.
+            raise self._quota_http_error(e) from e
         except Exception as e:
             self.logger.error(f"Failed to fetch content: {e}", exc_info=True)
             raise to_stream_error(e, connector=self.display_name) from e
@@ -8146,6 +8153,9 @@ class ConfluenceConnector(BaseConnector):
 
         except HTTPException:
             raise
+        except AtlassianQuotaExhausted as e:
+            # Not a failure: the quota resets, and every record of the connector waits for it.
+            raise self._quota_http_error(e) from e
         except Exception as e:
             self.logger.error(f"Failed to fetch comment {record.external_record_id}: {e}")
             raise to_stream_error(e, connector=self.display_name) from e

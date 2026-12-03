@@ -3,9 +3,9 @@ import {
   assertReservedEmailDomainBelongsToServiceAccount,
   assertServiceAccountRole,
   isServiceAccountEmail,
+  reservedEmailDomainError,
   reservedEmailDomainPattern,
-  SERVICE_ACCOUNT_RESERVED_DOMAIN_MESSAGE,
-  SERVICE_ACCOUNT_ADMIN_ROLE_MESSAGE,
+  serviceAccountAdminRoleError,
 } from '../constants/service-account.constants';
 import type { UserRole } from './users.schema';
 
@@ -65,7 +65,7 @@ async function refuseAdminRoleOnServiceAccount(
 
   const kind = set.kind ?? update.kind;
   if (kind === 'service') {
-    throw new Error(SERVICE_ACCOUNT_ADMIN_ROLE_MESSAGE);
+    throw serviceAccountAdminRoleError();
   }
   if (kind !== undefined) return;
 
@@ -82,7 +82,7 @@ async function refuseAdminRoleOnServiceAccount(
     .lean()
     .exec();
   if (offending) {
-    throw new Error(SERVICE_ACCOUNT_ADMIN_ROLE_MESSAGE);
+    throw serviceAccountAdminRoleError();
   }
 }
 
@@ -112,7 +112,7 @@ async function refuseReservedEmailDomainOnPeople(
   if (typeof email === 'string' && isServiceAccountEmail(email)) {
     if (kind === 'service') return;
     if (kind !== undefined) {
-      throw new Error(SERVICE_ACCOUNT_RESERVED_DOMAIN_MESSAGE);
+      throw reservedEmailDomainError();
     }
     // Refuse if the update reaches anything that is not a service account.
     // Asked as "is there an offender" rather than by sampling, because
@@ -123,7 +123,7 @@ async function refuseReservedEmailDomainOnPeople(
       .lean()
       .exec();
     if (offender) {
-      throw new Error(SERVICE_ACCOUNT_RESERVED_DOMAIN_MESSAGE);
+      throw reservedEmailDomainError();
     }
     return;
   }
@@ -147,7 +147,7 @@ async function refuseReservedEmailDomainOnPeople(
       .lean()
       .exec();
     if (offender) {
-      throw new Error(SERVICE_ACCOUNT_RESERVED_DOMAIN_MESSAGE);
+      throw reservedEmailDomainError();
     }
   }
 }
