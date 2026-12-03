@@ -33,7 +33,9 @@ ARANGO_DB = "connector_search_access_it"
 _DOC_COLLECTIONS = (
     "users", "records", "recordGroups", "groups", "roles", "organizations", "anyone", "apps", "teams",
 )
-_EDGE_COLLECTIONS = ("permission", "belongsTo", "inheritPermissions", "authenticatedAs", "userAppRelation", "orgAppRelation")
+_EDGE_COLLECTIONS = (
+    "permission", "belongsTo", "inheritPermissions", "authenticatedAs", "userAppRelation", "orgAppRelation",
+)
 _NEO4J_LABELS = {"users": "User", "records": "Record", "groups": "Group", "roles": "Role"}
 
 
