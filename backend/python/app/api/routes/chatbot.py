@@ -845,18 +845,27 @@ async def _until_disconnected(request: Request, work: Any) -> Any:  # noqa: ANN4
                 gone = await request.is_disconnected()
             except Exception:
                 logger.debug("chat_attachment.upload cannot watch for a disconnect", exc_info=True)
-                return await task
+                # Shielded: a cancel of the route reaches the upload once, from the finally below.
+                return await asyncio.shield(task)
             if gone is True:
-                logger.info("chat_attachment.upload outcome=client_disconnected")
+                logger.info("chat_attachment.upload", extra={"outcome": "client_disconnected"})
+                route = asyncio.current_task()
+                cancels_before = route.cancelling() if route is not None else 0
                 task.cancel()
+                await _settled(task)
+                # The upload's rollback ran to its end; a cancel of the route meanwhile (a shutdown) goes on now.
+                if route is not None and route.cancelling() > cancels_before:
+                    raise asyncio.CancelledError
                 with contextlib.suppress(asyncio.CancelledError):
-                    await task
+                    task.result()
                 return JSONResponse(status_code=499, content={"detail": "The upload was cancelled."})
     finally:
         if not task.done():
             task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+            # Awaiting the task would pass a second cancel of the route into the upload's rollback.
+            await _settled(task)
+            if not task.cancelled():
+                task.exception()
 
 
 async def _upload_chat_attachments(
