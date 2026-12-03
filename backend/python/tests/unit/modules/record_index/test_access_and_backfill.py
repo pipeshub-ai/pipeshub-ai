@@ -23,9 +23,12 @@ def _doc(key: str, group: str = "g1", **over: Any) -> dict[str, Any]:  # noqa: A
 
 
 class _Projector:
+    """``groups`` are the record groups each container stamp was decided on; by default the one ``_doc`` gives."""
+
     def __init__(self, fields: dict[str, ScopeFields] | None = None, *, refused: set[str] = frozenset(),
-                 skipped: set[str] = frozenset(), fail: bool = False) -> None:
+                 skipped: set[str] = frozenset(), fail: bool = False, groups: dict[str, tuple[str, ...]] | None = None) -> None:
         self.fields, self.refused, self.skipped, self.fail = fields or {}, refused, skipped, fail
+        self.groups = groups or {}
 
     async def project(self, org_id: str, app_id: str, record_ids: list[str]) -> dict[str, Projection]:
         if self.fail:
@@ -37,7 +40,7 @@ class _Projector:
             elif rid in self.refused:
                 out[rid] = Projection(rid, ScopeFields.legacy(), refused=True, reason="rule: nope")
             else:
-                out[rid] = Projection(rid, self.fields.get(rid, ScopeFields.container()))
+                out[rid] = Projection(rid, self.fields.get(rid, ScopeFields.container()), groups=self.groups.get(rid, ("g1",)))
         return out
 
 
@@ -107,7 +110,7 @@ def _run(coro: Any) -> Any:  # noqa: ANN401
 
 def test_a_container_record_carries_its_groups_and_no_scope_ids() -> None:
     graph = _Graph([_doc("r1")], shared={"r1": ["g9"]})
-    out = _run(resolve_access(graph, ORG, [graph.docs["r1"]], projector=_Projector()))
+    out = _run(resolve_access(graph, ORG, [graph.docs["r1"]], projector=_Projector(groups={"r1": ("g9", "g1")})))
     p = out.payloads["r1"]
     assert p["connectorIds"] == ["jira-1"] and p["recordGroupIds"] == ["g1", "g9"]
     assert p["scopeStamp"] == "container" and p["aclScope"] == [] and p["pathIds"] == []
@@ -130,6 +133,23 @@ def test_what_cannot_be_stamped_exactly_is_written_legacy(case: str) -> None:
     assert out.payloads["r1"]["scopeStamp"] == "legacy" and "r1" in out.legacy
     if case != "projector_fails":
         assert out.payloads["r2"]["scopeStamp"] == "container" and "r2" not in out.legacy
+
+
+def test_a_container_stamp_decided_on_other_groups_than_the_membership_read_is_written_legacy() -> None:
+    """The record moved from g1 to the private g2 between the membership read and the projection's: g1 with g2's
+    container stamp would admit g1's readers."""
+    graph = _Graph([_doc("r1"), _doc("r2")])
+    out = _run(resolve_access(graph, ORG, list(graph.docs.values()), projector=_Projector(groups={"r1": ("g2",)})))
+    assert out.payloads["r1"]["scopeStamp"] == "legacy" and "r1" in out.legacy
+    assert out.payloads["r1"]["recordGroupIds"] == ["g1"]
+    assert out.payloads["r2"]["scopeStamp"] == "container" and "r2" not in out.legacy
+
+
+def test_a_path_stamp_keeps_its_stamp_whatever_the_groups() -> None:
+    fields = ScopeFields(Stamp.OVERRIDE, acl_scope=("r1", "scope-7"))
+    graph = _Graph([_doc("r1")])
+    out = _run(resolve_access(graph, ORG, [graph.docs["r1"]], projector=_Projector({"r1": fields}, groups={"r1": ("g2",)})))
+    assert out.payloads["r1"]["scopeStamp"] == "override" and not out.legacy
 
 
 def test_a_record_with_no_point_to_hold_is_skipped() -> None:

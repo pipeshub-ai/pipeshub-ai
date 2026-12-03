@@ -48,6 +48,9 @@ class Projection:
     reason: str = ""
     #: Not a record the index holds a point for (deleted, placeholder, unknown): nothing to stamp, nothing refused.
     skipped: bool = False
+    #: For a container stamp, the record groups (BELONGS_TO) it was decided on: the container arm admits through the
+    #: groups a payload carries, so a writer that read them separately checks they are these.
+    groups: tuple[str, ...] = ()
 
 
 def _bad_rule(n: StampNode) -> bool:
@@ -151,7 +154,7 @@ class ScopeProjector:
                 return Projection(rid, ScopeFields.legacy())
             if equals:
                 assert_may_stamp(Rule.CONTAINER, app.connector_type, equals_record_group=True)
-                return Projection(rid, ScopeFields.container())
+                return Projection(rid, ScopeFields.container(), groups=tuple(nodes[rid].groups))
             fields = self._exception(app, app_id, nodes, node, rule, path, seeds, chains)
             if not all(plain_id(i) for i in (*fields.path_ids, *fields.acl_scope)):
                 raise RuleNotAllowed(f"{app.connector_type!r}: an id on the path has a comma or whitespace, which a store may not hold exactly")
