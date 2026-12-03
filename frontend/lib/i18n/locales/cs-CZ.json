@@ -4618,6 +4618,7 @@
         "noResults": "Nebyly nalezeny žádné výsledky",
         "loadingMore": "Načítání dalších…",
         "optionsLoadFailed": "Možnosti tohoto filtru se nepodařilo načíst. Zavřete tento seznam a znovu jej otevřete, abyste to zkusili znovu.",
+        "savedValueNotFound": "{{value}} (nenalezeno)",
         "folderPaths": {
           "help": "Cesty začínají na nejvyšší úrovni. * odpovídá libovolným znakům v rámci jednoho názvu složky, ** libovolnému počtu složek, ? jednomu znaku. Zahrnuje se vše uvnitř odpovídající složky. Vzor, který nic nenajde, se zobrazí na kartě konektoru.",
           "examples": {

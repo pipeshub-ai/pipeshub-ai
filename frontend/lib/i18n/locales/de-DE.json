@@ -4294,6 +4294,7 @@
         "noResults": "Keine Ergebnisse gefunden",
         "loadingMore": "Weitere Optionen werden geladen…",
         "optionsLoadFailed": "Die Optionen für diesen Filter konnten nicht geladen werden. Schließen Sie die Liste und öffnen Sie sie erneut, um es noch einmal zu versuchen.",
+        "savedValueNotFound": "{{value}} (nicht gefunden)",
         "folderPaths": {
           "help": "Pfade beginnen auf der obersten Ebene. * passt auf beliebige Zeichen innerhalb eines Ordnernamens, ** auf beliebig viele Ordner, ? auf genau ein Zeichen. Alles in einem passenden Ordner wird einbezogen. Ein Muster ohne Treffer wird auf der Connector-Karte gemeldet.",
           "examples": {

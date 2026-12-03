@@ -4279,6 +4279,7 @@
         "loadingOptions": "Loading options…",
         "noResults": "No results found",
         "optionsLoadFailed": "We couldn't load the options for this filter. Close this list and open it again to retry.",
+        "savedValueNotFound": "{{value}} (not found)",
         "loadingMore": "Loading more…",
         "folderPaths": {
           "help": "Paths start at the top level. * matches any characters within one folder name, ** matches any number of folders, ? matches one character. Everything inside a matching folder is included. A pattern that matches nothing is flagged on the connector card.",

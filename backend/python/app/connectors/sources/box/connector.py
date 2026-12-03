@@ -18,7 +18,6 @@ from typing import (
     Dict,
     Iterable,
     List,
-    NoReturn,
     Optional,
     Sequence,
     Tuple,
@@ -84,6 +83,8 @@ from app.connectors.core.registry.filters import (
     FilterCollection,
     FilterField,
     FilterOperator,
+    FilterOption,
+    FilterOptionsResponse,
     FilterType,
     IndexingFilterKey,
     OptionSourceType,
@@ -134,6 +135,7 @@ from app.connectors.sources.box.governor import (
     governor_for,
     process_share,
 )
+from app.connectors.sources.box.pickers import BoxFilterPickers
 from app.connectors.sources.box.scope import (
     FOLDER_FILTER,
     OWNER_FILTER,
@@ -585,14 +587,16 @@ def get_mimetype_enum_for_box(entry_type: str, filename: str = None) -> MimeType
             filter_type=FilterType.LIST,
             category=FilterCategory.SYNC,
             description=(
-                "Box folder IDs or folder links. In syncs only these folders, with everything in them; Not in leaves "
-                "them out, with everything in them. Open a folder in Box: its ID is the number at the end of the "
-                "link, app.box.com/folder/<ID>. A folder keeps its ID when it is renamed or moved; a copy is a new "
-                "folder with a new ID. Content already synced that the filter leaves out is removed. Under In, a "
-                "folder is found once the app can read it as its owner; until every folder is found, the filter "
-                "removes nothing. A folder whose owner the owner filter leaves out adds nothing."
+                "Box folders. In syncs only these folders, with everything in them; Not in leaves them out, with "
+                "everything in them. Search a folder by name, or paste its ID, its link (app.box.com/folder/<ID>) or "
+                "owner@company.com:/path/to/folder; search finds what the enterprise search (or the connector's admin) "
+                "can see and lags new folders, which the ID, link or path find at once. A folder keeps its ID when it "
+                "is renamed or moved; a copy is a new folder with a new ID. Content already synced that the filter "
+                "leaves out is removed. Under In, a folder is found once the app can read it as its owner; until every "
+                "folder is found, the filter removes nothing. A folder whose owner the owner filter leaves out adds "
+                "nothing."
             ),
-            option_source_type=OptionSourceType.MANUAL,
+            option_source_type=OptionSourceType.DYNAMIC,
             allowed_operators=[FilterOperator.IN, FilterOperator.NOT_IN],
         ))
         .add_filter_field(FilterField(
@@ -601,11 +605,12 @@ def get_mimetype_enum_for_box(entry_type: str, filename: str = None) -> MimeType
             filter_type=FilterType.LIST,
             category=FilterCategory.SYNC,
             description=(
-                "Box user IDs or login emails of content owners. In syncs only the content these users own (for "
-                "example the company's own accounts); Not in leaves their content out. In Box, everything in a "
-                "folder belongs to the folder's owner. Content already synced that the filter leaves out is removed."
+                "Content owners, picked from the Box users this connector has synced (search by name or login). In "
+                "syncs only the content these users own (for example the company's own accounts); Not in leaves "
+                "their content out. In Box, everything in a folder belongs to the folder's owner. Content already "
+                "synced that the filter leaves out is removed."
             ),
-            option_source_type=OptionSourceType.MANUAL,
+            option_source_type=OptionSourceType.DYNAMIC,
             allowed_operators=[FilterOperator.IN, FilterOperator.NOT_IN],
         ))
         .add_filter_field(CommonFields.modified_date_filter("Filter files and folders by modification date."))
@@ -662,6 +667,9 @@ class BoxConnector(FolderIdScoped, BaseConnector):
     SHARE_HISTORY_PAGES = 200
     # Sync-point key for where the share-history replay stopped.
     SHARE_HISTORY_KEY = "share_history_position"
+    # Sync-point key for the owners of the folder filter's folders that a walk met. An excluded folder is not stored,
+    # and Box names a folder's owner only to those who can see it, so the filter pickers read it as this owner.
+    FOLDER_OWNERS_KEY = "folder_filter_owners"
     # Box ids from the last user list read to the end that can sign in; each has a drive record group.
     _synced_box_user_ids: frozenset = frozenset()
     # False while this run's user list is partial, so an owner missing from it may still be ours.
@@ -765,6 +773,10 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         self.max_concurrent_batches = 5
         # Admits every Box call of this connector in this process (governor.py); built by init().
         self.governor: Optional[RateGovernor] = None
+        # Built on the first filter options call; it remembers whether Box refused enterprise search.
+        self._pickers: Optional[BoxFilterPickers] = None
+        # Folder filter folder ID -> its owner's Box ID, as walks met them (FOLDER_OWNERS_KEY); None until read.
+        self._folder_owners: Optional[dict[str, str]] = None
         # Whether this process runs syncs, which in external sync mode makes it an executor (its share of the rate).
         self._runs_syncs = False
         self._governed = False
@@ -1504,8 +1516,36 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             return
         self._seen[item_id] = (place, entry.get('owned_by'))
         self._note_owners([entry.get('owned_by')])
+        if entry.get('type') == 'folder' and item_id in self._scope.folders.folder_ids:
+            await self._remember_folder_owner(item_id, entry.get('owned_by'))
         if check.removable and item_id not in self._candidates and await self._stored(item_id):
             self._candidates.add(item_id)
+
+    async def folder_filter_owners(self, *, fresh: bool = False) -> dict[str, str]:
+        """The owners walks met of the folder filter's folders. A failed read raises: it is not "no owner known"."""
+        if fresh or self._folder_owners is None:
+            saved = await self.box_cursor_sync_point.read_sync_point(self.FOLDER_OWNERS_KEY)
+            owners = (saved or {}).get("owners") or {}
+            self._folder_owners = {str(k): str(v) for k, v in owners.items() if k and v}
+        return self._folder_owners
+
+    async def _remember_folder_owner(self, folder_id: str, owned_by: dict | None) -> None:
+        """Keep the owner of a folder the folder filter names, met by the walk; only the filter's folders are kept."""
+        owner = str((owned_by or {}).get('id') or '')
+        if not owner:
+            return
+        try:
+            known = await self.folder_filter_owners()
+            if known.get(folder_id) == owner:
+                return
+            chosen = self._scope.folders.folder_ids
+            kept = {k: v for k, v in known.items() if k in chosen}
+            kept[folder_id] = owner
+            self._folder_owners = kept
+            await self.box_cursor_sync_point.update_sync_point(self.FOLDER_OWNERS_KEY, {"owners": kept})
+        except Exception as e:
+            # Only the pickers' labels depend on it; the sync goes on, and the next walk that meets the folder retries.
+            error_class.log_failure(self.logger, "box.folder_owners.save_failed", e, include_error_text=False)
 
     async def _stored_path(self, existing_record: Record) -> str | None:
         """The stored path of an item, which lives on its file record, not the base Record a lookup returns."""
@@ -5506,6 +5546,21 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         limit: int = 20,
         search: Optional[str] = None,
         cursor: Optional[str] = None
-    ) -> NoReturn:
-        """Box connector does not support dynamic filter options."""
-        raise NotImplementedError("Box connector does not support dynamic filter options")
+    ) -> FilterOptionsResponse:
+        """Options for the folder and owner filters (``pickers.BoxFilterPickers``)."""
+        if self._pickers is None:
+            self._pickers = BoxFilterPickers(self)
+        if filter_key == SyncFilterKey.FOLDER_IDS.value:
+            return await self._pickers.folders(page, limit, search)
+        if filter_key == SyncFilterKey.OWNER_IDS.value:
+            return await self._pickers.owners(page, limit, search)
+        raise ValueError(f"Unsupported filter key: {filter_key}")
+
+    async def get_filter_option_labels(self, filter_key: str, values: list[str]) -> list[FilterOption] | None:
+        if self._pickers is None:
+            self._pickers = BoxFilterPickers(self)
+        if filter_key == SyncFilterKey.FOLDER_IDS.value:
+            return await self._pickers.folder_labels(values)
+        if filter_key == SyncFilterKey.OWNER_IDS.value:
+            return await self._pickers.owner_labels(values)
+        return None

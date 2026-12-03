@@ -115,6 +115,7 @@ from app.connectors.core.registry.folder_id_scope import (
     remove_contents_first,
     scope_applied,
 )
+from app.connectors.core.registry.people_options import people_filter_options, people_labels
 from app.connectors.core.registry.types import (
     FileContentValidationRule,
     ValidationRuleType,
@@ -5718,7 +5719,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         search: Optional[str] = None,
         cursor: Optional[str] = None
     ) -> FilterOptionsResponse:
-        """Get dynamic filter options for SharePoint sites and pages."""
+        """Get dynamic filter options for SharePoint sites, libraries, folders and people."""
 
         if filter_key == SyncFilterKey.SITE_IDS:
             return await self._get_site_options(page, limit, search, cursor)
@@ -5726,8 +5727,18 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             return await self._get_document_library_options(page, limit, search, cursor)
         elif filter_key == SyncFilterKey.FOLDER_IDS:
             return await self._get_folder_options(page, limit, search, cursor)
+        elif filter_key == SyncFilterKey.CREATED_BY:
+            # The synced users, valued by Entra object ID; no Graph call.
+            return await people_filter_options(self.data_entities_processor, self.connector_id, page, limit, search)
         else:
             raise ValueError(f"Unsupported filter key: {filter_key}")
+
+    async def get_filter_option_labels(self, filter_key: str, values: list[str]) -> list[FilterOption] | None:
+        """Labels of saved Created by values (from the synced users); the other filters keep the labels they saved."""
+        if filter_key == SyncFilterKey.CREATED_BY:
+            users = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
+            return people_labels(users, values)
+        return None
 
     async def _get_folder_options(
         self, page: int, limit: int, search: str | None, cursor: str | None = None,

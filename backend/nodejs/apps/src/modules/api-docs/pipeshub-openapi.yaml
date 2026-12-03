@@ -68497,7 +68497,13 @@ paths:
         <li>GitLab groups list (<code>filterKey=group_ids</code>)</li>
         <li>GitLab projects scoped to groups (<code>filterKey=project_ids&amp;contextGroupPath=myorg/team</code>)</li>
         </ul>
-        Query parameters other than the six below are dropped without an error.
+        <b>Labels of saved values:</b><br>
+        Pass the values a filter has saved as repeated <code>ids</code> parameters to get their labels instead of a
+        page of options, so a form can show them again (a renamed folder shows its new name). The answer holds one
+        option per value that still names something, with that value as its <code>id</code>, and <code>missing</code>
+        lists the values that name nothing any more. A connector that cannot look a filter's values up answers no
+        options and no <code>missing</code>.<br><br>
+        Query parameters other than the seven below are dropped without an error.
       operationId: getFilterFieldOptions
       x-pipeshub-sdk: true
       security:
@@ -68580,6 +68586,20 @@ paths:
               type: string
           style: form
           explode: true
+        - name: ids
+          in: query
+          description: |
+            Saved values of this filter to look up instead of listing options,
+            at most 100 (more is refused with `400`). Repeat the parameter:
+            `?ids=123&ids=456`; the bracketed form `?ids[]=123&ids[]=456` is
+            accepted too. Blank and repeated values are dropped.
+          schema:
+            type: array
+            maxItems: 100
+            items:
+              type: string
+          style: form
+          explode: true
       responses:
         '200':
           description: Filter options
@@ -68615,6 +68635,13 @@ paths:
                     type: string
                     nullable: true
                     description: Informational message, only when the connector sets one
+                  missing:
+                    type: array
+                    items:
+                      type: string
+                    description: |
+                      Only for a lookup with `ids`, when the connector can look the
+                      filter's values up: the values that name nothing any more.
                 required:
                   - success
                   - options

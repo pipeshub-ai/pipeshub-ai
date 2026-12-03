@@ -77,6 +77,7 @@ class Fault:
     headers: dict[str, str]
     as_user: str | None = None
     query: dict[str, str] | None = None
+    code: str = "staged failure"
 
 
 def in_other_group(record: Any, parent: Any) -> bool:  # noqa: ANN401
@@ -163,6 +164,8 @@ class FakeBoxApi(BaseAdapter):
         self.peak_in_flight = 0
         # Stream positions Box no longer holds (older than its retention): a read from one is refused.
         self.rejected_positions: set[str] = set()
+        # Whether the app may search the whole enterprise (``scope=enterprise_content``); Box answers 403 otherwise.
+        self.enterprise_search = True
 
     # ---- building the enterprise -------------------------------------------------
 
@@ -262,10 +265,10 @@ class FakeBoxApi(BaseAdapter):
 
     def fail(
         self, method: str, path: str, status: int, times: int = 1, headers: dict[str, str] | None = None,
-        as_user: str | None = None, query: dict[str, str] | None = None,
+        as_user: str | None = None, query: dict[str, str] | None = None, code: str = "staged failure",
     ) -> None:
-        """Answer the next ``times`` matching requests with ``status`` (then behave normally)."""
-        self.faults.append(Fault(method.upper(), path, status, times, headers or {}, as_user, query))
+        """Answer the next ``times`` matching requests with ``status`` and Box error ``code`` (then behave normally)."""
+        self.faults.append(Fault(method.upper(), path, status, times, headers or {}, as_user, query, code))
 
     def hold(self, method: str, path: str, query: dict[str, str] | None = None) -> tuple[threading.Event, threading.Event]:
         """Stall the next matching request until ``release`` is set; ``reached`` is set when it arrives."""
@@ -407,7 +410,7 @@ class FakeBoxApi(BaseAdapter):
                     and all(query.get(k) == v for k, v in (fault.query or {}).items())
                 ):
                     fault.remaining -= 1
-                    return self._error(request, fault.status, "staged failure", fault.headers)
+                    return self._error(request, fault.status, fault.code, fault.headers)
             if url.path == "/oauth2/token":
                 return self._issue_token(request)
             if as_user and (as_user in self.refuse_as_user or self.users.get(as_user, {}).get("status") == "inactive"):
@@ -497,6 +500,8 @@ class FakeBoxApi(BaseAdapter):
                         if c["id"] == collab_id:
                             return self._json(request, {**c, "item": {"type": self.items[item_id]["type"], "id": item_id}})
                 return self._error(request, 404, "not_found")
+            case ["search"]:
+                return self._search(request, q, viewer)
             case ["events"]:
                 if q.get("stream_type") == "admin_logs_streaming" and q.get("stream_position") in self.rejected_positions:
                     # As the simulator answers a position Box no longer holds (connectors-simulator routes.events).
@@ -505,6 +510,23 @@ class FakeBoxApi(BaseAdapter):
         return self._error(request, 404, "not_found")
 
     # ---- Box semantics -----------------------------------------------------------
+
+    def _search(self, request: requests.PreparedRequest, q: dict[str, str], viewer: str) -> requests.Response:
+        """GET /search: items whose name holds every word of ``query`` (any case), of ``type`` when given; the whole
+        enterprise for ``scope=enterprise_content`` (403 unless ``enterprise_search``), else what the caller can see.
+        Pages by offset; ``fields`` as elsewhere."""
+        words = (q.get("query") or "").lower().split()
+        if not words:
+            return self._error(request, 400, "bad_request")
+        everyone = q.get("scope") == "enterprise_content"
+        if everyone and not self.enterprise_search:
+            return self._error(request, 403, "access_denied_insufficient_permissions")
+        hits = [
+            self._only(self._render(i, None if everyone else viewer), q) for i in sorted(self.items.values(), key=lambda i: i["id"])
+            if (not q.get("type") or i["type"] == q["type"]) and all(w in i["name"].lower() for w in words)
+            and i["id"] not in self.trash_bin and (everyone or self._visible(i["id"], viewer))
+        ]
+        return self._json(request, self._offset_page(hits, q))
 
     def _users(self, request: requests.PreparedRequest, q: dict[str, str]) -> requests.Response:
         """GET /users: offsets up to 10,000, or markers with ``usemarker``; ``user_type=managed`` is every user here.
@@ -724,6 +746,8 @@ class FakeBoxRecordsDb:
         self.withdrawn: list[tuple[str, bool]] = []
         self.seen: FullSyncSeen | None = None
         self.app_users: dict[str, Any] = {}
+        # The PipesHub user who set up the connector (get_app_creator_user), with an ``email``; None when unknown.
+        self.creator: Any = None
         self.active_emails: set[str] = set()
         self.user_groups: dict[str, Any] = {}
         self.group_members: dict[str, list[str]] = {}
@@ -1120,8 +1144,13 @@ class FakeBoxRecordsDb:
             self.app_users[email] = user.model_copy(update={"id": user_id})
             self.user_ids.setdefault(email, user_id)
 
-    async def get_all_app_users(self, connector_id: str) -> list[Any]:
+    async def get_all_app_users(self, connector_id: str, *, raise_on_error: bool = False) -> list[Any]:
+        if raise_on_error and "get_all_app_users" in self.failing:
+            raise RuntimeError("database unavailable (get_all_app_users)")
         return list(self.app_users.values())
+
+    async def get_app_creator_user(self, connector_id: str) -> Any:  # noqa: ANN401
+        return self.creator
 
     async def get_user_by_source_id(
         self, source_user_id: str, connector_id: str, *, raise_on_error: bool = False,
