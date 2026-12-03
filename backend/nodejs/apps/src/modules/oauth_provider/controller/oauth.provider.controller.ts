@@ -558,8 +558,10 @@ export class OAuthProviderController {
       }
     } catch (error) {
       // RFC 6749 5.2: a client that authenticated with the Authorization header is told the scheme.
+      // Not on a 503: a metadata host that could not answer refused no credentials.
       if (
         error instanceof InvalidClientError &&
+        !(error instanceof ClientMetadataUnavailableError) &&
         req.headers.authorization?.startsWith('Basic ')
       )
         res.setHeader('WWW-Authenticate', 'Basic realm="pipeshub"');

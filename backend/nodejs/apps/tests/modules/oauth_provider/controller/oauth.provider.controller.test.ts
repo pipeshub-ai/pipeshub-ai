@@ -658,6 +658,16 @@ describe('OAuthProviderController', () => {
         expect(mockRes.json.firstCall.args[0].error).to.equal('temporarily_unavailable')
       })
 
+      it('does not send WWW-Authenticate with the 503 of a host that cannot answer', async () => {
+        dcr.authenticateMetadataClient.rejects(new ClientMetadataUnavailableError('Could not fetch the client metadata document: HTTP 503'))
+        const body = { grant_type: 'refresh_token', refresh_token: 'rt', client_id: CIMD }
+        const headers = { authorization: `Basic ${Buffer.from(`${encodeURIComponent(CIMD)}:x`).toString('base64')}` }
+        await controller.token({ body, headers } as any, mockRes, mockNext)
+        expect(mockRes.status.calledWith(503)).to.be.true
+        expect(dcr.authenticateMetadataClient.calledOnce).to.be.true
+        expect(mockRes.setHeader.calledWith('WWW-Authenticate')).to.be.false
+      })
+
       it('answers 503 when the shared replay store cannot answer', async () => {
         dcr.authenticateMetadataClient.rejects(new ClientAssertionReplayStoreError('Could not record the client_assertion id: connection lost'))
         const body = { grant_type: 'refresh_token', refresh_token: 'rt', client_id: CIMD, client_assertion: assertionFor(CIMD) }
