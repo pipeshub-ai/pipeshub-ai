@@ -12,11 +12,17 @@ not exact counts.
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 import pytest
 
-from tests.integration.chaos.sandbox_chaos import AlertCfg, ChaosConfig, run_chaos
+from tests.integration.chaos.sandbox_chaos import (
+    AlertCfg,
+    ChaosConfig,
+    alert_settings,
+    run_chaos,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -44,6 +50,12 @@ def _ci_config() -> ChaosConfig:
             (14.5, "clock_fwd"), (16, "corrupt_load"), (18, "kill"),
         ],
         drain_s=20.0,
+        # The alert checked below needs three refusals in the load files before the clock jump. The storm's chats
+        # arrive at random and the faults inside it stop or kill some of the workers sending them, and a refusal the
+        # leader made in the 2 s before it is killed never reaches its file. Loaded runners ended storms with three
+        # refusals, one lost that way, and no alert. The script waits at the end of the storm until the files hold
+        # them (test_a_storm_too_short_to_raise_an_alert_is_held_until_its_load_can).
+        storm_alert_hold_s=20.0,
     )
 
 
@@ -53,15 +65,11 @@ def test_the_slow_storm_keeps_its_alert_across_the_clock_jump(tmp_path: Path) ->
     the storm, the refusals were split 2 and 2 by the jump and by a minute boundary between them, and none fired."""
     from app.agent_loop_lib.sandbox.capacity import HoldReason
     from app.agent_loop_lib.sandbox.load_ledger import MINUTE_S, LoadLedger
-    from app.services.sandbox_alerts.config import AlertSettings
     from app.services.sandbox_alerts.evaluator import evaluate
     from app.services.sandbox_alerts.window import read_window
 
     cfg = _ci_config()
-    a = cfg.alert
-    settings = AlertSettings(window_s=a.window_s, eval_s=int(max(1, a.eval_s)), warn_busy_pct=a.warn_busy_pct,
-                             warn_min_waited=a.warn_min_waited, crit_min_refused=a.crit_min_refused,
-                             crit_refused_pct=a.crit_refused_pct, cooldown_s=a.cooldown_s)
+    settings = alert_settings(cfg)
     jump_at = next(at for at, fault in cfg.fault_script if fault == "clock_fwd")
     jump = 30.0  # within the harness's 10 to 90 s
     start = 1_800_000_000 - 8.0  # a minute boundary between the second and the third refusal, as on the slow run
@@ -80,6 +88,27 @@ def test_the_slow_storm_keeps_its_alert_across_the_clock_jump(tmp_path: Path) ->
         if step % 10 == 0:  # one evaluation a second, as the runner's eval_s
             levels.append(evaluate(read_window(tmp_path / "state" / "load", now[0], settings.window_s), settings).level)
     assert "critical" in levels, levels
+
+
+def test_a_storm_too_short_to_raise_an_alert_is_held_until_its_load_can(tmp_path: Path) -> None:
+    """A storm of fixed length can end before the load files hold enough refusals for an alert: its chats arrive
+    at random, and the scripted faults stop or kill some of the workers sending them. This storm ends by its script
+    before the workers are up, so only a run that holds the script until the files hold a critical alert's worth of
+    refusals sees an alert."""
+    cfg = ChaosConfig(
+        name="ci-hold", seed=12, duration_s=8.0, workers=3, indexers=1,
+        machine_gib=16.0, cpus=1.4, min_total=1, org_cap=1, orgs=8, expected_ceiling=2,
+        alert=AlertCfg(window_s=10, eval_s=1.0, warn_busy_pct=40, warn_min_waited=3,
+                       crit_min_refused=3, crit_refused_pct=5, cooldown_s=30),
+        fault_every_s=0.0, phase_script=[(0, "storm"), (0.2, "calm")], fault_script=[],
+        drain_s=10.0, storm_alert_hold_s=30.0,
+    )
+    result = run_chaos(cfg, tmp_path / "run")
+    assert not result["problems"], result["problems"]
+    faults = [json.loads(line) for line in (tmp_path / "run" / "faults.jsonl").read_text().splitlines()]
+    held = [f for f in faults if f["e"] == "storm_held"]
+    assert len(held) == 1 and held[0]["alertable"], held
+    assert result["alerts"]["alerts"].get("critical", 0) >= 1, result["alerts"]
 
 
 def test_capacity_invariants_hold_under_chaos(tmp_path: Path) -> None:

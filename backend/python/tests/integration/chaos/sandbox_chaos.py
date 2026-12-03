@@ -115,6 +115,11 @@ class ChaosConfig:
     skip_faults: list[str] = field(default_factory=list)
     # How long to wait, after chats stop, for the yield signal to lapse.
     drain_s: float = 30.0
+    # In a scripted run, the most seconds the script waits at the end of a storm (phases and faults alike)
+    # until the load files hold enough refusals for a critical alert; 0 never waits. The storm's chats arrive
+    # at random (each worker's own Poisson stream), and the faults inside it stop or kill some of the workers
+    # that send them, so a storm of fixed length can end without enough refusals to raise an alert.
+    storm_alert_hold_s: float = 0.0
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> ChaosConfig:
@@ -124,6 +129,18 @@ class ChaosConfig:
             if data.get(key) is not None:
                 data[key] = [tuple(item) for item in data[key]]
         return cls(**data)
+
+
+def alert_settings(cfg: ChaosConfig, **extra: Any) -> Any:  # noqa: ANN401
+    """The alert runner's settings for *cfg*."""
+    from app.services.sandbox_alerts.config import AlertSettings
+
+    a = cfg.alert
+    return AlertSettings(
+        window_s=a.window_s, eval_s=int(max(1, a.eval_s)), warn_busy_pct=a.warn_busy_pct,
+        warn_min_waited=a.warn_min_waited, crit_min_refused=a.crit_min_refused,
+        crit_refused_pct=a.crit_refused_pct, cooldown_s=a.cooldown_s, **extra,
+    )
 
 
 PRESETS: dict[str, dict[str, Any]] = {
@@ -368,7 +385,6 @@ async def query_worker(run_dir: Path, cfg: ChaosConfig, index: int) -> None:
         sandbox_state_directory,
     )
     from app.services.resource_governor.yield_signal import YieldSignal
-    from app.services.sandbox_alerts.config import AlertSettings
     from app.services.sandbox_alerts.loop import SandboxAlertRunner
 
     loop = asyncio.get_running_loop()
@@ -485,11 +501,7 @@ async def query_worker(run_dir: Path, cfg: ChaosConfig, index: int) -> None:
     a = cfg.alert
     runner = SandboxAlertRunner(
         FileKV(run_dir, wall, rng),  # type: ignore[arg-type]
-        AlertSettings(
-            window_s=a.window_s, eval_s=int(max(1, a.eval_s)), warn_busy_pct=a.warn_busy_pct,
-            warn_min_waited=a.warn_min_waited, crit_min_refused=a.crit_min_refused,
-            crit_refused_pct=a.crit_refused_pct, cooldown_s=a.cooldown_s, scope=f"chaos{cfg.seed}",
-        ),
+        alert_settings(cfg, scope=f"chaos{cfg.seed}"),
         state, producer_factory=lambda: _producer(run_dir, wall, rng), snapshot=governor.snapshot,
         logger=logging.getLogger("chaos.alerts"), clock=wall, host="chaos-host",
         store_timeout_s=1.0, publish_timeout_s=1.0,
@@ -853,6 +865,19 @@ class Controller:
         self.control = {**self.control, **spec, "phase": phase}
         self.flush_control()
 
+    def alertable(self) -> bool:
+        """Whether the load files, read on the runs' clock with the alert
+        runner's window and thresholds, hold enough refusals for a critical
+        alert. Refusals stay in the window for at least ``window_s``, so the
+        next evaluation sees them too; a warning's busy tick can leave it at
+        the next tick boundary."""
+        from app.services.sandbox_alerts.evaluator import evaluate
+        from app.services.sandbox_alerts.window import read_window
+
+        now = time.time() + self.clock_offset
+        totals = read_window(self.state_dir() / "load", now, self.cfg.alert.window_s)
+        return evaluate(totals, alert_settings(self.cfg)).critical
+
     def flush_control(self) -> None:
         write_atomic(self.run / "control.json", json.dumps(self.control).encode())
 
@@ -1098,10 +1123,22 @@ class Controller:
         next_fault = start + (self.rng.expovariate(1 / cfg.fault_every_s) if cfg.fault_every_s else math.inf)
         next_lock_check = 0.0
         since_calm = 0
+        # Seconds the script was held at the end of the storm, and since when it is held.
+        held_s, held_since = 0.0, None
         try:
             while True:
                 now = time.monotonic()
-                elapsed = now - start
+                if held_since is not None:
+                    held_s += now - held_since
+                    held_since = None
+                elapsed = now - start - held_s
+                storm_ends = bool(phases) and elapsed >= phases[0][0] and self.control.get("phase") == "storm"
+                if storm_ends and cfg.storm_alert_hold_s:
+                    if held_s < cfg.storm_alert_hold_s and not self.alertable():
+                        held_since = now
+                        elapsed = phases[0][0] - 1e-6
+                    elif held_s:
+                        self.faults("storm_held", seconds=round(held_s, 2), alertable=held_s < cfg.storm_alert_hold_s)
                 if elapsed >= cfg.duration_s:
                     break
                 if cfg.phase_script is not None:
