@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import weakref
 from typing import AsyncIterator, Optional
 from urllib.parse import quote
 
@@ -43,7 +44,8 @@ class StandaloneRedisProvider(IRedisConnectionProvider):
         # left over from a closed loop is discarded rather than raising
         # "attached to a different loop" on first use.
         self._clients: dict[int, tuple[Redis, Optional[asyncio.AbstractEventLoop]]] = {}
-        self._created_clients: list[Redis] = []
+        # Weak: a caller that closes and drops its own client must not leave it here for the life of the process.
+        self._created_clients: weakref.WeakSet[Redis] = weakref.WeakSet()
         self._created_lock = threading.Lock()
         self._logged_startup = False
         self._log_startup_once()
@@ -121,7 +123,7 @@ class StandaloneRedisProvider(IRedisConnectionProvider):
 
     def _track(self, client: Redis) -> Redis:
         with self._created_lock:
-            self._created_clients.append(client)
+            self._created_clients.add(client)
         return client
 
     def get_client(self) -> Redis:

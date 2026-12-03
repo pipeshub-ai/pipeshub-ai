@@ -27,6 +27,7 @@ from app.api.routes import toolsets as toolset_routes
 from app.connectors.api import user_access_router as ua
 from app.edition_containers import ConnectorAppContainer
 from app.utils import user_lookup
+from app.utils.user_messages import action_failed
 from tests.support.bound_org import bound_like_auth
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.unit.api.routes.test_toolsets_configured_route import _Registry
@@ -167,7 +168,9 @@ def test_agent_mcp_servers_for_a_user_with_no_graph_record_is_404(mcp_client: An
 
 def test_agent_toolsets_for_a_user_record_with_no_key_is_500(toolsets_client: Any) -> None:  # noqa: ANN401
     response = toolsets_client(FakeGraph({"userId": USER, "email": "ann@acme.com"})).get(AGENT_GET)
-    assert response.status_code == 500, response.text
+    assert (response.status_code, response.json()["detail"]) == (
+        500, action_failed("check your access to this agent"),
+    ), response.text
 
 
 # unchanged answers
@@ -217,7 +220,7 @@ def test_per_user_access_for_a_user_record_with_no_key_is_500(
 ) -> None:
     # With no email either, the broken record wins over the 403.
     response = user_access_client(FakeGraph(user)).get(MINE)
-    assert (response.status_code, response.json()["detail"]) == (500, "User record is malformed."), response.text
+    assert (response.status_code, response.json()["detail"]) == (500, action_failed("check your access")), response.text
 
 
 # unchanged answers

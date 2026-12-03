@@ -444,6 +444,7 @@ export function MessageActions({
           setCopiedTooltipOpen(false);
         }, 2000);
       } catch {
+        // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
         toast.error(
           t('chat.copyFailed', { defaultValue: "Couldn't copy. Select the text and copy it manually." }),
         );

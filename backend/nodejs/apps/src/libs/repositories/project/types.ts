@@ -97,6 +97,22 @@ export interface ProjectRepository {
     tx?: Tx,
   ): Promise<ProjectDto | null>;
   /**
+   * Ids of the organisation's deleted projects deleted at or before `deletedBefore` (and at or after `deletedSince`
+   * when given), in id order after `afterId`, by the delete time `markDeleted` recorded. A project deleted before that
+   * was recorded is never listed until `dateUndatedDeletes` dates it.
+   */
+  listPurgeable(
+    orgId: string,
+    deletedBefore: Date,
+    deletedSince: Date | null,
+    limit: number,
+    afterId?: string,
+  ): Promise<string[]>;
+  /** Gives the organisation's deleted projects that have no delete time the time `at`; how many it dated. */
+  dateUndatedDeletes(orgId: string, at: Date): Promise<number>;
+  /** Removes a deleted project of the organisation with its members; false when there is none. */
+  purge(orgId: string, id: string): Promise<boolean>;
+  /**
    * Adds the members, or changes the role of those already listed. The owner is
    * implicit and never stored as a member. Null when there is no live project.
    */
@@ -115,8 +131,32 @@ export interface ProjectRepository {
     orgId: string,
     userId: string,
   ): Promise<ProjectDto[]>;
-  /** Removes the person from every project's members in the organisation. */
-  removeUserFromAll(orgId: string, userId: string): Promise<void>;
+  /**
+   * Removes the person from every project's members in the organisation; returns the ids of the projects that listed them.
+   * `onRemoved` hears each project once its removal committed, also when a later one then fails.
+   */
+  removeUserFromAll(
+    orgId: string,
+    userId: string,
+    onRemoved?: (projectId: string) => void,
+  ): Promise<string[]>;
+  /**
+   * Moves the access version of the projects, which cached access decisions are keyed on. Only an access policy that keeps
+   * access versions calls it.
+   */
+  bumpAclVersion(orgId: string, ids: string[]): Promise<void>;
+  /** Set where the store keeps no access versions: `bumpAclVersion` always refuses, so a change that needs it is refused first. */
+  readonly refusesAclVersions?: true;
+  /**
+   * Makes `toUserId` the owner of every live project `fromUserId` owns (dropping their own member row), or of those of
+   * them in `onlyIds`; returns the ids.
+   */
+  transferOwner(
+    orgId: string,
+    fromUserId: string,
+    toUserId: string,
+    onlyIds?: string[],
+  ): Promise<string[]>;
   /**
    * Ids of live projects the person owns, belongs to (directly or through one of
    * `teamIds`), or can see because they are organisation-wide.

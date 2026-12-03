@@ -345,7 +345,9 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
 
         Raises:
             MultimodalModelNotConfiguredError: If no multimodal LLM is configured
-            DocumentProcessingError: If the configuration could not be read
+            AISettingsUnavailableError: If the AI settings could not be read
+            LLMUnavailableError: If the org's model placement rule could not be read
+            DocumentProcessingError: If the model client could not be built
         """
         self.logger.info("🔍 Getting multimodal LLM for VLM OCR")
 
@@ -427,7 +429,8 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                 details={"required": "multimodal LLM"},
             )
 
-        except (DocumentProcessingError, AISettingsUnavailableError):
+        except (DocumentProcessingError, AISettingsUnavailableError, LLMUnavailableError):
+            # An outage keeps its type: under a plain DocumentProcessingError the parse route answered it 500.
             raise
         except Exception as e:
             self.logger.error(f"❌ Error getting multimodal LLM: {str(e)}")
