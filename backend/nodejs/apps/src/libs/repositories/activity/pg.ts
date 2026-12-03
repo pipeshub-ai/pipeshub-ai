@@ -1,6 +1,6 @@
 /**
  * PostgreSQL implementation of the activity repository (`DOC_STORE=postgres`). A row names its organisation and is written in
- * that organisation's unit of work; an attempt made before the person is known to one goes through the identity function
+ * the unit of that organisation of work; an attempt made before the person is known to one goes through the identity function
  * for pre-organisation activity. The newest session-ending row is read per type from the index and merged, so the hot read
  * touches a handful of rows however long the history is.
  */
@@ -14,13 +14,17 @@ import {
   newObjectId,
   orgForKey,
   oidOf,
+  outsideUnit,
 } from '../pg-util';
+import { getCurrentOrgId, spawnDetached } from '../../context/orgContext';
 import {
   SESSION_INVALIDATING_ACTIVITIES,
   USER_ACTIVITY_TYPES,
   USER_LOGIN_MODES,
   userActivitiesType,
 } from '../../utils/userActivities.utils';
+import { markSessionEndingActivities } from '../../utils/session-ended-marker';
+import { ensureSessionClock, sessionNow } from '../../utils/session-clock';
 import type { ActivityDto, ActivityRepository, NewActivity } from './types';
 import type { Tx } from '../uow';
 import { kernelTx } from '../pg';
@@ -150,36 +154,78 @@ export class PgActivityRepository implements ActivityRepository, Importable {
     const named = checked.filter((e) => e.orgId !== undefined);
     const anonymous = checked.filter((e) => e.orgId === undefined);
     if (named.length > 0) {
-      const now = new Date();
-      await inUnit(undefined, { write: true }, async (k) => {
-        for (const e of named) assertOrg(k, e.orgId as string);
-        const userIds = named.map((e) => {
-          if (e.userId === undefined) return null;
-          return oidOf(e.userId) ?? refuse('userId is not an id');
-        });
-        await k.query(
-          `/* pipeshub:identity.activity_record */ INSERT INTO identity.user_activities
-            (org_id, id, user_id, email, activity_type, login_mode, ip_address, created_at, updated_at)
-            SELECT $1, u.id, u.user_id, u.email, u.activity_type, u.login_mode, u.ip_address, $8::timestamptz, $8::timestamptz
-              FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[]) AS u(id, user_id, email, activity_type, login_mode, ip_address)`,
-          [
-            k.orgId,
-            named.map(() => newObjectId()),
-            userIds,
-            named.map((e) => e.email?.toLowerCase() ?? null),
-            named.map((e) => e.activityType),
-            named.map((e) => e.loginMode ?? null),
-            named.map((e) => e.ipAddress),
-            now,
-          ],
-        );
-      });
+      // The shared session clock, so the time of a row is comparable with the start of a session another instance stamped.
+      await ensureSessionClock();
+      const now = new Date(sessionNow());
+      // One unit per organisation: a person in several organisations has a row in each, and a unit belongs to one. The ones
+      // for another organisation than the caller run on their own, outside the caller unit, as that organisation.
+      const byOrg = new Map<string, NewActivity[]>();
+      for (const e of named) {
+        const group = byOrg.get(e.orgId as string) ?? [];
+        group.push(e);
+        byOrg.set(e.orgId as string, group);
+      }
+      // The caller's own organisation first, then the others whatever happens to one of them: a failing group neither
+      // leaves the caller's own rows unwritten nor stops the groups after it. The first failure is raised once all were tried.
+      const own = getCurrentOrgId();
+      const groups = [...byOrg].sort(
+        ([a], [b]) => Number(b === own) - Number(a === own),
+      );
+      let failure: Error | undefined;
+      for (const [org, rows] of groups) {
+        const write = (): Promise<void> => this.writeForOrg(rows, now);
+        try {
+          if (org === own) await write();
+          else await outsideUnit(() => spawnDetached(() => asOrg(org, write)));
+        } catch (error) {
+          failure ??= error instanceof Error ? error : new Error(String(error));
+        }
+      }
+      if (failure !== undefined) throw failure;
     }
     for (const e of anonymous) {
       if (e.email === undefined || e.email === '')
         refuse('an activity needs an organisation or an address');
       await recordBeforeOrg(e);
     }
+  }
+
+  /** The rows of one organisation, in the unit of that organisation (the open one when it is that organisation). */
+  private async writeForOrg(named: NewActivity[], now: Date): Promise<void> {
+    await inUnit(undefined, { write: true }, async (k) => {
+      for (const e of named) assertOrg(k, e.orgId as string);
+      const userIds = named.map((e) => {
+        if (e.userId === undefined) return null;
+        return oidOf(e.userId) ?? refuse('userId is not an id');
+      });
+      await k.query(
+        `/* pipeshub:identity.activity_record */ INSERT INTO identity.user_activities
+            (org_id, id, user_id, email, activity_type, login_mode, ip_address, created_at, updated_at)
+            SELECT $1, u.id, u.user_id, u.email, u.activity_type, u.login_mode, u.ip_address, $8::timestamptz, $8::timestamptz
+              FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[]) AS u(id, user_id, email, activity_type, login_mode, ip_address)`,
+        [
+          k.orgId,
+          named.map(() => newObjectId()),
+          userIds,
+          named.map((e) => e.email?.toLowerCase() ?? null),
+          named.map((e) => e.activityType),
+          named.map((e) => e.loginMode ?? null),
+          named.map((e) => e.ipAddress),
+          now,
+        ],
+      );
+      // After the commit of whichever unit this joined: a rolled-back write leaves no record for the Python services.
+      k.afterCommit(() =>
+        markSessionEndingActivities(
+          // the marker keys use the ids as stored (lower case), the ones the Python services look up
+          named.map((e, i) => ({
+            ...e,
+            userId: userIds[i] ?? e.userId,
+            createdAt: now,
+          })),
+        ),
+      );
+    });
   }
 
   async listSessionEndingSince(

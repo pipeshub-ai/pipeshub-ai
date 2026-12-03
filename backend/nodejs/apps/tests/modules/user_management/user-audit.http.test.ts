@@ -273,6 +273,7 @@ describe('user and group audit lines (HTTP)', function () {
       recordMany: async () => undefined,
     }));
     sinon.stub(orgRepo, 'getOrgRepository').returns(fake('org', {
+      isActive: async () => true,
       getLive: async (o: string) => (o === orgId ? { _id: orgId, registeredName: 'Acme Ltd', shortName: 'Acme', accountType: 'business', isDeleted: false } : null),
       count: async () => orgCount,
       allocateIds: () => (allocated = { orgId: oid(), adminUserId: oid() }),

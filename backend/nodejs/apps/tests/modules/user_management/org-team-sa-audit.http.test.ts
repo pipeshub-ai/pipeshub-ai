@@ -209,6 +209,7 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       removeFromAll: async () => undefined,
     }));
     sinon.stub(orgRepo, 'getOrgRepository').returns(fake('org', {
+      isActive: async () => true,
       getLive: async (o: string) => (o === orgId ? { _id: orgId, registeredName: 'Acme Ltd', isDeleted: false } : null),
       update: async (o: string, f: Row) => ({ _id: o, ...f }),
       softDelete: async (o: string) => ({ _id: o, isDeleted: true }),
