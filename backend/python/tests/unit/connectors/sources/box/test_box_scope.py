@@ -121,13 +121,89 @@ def test_the_key_is_what_the_filters_mean() -> None:
     assert found.key() == scope(owner_ids=("in", ["8", "7"])).key()
 
 
-def test_include_by_folder_cannot_be_read() -> None:
-    """Not available yet: one saved anyway stops the sync, so no In behaviour runs."""
-    with pytest.raises(FilterSettingsUnavailableError):
-        scope(folder_ids=("in", ["101"]))
-    assert value_problems({"folder_ids": {"operator": "in", "type": "list", "value": ["101"]}}) == [
-        "Include by folder is not available yet; use the owner filter for company content.",
-    ]
+def test_include_by_folder_is_read_and_holds_until_its_folders_are_found() -> None:
+    """In is offered: saved, it reads as its folders, missing until located, and held meanwhile."""
+    chosen = scope(folder_ids=("in", ["101", "https://app.box.com/folder/105"]))
+    assert value_problems({"folder_ids": {"operator": "in", "type": "list", "value": ["101"]}}) == []
+    assert chosen.folders.folder_ids == {"101", "105"} and not chosen.folders.exclude
+    assert chosen.held and chosen.folders.missing == {"101", "105"}
+    located = chosen.locate_folders({"101": Ancestry("101", ("100",)), "105": Ancestry("105", ())})
+    assert not located.held and located.folders.missing == frozenset()
+
+
+def _located_in(**owners: tuple[str, list[str]]) -> BoxScope:
+    """In [101, 103]: 101 at the root of its owner's tree, holding 102, which holds the chosen 103 beside 104."""
+    return scope(folder_ids=("in", ["103", "101"]), **owners).locate_folders(
+        {"101": Ancestry("101", ()), "103": Ancestry("103", ("102", "101"))})
+
+
+def test_include_by_folder_keeps_the_chosen_subtrees_and_passes_through_the_folders_above() -> None:
+    s = scope(folder_ids=("in", ["103"])).locate_folders({"103": Ancestry("103", ("102", "101"))})
+    ann = owner("7", "ann@acme.test")
+
+    assert s.check(ann, Ancestry("101", (), True)).outcome is PASS
+    assert s.check(ann, Ancestry("102", ("101",), True)).outcome is PASS
+    assert s.check(ann, Ancestry("103", ("102", "101"), True)).outcome is KEEP
+    assert s.check(ann, Ancestry(None, ("103", "102", "101"), True)).outcome is KEEP
+    # The folders above's other content is left out, and a stored record of it is removed.
+    other = s.check(ann, Ancestry(None, ("102", "101"), True))
+    assert other.outcome is SKIP and other.removable
+    assert s.check(ann, Ancestry("104", ("101",), True)).outcome is SKIP
+    assert s.check(ann, Ancestry("201", (), True)).removable
+    # Not placed: only its own ID settles it.
+    assert s.check_unplaced({"type": "folder", "id": "103", "owned_by": ann}).outcome is KEEP
+    assert s.check_unplaced({"type": "folder", "id": "101", "owned_by": ann}).outcome is PASS
+    assert s.check_unplaced({"type": "folder", "id": "201", "owned_by": ann}).outcome is UNKNOWN
+
+
+def test_nested_chosen_folders_both_keep_their_subtrees() -> None:
+    s = _located_in()
+    ann = owner("7", "ann@acme.test")
+    assert s.check(ann, Ancestry(None, ("101",), True)).outcome is KEEP
+    assert s.check(ann, Ancestry("102", ("101",), True)).outcome is KEEP
+    assert s.check(ann, Ancestry(None, ("103", "102", "101"), True)).outcome is KEEP
+
+
+def test_include_by_folder_with_the_owner_filter_narrows_by_both() -> None:
+    """In by folder and In by owner: an item is synced only when both keep it, and removed when either leaves it out."""
+    s = _located_in(owner_ids=("in", ["7"])).locate_owners([owner("7", "ann@acme.test")])
+    ann, bob = owner("7", "ann@acme.test"), owner("8", "bob@acme.test")
+    inside, outside = Ancestry(None, ("103", "102", "101"), True), Ancestry(None, ("201",), True)
+
+    assert s.check(ann, inside).outcome is KEEP
+    for who, place in ((bob, inside), (ann, outside), (bob, outside)):
+        check = s.check(who, place)
+        assert check.outcome is SKIP and check.removable
+    # Not in by owner with In by folder: the owner left out is left out inside the chosen folders too.
+    t = _located_in(owner_ids=("not_in", ["8"]))
+    assert t.check(ann, inside).outcome is KEEP and t.check(bob, inside).outcome is SKIP
+
+
+def test_a_held_folder_filter_reads_through_and_removes_nothing() -> None:
+    """While a chosen folder is not found: what is under a found one is kept; anything else that can be placed is read
+    through (walked, a stored copy kept up to date), never removable; what cannot be placed stays unknown."""
+    s = scope(folder_ids=("in", ["103", "999"])).locate_folders({"103": Ancestry("103", ("102", "101"))})
+    ann = owner("7", "ann@acme.test")
+
+    assert s.held and s.folders.missing == {"999"}
+    assert s.check(ann, Ancestry(None, ("103", "102", "101"), True)).outcome is KEEP
+    for place in (Ancestry("201", (), True), Ancestry(None, ("201",), True), Ancestry("104", ("101",), True)):
+        check = s.check(ann, place)
+        assert check.outcome is SKIP and not check.removable and check.walk_through
+    assert s.check(ann, Ancestry("201", ("x",), False)).outcome is UNKNOWN
+    # The owner filter still removes what it leaves out.
+    with_owners = scope(folder_ids=("in", ["999"]), owner_ids=("not_in", ["8"]))
+    assert with_owners.check(owner("8", "bob@acme.test"), Ancestry(None, (), True)).removable
+
+
+def test_where_the_chosen_folders_were_found_is_not_part_of_the_key() -> None:
+    """The key says what the filters mean: a chosen folder found, moved or not found yet leaves it alone, so neither a
+    move nor a deleted chosen folder makes the next run walk instead of reading Box's events."""
+    held = scope(folder_ids=("in", ["103"]))
+    found = held.locate_folders({"103": Ancestry("103", ("101",))})
+    moved = held.locate_folders({"103": Ancestry("103", ("555",))})
+    assert held.key() == found.key() == moved.key()
+    assert held.key() != scope(folder_ids=("not_in", ["103"])).key()
 
 
 def test_an_excluded_folder_leaves_out_itself_and_what_is_under_it() -> None:
@@ -155,7 +231,7 @@ def test_owners_found_before_stay_found() -> None:
     assert both.check(owner("7", "x@acme.test"), Ancestry(None)).outcome is KEEP
 
 
-def test_the_folder_filter_is_never_held() -> None:
+def test_the_folder_filter_under_not_in_is_never_held() -> None:
     """Not in needs nothing found: what it leaves out is removable at once, and it holds nothing back."""
     excluded = scope(folder_ids=("not_in", ["101"]))
 

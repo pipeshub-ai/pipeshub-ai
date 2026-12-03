@@ -749,17 +749,18 @@ class CountryToRegionMapper:
             name=SyncFilterKey.FOLDER_IDS.value,
             display_name="Folders",
             description=(
-                "Folders of document libraries to leave out, with everything in them (Not in). Search a folder "
-                "by name, or paste its ID (driveId:itemId) or its link from the library. A folder keeps its ID "
-                "when it is renamed or moved; a copy is a new folder. Content already synced that the filter "
-                "leaves out is removed. Pages are not in folders, so they stay. Include by folder is not "
-                "available yet: to sync only some sites or libraries, use those filters."
+                "Folders of document libraries. In syncs only these folders, with everything in them; Not in "
+                "leaves them out, with everything in them. Search a folder by name, or paste its ID "
+                "(driveId:itemId) or its link from the library. A folder keeps its ID when it is renamed or "
+                "moved; a copy is a new folder. Content already synced that the filter leaves out is removed. "
+                "Pages are not in folders, so they stay. Until every folder is found, the filter removes nothing. A "
+                "folder of a library or site this connector does not sync adds nothing."
             ),
             filter_type=FilterType.LIST,
             category=FilterCategory.SYNC,
             default_value=[],
             default_operator=FilterOperator.NOT_IN,
-            allowed_operators=[FilterOperator.NOT_IN],
+            allowed_operators=[FilterOperator.IN, FilterOperator.NOT_IN],
             option_source_type=OptionSourceType.DYNAMIC
         ))
         .add_filter_field(CommonFields.file_extension_filter())
@@ -870,6 +871,10 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         self._folder_scope_held = False
         # Records this run removed because the folder filter leaves them out.
         self._folder_scope_removed = 0
+        # The In entries found this run, with the library each is in: (position, entry, drive id).
+        self._chosen_libraries: list[tuple[int, str, str]] = []
+        # The libraries this run syncs (listed, and passed by the site and library filters), by ``match_key``.
+        self._synced_drive_keys: set[str] = set()
 
         # Configuration flags
         self.enable_subsite_discovery = True
@@ -1690,6 +1695,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 filtered_out_drive_ids.add(drive_id)
                 continue
 
+            self._synced_drive_keys.add(match_key(drive_id))
             drive_record_group = self._create_document_library_record_group(drive, site_id, internal_site_record_group_id)
             if drive_record_group:
                 drive_record_group.inherit_permissions, library_grants = await self._get_library_access(site_id, drive)
@@ -1860,13 +1866,17 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 await asyncio.sleep(0)
 
             yield DRIVE_CHECKPOINT
-            if below.unprotected and any(
-                self._folder_scope.outcome(place) is ScopeOutcome.SKIP for _, place in found_outside.values()
-            ):
+            # A folder kept only as it holds a chosen one (PASS_THROUGH, under In) and moved may hold what is now out
+            # of scope: the removal looks below it too.
+            removes = any(
+                self._folder_scope.outcome(place) in (ScopeOutcome.SKIP, ScopeOutcome.PASS_THROUGH)
+                for _, place in found_outside.values()
+            )
+            if below.unprotected and removes:
                 item_failed = True
                 log_event(self.logger, "sharepoint.folder_filter.removal_deferred", level=logging.WARNING,
                           drive_id=drive_id)
-            elif any(self._folder_scope.outcome(place) is ScopeOutcome.SKIP for _, place in found_outside.values()):
+            elif removes:
                 # The page's moves in scope are stored now, so a folder they left no longer holds them. The library's
                 # token goes first: delta does not report what a removal took again, so a removal cut short (a failed
                 # delete, a stop or a restart mid-way) followed by the folder moving back would leave it gone. The
@@ -1984,39 +1994,23 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
 
     @override
     def folder_scope(self, sync_filters: FilterCollection | None) -> FolderIdScope:
-        """The folder filter, its values in ``match_key`` form. Only Not in is offered: an In saved around the UI
-        stops the sync and the reindex."""
-        scope = super().folder_scope(sync_filters)
-        if not scope.is_everything and not scope.exclude:
-            raise FilterSettingsUnavailableError(
-                f"The folder filter of connector {self.connector_id} uses In, which SharePoint does not offer"
-            )
-        return matched_as_placed(scope)
-
-    async def _load_folder_scope(self, sync_filters: FilterCollection) -> FolderIdScope:
-        try:
-            return self.folder_scope(sync_filters)
-        except FilterSettingsUnavailableError:
-            await self.notify(
-                type=NotificationType.CONNECTOR_SYNC_ERROR,
-                severity=NotificationSeverity.ERROR,
-                title="SharePoint sync stopped: the folder filter uses In",
-                message=(
-                    f"The folder filter of {self.display_name} is set to In, which is not available yet. Nothing was "
-                    "synced or removed. Set it to Not in, or clear it; to sync only some sites or libraries, use "
-                    "those filters."
-                ),
-            )
-            raise
+        """The folder filter, its values in ``match_key`` form."""
+        return matched_as_placed(super().folder_scope(sync_filters))
 
     async def _folder_filter_held(self, scope: FolderIdScope) -> bool:
-        """Whether the folder filter holds this run: an entry is not a folder SharePoint has, or could not be read.
+        """Whether the folder filter holds this run: an entry is not a folder SharePoint has, or could not be read,
+        or (under In) the folders above it could not all be read.
 
-        A held filter removes nothing: a mistyped entry must not decide what is deleted. New content in the folders
-        found is still left out, and what is stored there is kept up to date. The admin is told once which entries
-        were not found."""
+        Under In the run's scope is located here (``FolderIdScope.locate``): each chosen folder with every folder
+        above it, which are kept for their access (PASS_THROUGH). A held filter removes nothing: a mistyped entry
+        must not decide what is deleted. New content the filter may leave out is still left out, and what is stored
+        is kept up to date. The admin is told once which entries were not found."""
         if scope.is_everything:
             return False
+        # Every folder above a chosen one, read to the root of its library: no folder stops the walk up.
+        above = self._new_folder_places(FolderIdScope())
+        found: dict[str, Ancestry | None] = {}
+        self._chosen_libraries = []
         chosen = self.sync_filters.get(self.folder_scope_filter)
         entries = [value for value in (chosen.as_list() if chosen else []) if isinstance(value, str) and value.strip()]
         not_found: list[tuple[int, str]] = []
@@ -2040,6 +2034,13 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 drive_id, item_id, item
             ):
                 not_found.append((position, value.strip()))
+            elif not scope.exclude:
+                found[match_key(value.strip())] = await above.place_item(drive_id, item)
+                read_drive = getattr(getattr(item, 'parent_reference', None), 'drive_id', None) or drive_id
+                self._chosen_libraries.append((position, value.strip(), read_drive))
+        if not scope.exclude:
+            self._folder_scope = scope = scope.locate(found)
+            unread = unread or bool(scope.missing and not not_found)
         await self._tell_folders_not_found(not_found)
         if not_found or unread:
             log_event(self.logger, "sharepoint.folder_filter.held", level=logging.WARNING,
@@ -2067,7 +2068,8 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             error_class.log_failure(self.logger, "sharepoint.folder_filter.notice_unread", e, level=logging.WARNING,
                                     include_error_text=False, connector_id=self.connector_id)
             return
-        told = state.get("told") if isinstance(state, dict) else None
+        state = state if isinstance(state, dict) else {}
+        told = state.get("told")
         now = sorted(value for _, value in not_found)
         if (told or []) == now:
             return
@@ -2086,7 +2088,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             )
             if outcome is not NotificationOutcome.SENT:
                 return
-        await self.config_service.set_config(path, {"told": now}, keep_in_cache=False)
+        await self.config_service.set_config(path, {**state, "told": now}, keep_in_cache=False)
 
     async def _keep_unwritten(
         self, external_id: str, found_outside: dict[str, tuple[Record, Ancestry]], below: _ListedBelow,
@@ -2117,9 +2119,12 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         """Whether the folder filter leaves this listed drive item out, so it is not written.
 
         A stored record of an item left out goes, with what is stored under it, once the page's writes are stored
-        (``found_outside``); while the filter holds, it is written as before. An item that cannot be placed raises
-        FolderNotPlaced: it is never taken as in scope, nor removed. Its stored record goes in ``found_outside`` as
-        not placed, so a folder it is still stored under keeps it, and is kept too."""
+        (``found_outside``); while the filter holds, it is written as before. So does what is stored under a folder
+        kept only because it holds a chosen folder (PASS_THROUGH, under In) and listed where it is not stored: it is
+        written, and what it holds may have been in scope only through the folder it left. An item that cannot be
+        placed raises FolderNotPlaced: it is never taken as in scope, nor removed. Its stored record goes in
+        ``found_outside`` as not placed, so a folder it is still stored under keeps it, and is kept too. While an In
+        entry is not found, a folder placed under none of those found is held like an item left out."""
         scope = self._folder_scope
         external_id = self._delta_external_id(item, drive_id)
         place = await places.place_item(drive_id, item)
@@ -2128,10 +2133,20 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             found_outside.pop(external_id, None)
         if outcome is ScopeOutcome.KEEP:
             return False
+        if outcome is ScopeOutcome.PASS_THROUGH:
+            stored = await self.data_entities_processor.get_record_by_external_id(
+                self.connector_id, external_id, raise_on_error=True
+            )
+            if (
+                not self._folder_scope_held and stored is not None
+                and stored.parent_external_record_id != self._parent_external_id(item, drive_id)
+            ):
+                found_outside[external_id] = (stored, place)
+            return False
         stored = await self.data_entities_processor.get_record_by_external_id(
             self.connector_id, external_id, raise_on_error=True
         )
-        if outcome is ScopeOutcome.UNKNOWN:
+        if outcome is ScopeOutcome.UNKNOWN and not (self._folder_scope_held and place.complete):
             if stored is not None:
                 found_outside[external_id] = (stored, place)
             raise FolderNotPlaced("the folders above it could not all be read")
@@ -2165,7 +2180,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         ):
             return False
         scope = self._folder_scope
-        if scope.outcome(await places.place_item(drive_id, item)) is not ScopeOutcome.KEEP:
+        if not scope.outcome(await places.place_item(drive_id, item)).in_scope:
             # Written where the filter leaves it out, while the filter holds: what is under it stays out too.
             return False
         if record_update.is_new:
@@ -2175,7 +2190,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         )
         if stored is None or stored.is_placeholder:
             return True
-        return scope.outcome(await stored_places.place_record(stored)) is not ScopeOutcome.KEEP
+        return not scope.outcome(await stored_places.place_record(stored)).in_scope
 
     async def _list_below(
         self, folder: DriveItem, site_id: str, drive_id: str, users: list[AppUser], places: FolderPlaces,
@@ -2264,16 +2279,19 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         """Remove what a changed folder filter leaves out, once per change of the filter (the mark kept in KV).
 
         A cleared filter is a change too: it is applied by the full sync that clearing it queues, so a later return
-        to the same filter removes again. A held filter removes nothing. The admin is told what was removed."""
+        to the same filter removes again. A held filter removes nothing. The admin is told what was removed, and once
+        which In entries are in a library or site this connector does not sync: such a folder is found, so the
+        filter applies, but nothing in it is synced (``_tell_folders_not_synced``)."""
         scope = self._folder_scope
         if self._folder_scope_held:
             return
         if scope.is_everything and self.data_entities_processor.full_sync_running(self.connector_id) is not True:
             return
         removal = await self.remove_records_outside_folder_scope(scope)
-        if removal is None:
+        if removal is not None:
+            self._folder_scope_removed += removal.removed
+        if await self._tell_folders_not_synced() or removal is None:
             return
-        self._folder_scope_removed += removal.removed
         if self._folder_scope_removed:
             await self.notify(
                 type=NotificationType.CONNECTOR_INFO,
@@ -2284,6 +2302,49 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                     "out were removed from PipesHub."
                 ),
             )
+
+    async def _tell_folders_not_synced(self) -> bool:
+        """Under In, after a run that listed every site and library: tell the admin once which entries are folders of
+        a library or site this connector does not sync (another filter leaves it out, or it is not one of this
+        connector's), with what this run removed: each entry told once while it stays so. True when told now."""
+        if self._folder_scope.exclude or self._folder_scope.is_everything:
+            return False
+        outside = [(position, value) for position, value, drive_id in self._chosen_libraries
+                   if match_key(drive_id) not in self._synced_drive_keys]
+        path = self._folders_not_found_path()
+        try:
+            state = await self.config_service.get_config(path, use_cache=False, keep_in_cache=False, raise_on_error=True)
+        except Exception as e:  # the notice waits for a run that can read what was told
+            error_class.log_failure(self.logger, "sharepoint.folder_filter.notice_unread", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+            return False
+        state = state if isinstance(state, dict) else {}
+        now = sorted(value for _, value in outside)
+        told_before = state.get("not_synced") or []
+        if told_before == now:
+            return False
+        new = [(position, value) for position, value in outside if value not in told_before]
+        told = False
+        if new:
+            entries = ", ".join(f"entry {position} ({value})" for position, value in new)
+            log_event(self.logger, "sharepoint.folder_filter.not_synced", level=logging.WARNING,
+                      connector_id=self.connector_id, entries=len(new), removed=self._folder_scope_removed)
+            outcome = await self.notify_and_wait(
+                type=NotificationType.CONNECTOR_WARNING,
+                severity=NotificationSeverity.WARNING,
+                title="SharePoint: folders in the folder filter are in libraries not synced",
+                message=(
+                    f"In the folder filter of {self.display_name}, {entries} is a folder of a library or site this "
+                    "connector does not sync, so nothing in it is synced. The filter still applies: content outside "
+                    f"the folders it names is not synced, and {self._folder_scope_removed} item(s) synced before "
+                    "were removed from PipesHub. Check the site and library filters, or the entry."
+                ),
+            )
+            if outcome is not NotificationOutcome.SENT:
+                return False
+            told = True
+        await self.config_service.set_config(path, {**state, "not_synced": now}, keep_in_cache=False)
+        return told
 
     @override
     async def folder_ancestry(self, records: Sequence[Record]) -> Mapping[str, Ancestry | None]:
@@ -4639,6 +4700,8 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         self._folder_scope = FolderIdScope()
         self._folder_scope_held = False
         self._folder_scope_removed = 0
+        self._chosen_libraries = []
+        self._synced_drive_keys = set()
         places: contextvars.Token[FolderPlaces | None] | None = None
 
         try:
@@ -4649,7 +4712,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "sharepointonline", self.connector_id, self.logger, strict=True
             )
-            self._folder_scope = await self._load_folder_scope(self.sync_filters)
+            self._folder_scope = self.folder_scope(self.sync_filters)
             places = _FOLDER_PLACES.set(self._new_folder_places())
             self._folder_scope_held = await self._folder_filter_held(self._folder_scope)
             if self._folder_scope_held:

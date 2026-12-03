@@ -83,11 +83,14 @@ class Ancestry:
 
     ``complete`` is False when a folder above could not be found: ``parents`` then ends
     at the last one found, and the item is placed only when what is known settles it.
+    ``outside_folders``: no folder the filter can name holds it (a SharePoint page), so
+    the filter does not apply to it, whatever its operator.
     """
 
     folder_id: str | None
     parents: tuple[str, ...] = ()
     complete: bool = True
+    outside_folders: bool = False
 
 
 @dataclass(frozen=True)
@@ -155,7 +158,7 @@ class FolderIdScope:
         file outside the folders found is still SKIP: it is not written, and nothing
         is deleted then (the removal holds).
         """
-        if self.is_everything:
+        if self.is_everything or ancestry.outside_folders:
             return ScopeOutcome.KEEP
         own = ancestry.folder_id
         chosen = (own is not None and own in self.folder_ids) or any(p in self.folder_ids for p in ancestry.parents)
@@ -347,6 +350,10 @@ async def remove_found_outside(
     """Delete stored records a walk or a change feed found out of scope where they now are, each with what is
     stored under it: a file or folder moved into an excluded folder, or out of the chosen ones.
 
+    A folder found above a chosen one (PASS_THROUGH, under In) stays, but what it holds is placed below it too, and
+    what is now out of scope goes: it may have been in scope only through the folder it left. What is below a record
+    found in scope is not read.
+
     ``found`` pairs a record with its place as just read at the source. Where a record
     is now decides, not its stored parents: a moved record names its old parent until it
     is written again. A record found more than once is where it was found last. Only its
@@ -377,7 +384,8 @@ async def remove_found_outside(
         if stored is None:
             continue
         outcome = scope.outcome(place)
-        if outcome is ScopeOutcome.SKIP:
+        if outcome in (ScopeOutcome.SKIP, ScopeOutcome.PASS_THROUGH):
+            # A folder above a chosen one stays, but what else it holds may be out of scope where it now is.
             level.append((stored, place))
             continue
         # Still stored under the folder it left until the move is written: met there, it
@@ -392,8 +400,12 @@ async def remove_found_outside(
             if record.id in seen:
                 continue
             seen.add(record.id)
-            if scope.outcome(place) is ScopeOutcome.SKIP:
+            outcome = scope.outcome(place)
+            if outcome is ScopeOutcome.SKIP:
                 doomed.append((depth, record))
+            elif outcome is ScopeOutcome.KEEP:
+                # Under In all below a kept record is kept; under Not in none is met below a record found out of scope.
+                continue
             children = await processor.get_records_by_parent(connector_id, record.external_record_id)
             if not children:
                 continue
@@ -532,10 +544,8 @@ class FolderIdScoped:
     scope where it now is, ``remove_records_found_outside``. The order of the bases does
     not matter.
 
-    Offer only Not in on the folder filter for now. Under In a folder that moves but
-    stays in scope, as it holds a chosen folder, can hold stored records the filter now
-    leaves out, and neither call looks under it yet: they would keep the access of the
-    folder they left. A unit test holds every registered connector to this.
+    Under In, locate the scope each run (``FolderIdScope.locate``) before the walk asks
+    it anything: the folders above a chosen one are PASS_THROUGH only once it is found.
     """
 
     folder_scope_filter: ClassVar[str] = SyncFilterKey.FOLDER_IDS.value
@@ -613,10 +623,12 @@ class FolderIdScoped:
         feed found out of scope where they now are, with what is stored under them.
 
         A file or folder moved into an excluded folder, or out of the chosen ones, after
-        the filter was applied: no whole pass will meet it again. Write the moves in scope
-        first, so the folders they left no longer hold them; then pair each moved record
-        with its place as just read. A moved record that is SKIP is not written again (the
-        rule that re-sends a moved record does not apply to it). When the result is not
+        the filter was applied: no whole pass will meet it again. Report a moved folder
+        whatever its outcome: one still in scope as it holds a chosen folder (PASS_THROUGH)
+        may hold records that were in scope only through the folder it left. Write the moves
+        in scope first, so the folders they left no longer hold them; then pair each moved
+        record with its place as just read. A moved record that is SKIP is not written again
+        (the rule that re-sends a moved record does not apply to it). When the result is not
         ``complete``, do not move the change cursor past these changes: the source reports
         them again on the next run, and what is left goes then. Tell the admin the counts.
         """
