@@ -6,7 +6,7 @@ written only while ``RECORD_PARSER_IDENTITY_WRITE`` is on, and it is off by defa
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -249,3 +249,14 @@ def test_a_repository_log_or_cfg_is_labelled_as_read_by_the_lines_reader(connect
     for service in (False, True):
         assert pi.parser_key("text/plain", ext, f"build.{ext}", record_type, service=service, connector_name=connector) == "source_text@1"
     assert pi.parser_key("text/plain", ext, f"build.{ext}", "FILE", service=False, connector_name="DRIVE") != "source_text@1"
+
+
+@pytest.mark.asyncio
+async def test_an_unlabelled_repository_twin_whose_type_cannot_be_derived_is_not_shared_with_another_connectors_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "false")
+    world = World(node={"connectorName": "DRIVE", "origin": "CONNECTOR"})
+    twin = {**_twin(None), "mimeType": "application/x-unknown-thing", "recordName": "noext"}
+    with patch.object(pi, "graph_parser_key", return_value=None):
+        assert await world.ep._twin_shares_parser(world.state, twin) is False

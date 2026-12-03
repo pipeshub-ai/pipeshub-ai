@@ -267,28 +267,52 @@ def test_a_line_indented_past_a_window_keeps_its_indentation() -> None:
     assert windows[0][0] == 1
 
 
-_WHITESPACE_SCANS = ("strip", "lstrip", "rstrip", "isspace", "search", "match", "fullmatch", "findall")
+_BOUNDED = ("rfind", "find", "index", "rindex", "startswith", "endswith", "join", "encode")  # take bounds, or read no string of the line
 
 
-def test_a_long_line_is_scanned_for_text_once_however_many_windows_it_spans() -> None:
+def _work(text: str) -> tuple[int, int, int]:
+    """``(windows, characters scanned by string methods, python lines run in the parser)`` for cutting *text* into windows."""
     import sys
 
     from app.modules.parsers.text import plain_text_parser as parser
 
-    text = " " * (parser.WINDOW_CHARS * 50) + "x\nnext\n"  # one line over 50 windows, then one more line, then the end
-    calls = 0
+    scanned = lines_run = 0
+    parser_file = parser.__file__
 
-    def count(frame, event, arg) -> None:
-        nonlocal calls
-        if event == "c_call" and getattr(arg, "__name__", "") in _WHITESPACE_SCANS:
-            calls += 1
+    def profile(frame, event, arg) -> None:
+        nonlocal scanned
+        owner = getattr(arg, "__self__", None)
+        if event == "c_call" and isinstance(owner, str) and arg.__name__ not in _BOUNDED:
+            scanned += len(owner)  # a str method that reads its whole string (strip, isspace, split, count, a regex over it, ...)
 
-    sys.setprofile(count)
+    def trace(frame, event, arg):  # noqa: ANN202
+        nonlocal lines_run
+        if frame.f_code.co_filename != parser_file:
+            return None
+        if event == "line":
+            lines_run += 1
+        return trace
+
+    sys.setprofile(profile)
+    sys.settrace(trace)
     try:
         windows = parser._numbered_windows(text)
     finally:
+        sys.settrace(None)
         sys.setprofile(None)
-    assert len(windows) > 50
-    # Three scans close a window, one scans a line: a scan per window of a long line (strip, isspace or a regex) is over this.
-    assert calls <= 3 * len(windows) + len(text.split("\n")), calls
-    assert "".join(w for _, w in windows) == text.rstrip("\n")
+    return len(windows), scanned, lines_run
+
+
+def test_cutting_a_long_line_does_work_linear_in_its_length() -> None:
+    """A scan of the whole line per window (strip, isspace, a regex, a Python loop over its characters) is quadratic: it fails here."""
+    from app.modules.parsers.text import plain_text_parser as parser
+
+    work = {}
+    for windows in (25, 50, 100):
+        text = " " * (parser.WINDOW_CHARS * windows) + "x\nnext\n"
+        count, scanned, lines_run = _work(text)
+        assert count > windows
+        work[windows] = (scanned / len(text), lines_run / windows)
+    # Per character scanned and per window cut, the work does not grow with the line: doubling the line doubles the work.
+    assert work[100][0] <= work[25][0] * 1.5 and work[100][0] <= 12, work
+    assert work[100][1] <= work[25][1] * 1.5 + 5, work
