@@ -1,6 +1,6 @@
 import { injectable, inject } from 'inversify'
 import { Logger } from '../../../libs/services/logger.service'
-import { BadRequestError, ForbiddenError } from '../../../libs/errors/http.errors'
+import { BadRequestError, ForbiddenError, ServiceUnavailableError } from '../../../libs/errors/http.errors'
 import { InvalidClientError, InvalidScopeError } from '../../../libs/errors/oauth.errors';
 import {
   DYNAMIC_ACCESS_TOKEN_LIFETIME,
@@ -123,7 +123,7 @@ export class OAuthDcrService {
     // Anyone may register, so no person did: the client is the instance's and names no creator.
     const orgId = await this.clientOrg()
     if (!orgId) {
-      throw new BadRequestError('Instance is not initialized')
+      throw new ServiceUnavailableError('Instance is not initialized')
     }
     const allowedScopes = this.resolveScopes(body.scope)
 

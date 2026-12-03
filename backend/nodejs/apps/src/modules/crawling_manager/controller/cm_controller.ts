@@ -3,8 +3,6 @@ import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { CrawlingSchedulerService } from '../services/crawling_service';
 import { bindLogContext } from '../../../libs/context/request-context';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
-import { CrawlingJobData } from '../schema/interface';
-import { Job } from 'bullmq';
 import {
   BadRequestError,
   ForbiddenError,
@@ -64,7 +62,7 @@ export const scheduleCrawlingJob =
         throw new BadRequestError('Connector type is missing for this connector');
       }
 
-      const job: Job<CrawlingJobData> = await crawlingService.scheduleJob(
+      const job = await crawlingService.scheduleJob(
         connectorType,
         connectorId,
         scheduleConfig,
@@ -76,6 +74,12 @@ export const scheduleCrawlingJob =
         },
       );
 
+      if (job === null) {
+        res
+          .status(HTTP_STATUS.OK)
+          .json({ success: true, message: 'Schedule turned off', data: null });
+        return;
+      }
       res.status(HTTP_STATUS.CREATED).json({
         success: true,
         message: 'Crawling job scheduled successfully',

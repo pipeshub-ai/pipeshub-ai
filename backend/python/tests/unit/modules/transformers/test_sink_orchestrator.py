@@ -1271,13 +1271,15 @@ class TestStoreWritesOutlastACancel:
     @pytest.mark.asyncio
     async def test_a_cancel_waits_for_the_blob_write_it_interrupts(self) -> None:
         import asyncio
+        import contextlib
 
         order: list[str] = []
         started = asyncio.Event()
+        release = asyncio.Event()
 
         async def blob_write(_ctx: object) -> None:
             started.set()
-            await asyncio.sleep(0.2)
+            await release.wait()
             order.append("written")
 
         orch = _make_orchestrator(graph_doc={"indexingStatus": "IN_PROGRESS"})
@@ -1285,15 +1287,73 @@ class TestStoreWritesOutlastACancel:
         ctx = _make_ctx()
         ctx.settings = {"sink_only": True}
         run = asyncio.create_task(orch.index(ctx))
-        await asyncio.wait_for(started.wait(), 5)
-        run.cancel()
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            run.cancel()
+            for _ in range(10):
+                await asyncio.sleep(0)
+            assert not run.done()
+            release.set()
 
-        with pytest.raises(asyncio.CancelledError):
-            await run
-        order.append("cancel seen")
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(run, 5)
+            order.append("cancel seen")
+        finally:
+            release.set()
+            if not run.done():
+                run.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await run
 
         assert order == ["written", "cancel seen"]
         orch.graph_provider.batch_update_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_write_that_outlasts_the_deadline_is_cancelled_and_the_cancel_goes_on(
+        self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A write that keeps trickling would hold a shutdown for ever: past the deadline it is stopped, not left
+        running behind the undo, and the line says which write without anything it carried."""
+        import asyncio
+        import contextlib
+        import logging
+
+        from app.modules.transformers import sink_orchestrator
+        from app.utils.logger import log_record_fields
+        from tests.support.log_capture import assert_text_free
+
+        monkeypatch.setattr(sink_orchestrator, "_LANDED_DEADLINE_S", 0.05)
+        caplog.set_level(logging.WARNING, logger="app.modules.transformers.sink_orchestrator")
+        started = asyncio.Event()
+        write_cancelled = asyncio.Event()
+
+        async def trickling_write(payload: str) -> None:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                write_cancelled.set()
+                raise
+
+        run = asyncio.create_task(sink_orchestrator._landed(trickling_write("secret-board-minutes")))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            run.cancel()
+            done, _ = await asyncio.wait({run}, timeout=5)
+            assert run in done and run.cancelled()
+            await asyncio.wait_for(write_cancelled.wait(), 5)
+        finally:
+            if not run.done():
+                run.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await run
+
+        [line] = [r for r in caplog.records if r.getMessage() == "sink.store_write"]
+        assert line.levelno == logging.WARNING
+        fields = log_record_fields(line)
+        assert fields["outcome"] == "outlasted_cancel"
+        assert "trickling_write" in str(fields["write"])
+        assert_text_free(caplog.records, "secret-board-minutes")
 
     @pytest.mark.asyncio
     async def test_a_finished_swap_ends_in_the_run_that_began_it(self) -> None:

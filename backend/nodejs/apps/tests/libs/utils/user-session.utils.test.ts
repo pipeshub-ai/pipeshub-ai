@@ -17,6 +17,7 @@ import {
   setOrgLivenessReader,
 } from '../../../src/libs/utils/org-liveness'
 import { Org } from '../../../src/modules/user_management/schema/org.schema'
+import { createMockQuery } from '../../helpers/mock-mongo'
 
 const USER_A = '64b000000000000000000001'
 const USER_B = '64b000000000000000000002'

@@ -1,7 +1,7 @@
 // Generated from backend/python/app/config/file_types.py. Do not edit by hand:
 // run `python -m app.config.file_types --emit node` from backend/python.
 
-export const REGISTRY_VERSION = 4;
+export const REGISTRY_VERSION = 5;
 
 export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   '3gp': 'video/3gpp',
@@ -93,6 +93,7 @@ export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   log: 'text/x-log',
   lz: 'application/lzip',
   m4a: 'audio/x-m4a',
+  markdown: 'text/markdown',
   md: 'text/markdown',
   mdb: 'application/x-msaccess',
   mdx: 'text/mdx',
@@ -206,6 +207,7 @@ export const INDEXABLE_EXTENSIONS: readonly string[] = [
   'kt',
   'kts',
   'log',
+  'markdown',
   'md',
   'mdx',
   'mjs',
@@ -238,4 +240,4 @@ export const INDEXABLE_EXTENSIONS: readonly string[] = [
 ];
 
 export const CONTENT_SHA256 =
-  '5d46a4fb688efcac075a7d8f6d3db19b7d90a50babbf0c9be209ca77025aae2a';
+  '36fb1cf1d6128a27c37284bf15658802cbc299bb6a8d135d82dc5671d8120a76';
