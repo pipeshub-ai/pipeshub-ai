@@ -34,6 +34,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     to_stream_error,
@@ -106,6 +107,7 @@ from app.sources.client.confluence.confluence import (
 )
 from app.sources.client.http.http_retry import call_with_retry
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from app.utils.api_call import ApiCallError
 from app.utils.streaming import create_stream_record_response
 
 # How far back each incremental sync re-reads before its checkpoint. CQL reads dates
@@ -414,13 +416,15 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             response = await datasource.get_spaces_v1(limit=1, expand="history")
 
             if not response or response.status != HttpStatusCode.SUCCESS.value:
-                self.logger.error(f"Connection test failed with status: {response.status if response else 'No response'}")
-                return False
+                status = response.status if response else None
+                raise ApiCallError(f"listing spaces returned {status or 'no response'}", status_code=status)
 
             self.logger.info("✅ Confluence connector connection test passed")
             return True
 
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Connection test failed: {e}", exc_info=True)
             return False
 
@@ -3406,8 +3410,9 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
 
             if not spaces_response or spaces_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search spaces: HTTP {spaces_response.status if spaces_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search spaces: HTTP {spaces_response.status if spaces_response else 'No response'}",
+                    status_code=spaces_response.status if spaces_response else None,
                 )
 
             response_data = spaces_response.json()
@@ -3444,8 +3449,9 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
 
             if not spaces_response or spaces_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch spaces: HTTP {spaces_response.status if spaces_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch spaces: HTTP {spaces_response.status if spaces_response else 'No response'}",
+                    status_code=spaces_response.status if spaces_response else None,
                 )
 
             response_data = spaces_response.json()
@@ -3508,8 +3514,9 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
 
             if not pages_response or pages_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search pages: HTTP {pages_response.status if pages_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search pages: HTTP {pages_response.status if pages_response else 'No response'}",
+                    status_code=pages_response.status if pages_response else None,
                 )
 
             response_data = pages_response.json()
@@ -3539,8 +3546,9 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
 
             if not pages_response or pages_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch pages: HTTP {pages_response.status if pages_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch pages: HTTP {pages_response.status if pages_response else 'No response'}",
+                    status_code=pages_response.status if pages_response else None,
                 )
 
             response_data = pages_response.json()
@@ -3601,8 +3609,9 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
 
             if not blogposts_response or blogposts_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}",
+                    status_code=blogposts_response.status if blogposts_response else None,
                 )
 
             response_data = blogposts_response.json()
@@ -3630,8 +3639,9 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
 
             if not blogposts_response or blogposts_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}",
+                    status_code=blogposts_response.status if blogposts_response else None,
                 )
 
             response_data = blogposts_response.json()

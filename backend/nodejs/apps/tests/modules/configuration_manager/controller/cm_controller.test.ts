@@ -84,6 +84,7 @@ import {
   deleteGoogleWorkspaceCredentials,
   getModelRoles,
   updateModelRoles,
+  getAIModelProviderSchema,
 } from '../../../../src/modules/configuration_manager/controller/cm_controller'
 import { AGENT_HARNESS_LABS_FLAGS } from '../../../../src/modules/configuration_manager/constants/constants'
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
@@ -1056,6 +1057,26 @@ describe('ConfigurationManager Controller', () => {
       }
       expect(body.featureFlags.ENABLE_AGENT_HARNESS).to.equal(false)
       expect(body.agentHarness).to.deep.equal(ORG_OFF)
+    })
+
+    it('reports dataExplorer from the server switch alone, with the harness on or off', async () => {
+      const rollout = { decide: sinon.stub(), decideForOrg: sinon.stub().resolves(null) }
+      for (const [harness, explorer, expected] of [
+        [HARNESS_OFF, 'true', true],
+        [HARNESS_OFF, '', false],
+        [{}, 'on', true],
+        [{}, 'false', false],
+      ] as const) {
+        const handler = getEffectivePlatformFeatureFlags(
+          createMockKeyValueStore(),
+          rollout as never,
+          { ...harness, DATA_EXPLORER_ENABLED: explorer },
+          async () => false,
+        )
+        const res = createMockResponse()
+        await handler(createMockRequest(), res, createMockNext())
+        expect(res.json.firstCall.args[0].dataExplorer, `${JSON.stringify(harness)} ${explorer}`).to.equal(expected)
+      }
     })
 
     // R50-OFF (ADR-OPS-06): with the harness switched off the browser is told nothing of it.
@@ -5664,6 +5685,7 @@ describe('ConfigurationManager Controller', () => {
       )
       expect(next.calledOnce).to.be.true
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
       expect(kvs.compareAndSet.called).to.be.false
     })
 
@@ -5676,6 +5698,7 @@ describe('ConfigurationManager Controller', () => {
         next,
       )
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
     })
 
     it('rejects updating a bot to another bot\'s credentials', async () => {
@@ -5690,6 +5713,7 @@ describe('ConfigurationManager Controller', () => {
         next,
       )
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
     })
 
     it('allows updating a bot with its own unchanged credentials', async () => {
@@ -8766,7 +8790,7 @@ describe('ConfigurationManager Controller', () => {
       expect(res.status.calledWith(202)).to.be.true
     })
 
-    it('should relay the embedding server error response when the request fails', async () => {
+    it('should answer the embedding server refusal in the error envelope, keeping its status and words', async () => {
       nock('http://localhost:8002')
         .post('/prepare-model')
         .reply(403, { status: 'error', message: 'Model not allowed' })
@@ -8778,9 +8802,24 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(res.status.calledWith(403)).to.be.true
-      expect(res.json.calledWith(sinon.match({ message: 'Model not allowed' }))).to.be.true
-      expect(next.called).to.be.false
+      expect(res.json.called).to.be.false
+      const error = next.firstCall.args[0]
+      expect(error.statusCode).to.equal(403)
+      expect(error.message).to.equal('Model not allowed')
+    })
+
+    it('should name the fields of a 422 from the embedding server', async () => {
+      nock('http://localhost:8002')
+        .post('/prepare-model')
+        .reply(422, { detail: [{ type: 'missing', loc: ['body', 'model'], msg: 'Field required' }] })
+
+      const next = createMockNext()
+      await prepareEmbeddingModel()(createMockRequest({ body: { model: 'BAAI/bge-m3' } }), createMockResponse(), next)
+
+      const error = next.firstCall.args[0]
+      expect(error.statusCode).to.equal(422)
+      expect(error.message).to.equal('Model: Field required')
+      expect(error.metadata.fieldErrors).to.deep.equal([{ field: 'model', message: 'Field required' }])
     })
 
     it('should call next(error) when the embedding server is unreachable', async () => {
@@ -8797,6 +8836,35 @@ describe('ConfigurationManager Controller', () => {
 
       expect(next.called).to.be.true
       expect(res.status.called).to.be.false
+    })
+  })
+
+  // -----------------------------------------------------------------------
+  // AI model registry proxy: a refusal answers the error envelope
+  // -----------------------------------------------------------------------
+  describe('AI model registry proxy refusals', () => {
+    afterEach(() => {
+      nock.cleanAll()
+    })
+
+    it('answers a 404 from the registry in the error envelope, not the raw body', async () => {
+      nock('http://ai:8000')
+        .get('/api/v1/ai-models/registry/nope/schema')
+        .reply(404, { detail: { message: 'Provider not found.', providerId: 'nope' } })
+
+      const res = createMockResponse()
+      const next = createMockNext()
+      await getAIModelProviderSchema({ aiBackend: 'http://ai:8000' } as any)(
+        createMockRequest({ params: { providerId: 'nope' }, query: {} }),
+        res,
+        next,
+      )
+
+      expect(res.json.called).to.be.false
+      const error = next.firstCall.args[0]
+      expect(error.statusCode).to.equal(404)
+      expect(error.message).to.equal('Provider not found.')
+      expect(error.metadata.relayedDetails).to.deep.equal({ providerId: 'nope' })
     })
   })
 

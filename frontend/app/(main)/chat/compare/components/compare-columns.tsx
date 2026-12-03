@@ -13,6 +13,7 @@ import { useChatStore } from '../../store';
 import { cancelStreamForSlot } from '../../streaming';
 import { columnIsThinking, columnStatus } from '../column-state';
 import { chooseAnswer, retryBranch } from '../compare-controller';
+import { withReason } from '../../utils/failure-reason';
 import type { ColumnStatus, CompareTurn } from '../types';
 import type { ChatSlot, ModelInfo } from '../../types';
 
@@ -217,7 +218,7 @@ export function CompareColumns({
     turn.chooseError === 'conflict'
       ? t('chat.compare.chooseConflict')
       : turn.chooseError
-        ? t('chat.compare.chooseFailed')
+        ? withReason(t('chat.compare.chooseFailed'), turn.chooseReason)
         : null;
 
   return (

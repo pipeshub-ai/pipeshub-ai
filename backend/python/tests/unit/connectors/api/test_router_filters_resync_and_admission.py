@@ -200,7 +200,7 @@ class TestTheFullSyncOwedSurvivesAFailedWrite:
         registry.update_connector_instance = AsyncMock(return_value=None)
         with pytest.raises(HTTPException) as refused:
             await update_connector_instance_config("conn1", request)
-        assert refused.value.status_code == 500
+        assert refused.value.status_code == 404
         config_service.set_config.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -212,7 +212,7 @@ class TestTheFullSyncOwedSurvivesAFailedWrite:
         registry.update_connector_instance = AsyncMock(return_value=None)
         with patch(f"{_ROUTER}._trim_connector_config", side_effect=lambda x: x), pytest.raises(HTTPException) as refused:
             await update_connector_instance_filters_sync_config("conn1", request, graph_provider=AsyncMock())
-        assert refused.value.status_code == 500
+        assert refused.value.status_code == 404
         config_service.set_config.assert_not_awaited()
 
     @pytest.mark.asyncio

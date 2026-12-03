@@ -1,6 +1,6 @@
 import { injectable, inject } from 'inversify'
 import { Logger } from '../../../libs/services/logger.service'
-import { BadRequestError, ForbiddenError } from '../../../libs/errors/http.errors'
+import { BadRequestError, ForbiddenError, ServiceUnavailableError } from '../../../libs/errors/http.errors'
 import { InvalidClientError, InvalidScopeError } from '../../../libs/errors/oauth.errors';
 import {
   DYNAMIC_ACCESS_TOKEN_LIFETIME,
@@ -123,7 +123,7 @@ export class OAuthDcrService {
     // Anyone may register, so no person did: the client is the instance's and names no creator.
     const orgId = await this.clientOrg()
     if (!orgId) {
-      throw new BadRequestError('Instance is not initialized')
+      throw new ServiceUnavailableError('Instance is not initialized')
     }
     const allowedScopes = this.resolveScopes(body.scope)
 
@@ -160,7 +160,8 @@ export class OAuthDcrService {
   }
 
   /**
-   * The client an authorization request names. A client id that is an https URL is a Client ID
+   * The client an authorization request from a person of `orgId` names. A registered client of
+   * another workspace is refused as an unknown client_id. A client id that is an https URL is a Client ID
    * Metadata Document: it is fetched on every authorization request, so the consent page and the
    * redirect check follow the document as it is now.
    *
@@ -171,9 +172,12 @@ export class OAuthDcrService {
    * shortcut: the stored name and links keep their first fetch (they are overlaid from the
    * fresh document here); store them too if something reads them off the stored app.
    */
-  async resolveAuthorizeClient(clientId: string): Promise<AuthorizeClient> {
+  async resolveAuthorizeClient(
+    clientId: string,
+    orgId: string,
+  ): Promise<AuthorizeClient> {
     if (!cimdEnabled() || !isClientIdMetadataUrl(clientId)) {
-      const app = await this.oauthAppService.getAppByClientId(clientId);
+      const app = await this.oauthAppService.getAppForOrg(clientId, orgId);
       return { app, store: () => Promise.resolve(app) };
     }
     const doc = await fetchClientMetadataDocument(clientId);

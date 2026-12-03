@@ -486,6 +486,7 @@ EXERCISED_HERE: dict[str, str] = {
     "filter_accessible_record_ids": "test_search_permission_checks",
     "get_records_by_record_group": "test_reindex_walks",
     "get_records_by_parent_record": "test_reindex_walks",
+    "get_records_owned_by": "test_an_owners_records",
     "get_linked_records": "test_linked_records",
     "get_kb_children": "test_kb_listings",
     "get_folder_children": "test_kb_listings",
@@ -922,6 +923,20 @@ async def test_reindex_walks(world: _World) -> None:
     assert world.ids["live"] in under and world.ids["trashed"] not in under
 
 
+async def test_an_owners_records(world: _World) -> None:
+    """Found by the stored owner and by the record group, as the restore after an owner returns reads them."""
+    g = world.graph
+    await g.batch_create_entity_relations([
+        {"_from": f"{CollectionNames.RECORDS.value}/{world.ids[name]}", "_to": f"{CollectionNames.USERS.value}/{world.user_key}",
+         "edgeType": "OWNED_BY", "origin": "INFERRED", "source": world.connector_id, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+        for name in ("live", "trashed")
+    ])
+    by_owner = await g.get_records_owned_by(world.connector_id, [world.user_key])
+    assert [row["externalRecordId"] for row in by_owner] == [world.ext("live")]
+    by_group = await g.get_records_owned_by(world.connector_id, [], [f"ext-{world.record_group_id}"])
+    assert [row["externalRecordId"] for row in by_group] == [world.ext("live_shared")]
+
+
 async def test_linked_records(world: _World) -> None:
     got = _ids_anywhere(await world.graph.get_linked_records(
         world.ids["live_failed"], world.org_id, world.user_key, ["LINKED_TO"],
@@ -1004,7 +1019,7 @@ async def test_point_reads_return_the_trash_with_its_state(world: _World) -> Non
 
 
 async def test_connector_delete_collects_the_trash(world: _World) -> None:
-    got = await world.graph._collect_connector_entities(world.connector_id)
+    got = await world.graph.collect_connector_entities(world.connector_id)
     keys = set(got["record_keys"])
     assert world.ids["trashed"] in keys and world.ids["live"] in keys
 
