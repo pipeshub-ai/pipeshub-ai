@@ -313,6 +313,9 @@ class BoxFilterPickers:
                 query=text, type="folder", scope=scope, limit=limit, offset=offset, fields=FOLDER_FIELDS,
             )
             if response.success:
+                if scope == ENTERPRISE_SCOPE:
+                    # The enterprise answers again: the next pages ask it too, as this one did.
+                    self._enterprise_refused_at = None
                 found = self.c._to_dict(response.data)
                 entries = found.get("entries") or []
                 total = found.get("total_count")

@@ -8,7 +8,9 @@ reindex_records, a second ask, and the cost per batch.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -35,6 +37,7 @@ from test_box_reindex_indexing_filters import (
     switch,
 )
 
+from app.connectors.services import event_service
 from app.connectors.sources.box.governor import BudgetExhausted
 from app.sources.client.box.box import BoxResponse
 from tests.unit.connectors.core.folder_id_world import reindex_service, serve_batches
@@ -42,6 +45,8 @@ from tests.unit.connectors.core.folder_id_world import reindex_service, serve_ba
 connector = reindex_filters.connector  # the shared fixture
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from app.connectors.sources.box.connector import BoxConnector
 
 
@@ -311,6 +316,49 @@ class TestHeldByCap:
         writes = [c.args for c in service.graph_provider.update_indexing_status_for_record_ids.await_args_list
                   if sheet_id in c.args[0]]
         assert all(status != QUEUED for _, status in writes), writes
+
+    async def test_capped_gets_back_its_status_after_a_sync_ran_during_the_batch(
+        self, connector: BoxConnector, db: FakeBoxRecordsDb, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A sync writes during the batch. SHEET, refused by the cap, still has the status the batch gave it: it gets
+        its old status back and is not sent as stored with what the sync left NOT_STARTED."""
+        saved(connector)
+        wrap_reads(connector, monkeypatch, SHEET, CAPPED)
+        service = reindex_service()
+        serve_batches(service, "status", [[db.records[SHEET], db.records[PLAN]]])
+        stamps: list[SimpleNamespace] = []
+
+        @contextlib.asynccontextmanager
+        async def guard(*_: object) -> AsyncIterator[SimpleNamespace]:
+            stamps.append(SimpleNamespace(tripped=False, expected=1))
+            yield stamps[-1]
+
+        monkeypatch.setattr(event_service, "unless_synced_since", guard)
+        reindex_records = connector.reindex_records
+
+        async def a_sync_writes(records: list) -> None:
+            await reindex_records(records)
+            stamps[-1].tripped = True
+
+        monkeypatch.setattr(connector, "reindex_records", a_sync_writes)
+        sent_as_stored: list[str] = []
+        real_existing = connector.data_entities_processor.reindex_existing_records
+
+        async def existing(records: list, **kwargs: object) -> None:
+            sent_as_stored.extend(r.external_record_id for r in records)
+            await real_existing(records, **kwargs)
+
+        monkeypatch.setattr(connector.data_entities_processor, "reindex_existing_records", existing)
+
+        await service._run_reindex(
+            connector=connector, connector_name="box", connector_id=CONNECTOR_ID, org_id=db.org_id,
+            record_id=None, record_group_id=None, depth=0, user_key=None, status_filters=[QUEUED],
+        )
+
+        last = {i: c.args[1] for c in service.graph_provider.update_indexing_status_for_record_ids.await_args_list
+                for i in c.args[0]}
+        assert last[db.records[SHEET].id] == QUEUED
+        assert SHEET not in sent_as_stored
 
     async def test_the_real_governor_cap_holds_the_file_and_counts_it_as_cap(
         self, connector: BoxConnector, db: FakeBoxRecordsDb, caplog: pytest.LogCaptureFixture,

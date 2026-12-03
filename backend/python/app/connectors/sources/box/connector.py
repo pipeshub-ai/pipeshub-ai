@@ -793,6 +793,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         self._chosen_left_out: set[str] = set()
         # Who owns a chosen folder that is not stored, by folder ID: learned by earlier runs and by this run's walk.
         self._chosen_owner_hints: dict[str, str] = {}
+        # The hints as this run read them, so its save writes only what it learned.
+        self._chosen_owner_hints_read: dict[str, str] = {}
         # One read-merge-write of the owner hints at a time in this process: a picker's and a run's would drop each
         # other's entries.
         self._owner_hints_lock = asyncio.Lock()
@@ -3229,10 +3231,12 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         One not found this run holds the filter: the walk reads through what it would leave out. Its applied mark is
         forgotten first, so the whole pass runs once it is found and takes what was written meanwhile."""
         self._chosen_folder_owners, self._chosen_left_out, self._chosen_owner_hints = {}, set(), {}
+        self._chosen_owner_hints_read = {}
         folders = scope.folders
         if folders.exclude or folders.is_everything:
             return scope
         self._chosen_owner_hints = await self._read_chosen_owner_hints(folders.folder_ids)
+        self._chosen_owner_hints_read = dict(self._chosen_owner_hints)
         found: dict[str, Ancestry | None] = {}
         for folder_id in sorted(folders.folder_ids):
             found[folder_id] = await self._chosen_folder_place(folder_id, scope)
@@ -3309,15 +3313,18 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             error_class.log_failure(self.logger, "box.scope.chosen_owners_unsaved", e, include_error_text=False)
 
     async def _save_chosen_owner_hints(self, folder_ids: Iterable[str]) -> None:
-        """Keep the owner of each chosen folder found, and of each one the walk met, for the runs after this one. The
-        hints a picker left for folders not chosen (yet) stay: the admin may save the filter after this run."""
+        """Keep the owner of each chosen folder found, and of each one the walk met, for the runs after this one. Only
+        what this run learned is written over what is stored: a hint a picker saved meanwhile, or one this run could
+        not check, stays."""
         wanted = set(folder_ids)
-        owners = {k: v for k, v in {**self._chosen_owner_hints, **self._chosen_folder_owners}.items() if k in wanted}
+        read = self._chosen_owner_hints_read
+        learned = {k: v for k, v in self._chosen_owner_hints.items() if k in wanted and read.get(k) != v}
+        learned.update({k: v for k, v in self._chosen_folder_owners.items() if k in wanted})
         async with self._owner_hints_lock:
             stored = await self._read_owner_hints()
             if stored is None:
                 return
-            merged = {**{k: v for k, v in stored.items() if k not in wanted}, **owners}
+            merged = {**stored, **learned}
             if merged == stored:
                 return
             await self._write_owner_hints(merged)

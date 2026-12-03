@@ -7,6 +7,7 @@ owns Finance / 2026 (101 / 102); Bo (8) owns Legal (201). Ann set up the connect
 from __future__ import annotations
 
 import asyncio
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -206,6 +207,27 @@ async def test_owner_hints_saved_at_the_same_time_are_both_kept(
     assert await connector._read_chosen_owner_hints({"101", "201"}) == {"101": "7", "201": "8"}
 
 
+async def test_a_run_keeps_an_owner_hint_a_picker_saved_while_it_ran(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run looks for Legal and cannot find it; meanwhile the picker reads Legal as Bo and saves Bo as its owner. The
+    run's save of what it learned keeps that hint, for the next run to read Legal as Bo."""
+    connector = await _connector(db, checkpoints)
+    scope = BoxScope.from_filters(
+        FilterCollection.from_dict({"folder_ids": {"operator": "in", "type": "list", "value": ["201"]}})
+    )
+
+    async def not_found_while_the_picker_saves(folder_id: str, *_: object, **__: object) -> None:
+        await connector.get_filter_options(FOLDERS, search="bo@acme.test:/Legal")
+
+    monkeypatch.setattr(connector, "_chosen_folder_place", not_found_while_the_picker_saves)
+
+    located = await connector._locate_chosen_folders(scope)
+
+    assert located.folders.missing == {"201"}
+    assert await connector._read_chosen_owner_hints({"201"}) == {"201": "8"}
+
+
 async def test_a_folder_shared_with_the_owner_is_found_at_their_path_and_labelled_with_its_owner(
     world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
 ) -> None:
@@ -402,6 +424,25 @@ async def test_a_search_paged_in_the_enterprise_is_not_continued_in_another_scop
     assert [o.id for o in again.options] == ["600", "601"]
     asked = [(r.query["scope"], r.query["offset"]) for r in world.calls("GET", "/2.0/search")]
     assert asked == [("enterprise_content", "0"), ("enterprise_content", "2"), ("user_content", "0")]
+
+
+async def test_an_enterprise_search_that_answers_again_pages_in_the_enterprise(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    """The enterprise search was refused over an hour ago; page 1 asks it again and it answers. Page 2 is asked of the
+    enterprise too, not of the admin at page 2's offset."""
+    for n in range(5):
+        world.add_folder(f"60{n}", f"Team {n}", owner="7")
+    connector = await _connector(db, checkpoints)
+    connector._pickers = pickers.BoxFilterPickers(connector)
+    connector._pickers._enterprise_refused_at = time.monotonic() - 2 * pickers._SCOPE_RETRY_SECONDS
+
+    first = await connector.get_filter_options(FOLDERS, page=1, limit=2, search="team")
+    second = await connector.get_filter_options(FOLDERS, page=2, limit=2, search="team")
+
+    assert [o.id for o in first.options] == ["600", "601"] and [o.id for o in second.options] == ["602", "603"]
+    scopes = [r.query["scope"] for r in world.calls("GET", "/2.0/search")]
+    assert scopes == ["enterprise_content", "enterprise_content"]
 
 
 async def test_a_box_failure_is_raised_with_its_status_not_read_as_no_folders(

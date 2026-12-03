@@ -1775,15 +1775,20 @@ class EventService:
                             # What the connector did not read is put back before the error goes up: no sync wrote since.
                             await EventService._restore_status(self, not_read, before, cleared)
                         raise
-            if not_read and not stamp.tripped:
-                # After a sync wrote, what is still NOT_STARTED below is reindexed as stored: the sync's state stands.
+            if not_read:
+                # Also after a sync wrote: only a record that still has the status this batch gave it is put back, so
+                # what the sync wrote stands.
                 await EventService._restore_status(self, not_read, before, cleared)
             if stamp.tripped:
                 self.logger.info(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
                 # A refused write can stop the connector before it publishes the rest of the batch: what is still
-                # NOT_STARTED is reindexed as stored, which is the sync's newer state.
+                # NOT_STARTED is reindexed as stored, which is the sync's newer state. What the connector did not read
+                # (a call cap) is not: its status was put back above.
                 stored = await self.graph_provider.get_typed_records_batch([r.id for r in records], raise_on_error=True)
-                left = [r for r in stored.values() if r is not None and r.indexing_status == ProgressStatus.NOT_STARTED.value]
+                left = [
+                    r for r in stored.values()
+                    if r is not None and r.indexing_status == ProgressStatus.NOT_STARTED.value and r.id not in not_read
+                ]
                 if left:
                     await connector.data_entities_processor.reindex_existing_records(left)
 
