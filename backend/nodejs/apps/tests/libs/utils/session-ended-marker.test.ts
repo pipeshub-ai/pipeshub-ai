@@ -17,6 +17,8 @@ import {
   setSessionEndedWriter,
   clearStrandedSessionEnds,
   retryStrandedSessionEnds,
+  strandedCount,
+  unsettledCount,
 } from '../../../src/libs/utils/session-ended-marker'
 import { setSessionClockSource } from '../../../src/libs/utils/session-clock'
 import { Logger } from '../../../src/libs/services/logger.service'
@@ -126,6 +128,50 @@ describe('the session end the Python services read', () => {
       up = true
       expect(await retryStrandedSessionEnds()).to.equal(0)
       expect(JSON.parse(stored.get(`${SESSION_ENDED_PREFIX}${ORG}/${USER}`) as string).type).to.equal(userActivitiesType.LOGOUT)
+    })
+
+    it('counts a held record as unsettled for the whole retry, and keeps a later time held meanwhile', async () => {
+      let mode: 'down' | 'gate' | 'up' = 'down'
+      let release: () => void = () => undefined
+      const stored = new Map<string, string>()
+      setSessionEndedReader(async (key) => stored.get(key) ?? null)
+      setSessionEndedWriter(async (key, v, expected) => {
+        if (mode === 'down') throw new Error('store down')
+        if (mode === 'gate') await new Promise<void>((resolve) => { release = resolve })
+        if ((stored.get(key) ?? null) !== expected) return false
+        stored.set(key, v)
+        return true
+      })
+      const key = `${SESSION_ENDED_PREFIX}${ORG}/${USER}`
+      await markSessionEndingActivities([{ orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT }])
+      expect(strandedCount()).to.equal(1)
+      mode = 'gate'
+      const retry = retryStrandedSessionEnds()
+      await new Promise((r) => setTimeout(r, 20))
+      expect(strandedCount(), 'held while the write is under way').to.equal(1)
+      expect(unsettledCount()).to.equal(1)
+      expect(stored.size).to.equal(0)
+      mode = 'up'
+      release()
+      expect(await retry).to.equal(0)
+      expect(unsettledCount()).to.equal(0)
+      expect(stored.has(key)).to.equal(true)
+    })
+
+    it('counts a write that is under way as unsettled until it has finished', async () => {
+      let release: () => void = () => undefined
+      setSessionEndedReader(async () => null)
+      setSessionEndedWriter(async () => {
+        await new Promise<void>((resolve) => { release = resolve })
+        return true
+      })
+      const write = markSessionEndingActivities([{ orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT }])
+      await new Promise((r) => setTimeout(r, 20))
+      expect(strandedCount()).to.equal(0)
+      expect(unsettledCount()).to.equal(1)
+      release()
+      await write
+      expect(unsettledCount()).to.equal(0)
     })
 
     it('gives up after its retries and logs the error type only', async () => {

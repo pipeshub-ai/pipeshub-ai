@@ -15,6 +15,8 @@ import {
   setSessionEndedWriter,
   setSessionEndStoreReady,
   strandedCount,
+  unsettledCount,
+  refreshReplayRunning,
   REPLAY_STATE_KEY,
   parseReplayState,
   markReplayDone,
@@ -786,6 +788,124 @@ describe('session-end records rewritten at start-up', () => {
       expect(state()?.state).to.equal('done');
     });
 
+    it('does not write done while a held record is being retried and not yet stored', async () => {
+      let mode: 'down' | 'gate' | 'up' = 'down';
+      let release: () => void = () => undefined;
+      setSessionEndedWriter(async (key, value) => {
+        if (key !== REPLAY_STATE_KEY) {
+          if (mode === 'down') throw new TypeError('down');
+          if (mode === 'gate') {
+            await new Promise<void>((resolve) => {
+              release = resolve;
+            });
+          }
+        }
+        store.set(key, value);
+        writes.push([key, JSON.parse(value)]);
+        return true;
+      });
+      const error = sinon.stub(Logger.prototype, 'error');
+      const deps = fakes({
+        orgs: [{ orgId: A, removedAt: null }],
+        activities: {
+          [A]: [
+            {
+              userId: U1,
+              activityType: 'LOGOUT',
+              createdAt: new Date(T - 1_000),
+            },
+          ],
+        },
+      });
+      const run = startSessionEndReplay({
+        windowMs: WINDOW,
+        deps,
+        pollMs: 5,
+        doneWaitMs: 20_000,
+      });
+      const waitFor = async (what: () => boolean): Promise<void> => {
+        for (let i = 0; i < 1_000 && !what(); i++)
+          await new Promise((r) => setTimeout(r, 5));
+      };
+      await waitFor(() => strandedCount() > 0);
+      mode = 'gate';
+      const retry = retryStrandedSessionEnds();
+      await waitFor(() => mode === 'gate' && unsettledCount() > 0);
+      await new Promise((r) => setTimeout(r, 80));
+      expect(
+        unsettledCount(),
+        'still held while its write is under way',
+      ).to.equal(1);
+      expect(keys()).to.deep.equal([]);
+      expect(state()?.state, 'not done before the record is stored').to.equal(
+        'running',
+      );
+      mode = 'up';
+      release();
+      await retry;
+      await run;
+      error.restore();
+      expect(unsettledCount()).to.equal(0);
+      expect(keys()).to.deep.equal([sessionEndedKey(A, U1)]);
+      expect(state()?.state).to.equal('done');
+    });
+
+    it('renews its own running while a pass lasts, and only its own', async () => {
+      let tick = T;
+      setSessionClockSource(async () => (tick += 1_000));
+      setSessionEndedWriter(async (key, value, expected) => {
+        if (key !== REPLAY_STATE_KEY) throw new TypeError('down');
+        if ((store.get(key) ?? null) !== expected) return false;
+        store.set(key, value);
+        return true;
+      });
+      const error = sinon.stub(Logger.prototype, 'error');
+      const deps = fakes({
+        orgs: [{ orgId: A, removedAt: null }],
+        activities: {
+          [A]: [
+            {
+              userId: U1,
+              activityType: 'LOGOUT',
+              createdAt: new Date(T - 1_000),
+            },
+          ],
+        },
+      });
+      const run = startSessionEndReplay({
+        windowMs: WINDOW,
+        deps,
+        pollMs: 5,
+        refreshMs: 10,
+        delaysMs: [],
+        doneWaitMs: 400,
+        recheckMs: 5,
+      });
+      const waitFor = async (what: () => boolean): Promise<void> => {
+        for (let i = 0; i < 1_000 && !what(); i++)
+          await new Promise((r) => setTimeout(r, 5));
+      };
+      await waitFor(() => state()?.state === 'running');
+      const first = state()!;
+      await waitFor(() => (state()?.at ?? 0) > first.at + 3_000);
+      expect(state()?.state).to.equal('running');
+      expect(state()?.instance).to.equal(first.instance);
+      expect(state()!.at).to.be.greaterThan(first.at);
+      await run;
+      error.restore();
+      clearStrandedSessionEnds();
+      store.set(
+        REPLAY_STATE_KEY,
+        JSON.stringify({ state: 'running', at: 1, instance: 'other' }),
+      );
+      expect(await refreshReplayRunning(first.instance)).to.equal(false);
+      store.set(
+        REPLAY_STATE_KEY,
+        JSON.stringify({ state: 'done', at: 1, instance: first.instance }),
+      );
+      expect(await refreshReplayRunning(first.instance)).to.equal(false);
+    });
+
     it('gives up leaving a later running in place when it does not finish in time', async () => {
       const error = sinon.stub(Logger.prototype, 'error');
       store.set(
@@ -861,6 +981,11 @@ describe('session-end records rewritten at start-up', () => {
         expect(await markReplayDone('me', passStart)).to.equal('later-running');
         setSessionClockSource(async () => T + 2_000);
         expect(await markReplayDone('me', passStart)).to.equal('written');
+        expect(state()?.state).to.equal('done');
+      });
+      it('a done replaces its own running even when renewed after the pass began', async () => {
+        set({ state: 'running', at: T + 5_000, instance: 'me' });
+        expect(await markReplayDone('me', T)).to.equal('written');
         expect(state()?.state).to.equal('done');
       });
       it('a running written after the pass began and not yet old is left', async () => {
