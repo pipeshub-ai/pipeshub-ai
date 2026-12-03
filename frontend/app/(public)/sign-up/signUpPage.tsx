@@ -68,6 +68,8 @@ export default function SignUpPage() {
       })
       .catch(() => {
         if (cancelled) return;
+        // Unknown is treated as collecting (the edition default), so the disclosure is never skipped.
+        setShowTelemetryNotice(true);
         setOrgAllowsSignUp(true);
       });
 

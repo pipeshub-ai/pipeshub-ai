@@ -205,6 +205,18 @@ describe('SignUpPage', () => {
     await waitFor(() => expect(signUp).toHaveBeenCalledWith(expect.objectContaining({ contactOptOut: true })));
   });
 
+  it('shows the telemetry notice when the deployment could not be asked whether it records telemetry', async () => {
+    getOrgExists.mockRejectedValue(new Error('network'));
+    signInWithPassword.mockResolvedValue({ accessToken: 'access', refreshToken: 'refresh' });
+
+    await signUpThroughTheForm(() => {
+      expect(screen.getByText(en.auth.signUp.telemetryNotice)).toBeTruthy();
+      fireEvent.click(screen.getByRole('checkbox', { name: en.auth.signUp.telemetryOptOut }));
+    });
+
+    await waitFor(() => expect(signUp).toHaveBeenCalledWith(expect.objectContaining({ contactOptOut: true })));
+  });
+
   it('shows no telemetry notice and sends no opt-out when the deployment records no telemetry', async () => {
     signInWithPassword.mockResolvedValue({ accessToken: 'access', refreshToken: 'refresh' });
 
