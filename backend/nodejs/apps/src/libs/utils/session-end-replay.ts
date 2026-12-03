@@ -25,6 +25,7 @@ import {
   orgSessionEndedKey,
   replaySessionEnd,
   sessionEndStoreReady,
+  setHeldRecordGuard,
   setSessionEndRetriesStopped,
   sessionEndedKey,
   strandedCount,
@@ -104,7 +105,7 @@ async function writeAll(
   items: ReadonlyArray<{ key: string; at: number; type: string }>,
 ): Promise<boolean> {
   for (let i = 0; i < items.length; i += WRITE_CHUNK) {
-    if (stopped) return false;
+    if (isStopped()) return false;
     await Promise.all(
       items
         .slice(i, i + WRITE_CHUNK)
@@ -126,7 +127,7 @@ async function replayOrg(
   if (removedAt !== null) {
     // An erase that ran since the list was read has removed this organisation's records: none is written back.
     if (deps.erased !== undefined && (await deps.erased(orgId))) return true;
-    if (stopped) return false;
+    if (isStopped()) return false;
     // Everyone's sessions in a removed organisation ended with it.
     count(1);
     return writeAll([
@@ -144,7 +145,7 @@ async function replayOrg(
       after,
       PAGE,
     );
-    if (stopped) return false;
+    if (isStopped()) return false;
     const items = page.rows.flatMap((r) =>
       ID.test(r.userId) && r.createdAt instanceof Date
         ? [
@@ -168,7 +169,7 @@ async function replayOrg(
       after,
       PAGE,
     );
-    if (stopped) return false;
+    if (isStopped()) return false;
     const items = page.rows.flatMap((r) =>
       ID.test(r.id) && r.removedAt instanceof Date
         ? [
@@ -214,7 +215,7 @@ export async function replaySessionEnds(
     const orgs = await deps.identity.orgsForSessionEnds(since);
     let complete = true;
     for (const org of orgs) {
-      if (stopped) {
+      if (isStopped()) {
         complete = false;
         break;
       }
@@ -271,6 +272,7 @@ let announcing: Promise<void> | undefined;
 export const resetSessionEndReplay = (): void => {
   started = false;
   stopped = false;
+  setHeldRecordGuard();
   announced = {};
   announcing = undefined;
   setSessionEndRetriesStopped(false);
@@ -278,6 +280,8 @@ export const resetSessionEndReplay = (): void => {
 
 /** Set when the process is shutting down: every loop of the replay ends at its next step. */
 let stopped = false;
+/** Read through a function so a check after an await is not taken for a constant. */
+const isStopped = (): boolean => stopped;
 /** The timer that renews this process's `running` state while a pass lasts. */
 let heartbeat: ReturnType<typeof setInterval> | undefined;
 /** Waits in progress, so a stop can end them at once. */
@@ -288,7 +292,10 @@ const sleepers = new Set<{
 
 const sleep = (ms: number): Promise<void> =>
   new Promise<void>((resolve) => {
-    if (stopped) return resolve();
+    if (isStopped()) {
+      resolve();
+      return;
+    }
     const sleeper = {
       timer: setTimeout(() => {
         sleepers.delete(sleeper);
@@ -306,6 +313,7 @@ const sleep = (ms: number): Promise<void> =>
  */
 export function stopSessionEndReplay(): void {
   stopped = true;
+  setHeldRecordGuard();
   if (heartbeat !== undefined) clearInterval(heartbeat);
   heartbeat = undefined;
   for (const sleeper of [...sleepers]) {
@@ -352,7 +360,19 @@ async function announceOnce(windowMs: number): Promise<void> {
  * For a start that fails before the replay begins (the listener could not bind): puts back the state that was there before this
  * process announced, and only while the stored state is still exactly what this process wrote. Never throws.
  */
-export async function withdrawSessionEndReplayAnnouncement(): Promise<void> {
+export async function withdrawSessionEndReplayAnnouncement(
+  timeoutMs: number = ANNOUNCE_TIMEOUT_MS,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+    timer.unref();
+  });
+  await Promise.race([withdrawOnce(), bound]);
+  if (timer !== undefined) clearTimeout(timer);
+}
+
+async function withdrawOnce(): Promise<void> {
   try {
     if (announcing !== undefined) await announcing.catch(() => undefined);
     const ours = announced.ours;
@@ -400,7 +420,7 @@ export async function announceSessionEndReplay(
 /** Waits, polling, until records can be written; false when `waitMs` passed first. */
 async function waitForStore(pollMs: number, waitMs: number): Promise<boolean> {
   for (let waited = 0; ; waited += pollMs) {
-    if (stopped) return false;
+    if (isStopped()) return false;
     if (await sessionEndStoreReady()) return true;
     if (waited >= waitMs) return false;
     await sleep(pollMs);
@@ -421,7 +441,7 @@ async function settleDone(
   const until =
     Date.now() + (options.doneWaitMs ?? REPLAY_RUNNING_STALE_MS + 60_000);
   for (;;) {
-    if (stopped) return false;
+    if (isStopped()) return false;
     if (unsettledCount() === 0) {
       if ((await markReplayDone(instance, passStart)) !== 'later-running') {
         return true;
@@ -452,7 +472,7 @@ export function startSessionEndReplay(
     refreshMs?: number;
   } = {},
 ): Promise<void> {
-  if (started || stopped) return Promise.resolve();
+  if (started || isStopped()) return Promise.resolve();
   started = true;
   const run = async (): Promise<void> => {
     try {
@@ -519,7 +539,7 @@ export function startSessionEndReplay(
           });
           return;
         }
-        if (stopped) return;
+        if (isStopped()) return;
         const wait = delays[attempt];
         if (wait === undefined) {
           logger().error('session_end_replay.gave_up', {

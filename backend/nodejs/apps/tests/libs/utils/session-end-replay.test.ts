@@ -8,6 +8,8 @@ import {
   MEMBERSHIP_ENDED,
   ORG_REMOVED,
   clearStrandedSessionEnds,
+  replaySessionEnd,
+  setHeldRecordGuard,
   orgSessionEndedKey,
   retryStrandedSessionEnds,
   sessionEndedKey,
@@ -1109,6 +1111,66 @@ describe('session-end records rewritten at start-up', () => {
       expect(store.get(REPLAY_STATE_KEY)).to.equal(later);
     });
 
+    it('does not wait longer than its bound to put the earlier state back when the store does not answer', async () => {
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        setSessionEndedReader(async (k) => store.get(k) ?? null);
+        setSessionEndedWriter(async (k, v, expected) => {
+          if ((store.get(k) ?? null) !== expected) return false;
+          store.set(k, v);
+          return true;
+        });
+        store.set(
+          REPLAY_STATE_KEY,
+          JSON.stringify({ state: 'done', at: T - 1_000, instance: 'other' }),
+        );
+        await announceSessionEndReplay({ windowMs: WINDOW });
+        setSessionEndedReader(() => new Promise(() => undefined));
+        let settled = false;
+        const withdrawing = withdrawSessionEndReplayAnnouncement(50).then(
+          () => {
+            settled = true;
+          },
+        );
+        await clock.tickAsync(49);
+        expect(settled).to.equal(false);
+        await clock.tickAsync(1);
+        await withdrawing;
+        expect(settled).to.equal(true);
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('forgets the guard for held records when it is stopped or reset', async () => {
+      for (const end of [stopSessionEndReplay, resetSessionEndReplay]) {
+        let asked = 0;
+        setHeldRecordGuard(async () => {
+          asked++;
+          return false;
+        });
+        end();
+        resetSessionEndReplay();
+        let up = false;
+        setSessionEndedReader(async () => {
+          if (!up) throw new Error('down');
+          return null;
+        });
+        setSessionEndedWriter(async () => {
+          if (!up) throw new Error('down');
+          return true;
+        });
+        const error = sinon.stub(Logger.prototype, 'error');
+        await replaySessionEnd(sessionEndedKey(A, U1), T, 'LOGOUT');
+        error.restore();
+        up = true;
+        expect(await retryStrandedSessionEnds()).to.equal(0);
+        expect(asked).to.equal(0);
+      }
+    });
+
     it('starts no further page or write once it is stopped while a page is being read', async () => {
       let release: () => void = () => undefined;
       let pages = 0;
@@ -1254,7 +1316,7 @@ describe('session-end records rewritten at start-up', () => {
         expect(await markReplayRunning('me')).to.equal(undefined);
         expect(state()?.instance).to.equal('later');
         set({ state: 'done', at: 1, instance: 'old' });
-        expect(await markReplayRunning('me')).to.be.a('number');
+        expect((await markReplayRunning('me'))?.at).to.be.a('number');
         expect(state()?.state).to.equal('running');
       });
       it('a done replaces a running that was written longer ago than the bound, even after the pass began', async () => {

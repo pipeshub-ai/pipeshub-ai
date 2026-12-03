@@ -168,6 +168,7 @@ function scheduleRetry(): void {
 /** Drops every waiting record and its timer (tests). */
 export function clearStrandedSessionEnds(): void {
   stranded.clear();
+  heldGuard = undefined;
   if (strandedTimer !== undefined) clearTimeout(strandedTimer);
   strandedTimer = undefined;
 }
@@ -192,12 +193,19 @@ const orgOfKey = (key: string): string | undefined =>
 export async function retryStrandedSessionEnds(): Promise<number> {
   // A record stays in the map until its write has succeeded, so it is counted as held for the whole retry.
   const waiting = [...stranded.entries()];
+  // one question per organisation in a pass, however many of its records are held
+  const asked = new Map<string, Promise<boolean>>();
   for (const [key, { at, type }] of waiting) {
     const org = orgOfKey(key);
     if (heldGuard !== undefined && org !== undefined) {
       let erased: boolean;
       try {
-        erased = await heldGuard(org);
+        let answer = asked.get(org);
+        if (answer === undefined) {
+          answer = heldGuard(org);
+          asked.set(org, answer);
+        }
+        erased = await answer;
       } catch {
         continue; // not known: nothing is written, and the record stays held
       }

@@ -225,6 +225,35 @@ describe('the session end the Python services read', () => {
       }
     })
 
+    it('asks once per organisation in a pass, however many of its records are held', async () => {
+      let up = false
+      setSessionEndedReader(async () => {
+        if (!up) throw new Error('store down')
+        return null
+      })
+      setSessionEndedWriter(async () => {
+        if (!up) throw new Error('store down')
+        return true
+      })
+      const users = [1, 2, 3, 4].map(() => new mongoose.Types.ObjectId())
+      await markSessionEndingActivities(
+        users.map((u) => ({ orgId: ORG, userId: u, activityType: userActivitiesType.LOGOUT })),
+      )
+      expect(strandedCount()).to.equal(4)
+      up = true
+      let asked = 0
+      setHeldRecordGuard(async () => {
+        asked++
+        return false
+      })
+      try {
+        expect(await retryStrandedSessionEnds()).to.equal(0)
+        expect(asked).to.equal(1)
+      } finally {
+        setHeldRecordGuard()
+      }
+    })
+
     it('keeps a held record when it cannot be learned whether its organisation was erased', async () => {
       const stored = new Map<string, string>()
       let up = false
