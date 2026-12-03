@@ -701,3 +701,30 @@ def test_what_looks_damaged_while_a_removal_is_under_way_is_a_removed_repository
     for read in (world.file_count, world.commit_status, world.meta):
         with pytest.raises(FileNotFoundError):
             read()
+
+
+def test_a_build_whose_repository_was_removed_while_it_ran_switches_nothing_and_makes_no_folder(world, monkeypatch):
+    push(world, **{"a.py": "abc\n"})
+    real = store.Repo._changes_code
+
+    def remove_then_report_a_change(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        self.destroy()  # the DELETE lands after the build, before it publishes
+        return True
+
+    monkeypatch.setattr(store.Repo, "_changes_code", remove_then_report_a_change)
+    status = world.request_commit()
+    with pytest.raises(FileNotFoundError):
+        world.wait_commit(status["epoch"], 60)
+    assert not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))
+
+
+def test_an_io_error_from_a_database_that_went_under_a_transaction_is_a_removed_repository(world):
+    import sqlite3
+
+    push(world, **{"a.py": "abc\n"})
+    db = world._db()
+    with pytest.raises(FileNotFoundError), db.tx() as conn:
+        world.destroy()
+        conn.execute("SELECT 1 FROM meta")
+        raise sqlite3.OperationalError("disk I/O error")

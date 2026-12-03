@@ -928,3 +928,33 @@ def test_the_spec_declares_the_503_of_a_newer_release_on_register(world):
     assert "state_newer_release" in spec["properties"]["detail"]["properties"]["reasonCode"]["enum"]
     put = _load_spec()["paths"]["/local-repos/{repoKey}"]["put"]["responses"]
     assert "503" in put and "Retry-After" in put["503"]["headers"]
+
+
+def test_a_delete_that_lands_while_a_commit_waits_for_its_build_leaves_nothing_behind(world, monkeypatch):
+    from app.connectors.sources.local_repo import store as store_mod
+
+    _pushed(world, KEY)
+    repo = store_mod.Repo("org1", "u1", KEY)
+    real = store_mod.Repo.wait_commit
+
+    def delete_meanwhile(self, epoch, timeout=None):
+        result = real(self, epoch, timeout)
+        store_mod.Repo("org1", "u1", KEY).destroy()  # the DELETE lands here
+        return result
+
+    monkeypatch.setattr(store_mod.Repo, "wait_commit", delete_meanwhile)
+    r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={"excluded": {"x": 3}})
+    assert r.status_code == 404, r.text
+    assert not repo.dir.exists(), sorted(p.name for p in repo.dir.rglob("*"))
+
+
+def test_a_kick_after_the_repository_was_deleted_does_not_make_it_again(world):
+    import asyncio
+
+    from app.connectors.sources.local_repo import store as store_mod
+
+    _pushed(world, KEY)
+    repo = store_mod.Repo("org1", "u1", KEY)
+    repo.destroy()
+    asyncio.run(world.graph_module._kick_org("org1", repo, "c1"))
+    assert not repo.dir.exists()

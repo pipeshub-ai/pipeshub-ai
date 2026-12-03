@@ -306,7 +306,7 @@ async def _kick_org(org_id: str, repo: store.Repo, connector_id: str) -> None:
     if dispatcher is None:
         return  # the connector's own schedule will still pick the files up
     await dispatcher.submit(SyncSpec(connector_id=connector_id, connector_name=LOCAL_REPO_CONNECTOR_NAME, org_id=org_id))
-    await asyncio.to_thread(repo.save_meta, kickedAt=get_epoch_timestamp_in_ms())
+    await asyncio.to_thread(repo.update_meta, kickedAt=get_epoch_timestamp_in_ms())  # not save_meta: a repository deleted meanwhile stays deleted
 
 
 class _Kick:
@@ -478,13 +478,15 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
                 K.CONFIG: {"auth": {}, "sync": {"selectedStrategy": "SCHEDULED", "customValues": {REPO_KEY: repo_key}}},
             }), graph)
             connector_id = made["connector"]["connectorId"]
-            await asyncio.to_thread(repo.save_meta, connectorId=connector_id)
+            if not await asyncio.to_thread(repo.update_meta, connectorId=connector_id):
+                raise HTTPException(status_code=404, detail="Repository not found")  # deleted while it was being registered
             await toggle_connector_instance(connector_id, _as_json_request(request, {"type": "sync"}), graph)
         elif not instance.get("isActive"):  # an earlier register created it but could not turn it on
             await toggle_connector_instance(meta["connectorId"], _as_json_request(request, {"type": "sync"}), graph)
         if not created and meta.get("name") != name and body and body.name:
             await update_connector_instance_name(meta["connectorId"], _as_json_request(request, {"instanceName": instance_name}), graph)
-            await asyncio.to_thread(repo.save_meta, name=name)
+            if not await asyncio.to_thread(repo.update_meta, name=name):
+                raise HTTPException(status_code=404, detail="Repository not found")
     return JSONResponse(status_code=201 if created else 200, content={**await _status(request, repo, with_limits=True), "created": created})
 
 
@@ -534,9 +536,10 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
         await asyncio.to_thread(repo.wait_commit, status["epoch"], COMMIT_WAIT_SECONDS)
     except Exception:  # the failure is in the status; this reply says the commit was accepted
         logger.warning("local repo: commit of %s failed", repo.key, exc_info=True)
-    meta = await asyncio.to_thread(repo.meta)
     reasons = {k[:40]: min(v, 10_000_000) for k, v in (body.excluded if body else {}).items() if v > 0}
-    meta = await asyncio.to_thread(repo.save_meta, clientExcluded=reasons)
+    if not await asyncio.to_thread(repo.update_meta, clientExcluded=reasons):  # not save_meta: a repository deleted while the commit waited stays deleted
+        raise HTTPException(status_code=404, detail="Repository not found")
+    meta = await asyncio.to_thread(repo.meta)
     if meta.get("connectorId") and (await asyncio.to_thread(repo.commit_status))["committedEpoch"] >= status["epoch"] and once.claim():
         await _kick(request, repo, meta["connectorId"])  # a build still running is picked up by the status poll once it has published
     return JSONResponse(status_code=202, content=await _status(request, repo))

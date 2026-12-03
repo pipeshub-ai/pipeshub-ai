@@ -278,10 +278,18 @@ class ManifestDB:
         try:
             try:
                 yield conn
-            except BaseException:
-                conn.execute("ROLLBACK")
+            except BaseException as exc:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.execute("ROLLBACK")
+                if isinstance(exc, sqlite3.OperationalError) and not self.path.is_file():
+                    raise FileNotFoundError(str(self.path)) from exc  # the database went under the transaction (a removed repository), not a fault of it
                 raise
-            conn.execute("COMMIT")
+            try:
+                conn.execute("COMMIT")
+            except sqlite3.OperationalError as exc:
+                if not self.path.is_file():
+                    raise FileNotFoundError(str(self.path)) from exc
+                raise
         finally:
             conn.close()
 

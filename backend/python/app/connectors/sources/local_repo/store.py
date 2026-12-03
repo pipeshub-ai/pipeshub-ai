@@ -1197,9 +1197,11 @@ class Repo:
         # push that lands while this runs is built by the next epoch, and is then a change against the generation this one publishes.
         changed = self._changes_code(db, current, built, self._built_paths)
         with self._lock:  # the switch, the rows and the objects change together; a push waits for this, not for the build
+            if not self.exists():
+                raise FileNotFoundError(str(self.dir))  # removed while it was built: nothing is switched, and no folder is made again
             meta = self.meta()
-            if changed and meta.get("pendingCodeChange") != new_name:
-                self.save_meta(pendingCodeChange=new_name)
+            if changed and meta.get("pendingCodeChange") != new_name and not self.update_meta(pendingCodeChange=new_name):
+                raise FileNotFoundError(str(self.dir))
             self._point_at(new_name)
             updates: dict[str, Any] = {"generation": int(meta.get("generation", 0)) + 1, "committedAt": int(time.time() * 1000)}
             if changed or carried:
