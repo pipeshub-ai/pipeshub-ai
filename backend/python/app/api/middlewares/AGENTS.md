@@ -24,7 +24,7 @@ flowchart LR
 | --- | --- |
 | `request_log.py` | `install_request_logging`, `RequestLogMiddleware`, `mark_request_failure`, `bind_request_log_fields`, `add_request_log_fields`, `path_log_fields` |
 | `request_context.py` | `RequestContextMiddleware`: sanitises `X-Request-ID` and binds it for the request |
-| `auth.py` | `authMiddleware`, `AuthRejected`, `require_scopes`, `require_service_token`, `deny_service_tokens`, `service_token_org`, `PRE_ORG_SERVICE_ROUTES` |
+| `auth.py` | `authMiddleware`, `AuthRejected`, `require_scopes`, `require_service_token`, `deny_service_tokens`, `service_token_org`, `PRE_ORG_SERVICE_ROUTES`; `confirmed_role`: wrap `fetch_caller_role` with it in any role check made after sign-in, so no answer from Node is the sign-in 503, never "not an administrator" |
 | `token_policy.py` | Regular vs service tokens, `ACCEPTED_SERVICE_SCOPES` |
 | `caller_role.py` | `fetch_caller_role`: asks Node whether a token is still live and what role the caller has; `CallerRoleCache` |
 | `admin_gate.py` | `require_admin_caller`: a dependency that lets only org admins through; no answer from Node is the sign-in 503, as at sign-in |
@@ -110,6 +110,7 @@ pytest tests/unit/test_query_main.py tests/unit/test_connectors_main.py tests/un
 | `test_auth.py`, `test_auth_real_tokens.py`, `test_token_policy.py` | Token classes and scopes |
 | `test_caller_role.py` | Node lookup, fail-closed, cache, forwarded headers |
 | `test_auth_single_credential_header.py` | A repeated credential header is refused before any check reads it |
+| `test_admin_checks_outage.py` | Admin checks after sign-in (API actions, demo data, MCP, skills, agent binding) answer the sign-in 503 when Node gives no answer; a refusal stays the site's own |
 | `test_org_context_binding.py` | The org comes from the token; the pre-org allowlist |
 | `test_body_limit.py` | 413 by declared length and by streamed size |
 | `tests/unit/api/test_route_auth_policy.py` | Every route's token policy; which routes take a service token |

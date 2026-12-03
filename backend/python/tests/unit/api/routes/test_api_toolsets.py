@@ -29,6 +29,7 @@ from app.agents.openapi import executor as executor_module
 from app.agents.openapi import service as service_module
 from app.agents.openapi.models import ApiToolsetCredentials
 from app.agents.openapi.store import ApiToolsetStore
+from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.middlewares.request_log import install_request_logging
 from app.api.routes import api_toolsets as routes
 from app.utils.desktop_state import DESKTOP_STATE_PREFIX
@@ -84,8 +85,9 @@ class Harness:
             request.state.user = {"userId": request.headers.get("x-test-user", MEMBER), "orgId": request.headers.get("x-test-org", ORG)}
             return await call_next(request)
 
-        async def caller_role(request: Request, _config: Any) -> SimpleNamespace:  # noqa: ANN401
-            return SimpleNamespace(is_admin=request.state.user["userId"] in self.admins)
+        async def caller_role(request: Request, _config: Any) -> CallerRole:  # noqa: ANN401
+            role = "admin" if request.state.user["userId"] in self.admins else "member"
+            return CallerRole(CallerRoleStatus.VALID, role)
 
         async def enabled(_config: Any, **_: Any) -> bool:  # noqa: ANN401
             return self.enabled

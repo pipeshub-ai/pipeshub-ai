@@ -28,7 +28,11 @@ from app.agents.openapi.models import (
 from app.agents.openapi.request_builder import RequestBuildError
 from app.agents.openapi.spec_compiler import MAX_SPEC_BYTES, SpecError, compile_spec
 from app.agents.openapi.store import ApiToolsetStore
-from app.api.middlewares.auth import require_interactive_session, require_scopes
+from app.api.middlewares.auth import (
+    confirmed_role,
+    require_interactive_session,
+    require_scopes,
+)
 from app.api.middlewares.caller_role import fetch_caller_role
 from app.api.middlewares.request_log import path_log_fields
 from app.config.constants.http_status_code import HttpStatusCode
@@ -65,7 +69,7 @@ def _get_user_context(request: Request) -> tuple[str, str]:
 
 async def _require_admin(request: Request, action: str) -> None:
     # The live role Node reports for the caller's own token, never a client-supplied flag.
-    if not (await fetch_caller_role(request, _get_config_service(request))).is_admin:
+    if not confirmed_role(await fetch_caller_role(request, _get_config_service(request))).is_admin:
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=f"Only administrators can {action}.")
 
 
