@@ -17,7 +17,7 @@ const BATCH = 5_000;
 
 // Any registered model, whatever its document type: only its orgId-scoped queries are used.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-type AnyModel = mongoose.Model<any, unknown, unknown, unknown, any>;
+type AnyModel = mongoose.Model<any, any, any, any, any>;
 
 /**
  * Documents of the organisation that other organisations use and that stay: the instance clients (dynamically
