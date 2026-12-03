@@ -456,7 +456,7 @@ parsing-service = "app.parsing_main:app"
 extraction-service = "app.extraction_main:app"
 
 [project.optional-dependencies]
-dev = ["ruff==0.17.2", "pyright", "pytest", "pytest-xdist", "pytest-timeout", "pytest-cov", "pytest-asyncio", "fakeredis[lua]>=2.37", "hypothesis", "hypothesis-jsonschema", "import-linter", "mutmut", "datamodel-code-generator==0.83.0", "python-pptx==1.0.2", "graphql-core==3.3.1"]
+dev = ["ruff==0.17.2", "pyright", "pytest", "pytest-xdist", "pytest-timeout", "pytest-cov", "pytest-asyncio", "fakeredis[lua]>=2.37", "hypothesis", "hypothesis-jsonschema", "pymysql", "import-linter", "mutmut", "datamodel-code-generator==0.83.0", "python-pptx==1.0.2", "graphql-core==3.3.1"]
 
 [tool.importlinter]
 root_packages = ["harness_core", "harness_engines", "app"]

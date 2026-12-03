@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16.4
+        image: postgres:16.4@sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412
         ports:
           - 18432:5432
         env:
@@ -39,7 +39,7 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
       mariadb:
-        image: mariadb:11.4
+        image: mariadb:11.4@sha256:221c31c85c2243416cd7067326bc803694243bcf1d1edd3e655bee3e3124a476
         ports:
           - 18306:3306
         env:
@@ -53,12 +53,15 @@ jobs:
       SQLDB_MARIADB_PASSWORD: pw
       REPORT: ${{ github.workspace }}/sql-tables-real-db.xml
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Install dependencies
-        run: pip install pytest pytest-timeout sqlglot==27.29.0 asyncpg pymysql
+        run: |
+          cd backend/python
+          python -m venv .venv
+          PYTHON=.venv/bin/python requirements/install.sh dev --project . --editable
       - name: Run the real-database tests
         run: |
           cd backend/python
