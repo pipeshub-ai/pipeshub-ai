@@ -390,7 +390,7 @@ async def _calls_resolve_to_other_functions(client: Any, statement: str) -> bool
         "AND n.nspname = ANY (current_schemas(false)) LIMIT 1"
     )
     try:
-        _columns, rows = await client.execute_query_raw(probe, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=1)
+        _columns, rows = await client.execute_read_only_query(probe, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=1)
     except Exception:
         logger.warning("🔍 [_execute_postgres_query] The function check failed; refusing the query", exc_info=True)
         return True

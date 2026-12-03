@@ -39,7 +39,12 @@ def _client(probe_rows: list | Exception) -> MagicMock:
         return ["a"], [("x",)]
 
     client.execute_query_raw = AsyncMock(side_effect=run)
+    client.execute_read_only_query = AsyncMock(side_effect=run)
     return client
+
+
+def _probes(client: MagicMock) -> list[str]:
+    return [c.args[0] for c in client.execute_read_only_query.await_args_list if "pg_proc" in c.args[0]]
 
 
 async def _run(client: MagicMock, guard: SqlTableGuard, query: str = "SELECT lower(a) FROM t") -> dict:
@@ -59,8 +64,8 @@ async def test_a_same_named_function_in_a_searched_schema_refuses_the_query() ->
     result = await _run(client, _Limiting())
     assert result["ok"] is False
     assert "same-named function" in result["error"]
-    statements = [c.args[0] for c in client.execute_query_raw.await_args_list]
-    assert len(statements) == 1 and "'lower'" in statements[0]
+    probes = _probes(client)
+    assert len(probes) == 1 and "'lower'" in probes[0]
 
 
 async def test_a_database_without_one_runs_the_query() -> None:
@@ -78,11 +83,11 @@ async def test_a_query_with_no_allowed_call_by_name_is_not_probed(query: str) ->
     client = _client([(1,)])
     result = await _run(client, _Limiting(), query)
     assert result["ok"] is True
-    assert all("pg_proc" not in c.args[0] for c in client.execute_query_raw.await_args_list)
+    assert _probes(client) == []
 
 
 async def test_the_default_guard_costs_nothing() -> None:
     client = _client([(1,)])
     result = await _run(client, SqlTableGuard())
     assert result["ok"] is True
-    assert client.execute_query_raw.await_count == 1
+    assert _probes(client) == []
