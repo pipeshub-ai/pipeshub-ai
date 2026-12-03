@@ -1308,6 +1308,7 @@ export function CreateOAuthApplicationPanel({
                   value={effectiveKnowledgeLimit}
                   onChange={setKnowledgeLimit}
                   idPrefix="oauth-app-create"
+                  serviceAccountId={serviceAccountId || undefined}
                 />
               ) : (
                 <KnowledgeLimitChoice

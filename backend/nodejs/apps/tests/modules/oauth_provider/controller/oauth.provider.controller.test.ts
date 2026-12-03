@@ -1689,7 +1689,7 @@ describe('OAuthProviderController', () => {
 
       it('refuses a stored limit that names nothing, even under a policy that passes limits on', async () => {
         const tokenLimit = sinon.stub().callsFake((stored) => stored)
-        setClientCredentialsKnowledgeLimit({ checkSave: () => undefined, tokenLimit })
+        setClientCredentialsKnowledgeLimit({ checkSave: () => Promise.resolve(), tokenLimit })
 
         await grant({ apps: [], recordGroups: [], records: [] })
 
@@ -1708,7 +1708,7 @@ describe('OAuthProviderController', () => {
 
       it('signs the limit the client_credentials policy gives, not the stored one', async () => {
         const given = { apps: ['given'], recordGroups: [], records: [] }
-        setClientCredentialsKnowledgeLimit({ checkSave: () => undefined, tokenLimit: () => given })
+        setClientCredentialsKnowledgeLimit({ checkSave: () => Promise.resolve(), tokenLimit: () => given })
 
         await grant(storedLimit)
 

@@ -17,6 +17,8 @@ export interface ClientCredentialsKnowledgeLimitFieldProps {
   value: KnowledgeLimitValue;
   onChange: (next: KnowledgeLimitValue) => void;
   idPrefix: string;
+  /** The service account the app's tokens act as; unused here, where no limit can be picked. */
+  serviceAccountId?: string;
 }
 
 /** The app as last saved, for judging the limit on screen. */

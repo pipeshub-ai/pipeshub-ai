@@ -92,6 +92,18 @@ describe('OAuthAppService - knowledge limit on client_credentials apps', () => {
       expect(createStub.calledOnce).to.equal(true)
     })
 
+    it('tells the client_credentials policy which account the app acts as', async () => {
+      sinon.stub(OAuthApp, 'create').resolves({ _id: new Types.ObjectId(), allowedScopes: ['org:read'] } as any)
+      const checkSave = sinon.stub().resolves()
+      setClientCredentialsKnowledgeLimit({ checkSave, tokenLimit: () => undefined })
+
+      await create([OAuthGrantType.CLIENT_CREDENTIALS], limit)
+
+      expect(checkSave.firstCall.args).to.deep.equal([
+        limit, undefined, false, { orgId, identityUserId: serviceAccountId, identityChanged: true },
+      ])
+    })
+
     it('creates an authorization_code app with a limit', async () => {
       const createStub = sinon.stub(OAuthApp, 'create').resolves({ _id: new Types.ObjectId() } as any)
 
@@ -175,6 +187,18 @@ describe('OAuthAppService - knowledge limit on client_credentials apps', () => {
 
       expect(error).to.be.instanceOf(ForbiddenError)
       expect(app.save.called).to.equal(false)
+    })
+
+    it('tells the client_credentials policy the account the app already acts as', async () => {
+      const app = storedApp([OAuthGrantType.CLIENT_CREDENTIALS])
+      const checkSave = sinon.stub().resolves()
+      setClientCredentialsKnowledgeLimit({ checkSave, tokenLimit: () => undefined })
+
+      await update(app, { knowledgeLimit: limit })
+
+      expect(checkSave.firstCall.args).to.deep.equal([
+        limit, undefined, true, { orgId, identityUserId: serviceAccountId, identityChanged: false },
+      ])
     })
 
     it('changes the limit of an authorization_code app', async () => {
