@@ -7,8 +7,10 @@ name: CI labels are one-shot
 # to re-run it (CONTRIBUTING.md, "Heavy CI and `ci:` labels").
 #
 # The suites read the labels from the event that started them, so the removal does
-# not change a run already started, and no gated workflow starts on `unlabeled`
-# (scripts/test_ci_label_gate.py checks both lists).
+# not change a run already started, and no gated workflow starts on `unlabeled`.
+# On a pull request from this repository the gates start a heavy suite on
+# `labeled` only, so a push that lands before the removal starts nothing and
+# cancels nothing either (scripts/test_ci_label_gate.py checks all of this).
 #
 # A pull request from a fork gets a read-only token, so its labels stay on and a
 # push re-runs what they start there; the jobs a fork's pull request can start run
@@ -41,8 +43,15 @@ jobs:
           label=$(jq -rn --arg l "$LABEL" '$l | @uri')
           if gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels/$label" > /dev/null; then
             echo "removed $LABEL from #$NUMBER"
-          elif gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels" --jq '.[].name' | grep -qxF -- "$LABEL"; then
-            exit 1
-          else
-            echo "$LABEL is already off #$NUMBER"
+            exit 0
           fi
+          # The removal failed: fine only if the label is already off, which a successful read must show.
+          if ! labels=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels" --jq '.[].name'); then
+            echo "::error::Could not remove $LABEL from #$NUMBER, nor read its labels to see whether it is still on."
+            exit 1
+          fi
+          if grep -qxF -- "$LABEL" <<< "$labels"; then
+            echo "::error::Could not remove $LABEL from #$NUMBER: remove it by hand, so that adding it again re-runs its suites."
+            exit 1
+          fi
+          echo "$LABEL is already off #$NUMBER"

@@ -395,7 +395,8 @@ workflow*, and (where the workflow has a push trigger) on every push to `main`.
 | (only `ci:full`) | Graph explorer tests |
 
 Adding a label starts its workflows once, on the current commit, and CI then removes the label
-(`ci-labels-one-shot.yml`): a push does not re-run them, so add the label again to re-run. The workflows' own
+(`ci-labels-one-shot.yml`): a push does not re-run them, even one that lands before the label is gone, so
+add the label again to re-run. The workflows' own
 labels still start them too, and are removed the same way (`harness-fault`; `it-all`, `it-arango`, `it-neo4j`,
 `it-both` and `it-parallel` on the integration tests: add `it-arango` again to re-run on ArangoDB). Removing a label starts nothing (`skip-it` included: it holds back the runs that start while it is
 on). Other labels do not re-run anything and do not cancel a running suite. On a pull request from a fork the

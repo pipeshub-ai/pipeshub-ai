@@ -25,7 +25,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: graph-explorer-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
+  group: graph-explorer-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && github.event.pull_request.head.repo.full_name != github.repository && (contains(github.event.pull_request.labels.*.name, 'ci:full')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
 
 jobs:
@@ -34,7 +34,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full"]'), github.event.label.name)) ||
-      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
+      (github.event.action != 'labeled' && github.event.pull_request.head.repo.full_name != github.repository && (contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full"]'), github.event.label.name)))
     runs-on: ubuntu-latest
     timeout-minutes: 20
