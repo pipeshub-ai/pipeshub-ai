@@ -5,8 +5,8 @@ from pathlib import Path
 from alembic import op
 from db.lib.run_sql import run_sql
 
-revision = "platform_0017"
-down_revision = "platform_0016"
+revision = "platform_0019"
+down_revision = "platform_0018"
 branch_labels = None
 depends_on = None
 older_code_compatible = (
@@ -27,6 +27,6 @@ def upgrade():
 
 
 def downgrade():
-    """Restore platform.kv_may as platform_0016 defined it, read from that revision's own file."""
+    """Restore platform.kv_may as platform_0018 defined it, read from that revision's own file."""
     cursor = op.get_bind().connection.cursor()
-    cursor.execute(_function("0016_kv_vector_storage_autotune.sql", r"CREATE OR REPLACE FUNCTION platform\.kv_may\(p_key text, p_write boolean\).*?\$\$;"))
+    cursor.execute(_function("0018_kv_points_repair.sql", r"CREATE OR REPLACE FUNCTION platform\.kv_may\(p_key text, p_write boolean\).*?\$\$;"))
