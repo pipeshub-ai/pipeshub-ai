@@ -333,7 +333,8 @@ the auth middleware bound.
   `error.metadata.errors` as `field`, `code` and `message`, never the issue's `value`; the route's `params` are on the line
   as on every `http.request.error`. A key the caller made up (an unknown field, a record key) is named, and a few rules quote
   an enum-like value the caller sent in `message` (a duplicate model id), as the 400 body does.
-  `POST /oauth2/token` answers its own refusals (see the OAuth provider below).
+  The OAuth endpoints (`/oauth2/token`, `/revoke`, `/introspect`, `/register`, `/device_authorization`) answer their own
+  schema refusals (see the OAuth provider below).
 - Node: `params` on `http.request.error` names the route's params: an id as sent (letters, digits, `._:-`, at most
   128), any other value (an email, a name, a file path) as `[not an id]`. A path param bound to a request field is
   bound only when it fits: an id field (`connector_id`, `kb_id`, …) takes an id, `connector_type` a name (letters,
@@ -1223,16 +1224,18 @@ run. Each says why it failed on the request's lines:
   answer to the error middleware (`handleBackendError`), which logs it.
 - **The desktop proxy** answers a desktop that is offline (409), slow (504) or refusing (502) itself; the access line's class
   comes from that status.
-- **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, the `/authorize` redirect, and
-  the OIDC bearer check) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
+- **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, `/register`, the `/authorize`
+  redirect, and the OIDC bearer check) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
   error, or a deliberate `BadRequestError`, `NotFoundError`, `UnauthorizedError` or `ForbiddenError`) keeps its 4xx and its
   RFC code: a dead, rotated or unknown refresh token is `invalid_grant`. It writes one DEBUG `oauth.request.refused` with
-  `code` (a `/token` request its schema refuses adds `errors`, each issue's `field` and `code`, never a value), and a wrong
-  client credential marks the access line `bad_request`. Anything else is ours, whatever its status (a
+  `code` (a request its schema refuses adds `errors`, each issue's `field` and `code`, never a value), and a wrong
+  client credential marks the access line `bad_request`. A rate-limited call to one of these endpoints is `429
+  temporarily_unavailable` with Retry-After and the limiter's `Rate limit exceeded` line. Anything else is ours, whatever its status (a
   stored secret that no longer decrypts, a lock timeout's 409, a driver error): one `oauth.request.failed` at
   `levelFor(classifyRequestError(error, 500))` with the error, the access line marked with that class, and the answer
-  `500 server_error` (`/revoke` and the bearer check: `503 temporarily_unavailable`, so the client keeps the token and
-  retries; `/authorize`: a `server_error` redirect; `/introspect`: `active: false`, as before) with a fixed description.
+  `500 server_error` (`/revoke`, `/introspect` and the bearer check: `503 temporarily_unavailable`, so the client keeps
+  the token and retries; a `ServiceUnavailableError`, such as an identity being restored, also `503`, with its own sentence; `/authorize`: a
+  `server_error` redirect) with a fixed description.
   `server_error` is never a refusal's code. A change that succeeds (an OAuth app, a personal access token, a code or token
   grant, an agent registration) is written by the service that made the write, never also by the controller (an OAuth
   client's controller adds only its `config.oauth_client.*` audit line); a step the change runs keeps its own line

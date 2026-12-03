@@ -6970,7 +6970,8 @@ components:
             - `invalid_scope` - Requested scope is invalid or exceeds allowed
             - `access_denied` - User denied authorization
             - `server_error` - PipesHub's own failure, never a refusal (status `500`)
-            - `temporarily_unavailable` - PipesHub could not revoke or check a token now; retry (status `503`)
+            - `temporarily_unavailable` - PipesHub could not complete the request now (status `503`), or the
+              client sent too many requests (status `429`); retry after `Retry-After` when it is sent
             - `invalid_target` - The requested subject cannot be acted as
               (RFC 8693). Returned by the token-exchange grant for every
               refusal about the person asked for, with one wording, so a
@@ -26453,17 +26454,18 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Error body of `POST /oauth2/register` once the request has passed schema validation
-        (RFC 7591 Section 3.2.2). This is not the standard `ErrorResponse` envelope: `error` is a string.
+        Error body of a refused `POST /oauth2/register` (RFC 7591 Section 3.2.2). This is not the standard `ErrorResponse` envelope: `error` is a string.
       properties:
         error:
           type: string
           enum:
             - access_denied
             - invalid_client_metadata
+            - invalid_redirect_uri
           description: |
             - `access_denied` - dynamic client registration is disabled on this instance
-            - `invalid_client_metadata` - the metadata is well-formed but not allowed
+            - `invalid_client_metadata` - the metadata is malformed or not allowed
+            - `invalid_redirect_uri` - a redirect URI is malformed or not allowed
         error_description:
           type: string
           description: Human-readable explanation of the error
@@ -30964,6 +30966,24 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    OAuthRateLimited:
+      description: >-
+        Too many requests from this client to the rate-limited OAuth routes: `/oauth2/token`, `/revoke`, `/introspect`,
+        `/register`, `/device_authorization`, `/device/verify` and `/device/consent` share one count (`/authorize` and
+        `/userinfo` are not counted). The flat OAuth body with `temporarily_unavailable` (RFC 6749 has no rate-limit
+        code); retry after `Retry-After` seconds.
+      headers:
+        Retry-After:
+          description: Seconds until the limit window resets.
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/OAuthErrorResponse'
+          example:
+            error: temporarily_unavailable
+            error_description: Too many OAuth client requests. Please try again later.
     StoreUnavailable:
       description: >-
         A store or service PipesHub depends on could not answer just now (the graph store, the config store or the
@@ -34441,7 +34461,7 @@ paths:
               limit does not refuse it; the token carries the limit the user agreed to. Also a
               `refresh_token` that another refresh presenting it at the same time rotated first
               ("Refresh token has already been used"); only one of them gets a new pair.
-            - `unsupported_grant_type` - the app does not have the grant
+            - `unauthorized_client` - the app does not have the grant
             - `invalid_scope` - a requested scope is not allowed for the app, or the token would carry
               no scope at all ("A token must carry at least one scope"). A `client_credentials` grant
               drops `openid`, `profile`, `email` and `offline_access`, so it needs at least one other
@@ -34457,9 +34477,9 @@ paths:
               `unsupported_grant_type` - a refusal from the token-exchange grant (see above)
             - `invalid_grant` also for an unknown, revoked, expired or already rotated `refresh_token`
               ("Refresh token not found", "Refresh token has expired"): drop it and sign in again.
-            - `invalid_request` - a `client_credentials` grant whose identity is gone, disabled or
-              being restored ("The identity this application acts as no longer exists", "... is
-              disabled", "... is being restored. Try again once that has finished.").
+            - `unauthorized_client` - a `client_credentials` grant whose identity is gone or disabled
+              ("The identity this application acts as no longer exists", "... is disabled"). While the
+              identity is being restored the grant answers `503` instead.
 
             A refusal is never `server_error`: that code is only PipesHub's own failure, answered `500`.
 
@@ -34476,6 +34496,13 @@ paths:
             header, an unknown or inactive client, a wrong `client_secret`, or a confidential client
             using `authorization_code`, `refresh_token` or `device_code` without `client_secret`. Also
             a `client_credentials` request without `client_secret` ("client_secret is required").
+            When the client sent its credentials in the Basic header, the answer carries
+            `WWW-Authenticate: Basic realm="pipeshub"` (RFC 6749 Section 5.2).
+          headers:
+            WWW-Authenticate:
+              description: '`Basic realm="pipeshub"`, only when the request used the Basic header.'
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -34495,12 +34522,18 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/OAuthErrorResponse'
                   - $ref: '#/components/schemas/ErrorResponse'
-        '429':
-          description: Rate limit exceeded
+        '503':
+          description: |
+            The identity a `client_credentials` app acts as is being restored, or PipesHub reports a service it
+            depends on as unavailable. Flat OAuth body `{ "error": "temporarily_unavailable", "error_description": ... }`
+            with the reason ("The identity this application acts as is being restored. Try again once that has
+            finished."); retry later. Any other failure on PipesHub's side is the `500`.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+                $ref: '#/components/schemas/OAuthErrorResponse'
+        '429':
+          $ref: '#/components/responses/OAuthRateLimited'
   /oauth2/revoke:
     post:
       tags:
@@ -34543,13 +34576,15 @@ paths:
             Never answered when PipesHub failed to revoke it (that is a `503`).
         '400':
           description: |
-            The body fails validation (`VALIDATION_ERROR`)
+            The body fails schema validation: the flat OAuth body `{ "error": "invalid_request", "error_description": ... }`.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/OAuthErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '401':
@@ -34572,11 +34607,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/OAuthErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/OAuthRateLimited'
   /oauth2/introspect:
     post:
       tags:
@@ -34595,6 +34626,7 @@ paths:
         **Response:**
         - Active token: Returns `active: true` with token metadata
         - Invalid/expired/revoked token: Returns only `active: false`
+        - PipesHub could not read the token: `503 temporarily_unavailable`; keep the token and retry
       operationId: oauthIntrospect
       x-pipeshub-sdk: true
       security: []
@@ -34612,9 +34644,8 @@ paths:
         '200':
           description: |
             Token introspection result. `{active: false}` alone when the token is unknown, expired,
-            revoked or issued to another client, and also when PipesHub could not read the token
-            (it fails closed; the cause is in PipesHub's log). `username` is present only for a token
-            that acts as a user.
+            revoked or issued to another client. When PipesHub could not read the token the answer is
+            a `503`, never `active: false`. `username` is present only for a token that acts as a user.
           content:
             application/json:
               schema:
@@ -34638,27 +34669,35 @@ paths:
                     active: false
         '400':
           description: |
-            The body fails validation (`VALIDATION_ERROR`)
+            The body fails schema validation: the flat OAuth body `{ "error": "invalid_request", "error_description": ... }`.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/OAuthErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '401':
-          description: Client authentication failed (`invalid_client`) - unknown or inactive client, a missing or wrong `client_secret`
+          description: Client authentication failed (`invalid_client`) - a missing or malformed `client_id`, an unknown or inactive client, a missing or wrong `client_secret`
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/OAuthErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
-        '429':
-          description: Rate limit exceeded
+        '503':
+          description: |
+            PipesHub could not read the token now (RFC 7662 Section 2.3). Keep the token and retry; this answer
+            does not say the token is active, and an earlier introspection result must not be used past its `exp`.
+            Flat OAuth body `{ "error": "temporarily_unavailable", "error_description":
+            "The authorization server could not complete the request" }`.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+                $ref: '#/components/schemas/OAuthErrorResponse'
+        '429':
+          $ref: '#/components/responses/OAuthRateLimited'
   /oauth2/userinfo:
     get:
       tags:
@@ -95792,8 +95831,8 @@ paths:
         - Redirect URIs must be `https`, a private-use scheme, or `http` on a loopback host
         - Scopes are limited to those a non-admin member may hold
 
-        **Errors:** schema failures use the standard error envelope; everything decided after
-        that uses the RFC 7591 body (`error` is a string).
+        **Errors:** every refusal, a schema failure included, uses the RFC 7591 body (`error` is a
+        string). Only the app-wide filters before the endpoint answer with the standard error envelope.
       operationId: oauthRegisterClient
       security: []
       requestBody:
@@ -95832,10 +95871,9 @@ paths:
                 scope: "kb:read semantic:write"
         '400':
           description: |
-            Either the body fails schema validation (standard error envelope, `VALIDATION_ERROR`),
-            or registration is enabled and the metadata is not allowed (`invalid_client_metadata`):
-            an unsupported grant or response type, `client_credentials`, a missing or disallowed
-            redirect URI, or a scope the client may not hold.
+            The metadata is malformed or not allowed (`invalid_client_metadata`): an unsupported grant
+            or response type, `client_credentials`, a missing redirect URI, or a scope the client may not
+            hold. A malformed or disallowed redirect URI is `invalid_redirect_uri`.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -95854,13 +95892,27 @@ paths:
                 error: access_denied
                 error_description: dynamic client registration is disabled
         '500':
-          $ref: '#/components/responses/BodyParserFailure'
-        '429':
-          description: Rate limit exceeded
+          description: |
+            PipesHub could not complete the request: the flat OAuth body `{ "error": "server_error",
+            "error_description": "The authorization server could not complete the request" }`. The
+            standard error envelope (`INTERNAL_ERROR`) instead when the failure happens before the
+            endpoint (see Body parsers in the introduction).
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+                oneOf:
+                  - $ref: '#/components/schemas/OAuthErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The instance has no organization yet, so there is nowhere to register the client. Flat OAuth body `{ "error": "temporarily_unavailable", "error_description": ... }`
+            with the reason ("Instance is not initialized"); retry later.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthErrorResponse'
+        '429':
+          $ref: '#/components/responses/OAuthRateLimited'
   /oauth2/device_authorization:
     post:
       tags:
@@ -95884,8 +95936,8 @@ paths:
         instance's built-in public client for this flow. Apps created through `/oauth-clients`
         cannot have this grant; dynamically registered clients can ask for it.
 
-        **Errors:** schema failures use the standard error envelope; everything decided after
-        that uses the OAuth body (`error` is a string).
+        **Errors:** every refusal, a schema failure included, uses the OAuth body (`error` is a
+        string). Only the app-wide filters before the endpoint answer with the standard error envelope.
       operationId: oauthDeviceAuthorization
       security: []
       requestBody:
@@ -95914,9 +95966,9 @@ paths:
                 interval: 5
         '400':
           description: |
-            Either the body fails schema validation (standard error envelope, `VALIDATION_ERROR`),
-            or the request is refused with an OAuth error: `unsupported_grant_type` when the app
-            does not have the device_code grant or the grant is disabled on this instance, and
+            The request is refused with an OAuth error: `invalid_request` when the body fails schema
+            validation, `unauthorized_client` when the app does not have the device_code grant,
+            `unsupported_grant_type` when the grant is disabled on this instance, and
             `invalid_scope` when a requested scope is unknown or none of them is allowed for the app.
             Scopes the app does not allow are otherwise dropped from the grant.
 
@@ -95952,11 +96004,7 @@ paths:
                   - $ref: '#/components/schemas/OAuthErrorResponse'
                   - $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/OAuthRateLimited'
   /oauth2/device/verify:
     post:
       tags:
