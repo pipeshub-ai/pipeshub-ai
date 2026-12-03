@@ -172,8 +172,9 @@ export const McpServersApi = {
 
   // ── Discovery / consumption ──
 
-  async getMyMcpServers(includeTools = true): Promise<McpMyServersResponse> {
-    const { data } = await apiClient.get(`${BASE_URL}/my-mcp-servers`, { params: { includeTools } });
+  /** `quiet`: the caller says what failed itself, so the API client raises no toast. */
+  async getMyMcpServers(includeTools = true, { quiet = false }: { quiet?: boolean } = {}): Promise<McpMyServersResponse> {
+    const { data } = await apiClient.get(`${BASE_URL}/my-mcp-servers`, { params: { includeTools }, suppressErrorToast: quiet });
     observeMcpDeployment(data);
     return data;
   },

@@ -60,6 +60,7 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
 )
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -117,7 +118,7 @@ from app.connectors.sources.slack.common.bursts import (
     unsaved_ts,
 )
 from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
-from app.connectors.sources.slack.common.people import file_uploader
+from app.connectors.sources.slack.common.people import SLACKBOT_USER_ID, file_uploader
 from app.connectors.sources.slack.common.rate_limits import Tier
 from app.connectors.sources.slack.common.stream_errors import (
     sanitize_retry_after,
@@ -128,6 +129,7 @@ from app.connectors.sources.slack.common.token_renewal import (
     RENEWABLE_ERRORS,
     RenewingSlackDataSource,
     SlackTokenRenewal,
+    source_outage,
 )
 from app.exceptions.non_retryable import NonRetryableError
 from app.models.blocks import (
@@ -183,6 +185,8 @@ PAGE_SIZE_THREADS           = 999
 PAGE_SIZE_USERS             = 999
 PAGE_SIZE_CHANNELS          = 999
 PAGE_SIZE_MEMBERS           = 999
+# users.list may answer a page with no members that points further; this many in a row ends the read as short.
+MAX_EMPTY_USER_PAGES        = 20
 
 # Slack rate-limits each Web API method by tier (per-method, not per-app).
 # https://api.slack.com/apis/rate-limits
@@ -585,6 +589,8 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         self._cache_rebuild_event:         Optional[asyncio.Event]   = None
         # Set each run_sync by _authenticator_grant(); added to every channel's grants.
         self._authenticator_permission:    Permission | None         = None
+        # This sync's user listing; None until the user sync builds it.
+        self._user_listing:                SourceUserListing | None  = None
 
         # ── Filter state ─────────────────────────────────────────────────────
         self.sync_filters:     FilterCollection = FilterCollection()
@@ -602,6 +608,8 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         FilterOperator.LAST_180_DAYS: 180 * 86400,
         FilterOperator.LAST_365_DAYS: 365 * 86400,
     }
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync reads messages from the sync window on, and a thread only
@@ -856,6 +864,11 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         Phase 5 — Changes     (_sync_message_changes)   → AUDIT_LOG checkpoint
         """
         try:
+            # First, with no source call, so a sync that fails early still removes a link
+            # the creator should not hold.
+            self._user_listing = None
+            await self.drop_authenticator_link_if_listed()
+
             self.logger.info(f"🚀 Slack sync — org {self.data_entities_processor.org_id}")
 
             if not self.external_client:
@@ -979,10 +992,13 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         # Set when a page fails: the caches above then miss users, and every
         # permission list built from them would be short (see _sync_channels).
         self._users_read_failed = False
+        # Who the listing shows: users.list returns deleted members too.
+        listing = self._user_listing = SourceUserListing(includes_inactive=True)
         self._guest_user_ids: set[str] = set()
 
         cursor: Optional[str] = None
         synced = skipped = bots_cached = 0
+        empty_pages = 0
 
         while True:
             await self.rate_limiter.acquire(Tier.T2)
@@ -995,12 +1011,36 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
                 # missing it is left out or short, and must not be unlinked as unseen.
                 self._full_sync_read_failed = True
                 self._users_read_failed = True
+                listing.cut(f"users.list failed: {getattr(resp, 'error', 'no response')}")
                 self.logger.error(f"❌ users.list failed: {getattr(resp, 'error', 'no response')}")
                 break
 
-            members = resp.data.get("members", [])
-            if not members:
+            members = resp.data.get("members") if isinstance(resp.data, dict) else None
+            if not isinstance(members, list):
+                # Not a page of users: it says nothing about whether more follow.
+                self._full_sync_read_failed = True
+                self._users_read_failed = True
+                listing.cut("a user page had no members list")
+                self.logger.error("users.list returned a page with no members list")
                 break
+            if not members:
+                next_cursor = (resp.data.get("response_metadata") or {}).get("next_cursor")
+                empty_pages += 1
+                if next_cursor and next_cursor != cursor and empty_pages <= MAX_EMPTY_USER_PAGES:
+                    # Slack can answer a page with no members and still point further: read on.
+                    cursor = next_cursor
+                    continue
+                if next_cursor:
+                    # It keeps pointing further with nothing on the way: what was read is short, so the
+                    # workspace_member role is left as stored, as on a failed page.
+                    self._full_sync_read_failed = True
+                    self._users_read_failed = True
+                    listing.cut("empty user pages that keep pointing further")
+                    self.logger.error("users.list kept answering empty pages that point further")
+                else:
+                    listing.finish()
+                break
+            empty_pages = 0
 
             batch: list[AppUser] = []
             for m in members:
@@ -1024,13 +1064,21 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
                 if not email and not is_bot:
                     self.logger.debug(f"Skipping {m.get('name')}: no email")
                     skipped += 1
+                    if uid != SLACKBOT_USER_ID:
+                        # A person whose email Slack did not show may be the authenticator.
+                        listing.add_row(None, uid)
                     continue
 
                 if is_bot:
                     bots_cached += 1
                     continue
 
+                # Deactivated and guest accounts are listed members too, though they
+                # get no workspace grants.
+                listing.add_row(email, uid)
                 app_user = self._to_app_user(m)
+                if not app_user:
+                    listing.row_failed(f"member {uid} could not be read")
                 if app_user:
                     batch.append(app_user)
                     if m.get("deleted"):
@@ -1048,6 +1096,7 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
 
             cursor = resp.data.get("response_metadata", {}).get("next_cursor", "")
             if not cursor:
+                listing.finish()
                 break
 
         # After all pages, build the internal-ID cache for fast mention resolution
@@ -1129,7 +1178,8 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         users (owners, admins, regular members).  This role is referenced in
         channel permissions so that public channels don't need per-user edges.
         """
-        if getattr(self, "_users_read_failed", False):
+        listing = getattr(self, "_user_listing", None)
+        if getattr(self, "_users_read_failed", False) or (listing is not None and listing.is_cut):
             # Written from a short user list, the role would drop every member
             # not yet read, and with it their access to every public channel.
             self.logger.warning("ℹ️ User list was not read in full; workspace role left as it is")
@@ -1454,6 +1504,8 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         belongs to, as the other connectors do. A bot token names a bot, which has no
         account to link: any link left from an earlier user token is removed, and
         _authenticator_grant() gives them the channels instead."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(getattr(self, "_user_listing", None))
         try:
             ds = await self._fresh_datasource()
             resp = await ds.auth_test()
@@ -1470,18 +1522,25 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         user_id = data.get("user_id")
         await self.register_authenticated_source_user(
             self.user_id_to_email_cache.get(user_id) if user_id else None, user_id,
+            listing=getattr(self, "_user_listing", None),
         )
 
     async def _authenticator_grant(self) -> Permission | None:
         """READ for the user who authenticated this connector, on every channel the token
         reads. They hold the token, so Slack already shows them whatever it fetches; a bot
-        token has no Slack account to link them to, so this grant is how they reach it."""
+        token has no Slack account to link them to, so this grant is how they reach it.
+
+        Not for an authenticator the user list shows, or showed on an earlier sync
+        (``authenticator_gets_token_view``): a member sees their own channels through their
+        membership, not the token's view."""
         email = await self.authenticator_email()
         if not email:
             self.logger.warning(
                 f"Connector {self.connector_id}: the user who authenticated it could not be "
                 f"read; they will only see the channels their own email is a member of"
             )
+            return None
+        if not await self.authenticator_gets_token_view(getattr(self, "_user_listing", None)):
             return None
         return Permission(email=email, entity_type=EntityType.USER, type=PermissionType.READ)
 
@@ -5339,55 +5398,47 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         if filter_key != "channel_ids":
             raise ValueError(f"Unknown filter key: {filter_key}")
 
-        try:
-            page  = max(1, page)
-            limit = max(1, min(limit, 100))
+        page  = max(1, page)
+        limit = max(1, min(limit, 100))
 
-            if not self.channel_filter_cache or not search or not search.strip():
-                await self._populate_channel_filter_cache()
+        if not self.channel_filter_cache or not search or not search.strip():
+            await self._populate_channel_filter_cache()
 
-            channels = list(self.channel_filter_cache.values())
-            channels.sort(key=lambda c: (c.get("label", "").lower(), c.get("id", "")))
+        channels = list(self.channel_filter_cache.values())
+        channels.sort(key=lambda c: (c.get("label", "").lower(), c.get("id", "")))
 
-            if search and search.strip():
-                sl = search.strip().lower()
-                channels = [
-                    c for c in channels
-                    if sl in c.get("label", "").lower() or sl in c.get("id", "").lower()
-                ]
-
-            # Frontend uses cursor-based "Load More"; page offset is the fallback
-            # for the very first request when no cursor has been issued yet.
-            if cursor:
-                try:
-                    offset = max(0, int(cursor))
-                except ValueError:
-                    offset = 0
-            else:
-                offset = (page - 1) * limit
-
-            page_items = channels[offset : offset + limit]
-            options = [
-                FilterOption(id=item["id"], label=item["label"])
-                for item in page_items
+        if search and search.strip():
+            sl = search.strip().lower()
+            channels = [
+                c for c in channels
+                if sl in c.get("label", "").lower() or sl in c.get("id", "").lower()
             ]
 
-            next_offset = offset + len(page_items)
-            has_more    = next_offset < len(channels)
-            next_cursor = str(next_offset) if has_more else None
+        # Frontend uses cursor-based "Load More"; page offset is the fallback
+        # for the very first request when no cursor has been issued yet.
+        if cursor:
+            try:
+                offset = max(0, int(cursor))
+            except ValueError:
+                offset = 0
+        else:
+            offset = (page - 1) * limit
 
-            return FilterOptionsResponse(
-                success=True, options=options, page=page, limit=limit,
-                has_more=has_more,
-                cursor=next_cursor,
-            )
+        page_items = channels[offset : offset + limit]
+        options = [
+            FilterOption(id=item["id"], label=item["label"])
+            for item in page_items
+        ]
 
-        except Exception as exc:
-            self.logger.error(f"get_filter_options: {exc}", exc_info=True)
-            return FilterOptionsResponse(
-                success=False, options=[], page=page, limit=limit,
-                has_more=False, message=str(exc),
-            )
+        next_offset = offset + len(page_items)
+        has_more    = next_offset < len(channels)
+        next_cursor = str(next_offset) if has_more else None
+
+        return FilterOptionsResponse(
+            success=True, options=options, page=page, limit=limit,
+            has_more=has_more,
+            cursor=next_cursor,
+        )
 
     # =========================================================================
     # 14.  BaseConnector interface
@@ -5408,6 +5459,11 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         if not resp or not resp.success:
             error = getattr(resp, "error", "no response")
             self.logger.error(f"Slack connection test failed: {error}")
+            outage = source_outage(resp)
+            if outage is not None:
+                raise ConnectorInitError(
+                    f"Slack did not answer the connection test (HTTP {outage.status_code}). Try again in a few minutes."
+                ) from outage
             if error in SLACK_AUTH_ERRORS:
                 raise ConnectorInitError(self._token_refused_message(error))
             raise ConnectorInitError(

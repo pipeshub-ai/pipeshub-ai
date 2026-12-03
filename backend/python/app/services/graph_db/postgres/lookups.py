@@ -908,7 +908,7 @@ class LookupsMixin(PgBase):
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="_key_by_external")
             return None
 
-    async def _ref_link_rows(self, doc_ids: list[str]) -> list[dict[str, Any]]:
+    async def _ref_link_rows(self, doc_ids: list[str], org_id: str | None = None) -> list[dict[str, Any]]:
         # The org's links only: a storage document belongs to one org (the storage service reads it by org and id, and the push asks it in the
         # caller's org first), and a record of another org naming its id is not a link the platform wrote to it.
         current_org_id()      # no org or a system context is an error, not the jobs role's refusal
@@ -960,10 +960,20 @@ class LookupsMixin(PgBase):
             return []
 
     async def delete_sync_points_by_connector_id(self, connector_id: str, transaction: str | None = None) -> tuple[int, bool]:
-        """Deletes the connector's sync points: (how many, whether all went)."""
-        current_org_id()
+        """Deletes the connector's sync points, except those stored with ``keepOnFullSync: true`` (see the interface):
+        (how many, whether all went)."""
+        org = current_org_id()
+
+        async def go(tx: Tx) -> int:
+            ids = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.delete_sync_points_by_connector_id */ SELECT id FROM graph.nodes
+                WHERE org_id = $1 AND coll = 'syncPoints' AND doc->>'connectorId' = $2
+                AND NOT (doc @> '{"keepOnFullSync": true}')""", org, connector_id)]
+            if ids:
+                await _sweep_edges(tx, org, _EDGE_COLLS, [f"syncPoints/{i}" for i in ids])
+                await tx.execute("/* pipeshub:graph.delete_sync_points_by_connector_id_delete */ DELETE FROM graph.nodes WHERE org_id = $1 AND coll = 'syncPoints' AND id = ANY($2::text[])", org, ids)
+            return len(ids)
         try:
-            return (await self.remove_nodes_by_field("syncPoints", "connectorId", field_value=connector_id, transaction=transaction), True)
+            return (await self._q(go, transaction, write=True), True)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="delete_sync_points_by_connector_id", connector_id=connector_id)
@@ -973,7 +983,7 @@ class LookupsMixin(PgBase):
         """Deletes the edges a sync made around the connector's records, groups, roles and groups of users and its app, all or none; the nodes and type links stay."""
         current_org_id()
         try:
-            node_ids = (await self._collect_connector_entities(connector_id, transaction)).get("all_node_ids") or []
+            node_ids = (await self.collect_connector_entities(connector_id, transaction)).get("all_node_ids") or []
             if not node_ids:
                 return (0, True)
             n, failed = await self._delete_all_edges_for_nodes(transaction or "", node_ids, [

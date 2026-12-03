@@ -3,7 +3,7 @@
 #
 # Usage: checkout_released_sdks.sh <release list> <dir> [language ...]
 #
-# <release list> is .github/sdk-test-matrix.yaml. Each SDK lands in
+# <release list> is the file find_released_sdks.sh writes. Each SDK lands in
 # <dir>/pipeshub-sdk-<language>, the layout run_sdk_tests.sh expects.
 set -euo pipefail
 

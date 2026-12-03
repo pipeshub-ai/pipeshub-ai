@@ -367,7 +367,7 @@ async def test_a_purge_page_of_no_rows_is_empty_and_a_restore_of_the_wrong_batch
     p = bound(pg_db)
     await tree(p)
     await trash(p, ["m"], "bt1")
-    assert await p.get_purgeable_trashed_records(p.org, 10**12, limit=0) == {"records": [], "held": 0, "next": None}
+    assert await p.get_purgeable_trashed_records(p.org, 10**12, limit=0) == {"records": [], "held": 0, "liveHeld": [], "next": None}
     assert await p.restore_records([{"id": "m"}], None) == []                                   # the batch must match: None means a record with no batch
     assert await p.restore_records([{"id": "m"}, {"id": "m"}], "bt1") == ["m"]                  # an id named twice is restored once
 

@@ -11,6 +11,7 @@ from app.utils.aimodels import (
     MAX_OUTPUT_TOKENS_CLAUDE_MODERN,
     EmbeddingProvider,
     LLMProvider,
+    ModelSettingsError,
     _get_anthropic_max_tokens,
     _is_openai_gpt5_model,
     _is_qwen_38_or_later,
@@ -944,7 +945,7 @@ class TestGetEmbeddingModel:
 
     def test_unknown_provider_raises(self):
         config = self._base_config()
-        with pytest.raises(ValueError, match="Unsupported embedding config type"):
+        with pytest.raises(ModelSettingsError, match="support this embedding provider"):
             get_embedding_model("nonexistent_provider", config)
 
     def test_model_name_override(self):

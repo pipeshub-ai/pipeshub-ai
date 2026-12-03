@@ -19,9 +19,11 @@ from app.agents.actions.knowledge_graph.listing_citations import (
     cite_listed_records,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
-from app.agents.agent_loop.entity_search_tool import (
-    ENTITY_SEARCH_OFFERED_STATE_KEY,
-    NAMED_ENTITIES_ENABLED_STATE_KEY,
+from app.agents.agent_loop.knowledge_graph_policy import (
+    KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
+    KnowledgeGraphMode,
+    KnowledgeGraphPolicy,
+    knowledge_graph_policy_in,
 )
 from app.api.routes import entity_tools as et
 from app.api.routes import knowledge_search as ks
@@ -59,8 +61,9 @@ def _state(*, store: bool = True, named: bool = True, offered: bool = True) -> d
         "graph_provider": MagicMock(), "config_service": MagicMock(),
         "entity_vector_store": MagicMock() if store else None,
         "filters": {}, "query": "",
-        NAMED_ENTITIES_ENABLED_STATE_KEY: named,
-        ENTITY_SEARCH_OFFERED_STATE_KEY: offered,
+        KNOWLEDGE_GRAPH_POLICY_STATE_KEY: KnowledgeGraphPolicy(
+            mode=KnowledgeGraphMode.FULL, named_entities=named, search_by_entities=named and offered,
+        ),
         LISTING_CITATIONS_OFF_KEY: True,
     }
 
@@ -69,15 +72,23 @@ def _with_state(state: dict) -> object:
     return patch.object(et, "_entity_state", AsyncMock(return_value=state))
 
 
-def _real_state_inputs(*, store: bool, named: bool, switch: bool) -> object:
-    """The three things a deployment decides, with ``_entity_state`` itself left real."""
+def _real_state_inputs(
+    *, store: bool, named: bool, switch: bool, tools: bool = True, people: bool = True,
+) -> object:
+    """The things a deployment and the Labs flags decide, with ``_entity_state`` itself left real.
+    ``tools`` and ``people`` default to the flags' defaults."""
     from contextlib import ExitStack
+
+    from app.services.featureflag.platform_settings import KnowledgeGraphFlags
 
     stack = ExitStack()
     stack.enter_context(patch(
         "app.api.routes.chatbot.load_entity_vector_store", AsyncMock(return_value=MagicMock() if store else None),
     ))
-    stack.enter_context(patch.object(ks, "is_named_entity_extraction_enabled", AsyncMock(return_value=named)))
+    stack.enter_context(patch(
+        "app.agents.agent_loop.knowledge_graph_policy.knowledge_graph_flags",
+        AsyncMock(return_value=KnowledgeGraphFlags(tools=tools, people_and_companies=people, named_entities=named)),
+    ))
     stack.enter_context(patch.dict("os.environ", {"ENTITY_SEARCH_TOOL": "true" if switch else "false"}))
     return stack
 
@@ -113,15 +124,36 @@ async def test_capabilities_are_the_gates_the_agent_applies(store, named, switch
 
 async def test_search_by_entities_is_offered_exactly_where_the_agent_offers_it() -> None:
     """The route reads the agent's own decision, not a copy of its rule."""
-    from app.agents.agent_loop.entity_search_tool import entity_search_tool_offered
-
     for store in (False, True):
         for named in (False, True):
             for switch in (False, True):
                 with _real_state_inputs(store=store, named=named, switch=switch):
                     state = await ks._entity_state(_request(), MagicMock())
                     caps = await et.entity_capabilities(_request(), MagicMock())
-                    assert caps.recordsByEntities is entity_search_tool_offered(state), (store, named, switch)
+                    assert caps.recordsByEntities is knowledge_graph_policy_in(state).search_by_entities, (
+                        store, named, switch,
+                    )
+
+
+@pytest.mark.parametrize(("tools", "people", "expected"), [
+    (False, True, {"entitySearch": False, "entityRecords": False, "namedEntities": False, "coMentions": False,
+                   "recordsByValue": False, "recordsByEntities": False, "recordsByPerson": False}),
+    (True, False, {"entitySearch": True, "entityRecords": True, "namedEntities": False, "coMentions": False,
+                   "recordsByValue": False, "recordsByEntities": False, "recordsByPerson": False}),
+])
+async def test_the_labs_flags_shut_what_they_withdraw_from_the_agent(tools, people, expected) -> None:
+    with _real_state_inputs(store=True, named=True, switch=True, tools=tools, people=people):
+        caps = await et.entity_capabilities(_request(), MagicMock())
+    assert caps.model_dump() == expected
+
+
+async def test_a_persons_records_are_refused_where_people_are_off() -> None:
+    state = {**_state(), KNOWLEDGE_GRAPH_POLICY_STATE_KEY: KnowledgeGraphPolicy(mode=KnowledgeGraphMode.TAXONOMY)}
+    with _with_state(state), patch.object(et, "execute_find_records_by_person", AsyncMock()) as run:
+        with pytest.raises(HTTPException) as err:
+            await et.records_by_person(_request(), et.PersonRecordsQuery(person="Ada Lovelace"), MagicMock())
+    assert err.value.status_code == 404 and err.value.detail == et.PEOPLE_OFF_MSG
+    run.assert_not_awaited()
 
 
 async def test_the_state_is_the_session_users_with_citations_off() -> None:

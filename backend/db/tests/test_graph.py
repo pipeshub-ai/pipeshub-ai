@@ -9,7 +9,7 @@ import pytest
 
 from db import vetted_harness
 
-from .test_integration import connect, run_doctor
+from .test_integration import BUILT_HEADS, connect, run_doctor
 
 A, B = "a" * 24, "b" * 24
 NODE = "INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES (%s, %s, %s, %s::jsonb)"
@@ -1153,6 +1153,26 @@ def test_a_node_by_external_id_is_the_one_of_its_collection_and_org(rdb):
         assert _ids(c, "SELECT node_id FROM graph.node_by_external('groups', 'c1', 'only-a')") == []
 
 
+def test_every_record_group_of_a_connector_with_an_external_id_is_read_each_copy_and_only_in_its_org(rdb):
+    """A record group stored twice (two writes of one group that raced) answers both copies, where node_by_external answers one."""
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        _seed_external(c)
+        for org in (A, B):
+            as_role(c, "pipeshub_connectors", org)
+            c.execute(NODE, (org, "recordGroups", "rg-copy", json.dumps({"connectorId": "c1", "externalGroupId": "e1"})))
+        for org in (A, B):
+            as_role(c, "pipeshub_connectors", org)
+            for conn, ext in (("c1", "e1"), ("c1", "E1"), ("c2", "e1"), ("c2", "e2"), ("c1", "only-a"), ("nope", "e1")):
+                old = _ids(c, "SELECT id FROM graph.nodes WHERE org_id = current_setting('app.org_id') AND coll = 'recordGroups' AND doc->>'externalGroupId' = %s "
+                              "AND doc->>'connectorId' = %s", ext, conn)
+                assert sorted(_ids(c, "SELECT node_id FROM graph.record_groups_by_external(%s, %s)", conn, ext)) == sorted(old), (org, conn, ext)
+        as_role(c, "pipeshub_connectors", A)
+        assert sorted(_ids(c, "SELECT node_id FROM graph.record_groups_by_external('c1', 'e1')")) == sorted(["rg0", "rg-copy"])
+        assert _ids(c, "SELECT node_id FROM graph.record_groups_by_external('c1', 'only-a')") == []        # only in the collection of groups
+        assert len(_ids(c, "SELECT node_id FROM graph.node_by_external('recordGroups', 'c1', 'e1')")) == 1
+
+
 def test_the_stage_sweeps_page_of_states_and_their_records(rdb):
     cluster, name = rdb
     page = """SELECT s.id FROM graph.nodes s WHERE s.org_id = current_setting('app.org_id') AND s.coll = 'stageStates' AND s.doc->>'connectorId' = %s AND s.doc->>'stage' = %s
@@ -1176,10 +1196,12 @@ def test_the_stage_sweeps_page_of_states_and_their_records(rdb):
 
 def test_the_external_and_stage_lookups_answer_nothing_without_an_org_refuse_bad_arguments_and_are_for_the_graph_services(rdb):
     cluster, name = rdb
-    calls = {"node_by_external": "('groups', 'c1', 'e1')", "stage_states_page": "('c1', 'indexing', 'PENDING', '', 10)", "records_by_revision": "('{v1}', '{1}')"}
+    calls = {"node_by_external": "('groups', 'c1', 'e1')", "stage_states_page": "('c1', 'indexing', 'PENDING', '', 10)", "records_by_revision": "('{v1}', '{1}')",
+             "record_groups_by_external": "('c1', 'e1')"}
     bad = [("node_by_external", "(%s, %s, %s)", a) for a in ((None, "c", "e"), ("other", "c", "e"), ("groups", None, "e"), ("groups", "", "e"), ("groups", "c" * 201, "e"), ("groups", "c", None), ("groups", "c", ""), ("groups", "c", "e" * 2001))] + [
         ("stage_states_page", "(%s, %s, %s, %s, %s)", a) for a in ((None, "s", "t", "", 1), ("c", "", "t", "", 1), ("c", "s", None, "", 1), ("c", "s", "t", None, 1), ("c", "s", "t", "x" * 201, 1), ("c", "s", "t", "", 0), ("c", "s", "t", "", 1001))] + [
-        ("records_by_revision", "(%s::text[], %s::text[])", a) for a in ((None, ["1"]), (["v"], None), ([None], ["1"]), ([""], ["1"]), (["v"], []), (["v" * 201], ["1"]), (["v"] * 1001, ["1"] * 1001))]
+        ("records_by_revision", "(%s::text[], %s::text[])", a) for a in ((None, ["1"]), (["v"], None), ([None], ["1"]), ([""], ["1"]), (["v"], []), (["v" * 201], ["1"]), (["v"] * 1001, ["1"] * 1001))] + [
+        ("record_groups_by_external", "(%s, %s)", a) for a in ((None, "e"), ("", "e"), ("c" * 201, "e"), ("c", None), ("c", ""), ("c", "e" * 2001))]
     with connect(cluster, name) as c:
         _seed_external(c)
         for org in ("", "c" * 24):
@@ -1214,6 +1236,7 @@ def test_the_external_and_stage_lookups_use_their_index_where_the_plain_statemen
             ("graph.node_by_external(%s, %s, %s)", ("groups", "c7", "e777"), "nodes_group_by_external"),
             ("graph.node_by_external(%s, %s, %s)", ("roles", "c7", "e777"), "nodes_role_by_external"),
             ("graph.node_by_external(%s, %s, %s)", ("recordGroups", "c7", "e777"), "externalGroupId"),                  # the baseline's index of this collection has a generated name
+            ("graph.record_groups_by_external(%s, %s)", ("c7", "e777"), "externalGroupId"),
             ("graph.stage_states_page(%s, %s, %s, %s, %s)", ("c1", "indexing", "PENDING", "s010000", 100), "nodes_stage_page"),
             ("graph.stage_states_page(%s, %s, %s, %s, %s)", ("c1", "indexing", "PENDING", "", 100), "nodes_stage_page"),
             ("graph.records_by_revision(%s::text[], %s::text[])", (["v7", "v77", "v777"], ["1", "1", "1"]), "nodes_record_virtual_rev"),
@@ -1680,7 +1703,7 @@ def test_an_upgrade_builds_its_indexes_online_and_its_transaction_builds_and_dro
         assert all(_whole_and_valid(c, i) for i in ONLINE)
         assert all(_whole_and_valid(c, i, "graph.edges") for i in ONLINE_EDGES)
         assert not any(_exists(c, i) for i in RETIRED) and _whole_and_valid(c, "nodes_codefile_path")
-        assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == (26, 0)
+        assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == BUILT_HEADS["graph"]
 
 
 def test_an_online_build_a_stopped_run_left_invalid_is_rebuilt(db):
@@ -1772,7 +1795,7 @@ def test_an_upgrade_that_raised_keeps_its_indexes_unless_it_did_not_commit(db, m
     assert ("committed although it raised" if outcome == "committed" else "could not tell whether the upgrade committed") in out, out
     with connect(cluster, name) as c:
         assert all(_whole_and_valid(c, i) for i in ONLINE)
-        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone()[0] == (26 if outcome == "committed" else 13)
+        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone()[0] == (BUILT_HEADS["graph"][0] if outcome == "committed" else 13)
     r = run_migrate(url)
     assert r.returncode == 0, r.stdout + r.stderr
     with connect(cluster, name) as c:
@@ -1804,7 +1827,7 @@ def test_a_retired_index_goes_after_the_commit_and_a_drop_that_had_to_wait_is_do
         assert f"WARNING index graph.{index} was not dropped" in r.stdout, r.stdout
     with connect(cluster, name) as c:
         assert all(_exists(c, i) for i in RETIRED)
-        assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == (26, 0)
+        assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == BUILT_HEADS["graph"]
     r = run_doctor(url)                                                 # the health check accepts them as the migrate run did
     assert r.returncode == 0 and "doctor: healthy" in r.stdout, r.stdout
     r = run_migrate(url)
@@ -2124,3 +2147,81 @@ def test_the_name_search_reads_by_the_trigram_index_where_the_plain_statement_ca
         assert not any(_uses(p, "nodes_record_name_trgm") for p in plain), plain[0]
         as_role(c, "pipeshub_query", A)
         assert _ids(c, BY_NAME, "c1", "%tem%12345%", 10001) == [("records", "r12345")]
+
+
+IN_USE_DOCS = {      # id -> document: the two keys a record holds a virtual record by, live and trashed, and the shapes that hold nothing
+    "c1": {"virtualRecordId": "v1"}, "c2": {"virtualRecordId": "v2", "isDeleted": True}, "c3": {"virtualRecordId": "v3", "isDeleted": False},
+    "c4": {"virtualRecordId": "v4", "isDeleted": "true"},                                                      # not a json true: live
+    "p1": {"virtualRecordId": "x1", "pendingVirtualRecordId": "v5", "indexingStatus": "QUEUED"},
+    "p2": {"virtualRecordId": "x2", "pendingVirtualRecordId": "v6", "indexingStatus": "COMPLETED"},          # a finished run holds only its own
+    "p3": {"virtualRecordId": "x3", "pendingVirtualRecordId": "v7", "indexingStatus": "IN_PROGRESS", "isDeleted": True},
+}
+IN_USE_PLAIN = """SELECT DISTINCT w.v FROM unnest(%s::text[]) AS w(v) JOIN graph.nodes n ON n.org_id = current_setting('app.org_id') AND n.coll = 'records'
+    AND (n.doc->>'virtualRecordId' = w.v OR (n.doc ? 'pendingVirtualRecordId' AND n.doc->>'pendingVirtualRecordId' = w.v AND n.doc->>'indexingStatus' IN ('IN_PROGRESS', 'QUEUED', 'NOT_STARTED')))
+    AND (%s::int = 0 OR (n.doc @> '{"isDeleted": true}') = (%s::int = 2))"""
+
+
+def test_the_virtual_records_in_use_are_those_the_plain_statement_finds_and_only_in_its_org(rdb):
+    cluster, name = rdb
+    asked = ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "x2", "nope", "v1"]
+    with connect(cluster, name) as c:
+        as_role(c, "pipeshub_connectors", A)
+        for k, d in IN_USE_DOCS.items():
+            c.execute(NODE, (A, "records", k, json.dumps(d)))
+        c.execute(NODE, (A, "recordGroups", "g", json.dumps({"virtualRecordId": "v9"})))        # not a record
+        as_role(c, "pipeshub_connectors", B)
+        c.execute(NODE, (B, "records", "b1", json.dumps({"virtualRecordId": "v8"})))
+        as_role(c, "pipeshub_connectors", A)
+        want = {0: {"v1", "v2", "v3", "v4", "v5", "v7", "x2"}, 1: {"v1", "v3", "v4", "v5", "x2"}, 2: {"v2", "v7"}}
+        for vis, held in want.items():
+            got = _ids(c, "SELECT virtual_record_id FROM graph.virtual_record_ids_in_use(%s::text[], %s)", asked, vis)
+            assert sorted(got) == sorted(held), (vis, got)
+            assert sorted(_ids(c, IN_USE_PLAIN, asked, vis, vis)) == sorted(got), vis
+        assert _ids(c, "SELECT virtual_record_id FROM graph.virtual_record_ids_in_use('{v8,v9}', 0)") == []      # the other org's record, a group
+        as_role(c, "pipeshub_connectors", B)
+        assert _ids(c, "SELECT virtual_record_id FROM graph.virtual_record_ids_in_use('{v1,v8}', 0)") == ["v8"]
+        as_role(c, "pipeshub_connectors")
+        assert _ids(c, "SELECT virtual_record_id FROM graph.virtual_record_ids_in_use('{v1}', 0)") == []
+
+
+def test_the_virtual_records_in_use_read_refuses_a_bad_argument_and_only_the_graph_services_may_call_it(rdb):
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        as_role(c, "pipeshub_connectors", A)
+        for args in ((None, 0), ([None], 0), ([""], 0), (["v" * 201], 0), (["v"] * 1001, 0), (["v"], None), (["v"], -1), (["v"], 3)):
+            with pytest.raises(psycopg.errors.InvalidParameterValue):
+                c.execute("SELECT * FROM graph.virtual_record_ids_in_use(%s::text[], %s)", args)
+            c.execute("ROLLBACK")
+        for role, ok in (("pipeshub_connectors", True), ("pipeshub_indexing", True), ("pipeshub_query", True), ("pipeshub_node", False), ("pipeshub_jobs", False)):
+            has = c.execute("SELECT has_function_privilege(%s, 'graph.virtual_record_ids_in_use(text[], int)', 'EXECUTE')", (role,)).fetchone()[0]
+            assert has is ok, role
+
+
+def test_the_virtual_records_in_use_read_probes_both_indexes_per_id_where_the_plain_statement_reads_the_org(rdb):
+    """Row-level security leaves the plain statement only org_id: it read every record of the org per call, and a sweep over all of an org's vector points
+    made that a full read per page. The function probes nodes_record_vrid and nodes_record_pending_vrid once per id, whatever the number of ids."""
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        as_role(c, "pipeshub_connectors", A)
+        c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'virtualRecordId', 'v' || i, 'indexingStatus', 'COMPLETED') "
+                  "|| CASE WHEN i %% 100 = 0 THEN jsonb_build_object('pendingVirtualRecordId', 'p' || i, 'indexingStatus', 'QUEUED') ELSE '{}'::jsonb END "
+                  "FROM generate_series(1, 12000) i", (A, A))
+        c.execute("RESET ROLE")
+        c.execute("ANALYZE graph.nodes")
+        for stats in ("true", "a large org's"):      # the leaf's own statistics (where a hashed arm would read the leaf once), then those of a big leaf
+            if stats != "true":
+                _big_leaf(c, A)
+            for ids in (["v7"], [f"v{i}" for i in range(0, 12000, 12)], [f"p{i}" for i in range(0, 12000, 100)] + ["nope"]):
+                for vis in (0, 1, 2):
+                    plans = vetted_harness.plans_auto_explain(c, "pipeshub_connectors", A, "SELECT * FROM graph.virtual_record_ids_in_use(%s::text[], %s)", (ids, vis))
+                    for i in (0, 6):
+                        assert not _reads_by(plans[i], "", "irtualRecordId'"), (stats, len(ids), vis, i, plans[i])      # either key: 'virtualRecordId' or 'pendingVirtualRecordId'
+                        conds = "".join(x for x in plans[i].splitlines() if "Index Cond" in x)
+                        assert "'virtualRecordId'" in conds and "'pendingVirtualRecordId'" in conds, (stats, len(ids), vis, i, plans[i])
+        # the plain statement the provider sent before: under the service's role neither key reaches an index
+        plain = vetted_harness.plans_auto_explain(c, "pipeshub_connectors", A, IN_USE_PLAIN, (["v7"], 1, 1), calls=1)[0]
+        assert "virtualRecordId" not in "".join(x for x in plain.splitlines() if "Index Cond" in x), plain
+        as_role(c, "pipeshub_connectors", A)
+        many = [f"v{i}" for i in range(0, 12000, 12)] + [f"p{i}" for i in range(0, 12000, 100)]
+        for vis in (0, 1, 2):
+            assert sorted(_ids(c, "SELECT * FROM graph.virtual_record_ids_in_use(%s::text[], %s)", many[:1000], vis)) == sorted(_ids(c, IN_USE_PLAIN, many[:1000], vis, vis)), vis

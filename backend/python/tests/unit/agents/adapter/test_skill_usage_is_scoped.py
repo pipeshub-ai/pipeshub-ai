@@ -99,10 +99,11 @@ async def test_an_org_wide_store_still_names_only_agents_its_user_may_open(graph
     assert usage.required_by_skills == ["b-needs-a"] and usage.other_skill_count == 0
 
 
-async def test_a_deleted_agent_is_counted_not_named(graph) -> None:
+async def test_a_deleted_agent_is_neither_named_nor_counted(graph) -> None:
+    """Its assignment goes when the agent is purged; it does not hold the skill."""
     graph._col("agentInstances")["agA"]["isDeleted"] = True
     usage = await _scoped(graph, "user-a").get_referential_usage("a-private")
-    assert [a["id"] for a in usage.used_by_agents] == ["agOrg"] and usage.other_agent_count == 2
+    assert [a["id"] for a in usage.used_by_agents] == ["agOrg"] and usage.other_agent_count == 1
 
 
 async def test_a_name_created_again_during_the_read_reports_nothing(graph) -> None:

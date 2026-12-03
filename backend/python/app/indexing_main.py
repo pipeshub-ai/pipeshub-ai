@@ -47,12 +47,17 @@ from app.core.org_context import (
 )
 from app.edition import check_runtime_settings
 from app.edition_containers import IndexingAppContainer
-from app.edition_services import configure_app, indexing_fairness
+from app.edition_services import (
+    configure_app,
+    indexing_fairness,
+    janitor_settings_config,
+)
 from app.events.dedup import will_promote_queued_copies
 from app.modules.artifacts.retention import RetentionReport, RevisionRetentionSweep
 from app.modules.artifacts.store import NodeArtifactStore
 from app.modules.indexing import keep_old_copy, refresh_intent
 from app.modules.indexing.class_units_backfill import run_class_units_backfill
+from app.modules.indexing.deleted_org import settle_deleted_org_records
 from app.modules.indexing.duplicate_reconcile import (
     DuplicateReconciler,
     retry_pending_duplicate_reconciles,
@@ -68,6 +73,14 @@ from app.modules.indexing.named_entity_persist_retry import (
     retry_pending_named_entity_persists,
 )
 from app.modules.indexing.named_entity_sweep import run_named_entity_sweep_loop
+from app.modules.indexing.points_repair import (
+    MODE_OFF as REPAIR_MODE_OFF,
+)
+from app.modules.indexing.points_repair import (
+    RepairSettings,
+    repair_completed_without_points,
+    vector_rebuild_running,
+)
 from app.modules.indexing.rate_limit_deferral import (
     deferral_due,
     is_deferred_until_later,
@@ -143,6 +156,7 @@ from app.services.messaging.lanes.backlog import LaneBacklog
 from app.services.messaging.membership import expect_groups
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.precision_runtime import start_precision_check
+from app.services.messaging.redis_streams.retention import ExternalStreamAges
 from app.services.messaging.storage_protocol import tagged
 from app.services.messaging.utils import MessagingUtils
 from app.services.messaging.worker_loop import WorkerLoop
@@ -178,6 +192,7 @@ if TYPE_CHECKING:
 
     from app.modules.indexing.run import IndexingPipeline
     from app.modules.pipeline.runtime import PipelineRuntime
+    from app.services.janitor.settings import TaskSettings
     from app.services.messaging.interface.producer import IMessagingProducer
 
 _T = TypeVar("_T")
@@ -185,13 +200,6 @@ _T = TypeVar("_T")
 
 class CoordinationRunner(Protocol):
     def __call__(self, coro: Awaitable[_T]) -> Awaitable[_T]: ...
-
-# def handle_sigterm(signum, frame) -> None:
-#     print(f"Received signal {signum}, {frame} shutting down gracefully")
-#     sys.exit(0)
-
-# signal.signal(signal.SIGTERM, handle_sigterm)
-# signal.signal(signal.SIGINT, handle_sigterm)
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
@@ -401,6 +409,17 @@ async def recover_in_progress_records(
                     if latest_record is not None and is_deferred_until_later(latest_record, get_epoch_timestamp_in_ms()):
                         # Handed back for a provider's wait since the scan read it: not stuck, and not finished either.
                         return None
+                    if (
+                        latest_record is not None
+                        and not resume_enrichment
+                        and latest_record.get("indexingStatus") == ProgressStatus.FAILED.value
+                        and latest_record.get("parsingStatus") == ProgressStatus.IN_PROGRESS.value
+                    ):
+                        # A run that failed and left its parse marked running: the failure is the record's answer.
+                        # Queueing it again ran it again on every pass, without end.
+                        await update_recovery_status(record_id, {"parsingStatus": ProgressStatus.FAILED.value})
+                        results["skipped"] += 1
+                        return True
                     if latest_record is None:
                         still_stuck = False
                     elif resume_enrichment:
@@ -687,9 +706,14 @@ async def recover_in_progress_records(
             # Said once, and the organisation-scoped passes wait for the next one: a failed read is not an install with no organisations.
             logger.warning("Recovery pass skipped: the organisations could not be listed: %s: %s", type(e).__name__, e)
             org_ids = []
+        deleted_orgs = await _deleted_org_ids(graph_provider, logger)
         for org_id in org_ids:
             try:
                 with for_org(org_id, job="stale_recovery"):
+                    if org_id in deleted_orgs:
+                        # Its erase waits for these records, and a run of one can only fail and be queued again.
+                        results["skipped"] += await settle_deleted_org_records(graph_provider, org_id, is_stale, logger)
+                        continue
                     for status_field in ("indexingStatus", "parsingStatus", "extractionStatus"):
                         offset = 0
                         while True:
@@ -841,6 +865,16 @@ async def recover_in_progress_records(
                 except Exception as exc:
                     _org_pass_failed(logger, "orphan_mapping_sweep", org_id, exc)
             await _clean_mappings_without_org(graph_provider=graph_provider, pipeline=pipeline, logger=logger, page_size=page_size)
+            total_records += await _repair_records_without_points(
+                app_container=app_container,
+                graph_provider=graph_provider,
+                pipeline=pipeline,
+                producer=retry_producer,
+                run_coordination=run_coordination,
+                org_ids=org_ids,
+                deleted_orgs=deleted_orgs,
+                logger=logger,
+            )
 
         # A primary whose handler could not copy its taxonomy to promoted
         # duplicates keeps duplicateReconcilePending; a redelivery finds
@@ -943,6 +977,22 @@ async def _all_org_ids(graph_provider: IGraphDBProvider) -> list[str]:
                     if o.get("_key") or o.get("id"):
                         found.add(str(o.get("_key") or o.get("id")))
     return sorted(found)
+
+
+async def _deleted_org_ids(graph_provider: IGraphDBProvider, logger: logging.Logger) -> set[str]:
+    """The organisations whose node says they are deleted (``isActive`` false). A failed read is none: their records are
+    then recovered as before, and the next pass looks again."""
+    try:
+        with system("recovery_orgs"):
+            return {
+                str(o.get("_key") or o.get("id"))
+                for is_external in (False, True)
+                for o in await graph_provider.get_all_orgs(active=False, is_external=is_external, raise_on_error=True) or []
+                if isinstance(o, dict) and o.get("isActive") is False and (o.get("_key") or o.get("id"))
+            }
+    except Exception as e:
+        logger.warning("Recovery could not list the deleted organisations: %s: %s", type(e).__name__, e)
+        return set()
 
 
 def _read_once(read: Callable[[], Awaitable[_T]]) -> Callable[[], Awaitable[_T]]:
@@ -1215,9 +1265,12 @@ async def _sweep_stored_records(
         if next_key is None:
             break
     if not total.paused and not total.interrupted and lease_held():
+        metadata = await _metadata_strays_switch(app_container, logger)
         try:
             with system("stored_retention_strays"):
-                _stored_stray_cursor, strays = await sweep.run_strays(_stored_stray_cursor, still_leader=lease_held)
+                _stored_stray_cursor, strays = await sweep.run_strays(
+                    _stored_stray_cursor, still_leader=lease_held, metadata=metadata,
+                )
             total.add(strays)
         except Exception as exc:
             logger.warning("Stored-record stray pass skipped this tick: %s: %s", type(exc).__name__, exc)
@@ -1226,14 +1279,34 @@ async def _sweep_stored_records(
             "Stored-record retention paused: an indexing member does not follow the stored-write protocol, "
             "or the membership check is not available",
         )
-    if total.purged or total.strays_purged or total.failed:
+    if total.purged or total.strays_purged or total.metadata_strays_purged or total.failed:
         logger.info(
-            "Stored-record retention: %d replaced document(s) and %d stray(s) purged, %d marked, %d held for "
-            "want of a retire route, %d mapping(s) left for a recent older-writer write, %d failure(s), of %d scanned",
-            total.purged, total.strays_purged, total.marked, total.held_no_fence, total.fingerprints,
-            total.failed, total.scanned,
+            "Stored-record retention: %d replaced document(s), %d stray(s) and %d replaced metadata document(s) "
+            "purged, %d marked, %d held for want of a retire route, %d mapping(s) left for a recent older-writer "
+            "write, %d failure(s), of %d scanned",
+            total.purged, total.strays_purged, total.metadata_strays_purged, total.marked, total.held_no_fence,
+            total.fingerprints, total.failed, total.scanned,
         )
-    return total.purged + total.strays_purged
+    if total.metadata_strays_would_purge:
+        logger.info(
+            "Stored-record stray pass (dry run): would purge %d replaced metadata document(s)",
+            total.metadata_strays_would_purge,
+        )
+    return total.purged + total.strays_purged + total.metadata_strays_purged
+
+
+async def _metadata_strays_switch(app_container: IndexingAppContainer, logger: logging.Logger) -> "TaskSettings | None":
+    """The ``metadataStrays`` switch from ``dataRetention``; None (metadata documents left alone) when unreadable."""
+    from app.edition_services import janitor_settings_config
+    from app.modules.artifacts.stored_retention import METADATA_STRAYS_TASK
+    from app.services.janitor.settings import load_retention_settings
+
+    try:
+        settings = await load_retention_settings(await janitor_settings_config(app_container))
+    except Exception as exc:
+        logger.warning("Stored-record stray pass leaves metadata documents alone: settings unreadable: %s", exc)
+        return None
+    return settings.task(METADATA_STRAYS_TASK, default_enabled=True, default_dry_run=True)
 
 
 async def _sweep_orphaned_virtual_record_mappings(
@@ -1263,6 +1336,8 @@ async def _sweep_orphaned_virtual_record_mappings(
     rather than all at once. The cursor is per-process and resets on restart —
     acceptable, since nothing here is required to be timely.
     """
+    from app.modules.transformers.vectorstore import VirtualRecordBusy
+
     swept = 0
     offset = _orphan_sweep_cursor.get(org_id, 0)
     pages_scanned = 0
@@ -1345,6 +1420,9 @@ async def _sweep_orphaned_virtual_record_mappings(
             try:
                 with for_org(org_of[vrid], job="orphan-sweep"):
                     outcome = await pipeline.rewrite_or_delete_vector_membership(vrid)
+            except VirtualRecordBusy:
+                logger.debug("Orphaned virtual record %s is held by another task; next pass", vrid)
+                continue
             except Exception as exc:
                 logger.error(
                     "Failed to clean up orphaned vectors for virtual record %s: %s",
@@ -1376,6 +1454,53 @@ async def _sweep_orphaned_virtual_record_mappings(
 
 
 
+async def _repair_records_without_points(
+    *,
+    app_container: IndexingAppContainer,
+    graph_provider: IGraphDBProvider,
+    pipeline: "IndexingPipeline",
+    producer: "IMessagingProducer",
+    run_coordination: Callable[[Awaitable[Any]], Awaitable[Any]],
+    org_ids: list[str],
+    deleted_orgs: set[str],
+    logger: logging.Logger,
+) -> int:
+    """Re-index, per organisation and within its budget, the COMPLETED records whose virtual record lost its points (see
+    ``points_repair``). The organisations this pass listed as deleted are skipped without a read. Returns how many were
+    re-queued."""
+    settings = RepairSettings.from_env()
+    if settings.mode == REPAIR_MODE_OFF:
+        return 0
+    config_service = app_container.config_service()
+
+    async def publish(topic: str, event: dict[str, Any]) -> object:
+        payload = event["payload"]
+        return await run_coordination(producer.send_event(
+            topic=topic, event_type=event["eventType"], payload=payload, key=str(payload.get("recordId") or ""),
+        ))
+
+    requeued = 0
+    for org_id in org_ids:
+        if org_id in deleted_orgs:
+            continue
+        try:
+            with for_org(org_id, job="points_repair"):
+                result = await repair_completed_without_points(
+                    org_id=org_id,
+                    graph_provider=graph_provider,
+                    pipeline=pipeline,
+                    publish=publish,
+                    config_service=config_service,
+                    logger=logger,
+                    settings=settings,
+                    rebuild_running=partial(vector_rebuild_running, config_service),
+                )
+            requeued += result.requeued if result is not None else 0
+        except Exception as exc:
+            _org_pass_failed(logger, "points_repair", org_id, exc)
+    return requeued
+
+
 _unscoped_mapping_cursor = 0
 
 
@@ -1391,6 +1516,8 @@ async def _clean_mappings_without_org(
     are that sweep's. Returns how many were cleaned up.
     """
     global _unscoped_mapping_cursor  # noqa: PLW0603 - per process, like the per-organisation cursors
+    from app.modules.transformers.vectorstore import VirtualRecordBusy
+
     mapping = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
     swept, offset = 0, _unscoped_mapping_cursor
     try:
@@ -1422,6 +1549,9 @@ async def _clean_mappings_without_org(
                     for owner in sorted(owners):
                         with for_org(owner, job="orphan-sweep"):
                             outcome = await pipeline.rewrite_or_delete_vector_membership(vrid)
+                except VirtualRecordBusy:
+                    logger.debug("Org-less mapping %s is held by another task; next pass", vrid)
+                    continue
                 except Exception as exc:      # the rest of the page is still cleaned; this one is tried again next pass
                     logger.error("Failed to clean up the orphaned vectors of org-less mapping %s: %s", vrid, exc)
                     continue
@@ -2551,13 +2681,7 @@ async def run_membership_publisher(app_container: IndexingAppContainer) -> None:
         redis_config = await MessagingUtils._get_redis_config(app_container)
         provider = get_redis_provider(RedisConnectionConfig.from_redis_config(redis_config))
         redis = provider.get_client()
-        streams: dict[str, list[str]] = {}
-        for group, topics in groups.items():
-            found = set(topics)
-            for topic in topics:
-                async for key in redis.scan_iter(match=f"{topic}.*"):
-                    found.add(key.decode() if isinstance(key, bytes) else str(key))
-            streams[group] = sorted(found)
+        streams = await membership_module.redis_group_streams(redis, groups)
         return await membership_module.redis_untagged(redis, streams)
 
     async def check_any(groups: dict[str, list[str]]) -> list[str]:
@@ -2566,13 +2690,7 @@ async def run_membership_publisher(app_container: IndexingAppContainer) -> None:
             return await check(groups)
         redis_config = await MessagingUtils._get_redis_config(app_container)
         redis = get_redis_provider(RedisConnectionConfig.from_redis_config(redis_config)).get_client()
-        streams: dict[str, list[str]] = {}
-        for group, topics in groups.items():
-            found = set(topics)
-            for topic in topics:
-                async for key in redis.scan_iter(match=f"{topic}.*"):
-                    found.add(key.decode() if isinstance(key, bytes) else str(key))
-            streams[group] = sorted(found)
+        streams = await membership_module.redis_group_streams(redis, groups)
         return await membership_module.redis_untagged(redis, streams, idle_live_ms=None)
 
     publisher = membership_module.MembershipPublisher(
@@ -2603,14 +2721,20 @@ async def _stop_consumers_then_shared_resources(
     tracker and retry producer. A consumer that is still stopping renews leases,
     counts deliveries and re-queues through them, so none may close before the
     last consumer has stopped.
+
+    The consumers stop together: each drains for up to SHUTDOWN_TASK_TIMEOUT, and
+    one after another their drains would outlast the process monitor's wait, so
+    the records still running would be killed and counted as crashes.
     """
-    for item in consumers:
-        name, consumer = item[0], item[1]
-        try:
-            await consumer.stop()
+    results = await asyncio.gather(*(item[1].stop() for item in consumers), return_exceptions=True)
+    for item, result in zip(consumers, results, strict=True):
+        name = item[0]
+        if isinstance(result, Exception):
+            logger.error("❌ Error stopping %s consumer%s: %s", name, during, result)
+        elif isinstance(result, BaseException):
+            raise result
+        else:
             logger.info("✅ %s message consumer stopped%s", str(name).title(), during)
-        except Exception as exc:
-            logger.error("❌ Error stopping %s consumer%s: %s", name, during, exc)
 
     # Injected into the consumers but owned by start_kafka_consumers: consumer.stop()
     # does not close them (that broke restart).
@@ -2941,6 +3065,7 @@ async def start_kafka_consumers(
         # indexes hold; its verdict is recomputed in the background.
         precision_filter, precision_task = await start_precision_check(app_container, logger)
         app_container.precision_task = precision_task
+        stream_ages = ExternalStreamAges(lambda: janitor_settings_config(app_container))
         # Kept on the container so shutdown can release its Redis client.
         app_container.record_event_handler = record_event_handler
 
@@ -2964,6 +3089,7 @@ async def start_kafka_consumers(
             connector_off_filter=connector_off_filter,
             precision_filter=precision_filter,
             worker=worker,
+            stream_ages=stream_ages,
         )
         consumers.append(("record", record_kafka_consumer, retry_producer))
 
@@ -3008,6 +3134,7 @@ async def start_kafka_consumers(
                     workers=_indexing_worker_count(),
                 ),
                 worker=worker,
+                stream_ages=stream_ages,
             )
             # The retry producer is owned by the record consumer's entry, so it is closed once.
             entry = (priority_topic, priority_consumer, None)

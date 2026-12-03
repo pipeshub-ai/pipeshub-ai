@@ -146,6 +146,41 @@ class TestGetMultimodalLLM:
         assert isinstance(exc_info.value.__cause__, ConnectionError)
         assert MessageErrorClassifier.classify_by_exception(exc_info.value) == MessageErrorType.TRANSIENT
 
+    @pytest.mark.asyncio
+    async def test_a_placement_rule_that_cannot_be_read_is_raised_as_the_outage(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Not wrapped in a plain DocumentProcessingError, which the parsing service answered 500 (re-sent, breaker charged)."""
+        from app.utils.llm import PLACEMENT_UNREADABLE, LLMUnavailableError
+        from harness_core.access.errors import AccessPolicyUnavailable
+        from tests.support.model_placement import placement_unreadable
+
+        placement_unreadable(monkeypatch)
+        config = AsyncMock()
+        config.get_config = AsyncMock(return_value={"llm": [
+            {"provider": "openai", "isDefault": True, "isMultimodal": True, "configuration": {"model": "gpt-4o"}},
+        ]})
+
+        with pytest.raises(LLMUnavailableError) as exc_info:
+            await VLMOCRStrategy(logging.getLogger("test"), config)._get_multimodal_llm()
+        assert not isinstance(exc_info.value, DocumentProcessingError)
+        assert str(exc_info.value) == PLACEMENT_UNREADABLE
+        assert isinstance(exc_info.value.__cause__, AccessPolicyUnavailable)
+
+    @pytest.mark.asyncio
+    async def test_a_model_client_that_cannot_be_built_is_still_a_processing_error(self) -> None:
+        """Not an outage: keeps the wrapper and its final verdict."""
+        config = AsyncMock()
+        config.get_config = AsyncMock(return_value={"llm": [
+            {"provider": "openai", "isDefault": True, "isMultimodal": True, "configuration": {"model": "gpt-4o"}},
+        ]})
+
+        with patch("app.utils.llm.get_generator_model_async", AsyncMock(side_effect=KeyError("model"))), \
+                pytest.raises(DocumentProcessingError, match="Failed to get multimodal LLM") as exc_info:
+            await VLMOCRStrategy(logging.getLogger("test"), config)._get_multimodal_llm()
+        assert type(exc_info.value) is DocumentProcessingError
+        assert MessageErrorClassifier.classify_by_exception(exc_info.value) == MessageErrorType.TERMINAL
+
 
 # ============================================================================
 # _call_llm_for_markdown - generic code block wrapper

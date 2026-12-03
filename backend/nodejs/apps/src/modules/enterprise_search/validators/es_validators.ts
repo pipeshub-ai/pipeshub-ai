@@ -1905,6 +1905,33 @@ export const compareBranchParamsSchema = z.object({
   body: z.object({ userMessageId: objectId('message ID') }),
 });
 
+/** The agent purge's soft-delete of a deleted agent's chats: no body. */
+export const agentChatsSoftDeleteSchema = z.object({
+  params: z.object(agentKeyParam),
+});
+
+/** The artifact sweep's question: which of these conversations exist (the org is the token's). */
+export const conversationsExistSchema = z.object({
+  body: z
+    .object({ ids: z.array(objectId('conversation ID')).min(1).max(500) })
+    .strict(),
+});
+
+/** As many ids as the connectors service's abandoned-upload sweep reads in one page. */
+export const CARRIED_ATTACHMENTS_MAX = 200;
+
+/** The abandoned-upload sweep's question: which of these chat uploads a message carries (the org is the token's). */
+export const carriedAttachmentsSchema = z.object({
+  body: z
+    .object({
+      recordIds: z
+        .array(z.string().min(1).max(128))
+        .min(1)
+        .max(CARRIED_ATTACHMENTS_MAX),
+    })
+    .strict(),
+});
+
 export const compareListParamsSchema = z.object({
   params: z.object(conversationIdParam),
 });

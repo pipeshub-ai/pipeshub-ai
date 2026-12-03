@@ -1487,6 +1487,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: QUERY_UVICORN_WORKERS
               value: {{ .Values.config.queryUvicornWorkers | quote }}
             {{- end }}
+            - name: CONNECTOR_SYNC_STALE_AFTER_SEC
+              value: {{ .Values.config.connectorSyncStaleAfterSec | quote }}
             - name: PIPESHUB_AGENT_TRANSPORT
               value: {{ .Values.config.agentTransport | quote }}
             - name: PIPESHUB_ACCESSIBLE_RECORDS_CACHE
@@ -1639,11 +1641,27 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             {{- end }}
             {{- if ne (toString .Values.config.indexingSpoolThresholdBytes) "" }}
             - name: INDEXING_SPOOL_THRESHOLD_BYTES
-              value: {{ .Values.config.indexingSpoolThresholdBytes | quote }}
+              value: {{ .Values.config.indexingSpoolThresholdBytes | int64 | quote }}
             {{- end }}
             {{- if ne (toString .Values.config.indexingSpoolBudgetBytes) "" }}
             - name: INDEXING_SPOOL_BUDGET_BYTES
-              value: {{ .Values.config.indexingSpoolBudgetBytes | quote }}
+              value: {{ .Values.config.indexingSpoolBudgetBytes | int64 | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.githubFullSyncContentSource) "" }}
+            - name: GITHUB_FULL_SYNC_CONTENT_SOURCE
+              value: {{ .Values.config.githubFullSyncContentSource | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorCacheDir) "" }}
+            - name: PIPESHUB_CONNECTOR_CACHE_DIR
+              value: {{ .Values.config.connectorCacheDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorScratchDir) "" }}
+            - name: PIPESHUB_CONNECTOR_SCRATCH_DIR
+              value: {{ .Values.config.connectorScratchDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorCacheMaxBytes) "" }}
+            - name: PIPESHUB_CONNECTOR_CACHE_MAX_BYTES
+              value: {{ .Values.config.connectorCacheMaxBytes | quote }}
             {{- end }}
             {{- if ne (toString .Values.config.embeddingServerMaxConcurrency) "" }}
             - name: EMBEDDING_SERVER_MAX_CONCURRENCY
@@ -1930,7 +1948,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                   "VECTOR_SEARCH_CONCURRENCY" $vdb.searchConcurrency
                   "VECTOR_SLOW_CALL_SECONDS" $vdb.slowCallSeconds
                   "QDRANT_OVERSAMPLING" $vdb.qdrantOversampling
-                  "QDRANT_WAL_CAPACITY_MB" $vdb.qdrantWalCapacityMb }}
+                  "QDRANT_WAL_CAPACITY_MB" $vdb.qdrantWalCapacityMb
+                  "QDRANT_DENSE_DATATYPE" $vdb.qdrantDenseDatatype }}
             {{- range $name, $value := $vectorEnv }}
             {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
             - name: {{ $name }}
@@ -1940,6 +1959,12 @@ adds what is specific to its role after it (the main pod: Node and the agent har
 
             - name: HOME
               value: /home/user
+            {{- if .Values.persistence.enabled }}
+            # Pushed repository mirrors: their connectors and records outlive the
+            # pod, so the files must too (HOME is an emptyDir).
+            - name: PIPESHUB_LOCAL_REPO_STORE
+              value: /data/pipeshub/local-repos
+            {{- end }}
             # Chromium is installed into /root during the image build. HOME is
             # /home/user, and that path is an emptyDir, so Playwright would
             # look for a browser that is not there.
@@ -1955,6 +1980,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.maxAuthRequestsPerMinute | default 10 | quote }}
             - name: ADDRESS_RATE_LIMIT_PER_MINUTE
               value: {{ .Values.addressRateLimitPerMinute | default 60 | quote }}
+            - name: DATA_EXPLORER_ENABLED
+              value: {{ (.Values.dataExplorer).enabled | default false | quote }}
+            - name: DATA_EXPLORER_SESSION_MAX_MINUTES
+              value: {{ (.Values.dataExplorer).sessionMaxMinutes | default 120 | quote }}
 {{- end }}
 
 {{/*
