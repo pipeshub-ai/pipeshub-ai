@@ -61,7 +61,8 @@ describeIfMongo('answer labels on a real MongoDB', function () {
   it('stores the label on the answer, bound to its version and text, and an ordinary read gets none of it', async () => {
     const session = await chat()
     const [inserted] = await appendMessages(session._id, orgId, [answer('Revenue grew 12%.')])
-    const returned = (inserted as unknown as mongoose.Document).toObject() as Row
+    // the repository returns the row as a plain object, never a document that could carry hidden fields
+    const returned = inserted as unknown as Row
     expect(returned).to.not.have.any.keys('provenance', 'labelHistory')
 
     const plain = (await ChatSessionMessage.findOne({ _id: returned._id as mongoose.Types.ObjectId }).lean()) as unknown as Row
@@ -83,7 +84,7 @@ describeIfMongo('answer labels on a real MongoDB', function () {
     const [first] = await appendMessages(session._id, orgId, [answer('One.')])
     const before = (await withLabel(first?._id)) as Row
     const replaced = await updateMessageById(first?._id as mongoose.Types.ObjectId, orgId, answer('Two.'))
-    expect((replaced as unknown as mongoose.Document).toObject()).to.not.have.any.keys('provenance', 'labelHistory')
+    expect(replaced as unknown as Row).to.not.have.any.keys('provenance', 'labelHistory')
 
     const after = (await withLabel(first?._id)) as Row
     expect(after.labelVer).to.not.equal(before.labelVer)

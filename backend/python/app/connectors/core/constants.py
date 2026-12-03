@@ -124,6 +124,11 @@ class ConnectorStateKeys:
     # Counts sync toggles; each appEnabled/appDisabled event a toggle sends carries the count it took.
     TOGGLE_SEQ = "toggleSeq"
     PENDING_FULL_SYNC = "pendingFullSync"
+    # When a filter save narrowed what the connector syncs; the next full sync may delete more than usual.
+    SCOPE_CHANGED_AT = "scopeChangedAt"
+    # When a filter save changed what is indexed; records indexed before it may be de-indexed.
+    INDEXING_FILTERS_CHANGED_AT = "indexingFiltersChangedAt"
+    LAST_FULL_SYNC_DELETE_AT = "lastFullSyncDeleteAt"
     VECTOR_MEMBERSHIP_BACKFILLED = "vectorMembershipBackfilled"
     VECTOR_MEMBERSHIP_BACKFILL_AFTER_KEY = "vectorMembershipBackfillAfterKey"
     VECTOR_MEMBERSHIP_BACKFILL_FAILURES = "vectorMembershipBackfillFailures"

@@ -40,6 +40,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider, TransactionStore
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     raise_for_stream_fetch,
@@ -136,6 +137,7 @@ from app.connectors.core.base.token_service.startup_service import startup_servi
 from app.connectors.utils.html_utils import embed_html_images_as_base64
 from app.sources.external.salesforce.salesforce_data_source import SalesforceDataSource
 from app.services.cache.invalidation_hooks import notify_connector_permissions_changed
+from app.utils.oauth_config import normalize_salesforce_instance_url
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 
@@ -1175,6 +1177,13 @@ class SalesforceConnector(BaseConnector):
             if not instance_url:
                 self.logger.error("Salesforce instance URL not found in configuration.")
                 return False
+            # API calls go only to the saved Instance URL host, which must be a Salesforce
+            # host. Apps saved before this check are checked again here.
+            try:
+                instance_url = normalize_salesforce_instance_url(instance_url)
+            except ValueError:
+                self.logger.error("Salesforce instance URL is not a Salesforce host; refusing to connect.")
+                return False
 
             # Initialize Salesforce client
             self.api_version = config.get("apiVersion", DEFAULT_API_VERSION)
@@ -1225,6 +1234,8 @@ class SalesforceConnector(BaseConnector):
                 return False
 
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Salesforce connection test failed: {e}", exc_info=True)
             return False
 
@@ -2691,6 +2702,8 @@ class SalesforceConnector(BaseConnector):
             "be read. Syncs fail until this is fixed; sign in to Salesforce again from the "
             "connector's settings.",
         ))
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped a record it could not read did not see all of Salesforce:
