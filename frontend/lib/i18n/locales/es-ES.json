@@ -8195,6 +8195,24 @@
         "out": "contiene",
         "in": "dentro de"
       }
+    },
+    "code": {
+      "title": "Código",
+      "loading": "Cargando el código…",
+      "failed": "No se pudo cargar el código.",
+      "open": "Abrir en el repositorio",
+      "atLine": "El código en la línea {{n}}"
+    },
+    "path": {
+      "start": "Ver cómo se conecta",
+      "startHint": "Ver cómo este símbolo llega a otro.",
+      "picking": "Buscando cómo se conecta {{name}}. Busca el otro símbolo arriba o selecciónalo en el grafo.",
+      "cancel": "Cancelar",
+      "toHere": "Buscar camino hasta aquí",
+      "title": "Cómo {{from}} llega a {{to}}",
+      "reversed": "{{to}} no llega a {{from}}, así que este camino va en sentido contrario.",
+      "none": "Ningún camino de hasta 6 pasos une estos dos en el código que puedes ver.",
+      "back": "Volver al grafo"
     }
   },
   "accessNotice": {

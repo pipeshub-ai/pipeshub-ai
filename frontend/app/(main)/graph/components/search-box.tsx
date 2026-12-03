@@ -34,6 +34,22 @@ export const SEARCH_PAGE = 20;
 
 type State = 'idle' | 'loading' | 'done' | 'failed';
 
+// Definitions people look for first: a type, then something that runs, then the rest (a field named the same).
+const KIND_RANK: Record<string, number> = { class: 0, interface: 0, function: 1, method: 2 };
+
+/**
+ * The hits in the order a person wants them: the name typed exactly (case and all) first, then by kind, then as
+ * the server gave them. The server matches the name without case and orders by file.
+ */
+export function rankHits(matches: SearchMatch[], pattern: string): SearchMatch[] {
+  const nameOf = (m: SearchMatch) => m.qualified_name.replace(/^[a-z_]+:/, '').split('.').pop() ?? '';
+  const score = (m: SearchMatch) => [nameOf(m) === pattern ? 0 : 1, KIND_RANK[m.kind ?? ''] ?? 3];
+  return matches
+    .map((m, i) => ({ m, i, s: score(m) }))
+    .sort((a, b) => a.s[0] - b.s[0] || a.s[1] - b.s[1] || a.i - b.i)
+    .map(({ m }) => m);
+}
+
 /**
  * Search first: a name in one repository, then a click opens its graph. The repository list is the
  * one the caller can read, so no name is offered that they could not. A failed search says so and
@@ -90,7 +106,7 @@ export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, d
       api.search({ repo, pattern, include_tests: includeTests }).then(
         (matches) => {
           if (!alive) return;
-          setHits(matches);
+          setHits(rankHits(matches, pattern));
           setDismissed(false);
           setActive(0);
           setState('done');

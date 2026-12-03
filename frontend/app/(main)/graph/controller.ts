@@ -11,6 +11,8 @@ import {
   type ExpandRequest,
   type ExpandResponse,
   type NodeId,
+  type PathRequest,
+  type PathResponse,
   type ResolveRequest,
   type ResolveResponse,
   type RevalidateRequest,
@@ -21,6 +23,15 @@ export interface ExplorerApi {
   expand: (body: ExpandRequest, signal?: AbortSignal) => Promise<ExpandResponse>;
   revalidate: (body: RevalidateRequest, signal?: AbortSignal) => Promise<RevalidateResponse>;
   resolve: (body: ResolveRequest, signal?: AbortSignal) => Promise<ResolveResponse>;
+  path?: (body: PathRequest, signal?: AbortSignal) => Promise<PathResponse>;
+}
+
+/** The path on screen: from where to where, and whether one was found (and which way it runs). */
+export interface PathView {
+  from: NodeId;
+  to: NodeId;
+  found: boolean;
+  reversed: boolean;
 }
 
 export interface ExplorerSnapshot {
@@ -38,6 +49,8 @@ export interface ExplorerSnapshot {
   loading: boolean;
   /** A move along the trail (the toolbar's arrows, the browser's Back or Forward) is under way: the address waits for where it lands. */
   moving: boolean;
+  /** The view is a path between two symbols instead of a node's neighbours. */
+  path: PathView | null;
 }
 
 /** Neighbours a group shows at first, and adds per "more": enough to read, few enough that no group crowds out another. */
@@ -82,7 +95,7 @@ const nodeTotal = (model: GraphModel): number => Object.keys(model.nodes).length
  * answer is in, and the trail and the filters move only when that worked.
  */
 export class ExplorerController {
-  private snapshot: ExplorerSnapshot = { model: emptyModel(), failure: null, failureDetail: null, lastAdded: null, selectionGone: false, loading: false, moving: false };
+  private snapshot: ExplorerSnapshot = { model: emptyModel(), failure: null, failureDetail: null, lastAdded: null, selectionGone: false, loading: false, moving: false, path: null };
   private listeners = new Set<() => void>();
   /** Bumped by every new view, so an answer to a question asked before it is ignored. */
   private generation = 0;
@@ -126,6 +139,64 @@ export class ExplorerController {
     const ok = await this.readGroups([id], true);
     if (ok && track) useGraphStore.getState().focusOn(id);
     return ok;
+  }
+
+  /**
+   * Show how `from` reaches `to` as a view of its own: the hops in a row. No path is an answer, said in the
+   * panel, and the view it was asked from stays. The trail does not move: Back to the graph re-opens the focus.
+   */
+  async findPath(from: NodeId, to: NodeId): Promise<boolean> {
+    this.last = () => this.findPath(from, to);
+    if (!this.api.path) return false;
+    this.generation += 1;
+    const generation = this.generation;
+    this.revoked.clear();
+    this.set({ failure: null });
+    this.begin();
+    try {
+      const { includeTests } = useGraphStore.getState();
+      const answer = await this.api.path({ source: 'code', fromId: from, toId: to, includeTests });
+      if (generation !== this.generation) return false;
+      if (!answer.found) {
+        this.set({ path: { from, to, found: false, reversed: false } });
+        return true;
+      }
+      const model = pathModel(answer, answer.reversed ? to : from);
+      model.view = ++this.views;
+      this.set({ model, path: { from, to, found: true, reversed: Boolean(answer.reversed) }, lastAdded: null, selectionGone: false });
+      return true;
+    } catch (error) {
+      if (generation === this.generation) this.set({ failure: classifyGraphFailure(error as ProcessedError) });
+      return false;
+    } finally {
+      this.end();
+    }
+  }
+
+  /** The same, when the second symbol is an address (a search hit) rather than a node on screen. */
+  async findPathToAddress(from: NodeId, request: ResolveRequest): Promise<boolean> {
+    this.last = () => this.findPathToAddress(from, request);
+    this.begin();
+    let nodeId: NodeId;
+    try {
+      ({ nodeId } = await this.api.resolve(request));
+    } catch (error) {
+      this.set({ failure: classifyGraphFailure(error as ProcessedError) });
+      return false;
+    } finally {
+      this.end();
+    }
+    return this.findPath(from, nodeId);
+  }
+
+  /** Leave the path: back to the focus's neighbours. */
+  async closePath(): Promise<boolean> {
+    if (this.snapshot.path && !this.snapshot.path.found) {
+      // Nothing was drawn for a missing path: the view underneath is still the focus's.
+      this.set({ path: null });
+      return true;
+    }
+    return this.reload();
   }
 
   /**
@@ -325,7 +396,8 @@ export class ExplorerController {
       edgeTypes: read.types,
       includeTests,
       limit: GROUP_PAGE,
-      ...(cursor ? { cursor } : {}),
+      // A group's first page says how many it has, so its heading can say "Called by · 1,004", not "10+".
+      ...(cursor ? { cursor } : { count: true }),
     };
   }
 
@@ -382,6 +454,7 @@ export class ExplorerController {
         failure: this.unresolved.size ? 'partial' : null,
         lastAdded: fresh ? null : nodeTotal(merged) - nodeTotal(base),
         selectionGone: false,
+        ...(fresh ? { path: null } : {}),
       });
       return true;
     } finally {
@@ -489,4 +562,19 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
+}
+
+/** A path as a model: its nodes in a row in the order the hops run, with nothing to page. */
+function pathModel(answer: PathResponse, start: NodeId): GraphModel {
+  const model = emptyModel();
+  for (const node of answer.nodes) model.nodes[node.id] = node;
+  for (const edge of answer.edges) model.edges[edge.id] = edge;
+  const order = [start];
+  for (const edge of answer.edges) for (const end of [edge.from, edge.to]) if (!order.includes(end)) order.push(end);
+  for (const id of Object.keys(model.nodes)) if (!order.includes(id)) order.push(id);
+  // Every other node a row down, so the links between them stay readable.
+  order.forEach((id, i) => (model.positions[id] = { c: i, r: i % 2 }));
+  for (const id of order) model.expanded[id] = true;
+  model.centre = start;
+  return model;
 }

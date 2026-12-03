@@ -8091,6 +8091,24 @@
         "out": "enthält",
         "in": "in"
       }
+    },
+    "code": {
+      "title": "Code",
+      "loading": "Code wird geladen…",
+      "failed": "Der Code konnte nicht geladen werden.",
+      "open": "Im Repository öffnen",
+      "atLine": "Der Code in Zeile {{n}}"
+    },
+    "path": {
+      "start": "Verbindung finden",
+      "startHint": "Finden, wie dieses Symbol ein anderes erreicht.",
+      "picking": "Verbindung von {{name}} wird gesucht. Suchen Sie oben das andere Symbol oder wählen Sie es im Graphen aus.",
+      "cancel": "Abbrechen",
+      "toHere": "Pfad hierher finden",
+      "title": "Wie {{from}} {{to}} erreicht",
+      "reversed": "{{to}} erreicht {{from}} nicht, deshalb verläuft dieser Pfad andersherum.",
+      "none": "Kein Pfad mit bis zu 6 Schritten verbindet diese beiden im Code, den Sie sehen können.",
+      "back": "Zurück zum Graphen"
     }
   },
   "accessNotice": {

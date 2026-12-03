@@ -96,15 +96,22 @@ export function mergeExpand(model: GraphModel, request: ExpandRequest, answer: E
       if (before) delete groups[key];
       continue;
     }
-    const total = response.anchors.find((a) => a.id === anchor)?.total ?? 0;
+    const read = response.anchors.find((a) => a.id === anchor);
+    // A counted read knows the number (up to 1,000); a page after it does not change it. Without a count, while
+    // pages remain a bound is at least as large as an earlier one (keep the larger), and the last page's is exact.
+    const count = read && read.atLeast !== undefined
+      ? { total: read.total, exact: !read.atLeast, counted: true }
+      : before?.counted
+        ? { total: before.total, exact: before.exact, counted: true }
+        : truncated
+          ? { total: Math.max(read?.total ?? 0, members.length, before && !before.exact ? before.total : 0), exact: false }
+          : { total: Math.max(read?.total ?? 0, members.length), exact: true };
     groups[key] = {
       anchor,
       side: spec.side,
       family: spec.family,
       members,
-      // While pages remain, a count is a bound at least as large as an earlier one: keep the larger. The last page's is exact.
-      total: truncated ? Math.max(total, members.length, before && !before.exact ? before.total : 0) : Math.max(total, members.length),
-      exact: !truncated,
+      ...count,
       more,
       head: before?.head,
       tail: before?.tail,

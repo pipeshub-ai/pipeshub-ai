@@ -109,7 +109,7 @@ function decode(cursor?: string): number {
   return fail(400, 'Invalid cursor.');
 }
 
-interface ExpandBody { nodeIds: string[]; direction?: string; edgeTypes?: string[]; includeTests?: boolean; limit?: number; cursor?: string }
+interface ExpandBody { nodeIds: string[]; direction?: string; edgeTypes?: string[]; includeTests?: boolean; limit?: number; cursor?: string; count?: boolean }
 
 function expand(body: ExpandBody) {
   const tests = !!body.includeTests;
@@ -156,10 +156,55 @@ function expand(body: ExpandBody) {
   return {
     nodes: [...ends].map((id) => node(byId.get(id)!)),
     edges: page.map(wire),
-    anchors: anchors.map((id) => ({ id, total: Math.min(all.filter((e) => e.from === id || e.to === id).length, offset + limit) })),
+    anchors: anchors.map((id) => {
+      const touching = all.filter((e) => e.from === id || e.to === id).length;
+      // A counted first page says the whole number (up to 1,000), as the server does.
+      return body.count && !body.cursor
+        ? { id, total: Math.min(touching, 1000), atLeast: touching > 1000 }
+        : { id, total: Math.min(touching, offset + limit) };
+    }),
     page: { truncated, incomplete: fake.incomplete, ...(truncated ? { nextCursor: encode(offset + page.length) } : {}) },
     graphStatus: fake.status,
   };
+}
+
+/** The hops from one block to another along calls and inheritance the way they point, then the other way. */
+function path(body: { fromId: string; toId: string; includeTests?: boolean }) {
+  const tests = !!body.includeTests;
+  if (![body.fromId, body.toId].every((id) => canSee(byId.get(id), tests))) fail(404, 'No readable node matches the request.');
+  const search = (from: string, to: string): Edge[] | null => {
+    const prev = new Map<string, Edge | null>([[from, null]]);
+    const queue = [from];
+    while (queue.length) {
+      const at = queue.shift()!;
+      if (at === to) break;
+      for (const e of out.get(at) ?? []) {
+        if (!prev.has(e.to) && canSee(byId.get(e.to), tests)) {
+          prev.set(e.to, e);
+          queue.push(e.to);
+        }
+      }
+    }
+    if (!prev.has(to)) return null;
+    const hops: Edge[] = [];
+    for (let e = prev.get(to); e; e = prev.get(e.from)) hops.unshift(e);
+    return hops.length <= 6 ? hops : null;
+  };
+  const forward = search(body.fromId, body.toId);
+  const hops = forward ?? search(body.toId, body.fromId);
+  if (!hops) return { found: false, nodes: [], edges: [] };
+  const ids = new Set([body.fromId, body.toId, ...hops.flatMap((e) => [e.from, e.to])]);
+  return { found: true, reversed: !forward, nodes: [...ids].map((id) => node(byId.get(id)!)), edges: hops.map(wire) };
+}
+
+/** Lines of a block's file: made-up source, one line per number, so a test can see which lines came back. */
+function read(body: { record_id: string; lines: string; include_tests?: boolean }) {
+  const file = Number(/^rec-(\d+)$/.exec(body.record_id)?.[1] ?? NaN);
+  const visible = blocks.some((b) => b.file === file && canSee(b, !!body.include_tests));
+  if (!visible) fail(404, 'Not found.');
+  const [from, to] = body.lines.split('-').map(Number);
+  const code = Array.from({ length: to - from + 1 }, (_, i) => `line ${from + i} of file_${file}.py`).join('\n');
+  return { blocks: [{ start_line: from, end_line: to, code }], web_url: `https://example.test/acme/shop/blob/main/src/mod_${file}/file_${file}.py#L${from}-L${to}` };
 }
 
 const REPOS = [
@@ -197,6 +242,8 @@ export async function handle(url: string, body: unknown): Promise<unknown> {
   if (url.endsWith('/repos')) return { repos: REPOS };
   if (url.endsWith('/search')) return search(body as Parameters<typeof search>[0]);
   if (url.endsWith('/resolve')) return resolve(body as Parameters<typeof resolve>[0]);
+  if (url.endsWith('/graph/path')) return path(body as Parameters<typeof path>[0]);
+  if (url.endsWith('/code-graph/read')) return read(body as Parameters<typeof read>[0]);
   if (url.endsWith('/revalidate')) {
     const { nodeIds, includeTests } = body as { nodeIds: string[]; includeTests?: boolean };
     return { visible: nodeIds.filter((id) => canSee(byId.get(id), !!includeTests)) };

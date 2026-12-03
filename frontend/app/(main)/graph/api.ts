@@ -2,9 +2,12 @@ import { apiClient, type ProcessedError } from '@/lib/api';
 import { i18n } from '@/lib/i18n';
 import { classifyGraphFailure } from './errors';
 import type {
+  CodeLines,
   CodeRepoInfo,
   ExpandRequest,
   ExpandResponse,
+  PathRequest,
+  PathResponse,
   ResolveRequest,
   ResolveResponse,
   RevalidateRequest,
@@ -63,6 +66,22 @@ export const GraphApi = {
       { signal, ...own },
     );
     return (data?.matches ?? []).filter((m) => m.file_path && m.qualified_name);
+  },
+
+  async path(body: PathRequest, signal?: AbortSignal): Promise<PathResponse> {
+    const { data } = await apiClient.post<PathResponse>(`${BASE_URL}/path`, body, { signal, ...own });
+    return { ...data, nodes: (data.nodes ?? []).map(readableNode), edges: data.edges ?? [] };
+  },
+
+  /** Lines `from`..`to` of a record's file, through the same access check as every code read. */
+  async readLines(recordId: string, from: number, to: number, includeTests: boolean, signal?: AbortSignal): Promise<CodeLines | null> {
+    const { data } = await apiClient.post<{ blocks?: { start_line: number; code: string }[]; web_url?: string }>(
+      `${CODE_URL}/read`,
+      { record_id: recordId, lines: `${from}-${to}`, include_tests: includeTests },
+      { signal, ...own },
+    );
+    const block = data?.blocks?.[0];
+    return block ? { startLine: block.start_line, code: block.code, webUrl: data.web_url } : null;
   },
 
   async revalidate(body: RevalidateRequest, signal?: AbortSignal): Promise<RevalidateResponse> {
