@@ -77,11 +77,11 @@ import { mailJwtGenerator } from '../../../libs/utils/createJwt';
 import { AppConfig } from '../../tokens_manager/config/config';
 import {
   domainFromEmail,
+  isCollecting,
   recordEvent,
   signupSource,
 } from '../../../libs/services/telemetry/telemetry-impl';
 import { ORG_CREATED_EVENT } from '../constants/constants';
-import { isCollecting } from '../../../libs/services/telemetry/flag';
 import { audit } from '../../../libs/services/audit';
 import { withCause } from '../../../libs/errors/base.error';
 import { hardenedProfile } from '../../../libs/utils/security-profile';
