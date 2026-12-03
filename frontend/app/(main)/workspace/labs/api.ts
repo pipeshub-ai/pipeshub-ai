@@ -22,6 +22,8 @@ export interface PlatformSettingsPayload {
   /** Only the flags an admin changed; the rest follow their release default. */
   featureFlagOverrides?: Record<string, boolean>;
   notices?: { durableAgentDefault?: DurableDefaultNotice };
+  /** English language name agents answer in; '' leaves agents to their own prompt. Absent on older servers. */
+  responseLanguage?: string;
 }
 
 /** What a save sends: only what changed. A flag set to its release default follows that default again. */
@@ -29,6 +31,8 @@ export interface PlatformSettingsChanges {
   fileUploadMaxSizeBytes?: number;
   featureFlags?: Record<string, boolean>;
   notices?: { durableAgentDefault: DurableDefaultChoice };
+  /** '' clears the language. */
+  responseLanguage?: string;
   /** What the page showed for each setting sent (UX2): the server refuses a save over someone else's newer choice. */
   expected?: { featureFlags?: Record<string, boolean>; fileUploadMaxSizeBytes?: number };
 }

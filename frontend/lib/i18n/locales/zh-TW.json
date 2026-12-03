@@ -3866,6 +3866,11 @@
       "fileUploadLimit": "檔案上傳限制",
       "fileUploadLimitLabel": "檔案上傳限制",
       "fileUploadLimitDescription": "上傳檔案的大小上限",
+      "responseLanguage": {
+        "title": "Response language",
+        "description": "Chat and the global agent answer in this language, so you do not have to say so in a prompt. Agents built in Agent Builder keep their own instructions.",
+        "default": "Match the question (default)"
+      },
       "fileUploadLimitPlaceholder": "最大 1000",
       "callout": "變更會立即套用於所有檔案上傳，包括 Knowledge Hub 及其他由後端強制執行的上傳",
       "toasts": {

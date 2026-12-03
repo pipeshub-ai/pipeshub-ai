@@ -62,6 +62,7 @@ from app.modules.demo_data.chat import (
     note_org_real_data,
 )
 from app.modules.retrieval.provenance import note_retrieved_by
+from app.services.featureflag.platform_settings import response_language
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget
 from app.utils.connector_instances import fetch_user_connector_instances
 from app.utils.error_class import log_failure
@@ -440,6 +441,7 @@ async def prepare_chat_state(
     )
     apply_mode_instructions(chat_state, policy)
     chat_state["custom_instructions"] = resolve_custom_instructions(system_prompts_config, policy)
+    chat_state["response_language"] = await response_language(config_service)
     chat_state["citation_ref_mapper"] = ref_mapper
     chat_state[ATTACHMENT_RECORD_IDS_KEY] = resolved_attachments.virtual_record_ids
     # Read by `ConnectorCatalog.build`, which skips its own DB round-trip

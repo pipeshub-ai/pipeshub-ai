@@ -990,6 +990,13 @@ class PipesHubPromptBuilder:
             context_note_rule=CONTEXT_NOTE_RULE,
             org_scope_rule=_org_scope_rule(catalog) if self._context.send_user_info else "",
         ).strip())
+        language = self._context.response_language
+        tpl.set("response_language", (
+            f"## Response Language\nWrite every answer to the user in {language}, whatever language the "
+            "question, the sources or the other instructions above are in. Keep names, code, quotes and "
+            "citation markers as they are. Use a different language only when the user explicitly asks for one."
+            if language else None
+        ))
         # Response format and citation rules move into the final_answer tool's
         # parameter description when that tool is enabled, so the always-on
         # prompt doesn't carry them twice.

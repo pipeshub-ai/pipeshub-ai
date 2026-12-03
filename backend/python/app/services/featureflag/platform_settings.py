@@ -400,6 +400,16 @@ async def is_scheduled_runs_on(config_service: ConfigurationService | None) -> b
     return await _platform_flag(config_service, CONFIG.ENABLE_SCHEDULED_RUNS, fail_closed=True)
 
 
+async def response_language(config_service: ConfigurationService | None = None) -> str | None:
+    """The language an admin chose in Labs for the default assistant's answers, or None when none is set.
+
+    Read on every run through the config cache (a save in Labs invalidates it), so an unreadable
+    store answers None: the assistant then follows its own prompt, as before the setting existed.
+    """
+    value = (await _artifact_blob(config_service)).get("responseLanguage")
+    return value.strip() or None if isinstance(value, str) else None
+
+
 async def is_kh_scope_listing_enabled(config_service: Optional["ConfigurationService"]) -> bool:
     """Gate for the knowledge hub's precomputed-scope listing. Source of truth
     is the ``ENABLE_KH_SCOPE_LISTING`` platform feature flag. Defaults to
