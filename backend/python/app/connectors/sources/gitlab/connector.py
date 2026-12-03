@@ -112,6 +112,7 @@ class GitLabSyncIncompleteError(SyncIncompleteError):
 
 @(
     ConnectorBuilder("GitLab")
+    .as_code_repository()
     .in_group("GitLab")
     .with_description("Sync content from your GitLab instance")
     .with_categories(["Knowledge Management"])

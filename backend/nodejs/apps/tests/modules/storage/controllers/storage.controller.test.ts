@@ -940,7 +940,7 @@ describe('StorageController', () => {
       expect(next.firstCall.args[0].message).to.include('non-versioned')
     })
 
-    it('should throw BadRequestError on storage vendor mismatch', async () => {
+    it('answers 409 when the document is stored on another vendor', async () => {
       const doc = makeDocument({ storageVendor: StorageVendor.AzureBlob })
       sinon.stub(storageUtils, 'getDocumentInfo').resolves({ document: doc })
       mockKvs.get.resolves(JSON.stringify({ storageType: 's3' }))
@@ -952,6 +952,7 @@ describe('StorageController', () => {
       await controller.downloadDocument(req, res, next)
       expect(next.calledOnce).to.be.true
       expect(next.firstCall.args[0].message).to.include('mismatch')
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
     })
   })
 

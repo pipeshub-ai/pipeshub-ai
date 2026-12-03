@@ -49,8 +49,15 @@ def _request(content: bytes, disconnect_after: float) -> MagicMock:
 
 
 @pytest.mark.asyncio
-async def test_a_deck_upload_whose_caller_went_away_stops_reading_and_stores_nothing() -> None:
+async def test_a_deck_upload_whose_caller_went_away_stops_reading_and_stores_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
     from app.api.routes.chatbot import upload_chat_attachments
+    from app.utils.logger import log_record_fields
+
+    caplog.set_level(logging.INFO, logger="app.api.routes.chatbot")
 
     cancelled = asyncio.Event()
 
@@ -75,6 +82,8 @@ async def test_a_deck_upload_whose_caller_went_away_stops_reading_and_stores_not
     assert cancelled.is_set()
     blob.purge_document.assert_awaited_once_with("org-1", "doc-1")
     write.assert_not_called()
+    [line] = [r for r in caplog.records if r.getMessage() == "chat_attachment.upload"]
+    assert log_record_fields(line)["outcome"] == "client_disconnected"
 
 
 @pytest.mark.asyncio
@@ -130,6 +139,81 @@ async def test_an_upload_still_answers_when_its_request_cannot_say_whether_the_c
 
     with patch("app.api.routes.chatbot._DISCONNECT_POLL_S", 0.05):
         assert await _until_disconnected(req, work()) == "done"
+
+
+class _Rollback:
+    """An upload that waits until cancelled, then rolls back until released, noting a cancel that interrupts it."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.rolling_back = asyncio.Event()
+        self.release = asyncio.Event()
+        self.rolled_back = False
+        self.interrupted = False
+
+    async def __call__(self) -> str:
+        self.started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.rolling_back.set()
+            try:
+                await self.release.wait()
+            except asyncio.CancelledError:
+                self.interrupted = True
+                raise
+            self.rolled_back = True
+            raise
+        return "unreachable"
+
+
+async def _pump() -> None:
+    """Let every ready callback run, so a cancel just sent has reached whatever it reaches."""
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_a_shutdown_during_a_disconnected_uploads_rollback_waits_for_it_then_goes_on() -> None:
+    """The disconnect cancels the upload once; a later cancel of the route must not cut its rollback short."""
+    from app.api.routes.chatbot import _until_disconnected
+
+    upload = _Rollback()
+    req = MagicMock()
+    req.is_disconnected = AsyncMock(return_value=True)
+    with patch("app.api.routes.chatbot._DISCONNECT_POLL_S", 0.01):
+        route = asyncio.ensure_future(_until_disconnected(req, upload()))
+        await asyncio.wait_for(upload.rolling_back.wait(), 5)
+        route.cancel()
+        await _pump()
+        assert not upload.interrupted and not route.done()
+        upload.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(route, 5)
+
+    assert upload.rolled_back and not upload.interrupted
+
+
+@pytest.mark.asyncio
+async def test_a_second_cancel_of_the_route_does_not_reach_the_uploads_rollback() -> None:
+    from app.api.routes.chatbot import _until_disconnected
+
+    upload = _Rollback()
+    req = MagicMock()
+    req.is_disconnected = AsyncMock(return_value=False)
+    with patch("app.api.routes.chatbot._DISCONNECT_POLL_S", 0.01):
+        route = asyncio.ensure_future(_until_disconnected(req, upload()))
+        await asyncio.wait_for(upload.started.wait(), 5)
+        route.cancel()
+        await asyncio.wait_for(upload.rolling_back.wait(), 5)
+        route.cancel()
+        await _pump()
+        assert not upload.interrupted and not route.done()
+        upload.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(route, 5)
+
+    assert upload.rolled_back and not upload.interrupted
 
 
 def _alive(pid: int) -> bool:

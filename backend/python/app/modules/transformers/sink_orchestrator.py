@@ -140,23 +140,44 @@ def _fit_images(images: "list[Block]") -> int:
 
 _T = TypeVar("_T")
 
+_logger = logging.getLogger(__name__)
+
+# How long a cancelled run waits for a store write already in flight. A healthy write is done in well under this; a
+# shutdown's cancel comes after indexing's drain, with about 10 s of the process monitor's stop wait left, and a
+# write that outlasts that is killed with the process anyway. The storage session has no total timeout (a large
+# upload may take long), so a write that keeps trickling would otherwise hold the cancel for ever.
+_LANDED_DEADLINE_S = 10.0
+
 
 async def _landed(write: Coroutine[Any, Any, _T]) -> _T:
     """Await a store write; when the caller is cancelled, wait for the write to finish before the cancel goes on.
 
     A write the store already received commits whether or not anyone waits for it. A caller that undoes the run on a
     cancel (a chat upload's rollback and purge) must come after it, or the write lands afterwards and nothing removes
-    it. A second cancel while waiting does not end the wait. Model calls are not passed here: cancelling them is how a
-    run nobody will read stops costing.
+    it. A second cancel while waiting does not end the wait; ``_LANDED_DEADLINE_S`` does, and then the write itself
+    is cancelled, so it does not go on in the background behind the undo. Model calls are not passed here: cancelling
+    them is how a run nobody will read stops costing.
     """
+    name = getattr(write, "__qualname__", "write")
     task = spawn_in_request(write, name="sink-store-write")
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _LANDED_DEADLINE_S
         while not task.done():
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                task.cancel()
+                task.add_done_callback(lambda t: t.cancelled() or t.exception())
+                _logger.warning(
+                    "sink.store_write",
+                    extra={"outcome": "outlasted_cancel", "write": name, "deadline_s": _LANDED_DEADLINE_S},
+                )
+                break
             with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.wait({task})
-        if not task.cancelled():
+                await asyncio.wait({task}, timeout=remaining)
+        if task.done() and not task.cancelled():
             task.exception()
         raise
 
