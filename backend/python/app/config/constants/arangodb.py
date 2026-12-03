@@ -373,6 +373,7 @@ class ExtensionTypes(Enum):
     TSV = "tsv"
     TXT = "txt"
     MD = "md"
+    MARKDOWN = "markdown"
     MDX = "mdx"
     HTML = "html"
     PNG = "png"
