@@ -134,6 +134,9 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
       expect((await repo.findVisible(org, alice, s._id, { archived: true }))!._id).to.equal(s._id);
       const live = await make(org, alice);
       expect(await repo.findVisible(org, alice, live._id, { archived: true })).to.equal(null);
+      expect((await repo.findVisible(org, alice, s._id, { archived: 'any' }))!._id).to.equal(s._id);
+      expect((await repo.findVisible(org, alice, live._id, { archived: 'any' }))!._id).to.equal(live._id);
+      expect(await repo.findVisible(org, bob, s._id, { archived: 'any' })).to.equal(null);
     });
   });
 

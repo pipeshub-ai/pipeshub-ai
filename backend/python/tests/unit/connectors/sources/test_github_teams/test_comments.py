@@ -943,7 +943,8 @@ class TestCommentBlockFailures:
             "get_pull_reviews": ok_response([]),
             "get_pull_review_comments": ok_response([]),
             "get_pull_file_changes": ok_response([
-                SimpleNamespace(filename="a.py", status="modified", patch=None, size=10),
+                SimpleNamespace(filename="a.py", status="modified", patch=None, size=10,
+                                additions=900, deletions=0),
             ]),
         })
         record, pull_request = _pr_blocks_fixture()
@@ -953,7 +954,7 @@ class TestCommentBlockFailures:
             "acme", "widgets", 1, pull_request, parent_index=0, record=record,
         )
         group = next(bg for bg in block_groups if bg.name == "File change: a.py")
-        assert group.data == "[modified file]\n\nDiff:\n(no textual diff available — binary or too large)"
+        assert group.data == "[modified file]\n\nDiff too large to show."
 
     async def test_file_with_diff_is_not_fetched_or_inlined(self) -> None:
         # The diff and review comments describe the change; the whole file at
@@ -1048,6 +1049,48 @@ class TestCommentBlockFailures:
         ))
         assert group.data == "[changed file]\n\nFile mode or type changed."
 
+    async def test_mode_only_change_is_not_called_too_large(self) -> None:
+        # GitHub lists a file made executable as modified, 0/0, with no patch;
+        # an edited binary looks the same, so the label names both.
+        group = await _single_file_group(SimpleNamespace(
+            filename="mvnw", status="modified", patch=None, additions=0, deletions=0,
+            sha="1b9a3b1b4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e",
+        ))
+        assert group.data == "[modified file]\n\nBinary content or file mode changed."
+
+    async def test_empty_added_file_says_empty(self) -> None:
+        group = await _single_file_group(SimpleNamespace(
+            filename=".gitkeep", status="added", patch=None, additions=0, deletions=0,
+            sha="e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+        ))
+        assert group.data == "[added file]\n\nEmpty file."
+
+    async def test_added_binary_file_says_binary(self) -> None:
+        group = await _single_file_group(SimpleNamespace(
+            filename="logo.png", status="added", patch=None, additions=0, deletions=0,
+            sha="5f4dcc3b5aa765d61d8327deb882cf99a1b2c3d4",
+        ))
+        assert group.data == "[added file]\n\nBinary file."
+
+    async def test_removed_file_without_lines_is_binary_or_empty(self) -> None:
+        group = await _single_file_group(SimpleNamespace(
+            filename="old.bin", status="removed", patch=None, additions=0, deletions=0,
+        ))
+        assert group.data == "[removed file]\n\nBinary or empty file."
+
+    async def test_file_with_one_count_missing_keeps_the_generic_label(self) -> None:
+        # A missing count is unknown, so the listing is not trusted for a label.
+        group = await _single_file_group(SimpleNamespace(
+            filename="gen/big.py", status="modified", patch=None, additions=900,
+        ))
+        assert group.data == "[modified file]\n\n(no textual diff available — binary or too large)"
+
+    async def test_file_with_lines_but_no_diff_is_too_large(self) -> None:
+        group = await _single_file_group(SimpleNamespace(
+            filename="dist/app.min.js", status="added", patch=None, additions=1823, deletions=0,
+        ))
+        assert group.data == "[added file]\n\nDiff too large to show."
+
     async def test_renamed_file_with_changes_but_no_diff_is_not_fetched(self) -> None:
         # Renamed and edited, with a diff too large for GitHub to show.
         c = make_mock_connector()
@@ -1072,7 +1115,7 @@ class TestCommentBlockFailures:
         group = next(bg for bg in block_groups if bg.name == "File change: gen/new.py")
         assert group.data == (
             "[renamed file]\n\nRenamed from gen/old.py.\n\n"
-            "Diff:\n(no textual diff available — binary or too large)"
+            "Diff too large to show."
         )
 
     async def test_binary_file_without_diff_is_not_fetched(self) -> None:

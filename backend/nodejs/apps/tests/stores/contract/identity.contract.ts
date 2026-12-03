@@ -1338,6 +1338,50 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.listDirectory(await fx.newOrg(), base)).to.deep.equal({ rows: [], total: 0 });
     });
 
+    it('searchActiveMembers: every token prefixes a name part, a full-name word or the address; tiers, exclusions, live humans only', async () => {
+      const org = await fx.newOrg();
+      const tag = uniq('q').toLowerCase();
+      const mk = (fields: Record<string, unknown>) => users.create(org, { email: email(), ...fields });
+      const first = await mk({ firstName: `${tag}a`, fullName: `${tag}a Zed` });
+      const lastWord = await mk({ fullName: `Ann ${tag}b`, lastName: `${tag}b` });
+      const byMail = await users.create(org, { email: `${tag}c@example.com`, fullName: 'Mail Only' });
+      await mk({ firstName: `${tag}d`, isDisabled: true });
+      await mk({ firstName: `${tag}e`, kind: 'service', email: svcEmail(org) });
+      await mk({ firstName: `${tag}f` }).then((g) => users.markDeleted(org, g._id));
+      await users.create(await fx.newOrg(), { email: email(), firstName: `${tag}g` });
+      const ids = async (tokens: string[], tier: 0 | 1 | 2, excludeIds: string[] = [], limit = 10) =>
+        (await users.searchActiveMembers(org, tokens, { tier, excludeIds, limit })).map((u) => u._id);
+      expect(await ids([tag], 0)).to.deep.equal([first._id]);
+      expect(await ids([tag], 1)).to.deep.equal([lastWord._id]);
+      expect(await ids([tag], 2)).to.have.members([first._id, lastWord._id, byMail._id]);
+      expect(await ids([tag], 2, [first._id])).to.have.members([lastWord._id, byMail._id]);
+      expect(await ids([tag], 2, [], 1)).to.have.length(1);
+      expect(await ids([tag, 'zed'], 2)).to.deep.equal([first._id]);
+      expect(await ids([tag, 'nomatch'], 2)).to.deep.equal([]);
+      // Typed text is literal, never a pattern.
+      expect(await ids(['.*'], 2)).to.deep.equal([]);
+      expect(await ids(['%'], 2)).to.deep.equal([]);
+      expect(await ids([], 2)).to.deep.equal([]);
+    });
+
+    it('listNamedActiveMembers: signed-in named live humans by name, without the excluded', async () => {
+      const org = await fx.newOrg();
+      const mk = (fields: Record<string, unknown>) => users.create(org, { email: email(), hasLoggedIn: true, ...fields });
+      const b = await mk({ fullName: 'Bea' });
+      const a = await mk({ fullName: 'Abe' });
+      const c = await mk({ fullName: 'Cy' });
+      await mk({ fullName: 'Invitee', hasLoggedIn: false });
+      await mk({});
+      await mk({ fullName: 'Off', isDisabled: true });
+      await users.create(org, { email: svcEmail(org), kind: 'service', fullName: 'Bot', hasLoggedIn: true });
+      const ids = async (limit: number, excludeIds: string[] = []) =>
+        (await users.listNamedActiveMembers(org, limit, excludeIds)).map((u) => u._id);
+      expect(await ids(10)).to.deep.equal([a._id, b._id, c._id]);
+      expect(await ids(2)).to.deep.equal([a._id, b._id]);
+      expect(await ids(10, [a._id])).to.deep.equal([b._id, c._id]);
+      expect(await ids(0)).to.deep.equal([]);
+    });
+
     it('listDirectory: people with the same name keep one order (by id) and pages neither repeat nor skip one', async () => {
       const org = await fx.newOrg();
       const created = [] as string[];

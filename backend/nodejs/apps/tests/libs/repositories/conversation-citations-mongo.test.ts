@@ -64,6 +64,8 @@ describe('Mongo conversation repository: citations of dropped rows', () => {
     const [session, message, old, kept] = [id(), id(), id(), id()]
     sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: message, sessionId: session, orgId: ORG, seq: 3, ...cites(old, kept) } as never)
     sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ _id: message, sessionId: session, orgId: ORG, seq: 3, ...cites(kept) } as never)
+    // the replacement takes a change stamp from its session first
+    sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 4 } as never)
     sinon.stub(ChatSession, 'find').returns(lean([{ _id: session }]) as never)
     sinon.stub(ChatSessionMessage, 'find').returns(lean([]) as never)
     const drop = sinon.stub(Citation, 'deleteMany').resolves({ deletedCount: 1 } as never)

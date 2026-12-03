@@ -4,9 +4,11 @@ import {
   JanitorBatchResult,
   JanitorContext,
   JanitorLease,
+  JanitorNotSetUpError,
   JanitorRunner,
   JanitorTask,
   Outcome,
+  SETTINGS_RETRY_MS,
   kvLeaseFactory,
   nullLease,
   retentionEnvOverrides,
@@ -188,6 +190,19 @@ describe('JanitorRunner', () => {
     expect(await r.tick(task)).to.equal(Outcome.SETTINGS_UNREADABLE);
     expect(seen).to.have.length(0);
     expect(state()).to.include({ lastOutcome: 'settings_unreadable' });
+  });
+
+  it('logs nothing at error level while nothing is set up, and an unreadable store at error', async () => {
+    const { task } = fakeTask([batch()]);
+    const errors: unknown[] = [];
+    const logger = { ...silentLogger(), error: (...a: unknown[]) => { errors.push(a); } };
+    const notSetUp = runner(task, { logger, readSettings: async () => { throw new JanitorNotSetUpError(); } } as never);
+    expect(await notSetUp.tick(task)).to.equal(Outcome.SETTINGS_UNREADABLE);
+    expect(errors).to.have.length(0);
+    now += SETTINGS_RETRY_MS;
+    const broken = runner(task, { logger, readSettings: async () => { throw new Error('cannot decrypt'); } } as never);
+    expect(await broken.tick(task)).to.equal(Outcome.SETTINGS_UNREADABLE);
+    expect(errors).to.have.length(1);
   });
 
   it('a paused walk skipped on unreadable settings resumes from its cursor after a short retry', async () => {

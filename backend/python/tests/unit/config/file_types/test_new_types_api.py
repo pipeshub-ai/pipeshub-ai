@@ -136,7 +136,7 @@ def test_the_repository_filter_offers_the_repository_text_types_before_the_exclu
     assert file_types.filter_option_ids(repository=True) == (
         *offered, *_repository_text(), *file_types.EXCLUDE_ONLY_EXTENSIONS,
     )
-    assert len(_repository_text()) == 24
+    assert len(_repository_text()) == 34
     assert not set(_repository_text()) & set(file_types.filter_option_ids())
 
 

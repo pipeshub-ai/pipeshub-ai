@@ -1,6 +1,8 @@
-import { QueryFilter, Types } from 'mongoose';
-import { ChatSession } from '../../enterprise_search/schema/chat.session.schema';
-import { IChatSession } from '../../enterprise_search/types/conversation.interfaces';
+import {
+  getConversationRepository,
+  type ListScope,
+} from '../../../libs/repositories/conversation';
+import { isValidId } from '../../../libs/repositories/ids';
 import { conversationExtensions } from '../../enterprise_search/services/conversation/conversation-extensions';
 
 /** What the artifacts gallery shows about an artifact's conversation. */
@@ -16,15 +18,16 @@ export interface ConversationSummary {
 
 /** The caller's conversation list scope, as the conversation guards resolved it. */
 export interface ConversationTitleScope {
-  readFilter: QueryFilter<IChatSession>;
+  orgId: string;
+  listScope: ListScope;
   userId: string;
   accessibleProjectIds: readonly string[];
 }
 
 /**
  * Display-only conversation titles for the artifacts gallery. The join never
- * grants access: a title is returned only for a conversation `readFilter`
- * matches, which is the conversation guards' list filter for the caller.
+ * grants access: a title is returned only for a conversation the caller's list
+ * scope (the conversation guards') reaches.
  *
  * An archived chat is listed only where the archive can open it: for its
  * owner, and for people an assistant chat is shared with.
@@ -34,47 +37,25 @@ export class ConversationTitleService {
     conversationIds: string[],
     scope: ConversationTitleScope,
   ): Promise<Map<string, ConversationSummary>> {
-    const objectIds = [...new Set(conversationIds.filter(Boolean))]
-      .filter((id) => Types.ObjectId.isValid(id))
-      .map((id) => new Types.ObjectId(id));
-    if (!objectIds.length) {
+    const ids = [...new Set(conversationIds.filter(Boolean))].filter((id) =>
+      isValidId(id),
+    );
+    if (!ids.length) {
       return new Map();
     }
 
-    const userObjectId = new Types.ObjectId(scope.userId);
-    const sessions = await ChatSession.find(
-      {
-        $and: [
-          scope.readFilter,
-          { _id: { $in: objectIds } },
-          {
-            $or: [
-              { isArchived: { $ne: true } },
-              { userId: userObjectId },
-              {
-                sessionType: { $ne: 'agent' },
-                'sharedWith.userId': userObjectId,
-              },
-            ],
-          },
-          // A Compare models branch is opened by its id, never listed.
-          { compareOf: { $exists: false } },
-        ],
-      },
-      {
-        _id: 1,
-        title: 1,
-        sessionType: 1,
-        agentKey: 1,
-        projectId: 1,
-        isArchived: 1,
-      },
-    ).lean();
+    const sessions = await getConversationRepository().listVisibleSummaries(
+      scope.orgId,
+      scope.userId,
+      ids,
+      [...scope.accessibleProjectIds],
+      scope.listScope,
+    );
 
     const accessibleProjects = new Set(scope.accessibleProjectIds.map(String));
     return new Map(
       sessions.map((session) => [
-        String(session._id),
+        session._id,
         {
           title:
             conversationExtensions().views.displayTitle(session.title) ??
@@ -82,9 +63,8 @@ export class ConversationTitleService {
           ...(session.sessionType === 'agent' && session.agentKey
             ? { agentKey: session.agentKey }
             : {}),
-          ...(session.projectId &&
-          accessibleProjects.has(String(session.projectId))
-            ? { projectId: String(session.projectId) }
+          ...(session.projectId && accessibleProjects.has(session.projectId)
+            ? { projectId: session.projectId }
             : {}),
           ...(session.isArchived
             ? { conversationArchived: true as const }

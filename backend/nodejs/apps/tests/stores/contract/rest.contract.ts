@@ -39,6 +39,8 @@ export interface OrgFixture {
 
 export interface RestFixture extends OrgFixture {
   projects: ProjectRepository;
+  /** False on a store that refuses access-version bumps (PostgreSQL keeps none). */
+  aclVersions: boolean;
   connectors: ConnectorsConfigRepository;
   slack: SlackThreadRepository;
   delegation: DelegationRepository;
@@ -74,7 +76,7 @@ export function describeRestContract(fx: RestFixture): void {
   describeOrgContract(fx);
   describeMetricsContract(fx);
   describeLookupContract(fx);
-  describeRemainingContract(fx, { projects, connectors, slack, delegation, users, groups, installOrg: fx.installOrg });
+  describeRemainingContract(fx, { projects, connectors, slack, delegation, users, groups, aclVersions: fx.aclVersions, installOrg: fx.installOrg });
 }
 
 const orgInput = (extra: Record<string, unknown> = {}): Omit<NewOrgWithAdmin, 'ids'> => ({
@@ -242,7 +244,7 @@ export function describeOrgContract(fx: OrgFixture): void {
 
 export function describeRemainingContract(
   fx: OrgFixture,
-  r: { projects: ProjectRepository; connectors: ConnectorsConfigRepository; slack: SlackThreadRepository; delegation: DelegationRepository; users: UserRepository; groups: GroupRepository; installOrg?: () => Promise<string | null> },
+  r: { projects: ProjectRepository; connectors: ConnectorsConfigRepository; slack: SlackThreadRepository; delegation: DelegationRepository; users: UserRepository; groups: GroupRepository; aclVersions: boolean; installOrg?: () => Promise<string | null> },
 ): void {
   const { projects, connectors, slack, delegation } = r;
 
@@ -457,9 +459,25 @@ export function describeRemainingContract(
       expect(found.map((p) => p._id)).to.deep.equal([linked._id]);
       expect((await projects.listAccessibleIds(org, u, [])).sort()).to.deep.equal([linked._id, plain._id].sort());
       expect(await projects.listAccessibleIds(org, fx.newId(), [])).to.deep.equal([]);
-      await projects.removeUserFromAll(org, u);
+      expect((await projects.removeUserFromAll(org, u)).sort()).to.deep.equal([linked._id, plain._id].sort());
       expect((await projects.getLive(linked._id))?.members).to.deep.equal([]);
+      expect(await projects.removeUserFromAll(org, u)).to.deep.equal([]);
       expect(await projects.listAccessibleIds(org, u, [])).to.deep.equal([]);
+    });
+
+    it('bumpAclVersion moves the access version of the named projects of the org, or is refused', async () => {
+      const org = fx.newId();
+      const p = await projects.create(org, fx.newId(), { tools: [], name: 'V' });
+      const bump = projects.bumpAclVersion(org, [p._id]);
+      if (!r.aclVersions) {
+        await bump.then(() => expect.fail('expected a refusal'), (e: Error) => expect(e.message).to.match(/not kept/));
+        return;
+      }
+      await bump;
+      await projects.bumpAclVersion(org, [p._id]);
+      await projects.bumpAclVersion(fx.newId(), [p._id]);
+      await projects.bumpAclVersion(org, []);
+      expect((await projects.getLive(p._id) as { aclVersion?: number } | null)?.aclVersion).to.equal(2);
     });
 
     it('transferOwner moves live projects to the new owner, drops their member row, and is idempotent', async () => {
