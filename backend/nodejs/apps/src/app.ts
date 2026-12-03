@@ -18,6 +18,7 @@ import { ICacheService } from './libs/services/cache/cacheService.interface';
 import { ensureSessionClock } from './libs/utils/session-clock';
 import {
   announceSessionEndReplay,
+  stopSessionEndReplay,
   startSessionEndReplay,
 } from './libs/utils/session-end-replay';
 import { createHealthRouter } from './modules/tokens_manager/routes/health.routes';
@@ -1407,6 +1408,8 @@ export class Application {
   private async stopOnce(): Promise<void> {
     try {
       this.logger.info('Shutting down application...');
+      // the rewrite of session-end records ends with the process: its polls and timers are cleared
+      stopSessionEndReplay();
       const drainMs = shutdownDrainMs();
       if (this.scheduleRepairTimer) clearInterval(this.scheduleRepairTimer);
       // A pass still running calls the scheduler: let it end before its services are disposed, but

@@ -144,7 +144,18 @@ function strand(key: string, at: number, type: string): void {
   scheduleRetry();
 }
 
+/** Set at shutdown: held records stay in memory and no timer is armed for them. */
+let retriesStopped = false;
+
+/** Stops (or allows again) the background retry of held records; stopping clears its timer. */
+export function setSessionEndRetriesStopped(stop: boolean): void {
+  retriesStopped = stop;
+  if (stop && strandedTimer !== undefined) clearTimeout(strandedTimer);
+  if (stop) strandedTimer = undefined;
+}
+
 function scheduleRetry(): void {
+  if (retriesStopped) return;
   if (strandedTimer === undefined) {
     strandedTimer = setTimeout(() => {
       strandedTimer = undefined;

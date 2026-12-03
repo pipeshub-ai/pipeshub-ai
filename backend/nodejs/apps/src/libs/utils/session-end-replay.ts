@@ -1,7 +1,12 @@
 import { randomBytes } from 'crypto';
-import { makeOrgContext, runWithOrgContext } from '../context/orgContext';
+import {
+  detachedInterval,
+  makeOrgContext,
+  runWithOrgContext,
+} from '../context/orgContext';
 import { getActivityRepository } from '../repositories/activity';
 import type { ActivityRepository } from '../repositories/activity/types';
+import { getOrgEraseRepository } from '../repositories/org-erase';
 import { getIdentityPort } from '../repositories/identity';
 import type { IdentityPort } from '../repositories/identity/types';
 import { getUserRepository } from '../repositories/user';
@@ -19,6 +24,7 @@ import {
   orgSessionEndedKey,
   replaySessionEnd,
   sessionEndStoreReady,
+  setSessionEndRetriesStopped,
   sessionEndedKey,
   strandedCount,
   unsettledCount,
@@ -77,6 +83,8 @@ export interface ReplayDeps {
   identity: Pick<IdentityPort, 'orgsForSessionEnds'>;
   activities: Pick<ActivityRepository, 'listSessionEndingPage'>;
   users: Pick<UserRepository, 'listRemovedSincePage'>;
+  /** Whether a removed organisation has been erased by now (read again just before its record is written); absent: not asked. */
+  erased?: (orgId: string) => Promise<boolean>;
 }
 
 export interface ReplayResult {
@@ -114,6 +122,8 @@ async function replayOrg(
   count: (n: number) => void,
 ): Promise<boolean> {
   if (removedAt !== null) {
+    // An erase that ran since the list was read has removed this organisation's records: none is written back.
+    if (deps.erased !== undefined && (await deps.erased(orgId))) return true;
     // Everyone's sessions in a removed organisation ended with it.
     count(1);
     return writeAll([
@@ -180,6 +190,9 @@ export async function replaySessionEnds(
     identity: getIdentityPort(),
     activities: getActivityRepository(),
     users: getUserRepository(),
+    erased: async (orgId) =>
+      (await getOrgEraseRepository()?.getProgress(orgId, 'deleted'))
+        ?.erasedAt !== undefined,
   },
 ): Promise<ReplayResult> {
   const result: ReplayResult = { complete: false, orgs: 0, records: 0 };
@@ -190,6 +203,10 @@ export async function replaySessionEnds(
     const orgs = await deps.identity.orgsForSessionEnds(since);
     let complete = true;
     for (const org of orgs) {
+      if (stopped) {
+        complete = false;
+        break;
+      }
       if (!ID.test(org.orgId)) continue;
       result.orgs++;
       try {
@@ -235,13 +252,50 @@ let announced: { running?: number; offDone?: boolean } = {};
 /** Lets a test start the replay again. */
 export const resetSessionEndReplay = (): void => {
   started = false;
+  stopped = false;
   announced = {};
+  setSessionEndRetriesStopped(false);
 };
+
+/** Set when the process is shutting down: every loop of the replay ends at its next step. */
+let stopped = false;
+/** The timer that renews this process's `running` state while a pass lasts. */
+let heartbeat: ReturnType<typeof setInterval> | undefined;
+/** Waits in progress, so a stop can end them at once. */
+const sleepers = new Set<{
+  timer: ReturnType<typeof setTimeout>;
+  resolve: () => void;
+}>();
 
 const sleep = (ms: number): Promise<void> =>
   new Promise<void>((resolve) => {
-    setTimeout(resolve, ms).unref();
+    if (stopped) return resolve();
+    const sleeper = {
+      timer: setTimeout(() => {
+        sleepers.delete(sleeper);
+        resolve();
+      }, ms),
+      resolve,
+    };
+    sleeper.timer.unref();
+    sleepers.add(sleeper);
   });
+
+/**
+ * Ends the replay for shutdown: its wait loops, the store poll, the renewal timer and the retry timer of held records are
+ * cleared and nothing of it runs again in this process (records still held stay in memory, unwritten).
+ */
+export function stopSessionEndReplay(): void {
+  stopped = true;
+  if (heartbeat !== undefined) clearInterval(heartbeat);
+  heartbeat = undefined;
+  for (const sleeper of [...sleepers]) {
+    clearTimeout(sleeper.timer);
+    sleepers.delete(sleeper);
+    sleeper.resolve();
+  }
+  setSessionEndRetriesStopped(true);
+}
 
 /** Writes this process's state once the store can be written: `running`, or `done` when the rewrite is switched off. */
 async function writeAnnouncement(windowMs: number): Promise<void> {
@@ -290,6 +344,7 @@ export async function announceSessionEndReplay(
 /** Waits, polling, until records can be written; false when `waitMs` passed first. */
 async function waitForStore(pollMs: number, waitMs: number): Promise<boolean> {
   for (let waited = 0; ; waited += pollMs) {
+    if (stopped) return false;
     if (await sessionEndStoreReady()) return true;
     if (waited >= waitMs) return false;
     await sleep(pollMs);
@@ -310,6 +365,7 @@ async function settleDone(
   const until =
     Date.now() + (options.doneWaitMs ?? REPLAY_RUNNING_STALE_MS + 60_000);
   for (;;) {
+    if (stopped) return false;
     if (unsettledCount() === 0) {
       if ((await markReplayDone(instance, passStart)) !== 'later-running') {
         return true;
@@ -340,9 +396,8 @@ export function startSessionEndReplay(
     refreshMs?: number;
   } = {},
 ): Promise<void> {
-  if (started) return Promise.resolve();
+  if (started || stopped) return Promise.resolve();
   started = true;
-  let heartbeat: ReturnType<typeof setInterval> | undefined;
   const run = async (): Promise<void> => {
     try {
       const windowMs = options.windowMs ?? replayWindowMs();
@@ -361,14 +416,14 @@ export function startSessionEndReplay(
       }
       const delays = options.delaysMs ?? RETRY_DELAYS_MS;
       if (windowMs !== 0) {
-        heartbeat = setInterval(() => {
+        // started detached: its ticks never carry the org of whatever started the process
+        heartbeat = detachedInterval(() => {
           refreshReplayRunning(instance).catch((error: unknown) => {
             logger().error('session_end_replay.refresh_failed', {
               error_type: errorType(error),
             });
           });
         }, options.refreshMs ?? REFRESH_MS);
-        heartbeat.unref();
       }
       let passStart: number | undefined;
       let last: ReplayResult = { complete: false, orgs: 0, records: 0 };
@@ -408,6 +463,7 @@ export function startSessionEndReplay(
           });
           return;
         }
+        if (stopped) return;
         const wait = delays[attempt];
         if (wait === undefined) {
           logger().error('session_end_replay.gave_up', {
@@ -426,5 +482,6 @@ export function startSessionEndReplay(
   };
   return run().finally(() => {
     if (heartbeat !== undefined) clearInterval(heartbeat);
+    heartbeat = undefined;
   });
 }
