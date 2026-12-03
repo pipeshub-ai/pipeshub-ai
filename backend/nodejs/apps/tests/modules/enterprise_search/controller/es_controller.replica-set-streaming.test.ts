@@ -58,7 +58,9 @@ describe('es_controller on a replica set: streamed answers are saved after the r
     it(`${flow.name}: the final answer is saved and the stream closes`, async () => {
       const session = fakeReplicaSetSession()
       const run = await startStream(flow, controller, () => {
-        sinon.stub(mongoose, 'startSession').resolves(session as never)
+        // The request's session, then a fresh one for each later unit (the answer's save), as the driver hands out.
+        const start = sinon.stub(mongoose, 'startSession').callsFake(() => Promise.resolve(fakeReplicaSetSession() as never))
+        start.onFirstCall().resolves(session as never)
       })
 
       run.ai.send('CUSTOM', { name: 'ask_user_question', value: { toolData: { question: 'Which team?' } } })
