@@ -592,7 +592,7 @@ describe('session-end records rewritten at start-up', () => {
         join(__dirname, '../../../src/app.ts'),
         'utf8',
       );
-      expect(source).to.contain('void startSessionEndReplay()');
+      expect(source).to.contain('this.sessionEndReplay = startSessionEndReplay()');
       expect(source).to.not.match(/await\s+startSessionEndReplay/);
     });
 
@@ -1169,6 +1169,47 @@ describe('session-end records rewritten at start-up', () => {
         expect(await retryStrandedSessionEnds()).to.equal(0);
         expect(asked).to.equal(0);
       }
+    });
+
+    it('asks for no further page when stopped during the last write of a page', async () => {
+      let pages = 0;
+      const base = fakes({
+        orgs: [{ orgId: A, removedAt: null }],
+        activities: {
+          [A]: [
+            {
+              userId: U1,
+              activityType: 'LOGOUT',
+              createdAt: new Date(T - 1_000),
+            },
+          ],
+        },
+      });
+      const deps: ReplayDeps = {
+        ...base,
+        activities: {
+          listSessionEndingPage: async (...args) => {
+            pages++;
+            const page = await base.activities.listSessionEndingPage(...args);
+            return {
+              ...page,
+              next:
+                page.rows.length > 0
+                  ? (page.rows[page.rows.length - 1]?.userId ?? null)
+                  : null,
+            };
+          },
+        },
+      };
+      setSessionEndedReader(async (k) => store.get(k) ?? null);
+      setSessionEndedWriter(async (k, v) => {
+        stopSessionEndReplay(); // the shutdown arrives while the last chunk is written
+        store.set(k, v);
+        return true;
+      });
+      const result = await replaySessionEnds(WINDOW, deps);
+      expect(result.complete).to.equal(false);
+      expect(pages).to.equal(1);
     });
 
     it('starts no further page or write once it is stopped while a page is being read', async () => {

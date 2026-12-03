@@ -1348,6 +1348,27 @@ describe('Application', () => {
       expect(isShuttingDown()).to.equal(true);
     });
 
+    it('waits at most as long for the session-end rewrite still doing I/O, then goes on', async () => {
+      (app as any).notificationContainer = new Container();
+      process.env.SHUTDOWN_DRAIN_MS = '240000';
+      (app as any).sessionEndReplay = new Promise<void>(() => undefined);
+      const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      let done = false;
+      const stopping = app.stop().then(() => { done = true; });
+      await clock.tickAsync(9_999);
+      expect(done, 'still waiting for the rewrite').to.equal(false);
+      await clock.tickAsync(1);
+      await stopping;
+      expect(done).to.equal(true);
+    });
+
+    it('does not fail the shutdown when the session-end rewrite rejects', async () => {
+      (app as any).notificationContainer = new Container();
+      (app as any).sessionEndReplay = Promise.reject(new Error('late failure'));
+      await app.stop();
+      expect(isShuttingDown()).to.equal(true);
+    });
+
     it('does not wait for the drain when no answer is running', async () => {
       (app as any).notificationContainer = new Container();
       process.env.SHUTDOWN_DRAIN_MS = '60000';

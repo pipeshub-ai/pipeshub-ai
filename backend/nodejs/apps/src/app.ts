@@ -368,6 +368,8 @@ export class Application {
   private janitor: JanitorRunner | null = null;
   private scheduleRepairTimer: NodeJS.Timeout | null = null;
   private scheduleRepairPass: Promise<void> | null = null;
+  /** The background rewrite of session-end records, kept so shutdown can wait for its I/O already under way. */
+  private sessionEndReplay: Promise<void> | null = null;
   private crawlingManagerContainer!: Container;
   private apiDocsContainer!: Container;
   private oauthProviderContainer!: Container;
@@ -1351,7 +1353,7 @@ export class Application {
         throw error;
       });
       // Not awaited: the session-end records are rewritten from the stored rows in the background, and a failure there never stops start-up.
-      void startSessionEndReplay();
+      this.sessionEndReplay = startSessionEndReplay();
       const internal = this.internalServer;
       if (internal) {
         const { host, port } = this.internalListener;
@@ -1423,18 +1425,22 @@ export class Application {
       if (this.scheduleRepairTimer) clearInterval(this.scheduleRepairTimer);
       // A pass still running calls the scheduler: let it end before its services are disposed, but
       // never hold the shutdown longer than the request drain does, nor than `SCHEDULE_REPAIR_WAIT_MS`.
-      if (this.scheduleRepairPass) {
+      // The schedule-repair pass and the session-end rewrite (stopped above) each get the same bounded wait, side by side.
+      const bound = Math.min(drainMs, SCHEDULE_REPAIR_WAIT_MS);
+      const boundedWait = async (pass: Promise<void> | null): Promise<void> => {
+        if (!pass) return;
         let waited: NodeJS.Timeout | undefined;
         await Promise.race([
-          this.scheduleRepairPass,
+          pass.catch(() => undefined),
           new Promise<void>((resolve) => {
-            waited = setTimeout(
-              resolve,
-              Math.min(drainMs, SCHEDULE_REPAIR_WAIT_MS),
-            );
+            waited = setTimeout(resolve, bound);
           }),
         ]).finally(() => clearTimeout(waited));
-      }
+      };
+      await Promise.all([
+        boundedWait(this.scheduleRepairPass),
+        boundedWait(this.sessionEndReplay),
+      ]);
       // Leadership first, so another replica takes over now and not when the
       // leases lapse; then the answers this process owes. The stores close
       // after both: a lease is released, and a request answered, through them.

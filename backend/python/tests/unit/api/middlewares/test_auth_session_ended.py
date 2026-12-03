@@ -269,13 +269,24 @@ async def test_a_state_read_that_fails_leaves_lookups_in_flight_alone(_node: Asy
     first = asyncio.ensure_future(authMiddleware(_request(token, _Store())))
     await started.wait()
     assert (await _refused(_token(userId="u2"), _Store(fail=True))).reason == "unconfirmed"
-    second = asyncio.ensure_future(authMiddleware(_request(token, _Store())))
-    try:
-        # the second request is waiting on the lookup in flight (it cannot finish before the release)
-        await asyncio.wait({second}, timeout=0.05)
-        assert not second.done()
-    finally:
-        release.set()
+    joined = asyncio.Event()
+    real_shield = asyncio.shield
+    waits = 0
+
+    def shield(task: asyncio.Future[CallerRole]) -> asyncio.Future[CallerRole]:
+        nonlocal waits
+        waits += 1
+        if waits == 1:  # the first request began its wait before the patch; the second request reaches the wait on the lookup in flight
+            joined.set()
+        return real_shield(task)
+
+    with patch("app.api.middlewares.caller_role.asyncio.shield", side_effect=shield):
+        second = asyncio.ensure_future(authMiddleware(_request(token, _Store())))
+        try:
+            await asyncio.wait_for(joined.wait(), 5)
+            assert not second.done()
+        finally:
+            release.set()
     await asyncio.gather(first, second)
     assert _node.await_count == 1, "the second request joined the lookup that was in flight"
 

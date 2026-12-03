@@ -342,18 +342,29 @@ class TestCallerRoleCache:
             return _LIVE
 
         fallback = AsyncMock(return_value=_ENDED)  # a second lookup would answer differently
-        first = asyncio.ensure_future(cache.get("tok", slow))
+        joined = asyncio.Event()
+        waits = 0
+        real_shield = asyncio.shield
+
+        def shield(task: asyncio.Future[CallerRole]) -> asyncio.Future[CallerRole]:
+            nonlocal waits
+            waits += 1
+            if waits == 2:  # the second caller reaches the wait on the lookup in flight
+                joined.set()
+            return real_shield(task)
+
         second: asyncio.Future[CallerRole] | None = None
-        try:
-            await started.wait()  # the first lookup is in flight
-            cache.drop_answers()
-            second = asyncio.ensure_future(cache.get("tok", fallback))
-            # The second caller has joined once it is waiting and has not started a lookup of its own.
-            await asyncio.wait({second}, timeout=0.05)
-            assert not second.done()
-            fallback.assert_not_awaited()
-        finally:
-            release.set()
+        with patch("app.api.middlewares.caller_role.asyncio.shield", side_effect=shield):
+            first = asyncio.ensure_future(cache.get("tok", slow))
+            try:
+                await started.wait()  # the first lookup is in flight
+                cache.drop_answers()
+                second = asyncio.ensure_future(cache.get("tok", fallback))
+                await asyncio.wait_for(joined.wait(), 5)
+                assert not second.done()
+                fallback.assert_not_awaited()
+            finally:
+                release.set()
         assert await first == _LIVE
         assert second is not None
         assert await second == _LIVE

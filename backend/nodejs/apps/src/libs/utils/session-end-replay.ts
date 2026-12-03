@@ -158,7 +158,7 @@ async function replayOrg(
         : [],
     );
     count(items.length);
-    if (!(await writeAll(items))) return false;
+    if (!(await writeAll(items)) || isStopped()) return false;
     if (page.next === null) break;
     after = page.next;
   }
@@ -182,7 +182,7 @@ async function replayOrg(
         : [],
     );
     count(items.length);
-    if (!(await writeAll(items))) return false;
+    if (!(await writeAll(items)) || isStopped()) return false;
     if (page.next === null) break;
     after = page.next;
   }
