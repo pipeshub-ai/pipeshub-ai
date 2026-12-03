@@ -39,6 +39,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     not_downloadable,
     not_found_at_source,
     raise_for_stream_fetch,
@@ -482,6 +483,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         except ConnectorInitError:
             raise
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Connection test failed: {e}")
             return False
 
@@ -621,6 +624,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             self.logger.error(f"Error during Outlook sync: {e}")
             await notify_sync_outcome(self, e, self._skipped)
             raise
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped a mailbox, folder, mail or group after an error did not

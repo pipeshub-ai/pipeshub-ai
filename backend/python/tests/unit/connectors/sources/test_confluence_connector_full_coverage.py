@@ -276,7 +276,7 @@ class TestTransformToWebpageRecord:
         existing = MagicMock()
         existing.id = "existing-id"
         existing.version = 2
-        existing.external_revision_id = "4"
+        existing.external_revision_id = "4:c1"
         data = {"id": "p1", "title": "Page", "version": {"number": 4}, "spaceId": 1, "_links": {}}
         rec = c._transform_to_webpage_record(data, RecordType.CONFLUENCE_PAGE, existing)
         assert rec.version == 2

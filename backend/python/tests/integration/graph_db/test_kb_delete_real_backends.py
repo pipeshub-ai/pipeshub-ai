@@ -234,7 +234,7 @@ POINTS = ["a_before_marker", "b_after_marker", "c_record_batches", "d_after_kb_n
 def arm_push_during_delete(env_: IT.Env, point: str, push_now: Callable[..., Awaitable[None]]) -> list[Callable[[], None]]:
     """Make the delete call ``push_now`` at *point* (for ``a_before_marker`` the caller pushes first)."""
     if point == "b_after_marker":
-        return [wrap(env_.graph, "_collect_connector_entities", before=push_now)]
+        return [wrap(env_.graph, "collect_connector_entities", before=push_now)]
     if point == "c_record_batches":
         async def in_batches(_tx: object, _keys: object, collection: str, *a: object, **kw: object) -> None:
             if collection == RECORDS:
@@ -627,7 +627,7 @@ async def test_finisher_completes_stuck_delete(env, deleting, monkeypatch, finis
 
 async def _collected(env_: IT.Env) -> dict[str, list[str]]:
     graph = env_.graph
-    collected = await graph._collect_connector_entities(env_.kb_id, None, include_virtual_record_ids=False)
+    collected = await graph.collect_connector_entities(env_.kb_id, None, include_virtual_record_ids=False)
     targets, ok = await graph._collect_isoftype_targets(None, env_.kb_id)
     assert ok
     by_type: dict[str, list[str]] = {
