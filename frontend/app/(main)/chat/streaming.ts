@@ -42,6 +42,7 @@ import {
   mergeAskUserQuestionPayloads,
 } from './components/message-area/ask-user-question-card';
 import { i18n } from '@/lib/i18n';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { toast } from '@/lib/store/toast-store';
 import { showNoModelToast } from './utils/no-model-toast';
 import {
@@ -3398,7 +3399,7 @@ export async function followDurableRunInSlot(
         ? {
             messages: withStreamingErrorMessage(
               slot.messages,
-              error instanceof Error ? error.message : 'Failed to resume agent run',
+              getUserFacingErrorMessage(error, i18n.t('chatStream.errorFallback')),
             ),
           }
         : {}),
