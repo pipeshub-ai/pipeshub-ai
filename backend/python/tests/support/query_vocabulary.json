@@ -69,9 +69,10 @@
   "_delete_nodes_by_keys": [
    "label"
   ],
-  "_delete_unlinked_taxonomy_nodes": [
-   "label",
-   "rel"
+  "_edge_exists_cypher": [
+   "' AND '.join(where)",
+   "clause",
+   "self._edge_pattern(spec)"
   ],
   "_endpoint_lookup": [
    "coalesced",
@@ -79,11 +80,7 @@
    "label",
    "seeks"
   ],
-  "_entity_candidate_match": [
-   "entity_match"
-  ],
   "_entity_candidate_records_cypher": [
-   "self._entity_candidate_match(entity_type)",
    "self._entity_candidate_order"
   ],
   "_generate_performance_indexes": [
@@ -316,12 +313,29 @@
    "merge_pattern"
   ],
   "_permitted_entity_records_cypher": [
-   "self._entity_candidate_match(entity_type)",
    "self._entity_candidate_order"
   ],
   "_record_linked_entities": [
    "_cypher_by_id(\"rec\", \"Record\", \"$record_id\")",
    "fields"
+  ],
+  "_record_query_cypher": [
+   "carry",
+   "expanded[0]",
+   "filters",
+   "groups",
+   "i",
+   "prelude",
+   "scan",
+   "self._entity_candidate_newest"
+  ],
+  "_record_query_entity_condition": [
+   "param"
+  ],
+  "_record_query_row": [
+   "links",
+   "organizations",
+   "people"
   ],
   "_replace_edges_to_cypher": [
    "\"\".join(creates)",
@@ -346,6 +360,11 @@
   ],
   "add_taxonomy_aliases": [
    "label"
+  ],
+  "arm": [
+   "alias",
+   "outgoing",
+   "pattern"
   ],
   "backfill_hierarchy": [
    "_cypher_kh_tree_refresh(rel, \"parent\", \"child\")",
@@ -432,6 +451,7 @@
   ],
   "count_nodes_by_filters": [
    "' AND '.join(conditions)",
+   "label",
    "where_clause"
   ],
   "create_edges_if_absent": [
@@ -497,6 +517,10 @@
   "delete_nodes_and_edges": [
    "label"
   ],
+  "delete_nodes_if": [
+   "\" AND \".join(clauses) or \"true\"",
+   "self._quoted(collection_to_label(collection))"
+  ],
   "delete_parent_child_edge_to_record": [
    "_cypher_kh_tree_refresh(rel_type, \"parent\", \"child\")"
   ],
@@ -507,6 +531,10 @@
    "_cypher_kh_tree_refresh(\"NODE_RELATION|INHERIT_PERMISSIONS\", \"child\")",
    "int(batch_size)",
    "self._REDUNDANT_GROUP_EDGES"
+  ],
+  "edge_neighbors": [
+   "self._edge_pattern(match)",
+   "self._quoted(collection_to_label(collection))"
   ],
   "ensure_app_membership": [
    "principal_label"
@@ -555,6 +583,7 @@
   "get_documents_paginated": [
    "\" AND \".join(where_clauses)",
    "\", \".join( [f\"n.{field}\" for field in filters] + [\"n.id ASC\"] )",
+   "label",
    "order_cypher",
    "where_cypher"
   ],
@@ -669,6 +698,10 @@
   "get_neighbors_by_relationship_types": [
    "pattern"
   ],
+  "get_node_relations_batch": [
+   "\"UNWIND $record_ids AS rid\" + arm(\"(:Record {id: rid})-[r:NODE_RELATION|RECORD_LINK]->(b:Record)\", \"true\", \"outs\") + arm(\"(:Record {id: rid})<-[r:NODE_RELATION|RECORD_LINK]-(b:Record)\", \"false\", \"ins\")",
+   "arm(\"(:Record {id: rid})-[r:NODE_RELATION|RECORD_LINK]->(b:Record)\", \"true\", \"outs\")"
+  ],
   "get_nodes_by_field_in": [
    "label",
    "neo4j_field",
@@ -690,6 +723,11 @@
    "i",
    "prev_node",
    "rel_var"
+  ],
+  "get_record_query_rows": [
+   "', '.join(named)",
+   "entities",
+   "row"
   ],
   "get_record_taxonomy_links": [
    "relationships"
@@ -754,6 +792,10 @@
   ],
   "in_declared_scope": [
    "from_app(dg, tag + \"d\")"
+  ],
+  "keys_with_edges": [
+   "exists",
+   "self._quoted(collection_to_label(collection))"
   ],
   "link_record_to_group": [
    "''.join(parts)",
@@ -900,6 +942,10 @@
   ],
   "update_node_if_match": [
    "\" AND \".join(conditions)"
+  ],
+  "update_nodes_if": [
+   "\" AND \".join(clauses)",
+   "self._quoted(label)"
   ],
   "update_sync_point_if": [
    "' AND '.join(conditions)",
