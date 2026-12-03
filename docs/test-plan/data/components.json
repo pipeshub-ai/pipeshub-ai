@@ -822,6 +822,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/admission-quota-ledger*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/org-contention.mongo.itest.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/agent-access.http.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/agent-not-visible-404.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/next-run-readmission.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/inline-claim-hint.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/harness-rollout.test.ts",
@@ -1073,6 +1074,7 @@
         "backend/python/tests/unit/harness/test_childref.py",
         "backend/python/tests/unit/harness_core/journal/**",
         "backend/python/tests/unit/harness/test_wp62_journal_bounds.py",
+        "backend/python/tests/unit/harness/test_journal_commit_bytes.py",
         "backend/python/tests/unit/harness/test_content_store*.py",
         "backend/python/tests/unit/harness/test_checkpoint_store.py",
         "backend/nodejs/apps/tests/stores/mongo-transactions.itest.ts",
@@ -2411,6 +2413,7 @@
         "backend/python/tests/unit/harness/test_egress_*.py",
         "backend/python/tests/unit/harness_core/gateway/test_sec1_model_exfiltration.py",
         "backend/python/tests/unit/harness_core/test_http_limits.py",
+        "backend/python/tests/unit/harness_core/repos/**",
         "backend/python/tests/unit/harness/test_c6_40_listener_read_limits.py",
         "backend/nodejs/apps/tests/modules/agent-harness/read-limits.test.ts",
         "backend/python/tests/unit/harness/test_g21_egress_proxy_role.py",
@@ -3069,7 +3072,8 @@
         "backend/nodejs/apps/tests/modules/agent-harness/ctl5-harness-brings-features.test.ts",
         "backend/python/tests/unit/deployment/test_process_monitor_harness_switch.py",
         "frontend/app/components/harness-gate/__tests__/harness-off.test.tsx",
-        "backend/nodejs/apps/tests/modules/agent-harness/harness-switch.test.ts"
+        "backend/nodejs/apps/tests/modules/agent-harness/harness-switch.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/agent-not-visible-404.test.ts"
       ]
     },
     {

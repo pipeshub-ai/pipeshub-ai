@@ -25,7 +25,15 @@ import math
 import os
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
+from collections import Counter
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, List, Optional, Tuple
@@ -55,12 +63,15 @@ from app.models.blocks import (
     Block,
     BlockGroup,
     BlocksContainer,
+    BlockSubType,
     BlockType,
+    DataFormat,
     GroupSubType,
     SemanticMetadata,
 )
 from app.models.entities import Record
 from app.modules.indexing import rekey_metrics
+from app.modules.indexing.deleted_org import org_deleted
 from app.modules.indexing.embed_resume import (
     EMBED_DELIVERY_ID,
     EMBED_DIGEST,
@@ -93,6 +104,7 @@ from app.modules.parsers.text_splitting import detect_language, split_into_sente
 from app.modules.pipeline.leases import LeaseLost, RecordBusy
 from app.modules.transformers.code_units import (
     RESIDUE_UNIT_KIND,
+    _pieces,
     class_header_unit,
     code_units,
     group_members,
@@ -347,6 +359,15 @@ _DEFAULT_SENTENCE_POINTS_PER_BLOCK = 32
 
 def _sentence_points_per_block() -> int:
     return _env_positive_int("EMBED_SENTENCE_POINTS_PER_BLOCK", _DEFAULT_SENTENCE_POINTS_PER_BLOCK)
+
+
+# Under A, a block with more sentences than this has them packed into this many windows (``_sentence_windows``)
+# rather than one point each: a log or flattened list of thousands of fragments is otherwise thousands of points.
+_DEFAULT_SENTENCE_POINTS_CAP = 256
+
+
+def _sentence_points_cap() -> int:
+    return _env_positive_int("EMBED_SENTENCE_POINTS_CAP", _DEFAULT_SENTENCE_POINTS_CAP)
 
 
 def _sentence_windows(sentences: list[str], max_points: int) -> list[str]:
@@ -646,6 +667,37 @@ def _min_words_for_sentence_embeddings() -> int:
         return max(0, int(raw))
     except (TypeError, ValueError):
         return _DEFAULT_SENTENCE_EMBED_MIN_WORDS
+
+
+# The sentence splitter cuts code and markup at line breaks, so a block of either yields pieces such as `"""`,
+# `else:`, `) -> None:` or `| --- |`: 12% of the sentence points of connector source and 6% of the docs' prose had
+# 4 or fewer letters and digits, and none of those was a sentence. Such a point matches no question, and its text
+# is still in the block point. At 6 to 8 real fragments ("It asks", "A sandbox") start to appear.
+_DEFAULT_SENTENCE_MIN_ALNUM = 5
+
+
+def _min_alnum_for_sentence_point() -> int:
+    """Sentence points with fewer letters and digits than this are not written.
+
+    ``EMBED_SENTENCE_MIN_ALNUM`` (default 5). ``0`` keeps every sentence point.
+    """
+    raw = os.getenv("EMBED_SENTENCE_MIN_ALNUM", str(_DEFAULT_SENTENCE_MIN_ALNUM))
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return _DEFAULT_SENTENCE_MIN_ALNUM
+
+
+def _has_alnum(text: str, at_least: int) -> bool:
+    if at_least <= 0:
+        return True
+    found = 0
+    for ch in text:
+        if ch.isalnum():
+            found += 1
+            if found >= at_least:
+                return True
+    return False
 
 
 # Token-aware sizing for the embedder's context limit.
@@ -982,12 +1034,20 @@ def _build_text_documents(
     org_id: str,
     language: str,
     window: _Window | None = None,
+    headings: Mapping[int, str] | None = None,
+    packed: Counter | None = None,
 ) -> List[Document]:
     """Sentence-split each text block into embeddable Documents.
 
     Under policies B and C a block over the model's window is cut into as few
     windows as fit, all carrying the block's id and index. Policy W packs the
-    sentences of a block that has many into windows (``_sentence_windows``).
+    sentences of a block that has many into windows (``_sentence_windows``),
+    and A does the same past ``EMBED_SENTENCE_POINTS_CAP`` sentences.
+    Under A and W a sentence point with too few letters and digits is not
+    written (``_min_alnum_for_sentence_point``), and a code block (a diff, a
+    fenced snippet) is cut into whole lines up to 256 tokens instead of
+    sentences, each piece led by ``headings[block.index]``.
+    ``packed`` counts the blocks packed either way.
 
     CPU-bound (regex/rule-based sentence segmentation); callers should run
     this via ``asyncio.to_thread`` to keep the event loop responsive.
@@ -1024,6 +1084,17 @@ def _build_text_documents(
             )
             continue
 
+        if _is_code_text(block):
+            # The sentence splitter cuts code at every line: a 600-line diff was 600 points.
+            pieces = _code_text_pieces(block_text, (headings or {}).get(block.index, ""))
+            documents.extend(
+                Document(page_content=piece, metadata={**metadata, "isBlock": len(pieces) == 1})
+                for piece in pieces
+            )
+            if packed is not None:
+                packed["code"] += 1
+            continue
+
         # The character cap stays as a cheap upper guard for pathological
         # blocks; the ceiling that decides whether this can embed as one
         # document is the model's, in tokens.
@@ -1045,15 +1116,20 @@ def _build_text_documents(
 
         if _word_count(block_text) > _min_words_for_sentence_embeddings():
             sentences = split_into_sentences(block_text, language=language)
-            if policy == "W":
-                sentences = _sentence_windows(sentences, _sentence_points_per_block())
+            cap = _sentence_points_per_block() if policy == "W" else _sentence_points_cap()
+            if len(sentences) > cap:
+                sentences = _sentence_windows(sentences, cap)
+                if packed is not None:
+                    packed["sentences"] += 1
             # One window is the whole block again: the block point below already holds it.
             if len(sentences) > 1:
                 ceiling = _embed_token_ceiling()
+                min_alnum = _min_alnum_for_sentence_point()
                 documents.extend(
                     Document(page_content=piece, metadata={**metadata, "isBlock": False})
                     for sentence in sentences
                     for piece in _split_to_token_ceiling(sentence, ceiling)
+                    if _has_alnum(piece, min_alnum)
                 )
         documents.append(
             Document(
@@ -1062,6 +1138,53 @@ def _build_text_documents(
             )
         )
     return documents
+
+
+def _is_code_text(block: object) -> bool:
+    """A text block that holds code: a fenced or indented snippet, a diff."""
+    return getattr(block, "sub_type", None) == BlockSubType.CODE or getattr(block, "format", None) == DataFormat.CODE
+
+
+# The smallest budget code_units._pieces packs to.
+_MIN_CODE_PIECE_TOKENS = 16
+
+
+def _code_text_pieces(text: str, heading: str) -> list[str]:
+    """*text*'s whole lines packed into pieces of up to 256 tokens, each led by *heading*. No line is left out."""
+    # Counted in cl100k: a 512-token piece is over the default local model's 512-token window (bge reads code in
+    # about 1.3x the tokens), and the model drops the rest of the piece from its vector.
+    # A deployment that lowers the model's input (PIPESHUB_EMBED_TOKEN_LIMIT) lowers the piece with it.
+    piece_tokens = min(256, _embed_token_ceiling())
+    heading_cap = min(64, piece_tokens // 4)
+    if heading and _token_len(heading) > heading_cap:
+        # A path or group name this long would leave a piece no room for its lines.
+        heading = _split_to_token_ceiling(heading, heading_cap)[0] if heading_cap else ""
+    room = piece_tokens - (_token_len(heading) + 1 if heading else 0)
+    if room < _MIN_CODE_PIECE_TOKENS:
+        # _pieces never packs below this, so a heading here would push the piece over the limit.
+        heading, room = "", piece_tokens
+    pieces = _pieces(text, room, _token_len, _split_to_token_ceiling)
+    return [f"{heading}\n{p}" if heading else p for p in pieces]
+
+
+def code_text_headings(text_blocks: list, block_groups: list, context: str) -> dict[int, str]:
+    """Block index -> the line that leads a code text block's pieces: "File change: <path>" for a pull or
+    merge request's file change, else the name of the nearest named group above it, else *context* (the
+    record's name and path)."""
+    groups = {g.index: g for g in block_groups if g.index is not None}
+    headings: dict[int, str] = {}
+    for block in text_blocks:
+        if not _is_code_text(block):
+            continue
+        heading, at, seen = "", block.parent_index, set()
+        while not heading and at is not None and at not in seen and at in groups:
+            seen.add(at)
+            group = groups[at]
+            path = getattr(group.file_change_metadata, "path", None)
+            heading = f"File change: {path}" if path else (group.name or "").strip()
+            at = group.parent_index
+        headings[block.index] = heading or context
+    return headings
 
 
 def _record_context_line(record: "Record | None") -> str:
@@ -1223,18 +1346,24 @@ async def _fenced(what: str) -> AsyncIterator[None]:
 async def hold_virtual_record(owner: str, org_id: str | None, virtual_record_id: str | None) -> AsyncIterator[None]:
     """Hold the lease on the virtual record for the body (unless this task already holds it, or none is bound), with the handle
     published so every delete under it confirms the lease. A wait past the limit, or a lost lease, is a ``VirtualRecordBusy``."""
+    from app.modules.indexing.vrid_guard import guarded_scope, is_guarded, lease_key
+
     leases = VectorStore.vrid_leases
-    if _HELD_LEASE.get() is not None or leases is None or not leases.bound or not org_id or not virtual_record_id:
+    if (
+        _HELD_LEASE.get() is not None or is_guarded(org_id, virtual_record_id)
+        or leases is None or not leases.bound or not org_id or not virtual_record_id
+    ):
         yield
         return
     try:
         async with leases.hold(
-            f"vrid:{org_id}:{virtual_record_id}", owner=owner,
+            lease_key(org_id, virtual_record_id), owner=owner,
             wait_s=messaging_env.record_lease_wait_seconds, still_current=_always_current,
         ) as handle:
             token = _HELD_LEASE.set(handle)
             try:
-                yield
+                with guarded_scope(org_id, [virtual_record_id]):
+                    yield
             finally:
                 _HELD_LEASE.reset(token)
     except RecordBusy as e:  # the lease stayed busy past the wait, or was lost: not a failure of this record
@@ -1352,6 +1481,8 @@ def _process_text_blocks(
     virtual_record_id: str,
     org_id: str,
     window: _Window | None = None,
+    headings: Mapping[int, str] | None = None,
+    packed: Counter | None = None,
 ) -> List[Document]:
     """Detect language and build embeddable Documents for a record's text blocks.
 
@@ -1359,7 +1490,7 @@ def _process_text_blocks(
     ``asyncio.to_thread`` call (see call site in ``index_documents``).
     """
     language = _detect_record_language(text_blocks)
-    return _build_text_documents(text_blocks, virtual_record_id, org_id, language, window)
+    return _build_text_documents(text_blocks, virtual_record_id, org_id, language, window, headings, packed)
 
 
 def _storage_reconcile_enabled() -> bool:
@@ -1376,7 +1507,7 @@ def _storage_reconcile_enabled() -> bool:
 
 
 class _RecordPresence:
-    """Whether one record still exists, shared by the batches that index it.
+    """Whether one record still exists and its org is not deleted, shared by the batches that index it.
 
     A positive answer is reused for ``max_age_s`` from when its read began, and
     batches that start while a read is in flight wait for it instead of issuing
@@ -1394,7 +1525,8 @@ class _RecordPresence:
         self._present_since: float | None = None
 
     async def check(self) -> bool:
-        """Whether the record exists. A failed read raises: it must not read as a deletion."""
+        """Whether the record exists in a live org. A failed record read raises: it must not read as a deletion. A run that
+        began before its org was deleted writes nothing more for it (the org's erase is waiting for indexing to end)."""
         async with self._lock:
             started = time.monotonic()
             if (
@@ -1405,8 +1537,11 @@ class _RecordPresence:
             record_doc = await self._graph_provider.get_document(
                 self._record_id, CollectionNames.RECORDS.value, raise_on_error=True
             )
-            self._present_since = started if record_doc is not None else None
-            return record_doc is not None
+            present = record_doc is not None and not await org_deleted(
+                self._graph_provider, str(record_doc.get("orgId") or ""), cached=True,
+            )
+            self._present_since = started if present else None
+            return present
 
 
 def _unknown_clock_seconds() -> float:
@@ -1707,11 +1842,17 @@ class VectorStore(Transformer):
                 self.logger.info(
                     f"Reconciliation: No changes detected for record {record_id}"
                 )
+                all_ids = {b.id for b in block_containers.blocks} | {g.id for g in block_containers.block_groups}
                 if log is not None and recorded is not None:
-                    log.carried = set(recorded) & ({b.id for b in block_containers.blocks} | {g.id for g in block_containers.block_groups})
-                await self._heal_lost_points(
-                    record, await self._sweep_stray_points(record, block_containers), log, titles, member_blocks)
-                return True
+                    log.carried = set(recorded) & all_ids
+                seen = await self._sweep_stray_points(record, block_containers)
+                if not (recorded is None and seen is not None and not seen and all_ids):
+                    await self._heal_lost_points(record, seen, log, titles, member_blocks)
+                    return True
+                # Nothing says which blocks had a point, and the store holds none for the record: a trash or a failure
+                # removed them while its stored blocks stayed (a restore after a trash during indexing). Embedded whole.
+                self.logger.warning(f"Record {record_id}: no points in the store for unchanged blocks, embedding every block")
+                blocks_to_index_ids = all_ids
 
             # Shallow copy with only blocks/block_groups that need indexing
             if _point_policy() == "C":
@@ -2694,52 +2835,20 @@ class VectorStore(Transformer):
         org_id: str,
         record: Optional["Record"] = None,
     ) -> None:
-        """Remove embeddings when the record was deleted and no MD5 duplicate remains."""
+        """Release the virtual record when the record was deleted while it was indexed."""
         record_doc = await self.graph_provider.get_document(
             record_id, CollectionNames.RECORDS.value
         )
         if record_doc is not None:
             return
 
-        md5_checksum = record.md5_hash if record is not None else None
-        if md5_checksum:
-            record_type = None
-            size_in_bytes = None
-            if record is not None:
-                record_type = (
-                    record.record_type.value
-                    if hasattr(record.record_type, "value")
-                    else str(record.record_type)
-                )
-                size_in_bytes = record.size_in_bytes
-
-            # Dedup must never cross org boundaries — see find_duplicate_records.
-            duplicate_records = await self.graph_provider.find_duplicate_records(
-                record_key=record_id,
-                md5_checksum=md5_checksum,
-                org_id=org_id,
-                record_type=record_type,
-                size_in_bytes=size_in_bytes,
-            )
-            duplicate_records = [r for r in (duplicate_records or []) if r is not None]
-            if duplicate_records:
-                self.logger.info(
-                    f"Record {record_id} not found but {len(duplicate_records)} duplicate(s) "
-                    f"with same MD5 exist; keeping embeddings for virtual_record_id "
-                    f"{virtual_record_id}"
-                )
-                return
-
         self.logger.info(
-            f"Record {record_id} not found and no MD5 duplicates in org {org_id}; "
+            f"Record {record_id} not found in org {org_id}; "
             f"releasing virtual_record_id {virtual_record_id}"
         )
-        # Not a raw delete: the MD5 lookup above is org-scoped, so it cannot
-        # see a sibling record in another org that shares this VRID (dedup was
-        # global before it was scoped, so such pairs exist on upgraded
-        # deployments). rewrite_or_delete_virtual_record re-checks the graph
-        # for *any* remaining record on this VRID and only deletes when none
-        # is left, rewriting membership otherwise.
+        # Not a raw delete: rewrite_or_delete_virtual_record keeps the points
+        # while any record, in any org, still names this VRID. A same-content
+        # record on another VRID is no reason to keep them; that kept them forever.
         await _require_lease("the release of an orphaned virtual record")
         await rewrite_or_delete_virtual_record(
             self.vector_db_service,
@@ -3165,7 +3274,7 @@ class VectorStore(Transformer):
             present = await presence.check()
         if not present:
             self.logger.warning(
-                f"Record {record_id} not found before upsert — skipping batch"
+                f"Record {record_id} not found, or its org is deleted, before upsert — skipping batch"
             )
             return
 
@@ -3233,6 +3342,18 @@ class VectorStore(Transformer):
             progress.beat(len(points))
             await progress.report()
 
+    async def _still_present(self, presence: "_RecordPresence", record_id: str) -> bool:
+        """Checked before an epoch is captured: a capture creates the collection's epoch when it has none, so a run of a
+        record deleted meanwhile, or of a deleted org whose collection an erase dropped, would bring those keys back. A
+        failed read fails the record, as it does in a batch."""
+        try:
+            if await presence.check():
+                return True
+        except Exception as e:
+            raise VectorStoreError("Failed to read the record before embedding", details={"error": str(e)}) from e
+        self.logger.warning(f"Record {record_id} not found, or its org is deleted, before embedding — skipping it")
+        return False
+
     async def _process_document_chunks(
         self,
         langchain_document_chunks: List[Document],
@@ -3243,8 +3364,13 @@ class VectorStore(Transformer):
         self.logger.debug(
             f"Embedding {len(langchain_document_chunks)} document chunks"
         )
+        presence = _RecordPresence(
+            self.graph_provider, record_id, max_age_s=_RECORD_PRESENCE_MAX_AGE_S
+        )
         # One epoch for every batch of the call: the ids of its points are derived from it.
         if fence is None:
+            if not await self._still_present(presence, record_id):
+                return
             fence = await self._precision_guard().capture(collection_name)
         _note_fence(fence)
         use_local_sequential = self._is_local_cpu_embedding()
@@ -3252,10 +3378,6 @@ class VectorStore(Transformer):
             (_LOCAL_CPU_DOCUMENT_BATCH_SIZE, _LOCAL_CPU_DOCUMENT_BATCH_CHARS)
             if use_local_sequential
             else (_DEFAULT_DOCUMENT_BATCH_SIZE, _DEFAULT_DOCUMENT_BATCH_CHARS)
-        )
-
-        presence = _RecordPresence(
-            self.graph_provider, record_id, max_age_s=_RECORD_PRESENCE_MAX_AGE_S
         )
 
         async def process_batch(batch_start: int, batch: List[Document]) -> int:
@@ -3369,6 +3491,8 @@ class VectorStore(Transformer):
         embeds the rest; anything else is today's full replace. Errors after the first write never
         remove points: they fail the attempt, and the next one converges.
         """
+        if not await self._still_present(_RecordPresence(self.graph_provider, record_id, max_age_s=0.0), record_id):
+            return
         # The epoch this record is written under, once: the ids it wants and the ids its batches write are the same ones.
         fence = _note_fence(await self._precision_guard().capture(collection_name))
         point_ids = [deterministic_point_id(d.metadata, d.page_content, fence) for d in documents]
@@ -3800,14 +3924,24 @@ class VectorStore(Transformer):
             # ── Text blocks ──
             if text_blocks:
                 try:
+                    code_text = [b for b in text_blocks if _is_code_text(b)]
+                    # A partial update passes only the changed groups; the heading may come from one left out.
+                    all_groups = getattr(getattr(record, "block_containers", None), "block_groups", None)
+                    headings = code_text_headings(
+                        code_text, all_groups if isinstance(all_groups, list) else block_groups,
+                        _record_context_line(record),
+                    ) if code_text else {}
+                    packed: Counter = Counter()
                     with stage("chunk", detail=f"{len(text_blocks)} text blocks"):
                         text_documents = await asyncio.wait_for(
                             asyncio.to_thread(
                                 _process_text_blocks, text_blocks, virtual_record_id, org_id,
-                                self.model_window,
+                                self.model_window, headings, packed,
                             ),
                             timeout=_TEXT_PROCESSING_TIMEOUT_S,
                         )
+                    if progress is not None:
+                        progress.note_packed(packed)
                     documents_to_embed.extend(text_documents)
                     self.logger.debug("Added text documents for embedding")
                 except asyncio.TimeoutError:

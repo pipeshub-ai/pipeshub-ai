@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import math
-from typing import Any, Union
+from typing import Any, Literal, Union
 
 from pydantic import (
     BaseModel,
@@ -549,6 +549,9 @@ class Group(BaseModel):
 class RecordQueryResult(BaseModel):
     total: int
     approximate: bool = False
+    # Why ``approximate``: "limit" (the scan cap of admitted records was reached) or "incomplete" (the deadline or
+    # the candidate ceiling stopped the count; it says nothing of how many more records match).
+    stopped: Literal["limit", "incomplete"] | None = None
     value: float | None = None
     # An added aggregate's value over every match.
     extension_value: Any = None

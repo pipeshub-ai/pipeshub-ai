@@ -133,7 +133,8 @@ def entity_search_tool_switched_on() -> bool:
 def _serves_record_query(graph: IGraphDBProvider | None) -> bool:
     """Whether the store answers the record query, so ``find_records`` is
     never offered where every call of it could only fail."""
-    return graph is not None and graph.serves(RECORD_QUERY_PROVIDER_METHOD)
+    serves = getattr(graph, "serves", None)
+    return callable(serves) and bool(serves(RECORD_QUERY_PROVIDER_METHOD))
 
 
 async def _declared_kinds(tool_state: Mapping[str, Any], org_id: str | None) -> tuple[str, ...]:
@@ -172,7 +173,9 @@ async def decide_knowledge_graph_policy(tool_state: MutableMapping[str, Any]) ->
     decided = tool_state.get(KNOWLEDGE_GRAPH_POLICY_STATE_KEY)
     if isinstance(decided, KnowledgeGraphPolicy):
         return decided
-    flags = await knowledge_graph_flags(tool_state.get("config_service"))
+    # The org whose last good read may answer a failed one: the bound context's,
+    # never a payload's. Unbound, a failed read has nothing to fall back on.
+    flags = await knowledge_graph_flags(tool_state.get("config_service"), org_id=org_context.bound_org_id())
     policy = KnowledgeGraphPolicy.from_flags(
         tools=flags.tools,
         people_and_companies=flags.people_and_companies,
@@ -193,10 +196,15 @@ async def decide_knowledge_graph_policy(tool_state: MutableMapping[str, Any]) ->
     return policy
 
 
+# What a request that decided nothing gets: no entity tools and no record query, never the permissive defaults.
+CLOSED_POLICY = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.OFF)
+
+
 def knowledge_graph_policy_in(tool_state: Mapping[str, Any] | None) -> KnowledgeGraphPolicy:
-    """The policy this request decided; the defaults where none was decided."""
+    """The policy this request decided; the closed policy where none was decided, so a path that skipped the
+    decision serves less, never more."""
     decided = tool_state.get(KNOWLEDGE_GRAPH_POLICY_STATE_KEY) if tool_state else None
-    return decided if isinstance(decided, KnowledgeGraphPolicy) else KnowledgeGraphPolicy()
+    return decided if isinstance(decided, KnowledgeGraphPolicy) else CLOSED_POLICY
 
 
 def entity_tools_granted(tool_state: Mapping[str, Any] | None) -> bool:
@@ -208,6 +216,7 @@ def entity_tools_granted(tool_state: Mapping[str, Any] | None) -> bool:
 
 
 __all__ = [
+    "CLOSED_POLICY",
     "ENTITY_SEARCH_TOOL_ENV_VAR",
     "KNOWLEDGE_GRAPH_POLICY_STATE_KEY",
     "RECORD_QUERY_PROVIDER_METHOD",

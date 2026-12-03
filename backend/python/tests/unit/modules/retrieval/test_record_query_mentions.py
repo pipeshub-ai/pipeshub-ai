@@ -144,6 +144,10 @@ class _Graph:
         ids = [h["recordId"] for h in self.hits] if self.readable is None else sorted(self.readable)
         return {f"v-{i}": i for i in ids}
 
+    async def get_records_by_virtual_record_id(self, virtual_record_id: str, *_: Any, **__: Any) -> list[str]:  # noqa: ANN401
+        """The records of one document: the hit alone, unless a test gives it more copies."""
+        return [h["recordId"] for h in self.hits if h["virtualRecordId"] == virtual_record_id]
+
     async def get_record_query_candidates(self, org_id: str, **kw: Any) -> RecordCandidates:  # noqa: ANN401
         self.scans.append(kw)
         ids = sorted(set.intersection(*(set(r) for r in kw["pushdown"].get("records", [[]]))))

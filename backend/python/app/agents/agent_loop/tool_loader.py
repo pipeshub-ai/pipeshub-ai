@@ -616,7 +616,7 @@ class PipesHubToolLoader:
             if selected is not None and _short_name(t) not in selected:
                 continue
             try:
-                registry.register_hidden_tool(t)
+                registry.register_hidden_tool(t, extra_tags=provider_tags)
             except (DuplicateToolPathError, DuplicateToolNameError):
                 continue
         if retired:

@@ -116,7 +116,11 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
         return (day_start_ms(_iso(resolved)) - day_start_ms(_iso(created))) // _DAY_MS
     if name == "close_date":
         close = deal.get("closeDate")
-        return day_start_ms(str(close)) if close else None
+        try:
+            return day_start_ms(str(close)) if close else None
+        except ValueError:
+            # A connector stored something that is not a date: that is a value the record does not carry.
+            return None
     if name == "state_category":
         return state_category(row)
     if name in _TICKET_LISTS:

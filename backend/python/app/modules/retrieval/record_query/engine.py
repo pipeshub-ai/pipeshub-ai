@@ -2,9 +2,14 @@
 the access check every entity tool uses, then evaluated and aggregated over
 the admitted rows only. See ``docs/record-query.md``.
 
-A total is exact unless the scan cap or the deadline stopped the scan, and
-then it says so (``approximate``), but only once the scan admitted a record:
-before that, saying so would tell of records the user cannot read. A provider
+A total is exact unless a limit stopped the count, and then it says so
+(``approximate``), but only once a record was admitted: before that, saying so
+would tell of records the user cannot read. The scan cap counts admitted
+records, never candidates, so a user who can read few records among many
+unreadable ones still gets an exact total: while the scan is capped and
+fewer than ``scan_cap`` records are admitted it is read again with a larger
+candidate cap. A deadline, or the candidate ceiling, stops it as ``incomplete``
+(the count is a lower bound; it does not say more records match). A provider
 or access failure raises ``EntityAccessError``, never an empty answer.
 
 A condition an extension added (``extensions``) is resolved before the scan.
@@ -14,6 +19,7 @@ open, so nothing below one counts and nothing about it is said.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import logging
 import time
@@ -24,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.modules.retrieval.entity_filters import (
     TOO_BROAD_MESSAGE,
+    EntityFilterHit,
     EntityFilterMatch,
     EntityFilterResolver,
     EntityFilterUnavailableError,
@@ -63,6 +70,7 @@ from app.modules.retrieval.record_query.model import (
     EntityCondition,
     ExtensionCondition,
     Group,
+    LinkCondition,
     MentionCondition,
     Not,
     PersonCondition,
@@ -87,8 +95,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Candidates read per query before the total is reported as approximate.
+# Admitted records one query counts before its total is reported as approximate.
 SCAN_CAP = 20_000
+# A capped scan is read again with the candidate cap times this, up to the ceiling times ``scan_cap``.
+RESCAN_GROWTH = 4
+CANDIDATE_CEILING_FACTOR = 16
 WINDOW = 500
 DEADLINE_SECONDS = 20.0
 _SERVER_GRACE_SECONDS = 2.0
@@ -103,7 +114,9 @@ _FIRST_USE_FIELDS = ("_key", "virtualRecordId", "contentRev", "connectorId", "co
 def _connector_ids(context: EntityAccessContext, query: RecordQuery) -> list[str]:
     """As ``connector_scope``: a record group the user cannot reach lists only
     app-level connectors' records, where app access alone grants them."""
-    groups_named = [e["id"] for e in pushdown(query).get("entities", []) if e["type"] == RECORD_GROUP_ENTITY_TYPE]
+    pushed = pushdown(query)
+    groups_named = [e["id"] for e in pushed.get("entities", []) if e["type"] == RECORD_GROUP_ENTITY_TYPE]
+    groups_named += [g for named in pushed.get("containers", []) for g in named]
     if any(g not in context.record_group_ids for g in groups_named):
         return sorted(context.app_level_app_ids)
     return sorted(context.app_ids)
@@ -120,10 +133,12 @@ async def run_record_query(
     correlation_id: str | None = None,
     apps: Iterable[str] | None = None,
     user_id: str = "",
+    people_and_companies: bool = False,
 ) -> RecordQueryResult:
     """``apps``, when given, narrows the connectors read to those of them in scope.
     ``user_id`` (the asking user's ``userId``) counts a mention too broad across
-    the org within the records that user can read."""
+    the org within the records that user can read. ``people_and_companies`` is the
+    request's policy: without it a row carries no person or organisation."""
     qid = correlation_id or uuid.uuid4().hex[:12]
     connector_ids = _connector_ids(context, query)
     if apps is not None:
@@ -133,64 +148,111 @@ async def run_record_query(
         logger.debug("record query %s: no connector in scope", qid)
         return RecordQueryResult(total=0, resolved_query=query)
     query = await resolve_people(graph_provider, context, query, query_id=qid)
+    query = await resolve_links(graph_provider, context, query)
     query = await resolve_mentions(
         graph_provider, context, query, connector_ids, scan_cap=scan_cap, query_id=qid, user_id=user_id,
     )
+    if _names_no_readable_link(query):
+        # As a link to a record that does not exist: one the user cannot read matches nothing.
+        return RecordQueryResult(total=0, resolved_query=query, connector_ids=connector_ids)
     started = time.monotonic()
     deadline = started + deadline_seconds
     query = await resolve_extensions(graph_provider, context, query, query_id=qid, timeout_seconds=deadline_seconds)
     pushed = pushdown(query)
     logger.debug("record query %s: scan start org=%s connectors=%d keys=%s", qid, context.org_id,
                  len(connector_ids), sorted(pushed))
-    try:
-        found = await graph_provider.get_record_query_candidates(
-            context.org_id, connector_ids=connector_ids, pushdown=pushed, scan_cap=scan_cap,
-            timeout_seconds=deadline_seconds + _SERVER_GRACE_SECONDS,
-            within=[scope.candidate_filter() for scope in context.row_scopes] or None,
-        )
-    except Exception as exc:
-        logger.debug("record query %s: scan failed", qid)
-        raise EntityAccessError("Record query failed") from exc
-    logger.debug("record query %s: scan done candidates=%d capped=%s ms=%d", qid, len(found.keys), found.capped,
-                 (time.monotonic() - started) * 1000)
-    walk = await _walk(graph_provider, context, query, found, connector_ids, window=window, deadline=deadline,
-                       query_id=qid)
-    admitted_rows: list[Row] = []
-    approximate, checked = found.capped or (walk is not None and walk.approximate), 0
-    for start in range(0, len(found.keys), window):
-        if start and time.monotonic() >= deadline:
-            approximate = True
-            break
-        keys = found.keys[start:start + window]
-        # A walked candidate was decided with the walk; one it does not reach is out.
-        admitted = (walk.members if walk is not None else
-                    await admitted_node_ids(graph_provider, context, (k.id for k in keys)))
-        ids = [k.id for k in keys if k.id in admitted]
+    decided: dict[str, Row | None] = {}
+    admitted_count, candidate_cap, scans = 0, scan_cap, 0
+    ceiling = scan_cap * CANDIDATE_CEILING_FACTOR
+    stopped_early = False
+    walk: HierarchyWalk | None = None
+    while True:
         try:
-            rows = await graph_provider.get_record_query_rows(
-                context.org_id, record_ids=ids, pushdown=pushed,
-                timeout_seconds=max(0.0, deadline - time.monotonic()) + _SERVER_GRACE_SECONDS,
-            ) if ids else []
+            found = await graph_provider.get_record_query_candidates(
+                context.org_id, connector_ids=connector_ids, pushdown=pushed, scan_cap=candidate_cap,
+                timeout_seconds=deadline_seconds + _SERVER_GRACE_SECONDS,
+                within=[scope.candidate_filter() for scope in context.row_scopes] or None,
+            )
         except Exception as exc:
-            logger.debug("record query %s: rows failed at window %d", qid, start // window)
+            logger.debug("record query %s: scan failed", qid)
             raise EntityAccessError("Record query failed") from exc
-        by_id = {str(r.get("_key")): r for r in rows}
-        # Rows keep the scan's order and the time it ordered them by.
-        admitted_rows += [{**by_id[k.id], "sortTs": k.sort_ts} for k in keys if k.id in by_id]
-        checked += len(keys)
-    # A scan stopped among records none of which the user can read reads as one
+        scans += 1
+        logger.debug("record query %s: scan done candidates=%d capped=%s ms=%d", qid, len(found.keys), found.capped,
+                     (time.monotonic() - started) * 1000)
+        walk = await _walk(graph_provider, context, query, found, connector_ids, window=window, deadline=deadline,
+                           query_id=qid)
+        todo = [k for k in found.keys if k.id not in decided]
+        for start in range(0, len(todo), window):
+            if start and time.monotonic() >= deadline:
+                stopped_early = True
+                break
+            keys = todo[start:start + window]
+            # A walked candidate was decided with the walk; one it does not reach is out.
+            admitted = (walk.members if walk is not None else
+                        await admitted_node_ids(graph_provider, context, (k.id for k in keys)))
+            ids = [k.id for k in keys if k.id in admitted]
+            try:
+                rows = await graph_provider.get_record_query_rows(
+                    context.org_id, record_ids=ids, pushdown=pushed,
+                    timeout_seconds=max(0.0, deadline - time.monotonic()) + _SERVER_GRACE_SECONDS,
+                ) if ids else []
+            except Exception as exc:
+                logger.debug("record query %s: rows failed at window %d", qid, start // window)
+                raise EntityAccessError("Record query failed") from exc
+            by_id = {str(r.get("_key")): r for r in rows}
+            for k in keys:
+                row = by_id.get(k.id)
+                decided[k.id] = _without_people(row) if row is not None and not people_and_companies else row
+                admitted_count += row is not None
+            if admitted_count >= scan_cap:
+                break
+        if stopped_early or admitted_count >= scan_cap or not found.capped:
+            break
+        if candidate_cap >= ceiling or time.monotonic() >= deadline:
+            stopped_early = True
+            break
+        candidate_cap = min(candidate_cap * RESCAN_GROWTH, ceiling)
+    # Rows keep the scan's order and the time it ordered them by.
+    admitted_rows: list[Row] = []
+    over = False
+    for k in found.keys:
+        row = decided.get(k.id)
+        if row is None:
+            continue
+        if len(admitted_rows) >= scan_cap:
+            over = True
+            break
+        admitted_rows.append({**row, "sortTs": k.sort_ts})
+    undecided = any(k.id not in decided for k in found.keys)
+    stopped = None
+    if len(admitted_rows) >= scan_cap and (over or found.capped or undecided):
+        stopped = "limit"
+    elif stopped_early or found.capped or (walk is not None and walk.approximate):
+        stopped = "incomplete"
+    # A count stopped among records none of which the user can read reads as one
     # that found nothing: "approximate" would say such records exist.
     seen_any = bool(admitted_rows) or (walk is not None and bool(walk.members))
-    result = _result(query, admitted_rows, approximate=approximate and seen_any, app_names=context.app_names)
+    result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names)
+    result.stopped = stopped if result.approximate else None
     result.connector_ids, result.resolved_query = connector_ids, query
     _count_where(query, admitted_rows, result.matched_ids)
-    result.notes = _notes(query, walk, approximate=approximate and seen_any)
+    result.notes = _notes(query, walk, approximate=result.approximate)
     logger.info(
-        "record query %s org=%s scanned=%d checked=%d admitted=%d total=%d approximate=%s not_classified=%d ms=%d",
-        qid, context.org_id, len(found.keys), checked, len(admitted_rows), result.total, result.approximate,
-        result.unknown.get(NOT_CLASSIFIED, 0), (time.monotonic() - started) * 1000,
+        "record query %s org=%s scans=%d scanned=%d admitted=%d total=%d approximate=%s stopped=%s "
+        "not_classified=%d ms=%d",
+        qid, context.org_id, scans, len(found.keys), len(admitted_rows), result.total, result.approximate,
+        result.stopped, result.unknown.get(NOT_CLASSIFIED, 0), (time.monotonic() - started) * 1000,
     )
     return result
+
+
+def _without_people(row: Row) -> Row:
+    """A row of a request whose policy has no people and companies: none of them, so no later step can show one."""
+    return {k: v for k, v in row.items() if k not in ("people", "organizations")}
+
+
+def _names_no_readable_link(query: RecordQuery) -> bool:
+    return any(isinstance(c, LinkCondition) and not c.linked_to.ids for c in query.where)
 
 
 def _added(query: RecordQuery) -> list[ExtensionCondition]:
@@ -403,14 +465,61 @@ async def _match_within_readable(
         readable = await graph_provider.get_accessible_virtual_record_ids(
             user_id, context.org_id, {"apps": connector_ids}, raise_on_error=True,
         )
+        # One record id per virtual record id: the other readable copies of a document are records of their own.
         within = list(dict.fromkeys(readable.values()))
         match = await resolver.match(context.org_id, cond.entity_filter(), within=within, limit=scan_cap)
+        if match.error is None and match.hits:
+            match = await _with_readable_copies(graph_provider, context, match)
+    except EntityAccessError:
+        raise
     except Exception as exc:
         logger.debug("record query id=%s mention: readable-records match failed", query_id)
         raise EntityAccessError("Record query failed") from exc
     logger.debug("record query id=%s mention too broad across the org: readable=%d hits=%d too_broad=%s",
                  query_id, len(within), len(match.hits), match.error == TOO_BROAD_MESSAGE)
     return match
+
+
+_COPY_LOOKUPS_AT_ONCE = 25
+
+
+async def _with_readable_copies(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, match: EntityFilterMatch,
+) -> EntityFilterMatch:
+    """``match`` plus every other record of the same documents the access check admits: the records are counted
+    one by one (a copy is a record), so the readable copy a hit's document has elsewhere is a hit too."""
+    known = {h.record_id for h in match.hits}
+    by_virtual = {h.virtual_record_id: h for h in match.hits if h.virtual_record_id}
+    copies: list[tuple[str, EntityFilterHit]] = []
+    virtual_ids = list(by_virtual)
+    for start in range(0, len(virtual_ids), _COPY_LOOKUPS_AT_ONCE):
+        chunk = virtual_ids[start:start + _COPY_LOOKUPS_AT_ONCE]
+        found = await asyncio.gather(*(
+            graph_provider.get_records_by_virtual_record_id(v, raise_on_error=True) for v in chunk
+        ))
+        copies += [(rid, by_virtual[v]) for v, ids in zip(chunk, found, strict=True) for rid in ids if rid not in known]
+    admitted = await admitted_node_ids(graph_provider, context, (rid for rid, _ in copies))
+    extra = tuple(
+        EntityFilterHit(rid, hit.virtual_record_id, hit.connector_id, hit.record_type, hit.sort_ts)
+        for rid, hit in dict(copies).items() if rid in admitted
+    )
+    return EntityFilterMatch(hits=(*match.hits, *extra)) if extra else match
+
+
+async def resolve_links(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery,
+) -> RecordQuery:
+    """``query`` with each ``linked_to`` naming only the records the user may read, decided by the access check
+    every record passes. A link to a record they cannot read is a link to one that does not exist: the scan is
+    never seeded from it, so the records linked to it cannot tell it is there."""
+    if not any(isinstance(c, LinkCondition) for c in walk_conditions(query.where)):
+        return query
+    resolved = query.model_copy(deep=True)
+    conditions = [c for c in walk_conditions(resolved.where) if isinstance(c, LinkCondition)]
+    readable = await admitted_node_ids(graph_provider, context, (i for c in conditions for i in c.linked_to.ids))
+    for cond in conditions:
+        cond.linked_to.ids = [i for i in cond.linked_to.ids if i in readable]
+    return resolved
 
 
 async def resolve_people(

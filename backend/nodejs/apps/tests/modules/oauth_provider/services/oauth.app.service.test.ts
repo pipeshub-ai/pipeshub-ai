@@ -1102,6 +1102,7 @@ describe('OAuthAppService', () => {
       expect(mockApp.isDeleted).to.be.true
       expect(mockApp.deletedBy).to.deep.equal(new Types.ObjectId(fakeUserId))
       expect(mockApp.status).to.equal(OAuthAppStatus.REVOKED)
+      expect((mockApp as Record<string, unknown>).clientSecretEncrypted).to.equal('')
       expect(mockApp.save.calledTwice).to.be.true
     })
 
@@ -1317,6 +1318,23 @@ describe('OAuthAppService', () => {
       } catch (error) {
         expect(error).to.be.instanceOf(InvalidClientError)
       }
+    })
+
+    it('should refuse an app with no stored secret as invalid_client, without decrypting', async () => {
+      sinon.stub(OAuthApp, 'findOne').resolves({
+        _id: new Types.ObjectId(),
+        clientId: 'cid',
+        clientSecretEncrypted: '',
+        status: OAuthAppStatus.ACTIVE,
+      } as any)
+      mockEncryptionService.decrypt.resetHistory()
+      try {
+        await service.verifyClientCredentials('cid', 'any-secret')
+        expect.fail('Should have thrown')
+      } catch (error) {
+        expect(error).to.be.instanceOf(InvalidClientError)
+      }
+      expect(mockEncryptionService.decrypt.called).to.equal(false)
     })
 
     // Without the guard, hashing an absent secret throws a TypeError, which the endpoints answer as their own failure.

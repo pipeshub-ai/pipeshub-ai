@@ -43,6 +43,11 @@ MERGED_LISTS = ("people", "organizations", "groups", "containers", "threads", "r
 _PERSON_KINDS = frozenset({"member", "external"})
 
 
+# Emails of the sign-in personas of the default company, the ones the first-run script creates.
+# The full test company adds sign-in personas of its own, which nothing creates.
+FIRST_RUN_PERSONAS = "first_run_personas"
+
+
 class FixtureError(ValueError):
     """The fixture is inconsistent; the message names the file or item."""
 
@@ -60,14 +65,27 @@ def load_fixture(path: Path = FIXTURE_PATH, *, volume: bool = False) -> dict[str
     fx = _read(path)
     for name in MERGED_LISTS:
         fx[name] = list(_section(fx, name, path.name))
-    extensions = [f for d in extension_dirs(path, volume=volume) for f in d.glob("*.yaml")]
+    directories = extension_dirs(path, volume=volume)
+    for directory in directories:
+        # An absent directory reads as an empty one, and a company that silently lost its
+        # extensions would sync fewer records and then delete what it had stored.
+        if not directory.is_dir():
+            raise FixtureError(f"{directory.name}: the extension directory is missing")
+    extensions = [f for d in directories for f in d.glob("*.yaml")]
     names = [f.name for f in extensions]
     clashes = sorted({n for n in names if names.count(n) > 1})
     if clashes:
         # The merge order is the file name, so two files of one name have no order.
         raise FixtureError(f"{', '.join(clashes)}: one file name in two extension directories")
-    for extension in sorted(extensions, key=lambda f: f.name):
-        _merge(fx, _read(extension), extension.name)
+    volume_dir = path.with_suffix(".volume.d")
+    loaded = [(extension, _read(extension)) for extension in sorted(extensions, key=lambda f: f.name)]
+    # Who the first-run script creates is decided by the default company's files alone, whatever their order.
+    default_people = [p for p in fx["people"] if p.get("login")]
+    for extension, data in loaded:
+        if extension.parent != volume_dir:
+            default_people += [p for p in _section(data, "people", extension.name) if p.get("login")]
+        _merge(fx, data, extension.name)
+    fx[FIRST_RUN_PERSONAS] = [p["email"] for p in default_people]
     _add_group_members(fx)
     validate_fixture(fx)
     return fx
@@ -98,6 +116,17 @@ def _section(data: Mapping[str, Any], name: str, source: str) -> list[Any]:
     if not isinstance(value, list):
         raise FixtureError(f"{source}: {name} must be a list, not {type(value).__name__}")
     return value
+
+
+def restricted_group(item: Mapping[str, Any], container: Mapping[str, Any]) -> str | None:
+    """The group a record (or a thread's messages) alone is readable by, or ``None`` when it
+    is readable by whoever reads its container.
+
+    The connector gives such a record no inherited access from the container, so the record's
+    own group is its whole audience. Every reader of this rule (the sync, the loader's checks
+    and the tests) asks here, so they cannot disagree about who inherits."""
+    group = item.get("group")
+    return group if group and group != container["group"] else None
 
 
 def _add_group_members(fx: dict[str, Any]) -> None:
@@ -166,6 +195,7 @@ def validate_fixture(fx: Mapping[str, Any]) -> None:
         _check_record(rec, ids, containers)
     _check_threads(fx, containers)
     _check_links(fx)
+    _check_restricted_parents(fx, containers)
 
 
 def check_relation_types(fx: Mapping[str, Any], known: Collection[str]) -> None:
@@ -194,6 +224,24 @@ def _check_threads(fx: Mapping[str, Any], containers: Mapping[str, Mapping]) -> 
     for tid, readers in groups.items():
         if len(readers) > 1:
             raise FixtureError(f"thread {tid}: its messages are readable by different groups {sorted(readers)}")
+
+
+def _check_restricted_parents(fx: Mapping[str, Any], containers: Mapping[str, Mapping]) -> None:
+    """A record restricted to its own group takes nothing from its container, but a record filed
+    under it inherits the parent's readers. A child that is not itself restricted would be
+    readable by the parent's group as well as its container's, so it has to say who reads it."""
+    singles, by_thread = split_threads(fx)
+    threads = {t["id"]: t for t in fx.get("threads", [])}
+    restricted = {r["id"] for r in singles if restricted_group(r, containers[r["container"]])}
+    restricted |= {
+        tid for tid, msgs in by_thread.items() if restricted_group(msgs[0], containers[threads[tid]["container"]])
+    }
+    for rec in fx.get("records", []):
+        if rec.get("parent") in restricted and not restricted_group(rec, containers[rec["container"]]):
+            raise FixtureError(
+                f"record {rec['id']}: its parent {rec['parent']} is restricted to its own group, "
+                "so it needs a group of its own that differs from its container's"
+            )
 
 
 def _check_links(fx: Mapping[str, Any]) -> None:

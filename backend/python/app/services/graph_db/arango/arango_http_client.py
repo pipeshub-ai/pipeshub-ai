@@ -23,7 +23,11 @@ import aiohttp
 
 from app.config.constants.http_status_code import HttpStatusCode
 from app.core.org_context import spawn_detached
-from app.exceptions.graph_db_exceptions import GraphQueryError, RecordSchemaNarrowError
+from app.exceptions.graph_db_exceptions import (
+    GraphQueryError,
+    GraphUnavailableError,
+    RecordSchemaNarrowError,
+)
 from app.services.graph_db.arango.record_schema_guard import (
     RecordSchemaGuard,
     is_record_schema_error,
@@ -43,6 +47,8 @@ ARANGO_ERROR_SCHEMA_DUPLICATE = 1207
 # A read answered with one of these found no document: not found, or a key or handle no document can have.
 # 1203 (collection not found) is not one: ArangoDB also answers it for a missing collection.
 _ABSENT_DOCUMENT_ERROR_NUMS = frozenset({ARANGO_ERROR_DOCUMENT_NOT_FOUND, 1205, 1221})
+# Starting, recovering, or behind a proxy that lost it.
+_UNAVAILABLE_STATUSES = frozenset({502, 503, 504})
 
 # Maximum open connections for each event loop's session (aiohttp's default).
 # The client holds one session per loop, so its total is this times the
@@ -660,7 +666,8 @@ class ArangoHTTPClient:
                 # A 404 with 1203 is a missing collection, and one with any other body (a proxy's page) is not ArangoDB's answer.
                 query_ended(self.logger, "arango", "get_document", started, failed, describe=describe_arango_error, skip=_SKIP)
                 if raise_on_error:
-                    unreadable = GraphQueryError(
+                    # A server that cannot serve now is retried by the indexer; any other answer is our query or deployment.
+                    unreadable = (GraphUnavailableError if resp.status in _UNAVAILABLE_STATUSES else GraphQueryError)(
                         f"Could not read {collection}/{key}: "
                         f"ArangoDB answered {resp.status}"
                     )

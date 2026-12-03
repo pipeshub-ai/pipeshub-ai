@@ -48,10 +48,12 @@ from app.connectors.core.registry.filters import FilterOptionsResponse
 from app.connectors.core.registry.types import CustomField
 from app.connectors.sources.demo.accounts import sync_accounts
 from app.connectors.sources.demo.fixture_loader import (
+    FIRST_RUN_PERSONAS,
     FIXTURE_PATH,
     check_relation_types,
     load_fixture,
     record_web_url,
+    restricted_group,
     split_threads,
 )
 from app.connectors.sources.demo.records import (
@@ -76,7 +78,7 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
     from logging import Logger
 
     from app.config.configuration_service import ConfigurationService
@@ -109,6 +111,8 @@ async def _wait_for_members(
     grace: float = _MEMBERS_GRACE_SECONDS,
     timeout: float = _MEMBERS_WAIT_SECONDS,
     poll: float = _MEMBERS_POLL_SECONDS,
+    *,
+    expected: Collection[str] = (),
 ) -> list[str]:
     """Wait for *emails* to have accounts in the graph; report those that do not.
 
@@ -121,28 +125,35 @@ async def _wait_for_members(
     The personas are optional, though: a demo loaded from the connectors page,
     or headless without `PIPESHUB_DEMO_PERSONAS`, never creates them and is
     meant for the installer alone. So the wait gives up rather than failing the
-    sync, and gives up early while none of them have appeared.
+    sync. Which accounts may still be on their way is not read off the clock but
+    off the fixture: *expected* names the default company's personas, the ones
+    the first-run script creates one after another. Once one of them has an
+    account, the others get the full *timeout*. Everyone else (the full test
+    company's own personas, which nothing creates) gets the *grace* alone, and
+    so does every persona while no expected one has an account.
 
     *lookup* has to answer for a real account and nothing else. The sync writes
     user rows of its own for the fixture's authors, and one of those would
     otherwise answer "yes" for a persona who has no account at all.
     """
+    first_run = set(expected)
     missing = list(emails)
     loop = asyncio.get_running_loop()
     started = loop.time()
-    arrived = False
-    first_lookup = True
+    first_run_started = False
     while missing:
         still_missing = [email for email in missing if await lookup(email) is None]
-        # Accounts already there say nothing about the rest: they may be personas this
-        # instance never creates (the full test company's), not ones the outbox is writing.
-        arrived = arrived or (not first_lookup and len(still_missing) < len(missing))
-        first_lookup = False
+        first_run_started = first_run_started or any(
+            email in first_run and email not in still_missing for email in missing
+        )
         missing = still_missing
         if not missing:
             return []
         waited = loop.time() - started
-        if waited >= timeout or (not arrived and waited >= grace):
+        patience = {
+            email: timeout if first_run_started and email in first_run else grace for email in missing
+        }
+        if all(waited >= patience[email] for email in missing):
             return sorted(missing)
         logger.info("Demo connector waiting for %d account(s) to be created", len(missing))
         await asyncio.sleep(poll)
@@ -408,7 +419,9 @@ class DemoConnector(BaseConnector):
         # graph, so they already do.
         sign_in_emails = [p["email"] for p in fx["people"] if p.get("login")]
         absent = set(
-            await _wait_for_members(sign_in_emails, self._account_for, self.logger)
+            await _wait_for_members(
+                sign_in_emails, self._account_for, self.logger, expected=fx.get(FIRST_RUN_PERSONAS, ()),
+            )
         )
         if absent:
             self.logger.info(
@@ -445,11 +458,12 @@ class DemoConnector(BaseConnector):
         would leave the old copy indexed and searchable on an install that
         synced before, and opening it would fail: ``stream_record`` serves only
         fixture ids. Ids of the full test company count as known, so what it
-        synced stays while the option is off. A failed read keeps everything:
-        the next sync tries again.
+        synced stays while the option is off. A failed read, of the fixture or
+        of the store, keeps everything: the next sync tries again. A stored
+        record that names no external id is not known to be stale, so it stays.
         """
-        known_records, known_groups = await self._known_ids()
         try:
+            known_records, known_groups = await self._known_ids()
             stored_records = await self.data_entities_processor.get_nodes_by_filters(
                 CollectionNames.RECORDS.value,
                 {"connectorId": self.connector_id},
@@ -463,12 +477,14 @@ class DemoConnector(BaseConnector):
                 raise_on_error=True,
             )
         except Exception as exc:  # stale demo records are harmless until the next sync
-            self.logger.warning("Demo connector could not list what it stored, removing nothing: %s", exc)
+            self.logger.warning("Demo connector could not tell what the fixture dropped, removing nothing: %s", exc)
             return
         stale_records = [
             node.get("_key") or node.get("id")
             for node in stored_records
-            if (node.get("_key") or node.get("id")) and node.get("externalRecordId") not in known_records
+            if (node.get("_key") or node.get("id"))
+            and node.get("externalRecordId") is not None
+            and node.get("externalRecordId") not in known_records
         ]
         for start in range(0, len(stale_records), _RETIRE_BATCH):
             batch = stale_records[start:start + _RETIRE_BATCH]
@@ -584,7 +600,9 @@ class DemoConnector(BaseConnector):
             for c in fx["containers"]
             if c["system"] == "SALESFORCE"
         ]
-        await sync_accounts(self.data_store_provider, self.data_entities_processor.org_id, accounts, now)
+        await sync_accounts(
+            self.data_store_provider, self.data_entities_processor.org_id, self.connector_id, accounts, now,
+        )
         return record_groups
 
     async def _sync_records(
@@ -602,12 +620,12 @@ class DemoConnector(BaseConnector):
             c = containers[rec["container"]]
             record = with_iteration_ids(self._build_record(rec, c, people, record_groups[c["id"]], now), c["id"], sprints)
             records[rec["id"]] = record
-            batch.append((record, [_group_permission(rec.get("group") or c["group"])]))
+            batch.append((record, [_group_permission(restricted_group(rec, c) or c["group"])]))
         for tid, msgs in by_thread.items():
             c = containers[threads[tid]["container"]]
             record = self._build_thread(threads[tid], msgs, c, People(people), record_groups[c["id"]], now)
             records[tid] = record
-            batch.append((record, [_group_permission(msgs[0].get("group") or c["group"])]))
+            batch.append((record, [_group_permission(restricted_group(msgs[0], c) or c["group"])]))
         await self.data_entities_processor.on_new_records(batch)
         return records
 
@@ -639,7 +657,7 @@ class DemoConnector(BaseConnector):
 
     def _common_fields(
         self, item: Mapping[str, Any], container: Mapping[str, Any], rg: RecordGroup,
-        created: object, updated: object, now: int,
+        created: object, updated: object, now: int, *, restricted: bool = False,
     ) -> dict[str, Any]:
         external_id = item["id"]
         return {
@@ -651,6 +669,10 @@ class DemoConnector(BaseConnector):
             "record_group_id": rg.id,
             "version": 1,
             "origin": OriginTypes.CONNECTOR,
+            # A record restricted to a group of its own takes nothing from its container: the
+            # processor would otherwise hang it off the container's group too, and everyone who
+            # reads the container would read it. A resync of a record that did inherit removes the edge.
+            "inherit_permissions": not restricted,
             "connector_name": SYSTEM_TO_CONNECTOR[container["system"]],
             "connector_id": self.connector_id,
             "mime_type": _MARKDOWN,
@@ -670,14 +692,20 @@ class DemoConnector(BaseConnector):
         self, rec: Mapping[str, Any], container: Mapping[str, Any], people: Mapping[str, Mapping[str, Any]],
         rg: RecordGroup, now: int,
     ) -> Record:
-        common = self._common_fields(rec, container, rg, rec["created"], rec.get("updated"), now)
+        common = self._common_fields(
+            rec, container, rg, rec["created"], rec.get("updated"), now,
+            restricted=restricted_group(rec, container) is not None,
+        )
         return build_record(rec, container, People(people), common)
 
     def _build_thread(
         self, thread: Mapping[str, Any], msgs: list[dict], container: Mapping[str, Any], people: People,
         rg: RecordGroup, now: int,
     ) -> MessageRecord:
-        common = self._common_fields(thread, container, rg, msgs[0]["created"], msgs[-1]["created"], now)
+        common = self._common_fields(
+            thread, container, rg, msgs[0]["created"], msgs[-1]["created"], now,
+            restricted=restricted_group(msgs[0], container) is not None,
+        )
         involved = thread_slots(msgs)["involved"]
         return MessageRecord(
             record_type=RecordType.MESSAGE,

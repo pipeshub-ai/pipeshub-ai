@@ -1543,7 +1543,8 @@ class TestAdvancedEdgeOperations:
         neo4j_provider._parse_arango_id = MagicMock(  # type: ignore[method-assign]
             side_effect=[("users", "u1"), ("records", "r1")]
         )
-        neo4j_provider.client.execute_query = AsyncMock(return_value=[{"created": 1}])
+        note_read = [{"app": "a1", "added": ["TICKET:ASSIGNED_TO", "TICKET:CREATED_BY"]}]
+        neo4j_provider.client.execute_query = AsyncMock(side_effect=[note_read, [], [{"created": 1}], [{"created": 1}]])
 
         result = await neo4j_provider.batch_create_entity_relations(
             [
@@ -1565,20 +1566,22 @@ class TestAdvancedEdgeOperations:
         )
 
         assert result is True
-        # One statement per (labels, edgeType) group, then the role carriers of both records.
-        assert neo4j_provider.client.execute_query.await_count == 3
-        note = neo4j_provider.client.execute_query.await_args_list[-1]
-        assert note.args[0] == neo4j_provider._NOTE_ROLE_CARRIERS
-        assert note.kwargs["parameters"]["probes"] == [
+        # The role carriers of both records are read and added first, then one statement per (labels, edgeType) group.
+        read, add, *edges = neo4j_provider.client.execute_query.await_args_list
+        assert [c.args[0] for c in (read, add)] == [neo4j_provider._NEW_ROLE_CARRIERS, neo4j_provider._ADD_ROLE_CARRIERS]
+        assert read.kwargs["parameters"]["probes"] == [
             {"rid": "r1", "edge": "ASSIGNED_TO"}, {"rid": "r2", "edge": "CREATED_BY"},
         ]
-        assert note.kwargs["txn_id"] == "txn-er"
+        assert add.kwargs["parameters"]["notes"] == [{"app": "a1", "props": {
+            "roleCarrier:TICKET:ASSIGNED_TO": True, "roleCarrier:TICKET:CREATED_BY": True}}]
+        assert read.kwargs["txn_id"] == add.kwargs["txn_id"] == "txn-er"
+        assert len(edges) == 2 and all("MERGE (from)-[r:" in c.args[0] for c in edges)
 
     @pytest.mark.asyncio
     async def test_batch_create_entity_relations_on_its_own_notes_the_role_before_writing_the_edge(
         self, neo4j_provider: Neo4jProvider
     ) -> None:
-        neo4j_provider.client.execute_query = AsyncMock(return_value=[{"created": 1}])
+        neo4j_provider.client.execute_query = AsyncMock(side_effect=[[], [{"created": 1}]])
 
         await neo4j_provider.batch_create_entity_relations([
             {"from_id": "r1", "to_id": "u1", "from_collection": "records", "to_collection": "users",
@@ -1586,7 +1589,7 @@ class TestAdvancedEdgeOperations:
         ])
 
         first, edge = neo4j_provider.client.execute_query.await_args_list
-        assert first.args[0] == neo4j_provider._NOTE_ROLE_CARRIERS
+        assert first.args[0] == neo4j_provider._NEW_ROLE_CARRIERS
         assert first.kwargs["parameters"]["probes"] == [{"rid": "r1", "edge": "ASSIGNED_TO"}]
         assert "MERGE (from)-[r:" in edge.args[0]
 
@@ -2547,7 +2550,7 @@ class TestUserAndOrganizationLookups:
             "app-1", "AUTO_INDEX_OFF", only_statuses=["QUEUED"], visibility=RecordVisibility.LIVE
         )
         query = neo4j_provider.client.execute_query.await_args.args[0]
-        assert "(n.isDeleted IS NULL OR n.isDeleted = false)" in query
+        assert "(n.isDeleted IS NULL OR n.isDeleted = false OR NOT n.isDeleted IN [true, false])" in query
 
     @pytest.mark.asyncio
     async def test_get_documents_paginated_after_key(self, neo4j_provider: Neo4jProvider) -> None:
@@ -3518,14 +3521,14 @@ class TestVirtualAccessAndRecordLookup:
     @pytest.mark.asyncio
     async def test_get_accessible_kb_ids_excludes_hidden_by_default(self, neo4j_provider: Neo4jProvider):
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
-        await neo4j_provider._get_accessible_kb_ids("user-1")
+        await neo4j_provider._get_accessible_kb_ids("user-1", "org-1")
         params = neo4j_provider.client.execute_query.await_args.kwargs["parameters"]
         assert params["includeHidden"] is False
 
     @pytest.mark.asyncio
     async def test_get_accessible_kb_ids_includes_hidden_when_flagged(self, neo4j_provider: Neo4jProvider):
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
-        await neo4j_provider._get_accessible_kb_ids("user-1", include_hidden=True)
+        await neo4j_provider._get_accessible_kb_ids("user-1", "org-1", include_hidden=True)
         params = neo4j_provider.client.execute_query.await_args.kwargs["parameters"]
         assert params["includeHidden"] is True
 
@@ -3985,6 +3988,20 @@ class TestRecordRelationOperations:
 class TestNeo4jGetFilteredConnectorInstances:
     """Tests for Neo4jProvider.get_filtered_connector_instances."""
 
+    @pytest.fixture(autouse=True)
+    def _team_ids(self, neo4j_provider: Neo4jProvider) -> None:
+        # A member's list with no scope reads the team ids to hide limited connectors; a test that cares sets its own.
+        neo4j_provider._get_user_accessible_team_app_ids = AsyncMock(return_value=[])
+
+    @pytest.mark.asyncio
+    async def test_no_scope_hides_a_limited_team_connector_the_limit_does_not_admit(self, neo4j_provider: Neo4jProvider) -> None:
+        neo4j_provider._get_user_accessible_team_app_ids = AsyncMock(return_value=["mine"])
+        neo4j_provider.client.execute_query = AsyncMock(side_effect=[[{"total": 1}], [{"doc": {"id": "mine"}}]])
+        await neo4j_provider.get_filtered_connector_instances(collection="App", edge_collection="orgAppRelation", org_id="org1", user_id="u1")
+        call = neo4j_provider.client.execute_query.await_args_list[0]
+        assert "(doc.scope <> $team_scope OR doc.accessLimit IS NULL OR doc.id IN $accessible_team_ids)" in call.args[0]
+        assert call.kwargs["parameters"]["accessible_team_ids"] == ["mine"]
+
     @pytest.mark.asyncio
     async def test_basic_no_filters_returns_two_tuple(self, neo4j_provider: Neo4jProvider):
         """Returns (list[dict], int) — 2-tuple, not 3."""
@@ -4053,7 +4070,7 @@ class TestNeo4jGetFilteredConnectorInstances:
         )
         assert total == 2
         assert len(docs) == 2
-        neo4j_provider._get_user_accessible_team_app_ids.assert_awaited_once_with("user1", None)
+        neo4j_provider._get_user_accessible_team_app_ids.assert_awaited_once_with("user1", "org1", None)
 
     @pytest.mark.asyncio
     async def test_team_scope_non_admin_empty_ids_logs_warning(self, neo4j_provider: Neo4jProvider):
@@ -4275,7 +4292,7 @@ class TestNeo4jGetUserAccessibleTeamAppIds:
         neo4j_provider.client.execute_query = AsyncMock(
             return_value=[{"app_id": "app1"}, {"app_id": "app2"}]
         )
-        result = await neo4j_provider._get_user_accessible_team_app_ids("user1")
+        result = await neo4j_provider._get_user_accessible_team_app_ids("user1", "org1")
         assert result == ["app1", "app2"]
         neo4j_provider.client.execute_query.assert_awaited_once()
 
@@ -4283,14 +4300,14 @@ class TestNeo4jGetUserAccessibleTeamAppIds:
     async def test_returns_empty_list_when_user_has_no_team_edges(self, neo4j_provider: Neo4jProvider):
         """User exists but has no team app edges — returns []."""
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
-        result = await neo4j_provider._get_user_accessible_team_app_ids("user_no_edges")
+        result = await neo4j_provider._get_user_accessible_team_app_ids("user_no_edges", "org1")
         assert result == []
 
     @pytest.mark.asyncio
     async def test_returns_empty_when_query_returns_none(self, neo4j_provider: Neo4jProvider):
         """Falsy query result (None) treated as empty list."""
         neo4j_provider.client.execute_query = AsyncMock(return_value=None)
-        result = await neo4j_provider._get_user_accessible_team_app_ids("user1")
+        result = await neo4j_provider._get_user_accessible_team_app_ids("user1", "org1")
         assert result == []
 
     @pytest.mark.asyncio
@@ -4300,7 +4317,7 @@ class TestNeo4jGetUserAccessibleTeamAppIds:
             side_effect=RuntimeError("Connection refused")
         )
         with pytest.raises(RuntimeError, match="Connection refused"):
-            await neo4j_provider._get_user_accessible_team_app_ids("user1")
+            await neo4j_provider._get_user_accessible_team_app_ids("user1", "org1")
 
     @pytest.mark.asyncio
     async def test_with_transaction_parameter(self, neo4j_provider: Neo4jProvider):
@@ -4308,7 +4325,7 @@ class TestNeo4jGetUserAccessibleTeamAppIds:
         neo4j_provider.client.execute_query = AsyncMock(
             return_value=[{"app_id": "app-txn"}]
         )
-        result = await neo4j_provider._get_user_accessible_team_app_ids("user1", "txn-123")
+        result = await neo4j_provider._get_user_accessible_team_app_ids("user1", "org1", "txn-123")
         assert result == ["app-txn"]
         _, kwargs = neo4j_provider.client.execute_query.call_args
         assert kwargs.get("txn_id") == "txn-123"
@@ -4317,7 +4334,7 @@ class TestNeo4jGetUserAccessibleTeamAppIds:
     async def test_query_uses_userId_not_id(self, neo4j_provider: Neo4jProvider):
         """Cypher must look up the user by userId (MongoDB ID), not by id (graph key)."""
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
-        await neo4j_provider._get_user_accessible_team_app_ids("mongo-user-123")
+        await neo4j_provider._get_user_accessible_team_app_ids("mongo-user-123", "org1")
         call_args = neo4j_provider.client.execute_query.call_args
         query = call_args[0][0] if call_args[0] else call_args.args[0]
         assert "userId" in query, "query must match on user.userId, not user.id"
@@ -6207,7 +6224,7 @@ class TestValidateFolderInKb:
     @pytest.mark.parametrize(
         ("call", "clause"),
         [
-            ({}, "(folder.isDeleted IS NULL OR folder.isDeleted = false)"),
+            ({}, "(folder.isDeleted IS NULL OR folder.isDeleted = false OR NOT folder.isDeleted IN [true, false])"),
             ({"visibility": RecordVisibility.DELETED}, "folder.isDeleted = true"),
         ],
         ids=["live-by-default", "in-the-trash"],
@@ -6265,7 +6282,7 @@ class TestRecordMoveIsOneStatement:
             # Its write lock before its trash state is read, so a trash still being written is waited for.
             "SET parent.moveLock = true",
             "REMOVE parent.moveLock",
-            "WHERE (parent.isDeleted IS NULL OR parent.isDeleted = false)",
+            "WHERE (parent.isDeleted IS NULL OR parent.isDeleted = false OR NOT parent.isDeleted IN [true, false])",
             "trashedExternalRecordId: holder.externalRecordId",
             "MERGE (n:Record {id: rest.id})",
             "MERGE (n)-[e:IS_OF_TYPE]->(t)",

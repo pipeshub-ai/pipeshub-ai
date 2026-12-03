@@ -239,6 +239,7 @@
       "auth": "{{tool}} 拒绝了该连接的凭据。请让你的管理员检查该连接。",
       "notFound": "{{tool}} 找不到智能体请求的内容。",
       "invalidCall": "智能体调用 {{tool}} 的方式不正确，它可以重试。",
+      "recovered": "智能体调用 {{tool}} 的方式不正确，随后重新调用并成功。",
       "failed": "{{tool}} 失败。",
       "nothingSent": "未发送任何内容。"
     },
@@ -431,6 +432,7 @@
       "enterPipeshub": "进入 Pipeshub",
       "finishing": "正在完成…",
       "finishFailed": "无法完成设置。请检查网络连接后重试。",
+      "finishFailedTitle": "无法完成设置",
       "saveLlmFirst": "请先保存 AI 模型步骤以继续"
     },
     "save": "保存",
@@ -516,6 +518,7 @@
     "emptyShared": "暂无与你共享的内容",
     "emptySharedHint": "队友与你共享的产物会显示在这里。",
     "notAvailable": "该产物已不可用",
+    "openFailed": "无法打开此工件",
     "deleteTitle": "删除产物？",
     "deleteConfirmMessage": "\"{{name}}\"及其所有版本将被永久删除。显示它的聊天会将其标记为不再可用。",
     "deleteSuccess": "已删除\"{{name}}\"",
@@ -787,6 +790,7 @@
       "body": "页面的这一部分无法显示。请重试，或返回聊天。",
       "retry": "重试",
       "goToChat": "前往聊天",
+      "reference": "参考编号：{{digest}}",
       "notFoundTitle": "页面未找到",
       "notFoundBody": "此页面不存在或已移动。"
     },
@@ -988,7 +992,8 @@
     "selectionActionsNotice": "优先索引",
     "selectionActionsNoticeEnterprise": "选择先为哪些已选项目建立索引属于企业版。",
     "uploadExtrasNotice": "优先索引这些文件",
-    "uploadExtrasNoticeEnterprise": "选择先为哪些上传文件建立索引属于企业版。"
+    "uploadExtrasNoticeEnterprise": "选择先为哪些上传文件建立索引属于企业版。",
+    "replaceFileWrongType": "请选择一个 .{{extension}} 文件来替换此文件。"
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -1010,6 +1015,37 @@
     "record": "记录"
   },
   "chat": {
+    "promptLibrary": {
+      "title": "提示词库",
+      "newTitle": "新建提示词",
+      "editTitle": "编辑提示词",
+      "mine": "我的提示词",
+      "org": "组织提示词",
+      "new": "新建提示词",
+      "saveDraft": "保存当前文本",
+      "search": "搜索提示词",
+      "nameLabel": "标题",
+      "textLabel": "提示词",
+      "save": "保存",
+      "cancel": "取消",
+      "close": "关闭",
+      "edit": "编辑",
+      "delete": "删除",
+      "publish": "发布",
+      "unpublish": "取消发布",
+      "published": "已发布",
+      "insert": "使用提示词：{{title}}",
+      "confirmDelete": "要永久删除此提示词吗？",
+      "confirmPublish": "组织内的所有人都能看到这段文本。请确认其中不含任何机密信息。",
+      "confirmUnpublish": "要将此提示词重新设为私有吗？",
+      "confirmUnpublishOthers": "此提示词将归还给创建者，您将无法再看到它。",
+      "emptyMine": "您还没有保存任何提示词。",
+      "emptyOrg": "尚未发布任何提示词。",
+      "noMatches": "没有匹配的提示词。",
+      "loadFailed": "无法加载提示词。",
+      "retry": "重试",
+      "loadMore": "加载更多"
+    },
     "answerReady": {
       "title": "回答已就绪",
       "open": "打开聊天",
@@ -1032,11 +1068,18 @@
     "askAnything": "随便问点什么…",
     "askOrSearchWorkspace": "在 {{workspace}} 中提问或搜索任何内容…",
     "askAboutPaste": "就粘贴的内容提问…",
+    "hints": {
+      "sources": "输入 @ 搜索集合或应用",
+      "commands": "输入 / 查看命令"
+    },
     "sendMessage": "发送消息",
     "quick": "快速",
     "listening": "正在聆听…",
     "voiceInputNotSupported": "此浏览器不支持语音输入",
     "voiceError": "无法访问麦克风",
+    "voiceTranscriptionFailed": "无法将您的语音转换为文字。请重试。",
+    "voiceTooLong": "录音太长，无法转写。请录制更短的消息。",
+    "voiceFailed": "语音输入因错误而停止。请重试。",
     "noModelsAvailable": "尚未配置任何 AI 模型",
     "modelUnavailableGroup": "不可用：您的组织只允许部分组使用此模型",
     "failedToLoadModels": "加载 AI 模型失败",
@@ -1045,6 +1088,8 @@
     "connectorsCollectionsTitle": "连接器与收藏集",
     "connectorsTooltip": "连接器与收藏集",
     "connectorsDefaultScopeHint": "默认会搜索所有连接器和收藏集。如需缩小范围，请在下方选择特定项目。",
+    "actionsDefaultScopeHint": "默认可以使用所有已连接的操作。如需缩小范围，请在下方选择特定项目。",
+    "mcpDefaultScopeHint": "默认可以使用所有已连接的 MCP 服务器。如需缩小范围，请在下方选择特定项目。",
     "agentResourcesTooltip": "连接器、收藏集与操作",
     "agentResources": {
       "sheetTitle": "连接器、收藏集与操作",
@@ -1465,7 +1510,8 @@
         "instructionsPlaceholder": "助手在此项目中应始终遵循的指令（可选）",
         "create": "创建项目",
         "creating": "创建中…",
-        "nameRequired": "名称为必填项"
+        "nameRequired": "名称为必填项",
+        "createFailed": "无法创建项目。请重试。"
       },
       "workspace": {
         "failedToLoad": "加载此项目失败",
@@ -1483,6 +1529,7 @@
         "uploading": "上传中…",
         "noFiles": "暂无文件",
         "removeFile": "移除文件",
+        "removeFileFailed": "无法移除该文件",
         "connectorsTitle": "连接器",
         "connectorsSubtitle": "此项目中的对话仅搜索这些连接器。",
         "noConnectorsAvailable": "暂无可添加的连接器。",
@@ -1576,7 +1623,7 @@
         "failed": "删除项目失败",
         "filesDeleted": "上传到项目的文件将被永久删除。",
         "membersLoseAccess": "所有共享对象都将失去访问权限。",
-        "chatsKept": "对话会保留，但不再属于任何项目。"
+        "chatsDeleted": "项目中所有人的对话也会被删除。"
       },
       "roles": {
         "owner": "拥有者",
@@ -1706,7 +1753,8 @@
       "closePreview": "关闭",
       "loadingPreview": "加载中…",
       "pasteMeta_other": "{{count}} 行 · {{chars}} 个字符",
-      "pasteChipLabel": "{{label}}，{{meta}}。打开阅读。"
+      "pasteChipLabel": "{{label}}，{{meta}}。打开阅读。",
+      "notUsedInSearch": "搜索不使用附件，因此未包含您的文件。"
     },
     "voiceSttNotConfigured": "请在 AI 模型设置中配置语音转文字（STT）模型，以启用语音输入。",
     "voiceSttLoading": "正在检查语音功能…",
@@ -2229,7 +2277,19 @@
       "startedBy": "由以下计划启动",
       "startedByUnnamed": "由一个计划启动",
       "manage": "管理计划"
-    }
+    },
+    "quickFilters": {
+      "tab": "快速筛选",
+      "title": "快速筛选",
+      "description": "将一组来源、操作和 MCP 工具保存为一个名称，在任何对话中使用，并与他人和团队共享。"
+    },
+    "selectedTools": {
+      "chip": "{{name}} · {{count}}",
+      "show": "查看从 {{name}} 选择的工具",
+      "remove": "移除从 {{name}} 选择的工具",
+      "unknown": "工具"
+    },
+    "copyFailed": "无法复制。请选中文本后手动复制。"
   },
   "workspaceMenu": {
     "appearance": "外观",
@@ -2284,6 +2344,8 @@
         "removeUserThisOrg": "此组织",
         "removeUserErases": "此人的私人聊天、上传的文件、工作区、代码沙盒和引擎登录将被清除，且无法撤销。",
         "removeUserSharedChats": "此人与他人共享的聊天不会被清除，而是转给一位管理员，共享对象仍可保留。",
+        "removeUserDeleteData": "同时删除其数据",
+        "removeUserDeleteDataHint": "仅该用户可访问的知识库、智能体、模板、技能和项目将在账户被彻底清除时删除，而不是转给你。与他人共享的内容仍会转给管理员。",
         "removeButton": "移除",
         "cancelButton": "取消",
         "removeSuccess": "用户已成功移除",
@@ -2423,7 +2485,8 @@
         "resendSuccess_other": "已向 {{count}} 位用户重新发送邀请",
         "resendPartialError_other": "向 {{count}} 位用户重新发送邀请失败",
         "cancelSuccess_other": "已取消 {{count}} 个邀请",
-        "cancelPartialError_other": "取消 {{count}} 个邀请失败"
+        "cancelPartialError_other": "取消 {{count}} 个邀请失败",
+        "andMore_other": "等另外 {{count}} 人"
       },
       "inviteDisabledSmtp": "尚未配置 SMTP。邀请用户前请先设置邮件。",
       "bulkLabel": "用户"
@@ -2745,6 +2808,8 @@
         "addUsersLabel": "添加成员",
         "addUsersPlaceholder": "搜索或选择要添加到此团队的用户",
         "remove": "移除",
+        "removeAria": "移除 {{name}}",
+        "undoRemoveAria": "撤销移除 {{name}}",
         "undo": "撤销",
         "saveSuccess": "团队已更新！",
         "saveSuccessDescription": "对“{{name}}”的更改已成功保存",
@@ -3471,7 +3536,9 @@
         "openPersonalActionsCta": "打开我的操作"
       },
       "errors": {
-        "instanceNameRequired": "请输入实例名称。"
+        "instanceNameRequired": "请输入实例名称。",
+        "schemaLoadFailed": "无法加载 {{name}} 的设置字段。请关闭后重试。",
+        "savedSettingsLoadFailed": "无法加载此操作已保存的设置。请关闭后重试。"
       },
       "validation": {
         "fieldRequired": "{{field}} 为必填项",
@@ -3532,7 +3599,10 @@
       "assistantChat": "助手聊天",
       "agents": "智能体",
       "showMore": "显示更多",
-      "moreAgents": "更多智能体"
+      "moreAgents": "更多智能体",
+      "loadListError": "无法加载已归档的聊天。",
+      "loadConversationError": "无法加载此聊天。",
+      "searchError": "无法搜索已归档的聊天。"
     },
     "general": {
       "subtitle": "您公司的基本信息",
@@ -3743,8 +3813,7 @@
       "loadError": "无法加载 MCP 访问设置。请重新加载页面后重试。",
       "toasts": {
         "saveSuccess": "MCP 访问设置已保存",
-        "saveError": "无法保存 MCP 访问设置",
-        "saveErrorDescription": "请检查网络连接后重试。"
+        "saveError": "无法保存 MCP 访问设置"
       },
       "status": {
         "on": "已开启 · 提供 {{offered}}/{{total}} 个工具",
@@ -3803,7 +3872,6 @@
         "saveSuccess": "文件上传限制已保存",
         "saveSuccessDescription": "您以后可以随时更改此限制",
         "saveError": "更新实验室设置失败",
-        "saveErrorDescription": "发生了一些问题",
         "discardSuccess": "已放弃编辑",
         "discardSuccessDescription": "您的更改已被还原"
       },
@@ -3851,7 +3919,8 @@
       "conflict": {
         "message": "在您编辑期间，其他人更改了 Labs。页面现在显示他们保存的内容，并保留了您未保存的更改。请检查后再次保存。",
         "badge": "已被他人更改"
-      }
+      },
+      "loadError": "无法加载 Labs 设置。请重试。"
     },
     "authentication": {
       "loading": "正在加载身份验证设置…",
@@ -3948,6 +4017,7 @@
         "syncStartedLongDescription": "此过程可能需要几分钟。完成后会通知您。",
         "syncError": "启动同步失败",
         "refreshInstancesError": "刷新连接器实例失败",
+        "connectorListsName": "连接器列表",
         "configLoadError": "加载连接器配置失败",
         "createError": "创建连接器失败",
         "createSuccess": "连接器实例“{{name}}”创建成功",
@@ -3959,7 +4029,11 @@
         "syncTurnedOn": "{{name}} 的同步已开启",
         "syncTurnedOff": "{{name}} 的同步已关闭",
         "syncToggleFailed": "无法更改 {{name}} 的同步",
-        "syncToggleFailedDescription": "请重试。如果仍然失败，请检查连接器的设置。"
+        "syncToggleFailedDescription": "请重试。如果仍然失败，请检查连接器的设置。",
+        "fullSyncError": "启动完整同步失败",
+        "stopSyncError": "停止同步失败",
+        "reindexFailedError": "重新索引失败的记录时出错",
+        "manualIndexError": "启动手动索引失败"
       },
       "tabs": {
         "authenticate": "认证实例",
@@ -4098,7 +4172,8 @@
         "oauthAppNameHelperPersonal": "只有你可以查看和使用此 OAuth 应用。你可以在同类型的其他连接器中再次选择它。",
         "oauthAppYours": "{{name}} · 我的",
         "oauthAppNameRequired": "请为新的 OAuth 应用输入名称。",
-        "oauthAppChangeReauthWarning": "更改 OAuth 应用或其凭证后，您需要重新认证连接器。"
+        "oauthAppChangeReauthWarning": "更改 OAuth 应用或其凭证后，您需要重新认证连接器。",
+        "oauthAppsLoadError": "无法加载此连接器的 OAuth 应用。"
       },
       "docSection": {
         "title": "设置文档",
@@ -4577,7 +4652,7 @@
       },
       "teamVisibilityDialog": {
         "title": "组织中的所有人都将看到这些数据",
-        "noPermissions": "在社区版中，{{name}} 连接器不会应用权限。团队连接器同步的所有内容，组织中的所有人都可以搜索。",
+        "noPermissions": "{{name}} 连接器不会应用权限。团队连接器同步的所有内容，组织中的所有人都可以搜索。",
         "usePersonal": "如果这些数据只供你自己使用，请改为设置个人连接器。团队连接器只用于整个组织都可以读取的数据。",
         "teamOnly": "{{name}} 仅可作为团队连接器使用。请只连接整个组织都可以读取的数据，并为其提供无法读取其他内容的凭据。",
         "cancel": "取消",
@@ -4592,8 +4667,12 @@
         "personPlaceholder": "选择人员",
         "peopleLoading": "正在加载人员...",
         "peopleFailed": "无法加载人员列表。",
-        "recordLabel": "记录 ID",
-        "recordHint": "打开记录并复制其 ID。",
+        "recordLabel": "记录",
+        "recordHint": "按名称搜索，或粘贴记录 ID。搜索只显示您可以打开的记录。",
+        "recordSearching": "正在搜索...",
+        "recordSearchFailed": "搜索失败。您仍可以粘贴记录 ID。",
+        "recordNoMatches": "没有您可以打开的匹配记录。您仍可以粘贴记录 ID。",
+        "recordMatches": "匹配的记录",
         "check": "检查",
         "checking": "正在检查...",
         "close": "关闭",
@@ -5195,8 +5274,7 @@
         "deletedDescription": "{{name}} 已被移除。",
         "deleteError": "删除机器人失败",
         "updateError": "更新机器人失败",
-        "createError": "创建机器人失败",
-        "credentialsError": "请检查您的凭据后重试。"
+        "createError": "创建机器人失败"
       },
       "configPanel": {
         "title": "机器人配置",
@@ -5299,6 +5377,7 @@
         "toggleError": "更新技能可用性失败",
         "deleted": "技能“{{name}}”已删除",
         "deleteError": "删除技能失败",
+        "deleteInUse": "它已分配给：{{names}}。再次删除即可取消这些分配，或改为将其弃用。",
         "imported": "技能“{{name}}”已导入",
         "importError": "导入技能失败",
         "resourceAdded": "资源已添加",
@@ -5567,8 +5646,7 @@
         "saved": "提示词已保存",
         "savedDescription": "系统提示词已更新",
         "discarded": "已放弃更改",
-        "discardedDescription": "您的编辑已被还原",
-        "saveErrorDescription": "保存提示词失败"
+        "discardedDescription": "您的编辑已被还原"
       },
       "heading": "自定义系统提示词",
       "systemPrompt": "系统提示词",
@@ -5616,7 +5694,11 @@
         "saved": "网络搜索设置已保存",
         "savedDescription": "您的更改已成功应用。",
         "oneProviderOnly": "同一时间只能启用一个网络搜索提供商",
-        "settingError": "更新设置失败"
+        "settingError": "更新设置失败",
+        "setDefaultError": "设置默认提供商失败",
+        "deleteError": "删除提供商失败",
+        "saveProviderError": "无法保存提供商。",
+        "configureFirst": "请先配置 {{provider}}"
       },
       "disabledReasons": {
         "notConfigured": "请先配置此提供商，然后再启用。",
@@ -5647,7 +5729,8 @@
       "notSetUp": {
         "title": "网络搜索尚未设置。",
         "description": "请在下方选择一个提供商来开启。在此之前，组织中的任何人都无法在聊天中搜索网络。"
-      }
+      },
+      "loadError": "无法加载网页搜索设置。"
     },
     "profile": {
       "subtitle": "在此管理您的所有个人资料信息",
@@ -5700,7 +5783,9 @@
         "validate": "验证",
         "validSuccess": "{{email}} 有效。请继续以接收验证链接。",
         "sending": "正在发送…",
-        "sendVerification": "发送验证链接"
+        "sendVerification": "发送验证链接",
+        "mailFailed": "无法将验证链接发送到 {{email}}。请几分钟后重试。",
+        "sendError": "无法发送验证链接。请重试。"
       },
       "changePassword": {
         "title": "更改密码",
@@ -6474,6 +6559,7 @@
     "agentCreated": "智能体已创建",
     "dismiss": "关闭",
     "saveFailed": "保存失败",
+    "resourcesLoadFailed": "无法加载构建器的模型、技能和工具。",
     "deleteAgentFailed": "删除智能体失败",
     "svcAcctEnableFailed": "启用服务智能体模式失败。",
     "svcAcctNameRequired": "启用服务智能体模式前，请先输入智能体名称。",
@@ -7530,6 +7616,37 @@
     },
     "appLimited_other": "{{appName}} 只能查看其创建者选择的 {{count}} 个项目，且仅限您可见的部分。"
   },
+  "apiError": {
+    "cancelled": "请求已取消。",
+    "timedOut": "请求超时。请重试。",
+    "network": "网络错误。请检查网络连接。",
+    "sessionExpired": "会话已过期。请重新登录。",
+    "forbidden": "你没有执行此操作的权限。",
+    "notFound": "未找到请求的资源。",
+    "invalidRequest": "无效请求。请检查你的输入。",
+    "uploadTooLarge": "上传内容过大。请尝试更小的文件或减少文件数量。",
+    "conflict": "发生冲突。请重试。",
+    "busy": "PipesHub 当前繁忙。请几秒后重试。",
+    "busyIn_other": "PipesHub 当前繁忙。请在 {{count}} 秒后重试。",
+    "serverError": "服务器错误。请稍后重试。",
+    "unexpected": "发生意外错误。",
+    "paymentRequired": "需要更改你的套餐或账单设置。请联系工作区管理员。",
+    "gone": "此内容已不再可用。",
+    "preconditionFailed": "自你打开后它已被更改。请刷新后重试。",
+    "unsupportedMediaType": "不支持此类型的文件或内容。",
+    "notImplemented": "服务器暂不支持此操作。",
+    "uploadFailed": "上传未成功。请重试；如果仍然失败，请联系你的管理员。",
+    "stream": {
+      "sessionExpired": "你的会话已过期。请重新登录以继续。",
+      "forbidden": "你无权访问此内容。如有需要，请联系工作区管理员。",
+      "offline": "无法连接到 PipesHub。请检查你的网络连接，然后重试。",
+      "interrupted": "在此操作完成前，与 PipesHub 的连接已断开。请重试。",
+      "unavailable": "PipesHub 目前遇到问题。请一分钟后重试。",
+      "chatInterrupted": "回答在完成前被中断。请点击“重新生成”或重新发送你的消息。",
+      "chatUnavailable": "PipesHub 目前无法回答。请一分钟后重试。",
+      "uploadStalled": "在此次上传完成前，PipesHub 停止了响应。请重新上传这些文件。"
+    }
+  },
   "errorToast": {
     "reconnecting": "正在重新连接…",
     "reconnectingDescription": "暂时无法检查您的会话。您仍保持登录状态。我们会在几分钟内重试，之后会在您返回或重新连接时再次尝试。",
@@ -7552,7 +7669,8 @@
     "serverErrorDescription": "服务器未能完成此操作。请稍后重试。如果问题持续出现，请联系你的工作区管理员。",
     "timedOutDescription": "服务器响应时间过长。请重试。",
     "somethingWentWrongDescription": "操作未成功。请重试。如果问题持续出现，请联系你的工作区管理员。",
-    "serverBusyDescription": "请稍等片刻，然后重试。"
+    "serverBusyDescription": "请稍等片刻，然后重试。",
+    "withReference": "{{message}} 参考编号：{{requestId}}"
   },
   "loading": {
     "default": "加载中…",
@@ -7625,11 +7743,31 @@
     "alreadyRemoved": "已移除",
     "alreadyRemovedDescription": "{{name}} 此前已失去访问权限",
     "removeConfirmTitle": "移除访问权限？",
-    "removeConfirmDescription": "{{name}} 将立即失去访问权限。您之后可以再次共享。",
+    "removeConfirmDescription": "确定要移除 {{name}} 对{{target}}的访问权限吗？您之后可以再次与其共享。",
+    "removeConfirmTeamDescription": "确定要移除 {{name}} 对{{target}}的访问权限吗？只有您直接共享过的成员才会保留访问权限。您之后可以再次与该团队共享。",
+    "removeTargetNamed": "“{{entityName}}”",
+    "removeTarget": {
+      "collection": "此集合",
+      "conversation": "此聊天",
+      "search": "此搜索",
+      "connector": "此连接器",
+      "agent": "此智能体",
+      "project": "此项目",
+      "artifact": "此工件",
+      "default": "此项"
+    },
+    "removeConfirmCurrentAccess": "当前权限：{{role}}",
+    "checking": "正在检查访问权限…",
+    "checkOk": "可以共享",
+    "checkBlocked": "无法共享",
+    "checkWarning": "可以共享，共享前请确认",
+    "checkFailed": "无法检查访问权限，请重试。",
     "removeSelection": "移除 {{name}}",
     "roleOf": "{{role}}，{{name}}",
     "peopleCanSee_other": "{{count}} 人可以查看此聊天",
-    "loadingPeople": "正在加载人员…"
+    "loadingPeople": "正在加载人员…",
+    "membersLoadFailed": "无法加载有权访问的人员。",
+    "membersRetry": "重试"
   },
   "demoData": {
     "badge": {
@@ -7690,14 +7828,14 @@
       },
       "people": {
         "title": "人员",
-        "description": "示例员工。他们的名字作为记录作者出现；其中只有两人可以登录。",
+        "description": "示例员工。他们的名字作为记录作者出现；其中只有部分人可以登录。",
         "canSignIn": "可以登录"
       },
       "restricted": {
         "title": "谁能看到什么",
         "description": "添加 Demo 连接器的人可以读取其中的大部分内容，每个示例账号可以读取其团队能看到的内容。你组织中的其他人无法读取任何内容；在你的回答中显示演示并不会授予访问权限。以下每条记录只有其群组成员才能读取，因此同一个问题会因提问者不同而得到不同的回答。",
         "readers": "可以打开：{{names}}",
-        "noReaders": "两个示例账号都无法打开这些记录。"
+        "noReaders": "所有示例账号都无法打开这些记录。"
       },
       "questions": {
         "title": "试着问问"
@@ -7994,6 +8132,7 @@
       "tryAgain": "重试",
       "offering": "安装类型：{{offering}}",
       "rulesVersion": "规则 {{version}}",
+      "reference": "参考编号：{{id}}",
       "conflict": "你打开后有人保存了此内容。请重新加载以查看其更改。"
     },
     "my": {
@@ -8137,7 +8276,14 @@
           "models": "你的组织的 AI 模型都不能用于：{{engines}}。",
           "labs": "Labs 中的 Agent harness 已关闭。"
         },
-        "unknown": "暂时无法检查。这不是失败；点击重新检查再试一次。",
+        "unknown": "暂时无法检查。点击重新检查再试一次。",
+        "reason": {
+          "code_execution_off": "此服务器已关闭代码执行，因此编程引擎没有沙箱。请按下方的解决方法开启，或联系服务器管理员。",
+          "no_sandbox_broker": "此服务器不通过沙箱 broker 运行代码，而编程引擎需要它。",
+          "needs_engine_sandbox": "需要先有引擎沙箱。",
+          "broker_unreachable": "无法连接沙箱 broker。点击重新检查再试一次。如果此服务器从未设置过编程引擎，由服务器管理员通过 ./install.sh --enable-engines 开启。",
+          "broker_unreachable_short": "无法连接沙箱 broker。点击重新检查再试一次。"
+        },
         "copyCommand": "复制命令",
         "copied": "命令已复制",
         "copyFailed": "无法复制命令。请选中后自行复制。",
@@ -8655,6 +8801,7 @@
       "running": "运行中",
       "completed": "完成",
       "failed": "失败",
+      "retried": "已重试",
       "awaiting": "等待批准",
       "denied": "已拒绝",
       "blocked": "已阻止",
@@ -10515,5 +10662,168 @@
     "deniedTitle": "未关联任何内容",
     "deniedLine": "链接已取消。你可以关闭此页面。",
     "otherOrg": "此链接属于另一个组织。请登录发送此链接的 Slack 机器人所属组织的 PipesHub 账户。"
+  },
+  "dataExplorer": {
+    "title": "数据浏览器",
+    "readOnly": "只读",
+    "clear": "清空视图",
+    "dismiss": "关闭",
+    "gate": {
+      "offTitle": "数据浏览器已关闭",
+      "offBody": "服务器运维人员可以通过 DATA_EXPLORER_ENABLED 开启它。开启后，组织管理员可以查看本组织存储的数据。",
+      "adminTitle": "仅限管理员",
+      "adminBody": "数据浏览器会显示组织存储的所有记录，因此只有组织管理员可以打开。"
+    },
+    "session": {
+      "subtitle": "查看组织存储的图：集合、节点以及它们之间的边。",
+      "expired": "浏览器会话已结束。请开始新的会话继续查看。",
+      "refused": "服务器未接受浏览器会话。请开始新的会话。",
+      "ended": "你已结束浏览器会话。",
+      "reasonLabel": "查看原因",
+      "lengthLabel": "会话时长",
+      "minutes": "{{n}} 分钟",
+      "start": "开始会话",
+      "startFailed": "无法开始会话，请重试。",
+      "notice": "每个会话和每次读取都会连同你的姓名和所选原因写入审计日志。机密信息会被遮盖，这里无法修改任何数据。",
+      "timerHint": "本次浏览器会话的剩余时间",
+      "end": "结束会话"
+    },
+    "reasons": {
+      "debugging": "调试",
+      "debuggingHint": "产品中有异常",
+      "incident": "事故",
+      "incidentHint": "正在处理的中断或数据问题",
+      "support": "支持",
+      "supportHint": "回答组织成员的问题",
+      "development": "开发",
+      "developmentHint": "开发或测试功能"
+    },
+    "sidebar": {
+      "title": "集合",
+      "refresh": "刷新数量",
+      "filter": "筛选集合",
+      "nodes": "节点集合",
+      "edges": "边集合",
+      "none": "无",
+      "openHint": "加载 {{name}} 的样本"
+    },
+    "query": {
+      "collection": "集合",
+      "field": "字段",
+      "op": "比较",
+      "ops": {
+        "eq": "等于",
+        "prefix": "开头为",
+        "contains": "包含"
+      },
+      "value": "值（留空则加载样本）",
+      "search": "搜索",
+      "sample": "加载样本",
+      "history": "最近搜索",
+      "loadMore": "加载更多",
+      "filterToggle": "字段筛选",
+      "fieldsDeclared": "字段",
+      "fieldsSeen": "已加载节点中出现的字段",
+      "fieldOther": "其他字段…",
+      "pickField": "从列表中选择"
+    },
+    "views": {
+      "graph": "图",
+      "table": "表格",
+      "raw": "原始"
+    },
+    "errors": {
+      "session": "浏览器会话已结束。",
+      "refused": "你已无权访问数据浏览器。",
+      "off": "此服务器已关闭数据浏览器。",
+      "notFound": "此集合中没有该 id 的节点。",
+      "tooSlow": "读取耗时过长。请用筛选条件缩小范围。",
+      "rateLimited": "一分钟内读取次数过多。请稍后重试。",
+      "unavailable": "存储没有响应。没有任何更改，请重试。",
+      "invalid": "请求无效。请清空视图后重新搜索。",
+      "full": "视图已达到可绘制的节点上限（50,000）。请隐藏部分节点或清空视图后再加载。"
+    },
+    "inspector": {
+      "empty": "点击节点查看其属性，双击节点加载其相邻节点。",
+      "group": "分组",
+      "missing": "不存在",
+      "close": "关闭",
+      "groupBody": "已绘制 {{edge}} 的 {{total}} 个相邻节点中的 {{loaded}} 个。可逐页加载。",
+      "loadMore": "加载下一页",
+      "expandAll": "全部展开",
+      "focus": "聚焦",
+      "hide": "隐藏",
+      "edges": "边",
+      "noEdges": "此节点没有边。",
+      "out": "出边",
+      "in": "入边",
+      "expand": "展开",
+      "properties": "属性",
+      "noProps": "没有存储的属性。",
+      "copied": "已复制",
+      "copyId": "复制 id",
+      "redacted": "已隐藏",
+      "pending": "尚未绘制",
+      "pendingCount": "已加载 {{loaded}} / {{total}}",
+      "edgeBadge": "关系",
+      "from": "起点",
+      "to": "终点"
+    },
+    "table": {
+      "collection": "集合",
+      "label": "标签",
+      "key": "键",
+      "edge": "边",
+      "from": "起点",
+      "to": "终点",
+      "nodes": "节点",
+      "edges": "边",
+      "rows": "{{n}} 行",
+      "empty": "视图中还没有内容。"
+    },
+    "raw": {
+      "empty": "还没有响应。",
+      "cut": "另有 {{n}} 个字符未显示",
+      "copy": "复制 JSON"
+    },
+    "canvas": {
+      "label": "包含 {{nodes}} 个节点和 {{edges}} 条边的图",
+      "emptyTitle": "从一个集合开始",
+      "emptyBody": "在左侧选择一个集合，或按字段搜索节点。双击节点即可展开。",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "fit": "适应屏幕",
+      "relayout": "重新布局",
+      "counts": "{{nodes}} 个节点 · {{edges}} 条边",
+      "large": "大型视图",
+      "largeHint": "移动大型图时会隐藏边和标签，以保持流畅。",
+      "keys": {
+        "title": "快捷键",
+        "expand": "展开",
+        "hide": "隐藏",
+        "fit": "适应屏幕",
+        "clear": "取消选择",
+        "find": "在视图中查找",
+        "panels": "隐藏或显示侧边栏"
+      },
+      "noWebglTitle": "此浏览器无法绘制图",
+      "noWebglBody": "流畅绘制大型图需要 WebGL 2，而此浏览器或设备不支持（没有图形加速）。其他功能均可使用：表格会显示相同的节点和边。",
+      "openTable": "打开表格",
+      "inView": "视图中的边：{{n}}"
+    },
+    "find": {
+      "placeholder": "在视图中查找",
+      "count": "第 {{at}} 个，共 {{total}} 个",
+      "none": "无匹配",
+      "previous": "上一个匹配",
+      "next": "下一个匹配",
+      "clear": "清除"
+    },
+    "panels": {
+      "hideCollections": "隐藏集合",
+      "showCollections": "显示集合",
+      "hideDetails": "隐藏详情",
+      "showDetails": "显示详情"
+    }
   }
 }

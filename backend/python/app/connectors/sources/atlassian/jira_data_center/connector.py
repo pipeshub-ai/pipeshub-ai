@@ -40,6 +40,10 @@ from app.connectors.core.base.connector.failure_notices import (
     notify_reconnect,
     switched_off_after_rejection,
 )
+from app.connectors.core.base.connector.source_user_listing import (
+    Presence,
+    SourceUserListing,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -47,6 +51,7 @@ from app.connectors.core.base.data_processor.record_links import mentions_in
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     not_found_at_source,
@@ -175,6 +180,7 @@ from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.http.http_retry import call_with_retry
 from app.sources.client.jira.jira import JiraClient
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils.api_call import ApiCallError
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import datetime_to_epoch_ms
@@ -346,6 +352,8 @@ def _parse_jira_dc_user_list_page(payload: Any) -> tuple[list[dict[str, Any]], s
 
     Returns None when the payload is not a page of users (a scalar, or an object with no
     list of ``values`` or ``users``): that says nothing about whether more pages follow.
+    A row that is not a user is dropped and the page still read; ``_non_user_rows`` counts
+    them, since such a row may be anyone, the authenticator too.
     """
     if isinstance(payload, list):
         return [u for u in payload if isinstance(u, dict)], None
@@ -373,6 +381,14 @@ def _parse_jira_dc_user_list_page(payload: Any) -> tuple[list[dict[str, Any]], s
         next_cursor = None
 
     return users, next_cursor if isinstance(next_cursor, str) and next_cursor else None
+
+
+def _non_user_rows(payload: object) -> int:
+    """How many rows of a /user/list page are not users (the parser drops them)."""
+    rows = payload if isinstance(payload, list) else None
+    if isinstance(payload, dict):
+        rows = payload.get("values") if payload.get("values") is not None else payload.get("users")
+    return sum(1 for u in rows if not isinstance(u, dict)) if isinstance(rows, list) else 0
 
 
 # The connector's sync point holding newly listed accounts not yet handed to every project.
@@ -595,6 +611,12 @@ class JiraDataCenterConnector(BaseConnector):
         # are held back. A read refused from its first page is the account's lasting answer
         # and does not set this: the sync then fails closed.
         self._user_read_unfinished: bool = False
+        # /user/list ended with a page that neither said it was the last nor pointed further.
+        self._user_list_end_unsaid: bool = False
+        # Rows of /user/list that were not users and were dropped: whoever they were is unknown.
+        self._user_list_rows_dropped: int = 0
+        # This sync's user listing, for the authenticator's link; None until _fetch_users builds one.
+        self._user_listing: SourceUserListing | None = None
         self._stored_app_users: list[AppUser] = []
         self._listed_user_keys: set[str] = set()
         # Every account the user list showed, active or not.
@@ -693,6 +715,8 @@ class JiraDataCenterConnector(BaseConnector):
 
     def _notification_title(self, event: str) -> str:
         return f"{self.connector_instance_name or 'Jira Data Center'} connector {event}"
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that kept stored groups, roles, a lead, a project or its issues after a
@@ -1005,8 +1029,9 @@ class JiraDataCenterConnector(BaseConnector):
             response = await datasource.list_projects_get_v2()
 
             if not response or response.status != HttpStatusCode.OK.value:
-                raise RuntimeError(
-                    f"Failed to fetch projects: HTTP {response.status if response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch projects: HTTP {response.status if response else 'No response'}",
+                    status_code=response.status if response else None,
                 )
 
             raw = self._safe_json_parse(response, "project list DC")
@@ -1053,31 +1078,30 @@ class JiraDataCenterConnector(BaseConnector):
             )
         except Exception as e:
             self.logger.error(f"❌ Error fetching projects: {e}")
-            raise RuntimeError(f"Failed to fetch project options: {str(e)}")
+            raise
 
     # ============================================================================
     # Sync Orchestration
     # ============================================================================
 
-    async def _register_authenticated_identity(self) -> None:
-        """Record which source account this connector is authenticated as, so a creator whose
-        PipesHub email differs still resolves that account's permissions for this connector."""
+    async def _read_own_account(self) -> tuple[str | None, str | None]:
+        """The email and key of the account this connector is authenticated as, so a creator whose PipesHub
+        email differs still resolves that account's permissions. Sets ``_own_key``, which the user sync keeps
+        eligible; (None, None) when it cannot be read."""
         if not self.data_source:
-            return
+            return None, None
         try:
             datasource = await self._get_fresh_datasource()
             response = await datasource.get_current_user_v2()
             if not response or response.status != HttpStatusCode.OK.value:
-                return
+                return None, None
             data = self._safe_json_parse(response, "GET /rest/api/2/myself") or {}
         except Exception as e:
             self.logger.debug("Could not read the authenticated Jira account: %s", e)
-            return
+            return None, None
         email = data.get("emailAddress")
         self._own_key = data.get("accountId") or data.get("key") or data.get("name")
-        await self.register_authenticated_source_user(
-            email.strip() if isinstance(email, str) else None, self._own_key,
-        )
+        return (email.strip() if isinstance(email, str) else None), self._own_key
 
     async def _read_server_version(self) -> None:
         """Read the server's version once per sync. GET /rest/api/2/serverInfo's ServerInfoBean has no documented
@@ -1145,6 +1169,11 @@ class JiraDataCenterConnector(BaseConnector):
         Run sync of Jira projects and issues - only new/updated tickets
         """
         try:
+            # Reset so a value left by an earlier run never counts as this run's listing. The removal
+            # pass needs no client, so a run whose init fails still removes a link it should not keep.
+            self._user_listing = None
+            await self.drop_authenticator_link_if_listed()
+
             if not self.data_source:
                 # ``init()`` returns False (rather than raising) on missing /
                 # invalid auth config. Without this check we would proceed
@@ -1159,7 +1188,7 @@ class JiraDataCenterConnector(BaseConnector):
                     )
 
             await self._stop_if_signed_out()
-            await self._register_authenticated_identity()
+            own_email, own_key = await self._read_own_account()
             await self._read_server_version()
             await self._discover_work_field_ids()
 
@@ -1180,21 +1209,25 @@ class JiraDataCenterConnector(BaseConnector):
             # Fetch and sync users
             self._kept_unread_access = False
             self._kept_after_refusal = []
-            jira_users = await self._fetch_users()
-            if self._user_read_unfinished:
-                # Access already stored is kept; what has none stored yet is saved from what
-                # was read, since holding it back would leave it with no access at all.
-                self.logger.warning(
-                    "⚠️ The Jira user list could not be read in full: stored group members, roles, leads and "
-                    "project access are kept, and anything with nothing stored is saved from what was read. "
-                    "The next sync reads it again"
-                )
-            jira_users = await self._eligible_users(jira_users)
-            self._newly_listed_user_keys = await self._note_newly_listed(jira_users)
-            if jira_users:
-                await self.data_entities_processor.on_new_app_users(jira_users)
-                self.logger.info(f"👥 Synced {len(jira_users)} Jira users")
-            await self._withdraw_unlisted_app_users(jira_users)
+            async with self.removing_listed_authenticator_link_on_failure():
+                jira_users = await self._fetch_users()
+                if self._user_read_unfinished:
+                    # Access already stored is kept; what has none stored yet is saved from what
+                    # was read, since holding it back would leave it with no access at all.
+                    self.logger.warning(
+                        "⚠️ The Jira user list could not be read in full: stored group members, roles, leads and "
+                        "project access are kept, and anything with nothing stored is saved from what was read. "
+                        "The next sync reads it again"
+                    )
+                jira_users = await self._eligible_users(jira_users)
+                self._newly_listed_user_keys = await self._note_newly_listed(jira_users)
+                if jira_users:
+                    await self.data_entities_processor.on_new_app_users(jira_users)
+                    self.logger.info(f"👥 Synced {len(jira_users)} Jira users")
+                await self._withdraw_unlisted_app_users(jira_users)
+            await self.register_authenticated_source_user(
+                own_email, own_key, listing=self._user_listing,
+            )
 
             # Fetch and sync user groups (returns mapping for role resolution). Saving a
             # group replaces its members, so on an unfinished user read a group whose
@@ -1797,6 +1830,7 @@ class JiraDataCenterConnector(BaseConnector):
 
         self._dc_name_to_source_id = {}
         self._user_read_unfinished = False
+        self._user_listing = None
 
         # A failed read raises: read as no links, it would link no one while product access is unknown.
         cached_app_users = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
@@ -1900,7 +1934,71 @@ class JiraDataCenterConnector(BaseConnector):
                 "every group's members and project role, and the lead and access of projects that name "
                 "a missing user, are kept as stored this sync"
             )
+        self._user_listing = self._listing_of(raw_jira_users, resolved)
+        await self._settle_authenticator(self._user_listing)
         return list(resolved.values())
+
+    def _note_rows_read(self, rows: list[dict[str, Any]]) -> None:
+        """Add a page's rows, as it arrives, to this read's listing, which stays unfinished until the read ends: it
+        can show a row's user PRESENT, never anyone ABSENT. A later page that fails then still lets the failure path
+        (``removing_listed_authenticator_link_on_failure``) remove the link of an authenticator an earlier page named.
+        The whole read's listing (``_listing_of``) replaces it once every page is in."""
+        if self._user_listing is None:
+            self._user_listing = SourceUserListing(includes_inactive=True)
+        for user in rows:
+            email = user.get("emailAddress") if isinstance(user, dict) else None
+            key = (user.get("accountId") or user.get("key") or user.get("name")) if isinstance(user, dict) else None
+            self._user_listing.add_row(email if isinstance(email, str) and email.strip() else None, key)
+
+    def _listing_of(self, raw_jira_users: list[dict[str, Any]], resolved: dict[str, AppUser]) -> SourceUserListing:
+        """The user read as a listing for the authenticator's link. /user/list lists every account, active or
+        not; the search fallback (a release without /user/list) or a refused read may leave anyone out, so
+        only the authenticator's own lookup can show them absent. An account whose email neither the read
+        nor the reverse lookup resolved is an unidentified row."""
+        listing = SourceUserListing(includes_inactive=not (self._user_bulk_incomplete or self._user_bulk_forbidden))
+        for user in raw_jira_users:
+            user_key = user.get("accountId") or user.get("key") or user.get("name")
+            email = user.get("emailAddress") if isinstance(user.get("emailAddress"), str) else None
+            if not (email and email.strip()) and user_key in resolved:
+                email = resolved[user_key].email
+            listing.add_row(email, user_key)
+        if self._user_list_rows_dropped:
+            listing.row_failed(f"{self._user_list_rows_dropped} user list row(s) were not users")
+        if self._user_read_unfinished:
+            listing.cut("the user list was not read to its end")
+        elif self._user_list_end_unsaid:
+            listing.cut("the user list did not say it ended")
+        else:
+            listing.finish()
+        return listing
+
+    async def _settle_authenticator(self, listing: SourceUserListing) -> None:
+        """When the read cannot tell, look the authenticator up by email, active or not: found, they are
+        PRESENT; ABSENT only when no row of the answer may hide them. A failed lookup leaves them UNKNOWN."""
+        email = await self.authenticator_email()
+        if not email or listing.presence(email) is not Presence.UNKNOWN:
+            return
+        wanted = email.strip().lower()
+        try:
+            datasource = await self._get_fresh_datasource()
+            response = await datasource.get_user_search_v2(username=email, includeInactive=True, maxResults=50)
+            if response.status != HttpStatusCode.OK.value:
+                return
+            rows = self._safe_json_parse(response, "authenticator lookup")
+        except Exception as e:
+            self.logger.warning("Could not look up the authenticator among the Jira users: %s", e)
+            return
+        if not isinstance(rows, list):
+            return
+        def shown(row: object) -> str:
+            address = row.get("emailAddress") if isinstance(row, dict) else None
+            return address.strip().lower() if isinstance(address, str) else ""
+
+        if any(shown(r) == wanted for r in rows):
+            listing.settle(email, Presence.PRESENT)
+        # A malformed row or one with its email hidden may be the authenticator, and a full page may hide the match.
+        elif all("@" in shown(r) for r in rows) and len(rows) < 50:
+            listing.settle(email, Presence.ABSENT)
 
     async def _fetch_users_via_list(self) -> list[dict[str, Any]] | None:
         """
@@ -1975,11 +2073,16 @@ class JiraDataCenterConnector(BaseConnector):
                 self._user_read_unfinished = True
                 break
             batch_users, next_cursor = page
-            if not batch_users and not next_cursor:
-                break
-
+            self._user_list_rows_dropped += _non_user_rows(payload)
             users.extend(batch_users)
+            self._note_rows_read(batch_users)
             if not next_cursor:
+                is_last = payload.get("isLast") if isinstance(payload, dict) else None
+                if is_last is False:
+                    self.logger.error("/user/list says more users follow but gave no cursor")
+                    self._user_read_unfinished = True
+                elif is_last is not True:
+                    self._user_list_end_unsaid = True
                 break
             cursor = next_cursor
 
@@ -2064,6 +2167,7 @@ class JiraDataCenterConnector(BaseConnector):
                 if user_key:
                     seen_keys.add(user_key)
                 users.append(user)
+                self._note_rows_read([user])
                 new_in_page += 1
 
             if new_in_page == 0:
@@ -2111,6 +2215,8 @@ class JiraDataCenterConnector(BaseConnector):
         self._user_bulk_forbidden = False
         self._user_bulk_refused = False
         self._user_bulk_incomplete = False
+        self._user_list_end_unsaid = False
+        self._user_list_rows_dropped = 0
 
         list_users = await self._fetch_users_via_list() if self._dc_profile.user_list else None
         if list_users is not None:
@@ -7085,8 +7191,12 @@ class JiraDataCenterConnector(BaseConnector):
             # Test by fetching user info (GET /rest/api/2/myself — DC)
             datasource = await self._get_fresh_datasource()
             response = await datasource.get_current_user_v2()
-            return response.status == HttpStatusCode.OK.value
+            if response.status != HttpStatusCode.OK.value:
+                raise ApiCallError(f"/myself returned {response.status}", status_code=response.status)
+            return True
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"❌ Connection test failed: {e}")
             return False
 

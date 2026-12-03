@@ -5,18 +5,21 @@ possible match, since the graph may have missed it. That is only true of a
 record type that ever carries the role: a mail has no assignee. Each
 connector node holds the ``RECORD_TYPE:EDGE_TYPE`` pairs its records carry,
 written beside the edges; a connector whose set is not known to be exact yet
-is queued for its backfill here, and its hits stay possible meanwhile.
+(never backfilled, or backfilled under other person-role edge types) is
+queued for its backfill here, and its hits stay possible meanwhile.
 
 The backfill is background work, never part of the query that found the
 connector pending: one worker per process pages through the queued
 connectors in turn, one bounded page at a time with a pause between pages,
 outside any request's deadline. The graph keeps the cursor, so a backfill
-stopped by a restart or a failure resumes where it stopped.
+stopped by a restart or a failure resumes where it stopped, and a claim on
+the connector, so only one process pages it at a time.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from typing import TYPE_CHECKING
@@ -37,6 +40,8 @@ PAGE_SIZE = 500
 PAGE_PAUSE_SECONDS = 0.5
 # A connector whose page failed is not queued again before this, however many queries meet it.
 RETRY_AFTER_SECONDS = 300.0
+# A connector another process is paging is not asked about again before this.
+HELD_ELSEWHERE_RETRY_SECONDS = 30.0
 _MAX_LOOP_PAUSE_SECONDS = 5.0
 
 
@@ -76,38 +81,83 @@ def _queue_backfill(graph: IGraphDBProvider, org_id: str, app_id: str) -> None:
     work = _backfills
     key = (org_id, app_id)
     now = time.monotonic()
-    if key in work.queue or work.retry_at.get(key, 0.0) > now:
+    if work.retry_at.get(key, 0.0) > now:
         return
     for stale in [k for k, at in work.retry_at.items() if at <= now]:
         del work.retry_at[stale]
-    work.queue[key] = graph
-    logger.debug("role carriers: backfill queued app=%s queued=%d", app_id, len(work.queue))
-    if work.worker is None or work.worker.done():
-        work.worker = spawn_detached(_drain(work), name="role-carriers")
+    if key not in work.queue:
+        work.queue[key] = graph
+        logger.debug("role carriers: backfill queued app=%s queued=%d", app_id, len(work.queue))
+    # Whether or not the key was already queued: a worker that died (or is bound to another loop) strands its queue.
+    _ensure_worker(work)
+
+
+def _ensure_worker(work: _Backfills) -> None:
+    """A worker that runs on this loop, started if the last one finished, died, or belongs to another loop."""
+    loop = asyncio.get_running_loop()
+    worker = work.worker
+    if worker is not None and not worker.done():
+        worker_loop = worker.get_loop()
+        if worker_loop is loop:
+            return
+        # Its loop is closed or elsewhere: a task is awaited only by the loop it runs on, so it is stopped there and
+        # replaced here; its queued connector goes back to the queue as it stops.
+        if not worker_loop.is_closed():
+            with contextlib.suppress(RuntimeError):
+                worker_loop.call_soon_threadsafe(worker.cancel)
+    work.worker = spawn_detached(_drain(work), name="role-carriers")
+
+
+async def stop_role_carrier_backfills() -> None:
+    """Stops this process's worker (the app's shutdown). The queue is kept: a later query would start a worker again."""
+    worker = _backfills.worker
+    if worker is None or worker.done():
+        return
+    if worker.get_loop() is not asyncio.get_running_loop():
+        with contextlib.suppress(RuntimeError):
+            worker.get_loop().call_soon_threadsafe(worker.cancel)
+        return
+    worker.cancel()
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        await worker
 
 
 async def _drain(work: _Backfills) -> None:
     pacer = LoopShare(max_pause_seconds=_MAX_LOOP_PAUSE_SECONDS)
-    while work.queue:
-        (org_id, app_id), graph = next(iter(work.queue.items()))
-        del work.queue[(org_id, app_id)]
-        pacer.begin()
-        try:
-            with for_org(org_id, job="role_carriers"):
-                done = await graph.backfill_role_carriers(org_id, app_id, limit=PAGE_SIZE)
-        except Exception as exc:  # the cursor is kept: a later query queues it again and it resumes there
-            work.retry_at[(org_id, app_id)] = time.monotonic() + RETRY_AFTER_SECONDS
-            # A query may have queued it again while the page ran; that copy would skip the wait.
-            work.queue.pop((org_id, app_id), None)
-            logger.warning("role carriers: backfill page failed app=%s (%s)", app_id, type(exc).__name__)
-        else:
-            if done:
-                logger.info("role carriers: backfilled app=%s", app_id)
+    in_flight: tuple[tuple[str, str], IGraphDBProvider] | None = None
+    try:
+        while work.queue:
+            key = next(iter(work.queue))
+            graph = work.queue.pop(key)
+            in_flight = (key, graph)
+            org_id, app_id = key
+            pacer.begin()
+            try:
+                with for_org(org_id, job="role_carriers"):
+                    done = await graph.backfill_role_carriers(org_id, app_id, limit=PAGE_SIZE)
+            except Exception as exc:  # the cursor is kept: a later query queues it again and it resumes there
+                work.retry_at[key] = time.monotonic() + RETRY_AFTER_SECONDS
+                # A query may have queued it again while the page ran; that copy would skip the wait.
+                work.queue.pop(key, None)
+                logger.warning("role carriers: backfill page failed app=%s (%s)", app_id, type(exc).__name__)
             else:
-                work.queue.setdefault((org_id, app_id), graph)
-                logger.debug("role carriers: backfill page done app=%s", app_id)
-        await pacer.pause()
-        await asyncio.sleep(PAGE_PAUSE_SECONDS)
+                if done is None:
+                    # Another process holds this connector's backfill, and pages it.
+                    work.retry_at[key] = time.monotonic() + HELD_ELSEWHERE_RETRY_SECONDS
+                    work.queue.pop(key, None)
+                    logger.debug("role carriers: backfill held elsewhere app=%s", app_id)
+                elif done:
+                    logger.info("role carriers: backfilled app=%s", app_id)
+                else:
+                    work.queue.setdefault(key, graph)
+                    logger.debug("role carriers: backfill page done app=%s", app_id)
+            in_flight = None
+            await pacer.pause()
+            await asyncio.sleep(PAGE_PAUSE_SECONDS)
+    finally:
+        # Cancelled (or ended any other way) with a connector popped and not settled: it is still pending.
+        if in_flight is not None:
+            work.queue.setdefault(*in_flight)
 
 
-__all__ = ["known_role_carriers"]
+__all__ = ["known_role_carriers", "stop_role_carrier_backfills"]

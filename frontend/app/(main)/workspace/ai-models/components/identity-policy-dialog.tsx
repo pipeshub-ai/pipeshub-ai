@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Button, Dialog, Flex, Select, Switch, Text, TextArea, TextField } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { AIModelsApi } from '../api';
 import type { IdentityPolicy } from '../types';
 
@@ -54,9 +56,9 @@ export function IdentityPolicyDialog({ open, onClose }: IdentityPolicyDialogProp
       setPolicy(loaded.policy);
       setDamaged(loaded.damaged);
       setAllowList(loaded.policy.groups.allowList.join('\n'));
-    } catch {
+    } catch (err: unknown) {
       setPolicy(null);
-      setError(t('workspace.aiModels.identityPolicy.loadFailed'));
+      setError(loadFailureText(t('workspace.aiModels.identityPolicy.loadFailed'), err));
     }
   }, [t]);
 
@@ -87,7 +89,7 @@ export function IdentityPolicyDialog({ open, onClose }: IdentityPolicyDialogProp
       toast.success(t('workspace.aiModels.identityPolicy.saved'));
       onClose();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t('workspace.aiModels.identityPolicy.saveFailed'));
+      setError(getUserFacingErrorMessage(err, t('workspace.aiModels.identityPolicy.saveFailed')));
     } finally {
       setSaving(false);
     }

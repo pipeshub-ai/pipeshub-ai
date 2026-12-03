@@ -469,6 +469,20 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
     });
   }
 
+  async hasGrantRowsSince(clientId: string, since: Date): Promise<boolean> {
+    const filter = {
+      clientId: { $eq: clientId },
+      $or: [{ expiresAt: { $gt: new Date() } }, { createdAt: { $gt: since } }],
+    };
+    const found = await Promise.all([
+      OAuthAccessToken.exists(filter),
+      OAuthRefreshToken.exists(filter),
+      AuthorizationCode.exists(filter),
+      OAuthDeviceCode.exists(filter),
+    ]);
+    return found.some((f) => f !== null);
+  }
+
   async createDevice(input: NewDeviceCode): Promise<void> {
     try {
       await OAuthDeviceCode.create({

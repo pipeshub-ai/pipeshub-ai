@@ -119,6 +119,10 @@ const CHAT_OTHER: Record<string, Mark | null> = {
   'POST /attachments/upload': null,
   'POST /internal/attachments/upload': null,
   'DELETE /attachments/:recordId': null,
+  // Service-to-service purge calls: a CONVERSATION_PURGE scoped token, no user to authorize.
+  'POST /internal/exists': null,
+  // Service-to-service: a CONVERSATION_ATTACHMENT_REFS scoped token, no user to authorize.
+  'POST /internal/attachments/carried': null,
 }
 
 const AGENT_OTHER: Record<string, Mark | null> = {
@@ -131,6 +135,7 @@ const AGENT_OTHER: Record<string, Mark | null> = {
   [`POST ${AGENT}/attachments/upload`]: null,
   [`POST ${AGENT}/internal/attachments/upload`]: null,
   [`DELETE ${AGENT}/attachments/:recordId`]: null,
+  [`POST ${AGENT}/internal/soft-delete`]: null, // service-to-service purge call (CONVERSATION_PURGE scoped token)
   // Agent definition CRUD and usage: no conversation involved.
   'POST /create': null,
   'GET /:agentKey': null,

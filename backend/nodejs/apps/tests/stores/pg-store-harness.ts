@@ -148,6 +148,11 @@ export class OrgLedger {
     return found;
   }
 
+  /** The organisation the last call ran as. */
+  lastOrg(): string | undefined {
+    return this.last;
+  }
+
   orgFor(args: unknown[], positional?: number): string {
     const org =
       (positional !== undefined && typeof args[positional] === 'string' ? (args[positional] as string) : undefined) ??

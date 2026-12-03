@@ -33,6 +33,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.connectors.sources.demo.accounts import owned_key
 from app.connectors.sources.demo.connector import FULL_TEST_COMPANY_FIELD, DemoConnector
 from app.connectors.sources.demo.fixture_loader import load_fixture
 from app.connectors.sources.demo.ground_truth import ExpectedGraph, expected_graph
@@ -300,3 +301,77 @@ async def _stored_ids(world: DemoWorld) -> tuple[set[str], set[str]]:
     records = await world._nodes(CollectionNames.RECORDS.value, {"connectorId": world.connector_id})
     groups = await world._nodes(CollectionNames.RECORD_GROUPS.value, {"connectorId": world.connector_id})
     return {r.get("externalRecordId") for r in records}, {g.get("externalGroupId") for g in groups}
+
+
+async def _group_key(world: DemoWorld, external_group_id: str) -> str:
+    (group,) = await world._nodes(
+        CollectionNames.RECORD_GROUPS.value, {"connectorId": world.connector_id, "externalGroupId": external_group_id},
+    )
+    return _key(group)
+
+
+async def _inherits_from(world: DemoWorld, external_record_id: str) -> set[str]:
+    """The keys of the record groups the stored record inherits its permissions from."""
+    (record,) = await world._nodes(
+        CollectionNames.RECORDS.value, {"connectorId": world.connector_id, "externalRecordId": external_record_id},
+    )
+    edges = await world.graph.get_edges_from_node(f"records/{_key(record)}", CollectionNames.INHERIT_PERMISSIONS.value)
+    return {e["_to"].split("/", 1)[1] for e in edges if e["_to"].startswith("recordGroups/")}
+
+
+def _restricted_in_a_shared_folder(fx: dict[str, Any]) -> list[dict[str, Any]]:
+    containers = {c["id"]: c for c in fx["containers"]}
+    return [r for r in fx["records"] if r.get("group") and r["group"] != containers[r["container"]]["group"]]
+
+
+async def test_a_record_restricted_inside_a_shared_folder_inherits_nothing_from_the_folder(world: DemoWorld) -> None:
+    """The full company files mail restricted to the support or security readers in a mailbox the
+    engineering readers read: it must hang off its own group alone, as a record with no override hangs off its folder."""
+    fx = load_fixture(volume=True)
+    restricted = _restricted_in_a_shared_folder(fx)
+    assert restricted, "the full company must carry a record restricted inside a shared folder"
+    open_record = next(r for r in fx["records"] if r not in restricted and not r.get("thread") and not r.get("parent"))
+    await world.seed(fx)
+    await world.sync(volume=True)
+
+    for record in restricted:
+        assert await _group_key(world, record["container"]) not in await _inherits_from(world, record["id"]), record["id"]
+    # The probe sees edges at all: a record with no override inherits from its folder.
+    assert await _group_key(world, open_record["container"]) in await _inherits_from(world, open_record["id"])
+
+
+async def test_a_resync_drops_the_inherit_edge_of_a_record_the_fixture_now_restricts(world: DemoWorld) -> None:
+    """An install that synced a record as open and then gets the fixture restricting it must lose the edge."""
+    fx = load_fixture()
+    containers = {c["id"]: c for c in fx["containers"]}
+    record = next(r for r in fx["records"] if not r.get("thread") and not r.get("parent") and not r.get("group"))
+    other = next(g["id"] for g in fx["groups"] if g["id"] != containers[record["container"]]["group"])
+    restricted = copy.deepcopy(fx)
+    next(r for r in restricted["records"] if r["id"] == record["id"])["group"] = other
+    await world.seed(fx)
+    await world.sync()
+    folder = await _group_key(world, record["container"])
+    assert folder in await _inherits_from(world, record["id"])
+
+    await world.sync(fixture=restricted)
+
+    assert folder not in await _inherits_from(world, record["id"])
+
+
+async def test_an_organisation_another_connector_wrote_is_not_rewritten_by_the_demo_accounts(world: DemoWorld) -> None:
+    """A Salesforce connector's account of the same name keeps its fields; the demo files its own beside it."""
+    fx = load_fixture()
+    crm = next(o for o in fx["organizations"] if o.get("crm"))
+    now = get_epoch_timestamp_in_ms()
+    await world.seed(fx)
+    await world.graph.batch_upsert_nodes(
+        [{"id": "real-crm-org", "name": crm["name"], "accountType": "enterprise", "isActive": True, "isExternal": True,
+          "parentOrgId": world.org_id, "industry": "Energy", "phone": "555-0100", "website": "https://real.example",
+          "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=CollectionNames.ORGS.value,
+    )
+    await world.sync()
+
+    real = await world.graph.get_document("real-crm-org", CollectionNames.ORGS.value)
+    assert (real["industry"], real["phone"], real["website"]) == ("Energy", "555-0100", "https://real.example")
+    assert {"real-crm-org", owned_key(world.connector_id, crm["id"])} <= await world.account_keys()

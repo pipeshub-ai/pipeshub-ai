@@ -1989,3 +1989,14 @@ async def test_failed_sends_before_a_store_pause_are_counted(fleet: FleetRedis) 
     state = await h.pause_state(job)
     assert state is not None and state.sends == 2 and state.waited_for == _STORE
     assert state.kept_for(h.expected_fingerprint(job)) == "kept-classification"
+
+
+@pytest.mark.asyncio
+async def test_the_stage_worker_still_lets_an_ordinary_store_failure_reach_the_consumer() -> None:
+    from app.exceptions.indexing_exceptions import VectorStoreError
+
+    h, job = _Harness(), _job()
+    h.seed(job)
+    h.stage.result = VectorStoreError("Failed to store documents in vector store", details={"error": "boom"})
+    with pytest.raises(VectorStoreError):
+        await h.deliver(job)
