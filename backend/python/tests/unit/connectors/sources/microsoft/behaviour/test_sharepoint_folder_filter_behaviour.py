@@ -1674,13 +1674,13 @@ class TestInclude:
         assert db.records["x"].parent_external_record_id == "q"
         assert token(checkpoints) == "d2"
 
-    async def test_a_folder_above_a_chosen_one_moved_after_the_run_located_it_keeps_the_token(
+    async def test_a_folder_above_a_chosen_one_moved_after_the_run_located_it_is_written_by_a_full_listing_next(
         self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """In [Sub]: the run locates Sub under Excluded at the root; before it reads the changes, Excluded moves under
-        a new folder Q. Q is not on the located path, so the run does not write Excluded and keeps its token; the next
-        run locates the path again and writes both."""
+        a new folder Q. Q is not on the located path, so the run does not write Excluded and drops the library's token;
+        the next run locates the path again, lists the library in full and writes both."""
         set_filter(connector, SUB, operator="in")
         await sync(connector)
         locate = connector._folder_filter_held
@@ -1698,7 +1698,7 @@ class TestInclude:
 
         with pytest.raises(SharePointSyncIncomplete):
             await sync(connector)
-        assert token(checkpoints) == "d1"
+        assert checkpoints.values_for(f"{SITE_ID}/{DRIVE_ID}") is None, "the library is listed in full next"
         assert db.records["x"].parent_external_record_id != "q"
 
         await sync(connector)
@@ -1706,7 +1706,38 @@ class TestInclude:
         assert {"q", "x", "y", "y1"} <= stored(db)
         assert not db.records["q"].is_placeholder
         assert db.records["x"].parent_external_record_id == "q"
-        assert token(checkpoints) == "d2"
+
+
+class TestKeptPathMovedAcrossPages:
+    async def test_a_new_folder_above_a_chosen_one_on_an_earlier_page_is_written_by_the_next_run(
+        self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """In [Sub]: after the run located Sub, Excluded moves under a new folder Q. Delta reports Q on page 1, whose
+        token is saved, and Excluded on page 2. The library is listed in full by the next run, which writes Q."""
+        set_filter(connector, SUB, operator="in")
+        await sync(connector)
+        locate = connector._folder_filter_held
+
+        async def then_moved(scope: FolderIdScope) -> bool:
+            held = await locate(scope)
+            if "q" not in library.items:
+                add_item(library, folder("q", "Q"), "")
+                moved = folder("x", "Excluded", "q", children=2)
+                add_item(library, moved, "/Q")
+                library.changes["d1"] = ([library.items["q"]], "next-2")
+                library.changes["next-2"] = ([moved], "d2")
+            return held
+
+        monkeypatch.setattr(connector, "_folder_filter_held", then_moved)
+        with pytest.raises(SharePointSyncIncomplete):
+            await sync(connector)
+
+        await sync(connector)
+
+        assert {"q", "x", "y", "y1"} <= stored(db)
+        assert not db.records["q"].is_placeholder
+        assert db.records["x"].parent_external_record_id == "q"
 
 
 class TestIncludeHeld:

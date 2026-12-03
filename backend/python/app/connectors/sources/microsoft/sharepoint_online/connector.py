@@ -373,6 +373,11 @@ class FolderNotPlaced(RuntimeError):
     stays where it was, so the next run reads it again."""
 
 
+class KeptPathMoved(FolderNotPlaced):
+    """Under In, a folder on the path to a chosen one sits elsewhere than where the run located it. A folder now above
+    it may have been left out on an earlier page whose token is saved, so the library is listed in full next run."""
+
+
 @dataclass
 class _ListedBelow:
     """What one library's run listed itself under folders it writes as new (``_list_below``), and whether a change
@@ -1869,6 +1874,10 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 except Exception as item_error:
                     self._health.skipped(f"item {item.id} of library {drive_id}", item_error)
                     item_failed = True
+                    if isinstance(item_error, KeptPathMoved) and not relist:
+                        # A page before this one may hold the folder now above it, and its token may be saved.
+                        relist = True
+                        await self._forget_library(site_id, drive_id)
                     if filtered and getattr(item, 'deleted', None) is None:
                         await self._keep_unwritten(external_id, found_outside, below)
                     continue
@@ -2183,9 +2192,9 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         outcome = scope.outcome(place)
         if outcome.in_scope and self._moved_since_located(item, drive_id, place):
             # The kept path was located before this run read its changes: a folder on it now sits elsewhere, and a
-            # new folder above it was left out as SKIP. Not written, so the token stays and the next run, which
-            # locates the path again, writes both.
-            raise FolderNotPlaced("a folder on the path to a chosen one moved after the run located that path")
+            # new folder above it was left out as SKIP, on this page or an earlier one. Not written, and the library
+            # is listed in full by the next run, which locates the path again and writes both.
+            raise KeptPathMoved("a folder on the path to a chosen one moved after the run located that path")
         if outcome is not ScopeOutcome.SKIP:
             found_outside.pop(external_id, None)
         if outcome is ScopeOutcome.KEEP:
@@ -2521,8 +2530,9 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         self._created_by_removed = 0
         # Sign-in names by object ID from this run's user listing: the store keeps a user's mail only.
         self._principal_names: dict[str, str] = {}
-        # Whether this run's user listing was complete (``_sync_users``).
+        # Whether this run's user listing was complete, and the object IDs it named (``_sync_users``).
         self._users_complete = True
+        self._listed_user_ids: frozenset[str] = frozenset()
         # Under Not in, while a value names nobody and the user listing was cut: every key of the users known. A
         # creator outside them may be the person the value names.
         self._known_creators: frozenset[str] | None = None
@@ -2572,19 +2582,25 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             kept = await resolved_key(self.config_service, self.connector_id)
             users = await self._creator_users()
             scope = scope.located(users, self._principal_names)
-            scope = self._created_by = scope.kept_with(scope.as_applied(kept) or scope.as_applied(applied))
+            # The applied mark stands in only where nothing was ever kept (a filter applied before what is resolved
+            # was kept on its own); once the filter was cleared, nothing does.
+            before = scope.as_applied(kept) if kept is not None else scope.as_applied(applied)
+            scope = self._created_by = scope.kept_with(before)
             if scope.key() != kept and not await save_resolved_key(self.config_service, self.connector_id, scope.key()):
                 raise FilterSettingsUnavailableError(
                     f"What the Created by filter of connector {self.connector_id} resolved to could not be saved"
                 )
             if scope.exclude and scope.unmatched and not self._users_complete:
+                # Only the users this listing named: one stored from an earlier run and left out of this listing may be
+                # the person an unresolved value names.
                 self._known_creators = frozenset(
-                    key for user in users
-                    for key in user_keys(user, self._principal_names.get(getattr(user, "source_user_id", None) or ""))
+                    key for user in users if getattr(user, "source_user_id", None) in self._listed_user_ids
+                    for key in user_keys(user, self._principal_names.get(user.source_user_id))
                 )
-        elif await resolved_key(self.config_service, self.connector_id) is not None:
+        elif await resolved_key(self.config_service, self.connector_id) not in (None, "") or applied:
             # Cleared: a filter set again later is a change, and resolves afresh (a value may name someone else now).
-            if not await save_resolved_key(self.config_service, self.connector_id, None):
+            # '' says so before the applied mark is cleared, so a run that stops between the two reuses neither.
+            if not await save_resolved_key(self.config_service, self.connector_id, ""):
                 raise FilterSettingsUnavailableError(
                     f"What the Created by filter of connector {self.connector_id} resolved to could not be cleared"
                 )
@@ -4992,6 +5008,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         await self.data_entities_processor.on_new_app_users(users)
         self._principal_names = dict(getattr(users, "principal_names", None) or {})
         self._users_complete = bool(getattr(users, "complete", True))
+        self._listed_user_ids = frozenset(u.source_user_id for u in users if getattr(u, "source_user_id", None))
         self._confirmed_active_emails = {u.email.lower() for u in users if u.email and u.is_active is not False}
         trusted = getattr(users, "complete", True) and await self._withdraw_unlisted_app_users(users)
         stored = await self.user_sync_point.read_sync_point(INACTIVE_USERS_SYNC_POINT_KEY)

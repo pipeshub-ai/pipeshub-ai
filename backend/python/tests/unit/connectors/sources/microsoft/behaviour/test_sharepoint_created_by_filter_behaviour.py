@@ -1064,6 +1064,23 @@ class TestCutListing:
         assert {"b1", "s1", "s2", "n1"} <= stored(db)
         assert mark(connector) == {"applied": key_of(ANA_UPN, operator="not_in")}
 
+    async def test_not_in_with_a_cut_listing_writes_no_new_file_by_a_stored_user_it_left_out(
+        self, connector: SharePointConnector, api: Any, library: Library, db: Any,  # noqa: ANN401
+    ) -> None:
+        """Ana was synced before the filter; Not in her sign-in name is set, and the next listing is cut and leaves her
+        out. She is still stored, but this listing did not name her: her new file waits for a complete listing."""
+        await sync(connector)
+        set_filter(connector, ANA_UPN, operator="not_in")
+        new = file("a4", "ana4.pdf", "d", created_by=BY_ANA)
+        library.add(new, "/Docs")
+        library.changes["d1"] = ([new], "d2")
+        cut_listing(api, BOB_ROW)
+
+        await sync_cut(connector)
+
+        assert "a4" not in stored(db), "a cut listing let a new file by the excluded person in"
+        assert "b1" in stored(db)
+
     async def test_after_a_cut_listing_a_file_by_someone_unlisted_is_written_once_the_listing_is_complete(
         self, connector: SharePointConnector, api: Any, db: Any,  # noqa: ANN401
     ) -> None:
@@ -1195,13 +1212,39 @@ class TestKeptResolution:
         assert not ANA_FILES & stored(db)
         set_filter(connector)
         await sync(connector)
-        assert connector.config_service.values.get(RESOLVED, {}).get("resolved") is None
+        assert not connector.config_service.values.get(RESOLVED, {}).get("resolved")
         serve_users(api, {**ANA_ROW, "userPrincipalName": "ana.l@contoso.onmicrosoft.com"}, BOB_ROW)
         set_filter(connector, ANA_UPN, operator="not_in")
 
         await sync(connector)
 
         assert ANA_FILES <= stored(db), "the resolution kept from before the filter was cleared still names Ana"
+
+    async def test_a_clearing_run_that_stops_before_the_mark_is_cleared_still_resolves_afresh(
+        self, connector: SharePointConnector, api: Any, db: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: ANN401
+    ) -> None:
+        """The filter is cleared, and the run stops after it forgets what the filter resolved to but before it clears
+        the applied mark. The same filter set again still resolves afresh: the old mark is not used in its place."""
+        set_filter(connector, ANA_UPN, operator="not_in")
+        await sync(connector)
+        set_filter(connector)
+        module = SharePointConnector.__module__
+        real = __import__(module, fromlist=["save_applied_key"]).save_applied_key
+
+        async def stops(*_: object, **__: object) -> bool:
+            raise RuntimeError("stopped")
+
+        monkeypatch.setattr(f"{module}.save_applied_key", stops)
+        with pytest.raises(RuntimeError):
+            await sync(connector)
+        monkeypatch.setattr(f"{module}.save_applied_key", real)
+        assert mark(connector) == {"applied": key_of(ANA_UPN, operator="not_in")}, "the mark was cleared after all"
+        serve_users(api, {**ANA_ROW, "userPrincipalName": "ana.l@contoso.onmicrosoft.com"}, BOB_ROW)
+        set_filter(connector, ANA_UPN, operator="not_in")
+
+        await sync(connector)
+
+        assert ANA_FILES <= stored(db), "the mark of the filter applied before the clear still names Ana"
 
     async def test_a_run_that_stops_midway_keeps_what_was_resolved(
         self, connector: SharePointConnector, api: Any, library: Library, db: Any,  # noqa: ANN401
