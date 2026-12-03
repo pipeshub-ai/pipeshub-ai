@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import OrgContext, bind
 from app.services.graph_db.postgres.kg.locks import LOCK_CLASS
@@ -145,33 +146,44 @@ async def is_current(tx: Tx, org: str, app_id: str) -> bool:
     return app_id in await current_apps(tx, org, [app_id])
 
 
-async def current_apps(tx: Tx, org: str, app_ids: list[str]) -> set[str]:
-    """Of ``app_ids``, the connectors :func:`is_current` holds current, read once for all of them (the org-wide parts of the question are the same for each)."""
-    states = {r["id"]: r["cross_app"] for r in await tx.fetch("""/* pipeshub:kg.current_mode */ SELECT k.id, s.mode, s.cross_app FROM kg.projection_state s
-        JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk WHERE s.org_id = $1 AND k.coll = 1 AND k.id = ANY($2::text[])""", org, sorted(set(app_ids)))
-        if r["mode"] in ("shadow", "enforce")}
-    if not states:
+# Everything :func:`current_apps` and :func:`serving_apps` ask, in one statement: per connector its state and whether a restamp job hides it whole, and for the org the
+# principals' copy, whether a row of the log cannot be read, the connectors the log is waiting on, and which of those kg knows and which link across connectors. Read
+# together they are one state of kg in any unit (five to seven statements read at read committed could each see another).
+STATE = r"""/* pipeshub:kg.serving_state */ WITH a AS MATERIALIZED (SELECT k.id, k.sk, s.mode, s.cross_app, s.code_epoch, s.verified_at FROM kg.projection_state s
+        JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk WHERE s.org_id = $1 AND k.coll = 1 AND k.id = ANY($2::text[])),
+    pend AS MATERIALIZED (SELECT DISTINCT app_id FROM kg.graph_changes WHERE org_id = $1),
+    seen AS MATERIALIZED (SELECT k.id, s.cross_app FROM pend JOIN kg.node_keys k ON k.org_id = $1 AND k.coll = 1 AND k.id = pend.app_id
+        JOIN kg.projection_state s ON s.org_id = k.org_id AND s.app_sk = k.sk)
+SELECT (SELECT coalesce(json_agg(json_build_object('id', a.id, 'mode', a.mode, 'cross', a.cross_app, 'epoch', a.code_epoch, 'verified', a.verified_at IS NOT NULL,
+            'fenced', EXISTS (SELECT 1 FROM kg.restamp_queue q WHERE q.org_id = $1 AND q.app_sk = a.sk AND q.kind = 'app' AND q.fenced))), '[]')::text FROM a) AS apps,
+    (SELECT p.backfill_cursor FROM kg.projection_state p WHERE p.org_id = $1 AND p.app_sk = 0) AS principals,
+    EXISTS (SELECT 1 FROM kg.graph_changes WHERE org_id = $1 AND EXISTS (SELECT 1 FROM unnest(ends) AS e WHERE e IS NULL OR e !~ '^[1-8]:[\s\S]+$' OR length(e) > 258)) AS poison,
+    ARRAY(SELECT app_id FROM pend) AS pending, ARRAY(SELECT id FROM seen) AS known, ARRAY(SELECT id FROM seen WHERE cross_app) AS linked"""
+
+
+async def _state(tx: Tx, org: str, app_ids: list[str]) -> tuple[dict[str, dict[str, Any]], Any]:
+    row = await tx.fetchrow(STATE, org, sorted(set(app_ids)))
+    return {a["id"]: a for a in json.loads(row["apps"])}, row
+
+
+def _current(apps: dict[str, dict[str, Any]], row: Any) -> set[str]:  # noqa: ANN401
+    states = {a: x["cross"] for a, x in apps.items() if x["mode"] in ("shadow", "enforce") and not x["fenced"]}      # a restamp job of kind ``app`` hides the connector whole
+    if not states or row["poison"]:                   # a row of the log that cannot be read may name anything
         return set()
-    hidden = {r["id"] for r in await tx.fetch("""/* pipeshub:kg.apps_fenced */ SELECT DISTINCT k.id FROM kg.restamp_queue q JOIN kg.node_keys k ON k.org_id = q.org_id AND k.sk = q.app_sk
-        WHERE q.org_id = $1 AND k.coll = 1 AND k.id = ANY($2::text[]) AND q.kind = 'app' AND q.fenced""", org, sorted(states))}
-    states = {a: x for a, x in states.items() if a not in hidden}       # the connector's stamps are hidden whole
-    if not states:
-        return set()
-    if await tx.fetchval(r"/* pipeshub:kg.poison_any */ SELECT EXISTS (SELECT 1 FROM kg.graph_changes WHERE org_id = $1 AND EXISTS (SELECT 1 FROM unnest(ends) AS e WHERE e IS NULL OR e !~ '^[1-8]:[\s\S]+$' OR length(e) > 258))", org):
-        return set()                                  # a row that cannot be read may name anything
-    pending = [r["app_id"] for r in await tx.fetch("/* pipeshub:kg.pending_apps */ SELECT DISTINCT app_id FROM kg.graph_changes WHERE org_id = $1", org)]
+    pending = list(row["pending"])
     if "" in pending:
         return set()
     states = {a: x for a, x in states.items() if a not in pending}
     if not pending or not states:
         return set(states)
-    linked = {r["id"] for r in await tx.fetch("""/* pipeshub:kg.cross_apps */ SELECT k.id FROM kg.projection_state s JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk
-        WHERE s.org_id = $1 AND k.coll = 1 AND s.cross_app AND k.id = ANY($2::text[])""", org, pending)}
-    known = {r["id"] for r in await tx.fetch("""/* pipeshub:kg.known_apps */ SELECT k.id FROM kg.projection_state s JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk
-        WHERE s.org_id = $1 AND k.coll = 1 AND k.id = ANY($2::text[])""", org, pending)}
-    if linked or not known >= set(pending):
+    if set(row["linked"]) or not set(row["known"]) >= set(pending):
         return set()
     return {a for a, cross in states.items() if not cross}
+
+
+async def current_apps(tx: Tx, org: str, app_ids: list[str]) -> set[str]:
+    """Of ``app_ids``, the connectors :func:`is_current` holds current, read once for all of them (:data:`STATE`)."""
+    return _current(*await _state(tx, org, app_ids))
 
 
 async def serves(tx: Tx, org: str, app_id: str) -> bool:
@@ -182,13 +194,21 @@ async def serves(tx: Tx, org: str, app_id: str) -> bool:
 
 
 async def serving_apps(tx: Tx, org: str, app_ids: list[str]) -> set[str]:
-    """Of ``app_ids``, the connectors :func:`serves` holds, read once for all of them (:func:`current_apps`, then their states in one statement)."""
-    current = await current_apps(tx, org, app_ids)
-    if not current:
-        return set()
-    rows = await tx.fetch("""/* pipeshub:kg.serves */ SELECT k.id, s.mode, s.code_epoch, s.verified_at, (SELECT p.backfill_cursor FROM kg.projection_state p WHERE p.org_id = s.org_id AND p.app_sk = 0) AS principals
-        FROM kg.projection_state s JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk WHERE s.org_id = $1 AND k.coll = 1 AND k.id = ANY($2::text[])""", org, sorted(current))
-    return {r["id"] for r in rows if r["mode"] == "enforce" and r["code_epoch"] == CODE_EPOCH and r["verified_at"] is not None and r["principals"] == "done"}
+    """Of ``app_ids``, the connectors :func:`serves` holds, read once for all of them (:func:`current_apps`, then their states in one statement). In a snapshot unit
+    (``Tx.snapshot``) each connector's answer is read once and kept on the unit: a page asks it of every reader it runs, and inside one snapshot it cannot change.
+    A unit that reads at each statement (read committed) asks every time."""
+    memo = tx.kg_served if getattr(tx, "snapshot", False) else None
+    ask = sorted(set(app_ids) if memo is None else set(app_ids) - set(memo))
+    got = await _serving(tx, org, ask) if ask else set()
+    if memo is None:
+        return got
+    memo.update({a: a in got for a in ask})
+    return {a for a in app_ids if memo[a]}
+
+
+async def _serving(tx: Tx, org: str, app_ids: list[str]) -> set[str]:
+    apps, row = await _state(tx, org, app_ids)
+    return {a for a in _current(apps, row) if apps[a]["mode"] == "enforce" and apps[a]["epoch"] == CODE_EPOCH and apps[a]["verified"] and row["principals"] == "done"}
 
 
 async def drain_or_retry(db: KernelDB, org: str, *, page: int = PAGE, stop: asyncio.Event | None = None) -> int:

@@ -12,6 +12,7 @@ import {
 } from './token-refresh';
 import { captureSession } from './session-cache';
 import { sessionUnavailableMessage } from './session-notice';
+import { i18n } from '@/lib/i18n';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { applyElectronOverrides } from '@/lib/electron';
 import { generateRequestId } from '@/lib/utils/request-id';
@@ -56,7 +57,7 @@ const sessionUnavailable = (error?: AxiosError): ProcessedError => ({
 
 /** What a request made as one account gets instead of being sent as another: a quiet cancel (no toast). */
 const cancelledForAccount = (): Promise<never> => {
-  const cancelled: ProcessedError = { type: ErrorType.REQUEST_CANCELLED, message: 'Request was cancelled.' };
+  const cancelled: ProcessedError = { type: ErrorType.REQUEST_CANCELLED, message: i18n.t('apiError.cancelled') };
   return Promise.reject(cancelled);
 };
 
@@ -70,8 +71,38 @@ const REPLAYABLE_METHODS = new Set(['get', 'head', 'options']);
 const refusedWithSession = (error: AxiosError): ProcessedError => ({
   ...processError(error),
   type: ErrorType.AUTHORIZATION_ERROR,
-  message: extractApiErrorMessage(error.response?.data) ?? 'You do not have permission to perform this action.',
+  message: extractApiErrorMessage(error.response?.data) ?? i18n.t('apiError.forbidden'),
 });
+
+const isArrayBuffer = (value: unknown): value is ArrayBuffer =>
+  Object.prototype.toString.call(value) === '[object ArrayBuffer]';
+
+/**
+ * An error body asked for as `blob`, `arraybuffer` or `text` (downloads,
+ * previews) still carries the server's JSON reason: parsed here so the
+ * message reads the same as on any other call. A body that is not JSON (an
+ * HTML error page, a file) is left as it came.
+ */
+export async function decodeErrorBody(data: unknown): Promise<unknown> {
+  let text: string;
+  try {
+    if (data instanceof Blob) text = await data.text();
+    else if (isArrayBuffer(data) || ArrayBuffer.isView(data)) text = new TextDecoder().decode(data);
+    else if (typeof data === 'string') text = data;
+    else return data;
+  } catch (readError) {
+    console.warn('Failed to read error response body:', readError);
+    return data;
+  }
+  if (!/^\s*[{[]/.test(text)) return data;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed : data;
+  } catch (parseError) {
+    console.warn('Failed to parse error response as JSON:', parseError);
+    return data;
+  }
+}
 
 function rejectShown(
   processedError: ProcessedError,
@@ -155,7 +186,8 @@ apiClient.interceptors.request.use(
         accessToken = refreshed;
       }
       // No answer: send with the token we have and let the server decide, unless it has run out.
-      else if (isTokenExpired(accessToken, 0)) return rejectShown(sessionUnavailable(), config);
+      // The "Reconnecting…" notice says it already, and one toast shows at a time: no error toast in its place.
+      else if (isTokenExpired(accessToken, 0)) return Promise.reject(sessionUnavailable());
     }
 
     if (accessToken) {
@@ -182,17 +214,12 @@ apiClient.interceptors.response.use(
     if (!isAxiosError(error)) {
       return Promise.reject(error);
     }
-    if (error.response?.data instanceof Blob) {
-      try {
-        const text = await error.response.data.text();
-        error.response.data = JSON.parse(text);
-      } catch (parseError) {
-        console.warn('Failed to parse Blob error response as JSON:', parseError);
-      }
+    if (error.response) {
+      error.response.data = await decodeErrorBody(error.response.data);
     }
 
     // Neither a toast nor a refresh for the last session: a stale 401 must not sign the next person out.
-    // Checked after the Blob decode, which can span a sign-out and the next sign-in.
+    // Checked after the body decode, which can span a sign-out and the next sign-in.
     if (sessionEnded(error.config)) return dropped();
 
     const originalRequest = error.config as InternalAxiosRequestConfig & {
@@ -215,7 +242,7 @@ apiClient.interceptors.response.use(
       const sentAuth = originalRequest.headers?.Authorization;
       const sentWith = typeof sentAuth === 'string' && sentAuth.startsWith('Bearer ') ? sentAuth.substring(7) : null;
       const outcome = await refreshOrSignOut(sentWith);
-      if (outcome === 'unreachable') return rejectShown(sessionUnavailable(error), originalRequest);
+      if (outcome === 'unreachable') return Promise.reject(sessionUnavailable(error));
       if (outcome === 'account-changed') return cancelledForAccount();
       if (outcome !== 'refreshed') return dropped();
       // A write is never sent twice: the server may have acted on it before it answered 401.

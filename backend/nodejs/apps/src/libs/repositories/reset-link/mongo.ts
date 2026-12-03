@@ -40,4 +40,9 @@ export class MongoResetLinkRepository implements ResetLinkRepository {
   async release(linkHash: string): Promise<void> {
     await UsedPasswordResetLink.deleteOne({ linkHash });
   }
+
+  async deleteForUser(orgId: string, userId: string): Promise<number> {
+    const res = await UsedPasswordResetLink.deleteMany({ orgId, userId });
+    return res.deletedCount;
+  }
 }

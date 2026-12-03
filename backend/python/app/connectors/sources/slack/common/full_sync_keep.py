@@ -114,7 +114,13 @@ class SlackFullSyncKeepMixin:
                     # No checkpoint, or checkpoint exists but the RG node was
                     # removed (orphan sync_point) ⇒ full path so the RG is
                     # rebuilt and edges reasserted.
-                    if not last_reply_ts or not existing_rg_id:
+                    # A thread that lost a reply or its parent is read in full, so its sync
+                    # point never takes the smaller count without the lost ones dropped.
+                    read_in_full = (
+                        not last_reply_ts or not existing_rg_id
+                        or self._thread_lost_messages(dt.msg, sp_data or {})
+                    )
+                    if read_in_full:
                         self.logger.info(
                             f"[DeferredThread] Processing thread parent ts={ts}, "
                             f"reply_count={dt.msg.get('reply_count')}, channel={dt.ctx.channel_id} (full)"
@@ -144,9 +150,11 @@ class SlackFullSyncKeepMixin:
                         )
                         continue
 
-                    latest_reply = dt.msg.get("latest_reply") or ts
                     await self.audit_log_sync_point.update_sync_point(
-                        thread_sp_key, {"last_reply_ts": latest_reply}
+                        thread_sp_key, self._thread_sync_point_value(
+                            dt.msg, dt.msg.get("latest_reply") or ts,
+                            parent_dropped=read_in_full or bool((sp_data or {}).get("parent_deleted")),
+                        ),
                     )
                     if ts in pending_threads:
                         pending_threads.remove(ts)
@@ -422,6 +430,19 @@ class SlackFullSyncKeepMixin:
                 f"Retry of thread ts={ts} in {channel_id} failed: {exc}", exc_info=True
             )
             return False
+
+    def _thread_lost_messages(self, parent: dict[str, Any], sync_point: dict[str, Any]) -> bool:
+        """Whether a thread read before lost messages since, so it must be read in full.
+        A connector that does not look for deleted messages answers False."""
+        return False
+
+    def _thread_sync_point_value(
+        self, parent: dict[str, Any], latest_reply: str, *, parent_dropped: bool,
+    ) -> dict[str, Any]:
+        """What a thread's sync point holds once its replies up to ``latest_reply`` were read.
+        ``parent_dropped``: the thread was read in full, or an earlier full read already left
+        out a deleted parent, so its stored records no longer hold the parent's text."""
+        return {"last_reply_ts": latest_reply}
 
     def _pending_parent_skipped(self, channel_id: str, ts: str, parent: dict[str, Any]) -> bool:
         """Whether a pending thread whose parent is still there needs no more retries

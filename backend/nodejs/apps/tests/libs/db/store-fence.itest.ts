@@ -306,7 +306,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       it('the store epoch is read through the kernel reader at boot and the empty branches are at epoch 1', async () => {
         const rt = runtime()
         expect(await readStoreEpoch(rt)).to.equal(1)
-        const branches = { platform: { requires: 1, code: 1 }, identity: { requires: 1, code: 1 }, conversation: { requires: 1, code: 1 }, content: { requires: 1, code: 1 }, oauth: { requires: 1, code: 4 }, integrations: { requires: 1, code: 1 }, platform_data: { requires: 1, code: 1 } }
+        const branches = { platform: { requires: 1, code: 1 }, identity: { requires: 1, code: 1 }, conversation: { requires: 1, code: 1 }, content: { requires: 1, code: 1 }, oauth: { requires: 1, code: 4 }, integrations: { requires: 1, code: 1 }, platform_data: { requires: 1, code: 6 } }
         await waitForSchema(rt, branches)
         await setFence('mongo', 1, false)
         expect(await readStoreEpoch(rt).catch((x) => x)).to.have.property('problems')
@@ -317,7 +317,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(v).to.deep.equal([])
         const t = await admin(async (c) => (await c.query(DOCSTORE_TABLES_SQL)).rows.map((r) => `${r.nspname}.${r.relname}`))
         expect(t).to.deep.equal([
-          'content.documents', 'content.project_members', 'content.projects',
+          'content.documents', 'content.project_members', 'content.projects', 'content.prompts',
           'conversation.chat_messages', 'conversation.chat_session_members', 'conversation.chat_sessions', 'conversation.citations',
           'conversation.semantic_search_members', 'conversation.semantic_searches',
           'identity.org_auth_config', 'identity.org_logos', 'identity.org_slugs', 'identity.orgs', 'identity.session_families', 'identity.slug_counters', 'identity.used_reset_links',

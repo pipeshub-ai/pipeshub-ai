@@ -809,6 +809,97 @@ async def test_a_second_cancel_still_undoes_the_graph_writes_after_they_land() -
     assert order == ["written", "rolled back"]
 
 
+def _real_sink(upload: _Upload) -> dict[str, Any]:
+    """Patches that run the upload through the real sink, over the upload's mocked stores."""
+    from types import SimpleNamespace
+
+    from app.modules.transformers.sink_orchestrator import SinkOrchestrator
+
+    upload.graph.get_document = AsyncMock(return_value={"_key": "rec-1"})
+    return {
+        "app.api.routes.chatbot.SinkOrchestrator": SinkOrchestrator,
+        "app.api.routes.chatbot.TransformContext": lambda record, settings: SimpleNamespace(
+            record=record, settings=settings,
+        ),
+        "app.services.chat_attachments.presentations.parse_pool.submit_dedicated": AsyncMock(
+            return_value=_blocks(),
+        ),
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_upload_undoes_a_sink_write_only_after_it_lands() -> None:
+    """The sink's blob write, once the store holds it, commits after a cancel too: the graph undo and the purge
+    of the parsed-block documents must follow it, or the write lands after them and nothing removes it."""
+    order: list[str] = []
+    started = asyncio.Event()
+
+    async def blob_write(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        async def write_in_the_store() -> None:
+            await asyncio.sleep(0.2)
+            order.append("written")
+
+        in_store = asyncio.get_running_loop().create_task(write_in_the_store())
+        started.set()
+        await asyncio.wait({in_store})
+
+    async def rollback(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        order.append("rolled back")
+
+    async def purge(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        order.append("purged")
+
+    upload = _Upload()
+    upload.blob.apply = AsyncMock(side_effect=blob_write)
+    upload.blob.purge_virtual_record_documents = AsyncMock(side_effect=purge)
+    task = asyncio.create_task(upload(
+        _request(_item("deck.pptx", decks.text_deck(1))),
+        **_real_sink(upload),
+        **{"app.api.routes.chatbot._rollback_attachment_records": rollback},
+    ))
+    await asyncio.wait_for(started.wait(), 5)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.3)
+
+    assert order == ["written", "rolled back", "purged"]
+    upload.blob.purge_document.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_an_image_description_stops_it_at_once() -> None:
+    """Descriptions are model calls: nobody reads one for a cancelled upload, so the cancel ends the call instead
+    of waiting for it, and nothing is stored after it."""
+    describing = asyncio.Event()
+    ended: list[str] = []
+
+    async def describe(_self: object, _ctx: Any) -> None:  # noqa: ANN401
+        describing.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            ended.append("cancelled")
+            raise
+
+    upload = _Upload()
+    task = asyncio.create_task(upload(
+        _request(_item("deck.pptx", decks.text_deck(1))),
+        **_real_sink(upload),
+        **{"app.modules.transformers.sink_orchestrator.SinkOrchestrator._describe_images": describe},
+    ))
+    await asyncio.wait_for(describing.wait(), 5)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 1)
+
+    assert ended == ["cancelled"]
+    upload.blob.apply.assert_not_awaited()
+    upload.blob.purge_document.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 async def test_an_attachment_refusal_keeps_the_file_name_off_the_request_log() -> None:
     """The answer names the file for the person who sent it; the request's log line takes no text from it."""

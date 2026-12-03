@@ -22,7 +22,7 @@ import re
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
-from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
+from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolOutput, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
 from app.agents.agent_loop.entity_search_tool import (
     entity_search_offered_in,
@@ -36,6 +36,8 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetCategory,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.modules.agents.context.named_sources import nameable_source_ids
+from app.modules.agents.privacy.ledger import note_shown
 from app.modules.agents.qna.chat_state import (
     ChatState,
     remember_record_ids,
@@ -58,6 +60,8 @@ from .catalog import ConnectorCatalog
 from .listing_citations import cite_listed_records, context_facts, row_facts
 from .models import NavigationView
 from .navigator import GraphNavigator, ListingFailedError
+from .ops import INVALID_CALL
+from .ops.entity_filters import remember_record_groups
 from .ops.results import result_text, search_result_summary
 from .ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
@@ -72,12 +76,18 @@ from .ops.scope import (
 from .ops.search_budget import RESPONSE_FORMATS
 from .ops.time_range import time_range_to_kh_filters
 from .resolver import RecordResolver
-from .views import render_lookup_result_with_ids, render_navigation_view_with_ids
+from .views import (
+    render_lookup_result_with_ids,
+    render_navigation_view_with_ids,
+    unnamed_sources_note,
+)
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.messages import Part
     from app.agent_loop_lib.core.types import ToolResult
     from app.agent_loop_lib.tools.base import Tool
+
+    from .models import NodeRow
 
 logger = logging.getLogger(__name__)
 
@@ -199,6 +209,26 @@ def _record_ids_in_view(view: NavigationView) -> list[str]:
     if view.current and view.current.is_record and view.current.id:
         ids.append(view.current.id)
     return ids
+
+
+def _label_ids_in_view(view: NavigationView) -> dict[str, list[str]]:
+    """Everything a navigation names, for the answer's label: records and
+    folders by record id, apps and record groups as containers, the path to
+    the current node included."""
+    named = [*view.breadcrumbs, *view.rows, *view.related, *([view.current] if view.current else [])]
+    return {
+        "records": [n.id for n in named if n.id and n.is_record],
+        "nodes": [n.id for n in named if n.id and not n.is_record],
+    }
+
+
+def _nameable_rows(state: ChatState, rows: list[NodeRow]) -> tuple[list[NodeRow], int]:
+    """`rows` without the sources (apps) the run may not name, and how many it left out."""
+    nameable = nameable_source_ids(state)
+    if nameable is None:
+        return rows, 0
+    kept = [row for row in rows if row.node_type != "app" or row.id in nameable]
+    return kept, len(rows) - len(kept)
 
 
 def _listed_facts(view: NavigationView, fetchable: set[str]) -> dict[str, str]:
@@ -437,7 +467,7 @@ class KnowledgeGraph:
         modified_before: str | None = None,
         node_types: list[str] | None = None,
         cursor: str | None = None,
-    ) -> tuple[bool, str]:
+    ) -> tuple[bool, str] | ToolOutput:
         """Walk the knowledge graph hierarchy."""
         if not self.state:
             return False, "Knowledge graph tool state not initialized."
@@ -483,7 +513,7 @@ class KnowledgeGraph:
             modified_before=modified_before,
         )
         if time_error is not None:
-            return False, _time_range_error_message(time_error)
+            return ToolOutput(success=False, error=_time_range_error_message(time_error), error_code=INVALID_CALL)
         created_at, updated_at = time_range_to_kh_filters(time_range)
 
         # TEMPORARY token-savings experiment (opt-in, disabled by default —
@@ -500,7 +530,7 @@ class KnowledgeGraph:
 
         # Get user key
         try:
-            user_key = await _get_user_key(graph_provider, user_id)
+            user_key = await _get_user_key(graph_provider, user_id, org_id)
         except PermissionVerificationUnavailableError:
             return False, unavailable_message()
         if not user_key:
@@ -612,6 +642,7 @@ class KnowledgeGraph:
                 view.breadcrumbs = [crumb for crumb in view.breadcrumbs if crumb.id in ancestors]
             view.rows = [row for row in view.rows if row.id in rows]
             view.related = [row for row in view.related if row.id in related]
+            view.rows, unnamed_sources = _nameable_rows(state, view.rows)
             limit_sources = connection_sources_of(state.get("filters"))
             await keep_context_blocks_inside_connection(
                 [(view.current.id if view.current else None, view)], graph_provider,
@@ -635,12 +666,26 @@ class KnowledgeGraph:
         fetchable = set(_record_ids_in_view(view))
         cite_refs = await cite_listed_records(state, graph_provider, org_id, _listed_facts(view, fetchable))
         # A cursor page is past the first: no header, breadcrumbs or related again.
-        text, emitted = render_navigation_view_with_ids(view, 2 if cursor else page, record_id_shortener, cite_refs)
+        shown_page = 2 if cursor else page
+        text, emitted = render_navigation_view_with_ids(view, shown_page, record_id_shortener, cite_refs)
+        # Only the groups this reply shows: the opened node and rows past the byte cap or the
+        # access filters above are left out, and the path only on the first page.
+        # search(entity_ids) re-checks every record anyway.
+        path = view.breadcrumbs if shown_page == 1 else []
+        shown = set(emitted) | {crumb.id for crumb in path}
+        remember_record_groups(state, [
+            node.id
+            for node in (*path, *([view.current] if view.current else []), *view.rows)
+            if node.node_type == "recordGroup" and node.id in shown
+        ])
         remember_record_ids(
             state,
             [rid for rid in emitted if rid in fetchable],
             names={n.id: n.name for n in (*view.rows, *view.related, *([view.current] if view.current else []))},
         )
+        note_shown(**_label_ids_in_view(view))
+        if unnamed_sources:
+            text += f"\n\n{unnamed_sources_note(unnamed_sources)}"
 
         # Sparse-result retry nudge: only fires when time filters were
         # actually applied, so a plain (unfiltered) empty/near-empty listing
@@ -724,7 +769,7 @@ class KnowledgeGraph:
             idents = [record_id_shortener.resolve(i) for i in idents]
 
         try:
-            user_key = await _get_user_key(graph_provider, user_id)
+            user_key = await _get_user_key(graph_provider, user_id, org_id)
         except PermissionVerificationUnavailableError:
             return False, unavailable_message()
         if not user_key:
@@ -934,7 +979,8 @@ class KnowledgeGraph:
                 name="entity_ids",
                 type=ParameterType.ARRAY,
                 description=(
-                    "Optional entityIds returned by search_entities in this turn — "
+                    "Optional entityIds returned by search_entities in this turn, or the id of a "
+                    "record group this conversation is limited to or navigate showed in this turn — "
                     "restricts the search to content connected to those entities. Accepts "
                     "department/category/subcategory/topic/language entities and record_group "
                     "entities (a Drive folder, Jira project, Slack channel, ...; restricts to "
@@ -977,7 +1023,7 @@ class KnowledgeGraph:
         modified_before: str | None = None,
         entity_ids: list[str] | None = None,
         response_format: str | None = None,
-    ) -> str | list[Part] | tuple[bool, str]:
+    ) -> str | list[Part] | tuple[bool, str] | ToolOutput:
         """Semantic search, through the stateless knowledge service (C3.17) as the run's principal and scope."""
         from app.harness.knowledge.knowledge_service import (
             KnowledgeCall,
@@ -1594,7 +1640,7 @@ class KnowledgeGraph:
         mentions: list[dict[str, Any]] | None = None,
         match: str | None = None,
         query: str | None = None,
-    ) -> tuple[bool, str] | str | list[Part]:
+    ) -> tuple[bool, str] | str | list[Part] | ToolOutput:
         """Entity-linked search — calls ops/entity_search.py."""
         from .ops.entity_search import execute_search_by_entities
         return _failed_if_error(
@@ -1772,7 +1818,8 @@ class KnowledgeGraph:
             "further back when the best matches are older; pass only start for 'since ...'. "
             "Matches whose record has no source date are listed last. To keep to one channel, "
             "project or space, pass its record_group entityId from "
-            "knowledgegraph__search_entities in entity_ids.\n\n"
+            "knowledgegraph__search_entities in entity_ids, or its id from this conversation's "
+            "selection or from knowledgegraph__navigate.\n\n"
             "Each period shows a sample, not every record. Answer period by period and cite the "
             "blocks under each period's heading. For a period that matters and looks thin, search "
             "it with knowledgegraph__search and its date filters, or read a record in full."
@@ -1831,7 +1878,8 @@ class KnowledgeGraph:
                 name="entity_ids",
                 type=ParameterType.ARRAY,
                 description=(
-                    "Optional entityIds returned by search_entities in this turn: a record_group "
+                    "Optional entityIds returned by search_entities in this turn, or the id of a record "
+                    "group this conversation is limited to or navigate showed in this turn: a record_group "
                     "(a Slack channel, Jira project, Confluence space, Drive folder) keeps the "
                     "timeline to that group's records; a department/category/topic narrows by it."
                 ),
@@ -1857,7 +1905,7 @@ class KnowledgeGraph:
         date_field: str | None = None,
         source_ids: list[str] | None = None,
         entity_ids: list[str] | None = None,
-    ) -> str | list[Part] | tuple[bool, str]:
+    ) -> str | list[Part] | tuple[bool, str] | ToolOutput:
         """Date-ordered search — calls ops/timeline.py execute_timeline_search."""
         from .ops.timeline import execute_timeline_search
         return _failed_if_error(await execute_timeline_search(
@@ -1879,10 +1927,10 @@ class KnowledgeGraph:
     # See ops/fetch.py for the execution logic.
 
 
-async def _get_user_key(graph_provider: Any, user_id: str) -> str | None:
-    """Resolve user_id → internal _key via graph provider. None: no such user.
+async def _get_user_key(graph_provider: Any, user_id: str, org_id: str) -> str | None:
+    """Resolve user_id → internal _key of the user in ``org_id`` via graph provider. None: no such user.
     Raises ``PermissionVerificationUnavailableError`` when the graph could not answer."""
-    return await resolve_user_key(graph_provider, user_id)
+    return await resolve_user_key(graph_provider, user_id, org_id)
 
 
 # ---------------------------------------------------------------------------
@@ -1942,11 +1990,14 @@ def _find_records_by_entity_result_summary(args: dict[str, Any], result: "ToolRe
 
 def _failed_if_error(result: Any) -> Any:  # noqa: ANN401 - passes the op's own result through
     """The search ops report a failure as a JSON payload with status "error". Return it as a failed call
-    (the agent loop records it as an error; the model still gets the same text)."""
+    (the agent loop records it as an error; the model still gets the same text). One the model caused
+    carries ``invalid_call``, so the person reads that the agent can try again, not that the tool failed."""
     if isinstance(result, str):
         from app.agents.actions.util.tool_summaries import parse_json_maybe
         parsed = parse_json_maybe(result)
         if isinstance(parsed, dict) and parsed.get("status") == "error":
+            if parsed.get("error_code") == INVALID_CALL:
+                return ToolOutput(success=False, error=result, error_code=INVALID_CALL)
             return False, result
     return result
 
