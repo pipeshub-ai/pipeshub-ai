@@ -16,6 +16,7 @@ import { Logger } from './libs/services/logger.service';
 import { useRateLimitCache } from './libs/middlewares/shared-rate-limit-store';
 import { ICacheService } from './libs/services/cache/cacheService.interface';
 import { ensureSessionClock } from './libs/utils/session-clock';
+import { startSessionEndReplay } from './libs/utils/session-end-replay';
 import { createHealthRouter } from './modules/tokens_manager/routes/health.routes';
 import { HttpDrain, trackRequests } from './libs/services/http-drain';
 import { ConfigService } from './modules/tokens_manager/services/cm.service';
@@ -1334,6 +1335,8 @@ export class Application {
         if (host) this.server.listen(this.port, host, onListening);
         else this.server.listen(this.port, onListening);
       });
+      // Not awaited: the session-end records are rewritten from the stored rows in the background, and a failure there never stops start-up.
+      void startSessionEndReplay();
       const internal = this.internalServer;
       if (internal) {
         const { host, port } = this.internalListener;

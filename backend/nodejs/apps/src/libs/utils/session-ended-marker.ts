@@ -219,6 +219,30 @@ export async function markMembershipsEnded(
   );
 }
 
+/**
+ * Writes a record found in the stored rows after a restart. The same write as a live one: it never moves a record back, and a
+ * write that fails every try is held and tried again.
+ */
+export const replaySessionEnd = (
+  key: string,
+  at: number,
+  type: string,
+): Promise<void> => record(key, at, type);
+
+/** How many records are held, waiting for the store. */
+export const strandedCount = (): number => stranded.size;
+
+/** Whether records can be written now: a writer was set, or the key-value store is connected. */
+export async function sessionEndStoreReady(): Promise<boolean> {
+  if (writer !== undefined) return true;
+  try {
+    await connectedStore();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const ENDING: ReadonlySet<string> = new Set(SESSION_INVALIDATING_ACTIVITIES);
 
 interface RecordedActivity {

@@ -15,6 +15,7 @@ import type {
   ActivityKey,
   ActivityRepository,
   NewActivity,
+  SessionEndingPage,
 } from './types';
 
 // newest-row lookups of one page run this many at a time
@@ -72,6 +73,55 @@ export class MongoActivityRepository implements ActivityRepository {
       .lean()
       .exec();
     return rows.map((r) => toPlain<ActivityDto>(r));
+  }
+
+  async listSessionEndingPage(
+    orgId: string,
+    since: Date,
+    after: string | null,
+    limit: number,
+  ): Promise<SessionEndingPage> {
+    if (
+      !Types.ObjectId.isValid(orgId) ||
+      (after !== null && !Types.ObjectId.isValid(after))
+    ) {
+      return { rows: [], next: null };
+    }
+    // The organisation's own entries only: matched on its id, through the orgId prefix of the existing indexes.
+    const rows = await UserActivities.aggregate<{
+      _id: Types.ObjectId;
+      activityType: string;
+      createdAt: Date;
+    }>([
+      {
+        $match: {
+          orgId: new Types.ObjectId(orgId),
+          isDeleted: false,
+          activityType: { $in: [...SESSION_INVALIDATING_ACTIVITIES] },
+          createdAt: { $gte: since },
+          userId:
+            after === null ? { $ne: null } : { $gt: new Types.ObjectId(after) },
+        },
+      },
+      { $sort: { userId: 1, createdAt: -1, _id: -1 } },
+      {
+        $group: {
+          _id: '$userId',
+          activityType: { $first: '$activityType' },
+          createdAt: { $first: '$createdAt' },
+        },
+      },
+      { $sort: { _id: 1 } },
+      { $limit: limit },
+    ]).exec();
+    return {
+      rows: rows.map((r) => ({
+        userId: String(r._id),
+        activityType: r.activityType,
+        createdAt: r.createdAt,
+      })),
+      next: rows.length === limit ? String(rows[rows.length - 1]?._id) : null,
+    };
   }
 
   async latestPasswordChange(
