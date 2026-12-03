@@ -527,13 +527,15 @@ eval "$(extract_fn compose_up_with_mongo_heal "$INNER_INSTALLER")"
 (
   # MongoDB's tunable is applied and the stack still fails: Redis's repair is offered before giving up.
   UPS=0
-  compose_up() { UPS=$(( UPS + 1 )); (( UPS >= 3 )); }
+  compose_up() { UPS=$(( UPS + 1 )); echo "up#${UPS}:$*"; (( UPS >= 3 )); }
   apply_mongo_rseq_tunable() { return 0; }
   repair_redis_aof() { echo "redis-repair-offered"; return 0; }
   compose_logs_tail() { :; }; error() { :; }; warn() { :; }; success() { :; }
-  rc=0; out="$(compose_up_with_mongo_heal up)" || rc=$?
+  rc=0; out="$(compose_up_with_mongo_heal "up --build" --build)" || rc=$?
   check "after MongoDB's tunable, a damaged Redis is still repaired" "$out" "redis-repair-offered"
   check_exact "and the stack starts on the retry" "$rc" "0"
+  check "the retry after MongoDB's tunable still builds" "$out" "up#2:--build"
+  check "the retry after Redis's repair still builds" "$out" "up#3:--build"
 )
 
 # --stop must tear down ALL profile-gated containers (not just the active
