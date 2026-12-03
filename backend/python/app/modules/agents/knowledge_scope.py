@@ -252,7 +252,9 @@ async def admit_caller_project_collections(
     if not candidates or not caller_user_id:
         return []
     try:
-        caller = await get_caller_user(graph_provider, caller_user_id)
+        from app.edition_config import user_lookup_scope
+
+        caller = await get_caller_user(graph_provider, caller_user_id, **user_lookup_scope(org_id))
         caller_key = (caller or {}).get("_key") or (caller or {}).get("id")
         if not caller_key:
             return []

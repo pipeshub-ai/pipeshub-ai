@@ -58,7 +58,7 @@ from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import aql_not_a_service_account
 from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
 from app.core.org_context import MissingOrgContext, org_optional, require_system
-from app.edition import extra_node_collections
+from app.edition import extra_edge_schemas, extra_node_collections
 from app.exceptions.graph_db_exceptions import (
     GraphLockUnavailableError,
     GraphQueryError,
@@ -533,6 +533,7 @@ EDGE_COLLECTIONS = [
     (CollectionNames.SOLD_IN.value, sold_in_schema),
     (CollectionNames.MEMBER_OF.value, member_of_schema),
 ]
+EDGE_COLLECTIONS.extend(extra_edge_schemas().items())
 
 
 _HIERARCHY_AQL = '["PARENT_CHILD", "ATTACHMENT"]'
@@ -3386,7 +3387,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     "reason": "Record group does not have a connector id or name",
                 }
 
-            user = await self.get_user_by_user_id(user_id)
+            user = await self.get_user_by_user_id(user_id, org_id=org_id)
             if not user:
                 return {
                     "success": False,
@@ -4222,7 +4223,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             connector_name = rec.get("connectorName", "")
             connector_id = rec.get("connectorId", "")
             origin = rec.get("origin", "")
-            user = await self.get_user_by_user_id(user_id)
+            user = await self.get_user_by_user_id(user_id, org_id=org_id)
             if not user:
                 return {"success": False, "code": 404, "reason": f"User not found: {user_id}"}
             user_key = user.get("_key") or user.get("id")
@@ -9415,7 +9416,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         org_id: str,
         email: str,
     ) -> dict | None:
-        keep = await self.get_user_by_user_id(user_id)
+        keep = await self.get_user_by_user_id(user_id, org_id=org_id)
         if not keep:
             return None
         keep_translated = self._translate_node_from_arango(keep) if "_key" in keep else keep
@@ -20338,7 +20339,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> dict:
         """Unified validation for all upload scenarios."""
         try:
-            user = await self.get_user_by_user_id(user_id=user_id)
+            user = await self.get_user_by_user_id(user_id=user_id, org_id=org_id)
             if not user:
                 return self._validation_error(404, f"User not found: {user_id}")
             user_key = user.get("_key") or user.get("id")

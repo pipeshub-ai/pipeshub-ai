@@ -1009,7 +1009,13 @@ async def command_provenance(
     services = await _get_services(request)
     org_id = _caller_org(request)
     graph = services["graph_provider"]
-    author = _person_name(await graph.get_user_by_user_id(author_id), org_id) if author_id else None
+    from app.edition_config import user_lookup_scope
+
+    author = (
+        _person_name(await graph.get_user_by_user_id(author_id, **user_lookup_scope(org_id)), org_id)
+        if author_id
+        else None
+    )
     team = _team_name(await graph.get_document(team_id, CollectionNames.TEAMS.value), org_id) if team_id else None
     return JSONResponse(status_code=200, content={"author": author, "authorFormer": author is None, "team": team})
 
