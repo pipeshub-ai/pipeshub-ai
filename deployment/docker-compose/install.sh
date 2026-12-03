@@ -4962,8 +4962,8 @@ compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --
 # health poll could react.
 #
 # The retry is a full `up -d` so dependents that were created but never started
-# come up too, and it never repeats --build: if the image compiled the first
-# time, it is already built. Callers `die` on a non-zero return; every failure
+# come up too, with the caller's flags: a retry without --build would start the
+# cached image after a failed build and report success. Callers `die` on a non-zero return; every failure
 # message is emitted here so the prebuilt and build paths cannot drift apart.
 compose_up_with_mongo_heal() {
   local label="$1"; shift
@@ -4971,7 +4971,7 @@ compose_up_with_mongo_heal() {
 
   local mongo_tuned=false
   if apply_mongo_rseq_tunable; then
-    if compose_up; then
+    if compose_up "$@"; then
       success "Startup recovered after applying the MongoDB rseq tunable."
       return 0
     fi
@@ -4980,7 +4980,7 @@ compose_up_with_mongo_heal() {
   fi
 
   if repair_redis_aof; then
-    if compose_up; then
+    if compose_up "$@"; then
       success "Startup recovered after repairing Redis's append-only log."
       return 0
     fi
