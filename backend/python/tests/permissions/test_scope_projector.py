@@ -491,3 +491,15 @@ async def test_an_issue_under_its_security_level_is_stamped_exactly() -> None:
         for rid, p in projected.items():
             if not p.skipped and not p.refused:
                 assert fields_filter(stamped, scopes, rid, p.fields) == truth[rid].admitted, (viewer, rid, p.fields)
+
+
+
+async def test_a_container_stamp_names_the_record_groups_it_was_decided_on() -> None:
+    checked = 0
+    for name, world in sorted(CASES.items()):
+        graph = stamp_graph(world)
+        for rid, p in (await project(world)).items():
+            if p.fields.stamp is Stamp.CONTAINER:
+                assert set(p.groups) == set(graph.node_map[rid].groups), (name, rid)
+                checked += bool(p.groups)
+    assert checked

@@ -33,6 +33,11 @@ from app.agents.actions.knowledge_graph.ops.search import (
     UNKNOWN_ENTITY_IDS_MESSAGE,
     execute_search,
 )
+from app.agents.agent_loop.knowledge_graph_policy import (
+    KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
+    KnowledgeGraphMode,
+    KnowledgeGraphPolicy,
+)
 from tests.unit.agents.actions.knowledge_graph.test_search import (
     _RENDER_PATCHES,
     _found,
@@ -184,6 +189,54 @@ class TestSearch:
         assert result["status"] == "error" and result["error_code"] == "invalid_call"
         assert "source_ids" in result["message"] and "knowledgegraph__navigate" in result["message"]
         retrieval.search_with_filters.assert_not_called()
+
+
+class TestEntityToolsOff:
+    """With the knowledge-graph tools off, entity_ids still take the record groups the conversation is limited to:
+    they scope a search, they do not search the graph."""
+
+    @staticmethod
+    def _off(state: dict[str, Any]) -> dict[str, Any]:
+        state[KNOWLEDGE_GRAPH_POLICY_STATE_KEY] = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.OFF)
+        return state
+
+    @staticmethod
+    def _listing(*vrids: str) -> AsyncMock:
+        page = MagicMock(records=[{"virtualRecordId": v} for v in vrids], next_cursor=None, capped=False)
+        return AsyncMock(return_value=page)
+
+    @pytest.mark.asyncio
+    async def test_one_of_several_selected_groups_scopes_the_timeline(self) -> None:
+        corpus = _Corpus(_THREE_MONTHS)
+        listing = self._listing("apr")
+        with patch.object(entity_records, "load_entity_access_context", AsyncMock(return_value=MagicMock())), \
+                patch.object(entity_records, "list_accessible_entity_records", listing):
+            text = await _run(corpus, self._off(_selected(corpus, "grp-a", "grp-b")), entity_ids=["grp-a"], **_SPAN)
+
+        assert isinstance(text, str) and "apr yyy" in text
+        assert listing.await_args.kwargs["entity_type"] == "record_group"
+        assert corpus.calls and all(c["virtual_record_ids_from_tool"] == ["apr"] for c in corpus.calls)
+
+    @pytest.mark.asyncio
+    async def test_one_of_several_selected_groups_scopes_the_search(self) -> None:
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.return_value = _found()
+        listing = self._listing("vr1")
+        with patch.object(entity_records, "load_entity_access_context", AsyncMock(return_value=MagicMock())), \
+                patch.object(entity_records, "list_accessible_entity_records", listing):
+            await _search(self._off(_search_selected(retrieval, "grp-a", "grp-b")), entity_ids=["grp-b"])
+
+        assert retrieval.search_with_filters.call_args.kwargs["virtual_record_ids_from_tool"] == ["vr1"]
+
+    @pytest.mark.asyncio
+    async def test_no_other_entity_type_scopes_a_search(self) -> None:
+        state = self._off({"graph_provider": AsyncMock()})
+        listing = self._listing("vr1")
+        with patch.object(entity_records, "load_entity_access_context", AsyncMock(return_value=MagicMock())), \
+                patch.object(entity_records, "list_accessible_entity_records", listing):
+            scope = await entity_records.resolve_entity_virtual_ids(state, [("t1", "topic"), ("p1", "person")])
+
+        assert scope.virtual_ids == [] and listing.await_count == 0
 
 
 class TestNavigateRemembers:

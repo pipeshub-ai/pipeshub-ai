@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
 from app.services.permissions.projector import ScopeProjector
-from app.services.permissions.scope_fields import ScopeFields
+from app.services.permissions.scope_fields import ScopeFields, Stamp
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     RECORD_GROUP_IDS_FIELD,
@@ -87,6 +87,7 @@ async def resolve_access(
     if projector is None:
         projector = ScopeProjector(graph_provider.permission_stamp_graph())
     stamps: dict[str, ScopeFields] = {}
+    moved = 0
     for app_id, ids in by_app.items():
         try:
             projections = await projector.project(org_id, app_id, ids)
@@ -105,6 +106,14 @@ async def resolve_access(
                 stamps[rid] = p.fields
                 if p.refused or not p.fields.exact:
                     out.legacy.add(rid)
+                elif p.fields.stamp is Stamp.CONTAINER and set(p.groups) != set(memberships[rid].record_group_ids):
+                    # Membership and stamp are two reads: a record moved between them would carry the old groups
+                    # under the new container's stamp, and the container arm admits through those groups.
+                    out.legacy.add(rid)
+                    moved += 1
+    if moved:
+        logger.info("record index %s: %d records changed groups while their access was read; written legacy",
+                    correlation_id, moved)
 
     for key, m in memberships.items():
         if key in out.skipped:

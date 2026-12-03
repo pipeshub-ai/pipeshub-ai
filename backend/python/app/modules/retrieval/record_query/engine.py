@@ -105,6 +105,9 @@ DEADLINE_SECONDS = 20.0
 _SERVER_GRACE_SECONDS = 2.0
 # A person id that names the user asking.
 SELF_ID = "me"
+# Names no node: a node key never holds a space. A person condition whose name matched no one carries it, so it
+# matches nothing while the conditions around it are still evaluated.
+NO_PERSON_ID = "no person"
 # Records one query hands to classification on first use, as one search does.
 MAX_TO_CLASSIFY = 50
 _FIRST_USE_FIELDS = ("_key", "virtualRecordId", "contentRev", "connectorId", "connectorName", "mimeType",
@@ -112,14 +115,17 @@ _FIRST_USE_FIELDS = ("_key", "virtualRecordId", "contentRev", "connectorId", "co
 
 
 def _connector_ids(context: EntityAccessContext, query: RecordQuery) -> list[str]:
-    """As ``connector_scope``: a record group the user cannot reach lists only
-    app-level connectors' records, where app access alone grants them."""
+    """As ``connector_scope``, per condition: a record group the user cannot reach
+    lists only app-level connectors' records, where app access alone grants them.
+    The groups of one container condition are alternatives (their connectors add
+    up); every condition must hold (theirs intersect)."""
     pushed = pushdown(query)
-    groups_named = [e["id"] for e in pushed.get("entities", []) if e["type"] == RECORD_GROUP_ENTITY_TYPE]
-    groups_named += [g for named in pushed.get("containers", []) for g in named]
-    if any(g not in context.record_group_ids for g in groups_named):
-        return sorted(context.app_level_app_ids)
-    return sorted(context.app_ids)
+    clauses = [[e["id"]] for e in pushed.get("entities", []) if e["type"] == RECORD_GROUP_ENTITY_TYPE]
+    clauses += [list(named) for named in pushed.get("containers", [])]
+    connectors = set(context.app_ids)
+    for clause in clauses:
+        connectors &= {c for g in clause for c in context.connector_scope(RECORD_GROUP_ENTITY_TYPE, g)}
+    return sorted(connectors)
 
 
 async def run_record_query(
@@ -225,7 +231,9 @@ async def run_record_query(
         admitted_rows.append({**row, "sortTs": k.sort_ts})
     undecided = any(k.id not in decided for k in found.keys)
     stopped = None
-    if len(admitted_rows) >= scan_cap and (over or found.capped or undecided):
+    # The admissions of every scan: one admitted by an earlier scan that has since left the candidates still
+    # stopped this scan at the cap, before every candidate was decided.
+    if admitted_count >= scan_cap and (over or found.capped or undecided):
         stopped = "limit"
     elif stopped_early or found.capped or (walk is not None and walk.approximate):
         stopped = "incomplete"
@@ -691,7 +699,7 @@ def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, 
 
 
 __all__ = [
-    "DEADLINE_SECONDS", "MAX_TO_CLASSIFY", "SCAN_CAP", "SELF_ID", "TOO_BROAD_MENTION_MSG", "WINDOW",
+    "DEADLINE_SECONDS", "MAX_TO_CLASSIFY", "NO_PERSON_ID", "SCAN_CAP", "SELF_ID", "TOO_BROAD_MENTION_MSG", "WINDOW",
     "HierarchyWalk", "QueryNotRunnable", "prune_walk", "resolve_extensions", "resolve_mentions", "resolve_people",
     "row_view", "run_record_query",
 ]

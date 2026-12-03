@@ -27,6 +27,7 @@ import {
   NotFoundError,
   BadRequestError,
   ForbiddenError,
+  ConflictError,
 } from '../../../libs/errors/http.errors';
 import { ADMIN_ACCESS_REQUIRED_MESSAGE } from '../../user_management/services/user-admin.service';
 import { getUserRepository } from '../../../libs/repositories/user';
@@ -914,7 +915,7 @@ export class OAuthAppService {
     }
 
     if (app.status === OAuthAppStatus.SUSPENDED) {
-      throw new BadRequestError('OAuth app is already suspended');
+      throw new ConflictError('OAuth app is already suspended');
     }
 
     const updated = await this.setStatusAndRevokeTokens(
@@ -981,7 +982,7 @@ export class OAuthAppService {
     }
 
     if (app.status === OAuthAppStatus.ACTIVE) {
-      throw new BadRequestError('OAuth app is already active');
+      throw new ConflictError('OAuth app is already active');
     }
 
     const updated = await repo.updateOwned(orgId, app.createdBy, appId, {

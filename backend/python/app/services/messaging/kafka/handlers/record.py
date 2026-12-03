@@ -116,6 +116,7 @@ from app.modules.indexing.record_diagnostics import WriteKind
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.indexing.record_republish import record_event as rebuilt_record_event
 from app.modules.indexing.taxonomy_cleanup import delete_unreached_taxonomy_points
+from app.modules.parsers.text.source_text import is_repository_connector
 from app.modules.pipeline import parser_identity
 from app.modules.pipeline.parse_now import (
     ELIGIBLE_STATUSES as PARSE_NOW_ELIGIBLE_STATUSES,
@@ -3422,6 +3423,8 @@ class RecordEventHandler(BaseEventService):
                                 route=f"{connector_url}/api/v1/internal/stream/record/{record_id}", token=token,
                                 max_bytes=download_limit, spool_body=True,
                                 size_hint=known_size if isinstance(known_size, int) and known_size > 0 else None,
+                                # A repository's file is indexed as its own lines: never as the JSON it parses to.
+                                raw_body=is_repository_connector(payload.get("connectorName") or (record or {}).get("connectorName")),
                             )
                     except SpoolFull as full:
                         raise SpoolFullRequeue(

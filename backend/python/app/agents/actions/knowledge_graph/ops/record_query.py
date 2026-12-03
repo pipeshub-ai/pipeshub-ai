@@ -47,6 +47,7 @@ from app.modules.retrieval.record_fields import (
 )
 from app.modules.retrieval.record_query import judge as judge_module
 from app.modules.retrieval.record_query.engine import (
+    NO_PERSON_ID,
     SELF_ID,
     QueryNotRunnable,
     row_view,
@@ -60,6 +61,8 @@ from app.modules.retrieval.record_query.evaluate import (
 from app.modules.retrieval.record_query.extensions import registry
 from app.modules.retrieval.record_query.judge import Candidate, JudgeOutcome, Verdict
 from app.modules.retrieval.record_query.model import (
+    AllOf,
+    Condition,
     EntityCondition,
     ExtensionCondition,
     FieldCondition,
@@ -351,7 +354,7 @@ def _no_recall(query: RecordQuery) -> bool:
 
 def _names(state: ChatState, people: Mapping[str, str]) -> dict[str, str]:
     """Display names search can look for: people named back, and entities search_entities returned."""
-    names = {asked: label.split(" (", 1)[0] for asked, label in people.items()}
+    names = {asked: label.split(" (", 1)[0] for asked, label in people.items() if label != NO_ONE_LABEL}
     for entity_id, entity in (state.get(ENTITY_INDEX_CACHE_KEY) or {}).items():
         if isinstance(entity, dict) and entity.get("name"):
             names.setdefault(str(entity_id), str(entity["name"]))
@@ -466,6 +469,18 @@ async def _judge_model(state: ChatState) -> tuple[Any, str]:
 
 
 _AGAIN = 'Call knowledgegraph__find_records again with that person\'s email as person.name.'
+NO_ONE_LABEL = "no one linked to a record you can open"
+
+
+def _required(conditions: list[Condition]) -> set[int]:
+    """The person conditions every match must meet: top level, or inside all_of down from it."""
+    out: set[int] = set()
+    for cond in conditions:
+        if isinstance(cond, PersonCondition):
+            out.add(id(cond))
+        elif isinstance(cond, AllOf):
+            out |= _required(cond.all_of)
+    return out
 
 
 async def resolve_person_names(
@@ -478,14 +493,16 @@ async def resolve_person_names(
     listed to choose from, never guessed) or none: a name no one has and one
     whose people the user shares no readable record with get the same
     find_records_by_person no-match reply, so neither is run nor told
-    apart. Also returns the label of each person named back, by the name
-    asked."""
+    apart. That reply is for a person every match needs; one inside any_of
+    or not matches nothing (``NO_PERSON_ID``) and the query runs. Also
+    returns the label of each person named back, by the name asked."""
     from app.agents.actions.knowledge_graph.ops import people as people_op
 
     graph, labels = state["graph_provider"], {}
     email = (state.get("user_email") or "").strip()
     # One name in several conditions is one person: resolved once over the edges of every
     # role asked for it, so "assignee or involved" is not refused for lacking an involved record.
+    required = _required(query.where)
     by_name: dict[str, list[PersonCondition]] = {}
     for cond in walk_conditions(query.where):
         if isinstance(cond, PersonCondition) and not cond.person.ids and cond.person.name is not None:
@@ -510,8 +527,13 @@ async def resolve_person_names(
             raise EntityAccessError("person lookup failed") from exc
         if len(shown) > 1:
             return people_op._ambiguous(asked, [group for group, _ in shown], again=_AGAIN), {}
-        if not shown:
+        if not shown and any(id(c) in required for c in conds):
             return people_op._no_match(state, asked, context), {}
+        if not shown:
+            labels[asked] = NO_ONE_LABEL
+            for cond in conds:
+                cond.person.ids = [NO_PERSON_ID]
+            continue
         group = shown[0][0]
         labels[asked] = people_op._label(group)
         for cond in conds:

@@ -138,8 +138,9 @@ class RecordIndexBackfill:
         gone = [str(r["_key"]) for r in own if r.get("isDeleted")]
         documents: list[RecordIndexDocument] = []
         if live:
+            # Without raise_on_error a failed read answers [], which reads as every live record deleted.
             docs = {str(d.get("_key") or d.get("id")): d
-                    for d in await self._graph.get_records_by_record_ids(live, org_id)}
+                    for d in await self._graph.get_records_by_record_ids(live, org_id, raise_on_error=True)}
             rows = await self._graph.get_record_query_rows(org_id, record_ids=live, pushdown={})
             access = await resolve_access(self._graph, org_id, list(docs.values()), projector=self._projector,
                                           correlation_id=cid)

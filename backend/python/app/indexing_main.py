@@ -869,6 +869,7 @@ async def recover_in_progress_records(
                 producer=retry_producer,
                 run_coordination=run_coordination,
                 org_ids=org_ids,
+                deleted_orgs=deleted_orgs,
                 logger=logger,
             )
 
@@ -1458,10 +1459,12 @@ async def _repair_records_without_points(
     producer: "IMessagingProducer",
     run_coordination: Callable[[Awaitable[Any]], Awaitable[Any]],
     org_ids: list[str],
+    deleted_orgs: set[str],
     logger: logging.Logger,
 ) -> int:
     """Re-index, per organisation and within its budget, the COMPLETED records whose virtual record lost its points (see
-    ``points_repair``). Returns how many were re-queued."""
+    ``points_repair``). The organisations this pass listed as deleted are skipped without a read. Returns how many were
+    re-queued."""
     settings = RepairSettings.from_env()
     if settings.mode == REPAIR_MODE_OFF:
         return 0
@@ -1475,6 +1478,8 @@ async def _repair_records_without_points(
 
     requeued = 0
     for org_id in org_ids:
+        if org_id in deleted_orgs:
+            continue
         try:
             with for_org(org_id, job="points_repair"):
                 result = await repair_completed_without_points(

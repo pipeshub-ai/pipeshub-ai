@@ -21,6 +21,7 @@ from qdrant_client.http.models import (  # type: ignore
     BinaryQuantizationQueryEncoding,
     CollectionParamsDiff,
     CompressionRatio,
+    Datatype,
     Disabled,
     Distance,
     Filter,
@@ -118,6 +119,7 @@ from app.services.vector_db.qdrant.utils import (
     QdrantUtils,
     env_number,
 )
+from app.utils.env_config import env_choice
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -140,6 +142,9 @@ DEFAULT_HNSW_EF_CONSTRUCT = 256
 QDRANT_WAL_CAPACITY_MB_ENV = "QDRANT_WAL_CAPACITY_MB"
 DEFAULT_WAL_CAPACITY_MB = 32
 MAX_WAL_CAPACITY_MB = 1024
+# float16 (default) or float32 for the dense originals of collections created after it is set: Qdrant fixes a
+# vector's datatype at creation and cannot change it. float32 sends no datatype, the request as before.
+QDRANT_DENSE_DATATYPE_ENV = "QDRANT_DENSE_DATATYPE"
 _MEMORY_REPORT_CONCURRENCY = 8
 _QUANTIZATION_CACHE_SECONDS = 300.0
 
@@ -1005,6 +1010,11 @@ class QdrantService(IVectorDBService):
                 distance=qdrant_distance,
                 on_disk=_on_disk(tiers.originals, legacy=config.on_disk_vectors),
                 memory=_memory(tiers.originals),
+                datatype=(
+                    Datatype.FLOAT16
+                    if env_choice(QDRANT_DENSE_DATATYPE_ENV, "float16", ("float16", "float32")) == "float16"
+                    else None
+                ),
             )
         }
         sparse_vectors_config = (

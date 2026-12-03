@@ -165,6 +165,10 @@ ROLE_EDGES: dict[str, tuple[str, ...]] = {
     "mentioned": (EntityRelations.MENTIONED_IN.value,),
     "involved": (EntityRelations.INVOLVED_IN.value,),
 }
+# Roles a record holds one person in: the connectors' writers (``record_people``) link at most one person per
+# record in each. Someone else in one of them rules a person out; in any other role (several assignees,
+# recipients, reviewers, owners, people shared with, and the 100-edge cap) it does not.
+SINGLE_PERSON_ROLES: frozenset[str] = frozenset({"reporter", "creator", "author", "editor", "lead"})
 # Other names a question may use for a role.
 ROLE_ALIASES: dict[str, str] = {"participant": "involved"}
 # Edges stored person -> record (Slack threads, extracted mentions); every
