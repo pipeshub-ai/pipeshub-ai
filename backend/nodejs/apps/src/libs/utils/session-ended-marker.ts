@@ -105,7 +105,23 @@ const STRANDED_RETRY_MS = 2_000;
 const stranded = new Map<string, { at: number; type: string }>();
 let strandedTimer: ReturnType<typeof setTimeout> | undefined;
 
+/** Writes under way (including their waits between tries): a record is not in the store until its write has finished. */
+let pending = 0;
+
 async function record(key: string, at: number, type: string): Promise<void> {
+  pending++;
+  try {
+    await recordWithRetries(key, at, type);
+  } finally {
+    pending--;
+  }
+}
+
+async function recordWithRetries(
+  key: string,
+  at: number,
+  type: string,
+): Promise<void> {
   for (let retry = 0; ; retry++) {
     const error = await recordOnce(key, at, type);
     if (error === undefined) return;
@@ -125,6 +141,10 @@ async function record(key: string, at: number, type: string): Promise<void> {
 function strand(key: string, at: number, type: string): void {
   const held = stranded.get(key);
   if (held === undefined || held.at < at) stranded.set(key, { at, type });
+  scheduleRetry();
+}
+
+function scheduleRetry(): void {
   if (strandedTimer === undefined) {
     strandedTimer = setTimeout(() => {
       strandedTimer = undefined;
@@ -143,11 +163,14 @@ export function clearStrandedSessionEnds(): void {
 
 /** Tries every waiting record once; those that fail again stay waiting. Answers how many are still waiting. */
 export async function retryStrandedSessionEnds(): Promise<number> {
+  // A record stays in the map until its write has succeeded, so it is counted as held for the whole retry.
   const waiting = [...stranded.entries()];
-  stranded.clear();
   for (const [key, { at, type }] of waiting) {
-    if ((await recordOnce(key, at, type)) !== undefined) strand(key, at, type);
+    if ((await recordOnce(key, at, type)) !== undefined) continue;
+    // a later time held meanwhile stays
+    if (stranded.get(key)?.at === at) stranded.delete(key);
   }
+  if (stranded.size > 0) scheduleRetry();
   return stranded.size;
 }
 
@@ -231,6 +254,9 @@ export const replaySessionEnd = (
 
 /** How many records are held, waiting for the store. */
 export const strandedCount = (): number => stranded.size;
+
+/** How many records are held or still being written: none of them is in the store yet. */
+export const unsettledCount = (): number => stranded.size + pending;
 
 let readiness: (() => boolean | Promise<boolean>) | undefined;
 
@@ -347,10 +373,29 @@ export async function markReplayDone(
     (stored) =>
       stored === undefined ||
       (stored.state === 'running' &&
-        (stored.at <= passStart || now - stored.at > REPLAY_RUNNING_STALE_MS)),
+        (stored.instance === instance ||
+          stored.at <= passStart ||
+          now - stored.at > REPLAY_RUNNING_STALE_MS)),
   );
   if (result.wrote) return 'written';
   return result.stored?.state === 'done' ? 'already-done' : 'later-running';
+}
+
+/**
+ * Renews this process's own `running` (same instance, a new time) while its pass is still going, so a pass that outlasts the
+ * stale bound is not taken for an abandoned one. Writes only over its own `running`. Answers whether it wrote.
+ */
+export async function refreshReplayRunning(instance: string): Promise<boolean> {
+  await ensureSessionClock();
+  const at = sessionNow();
+  const result = await writeReplayState(
+    { state: 'running', at, instance },
+    (stored) =>
+      stored?.state === 'running' &&
+      stored.instance === instance &&
+      stored.at < at,
+  );
+  return result.wrote;
 }
 
 /**

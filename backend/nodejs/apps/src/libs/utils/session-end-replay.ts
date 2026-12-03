@@ -21,6 +21,8 @@ import {
   sessionEndStoreReady,
   sessionEndedKey,
   strandedCount,
+  unsettledCount,
+  refreshReplayRunning,
 } from './session-ended-marker';
 
 /**
@@ -49,6 +51,9 @@ const STORE_POLL_MS = 1_000;
 const STORE_WAIT_MS = 600_000;
 /** How often a `running` written after the pass began is looked at again. */
 const RECHECK_MS = 10_000;
+
+/** How often a running pass renews its `running` (well inside the bound after which one is taken as abandoned). */
+const REFRESH_MS = 5 * 60_000;
 
 /**
  * The window in milliseconds; 0 means no replay. `SESSION_END_REPLAY_HOURS` (whole hours, 0 to switch off, otherwise kept between 1
@@ -305,7 +310,7 @@ async function settleDone(
   const until =
     Date.now() + (options.doneWaitMs ?? REPLAY_RUNNING_STALE_MS + 60_000);
   for (;;) {
-    if (strandedCount() === 0) {
+    if (unsettledCount() === 0) {
       if ((await markReplayDone(instance, passStart)) !== 'later-running') {
         return true;
       }
@@ -332,10 +337,12 @@ export function startSessionEndReplay(
     storeWaitMs?: number;
     doneWaitMs?: number;
     recheckMs?: number;
+    refreshMs?: number;
   } = {},
 ): Promise<void> {
   if (started) return Promise.resolve();
   started = true;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
   const run = async (): Promise<void> => {
     try {
       const windowMs = options.windowMs ?? replayWindowMs();
@@ -353,6 +360,16 @@ export function startSessionEndReplay(
         }
       }
       const delays = options.delaysMs ?? RETRY_DELAYS_MS;
+      if (windowMs !== 0) {
+        heartbeat = setInterval(() => {
+          refreshReplayRunning(instance).catch((error: unknown) => {
+            logger().error('session_end_replay.refresh_failed', {
+              error_type: errorType(error),
+            });
+          });
+        }, options.refreshMs ?? REFRESH_MS);
+        heartbeat.unref();
+      }
       let passStart: number | undefined;
       let last: ReplayResult = { complete: false, orgs: 0, records: 0 };
       for (let attempt = 0; ; attempt++) {
@@ -407,5 +424,7 @@ export function startSessionEndReplay(
       });
     }
   };
-  return run();
+  return run().finally(() => {
+    if (heartbeat !== undefined) clearInterval(heartbeat);
+  });
 }
