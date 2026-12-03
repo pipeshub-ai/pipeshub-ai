@@ -112,12 +112,12 @@ from app.connectors.core.base.connector.connector_service import (
     dispose_connector,
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
+from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
 from app.connectors.core.base.data_processor.permission_sync_gate import (
     PERSONAL_CAP_CHECK_FAILED,
     PersonalConnectorCapReachedError,
     PersonalConnectorCapUnavailableError,
 )
-from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
 from app.connectors.core.base.error.stream_errors import (
     connection_failure,
     not_downloadable,
