@@ -159,6 +159,46 @@ const guardedLookup = ((
   });
 }) as net.LookupFunction;
 
+/**
+ * The client's host could not answer for now (unreachable, timed out, overloaded): the client's
+ * credentials were not checked, so the token endpoint answers 503 and the client retries, where
+ * `invalid_client` could make it drop its refresh token.
+ */
+export class ClientMetadataUnavailableError extends InvalidClientError {}
+
+// Socket errors that say the host is unreachable for now, not that it refused.
+const TRANSIENT_NETWORK_CODES = new Set([
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EPIPE',
+  'ETIMEDOUT',
+]);
+// Statuses a host answers when it is busy or broken, not when the document is gone.
+const TRANSIENT_STATUS = /^HTTP (408|429|5\d\d)$/;
+
+function isTransientFetchFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as NodeJS.ErrnoException).code;
+  return (
+    (code !== undefined && TRANSIENT_NETWORK_CODES.has(code)) ||
+    error.name === 'TimeoutError' ||
+    error.name === 'AbortError' ||
+    error.message === 'timed out' ||
+    TRANSIENT_STATUS.test(error.message)
+  );
+}
+
+/** A failed fetch of the client's document or keys: the host's outage, or the client's refusal. */
+function fetchFailure(what: string, error: unknown): InvalidClientError {
+  const message = `Could not fetch ${what}: ${(error as Error).message}`;
+  return isTransientFetchFailure(error)
+    ? new ClientMetadataUnavailableError(message)
+    : new InvalidClientError(message);
+}
+
 type Getter = (url: URL) => Promise<string>;
 
 const httpsGet: Getter = (url) =>
@@ -224,7 +264,10 @@ const optionalString = (v: unknown): string | undefined =>
 const optionalWebUrl = (v: unknown): string | undefined =>
   typeof v === 'string' && isWebUrl(v) ? v : undefined;
 
-/** Fetches and checks the document a client id names. Every failure is an `InvalidClientError`. */
+/**
+ * Fetches and checks the document a client id names. Every failure is an `InvalidClientError`;
+ * a host that cannot answer for now is its `ClientMetadataUnavailableError`.
+ */
 export async function fetchClientMetadataDocument(
   clientId: string,
 ): Promise<ClientMetadataDocument> {
@@ -233,9 +276,7 @@ export async function fetchClientMetadataDocument(
   try {
     body = await getter(url);
   } catch (error) {
-    throw new InvalidClientError(
-      `Could not fetch the client metadata document: ${(error as Error).message}`,
-    );
+    throw fetchFailure('the client metadata document', error);
   }
   let parsed: unknown;
   try {
@@ -355,9 +396,7 @@ export async function fetchClientJwks(
   try {
     body = await getter(url);
   } catch (error) {
-    throw new InvalidClientError(
-      `Could not fetch the client's jwks_uri: ${(error as Error).message}`,
-    );
+    throw fetchFailure("the client's jwks_uri", error);
   }
   let parsed: unknown;
   try {

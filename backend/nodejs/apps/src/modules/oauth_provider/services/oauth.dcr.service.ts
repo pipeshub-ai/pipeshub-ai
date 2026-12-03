@@ -168,6 +168,12 @@ export class OAuthDcrService {
    * proves nothing here (PKCE and the refresh token carry it, as for any public client); a
    * `private_key_jwt` client must send a `client_assertion` signed with one of its keys. Clients
    * whose id is not a document URL authenticate as before, with their stored secret if any.
+   *
+   * The document is fetched for `none` clients too, so their code exchange and refresh depend on
+   * the client's host. That is deliberate: the stored app does not record the method, and trusting
+   * a stale record would let a client that moved to private_key_jwt be refreshed without its key.
+   * A host that cannot answer is a `ClientMetadataUnavailableError`, which the token endpoint
+   * answers 503 `temporarily_unavailable`, so the client retries and keeps its refresh token.
    */
   async authenticateMetadataClient(
     clientId: string,

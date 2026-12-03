@@ -4,6 +4,7 @@ import sinon from 'sinon'
 import jwt from 'jsonwebtoken'
 import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 import { OAuthProviderController } from '../../../../src/modules/oauth_provider/controller/oauth.provider.controller'
+import { ClientMetadataUnavailableError } from '../../../../src/modules/oauth_provider/services/client_metadata_document'
 import { NotFoundError } from '../../../../src/libs/errors/http.errors'
 import {
   InvalidClientError,
@@ -646,6 +647,14 @@ describe('OAuthProviderController', () => {
         await controller.token({ body, headers: {} } as any, mockRes, mockNext)
         expect(mockRes.status.calledWith(401)).to.be.true
         expect(mockAuthCodeService.exchangeCode.called).to.be.false
+      })
+
+      it('answers 503, not invalid_client, when the client\'s host cannot answer', async () => {
+        dcr.authenticateMetadataClient.rejects(new ClientMetadataUnavailableError('Could not fetch the client metadata document: HTTP 503'))
+        const body = { grant_type: 'refresh_token', refresh_token: 'rt', client_id: CIMD, client_assertion: assertionFor(CIMD) }
+        await controller.token({ body, headers: {} } as any, mockRes, mockNext)
+        expect(mockRes.status.calledWith(503)).to.be.true
+        expect(mockRes.json.firstCall.args[0].error).to.equal('temporarily_unavailable')
       })
 
       it('refuses an assertion about a different client than client_id', async () => {

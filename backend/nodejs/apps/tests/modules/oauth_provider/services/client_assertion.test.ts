@@ -10,6 +10,7 @@ import {
 } from '../../../../src/modules/oauth_provider/services/client_assertion'
 import {
   ClientMetadataDocument,
+  ClientMetadataUnavailableError,
   fetchClientMetadataDocument,
   setClientMetadataGetter,
 } from '../../../../src/modules/oauth_provider/services/client_metadata_document'
@@ -108,6 +109,8 @@ describe('client_assertion (private_key_jwt for metadata document clients)', () 
       [sign({ sub: 'https://evil.example.com/c.json' }), 'subject'],
       [sign({ iat: now - 900, exp: now - 600 }), 'expired'],
       [sign({ exp: now + 7200 }), 'lives too long'],
+      // A future iat must not let the id be kept for a year.
+      [sign({ iat: now + 365 * 86400, exp: now + 365 * 86400 + 300 }), 'lives too long'],
       [sign({ jti: undefined }), 'must have a jti'],
       [sign({}, { kid: 'unknown' }), 'no key "unknown"'],
       [sign({}, { alg: 'RS512' }), 'may not use'],
@@ -153,6 +156,94 @@ describe('client_assertion (private_key_jwt for metadata document clients)', () 
     expect(clientIdOfAssertion(sign())).to.equal(ID)
     expect(clientIdOfAssertion('junk')).to.equal(undefined)
     expect(clientIdOfAssertion(42)).to.equal(undefined)
+  })
+
+  describe('bounded caches', () => {
+    // EC keys sign fast enough to fill a cache in a test.
+    const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+    const ecJwk = { ...ec.publicKey.export({ format: 'jwk' }), kid: 'e1', use: 'sig' }
+    const ecDoc = (clientId: string, extra: Partial<ClientMetadataDocument> = {}): ClientMetadataDocument => ({
+      client_id: clientId,
+      redirect_uris: ['https://c.example.com/cb'],
+      token_endpoint_auth_method: 'private_key_jwt',
+      jwks: { keys: [ecJwk] },
+      ...extra,
+    })
+    const ecSign = (clientId: string, jti: string) => {
+      const now = Math.floor(Date.now() / 1000)
+      return jwt.sign({ iss: clientId, sub: clientId, aud: TOKEN_ENDPOINT, iat: now, exp: now + 300, jti }, ec.privateKey, { algorithm: 'ES256', keyid: 'e1' })
+    }
+
+    it('gives each client its own share of the replay cache', async function () {
+      this.timeout(30000)
+      const greedy = ecDoc('https://greedy.example.com/c.json')
+      let refused: Error | undefined
+      for (let i = 0; i < 6000 && !refused; i++) {
+        try {
+          await verifyClientAssertion(greedy, request(ecSign(greedy.client_id, `g-${i}`)), AUDIENCES)
+        } catch (e) {
+          refused = e as Error
+        }
+      }
+      expect(refused?.message).to.include('Too many client assertions')
+      // Another client is not locked out by the first one's assertions.
+      const polite = ecDoc('https://polite.example.com/c.json')
+      await verifyClientAssertion(polite, request(ecSign(polite.client_id, 'p-1')), AUDIENCES)
+    })
+
+    it('forgets the least recently fetched key set past its limit', async function () {
+      this.timeout(30000)
+      setClientMetadataGetter(async (url) => {
+        if (url.pathname.startsWith('/jwks-')) jwksFetches++
+        return JSON.stringify({ keys: [ecJwk] })
+      })
+      const docFor = (i: number) => ecDoc('https://keys.example.com/c.json', { jwks: undefined, jwks_uri: `https://keys.example.com/jwks-${i}.json` })
+      await verifyClientAssertion(docFor(0), request(ecSign('https://keys.example.com/c.json', 'k-0')), AUDIENCES)
+      await verifyClientAssertion(docFor(0), request(ecSign('https://keys.example.com/c.json', 'k-0b')), AUDIENCES)
+      expect(jwksFetches).to.equal(1)
+      for (let i = 1; i <= 500; i++) {
+        await verifyClientAssertion(docFor(i), request(ecSign('https://keys.example.com/c.json', `k-${i}`)), AUDIENCES)
+      }
+      expect(jwksFetches).to.equal(501)
+      // The first one was pushed out, so it is fetched again.
+      await verifyClientAssertion(docFor(0), request(ecSign('https://keys.example.com/c.json', 'k-0c')), AUDIENCES)
+      expect(jwksFetches).to.equal(502)
+    })
+  })
+
+  it('tells a host that cannot answer now from a client it refuses', async () => {
+    const unavailable: Error[] = [
+      Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+      Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' }),
+      Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }),
+      new Error('timed out'),
+      new Error('HTTP 503'),
+      new Error('HTTP 429'),
+    ]
+    for (const failure of unavailable) {
+      setClientMetadataGetter(async () => {
+        throw failure
+      })
+      const err = await rejection(fetchClientMetadataDocument(ID))
+      expect(err, failure.message).to.be.instanceOf(ClientMetadataUnavailableError)
+    }
+    for (const failure of [new Error('HTTP 404'), new Error('chatgpt.example.com resolves to a non-public address')]) {
+      setClientMetadataGetter(async () => {
+        throw failure
+      })
+      const err = await rejection(fetchClientMetadataDocument(ID))
+      expect(err, failure.message).to.be.instanceOf(InvalidClientError)
+      expect(err, failure.message).not.to.be.instanceOf(ClientMetadataUnavailableError)
+    }
+    // The key set the same way.
+    serve()
+    const unreachableKeys = served
+    setClientMetadataGetter(async (url) => {
+      if (url.href === JWKS_URI) throw new Error('HTTP 502')
+      return JSON.stringify(unreachableKeys[url.href])
+    })
+    const err = await rejection(verifyClientAssertion(doc, request(sign()), AUDIENCES))
+    expect(err).to.be.instanceOf(ClientMetadataUnavailableError)
   })
 
   it('rejects private_key_jwt documents without usable keys', async () => {

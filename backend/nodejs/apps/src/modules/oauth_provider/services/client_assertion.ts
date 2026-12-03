@@ -23,7 +23,14 @@ const MAX_ASSERTION_LIFETIME_S = 60 * 60;
 const JWKS_TTL_MS = 5 * 60 * 1000;
 // A kid the cached set lacks refetches it (the client rotated), at most this often.
 const JWKS_REFETCH_MIN_MS = 30 * 1000;
-const MAX_SEEN_ASSERTIONS = 10_000;
+// Any caller can name a document with its own jwks_uri, so the cache forgets the oldest past this.
+const MAX_CACHED_JWKS = 500;
+// One client's assertions may not crowd out another's: each client has its own share of the
+// replay cache, and the whole cache a backstop. A client at its share is refused, not forgotten.
+const MAX_SEEN_PER_CLIENT = 5_000;
+const MAX_SEEN_ASSERTIONS = 50_000;
+// Expired ids of every client are swept at most this often; a client's own on each of its requests.
+const SWEEP_INTERVAL_S = 60;
 
 interface CachedJwks {
   keys: Record<string, unknown>[];
@@ -31,15 +38,19 @@ interface CachedJwks {
 }
 const jwksCache = new Map<string, CachedJwks>();
 
-// Assertion ids already spent, until they expire. shortcut: per process, so with several backend
-// replicas an assertion could be replayed once on each; it is still bound to the client's own
-// code (with PKCE) or refresh token, which are single-use across replicas.
-const seenAssertions = new Map<string, number>();
+// Assertion ids already spent, by client, until they expire. shortcut: per process, so with several
+// backend replicas an assertion could be replayed once on each; it is still bound to the client's
+// own code (with PKCE) or refresh token, which are single-use across replicas.
+const seenAssertions = new Map<string, Map<string, number>>();
+let seenCount = 0;
+let nextSweepS = 0;
 
 /** Tests start each case from empty caches. */
 export function resetClientAssertionState(): void {
   jwksCache.clear();
   seenAssertions.clear();
+  seenCount = 0;
+  nextSweepS = 0;
 }
 
 /** The client a `client_assertion` names, read without verifying it, to find the client when the request carries no `client_id`. */
@@ -112,33 +123,64 @@ export async function verifyClientAssertion(
   if (typeof payload.exp !== 'number') {
     throw new InvalidClientError('client_assertion must have an exp');
   }
-  if (payload.exp - (payload.iat ?? nowS) > MAX_ASSERTION_LIFETIME_S) {
+  // Measured from now as well as from iat: a future iat must not stretch how long the id is kept.
+  if (
+    payload.exp - nowS > MAX_ASSERTION_LIFETIME_S ||
+    payload.exp - (payload.iat ?? nowS) > MAX_ASSERTION_LIFETIME_S
+  ) {
     throw new InvalidClientError('client_assertion lives too long');
   }
   if (typeof payload.jti !== 'string' || payload.jti === '') {
     throw new InvalidClientError('client_assertion must have a jti');
   }
-  spend(
-    `${doc.client_id} ${payload.jti}`,
-    payload.exp + CLOCK_TOLERANCE_S,
-    nowS,
-  );
+  spend(doc.client_id, payload.jti, payload.exp + CLOCK_TOLERANCE_S, nowS);
 }
 
-function spend(id: string, untilS: number, nowS: number): void {
-  for (const [seen, until] of seenAssertions) {
-    if (until < nowS) seenAssertions.delete(seen);
+function spend(
+  clientId: string,
+  jti: string,
+  untilS: number,
+  nowS: number,
+): void {
+  if (nowS >= nextSweepS) {
+    for (const [id, seen] of seenAssertions) forgetExpired(id, seen, nowS);
+    nextSweepS = nowS + SWEEP_INTERVAL_S;
   }
-  if (seenAssertions.has(id)) {
+  let seen = seenAssertions.get(clientId);
+  if (seen !== undefined) forgetExpired(clientId, seen, nowS);
+  if (seen?.size === 0) seen = undefined;
+  if (seen?.has(jti)) {
     throw new InvalidClientError('client_assertion has already been used');
   }
-  if (seenAssertions.size >= MAX_SEEN_ASSERTIONS) {
-    // Refusing beats forgetting: a forgotten id could be replayed.
+  // Refusing beats forgetting: a forgotten id could be replayed.
+  if (
+    (seen?.size ?? 0) >= MAX_SEEN_PER_CLIENT ||
+    seenCount >= MAX_SEEN_ASSERTIONS
+  ) {
     throw new InvalidClientError(
       'Too many client assertions; try again shortly',
     );
   }
-  seenAssertions.set(id, untilS);
+  if (seen === undefined) {
+    seen = new Map();
+    seenAssertions.set(clientId, seen);
+  }
+  seen.set(jti, untilS);
+  seenCount++;
+}
+
+function forgetExpired(
+  clientId: string,
+  seen: Map<string, number>,
+  nowS: number,
+): void {
+  for (const [jti, until] of seen) {
+    if (until < nowS) {
+      seen.delete(jti);
+      seenCount--;
+    }
+  }
+  if (seen.size === 0) seenAssertions.delete(clientId);
 }
 
 async function signingKey(
@@ -160,7 +202,13 @@ async function signingKey(
       now - cached.fetchedAt > JWKS_REFETCH_MIN_MS;
     if (cached === undefined || stale || rotated) {
       cached = { keys: (await fetchClientJwks(uri)).keys, fetchedAt: now };
+      jwksCache.delete(uri);
       jwksCache.set(uri, cached);
+      while (jwksCache.size > MAX_CACHED_JWKS) {
+        const oldest = jwksCache.keys().next().value;
+        if (oldest === undefined) break;
+        jwksCache.delete(oldest);
+      }
     }
     keys = cached.keys;
   } else {
