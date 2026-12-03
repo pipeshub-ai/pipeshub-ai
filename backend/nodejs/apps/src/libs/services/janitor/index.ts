@@ -36,8 +36,10 @@ export {
   setJanitorRetentionReader,
 } from './settings';
 export {
+  JanitorNotSetUpError,
   JanitorRunner,
   Outcome,
+  SETTINGS_RETRY_MS,
   janitorDisabled,
   retentionEnvOverrides,
   taskIntervalMs,
