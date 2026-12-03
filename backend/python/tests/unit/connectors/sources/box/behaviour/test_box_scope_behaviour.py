@@ -548,6 +548,22 @@ class TestIncludeByFolderHeld:
 
         assert set(db.records) == {DOCS, SUB, SPEC} and db.deleted_records == []
 
+    async def test_the_folders_above_a_chosen_folder_found_are_written_while_another_is_still_missing(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """In [Sub, 999] from the first run: the walk holds and writes Sub, not Docs above it. Sub is found after the
+        walk, so Docs is written in the same run (bob reaches Sub through it); 999 still holds the removal."""
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints, folder_ids=listed("in", SUB, "999"))
+
+        await connector.run_sync()
+
+        assert {DOCS, SUB, SPEC} <= set(db.records) and db.deleted_records == []
+        assert reads(db, BOB) == {DOCS, SUB, SPEC}
+        assert FOLDERS_MARK not in checkpoints.kv or checkpoints.kv[FOLDERS_MARK] == {"applied": None}
+        [notice] = folder_notices(connector)
+        assert "entry 2 of the folder filter were not found" in notice
+
     async def test_a_chosen_folder_its_owner_cannot_read_is_not_found(self, box_api, db, checkpoints) -> None:
         """Not readable as its owner when the run begins, nor when it looks again after its walk."""
         connector = await included(box_api, db, checkpoints, SUB)
@@ -1885,6 +1901,24 @@ class TestIncludeByFolderWithOwnersLeftOut:
         # Public, met at alice's and dan's roots, is read as dan alone: no other user is tried for it.
         assert {r.as_user for r in box_api.requests if r.path == f"/2.0/folders/{PUB}"} == {DAN}
 
+    async def test_a_folder_left_out_while_another_is_missing_does_not_promise_a_removal(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """In [Docs, Public, 999] with owner In [alice]: Public adds nothing, and 999 still holds the folder filter, so
+        nothing is removed yet; the notice on Public says the removal waits."""
+        company(box_api, db)
+        connector = await scoped_connector(
+            db, checkpoints, folder_ids=listed("in", DOCS, PUB, "999"), owner_ids=listed("in", ALICE),
+        )
+
+        await connector.run_sync()
+
+        told = [n for n in folder_notices(connector) if "owned by users the owner filter leaves out" in n]
+        assert len(told) == 1 and "entry 2 of the folder filter" in told[0]
+        assert "is removed." not in told[0]
+        assert "once every folder it names is found" in told[0]
+        assert db.deleted_records == []
+
     async def test_a_nested_folder_of_an_owner_left_out_is_found_by_reading_it_as_that_owner(
         self, box_api, db, checkpoints,
     ) -> None:
@@ -2184,12 +2218,23 @@ class TestFirstSyncNotice:
 class TestReindexUnderIn:
     @pytest.mark.parametrize("held", [False, True])
     async def test_reindex_under_in_keeps_nothing_out_of_scope(self, box_api, db, checkpoints, held: bool) -> None:
-        connector = await included(box_api, db, checkpoints, SUB)
-        # Re-store records the filter removed, as a stale copy (a sync from before the filter).
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        before = {k: await db.get_record_by_external_id(CONNECTOR_ID, k) for k in EVERYTHING}
+        set_filters(connector, folder_ids=listed("in", SUB))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
         if held:
             set_filters(connector, folder_ids=listed("in", SUB, "999"))
-        kept = await reindex_batch(db, checkpoints, connector, sorted(set(db.records)))
-        assert kept <= {DOCS, SUB, SPEC}
+        # Re-store records the filter removed, as a stale copy (a sync from before the filter).
+        for k, r in before.items():
+            db.records.setdefault(k, r)
+        assert PRIV in db.records
+
+        kept = await reindex_batch(db, checkpoints, connector, sorted(EVERYTHING))
+
+        assert {SUB, SPEC} <= kept <= {DOCS, SUB, SPEC}
 
 
 class TestOwnerChange:

@@ -241,6 +241,28 @@ class TestHeldByCap:
         await reindex(connector, db, mode, [SHEET])
         assert SHEET in indexed(db, writes)
 
+    # The re-queue reads nothing at Box when no filter is saved, and clears no status.
+    @pytest.mark.parametrize("mode", [m for m in MODES if m != "requeue"])
+    async def test_capped_with_no_filter_saved_gets_back_the_status_it_had(
+        self, connector: BoxConnector, db: FakeBoxRecordsDb, monkeypatch: pytest.MonkeyPatch, mode: str,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """No filter is saved, so nothing reads the file before its status is cleared: reindex_records meets the cap,
+        and the reindex puts back the status the file had, as one the check held by the cap keeps it."""
+        saved(connector)
+        wrap_reads(connector, monkeypatch, SHEET, CAPPED)
+        writes = len(db.record_batches)
+        with caplog.at_level(logging.INFO):
+            service = await reindex(connector, db, mode, [SHEET, PLAN])
+        last: dict[str, str] = {}
+        for call in service.graph_provider.update_indexing_status_for_record_ids.await_args_list:
+            for record_id in call.args[0]:
+                last[record_id] = call.args[1]
+        had = OFF if mode == "manual_index" else QUEUED
+        assert last.get(db.records[SHEET].id, had) == had, "the cap left the file with a status cleared"
+        assert SHEET not in indexed(db, writes) and PLAN in indexed(db, writes)
+        assert lines(caplog, "box.reindex.held_by_cap") == [1]
+
     async def test_the_real_governor_cap_holds_the_file_and_counts_it_as_cap(
         self, connector: BoxConnector, db: FakeBoxRecordsDb, caplog: pytest.LogCaptureFixture,
     ) -> None:

@@ -38,6 +38,7 @@ from app.config.constants.arangodb import (
 from app.connectors.core.base.connector.connector_service import (
     ActionItem,
     BaseConnector,
+    note_reindex_not_read,
     replace_action_item,
 )
 from app.connectors.core.base.connector.stream_purpose import is_streaming_for_indexing
@@ -195,6 +196,8 @@ BULK_CAP_ITEM = "box_bulk_cap"
 # An index fetch at the cap is answered 429 with this Retry-After; indexing's deferral waits it out.
 BULK_CAP_RETRY_AFTER = 3600
 REINDEX_CHUNK = 50
+# Owner hints kept for folders (``remember_picked_owner``, ``_save_chosen_owner_hints``).
+_MAX_OWNER_HINTS = 500
 REQUEUE_PAGE = 500
 # The words indexing writes into the reason of a record it stopped asking for after a day of 429s (``rate_limited_gave_up``
 # in app/utils/user_errors.py; a test holds the two together).
@@ -1181,6 +1184,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         place: Ancestry | None = None,
         scope: BoxScope | None = None,
         file_filters: tuple[FilterCollection, tuple[datetime | None, ...]] | None = None,
+        indexing_filters: FilterCollection | None = None,
     ) -> Optional[RecordUpdate]:
         """
         Process a single Box entry and detect changes. ``ds`` is the identity its collaborators are read as, unless
@@ -1190,7 +1194,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         Nothing the folder and owner filters leave out is written: ``place`` (or ``listing.place``) is where the entry
         sits among the folders; without one, an entry its owner read is placed by its path, and any other cannot be
         placed, so it is not written. ``scope`` (a reindex's, read just before) replaces this run's, and so do
-        ``file_filters`` (the saved sync filters and the dates read from them) for the file-type and date filters.
+        ``file_filters`` (the saved sync filters and the dates read from them) for the file-type and date filters and
+        ``indexing_filters`` for the sharing switches.
         """
         try:
             entry_type = entry.get('type')
@@ -1329,15 +1334,23 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 permissions = links or None
 
             # Respect indexing filters for shared / shared_with_me (same as Drive)
-            if self.indexing_filters:
+            if indexing_filters is not None:
+                # A reindex's saved switches, read for themselves as its check reads them: "Manual index" still
+                # indexes what they keep.
+                def switched_on(key: IndexingFilterKey) -> bool:
+                    return indexing_filters.get_value(key, default=True) is not False
+            else:
+                def switched_on(key: IndexingFilterKey) -> bool:
+                    return not self.indexing_filters or self.indexing_filters.is_enabled(key, default=True)
+            if indexing_filters is not None or self.indexing_filters:
                 shared_disabled = (
                     file_record.is_shared
                     and not is_shared_with_me
-                    and not self.indexing_filters.is_enabled(IndexingFilterKey.SHARED, default=True)
+                    and not switched_on(IndexingFilterKey.SHARED)
                 )
                 shared_with_me_disabled = (
                     is_shared_with_me
-                    and not self.indexing_filters.is_enabled(IndexingFilterKey.SHARED_WITH_ME, default=True)
+                    and not switched_on(IndexingFilterKey.SHARED_WITH_ME)
                 )
                 if shared_disabled or shared_with_me_disabled:
                     file_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
@@ -1543,8 +1556,9 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             chosen = self._scope.folders.folder_ids
             kept = {k: v for k, v in known.items() if k in chosen}
             kept[folder_id] = owner
-            self._folder_owners = kept
             await self.box_cursor_sync_point.update_sync_point(self.FOLDER_OWNERS_KEY, {"owners": kept})
+            # Only once saved: a write that failed is made again when the walk meets the folder next.
+            self._folder_owners = kept
         except Exception as e:
             # Only the pickers' labels depend on it; the sync goes on, and the next walk that meets the folder retries.
             error_class.log_failure(self.logger, "box.folder_owners.save_failed", e, include_error_text=False)
@@ -3218,17 +3232,17 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         return scope
 
     async def _apply_found_after_walk(self) -> BoxScope:
-        """After a full walk that held the folder filter: the chosen folders looked for again. When every one is found
-        now, the rest of the run (its whole pass among it) is under the located scope: the held walk wrote nothing new
-        outside the chosen folders and kept what is stored up to date, so the whole pass removes what is left; the
-        folders above the chosen ones found now are written first, as the walk did not write them. Otherwise the
-        filter stays held this run. The scope to tell the admin about: the folders still not found, not those found."""
+        """After a full walk that held the folder filter: the chosen folders looked for again. The rest of the run (its
+        whole pass among it) is under the located scope, as the next run begins under it, and the folders above the
+        chosen ones found now are written first, as the walk did not write them: access granted on them reaches the
+        chosen folder only through them. When every one is found, the whole pass removes what is left: the held walk
+        wrote nothing new outside the chosen folders and kept what is stored up to date. While one is still missing,
+        the filter stays held this run. The scope to tell the admin about: the folders still not found."""
         if not self._scope.folders.missing:
             return self._scope
         located = await self._located_after_walk()
-        if not located.folders.missing:
-            self._scope = located
-            await self._write_folders_above_chosen()
+        self._scope = located
+        await self._write_folders_above_chosen()
         return located
 
     async def _located_after_walk(self) -> BoxScope:
@@ -3259,29 +3273,52 @@ class BoxConnector(FolderIdScoped, BaseConnector):
     def _chosen_owners_path(self) -> str:
         return f"/services/connectors/{self.connector_id}/box/folder_filter_owners"
 
-    async def _read_chosen_owner_hints(self, folder_ids: Iterable[str]) -> dict[str, str]:
+    async def _read_owner_hints(self) -> dict[str, str] | None:
+        """Every owner hint kept, by folder ID; None when they cannot be read."""
         try:
             state = await self.config_service.get_config(
                 self._chosen_owners_path(), use_cache=False, keep_in_cache=False, raise_on_error=True,
             )
         except Exception as e:  # only a hint: a folder not stored is then not found this run, and the filter holds
             error_class.log_failure(self.logger, "box.scope.chosen_owners_unread", e, include_error_text=False)
-            return {}
+            return None
         owners = state.get("owners") if isinstance(state, dict) else None
-        wanted = set(folder_ids)
-        return {str(k): str(v) for k, v in (owners or {}).items() if k in wanted and v} if isinstance(owners, dict) else {}
+        return {str(k): str(v) for k, v in owners.items() if v} if isinstance(owners, dict) else {}
 
-    async def _save_chosen_owner_hints(self, folder_ids: Iterable[str]) -> None:
-        """Keep the owner of each chosen folder found, and of each one the walk met, for the runs after this one."""
+    async def _read_chosen_owner_hints(self, folder_ids: Iterable[str]) -> dict[str, str]:
         wanted = set(folder_ids)
-        owners = {k: v for k, v in {**self._chosen_owner_hints, **self._chosen_folder_owners}.items() if k in wanted}
-        stored = await self._read_chosen_owner_hints(wanted)
-        if owners == stored:
-            return
+        return {k: v for k, v in (await self._read_owner_hints() or {}).items() if k in wanted}
+
+    async def _write_owner_hints(self, owners: dict[str, str]) -> None:
+        # The most recent last: hints for folders no filter names yet (a picker's) are kept up to a bound.
+        kept = dict(list(owners.items())[-_MAX_OWNER_HINTS:])
         try:
-            await self.config_service.set_config(self._chosen_owners_path(), {"owners": owners}, keep_in_cache=False)
+            await self.config_service.set_config(self._chosen_owners_path(), {"owners": kept}, keep_in_cache=False)
         except Exception as e:
             error_class.log_failure(self.logger, "box.scope.chosen_owners_unsaved", e, include_error_text=False)
+
+    async def _save_chosen_owner_hints(self, folder_ids: Iterable[str]) -> None:
+        """Keep the owner of each chosen folder found, and of each one the walk met, for the runs after this one. The
+        hints a picker left for folders not chosen (yet) stay: the admin may save the filter after this run."""
+        wanted = set(folder_ids)
+        owners = {k: v for k, v in {**self._chosen_owner_hints, **self._chosen_folder_owners}.items() if k in wanted}
+        stored = await self._read_owner_hints()
+        if stored is None:
+            return
+        merged = {**{k: v for k, v in stored.items() if k not in wanted}, **owners}
+        if merged == stored:
+            return
+        await self._write_owner_hints(merged)
+
+    async def remember_picked_owner(self, folder_id: str, owner_id: str) -> None:
+        """The owner a picker read a folder as, where it found the folder by that owner's path: a run reads a chosen
+        folder not stored as that owner too, as the walk may never meet it (an owner not synced as a user). Only a
+        hint: the run still reads the folder as them and checks they own it. Best effort."""
+        stored = await self._read_owner_hints()
+        if stored is None or stored.get(folder_id) == owner_id:
+            return
+        stored.pop(folder_id, None)
+        await self._write_owner_hints({**stored, folder_id: owner_id})
 
     async def _chosen_folder_place(self, folder_id: str, scope: BoxScope, also: Sequence[str] = ()) -> Ancestry | None:
         """A chosen folder's place, read as its owner: first the owner of its stored record, then the owner learned
@@ -3569,11 +3606,15 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             )
         return " ".join(parts)
 
-    def _left_out_message(self, left_out: Iterable[str]) -> str:
+    def _left_out_message(self, left_out: Iterable[str], *, held: bool) -> str:
+        removal = (
+            "what was synced before is removed once every folder it names is found" if held
+            else "what was synced before is removed"
+        )
         return (f"Folders: {self._entries(FOLDER_FILTER, left_out)} of the folder filter are owned by users the owner "
                 "filter leaves out, so nothing in them is synced. The folder filter still applies: content outside the "
-                "other folders it names is not synced, and what was synced before is removed. Change the owner filter "
-                "to sync these folders, or remove them from the folder filter.")
+                f"other folders it names is not newly synced, and {removal}. Change the owner filter to sync these "
+                "folders, or remove them from the folder filter.")
 
     def _folders_told_path(self) -> str:
         return f"/services/connectors/{self.connector_id}/box/folder_filter_not_found"
@@ -3636,7 +3677,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             notices.append((f"{name}: folders in the folder filter were not found", self._held_message(scope)))
         newly_left_out = sorted(set(left_out) - set(told_left_out))
         if newly_left_out:
-            notices.append((f"{name}: folders in the folder filter add nothing", self._left_out_message(newly_left_out)))
+            notices.append((f"{name}: folders in the folder filter add nothing", self._left_out_message(newly_left_out, held=bool(now))))
         for title, message in notices:
             try:
                 await self.notify(
@@ -5303,7 +5344,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             self.logger.info(f"Starting reindex for {len(records)} Box records")
             # Read now and strictly: this instance's own may be stale, or empty in a process that never synced. What
             # the filters leave out by a fresh read is not published; the change's event removes it.
-            saved_sync, _ = await read_saved_filters(self.config_service, self.connector_id, self.logger)
+            saved_sync, saved_indexing = await read_saved_filters(self.config_service, self.connector_id, self.logger)
             scope = BoxScope.from_filters(saved_sync)
             if not scope.owners.exclude and scope.owners.missing:
                 scope = scope.found_owner_keys((await self._walk_state.read_owner_scope(scope.owners.key())).found)
@@ -5325,6 +5366,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
 
             # 2. Process per Owner, in chunks the governor admits (a reindex is bulk work, which the cap bounds)
             held_by_cap = 0
+            capped: list[str] = []
             for owner_id, owner_records in records_by_owner.items():
                 try:
                     ds = self.data_source.for_user(owner_id)
@@ -5346,6 +5388,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                     for record, response in zip(owner_records, responses):
                         if isinstance(response, BoxResponse) and response.code == BudgetExhausted.code:
                             held_by_cap += 1
+                            capped.append(record.id)
                             continue
                         if isinstance(response, Exception) or not response.success:
                             self.logger.warning(f"Could not fetch record {record.record_name} ({record.external_record_id}) during reindex. It may be deleted.")
@@ -5364,6 +5407,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                             ds=ds,
                             scope=scope,
                             file_filters=file_filters,
+                            indexing_filters=saved_indexing,
                         )
 
                         if update_result:
@@ -5376,7 +5420,9 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                     self.logger.error(f"Error reindexing batch for owner {owner_id}: {ex}")
 
             if held_by_cap:
-                # Left as they are: a reindex asked for again next month, or after the cap is raised, reads them.
+                # Left as they are (the reindex puts their status back): a reindex asked for again next month, or after
+                # the cap is raised, reads them.
+                note_reindex_not_read(capped)
                 self.logger.warning("box.reindex.held_by_cap", extra={"records": held_by_cap})
 
             # 3. Commit Updates

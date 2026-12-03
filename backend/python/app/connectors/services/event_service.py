@@ -22,6 +22,7 @@ from app.config.constants.arangodb import (
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     dispose_connector,
+    reindex_not_read,
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -1759,14 +1760,18 @@ class EventService:
                     if fetched_count < batch_size:
                         break
                     continue
+            before = {r.id: r.indexing_status for r in records if r.id}
             await EventService._clear_status_before_publish(self, records, intent_id)
 
             async with unless_synced_since(self.graph_provider, connector_id) as stamp:
                 try:
-                    await connector.reindex_records(records)
+                    with reindex_not_read() as not_read:
+                        await connector.reindex_records(records)
                 except Exception:
                     if not stamp.tripped:
                         raise
+            if not_read:
+                await self._restore_status(not_read, before)
             if stamp.tripped:
                 self.logger.info(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
                 # A refused write can stop the connector before it publishes the rest of the batch: what is still
@@ -1782,6 +1787,18 @@ class EventService:
                 break
 
         self.logger.info(f"Completed reindex for {connector_name} {connector_id} connector. Total records processed: {total_processed}")
+
+    async def _restore_status(self, record_ids: set[str], before: dict[str, str | None]) -> None:
+        """Put back the status records had before ``_clear_status_before_publish``, for those the connector did not read
+        (a call cap refused them): they are as indexed as they were, and a later reindex reads them."""
+        by_status: dict[str, list[str]] = {}
+        for record_id in sorted(record_ids):
+            status = before.get(record_id)
+            if status:
+                by_status.setdefault(status, []).append(record_id)
+        for status, ids in by_status.items():
+            await self.graph_provider.update_indexing_status_for_record_ids(ids, status)
+        log_event(self.logger, "reindex.status_restored", records=sum(len(ids) for ids in by_status.values()))
 
     async def _clear_status_before_publish(self, records: list[Record], intent_id: str | None) -> None:
         """Set the batch's records NOT_STARTED (a folder COMPLETED) before the connector publishes them.

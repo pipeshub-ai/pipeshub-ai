@@ -353,6 +353,24 @@ class TestChangedAtSource:
         assert NOTES in status_reset(service, db) and NOTES in indexed(db, writes)
 
 
+    @pytest.mark.parametrize("mode", ["connector", "requeue"])
+    async def test_a_process_holding_an_older_sharing_switch_writes_by_the_saved_one(
+        self, box_api: FakeBoxApi, connector: BoxConnector, db: FakeBoxRecordsDb, mode: str,
+    ) -> None:
+        """The instance still has "shared" off; the saved switch is on again. A shared file changed at the source is
+        written by the saved switch, as the check that let it through judged it, not as AUTO_INDEX_OFF."""
+        saved(connector, indexing={"shared": switch(False)})
+        await connector._load_scope()
+        saved(connector)
+        box_api.items[LINKED].update(etag="1")
+        writes = len(db.record_batches)
+
+        await reindex(connector, db, mode, [LINKED])
+
+        assert LINKED in indexed(db, writes)
+        assert db.records[LINKED].indexing_status != OFF
+
+
 class TestSourceReads:
     @pytest.mark.parametrize("mode", ["record", "record_group", "connector", "manual_index"])
     async def test_each_file_is_read_once_per_reindex_while_a_switch_is_off(

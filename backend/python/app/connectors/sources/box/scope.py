@@ -61,8 +61,11 @@ def box_folder_id(value: object) -> str | None:
     text = value.strip()
     if _ID.fullmatch(text):
         return text
-    parsed = urlsplit(text if "://" in text else f"https://{text}")
-    host = (parsed.hostname or "").lower()
+    try:
+        parsed = urlsplit(text if "://" in text else f"https://{text}")
+        host = (parsed.hostname or "").lower()
+    except ValueError:  # not a URL at all ("[Draft" reads as a bad IPv6 host)
+        return None
     if host != "box.com" and not host.endswith(".box.com"):
         return None
     parts = [p for p in parsed.path.split("/") if p]

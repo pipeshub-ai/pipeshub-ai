@@ -86,6 +86,28 @@ async def test_the_owner_is_remembered_across_a_restart(
     assert [o.id for o in labels] == [DOCS]
 
 
+async def test_an_owner_that_could_not_be_saved_is_saved_when_the_walk_meets_the_folder_again(
+    box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = await _synced_without(box_api, db, checkpoints, DOCS)
+    store = connector.box_cursor_sync_point
+    real, writes = store.update_sync_point, []
+
+    async def refused_once(key: str, data: dict) -> None:
+        writes.append(data)
+        if len(writes) == 1:
+            raise RuntimeError("checkpoint store unavailable")
+        await real(key, data)
+
+    monkeypatch.setattr(store, "update_sync_point", refused_once)
+
+    await connector._remember_folder_owner(DOCS, {"id": "8"})
+    await connector._remember_folder_owner(DOCS, {"id": "8"})
+
+    assert len(writes) == 2
+    assert await connector.folder_filter_owners(fresh=True) == {DOCS: "8"}
+
+
 async def test_a_renamed_excluded_folder_shows_its_new_name(
     box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
 ) -> None:

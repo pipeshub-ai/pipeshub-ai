@@ -36,7 +36,7 @@ from app.connectors.sources.box.scope import ROOT_ID, box_folder_id
 from app.core.org_context import spawn_in_request
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine
+    from collections.abc import AsyncIterator, Callable, Coroutine
 
     from app.connectors.sources.box.connector import BoxConnector
     from app.sources.client.box.box import BoxResponse
@@ -54,6 +54,15 @@ USER_SCOPE = "user_content"
 # Asked again this long after Box refused the app a search of the whole enterprise.
 _SCOPE_RETRY_SECONDS = 3600.0
 TYPE_MORE = "Type a folder name, its ID, its link, or owner@company.com:/path/to/folder."
+PATH_CUT = "A folder on that path holds too many items to look through here. Type the folder's ID or link instead."
+# Box answers a search at an offset of at most this many results.
+_MAX_SEARCH_OFFSET = 10_000
+SEARCH_CUT = "Box lists no more matches for this search. Type more of the folder's name, its ID or its link."
+SCOPE_CHANGED = "Box changed where this search looks while it was paged. Search again to see the results from the start."
+
+
+class _PathCut(Exception):
+    """A folder on a typed path was not listed to its end: the folder may be there, so "no match" would be wrong."""
 
 
 class PickerCallFailed(Exception):
@@ -130,7 +139,12 @@ class BoxFilterPickers:
     async def folders(self, page: int, limit: int, search: str | None) -> FilterOptionsResponse:
         text = (search or "").strip()
         with call_class(CallClass.INTERACTIVE):
-            typed = await self._typed(text)
+            try:
+                typed = await self._typed(text)
+            except _PathCut:
+                return FilterOptionsResponse(
+                    success=True, options=[], page=1, limit=limit, has_more=False, message=PATH_CUT,
+                )
             if typed is not None:
                 return FilterOptionsResponse(success=True, options=typed, page=1, limit=limit, has_more=False)
             if not text:
@@ -215,10 +229,14 @@ class BoxFilterPickers:
         view = self._ds.for_user(owner_id)
         folder_id: str | None = ROOT_ID
         for name in names:
-            folder_id = await self._child_folder(view, folder_id, name)
+            folder_id = await self._child_folder(view, folder_id, name, owner_id)
             if folder_id is None:
                 return None
-        return await self._folder(view, folder_id)
+        entry = await self._folder(view, folder_id)
+        if entry is not None and str((entry.get("owned_by") or {}).get("id") or "") == owner_id:
+            # Read as its owner: a sync that is to find it reads it as them too.
+            await self.c.remember_picked_owner(folder_id, owner_id)
+        return entry
 
     async def _admin_box_id(self) -> str | None:
         """The Box account of the PipesHub user who set up the connector, found by login among the synced users."""
@@ -242,13 +260,17 @@ class BoxFilterPickers:
             return None
         raise PickerCallFailed(response)
 
-    async def _child_folder(self, view: BoxDataSource, parent_id: str, name: str) -> str | None:
-        """The folder named ``name`` (as Box compares names, ignoring case) right under ``parent_id``."""
+    async def _child_folder(self, view: BoxDataSource, parent_id: str, name: str, owner_id: str) -> str | None:
+        """The folder named ``name`` (as Box compares names, ignoring case) right under ``parent_id``. Where the owner
+        keeps one of their own and also sees one shared with them under that name (in their All Files), their own;
+        a folder shared with them is still found by the path they see it at, and its label names its owner. Raises
+        ``_PathCut`` when the listing ends before its last page with no folder of the owner's own found."""
         wanted = name.casefold()
+        shared: str | None = None
         marker = None
         for _ in range(_MAX_LISTING_PAGES):
             response = await view.folders_get_folder_items(
-                parent_id, limit=_LISTING_PAGE, fields="id,type,name", usemarker=True, marker=marker,
+                parent_id, limit=_LISTING_PAGE, fields="id,type,name,owned_by", usemarker=True, marker=marker,
             )
             if not response.success:
                 if _not_there(response):
@@ -257,29 +279,36 @@ class BoxFilterPickers:
             page = self.c._to_dict(response.data)
             for entry in page.get("entries") or []:
                 if entry.get("type") == "folder" and str(entry.get("name") or "").casefold() == wanted:
-                    return str(entry.get("id"))
+                    if str((entry.get("owned_by") or {}).get("id") or "") == owner_id:
+                        return str(entry.get("id"))
+                    shared = shared or str(entry.get("id"))
             marker = page.get("next_marker")
             if not marker:
-                return None
-        return None
+                return shared
+        raise _PathCut
 
     # ---- search ------------------------------------------------------------------------------------------------
 
-    async def _searchers(self) -> list[tuple[str, str | None]]:
-        """(scope, As-User) to try in order: the enterprise, the admin who set up the connector, the app itself."""
+    async def _searchers(self, *, first_page: bool) -> AsyncIterator[tuple[str, str | None]]:
+        """(scope, As-User) to try in order: the enterprise, the admin who set up the connector, the app itself. The
+        admin is looked up only once the enterprise search is not to be had, so a graph that cannot answer then does
+        not stop a search that needs nothing from it. A later page keeps away from the enterprise once it was refused,
+        as the first page was: one result list is paged in one scope."""
         refused_at = self._enterprise_refused_at
-        tries: list[tuple[str, str | None]] = []
-        if refused_at is None or time.monotonic() - refused_at > _SCOPE_RETRY_SECONDS:
-            tries.append((ENTERPRISE_SCOPE, None))
+        if refused_at is None or (first_page and time.monotonic() - refused_at > _SCOPE_RETRY_SECONDS):
+            yield ENTERPRISE_SCOPE, None
         creator_id = await self._admin_box_id()
         if creator_id and self.c._may_act_as(creator_id):
-            tries.append((USER_SCOPE, creator_id))
-        tries.append((USER_SCOPE, None))
-        return tries
+            yield USER_SCOPE, creator_id
+        yield USER_SCOPE, None
 
     async def _search(self, text: str, page: int, limit: int) -> FilterOptionsResponse:
         offset = (page - 1) * limit
-        for scope, reader in await self._searchers():
+        if offset > _MAX_SEARCH_OFFSET:
+            return FilterOptionsResponse(
+                success=True, options=[], page=page, limit=limit, has_more=False, message=SEARCH_CUT,
+            )
+        async for scope, reader in self._searchers(first_page=page == 1):
             response = await self._ds.for_user(reader).search_search_for_content(
                 query=text, type="folder", scope=scope, limit=limit, offset=offset, fields=FOLDER_FIELDS,
             )
@@ -289,11 +318,23 @@ class BoxFilterPickers:
                 total = found.get("total_count")
                 options = [o for o in (folder_option(self.c._to_dict(e)) for e in entries) if o is not None]
                 has_more = (offset + len(entries) < total) if isinstance(total, int) else len(entries) >= limit
+                has_more = bool(entries) and has_more
+                if has_more and offset + limit > _MAX_SEARCH_OFFSET:
+                    # Box refuses the next page's offset: say so instead of offering it.
+                    return FilterOptionsResponse(
+                        success=True, options=options, page=page, limit=limit, has_more=False, message=SEARCH_CUT,
+                    )
                 return FilterOptionsResponse(
-                    success=True, options=options, page=page, limit=limit, has_more=bool(entries) and has_more,
+                    success=True, options=options, page=page, limit=limit, has_more=has_more,
                 )
             if scope == ENTERPRISE_SCOPE and _enterprise_search_refused(response):
                 self._enterprise_refused_at = time.monotonic()
+                if page > 1:
+                    # The pages before came from the enterprise search: another scope at this offset would skip and
+                    # repeat folders without a word.
+                    return FilterOptionsResponse(
+                        success=True, options=[], page=page, limit=limit, has_more=False, message=SCOPE_CHANGED,
+                    )
                 continue
             if reader is not None and _not_there(response):
                 continue

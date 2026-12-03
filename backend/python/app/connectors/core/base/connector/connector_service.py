@@ -1,7 +1,8 @@
 from abc import ABC, abstractmethod
 import asyncio
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterable, Iterator
 from contextlib import asynccontextmanager, contextmanager
+import contextvars
 import copy
 import json
 from logging import Logger
@@ -179,6 +180,31 @@ async def dispose_connector(connector: object) -> None:
     finally:
         if isinstance(connector, BaseConnector):
             await connector.release_entities_processor()
+
+
+
+# The records a connector's ``reindex_records`` did not read for a reason that lifts on its own (a call cap), set by a
+# reindex around that call: the reindex puts back the status each had before it cleared it.
+_REINDEX_NOT_READ: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar("reindex_not_read", default=None)
+
+
+@contextmanager
+def reindex_not_read() -> Iterator[set[str]]:
+    """Collect what ``note_reindex_not_read`` reports while the block runs."""
+    held: set[str] = set()
+    token = _REINDEX_NOT_READ.set(held)
+    try:
+        yield held
+    finally:
+        _REINDEX_NOT_READ.reset(token)
+
+
+def note_reindex_not_read(record_ids: Iterable[str]) -> None:
+    """From ``reindex_records``: these records were not read, and are to keep the status they had. Outside a reindex
+    that asked, nothing happens."""
+    held = _REINDEX_NOT_READ.get()
+    if held is not None:
+        held.update(record_ids)
 
 
 class BaseConnector(ABC):
