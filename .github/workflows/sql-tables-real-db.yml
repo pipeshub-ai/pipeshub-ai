@@ -67,7 +67,7 @@ jobs:
       - name: Run the real-database tests
         run: |
           cd backend/python
-          PYTHONPATH=. pytest tests/integration/sql_tables -m integration -v -rs --timeout=300 --junitxml="$REPORT"
+          PYTHONPATH=. .venv/bin/python -m pytest tests/integration/sql_tables -m integration -v -rs --timeout=300 --junitxml="$REPORT"
       - name: Fail if anything skipped
         run: |
           python - <<'PY'
