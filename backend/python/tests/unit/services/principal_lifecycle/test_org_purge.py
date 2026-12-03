@@ -548,6 +548,9 @@ async def test_every_org_keyed_key_is_erased_and_another_orgs_kept(tmp_path) -> 
         "/services/agentHarness/credentials/o1abc/users/u1/anthropic": {},
         "/services/agentHarness/credentials/o2abc/users/u2/anthropic": {},
         "/services/agentHarness/credentialKeys": {},
+        "/services/platform/sessionEnded/o1abc/u1": {"at": 1, "type": "LOGOUT"},
+        "/services/platform/sessionEnded/o1abc/_org": {"at": 1, "type": "ORG REMOVED"},
+        "/services/platform/sessionEnded/o2abc/u2": {"at": 1, "type": "LOGOUT"},
     }
     config = Config(keys)
     deps, _ = _deps(Graph(org={"_key": "o1abc", "isActive": False}), tmp_path, config)
@@ -556,6 +559,7 @@ async def test_every_org_keyed_key_is_erased_and_another_orgs_kept(tmp_path) -> 
         "/services/agentHarness/credentialKeys",
         "/services/agentHarness/credentials/o2abc/users/u2/anthropic",
         "/services/demoData/o2abc/workspace",
+        "/services/platform/sessionEnded/o2abc/u2",
         "/services/storageMigration/flatToHierarchical/o2abc",
     ]
 

@@ -12,10 +12,11 @@ import pytest
 from app.config import file_types
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.registry.filters import Filter, FilterType, MultiselectOperator
+from app.connectors.sources.local_folder import connector as folder_mod
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import store
 from app.connectors.sources.local_repo.connector import LocalRepoConnector
-from app.models.entities import CodeFileRecord
+from app.models.entities import CodeFileRecord, RecordType
 from app.models.permission import PermissionType
 from tests.unit.connectors.sources.local_folder.harness import (
     FakeSyncPoint,
@@ -380,11 +381,12 @@ def test_the_extension_filter_offers_the_repository_text_types_after_the_indexab
     options = next(f for f in fields if f["name"] == "file_extensions")["options"]
     ids = [o.id for o in options]
     repository_text = ["vue", "svelte", "pl", "pm", "r", "ex", "exs", "erl", "hs", "clj", "cljs", "zsh", "fish", "ps1",
-                       "scss", "sass", "less", "proto", "graphql", "gql", "tf", "tfvars", "css", "sql"]
+                       "scss", "sass", "less", "proto", "graphql", "gql", "tf", "tfvars", "css", "sql",
+                       "m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp"]
     start = ids.index("vue")
-    assert ids[start:start + 24] == repository_text
-    assert ids[start - 1] == "pptm" and ids[start + 24] == file_types.EXCLUDE_ONLY_EXTENSIONS[0]
-    assert len(ids) == len(set(ids)) == 133
+    assert ids[start:start + 34] == repository_text
+    assert ids[start - 1] == "pptm" and ids[start + 34] == file_types.EXCLUDE_ONLY_EXTENSIONS[0]
+    assert len(ids) == len(set(ids)) == 144
     assert {o.id: o.label for o in options}["tfvars"] == ".tfvars"
 
 
@@ -502,3 +504,70 @@ async def test_a_full_sync_does_not_keep_a_file_the_extension_filter_now_exclude
         unlinked = await full_sync_unlinks(env.c, env.graph)
     assert EXCLUDABLE in env.graph.deleted and excluded_id not in env.graph.kept
     assert held <= set(env.graph.kept) and unlinked & {"src", "src/app.py"} == set()
+
+
+async def test_newly_code_typed_files_on_paths_the_code_rule_leaves_out_keep_a_record(env):
+    """.idl, .mojom, .proto and BUILD.gn under a vendored tree were plain records read as text; they stay records."""
+    files = {
+        "third_party/blink/renderer/core/dom/node.idl": "interface Node {};\n",
+        "third_party/blink/public/mojom/frame/frame.mojom": "module blink.mojom;\n",
+        "third_party/android/proto/avd.proto": 'syntax = "proto3";\n',
+        "base/third_party/cityhash/BUILD.gn": 'source_set("cityhash") {}\n',
+        "chrome/app/a.idl": "interface A {};\n",
+    }
+    push(env.repo, **files)
+    with patch.object(folder_mod, "detect_language", lambda _name: None):
+        await env.c.run_sync()  # the previous build: every one a plain record
+    assert set(files) <= set(env.graph.records)
+    await env.c.run_sync()
+    assert set(files) <= set(env.graph.records) and not env.graph.deleted
+    assert env.graph.records["chrome/app/a.idl"].record_type == RecordType.CODE_FILE
+    assert env.graph.records["third_party/blink/renderer/core/dom/node.idl"].record_type == RecordType.FILE
+
+
+async def test_edited_source_on_paths_the_code_rule_leaves_out_keeps_its_record(env):
+    """An edited .idl or BUILD.gn under a vendored tree is filed again as a plain record, never dropped."""
+    files = {"third_party/blink/node.idl": "interface Node {};\n", "base/third_party/cityhash/BUILD.gn": "group(\"a\") {}\n"}
+    push(env.repo, **files)
+    with patch.object(folder_mod, "detect_language", lambda _name: None):
+        await env.c.run_sync()
+    assert set(files) <= set(env.graph.records)
+    push(env.repo, **{rel: body + "# edited\n" for rel, body in files.items()})
+    await env.c.run_sync()
+    assert set(files) <= set(env.graph.records) and not env.graph.deleted
+    assert all(env.graph.records[rel].record_type == RecordType.FILE for rel in files)
+
+
+async def test_settled_left_out_source_is_not_filed_again_on_an_unchanged_sync(env):
+    files = {f"third_party/blink/n{i}.idl": f"interface N{i} {{}};\n" for i in range(5)}
+    push(env.repo, **files, **{"src/app.py": "def run():\n    return 1\n"})
+    await env.c.run_sync()
+    asked: list[str] = []
+    real = env.c._file_record
+
+    def spy(entry, sha, manual_only):
+        asked.append(entry.rel)
+        return real(entry, sha, manual_only)
+
+    with patch.object(env.c, "_file_record", spy):
+        await env.c.run_sync()
+    assert [rel for rel in asked if rel in files] == [], "a settled left-out file was looked at again"
+    assert set(files) <= set(env.graph.records) and not env.graph.deleted
+
+
+async def test_the_candidate_scan_runs_off_the_event_loop(env):
+    import threading
+
+    push(env.repo, **{"src/app.py": "def run():\n    return 1\n"})
+    await env.c.run_sync()
+    loop_thread = threading.get_ident()
+    seen: list[int] = []
+    real = env.c._refile_candidates
+
+    def spy(prev, kinds):
+        seen.append(threading.get_ident())
+        return real(prev, kinds)
+
+    with patch.object(env.c, "_refile_candidates", spy):
+        await env.c.run_sync()
+    assert seen and loop_thread not in seen

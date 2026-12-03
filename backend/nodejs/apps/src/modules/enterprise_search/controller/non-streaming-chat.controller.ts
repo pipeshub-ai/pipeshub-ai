@@ -1,7 +1,6 @@
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
 import { NextFunction, Response } from 'express';
-import { Types } from 'mongoose';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
 import { BadRequestError } from '../../../libs/errors/http.errors';
 import {
@@ -19,7 +18,7 @@ import { ProjectDto } from '../../projects/types/project.interfaces';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { refuseIfDraining } from '../../../libs/repositories/drain';
 import { refuseRunWhileShuttingDown } from '../utils/active-runs';
-import { IChatSessionDocument } from '../types/conversation.interfaces';
+import { StoredId, TurnSession } from '../types/conversation.interfaces';
 import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
 import {
   completeTurn,
@@ -116,8 +115,8 @@ const nonStreamingTurn =
 
       await hydrateScopedRequestAsUser(req, appConfig);
       const { userId, orgId } = (req as AuthenticatedUserRequest).user as {
-        userId: Types.ObjectId;
-        orgId: Types.ObjectId;
+        userId: StoredId;
+        orgId: StoredId;
       };
 
       const target = targetOf(req);
@@ -145,7 +144,7 @@ const nonStreamingTurn =
       }
       const { attachments } = body as FollowUpBody;
 
-      let conversation: IChatSessionDocument;
+      let conversation: TurnSession;
       let previousConversations: unknown[];
       let previousLabel: TurnLabel | undefined;
       let project: ProjectDto | undefined;
