@@ -293,6 +293,7 @@ from app.services.graph_db.entity_index_queries import (
 )
 from app.services.graph_db.errors import (
     UniqueConstraintViolation,
+    error_text_matches,
     violates_unique_constraint,
 )
 from app.services.graph_db.interface.graph_db_provider import (
@@ -480,17 +481,17 @@ class _TaxonomyNodeNotVisible(Exception):
 
 def _is_write_conflict(exc: Exception) -> bool:
     """ArangoDB errorNum 1200: a write-write conflict or a lock timeout."""
-    return bool(_WRITE_CONFLICT_RE.search(str(exc)))
+    return error_text_matches(exc, _WRITE_CONFLICT_RE)
 
 
 def _is_lock_timeout(exc: Exception) -> bool:
     """ArangoDB errorNum 18: a transaction's collection locks were not granted within its lockTimeout."""
-    return bool(_LOCK_TIMEOUT_RE.search(str(exc)))
+    return error_text_matches(exc, _LOCK_TIMEOUT_RE)
 
 
 def _is_deadlock(exc: Exception) -> bool:
     """ArangoDB errorNum 29: the server found a deadlock between transactions and aborted this one."""
-    return bool(_DEADLOCK_RE.search(str(exc)))
+    return error_text_matches(exc, _DEADLOCK_RE)
 
 
 EDGE_COLLECTIONS = [
