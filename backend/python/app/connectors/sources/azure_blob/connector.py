@@ -519,6 +519,8 @@ class AzureBlobConnector(BaseConnector):
         self._blob_auth_error: str | None = None
         self._auth_error: str | None = None
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A sync that skipped a container, a listing or a blob after an error did not read
         everything, so a full sync then unlinks nothing it did not see."""

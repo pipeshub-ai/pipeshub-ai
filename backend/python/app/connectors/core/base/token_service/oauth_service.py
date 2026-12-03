@@ -34,6 +34,8 @@ from app.utils.url_fetcher import private_addresses_blocked
 
 logger = logging.getLogger(__name__)
 
+REVOKE_TIMEOUT_SECONDS = 10
+
 
 class GrantType(Enum):
     """OAuth 2.0 Grant Types"""
@@ -243,6 +245,8 @@ class OAuthConfig:
     # Seconds to assume a token lasts when the provider's response gives no expires_in. Without
     # one a token is never refreshed ahead of time, only after the provider rejects it.
     default_expires_in: Optional[int] = None
+    # RFC 7009 endpoint; None when the vendor has none.
+    revocation_url: Optional[str] = None
 
     def generate_state(self) -> str:
         """Generate random state for CSRF protection"""
@@ -446,14 +450,12 @@ class OAuthProvider:
 
         return f"{self.config.authorize_url}?{urlencode(params)}"
 
-    async def _make_token_request(self, data: dict) -> dict:
-        """Helper to make a token request, handling different auth methods."""
+    def _client_auth(self, data: dict) -> dict:
+        """Put the client credentials where the token endpoint takes them: into ``data``, or the returned headers."""
         use_basic_auth = (
             self.config.token_endpoint_auth_method == "client_secret_basic"
             or self.config.additional_params.get("use_basic_auth", False)
         )
-        use_json_body = self.config.additional_params.get("use_json_body", False)
-
         if not use_basic_auth:
             data["client_id"] = self.config.client_id
             data["client_secret"] = self.config.client_secret
@@ -462,9 +464,7 @@ class OAuthProvider:
             # forbids the header then and requires client_id in the body instead.
             data["client_id"] = self.config.client_id
 
-        session = await self.session
         headers = {}
-
         if use_basic_auth and self.config.client_secret:
             # RFC 6749 section 2.3.1: form-encode each part, so a ":" in the id can't move the split.
             client_id = quote_plus(self.config.client_id, safe="")
@@ -476,6 +476,13 @@ class OAuthProvider:
             # Add Notion-specific version header if present
             if "notion_version" in self.config.additional_params:
                 headers["Notion-Version"] = self.config.additional_params["notion_version"]
+        return headers
+
+    async def _make_token_request(self, data: dict) -> dict:
+        """Helper to make a token request, handling different auth methods."""
+        use_json_body = self.config.additional_params.get("use_json_body", False)
+        headers = self._client_auth(data)
+        session = await self.session
 
         # Prepare POST request kwargs (JSON or form-encoded)
         post_kwargs = {"headers": headers}
@@ -600,6 +607,9 @@ class OAuthProvider:
         except OAuthStoreUnavailableError:
             # Saving without the rest of the record would wipe it; every caller saves the token itself.
             return token
+        if not config:
+            # A credentials-only record is never valid; writing one would revive the key of a deleted owner.
+            return token
 
         # Best effort: callers verify the write and retry it. A copy, because
         # get_config hands back the cached dict and a failed write must not change it.
@@ -621,6 +631,30 @@ class OAuthProvider:
             raise ValueError("Token expired and no refresh token available. Please re-authenticate.")
 
         return self.token
+
+    async def revoke_at_vendor(self, token: str, token_type_hint: str = "refresh_token") -> bool:
+        """Revoke the grant at the vendor (RFC 7009). True on 200; False on anything else, never raises.
+
+        Best-effort and not retried: a failure only leaves a grant the vendor expires on its own.
+        """
+        url = self.config.revocation_url
+        if not url or not token:
+            return False
+        try:
+            data = {"token": token, "token_type_hint": token_type_hint}
+            headers = self._client_auth(data)
+            session = await self.session
+            async with session.post(
+                url, data=data, headers=headers, timeout=ClientTimeout(total=REVOKE_TIMEOUT_SECONDS),
+            ) as response:
+                if response.status == HttpStatusCode.SUCCESS.value:
+                    return True
+                logger.warning("Vendor revoke answered HTTP %s", response.status)
+                return False
+        except Exception as exc:
+            # The exception text can carry the request body; only its type is logged.
+            logger.warning("Vendor revoke failed: %s", type(exc).__name__)
+            return False
 
     async def revoke_token(self) -> bool:
         """Revoke access token"""

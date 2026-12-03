@@ -376,6 +376,8 @@ class SmbConnector(BaseConnector):
             )
             raise
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """Only a walk that read everything may let a full sync unlink what it did not see."""
         return self._last_walk.coverage() if self._last_walk is not None else FullSyncCoverage(complete=False)

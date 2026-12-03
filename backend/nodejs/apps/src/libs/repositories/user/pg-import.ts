@@ -42,6 +42,8 @@ export function userRow(d: NeutralDoc): Row {
     address: d.address ?? null,
     is_deleted: bool(d.isDeleted),
     deleted_by: str(d.deletedBy),
+    deleted_at: d.deletedAt ?? null,
+    purge: d.purge ?? null,
     version: version(d),
     ...stamps(d, id),
   };

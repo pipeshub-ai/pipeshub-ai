@@ -859,8 +859,8 @@ class TestUpdateAgentServiceAccountGuards:
 
 class TestDeleteAgentServiceAccountCleanup:
     @pytest.mark.asyncio
-    async def test_sa_refresh_task_cancellation(self):
-        """Lines 3053-3074 — cancel refresh tasks for SA agent."""
+    async def test_sa_sign_ins_are_cancelled_and_deleted(self) -> None:
+        """A service-account agent's toolset sign-ins stop refreshing and are deleted; others stay."""
         from app.api.routes.agent import delete_agent
         request = MagicMock()
 
@@ -894,6 +894,30 @@ class TestDeleteAgentServiceAccountCleanup:
 
         assert result.status_code == 200
         mock_refresh.cancel_refresh_task.assert_called_once_with("/services/toolsets/inst1/a1")
+        deleted = [c.args[0] for c in services["config_service"].delete_config.await_args_list]
+        assert "/services/toolsets/inst1/a1" in deleted
+        assert "/services/toolsets/inst2/other" not in deleted
+        assert json.loads(result.body)["deleted"]["toolsetCredentials"] == 1
+
+    @pytest.mark.asyncio
+    async def test_non_sa_agent_touches_no_sign_ins(self) -> None:
+        from app.api.routes.agent import delete_agent
+
+        services = {"graph_provider": AsyncMock(), "config_service": AsyncMock(), "logger": MagicMock()}
+        services["graph_provider"].check_agent_permission = AsyncMock(return_value={"can_delete": True})
+        services["graph_provider"].get_agent = AsyncMock(return_value={"isServiceAccount": False, "_key": "a1"})
+        services["graph_provider"].begin_transaction = AsyncMock(return_value="txn1")
+        services["graph_provider"].delete_agent = AsyncMock(return_value=True)
+        services["graph_provider"].commit_transaction = AsyncMock()
+
+        with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
+             patch("app.api.routes.agent._get_user_context", return_value={"userId": "u1", "orgId": "o1"}), \
+             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}):
+            result = await delete_agent(MagicMock(), "a1")
+
+        assert result.status_code == 200
+        services["config_service"].list_keys_in_directory.assert_not_awaited()
+        services["config_service"].delete_config.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_generic_exception_rollback(self):

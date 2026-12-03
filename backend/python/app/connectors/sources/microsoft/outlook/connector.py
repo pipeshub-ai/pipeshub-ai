@@ -622,6 +622,8 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
             await notify_sync_outcome(self, e, self._skipped)
             raise
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped a mailbox, folder, mail or group after an error did not
         see what it holds, so nothing is unlinked after it. Graph gives no cheap way to note

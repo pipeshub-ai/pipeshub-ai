@@ -458,6 +458,8 @@ autoscaling:
   #         value: 2  # Or add max 2 pods at a time
   #         periodSeconds: 60
 
+# Also holds the mirrors of pushed local repositories (/data/pipeshub/local-repos).
+# With persistence off they live in the pod's emptyDir and are lost on restart.
 persistence:
   enabled: true
   storageClass: "" # Fill (uses global.storageClass if not set)

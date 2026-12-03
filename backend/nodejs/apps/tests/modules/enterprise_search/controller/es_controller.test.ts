@@ -4478,6 +4478,7 @@ describe('Enterprise Search Controller', () => {
         statusCode: 200,
         data: { deleted: true },
       } as any)
+      const updateMany = sinon.stub(ChatSession, 'updateMany').resolves({ modifiedCount: 1 } as any)
 
       const req = createMockRequest({
         params: { agentKey: 'agent-1' },
@@ -4491,6 +4492,7 @@ describe('Enterprise Search Controller', () => {
       if (!next.called) {
         expect(res.status.calledWith(200)).to.be.true
       }
+      expect(updateMany.firstCall.args[0]).to.deep.include({ agentKey: 'agent-1' })
     })
 
     it('should call next on error', async () => {

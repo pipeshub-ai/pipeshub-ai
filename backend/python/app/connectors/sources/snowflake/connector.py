@@ -716,6 +716,8 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
         """Every sync compares the catalog with the saved state; there is one path."""
         await self.run_sync()
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """Incomplete when the sync wrote less than the account has.
 

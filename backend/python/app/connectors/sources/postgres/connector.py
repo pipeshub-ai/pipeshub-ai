@@ -758,6 +758,8 @@ class PostgreSQLConnector(BaseConnector):
             self.logger.error(f"❌ [Sync] Error: {e}", exc_info=True)
             raise
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """Incomplete only when the stored records of a table left as stored could not be looked up.
 

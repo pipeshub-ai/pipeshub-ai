@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from app.agents.agent_credentials import revoke_agent_credentials
 from app.agents.agent_environment import AgentEnvironmentRefused, agent_environment
 from app.agents.agent_gates import (
     GATED_AGENT_NEEDS_HARNESS,
@@ -654,6 +655,15 @@ async def _service_agent_knowledge_user_id(
     binding_user_id = agent.get("serviceAccountUserId")
     bound = bool(binding_user_id)
     identity_key = binding_user_id or agent.get("createdBy")
+
+    # Switched off when it passed to an heir with its deleted creator's work: it would otherwise run with the
+    # heir's reach without the heir having chosen that.
+    if not bound and agent.get("isActive") is False:
+        raise HTTPException(
+            status_code=409,
+            detail="This agent is switched off. Its owner can turn it back on.",
+        )
+
     if not identity_key:
         raise HTTPException(
             status_code=500,
@@ -2771,44 +2781,12 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
         await _sync_agent(services, org_key, agent_id)
         await directory_events(request).agent_changed(org_key, agent_id, None)
 
-        # A service-account agent's own MCP credentials go with it (agents can't be restored),
-        # so nothing keeps refreshing their tokens.
+        # A service-account agent's own sign-ins go at once; the graph is purged after the grace window.
+        revoked = {"toolsetCredentials": 0, "mcpCredentials": 0, "apiToolsetCredentials": 0}
         if agent.get("isServiceAccount"):
-            try:
-                from app.agents.mcp import lifecycle as mcp_lifecycle
-
-                await mcp_lifecycle.remove_owner_credentials(services["config_service"], org_key, agent_id)
-            except Exception as e:
-                error_class.log_failure(
-                    services["logger"], "agent.route.failed", e, op="remove_mcp_credentials", include_error_text=False,
-                )
-
-        # For service account agents, stop in-process toolset token refresh tasks only.
-        # Credential paths under /services/toolsets/{instanceId}/{agentKey} stay in ETCD.
-        if agent.get("isServiceAccount"):
-            try:
-                refresh_service = None
-                try:
-                    from app.connectors.core.base.token_service.startup_service import (
-                        startup_service,
-                    )
-                    refresh_service = startup_service.get_toolset_token_refresh_service()
-                except Exception:
-                    pass
-                if refresh_service:
-                    config_service = services["config_service"]
-                    all_keys = await config_service.list_keys_in_directory("/services/toolsets/")
-                    for key in all_keys:
-                        # Path format: /services/toolsets/{instanceId}/{ownerId}
-                        parts = key.strip("/").split("/")
-                        if len(parts) >= 4 and parts[3] == agent_id:
-                            refresh_service.cancel_refresh_task(key)
-                            log_event(services["logger"], "agent.refresh_cancelled", level=logging.DEBUG,
-                                      toolset_id=parts[2])
-            except Exception as e:
-                error_class.log_failure(
-                    services["logger"], "agent.route.failed", e, op="cancel_refresh", include_error_text=False,
-                )
+            revoked = await revoke_agent_credentials(
+                services["config_service"], org_key, agent_id, services["logger"], event="agent.route.failed",
+            )
 
         return JSONResponse(
             status_code=200,
@@ -2821,6 +2799,7 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
                     "tools": 0,
                     "knowledge": 0,
                     "edges": 0,
+                    **{k: v for k, v in revoked.items() if v is not None},
                 },
             },
         )

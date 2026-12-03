@@ -17,6 +17,7 @@ import {
 } from '../repositories/activity';
 import { getUserRepository } from '../repositories/user';
 import { findSessionRefusal } from '../utils/user-session.utils';
+import { resetLinkRefusal } from '../utils/reset-link-account';
 import { TokenScopes } from '../enums/token-scopes.enum';
 import { OAuthTokenService } from '../../modules/oauth_provider/services/oauth_token.service';
 import { parseScopeString } from '../../modules/oauth_provider/services/scope.validator.service';
@@ -504,6 +505,29 @@ export class AuthMiddleware {
                 'link_used',
               );
             }
+          }
+        }
+
+        // A lookup error propagates: a removed account's link must not work while it fails.
+        if (userId && orgId && scope === TokenScopes.PASSWORD_RESET) {
+          const refusal = await this.asVerified(
+            orgId,
+            userId,
+            'scoped_jwt',
+            async () =>
+              resetLinkRefusal(
+                await getUserRepository().getLive(orgId, userId),
+                userId,
+                decoded.iat as number | undefined,
+              ),
+          );
+          if (refusal) {
+            throw authRefusal(
+              new UnauthorizedError(
+                'Password reset link expired, please request for a new link',
+              ),
+              refusal,
+            );
           }
         }
 

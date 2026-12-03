@@ -4,7 +4,7 @@ check: only the uploader may act, only on chat attachments of their org, and
 only for users of that org. Share and unshare name the uploader through the
 service token Node signs; delete takes the caller from the request."""
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -158,7 +158,8 @@ async def test_delete_answers_alike_for_every_id_that_is_not_the_callers() -> No
 @pytest.mark.asyncio
 async def test_the_uploader_deletes_their_attachment() -> None:
     graph = _graph({"mine": _attachment()}, owned={"mine"}, users=USERS)
-    await delete_chat_attachment("mine", _request(), graph, MagicMock())
+    with patch("app.api.routes.chatbot.NodeCarriedLookup", return_value=AsyncMock(return_value=set())):
+        await delete_chat_attachment("mine", _request(), graph, MagicMock())
     # The FILES node, then the RECORDS node with every edge touching it (CLEANUP-G5: the bytes go first).
     assert [c.args for c in graph.delete_nodes_and_edges.await_args_list] == [(["mine"], "files"), (["mine"], "records")]
 
@@ -170,3 +171,32 @@ async def test_a_service_account_is_refused() -> None:
         await delete_chat_attachment("svc-upload", _request(isServiceAccount=True), graph)
     assert exc.value.status_code == 404
     graph.delete_nodes_and_edges.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_revoke_all_readers_takes_viewers_the_request_does_not_name() -> None:
+    """A deleted chat's project members got READER by viewing it, not by a share: ``allReaders`` finds them on the records."""
+    graph = _graph({"mine": _attachment()}, owned={"mine"}, users=USERS, readers=frozenset({("k-col", "mine")}))
+    graph.get_users_with_permission_to_node = AsyncMock(
+        return_value=[MagicMock(user_id="me"), MagicMock(user_id="colleague"), MagicMock(user_id=None)],
+    )
+    body = {"userIds": [], "recordIds": ["mine"], "allReaders": True}
+
+    out = await revoke_attachment_permissions(_request(body), graph, CLAIMS)
+
+    graph.get_users_with_permission_to_node.assert_awaited_once()
+    assert graph.get_users_with_permission_to_node.await_args.kwargs == {"raise_on_error": True}
+    edges = graph.batch_delete_edges.await_args.args[0]
+    assert [(e["from_id"], e["to_id"]) for e in edges] == [("k-col", "mine")]
+    assert out == {"revoked": 1}
+
+
+@pytest.mark.asyncio
+async def test_revoke_without_all_readers_never_lists_the_records_holders() -> None:
+    graph = _graph({"mine": _attachment()}, owned={"mine"}, users=USERS, readers=frozenset({("k-col", "mine")}))
+    body = {"userIds": [], "recordIds": ["mine"]}
+
+    out = await revoke_attachment_permissions(_request(body), graph, CLAIMS)
+
+    graph.get_users_with_permission_to_node.assert_not_called()
+    assert out == {"revoked": 0}

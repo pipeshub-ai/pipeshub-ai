@@ -26,6 +26,7 @@ from app.api.routes.entity import (
     update_team,
     update_user_email,
 )
+from app.config.constants.arangodb import CollectionNames
 from app.core.db.errors import SerializationConflict
 from app.core.org_context import OrgContext, bind
 from app.services.graph_db.postgres.base import PgBase
@@ -1672,7 +1673,7 @@ class TestDeleteTeam:
 
         assert exc.value.status_code == 404
         assert "permission" not in exc.value.detail.lower()
-        gp.delete_nodes.assert_not_called()
+        gp.delete_nodes_and_edges.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_team_you_have_no_part_in_looks_the_same_as_one_that_is_gone(self):
@@ -1716,12 +1717,11 @@ class TestDeleteTeam:
         req, gp = self._setup()
         gp.get_document.return_value = {"_key": "team-1", "orgId": "org-1"}
         gp.get_edge.return_value = None
-        gp.delete_nodes.return_value = True
 
         resp = await delete_team(req, "team-1")
 
         assert resp.status_code == 200
-        gp.delete_nodes.assert_awaited_once()
+        gp.delete_nodes_and_edges.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_an_admin_cannot_delete_a_team_in_another_org(self, _caller_is_a_member) -> None:
@@ -1733,7 +1733,7 @@ class TestDeleteTeam:
         with pytest.raises(HTTPException) as exc:
             await delete_team(req, "team-1")
         assert exc.value.status_code == 404
-        gp.delete_nodes.assert_not_called()
+        gp.delete_nodes_and_edges.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_an_admin_still_cannot_delete_the_all_team(self, _caller_is_a_member) -> None:
@@ -1743,13 +1743,12 @@ class TestDeleteTeam:
         with pytest.raises(HTTPException) as exc:
             await delete_team(req, "all_org-1")
         assert exc.value.status_code == 403
-        gp.delete_nodes.assert_not_called()
+        gp.delete_nodes_and_edges.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_success(self):
         req, gp = self._setup()
         gp.delete_all_team_permissions.return_value = True
-        gp.delete_nodes.return_value = True
 
         resp = await delete_team(req, "team-1")
         assert resp.status_code == 200
@@ -1799,14 +1798,29 @@ class TestDeleteTeam:
         gp.delete_all_team_permissions.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_team_not_found_on_delete(self):
+    async def test_delete_team_uses_delete_nodes_and_edges(self) -> None:
+        """A plain node delete left the team's own grants behind on ArangoDB."""
         req, gp = self._setup()
-        gp.delete_all_team_permissions.return_value = True
-        gp.delete_nodes.return_value = None
+
+        resp = await delete_team(req, "team-1")
+
+        assert resp.status_code == 200
+        gp.delete_all_team_permissions.assert_awaited_once_with(team_id="team-1")
+        gp.delete_nodes_and_edges.assert_awaited_once_with(["team-1"], CollectionNames.TEAMS.value)
+        gp.delete_nodes.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_delete_team_failure_keeps_team(self) -> None:
+        """The provider removes the edges and the vertex as one unit, so a failure leaves
+        the team in place and the call can be retried."""
+        req, gp = self._setup()
+        gp.delete_nodes_and_edges.side_effect = RuntimeError("write conflict")
 
         with pytest.raises(HTTPException) as exc:
             await delete_team(req, "team-1")
-        assert exc.value.status_code == 404
+
+        assert exc.value.status_code == 500
+        assert gp.method_calls[-1][0] == "delete_nodes_and_edges"
 
     @pytest.mark.asyncio
     async def test_generic_exception(self):

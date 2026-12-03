@@ -614,6 +614,8 @@ class AzureFilesConnector(BaseConnector):
         except Exception as e:
             self.logger.warning(f"Could not send the notification \"{title}\": {e}")
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A run that could not read a share, a folder or an item did not see all of the
         source, so the links of what it did not write must stay."""

@@ -761,6 +761,8 @@ class NotionConnector(BaseConnector):
             await self._notify_sync_failure(error)
             raise error from None
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A sync that skipped part of the source (a walk cut short, a page whose attachments or
         comments failed, a user read that stopped early) did not see it, and what it did not see

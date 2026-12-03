@@ -1686,6 +1686,8 @@ class BookStackConnector(BaseConnector):
             return False
         return True
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped anything, or left access as stored without noting it as seen, did not read
         everything, so nothing is unlinked after it."""

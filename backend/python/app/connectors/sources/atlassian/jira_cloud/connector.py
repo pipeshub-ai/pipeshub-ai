@@ -938,6 +938,8 @@ class JiraConnector(BaseConnector):
         """Title like '{instance or Jira} connector {event}' for multi-instance clarity."""
         return f"{self.connector_instance_name or 'Jira'} connector {event}"
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that kept stored groups, roles, a lead, a project or its issues after a
         read that may pass next time (``_note_unread``) did not see them, and they cannot be

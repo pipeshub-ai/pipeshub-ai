@@ -1447,6 +1447,8 @@ class GoogleGmailTeamConnector(BaseConnector):
             self.last_sync_summary = self._sync_health.summary()
         await GmailNotices(self.notify, self._notification_title, workspace=True).report(self._sync_health)
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         return self._sync_health.coverage()
 

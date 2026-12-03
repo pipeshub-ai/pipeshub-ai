@@ -1802,6 +1802,8 @@ class DropboxConnector(BaseConnector):
                     )
         return app_users
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A run that skipped part of Dropbox did not see everything, so a full sync must remove nothing."""
         return FullSyncCoverage(complete=self._health.complete)

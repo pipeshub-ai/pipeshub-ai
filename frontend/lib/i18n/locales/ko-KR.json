@@ -1623,7 +1623,7 @@
         "failed": "프로젝트를 삭제하지 못했습니다",
         "filesDeleted": "프로젝트에 업로드한 파일이 영구적으로 삭제됩니다.",
         "membersLoseAccess": "공유된 모든 사람이 액세스 권한을 잃습니다.",
-        "chatsKept": "채팅은 유지되지만 더 이상 프로젝트에 속하지 않습니다."
+        "chatsDeleted": "프로젝트에 있는 모든 사용자의 채팅도 삭제됩니다."
       },
       "roles": {
         "owner": "소유자",
@@ -2344,6 +2344,8 @@
         "removeUserThisOrg": "이 조직",
         "removeUserErases": "이 사용자의 비공개 채팅, 업로드한 파일, 워크스페이스, 코드 샌드박스, 엔진 로그인이 삭제됩니다. 되돌릴 수 없습니다.",
         "removeUserSharedChats": "다른 사람과 공유한 채팅은 삭제되지 않습니다. 관리자에게 넘어가므로 공유받은 사람은 계속 볼 수 있습니다.",
+        "removeUserDeleteData": "데이터도 함께 삭제",
+        "removeUserDeleteDataHint": "해당 사용자만 접근할 수 있던 지식 베이스, 에이전트, 템플릿, 스킬, 프로젝트는 계정이 영구 삭제될 때 관리자에게 넘어가지 않고 삭제됩니다. 다른 사람과 공유한 항목은 계속 관리자에게 넘어갑니다.",
         "removeButton": "제거",
         "cancelButton": "취소",
         "removeSuccess": "사용자가 성공적으로 제거되었습니다",

@@ -435,6 +435,8 @@ class GCSConnector(BaseConnector):
         self.sync_filters: FilterCollection = FilterCollection()
         self.indexing_filters: FilterCollection = FilterCollection()
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A sync that skipped a bucket, a listing or a bucket group after an error, or failed to
         write a parent folder or a batch, did not read everything, so a full sync then unlinks
