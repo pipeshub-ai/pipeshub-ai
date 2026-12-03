@@ -501,16 +501,33 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     });
   }
 
-  async removeUserFromAll(orgId: string, userId: string): Promise<void> {
+  async removeUserFromAll(
+    orgId: string,
+    userId: string,
+    onRemoved?: (projectId: string) => void,
+  ): Promise<string[]> {
     const me = oidOf(userId);
-    if (!me) return;
-    await inUnit(undefined, { write: true }, async (k) => {
+    if (!me) return [];
+    const ids = await inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
-      await k.query(
-        "/* pipeshub:content.project_remove_user */ DELETE FROM content.project_members WHERE org_id = $1 AND principal_type = 'user' AND principal_id = $2",
+      const { rows } = await k.query<{ project_id: string }>(
+        "/* pipeshub:content.project_remove_user */ DELETE FROM content.project_members WHERE org_id = $1 AND principal_type = 'user' AND principal_id = $2 RETURNING project_id",
         [k.orgId, me],
       );
+      return [...new Set(rows.map((r) => r.project_id))];
     });
+    for (const id of ids) onRemoved?.(id);
+    return ids;
+  }
+
+  readonly refusesAclVersions = true as const;
+
+  // This store keeps no access versions (only an extended access policy keeps them, and it runs on MongoDB). Refused,
+  // so a cached decision is never left keyed on a version that did not move.
+  bumpAclVersion(): Promise<void> {
+    return Promise.reject(
+      new Error('Access versions are not kept on this document store'),
+    );
   }
 
   async transferOwner(

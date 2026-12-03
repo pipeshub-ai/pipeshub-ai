@@ -15,7 +15,7 @@ import {
   InvalidClientError,
   InvalidRedirectUriError,
 } from '../../../../src/libs/errors/oauth.errors'
-import { NotFoundError, BadRequestError } from '../../../../src/libs/errors/http.errors'
+import { NotFoundError, BadRequestError, ConflictError } from '../../../../src/libs/errors/http.errors'
 import { ALLOWED_CUSTOM_REDIRECT_URIS, PAT_APP_CLIENT_ID_PREFIX, SERVICE_TOKEN_APP_CLIENT_ID_PREFIX, FIRST_PARTY_DEVICE_CLIENT_ID } from '../../../../src/modules/oauth_provider/constants/constants'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { createMockLogger, createSnakeCaseLogKeyGuard } from '../../../helpers/mock-logger'
@@ -1221,7 +1221,7 @@ describe('OAuthAppService', () => {
       expect(mockApp.status).to.equal(OAuthAppStatus.ACTIVE)
     })
 
-    it('should throw BadRequestError when already suspended', async () => {
+    it('should throw ConflictError when already suspended', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves({
         _id: new Types.ObjectId(fakeAppId),
         status: OAuthAppStatus.SUSPENDED,
@@ -1230,7 +1230,7 @@ describe('OAuthAppService', () => {
         await service.suspendApp(fakeAppId, fakeOrgId, fakeUserId)
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(ConflictError)
       }
     })
   })
@@ -1272,7 +1272,7 @@ describe('OAuthAppService', () => {
       }
     })
 
-    it('should throw BadRequestError when already active', async () => {
+    it('should throw ConflictError when already active', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves({
         _id: new Types.ObjectId(fakeAppId),
         status: OAuthAppStatus.ACTIVE,
@@ -1281,7 +1281,7 @@ describe('OAuthAppService', () => {
         await service.activateApp(fakeAppId, fakeOrgId, fakeUserId)
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(ConflictError)
       }
     })
   })
@@ -1856,7 +1856,7 @@ describe('OAuthAppService - branch coverage', () => {
       }
     })
 
-    it('should throw BadRequestError when already suspended', async () => {
+    it('should throw ConflictError when already suspended', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves({
         _id: { toString: () => 'app-1' },
         status: OAuthAppStatus.SUSPENDED,
@@ -1867,7 +1867,7 @@ describe('OAuthAppService - branch coverage', () => {
         await service.suspendApp(VALID_APP_ID, VALID_ORG_ID, VALID_USER_ID)
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(ConflictError)
         expect((error as Error).message).to.include('already suspended')
       }
     })
@@ -1904,7 +1904,7 @@ describe('OAuthAppService - branch coverage', () => {
       }
     })
 
-    it('should throw BadRequestError when already active', async () => {
+    it('should throw ConflictError when already active', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves({
         _id: { toString: () => 'app-1' },
         status: OAuthAppStatus.ACTIVE,
@@ -1915,7 +1915,7 @@ describe('OAuthAppService - branch coverage', () => {
         await service.activateApp(VALID_APP_ID, VALID_ORG_ID, VALID_USER_ID)
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(ConflictError)
         expect((error as Error).message).to.include('already active')
       }
     })

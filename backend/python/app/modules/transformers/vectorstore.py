@@ -183,6 +183,7 @@ from app.utils.llm import (
 )
 from app.utils.openai_hosts import is_openai_api_url
 from app.utils.precision_witness import get_precision_witness
+from app.utils.threaded import to_thread_timed_from_start
 
 # A record re-keyed from random block ids reads this many old blocks' points per query and this many points per page.
 _REKEY_BLOCKS_PER_READ = 100
@@ -550,6 +551,8 @@ def _max_row_points_per_table() -> int:
 # asyncio.to_thread / run_in_executor cannot actually kill the underlying thread on
 # timeout, but the caller unblocks, releases semaphores, and the consumer can retry
 # or skip the record.
+# Run time only: the wait for a free thread in the shared executor is load, not the record's
+# content, so it is bounded by the record budget instead (to_thread_timed_from_start).
 _TEXT_PROCESSING_TIMEOUT_S = 300  # 5 min for sentence-splitting a full record
 
 # Local CPU-served models (default/sentence-transformers/HF) are much slower per
@@ -3933,12 +3936,12 @@ class VectorStore(Transformer):
                     ) if code_text else {}
                     packed: Counter = Counter()
                     with stage("chunk", detail=f"{len(text_blocks)} text blocks"):
-                        text_documents = await asyncio.wait_for(
-                            asyncio.to_thread(
-                                _process_text_blocks, text_blocks, virtual_record_id, org_id,
+                        text_documents = await to_thread_timed_from_start(
+                            lambda: _process_text_blocks(
+                                text_blocks, virtual_record_id, org_id,
                                 self.model_window, headings, packed,
                             ),
-                            timeout=_TEXT_PROCESSING_TIMEOUT_S,
+                            _TEXT_PROCESSING_TIMEOUT_S,
                         )
                     if progress is not None:
                         progress.note_packed(packed)
