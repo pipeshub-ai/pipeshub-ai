@@ -54,6 +54,7 @@ import {
 } from '../types/knowledge_limit';
 import { OAuthDcrService } from '../services/oauth.dcr.service';
 import { isClientIdMetadataUrl } from '../services/client_metadata_document';
+import { clientIdOfAssertion } from '../services/client_assertion';
 import { OAuthDeviceService } from '../services/oauth.device.service';
 import { AgentRegistrationService } from '../services/agent-registration.service';
 import {
@@ -453,8 +454,36 @@ export class OAuthProviderController {
         return;
       }
 
+      // A private_key_jwt client may send no client_id: its assertion names it (RFC 7521 section 4.2).
+      // `client_id` is optional in the request body, whatever TokenRequest says.
+      if (
+        ((clientId as string | undefined) ?? '') === '' &&
+        tokenRequest.client_assertion !== undefined
+      ) {
+        clientId = clientIdOfAssertion(tokenRequest.client_assertion) ?? '';
+      }
       if (!clientId) {
         throw new InvalidClientError('client_id is required');
+      }
+      if (
+        tokenRequest.client_assertion !== undefined &&
+        clientIdOfAssertion(tokenRequest.client_assertion) !== clientId
+      ) {
+        throw new InvalidClientError(
+          'client_assertion is for a different client',
+        );
+      }
+
+      // Metadata document clients authenticate with what their document declares; other clients
+      // are checked inside each grant, as before.
+      if (
+        tokenRequest.grant_type === 'authorization_code' ||
+        tokenRequest.grant_type === 'refresh_token'
+      ) {
+        await this.oauthDcrService.authenticateMetadataClient(
+          clientId,
+          tokenRequest,
+        );
       }
 
       const grant = async (): Promise<TokenResponse> => {

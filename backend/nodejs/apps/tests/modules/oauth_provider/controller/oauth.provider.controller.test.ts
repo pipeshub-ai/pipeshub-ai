@@ -1,6 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
+import jwt from 'jsonwebtoken'
 import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 import { OAuthProviderController } from '../../../../src/modules/oauth_provider/controller/oauth.provider.controller'
 import { NotFoundError } from '../../../../src/libs/errors/http.errors'
@@ -62,6 +63,7 @@ describe('OAuthProviderController', () => {
   // Client resolution goes through the DCR service; for a registered client id it is the app lookup.
   const passThroughDcr = (): any => ({
     register: sinon.stub(),
+    authenticateMetadataClient: sinon.stub().resolves(),
     resolveAuthorizeClient: async (id: string) => {
       const app = await mockOAuthAppService.getAppByClientId(id)
       return { app, store: async () => app }
@@ -596,6 +598,62 @@ describe('OAuthProviderController', () => {
       expect(mockRes.json.firstCall.args[0].access_token).to.equal('at')
       // AuthorizationCodeService / OAuthTokenService log the event; the controller adds no twin.
       expect(mockLogger.info.called).to.be.false
+    })
+
+    describe('metadata document clients with private_key_jwt', () => {
+      const CIMD = 'https://chatgpt.example.com/oauth/app/client.json'
+      const assertionFor = (sub: string) => jwt.sign({ iss: sub, sub, aud: 'x', jti: 'j' }, 'k', { expiresIn: 60 })
+      let dcr: any
+
+      beforeEach(() => {
+        dcr = passThroughDcr()
+        controller = new OAuthProviderController(
+          mockLogger, mockOAuthAppService, mockOAuthTokenService, mockAuthCodeService,
+          mockScopeValidatorService, dcr, mockOAuthDeviceService,
+        )
+        mockOAuthAppService.getAppByClientId.resolves({ orgId: 'o1', isConfidential: false, allowedGrantTypes: ['authorization_code', 'refresh_token'], allowedScopes: ['org:read'] })
+        mockOAuthAppService.isGrantTypeAllowed.returns(true)
+        mockAuthCodeService.exchangeCode.resolves({ userId: 'u1', orgId: 'o1', scopes: ['org:read'] })
+        mockOAuthTokenService.generateTokens.resolves({ accessToken: 'at', tokenType: 'Bearer', expiresIn: 3600, scope: 'org:read' })
+        const chainable = { select: sinon.stub().returnsThis(), lean: sinon.stub().returnsThis(), exec: sinon.stub().resolves(null) }
+        sinon.stub(Users, 'findOne').returns(chainable as any)
+        sinon.stub(Org, 'findOne').returns(chainable as any)
+      })
+
+      it('authenticates the client with its assertion, taking the client id from it when none is sent', async () => {
+        const body = {
+          grant_type: 'authorization_code', code: 'c', redirect_uri: 'https://chatgpt.example.com/cb', code_verifier: 'v'.repeat(43),
+          client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+          client_assertion: assertionFor(CIMD),
+        }
+        await controller.token({ body, headers: {} } as any, mockRes, mockNext)
+        expect(dcr.authenticateMetadataClient.calledOnceWith(CIMD, body)).to.be.true
+        expect(mockAuthCodeService.exchangeCode.firstCall.args[1]).to.equal(CIMD)
+        expect(mockRes.json.firstCall.args[0].access_token).to.equal('at')
+      })
+
+      it('authenticates on refresh too', async () => {
+        mockOAuthTokenService.refreshTokens = sinon.stub().resolves({ accessToken: 'at2', tokenType: 'Bearer', expiresIn: 3600, scope: 'org:read' })
+        mockOAuthTokenService.verifyRefreshToken = sinon.stub().resolves({ orgId: 'o1' })
+        const body = { grant_type: 'refresh_token', refresh_token: 'rt', client_id: CIMD, client_assertion: assertionFor(CIMD) }
+        await controller.token({ body, headers: {} } as any, mockRes, mockNext)
+        expect(dcr.authenticateMetadataClient.calledOnceWith(CIMD, body)).to.be.true
+      })
+
+      it('refuses, before any grant runs, a client the assertion check rejects', async () => {
+        dcr.authenticateMetadataClient.rejects(new InvalidClientError('client_assertion is not valid: invalid signature'))
+        const body = { grant_type: 'authorization_code', code: 'c', redirect_uri: 'https://x/cb', client_id: CIMD }
+        await controller.token({ body, headers: {} } as any, mockRes, mockNext)
+        expect(mockRes.status.calledWith(401)).to.be.true
+        expect(mockAuthCodeService.exchangeCode.called).to.be.false
+      })
+
+      it('refuses an assertion about a different client than client_id', async () => {
+        const body = { grant_type: 'authorization_code', code: 'c', redirect_uri: 'https://x/cb', client_id: CIMD, client_assertion: assertionFor('https://evil.example.com/c.json') }
+        await controller.token({ body, headers: {} } as any, mockRes, mockNext)
+        expect(mockRes.status.calledWith(401)).to.be.true
+        expect(dcr.authenticateMetadataClient.called).to.be.false
+      })
     })
 
     it('records oauth_token_issued with the grant, client and channel', async () => {

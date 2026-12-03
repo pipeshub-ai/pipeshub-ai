@@ -29,6 +29,10 @@ import {
   fetchClientMetadataDocument,
   isClientIdMetadataUrl,
 } from './client_metadata_document';
+import {
+  ClientAssertionRequest,
+  verifyClientAssertion,
+} from './client_assertion';
 import { dynamicClientOwnerOrg } from './dynamic-client-org';
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import { docStore } from '../../../libs/repositories/store-select';
@@ -157,6 +161,28 @@ export class OAuthDcrService {
       response.client_secret = created.clientSecret
     }
     return response
+  }
+
+  /**
+   * Authenticates a metadata document client at the token endpoint. A `none` client is public and
+   * proves nothing here (PKCE and the refresh token carry it, as for any public client); a
+   * `private_key_jwt` client must send a `client_assertion` signed with one of its keys. Clients
+   * whose id is not a document URL authenticate as before, with their stored secret if any.
+   */
+  async authenticateMetadataClient(
+    clientId: string,
+    request: ClientAssertionRequest,
+  ): Promise<void> {
+    if (!cimdEnabled() || !isClientIdMetadataUrl(clientId)) return;
+    // Fetched again, not taken from the stored app: the document is the client's registration,
+    // so a client that rotates keys or changes method is followed at once.
+    const doc = await fetchClientMetadataDocument(clientId);
+    if (doc.token_endpoint_auth_method !== 'private_key_jwt') return;
+    const issuer = this.appConfig.oauthIssuer;
+    await verifyClientAssertion(doc, request, [
+      `${issuer}/api/v1/oauth2/token`,
+      issuer,
+    ]);
   }
 
   /**

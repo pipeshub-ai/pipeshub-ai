@@ -73,7 +73,7 @@ describe('OAuthProviderController failures', function () {
       poll: sinon.stub(),
       allowedScopesOf: sinon.stub().callsFake((a: { allowedScopes?: string[] }) => a.allowedScopes),
     },
-    dcr: { resolveAuthorizeClient: sinon.stub() },
+    dcr: { resolveAuthorizeClient: sinon.stub(), authenticateMetadataClient: sinon.stub().resolves() },
   })
   let records: LogRecord[]
   let app: ReturnType<typeof stubs>['app']

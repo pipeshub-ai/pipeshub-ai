@@ -1,0 +1,194 @@
+import { createPublicKey, KeyObject } from 'crypto';
+import jwt from 'jsonwebtoken';
+import { InvalidClientError } from '../../../libs/errors/oauth.errors';
+import {
+  CLIENT_ASSERTION_ALGORITHMS,
+  ClientMetadataDocument,
+  fetchClientJwks,
+} from './client_metadata_document';
+
+/**
+ * `private_key_jwt` client authentication (RFC 7523 section 2.2, OpenID Connect Core 9) for
+ * metadata document clients: the client signs a short-lived JWT about itself with a key it
+ * publishes, and sends it as `client_assertion` instead of a secret.
+ */
+
+export const CLIENT_ASSERTION_TYPE =
+  'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
+
+// Signers' and verifiers' clocks drift; a minute either way is the usual allowance.
+const CLOCK_TOLERANCE_S = 60;
+// An assertion is for one request: one that claims to live longer than this is refused.
+const MAX_ASSERTION_LIFETIME_S = 60 * 60;
+const JWKS_TTL_MS = 5 * 60 * 1000;
+// A kid the cached set lacks refetches it (the client rotated), at most this often.
+const JWKS_REFETCH_MIN_MS = 30 * 1000;
+const MAX_SEEN_ASSERTIONS = 10_000;
+
+interface CachedJwks {
+  keys: Record<string, unknown>[];
+  fetchedAt: number;
+}
+const jwksCache = new Map<string, CachedJwks>();
+
+// Assertion ids already spent, until they expire. shortcut: per process, so with several backend
+// replicas an assertion could be replayed once on each; it is still bound to the client's own
+// code (with PKCE) or refresh token, which are single-use across replicas.
+const seenAssertions = new Map<string, number>();
+
+/** Tests start each case from empty caches. */
+export function resetClientAssertionState(): void {
+  jwksCache.clear();
+  seenAssertions.clear();
+}
+
+/** The client a `client_assertion` names, read without verifying it, to find the client when the request carries no `client_id`. */
+export function clientIdOfAssertion(assertion: unknown): string | undefined {
+  if (typeof assertion !== 'string') return undefined;
+  const payload = jwt.decode(assertion, { json: true });
+  return typeof payload?.sub === 'string' ? payload.sub : undefined;
+}
+
+export interface ClientAssertionRequest {
+  client_assertion_type?: unknown;
+  client_assertion?: unknown;
+}
+
+/**
+ * Checks the assertion a `private_key_jwt` client sent: its signature against the client's keys,
+ * that the client issued it about itself (`iss` and `sub` are the client id) for this server
+ * (`aud` is the token endpoint or the issuer), that it is current, and that it has not been used.
+ */
+export async function verifyClientAssertion(
+  doc: ClientMetadataDocument,
+  request: ClientAssertionRequest,
+  audiences: [string, ...string[]],
+  now: number = Date.now(),
+): Promise<void> {
+  if (request.client_assertion_type !== CLIENT_ASSERTION_TYPE) {
+    throw new InvalidClientError(
+      `client_assertion_type must be ${CLIENT_ASSERTION_TYPE} for this client`,
+    );
+  }
+  const assertion = request.client_assertion;
+  if (typeof assertion !== 'string' || assertion === '') {
+    throw new InvalidClientError(
+      'client_assertion is required for this client',
+    );
+  }
+  const decoded = jwt.decode(assertion, { complete: true });
+  if (!decoded || typeof decoded.payload === 'string') {
+    throw new InvalidClientError('client_assertion is not a JWT');
+  }
+  const { alg, kid } = decoded.header;
+  const allowed =
+    doc.token_endpoint_auth_signing_alg !== undefined
+      ? [doc.token_endpoint_auth_signing_alg]
+      : [...CLIENT_ASSERTION_ALGORITHMS];
+  if (!allowed.includes(alg)) {
+    throw new InvalidClientError(
+      `client_assertion is signed with ${JSON.stringify(alg)}, which this client may not use`,
+    );
+  }
+
+  const key = await signingKey(doc, kid, now);
+  let payload: jwt.JwtPayload;
+  try {
+    payload = jwt.verify(assertion, key, {
+      algorithms: [alg as jwt.Algorithm],
+      issuer: doc.client_id,
+      subject: doc.client_id,
+      audience: audiences,
+      clockTolerance: CLOCK_TOLERANCE_S,
+      clockTimestamp: Math.floor(now / 1000),
+    }) as jwt.JwtPayload;
+  } catch (error) {
+    throw new InvalidClientError(
+      `client_assertion is not valid: ${(error as Error).message}`,
+    );
+  }
+
+  const nowS = Math.floor(now / 1000);
+  if (typeof payload.exp !== 'number') {
+    throw new InvalidClientError('client_assertion must have an exp');
+  }
+  if (payload.exp - (payload.iat ?? nowS) > MAX_ASSERTION_LIFETIME_S) {
+    throw new InvalidClientError('client_assertion lives too long');
+  }
+  if (typeof payload.jti !== 'string' || payload.jti === '') {
+    throw new InvalidClientError('client_assertion must have a jti');
+  }
+  spend(
+    `${doc.client_id} ${payload.jti}`,
+    payload.exp + CLOCK_TOLERANCE_S,
+    nowS,
+  );
+}
+
+function spend(id: string, untilS: number, nowS: number): void {
+  for (const [seen, until] of seenAssertions) {
+    if (until < nowS) seenAssertions.delete(seen);
+  }
+  if (seenAssertions.has(id)) {
+    throw new InvalidClientError('client_assertion has already been used');
+  }
+  if (seenAssertions.size >= MAX_SEEN_ASSERTIONS) {
+    // Refusing beats forgetting: a forgotten id could be replayed.
+    throw new InvalidClientError(
+      'Too many client assertions; try again shortly',
+    );
+  }
+  seenAssertions.set(id, untilS);
+}
+
+async function signingKey(
+  doc: ClientMetadataDocument,
+  kid: string | undefined,
+  now: number,
+): Promise<KeyObject> {
+  let keys: Record<string, unknown>[];
+  if (doc.jwks !== undefined) {
+    keys = doc.jwks.keys;
+  } else if (doc.jwks_uri !== undefined) {
+    const uri = doc.jwks_uri;
+    let cached = jwksCache.get(uri);
+    const stale = !cached || now - cached.fetchedAt > JWKS_TTL_MS;
+    const rotated =
+      cached !== undefined &&
+      kid !== undefined &&
+      !cached.keys.some((k) => k.kid === kid) &&
+      now - cached.fetchedAt > JWKS_REFETCH_MIN_MS;
+    if (cached === undefined || stale || rotated) {
+      cached = { keys: (await fetchClientJwks(uri)).keys, fetchedAt: now };
+      jwksCache.set(uri, cached);
+    }
+    keys = cached.keys;
+  } else {
+    throw new InvalidClientError('The client publishes no keys');
+  }
+
+  // Signing keys only; with no kid the set must leave no choice.
+  const candidates = keys.filter(
+    (k) =>
+      (k.use === undefined || k.use === 'sig') &&
+      (kid === undefined || k.kid === kid),
+  );
+  if (candidates.length !== 1) {
+    throw new InvalidClientError(
+      kid === undefined
+        ? 'client_assertion names no kid and the client has more than one key'
+        : `The client has no key ${JSON.stringify(kid)}`,
+    );
+  }
+  const [jwk] = candidates as [Record<string, unknown>];
+  if ('d' in jwk) {
+    throw new InvalidClientError('The client published a private key');
+  }
+  try {
+    return createPublicKey({ key: jwk, format: 'jwk' });
+  } catch (error) {
+    throw new InvalidClientError(
+      `The client's key is not usable: ${(error as Error).message}`,
+    );
+  }
+}
