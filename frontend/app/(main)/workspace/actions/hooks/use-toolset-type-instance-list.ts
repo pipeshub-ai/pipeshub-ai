@@ -8,7 +8,7 @@ import {
   type ToolsetsFilterCounts,
   type ToolsetsListPagination,
 } from '@/app/(main)/toolsets/api';
-import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import type { ActionInstanceAuthTab } from '../components/action-type-details-layout';
 
 const TYPE_INSTANCE_PAGE_SIZE = 20;
@@ -35,7 +35,6 @@ export function useToolsetTypeInstanceList({
   scope,
 }: UseToolsetTypeInstanceListOptions) {
   const { t } = useTranslation();
-  const addToast = useToastStore((s) => s.addToast);
 
   const [instanceSearch, setInstanceSearch] = useState('');
   const [debouncedInstanceSearch, setDebouncedInstanceSearch] = useState('');
@@ -112,7 +111,7 @@ export function useToolsetTypeInstanceList({
             : null,
         });
         typeListHasLoadedForScopeRef.current = true;
-      } catch {
+      } catch (err: unknown) {
         if (!cancelled) {
           // Record this type as loaded and empty, so the empty state shows instead of a stuck spinner.
           setTypeList((prev) =>
@@ -120,7 +119,7 @@ export function useToolsetTypeInstanceList({
               ? prev
               : { toolsetType: toolsetTypeParam, instances: [], pagination: null, filterCounts: null }
           );
-          addToast({ variant: 'error', title: t('workspace.actions.loadError') });
+          toastApiFailure(err, t('workspace.actions.loadError'));
         }
       } finally {
         if (!cancelled) {
@@ -133,7 +132,6 @@ export function useToolsetTypeInstanceList({
       cancelled = true;
     };
   }, [
-    addToast,
     debouncedInstanceSearch,
     enabled,
     instanceFilterTab,

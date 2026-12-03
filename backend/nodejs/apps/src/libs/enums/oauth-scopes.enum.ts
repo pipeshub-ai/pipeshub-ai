@@ -72,6 +72,9 @@ export const OAuthScopeNames = Object.freeze({
   CODE_READ: 'code:read',
   CODE_WRITE: 'code:write',
 
+  // Data explorer
+  DATA_EXPLORER_READ: 'data_explorer:read',
+
   // Configuration
   CONFIG_READ: 'config:read',
   CONFIG_WRITE: 'config:write',

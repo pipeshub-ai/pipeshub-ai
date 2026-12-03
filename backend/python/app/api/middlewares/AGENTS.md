@@ -50,7 +50,7 @@ flowchart LR
 
 **Logging never breaks a request.** `_Request.log` suppresses any exception from writing the line. Tested in `test_a_logging_failure_never_breaks_the_request`.
 
-**Every auth refusal is an `AuthRejected` with a `reason`.** The client gets the same status, detail and headers as from an `HTTPException`; `reason` is never sent and goes on the line. A refusal is INFO; `_REASON_LEVEL` makes `org_mismatch` WARNING. A new reason goes in the list in docs/logging.md "HTTP requests (Python)" and gets a case in `test_auth_reasons.py`. The `detail` reaches the user through Node (root guide), so it is fixed wording.
+**Every auth refusal is an `AuthRejected` with a `reason`.** The client gets the same status, detail and headers as from an `HTTPException`; `reason` is never sent and goes on the line. A refusal is INFO; `_REASON_LEVEL` makes `org_mismatch` WARNING. A new reason goes in the list in docs/logging.md "HTTP requests (Python)" and gets a case in `test_auth_reasons.py`. The `detail` reaches the user through Node (root guide), so it is fixed wording. An exception the gate did not expect is the 401 `auth_error`, logged once by its catch-all with `error_class.log_failure(logger, "auth.unexpected_error", e, error_class="internal", include_error_text=False)`, never with its text. A secret read that fails for a reason other than an outage is stamped `mark_error(e, hide_text=True)` before it becomes the 500 `auth_config`, so that line has no store text. Tested in `test_auth_catchall_log_once.py`.
 
 **Every route declares which tokens it admits.** `require_scopes`, `require_service_token` and `deny_service_tokens` tag the dependency with `AUTH_POLICY_ATTR`. `test_route_auth_policy.py` fails on a mounted route without one, and when the routes a service token reaches differ from `_SERVICE_TOKEN_ROUTES`. A service token is accepted at all only when its `scopes` claim holds one of `ACCEPTED_SERVICE_SCOPES`, because the same secret signs Node's single-purpose tokens.
 
@@ -104,6 +104,7 @@ pytest tests/unit/test_query_main.py tests/unit/test_connectors_main.py tests/un
 | --- | --- |
 | `test_request_log.py` | One line, levels, marking, ids, crash answer, client leaves |
 | `test_auth_reasons.py` | Every refusal's status, detail, headers and `reason` |
+| `test_auth_catchall_log_once.py` | An unexpected error is logged once, text-free; a secret store's text stays off the `auth_config` line |
 | `test_auth.py`, `test_auth_real_tokens.py`, `test_token_policy.py` | Token classes and scopes |
 | `test_caller_role.py` | Node lookup, fail-closed, cache, forwarded headers |
 | `test_org_context_binding.py` | The org comes from the token; the pre-org allowlist |

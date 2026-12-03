@@ -681,7 +681,7 @@ async def list_popular_servers(request: Request, limit: int = Query(default=6, g
     user_context = _get_user_context(request)
     config_service = _get_config_service(request)
     # Only the servers this person can see: an edition may keep an admin server from some members.
-    visible = await resolve_mcp_instances_with_inheritance(config_service, current_org_id(), user_context["user_id"])
+    visible = await _visible_instances(config_service, current_org_id(), user_context["user_id"])
     rows = await mcp_service.popular_org_servers(config_service, visible)
     return {"servers": rows[:limit]}
 
@@ -1005,9 +1005,7 @@ async def get_logos(request: Request) -> dict[str, Any]:
     """The logos of the custom servers the caller can see, by instance id."""
     config_service = _get_config_service(request)
     user_context = _get_user_context(request)
-    instances = await resolve_mcp_instances_with_inheritance(
-        config_service, current_org_id(), user_context["user_id"],
-    )
+    instances = await _visible_instances(config_service, current_org_id(), user_context["user_id"])
 
     async def _logo_of(instance_id: str) -> tuple[str, Optional[str]]:
         owner_svc = await resolve_instance_owner_config_service(instance_id, config_service) or config_service

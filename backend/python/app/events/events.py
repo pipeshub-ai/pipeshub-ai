@@ -137,7 +137,10 @@ from app.services.paid_cache.run import current_run as current_paid_run
 from app.services.paid_cache.run import refresh_requested
 from app.services.parsing.client import ParsingClient
 from app.services.parsing.interface import ParserProvider, UnsupportedFormatError
-from app.services.parsing.text_fallback import INDEXING_NOTE_KEY, is_text_fallback_note
+from app.services.parsing.text_fallback import (
+    INDEXING_NOTE_KEY,
+    is_clearable_parse_note,
+)
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.resource_governor import reader_tier
@@ -725,16 +728,16 @@ class EventProcessor:
             self.logger.warning("Could not record the page count of %s: %s", record_id, error)
 
     async def _finish_stale_fallback_note(self, record_id: str, *, completed: bool) -> None:
-        """End of an in-process run that began with a plain-text note on the record.
+        """End of an in-process run that began with a parse's note on the record (read as plain text, or pages not read whole).
 
-        The note goes once the run completed and did not fall back to text again (a fallback writes its own fresh note,
-        which stays); a run that failed or timed out keeps the explanation of the copy that is still indexed."""
+        The note goes once the run completed and wrote no fresh note of its own (a fresh one stays); a run that failed or
+        timed out keeps the explanation of the copy that is still indexed."""
         doc = self.stale_fallback_notes.pop(record_id, None)
         noted = getattr(self.processor, "fallback_noted", None)
         fell_back = isinstance(noted, set) and record_id in noted
         if isinstance(noted, set):
             noted.discard(record_id)
-        if doc is not None and completed and not fell_back and is_text_fallback_note(doc.get(INDEXING_NOTE_FIELD)):
+        if doc is not None and completed and not fell_back and is_clearable_parse_note(doc.get(INDEXING_NOTE_FIELD)):
             await self.update_record_fields(doc, {INDEXING_NOTE_FIELD: None})
 
     async def _persist_parsing_completed(
@@ -745,10 +748,10 @@ class EventProcessor:
         before, without a count. ``content_rev`` is the revision of the bytes that were parsed, never the one of the record read
         afterwards: a record that moved to another revision while the service parsed matches nothing."""
         fields: dict[str, Any] = {"parsingStatus": ProgressStatus.COMPLETED.value}
-        # A file read as plain text says so; a later revision the typed parser reads drops the note it left.
+        # A file read as plain text, or with pages not read whole, says so; a later revision read cleanly drops the note.
         if note is not None:
             fields[INDEXING_NOTE_FIELD] = note
-        elif is_text_fallback_note(record_doc.get(INDEXING_NOTE_FIELD)):
+        elif is_clearable_parse_note(record_doc.get(INDEXING_NOTE_FIELD)):
             fields[INDEXING_NOTE_FIELD] = None
         count = page_count_of(pages)
         record_id = _record_key(record_doc)
@@ -3116,7 +3119,7 @@ class EventProcessor:
 
             # ── Legacy per-format dispatch (existing behaviour) ──────────────
             # In process only: a service run writes its own note, with the status, in ``_persist_parsing_completed``.
-            if is_text_fallback_note(doc.get(INDEXING_NOTE_FIELD)):
+            if is_clearable_parse_note(doc.get(INDEXING_NOTE_FIELD)):
                 self.stale_fallback_notes[record_id] = doc
             # The same manifest the service pipeline writes: retention is by reference on this path too.
             in_process_run = start_run(content_rev, "index")

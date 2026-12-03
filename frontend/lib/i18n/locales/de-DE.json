@@ -347,6 +347,7 @@
       "enterPipeshub": "Pipeshub betreten",
       "finishing": "Abschließen…",
       "finishFailed": "Die Einrichtung konnte nicht abgeschlossen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+      "finishFailedTitle": "Die Einrichtung konnte nicht abgeschlossen werden",
       "saveLlmFirst": "Speichern Sie zuerst den KI-Modell-Schritt, um fortzufahren"
     },
     "save": "Speichern",
@@ -433,6 +434,7 @@
     "emptyShared": "Noch nichts mit Ihnen geteilt",
     "emptySharedHint": "Artefakte, die Ihre Teammitglieder mit Ihnen teilen, erscheinen hier.",
     "notAvailable": "Dieses Artefakt ist nicht mehr verfügbar",
+    "openFailed": "Dieses Artefakt konnte nicht geöffnet werden",
     "deleteTitle": "Artefakt löschen?",
     "deleteConfirmMessage": "„{{name}}“ und alle Versionen werden endgültig gelöscht. Chats, die es anzeigen, markieren es als nicht mehr verfügbar.",
     "deleteSuccess": "„{{name}}“ gelöscht",
@@ -706,6 +708,7 @@
       "body": "Dieser Teil der Seite konnte nicht angezeigt werden. Versuchen Sie es erneut oder kehren Sie zum Chat zurück.",
       "retry": "Erneut versuchen",
       "goToChat": "Zum Chat",
+      "reference": "Referenz: {{digest}}",
       "notFoundTitle": "Seite nicht gefunden",
       "notFoundBody": "Diese Seite existiert nicht oder wurde verschoben."
     },
@@ -987,6 +990,9 @@
     "listening": "Zuhören...",
     "voiceInputNotSupported": "Spracheingabe wird in diesem Browser nicht unterstützt",
     "voiceError": "Zugriff auf das Mikrofon nicht möglich",
+    "voiceTranscriptionFailed": "Ihre Sprache konnte nicht in Text umgewandelt werden. Bitte versuchen Sie es erneut.",
+    "voiceTooLong": "Die Aufnahme ist zu lang für die Transkription. Nehmen Sie eine kürzere Nachricht auf.",
+    "voiceFailed": "Die Spracheingabe wurde wegen eines Fehlers beendet. Bitte versuchen Sie es erneut.",
     "noModelsAvailable": "Es sind noch keine KI-Modelle konfiguriert",
     "modelUnavailableGroup": "Nicht verfügbar: Ihre Organisation erlaubt dieses Modell nur bestimmten Gruppen",
     "failedToLoadModels": "KI-Modelle konnten nicht geladen werden",
@@ -1415,7 +1421,8 @@
         "instructionsPlaceholder": "Anweisungen, die der Assistent in diesem Projekt immer befolgen soll (optional)",
         "create": "Projekt erstellen",
         "creating": "Wird erstellt…",
-        "nameRequired": "Name ist erforderlich"
+        "nameRequired": "Name ist erforderlich",
+        "createFailed": "Das Projekt konnte nicht erstellt werden. Versuchen Sie es erneut."
       },
       "workspace": {
         "failedToLoad": "Dieses Projekt konnte nicht geladen werden",
@@ -1433,6 +1440,7 @@
         "uploading": "Wird hochgeladen…",
         "noFiles": "Noch keine Dateien",
         "removeFile": "Datei entfernen",
+        "removeFileFailed": "Die Datei konnte nicht entfernt werden",
         "connectorsTitle": "Konnektoren",
         "connectorsSubtitle": "Chats in diesem Projekt durchsuchen nur diese Konnektoren.",
         "noConnectorsAvailable": "Noch keine Konnektoren zum Hinzufügen.",
@@ -2413,7 +2421,9 @@
         "cancelSuccess_one": "{{count}} Einladung zurückgezogen",
         "cancelSuccess_other": "{{count}} Einladungen zurückgezogen",
         "cancelPartialError_one": "{{count}} Einladung konnte nicht zurückgezogen werden",
-        "cancelPartialError_other": "{{count}} Einladungen konnten nicht zurückgezogen werden"
+        "cancelPartialError_other": "{{count}} Einladungen konnten nicht zurückgezogen werden",
+        "andMore_one": "und {{count}} weitere",
+        "andMore_other": "und {{count}} weitere"
       },
       "inviteDisabledSmtp": "SMTP ist nicht konfiguriert. Richten Sie die E-Mail-Einstellungen ein, bevor Sie Benutzer einladen.",
       "bulkLabel": "Benutzer"
@@ -3437,7 +3447,10 @@
       "assistantChat": "Assistenten-Chat",
       "agents": "Agenten",
       "showMore": "Mehr anzeigen",
-      "moreAgents": "Weitere Agenten"
+      "moreAgents": "Weitere Agenten",
+      "loadListError": "Archivierte Chats konnten nicht geladen werden.",
+      "loadConversationError": "Dieser Chat konnte nicht geladen werden.",
+      "searchError": "Archivierte Chats konnten nicht durchsucht werden."
     },
     "general": {
       "subtitle": "Allgemeine Informationen Ihres Unternehmens",
@@ -3648,8 +3661,7 @@
       "loadError": "Die MCP-Zugriffseinstellungen konnten nicht geladen werden. Laden Sie die Seite neu, um es erneut zu versuchen.",
       "toasts": {
         "saveSuccess": "MCP-Zugriffseinstellungen gespeichert",
-        "saveError": "MCP-Zugriffseinstellungen konnten nicht gespeichert werden",
-        "saveErrorDescription": "Prüfen Sie Ihre Verbindung und versuchen Sie es erneut."
+        "saveError": "MCP-Zugriffseinstellungen konnten nicht gespeichert werden"
       },
       "status": {
         "on": "An · {{offered}} von {{total}} Tools angeboten",
@@ -3708,7 +3720,6 @@
         "saveSuccess": "Datei-Upload-Limit gespeichert",
         "saveSuccessDescription": "Sie können das Limit später ändern",
         "saveError": "Labs-Einstellungen konnten nicht aktualisiert werden",
-        "saveErrorDescription": "Ein Problem ist aufgetreten",
         "discardSuccess": "Änderungen verworfen",
         "discardSuccessDescription": "Ihre Änderungen wurden zurückgesetzt"
       },
@@ -3855,6 +3866,7 @@
         "syncStartedLongDescription": "Dies kann einige Minuten dauern. Sie werden benachrichtigt, sobald es abgeschlossen ist.",
         "syncError": "Synchronisierung konnte nicht gestartet werden",
         "refreshInstancesError": "Konnektor-Instanzen konnten nicht aktualisiert werden",
+        "connectorListsName": "Konnektorliste",
         "configLoadError": "Konnektor-Konfiguration konnte nicht geladen werden",
         "createError": "Konnektor konnte nicht erstellt werden",
         "createSuccess": "Konnektor-Instanz „{{name}}“ wurde erfolgreich erstellt",
@@ -3866,7 +3878,11 @@
         "syncTurnedOn": "Synchronisierung für {{name}} ist aktiv",
         "syncTurnedOff": "Synchronisierung für {{name}} ist deaktiviert",
         "syncToggleFailed": "Synchronisierung für {{name}} konnte nicht geändert werden",
-        "syncToggleFailedDescription": "Versuchen Sie es erneut. Wenn es weiter fehlschlägt, prüfen Sie die Einstellungen des Connectors."
+        "syncToggleFailedDescription": "Versuchen Sie es erneut. Wenn es weiter fehlschlägt, prüfen Sie die Einstellungen des Konnektors.",
+        "fullSyncError": "Vollständige Synchronisierung konnte nicht gestartet werden",
+        "stopSyncError": "Synchronisierung konnte nicht gestoppt werden",
+        "reindexFailedError": "Fehlgeschlagene Datensätze konnten nicht neu indexiert werden",
+        "manualIndexError": "Manuelle Indexierung konnte nicht gestartet werden"
       },
       "tabs": {
         "authenticate": "Instanz authentifizieren",
@@ -4005,7 +4021,8 @@
         "oauthAppNameHelperPersonal": "Nur Sie können diese OAuth-App sehen und verwenden. Sie können sie für Ihre anderen Connectors dieses Typs erneut auswählen.",
         "oauthAppYours": "{{name}} · Ihre",
         "oauthAppNameRequired": "Geben Sie einen Namen für die neue OAuth-App ein.",
-        "oauthAppChangeReauthWarning": "Wenn Sie die OAuth-App oder ihre Anmeldedaten ändern, müssen Sie den Konnektor erneut authentifizieren."
+        "oauthAppChangeReauthWarning": "Wenn Sie die OAuth-App oder ihre Anmeldedaten ändern, müssen Sie den Konnektor erneut authentifizieren.",
+        "oauthAppsLoadError": "OAuth-Apps für diesen Konnektor konnten nicht geladen werden."
       },
       "docSection": {
         "title": "Einrichtungsdokumentation",
@@ -5105,8 +5122,7 @@
         "deletedDescription": "{{name}} wurde entfernt.",
         "deleteError": "Bot konnte nicht gelöscht werden",
         "updateError": "Bot konnte nicht aktualisiert werden",
-        "createError": "Bot konnte nicht erstellt werden",
-        "credentialsError": "Bitte überprüfen Sie Ihre Anmeldedaten und versuchen Sie es erneut."
+        "createError": "Bot konnte nicht erstellt werden"
       },
       "configPanel": {
         "title": "Bot-Konfiguration",
@@ -5269,8 +5285,7 @@
         "saved": "Prompt gespeichert",
         "savedDescription": "Der Systemprompt wurde aktualisiert",
         "discarded": "Änderungen verworfen",
-        "discardedDescription": "Ihre Änderungen wurden zurückgesetzt",
-        "saveErrorDescription": "Prompt konnte nicht gespeichert werden"
+        "discardedDescription": "Ihre Änderungen wurden zurückgesetzt"
       },
       "heading": "Benutzerdefinierter Systemprompt",
       "systemPrompt": "Systemprompt",
@@ -5318,7 +5333,11 @@
         "saved": "Websuche-Einstellungen gespeichert",
         "savedDescription": "Ihre Änderungen wurden erfolgreich übernommen.",
         "oneProviderOnly": "Es kann jeweils nur ein Websuche-Anbieter aktiv sein",
-        "settingError": "Einstellung konnte nicht aktualisiert werden"
+        "settingError": "Einstellung konnte nicht aktualisiert werden",
+        "setDefaultError": "Standardanbieter konnte nicht festgelegt werden",
+        "deleteError": "Anbieter konnte nicht gelöscht werden",
+        "saveProviderError": "Anbieter konnte nicht gespeichert werden.",
+        "configureFirst": "Richten Sie zuerst {{provider}} ein"
       },
       "disabledReasons": {
         "notConfigured": "Konfigurieren Sie diesen Anbieter, bevor Sie ihn aktivieren.",
@@ -5403,7 +5422,9 @@
         "validate": "Validieren",
         "validSuccess": "{{email}} ist gültig. Fahren Sie fort, um den Bestätigungslink zu erhalten.",
         "sending": "Wird gesendet…",
-        "sendVerification": "Bestätigungslink senden"
+        "sendVerification": "Bestätigungslink senden",
+        "mailFailed": "Der Bestätigungslink konnte nicht an {{email}} gesendet werden. Versuchen Sie es in einigen Minuten erneut.",
+        "sendError": "Der Bestätigungslink konnte nicht gesendet werden. Bitte versuchen Sie es erneut."
       },
       "changePassword": {
         "title": "Passwort ändern",
@@ -5889,6 +5910,7 @@
         "deprecateError": "Skill konnte nicht als veraltet markiert werden",
         "deleted": "Skill „{{name}}“ gelöscht",
         "deleteError": "Skill konnte nicht gelöscht werden",
+        "deleteInUse": "Er ist folgenden Agenten zugewiesen: {{names}}. Löschen Sie ihn erneut, um diese Zuweisungen zu entfernen, oder markieren Sie ihn stattdessen als veraltet.",
         "imported": "Skill „{{name}}“ importiert",
         "importError": "Skill konnte nicht importiert werden",
         "resourceAdded": "Ressource hinzugefügt",
@@ -6668,6 +6690,7 @@
     "nodeAppGroupSubtitle": "{{count}} Apps",
     "dismiss": "Schließen",
     "saveFailed": "Speichern fehlgeschlagen",
+    "resourcesLoadFailed": "Die Modelle, Skills und Tools des Editors konnten nicht geladen werden.",
     "deleteAgentFailed": "Agent konnte nicht gelöscht werden",
     "svcAcctEnableFailed": "Service-Agent-Modus konnte nicht aktiviert werden.",
     "svcAcctNameRequired": "Bitte geben Sie einen Agentennamen ein, bevor Sie den Service-Agent-Modus aktivieren.",
@@ -7650,6 +7673,11 @@
     "busyIn_other": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in {{count}} Sekunden erneut.",
     "serverError": "Serverfehler. Bitte versuchen Sie es später erneut.",
     "unexpected": "Ein unerwarteter Fehler ist aufgetreten.",
+    "paymentRequired": "Dafür ist eine Änderung an Ihrem Tarif oder an der Abrechnung nötig. Wenden Sie sich an Ihren Workspace-Admin.",
+    "gone": "Dies ist nicht mehr verfügbar.",
+    "preconditionFailed": "Dies wurde geändert, seit Sie es geöffnet haben. Aktualisieren Sie die Seite und versuchen Sie es erneut.",
+    "unsupportedMediaType": "Dieser Datei- oder Inhaltstyp wird nicht unterstützt.",
+    "notImplemented": "Der Server unterstützt dies noch nicht.",
     "uploadFailed": "Der Upload hat nicht geklappt. Bitte versuchen Sie es erneut; wenn es weiterhin fehlschlägt, wenden Sie sich an Ihren Administrator."
   },
   "errorToast": {
@@ -7773,7 +7801,8 @@
     "peopleCanSee_one": "{{count}} Person kann diesen Chat sehen",
     "peopleCanSee_other": "{{count}} Personen können diesen Chat sehen",
     "loadingPeople": "Personen werden geladen…",
-    "membersLoadError": "Wir konnten nicht laden, wer Zugriff hat. Schließen Sie das Fenster und versuchen Sie es erneut."
+    "membersLoadFailed": "Es konnte nicht geladen werden, wer Zugriff hat.",
+    "membersRetry": "Erneut versuchen"
   },
   "demoData": {
     "badge": {
@@ -10707,5 +10736,168 @@
     "deniedTitle": "Nichts wurde verknüpft",
     "deniedLine": "Der Link ist storniert. Du kannst diese Seite schließen.",
     "otherOrg": "Dieser Link gehört zu einer anderen Organisation. Melden Sie sich mit dem PipesHub-Konto der Organisation an, deren Slack-Bot ihn gesendet hat."
+  },
+  "dataExplorer": {
+    "title": "Daten-Explorer",
+    "readOnly": "Nur Lesen",
+    "clear": "Ansicht leeren",
+    "dismiss": "Schließen",
+    "gate": {
+      "offTitle": "Der Daten-Explorer ist ausgeschaltet",
+      "offBody": "Ihr Server-Betreiber kann ihn mit DATA_EXPLORER_ENABLED einschalten. Damit können Organisations-Admins die gespeicherten Daten ihrer eigenen Organisation durchsehen.",
+      "adminTitle": "Nur für Admins",
+      "adminBody": "Der Daten-Explorer zeigt jeden gespeicherten Datensatz der Organisation, daher können ihn nur Organisations-Admins öffnen."
+    },
+    "session": {
+      "subtitle": "Durchsuchen Sie den gespeicherten Graphen Ihrer Organisation: Sammlungen, Knoten und die Kanten dazwischen.",
+      "expired": "Ihre Explorer-Sitzung ist beendet. Starten Sie eine neue, um weiterzumachen.",
+      "refused": "Der Server hat die Explorer-Sitzung nicht akzeptiert. Starten Sie eine neue.",
+      "ended": "Sie haben die Explorer-Sitzung beendet.",
+      "reasonLabel": "Warum sehen Sie nach?",
+      "lengthLabel": "Sitzungsdauer",
+      "minutes": "{{n}} Min.",
+      "start": "Sitzung starten",
+      "startFailed": "Die Sitzung konnte nicht gestartet werden. Versuchen Sie es erneut.",
+      "notice": "Jede Sitzung und jeder Lesezugriff wird mit Ihrem Namen und dem gewählten Grund im Audit-Log festgehalten. Geheimnisse werden maskiert, und hier lassen sich keine Daten ändern.",
+      "timerHint": "Verbleibende Zeit dieser Explorer-Sitzung",
+      "end": "Sitzung beenden"
+    },
+    "reasons": {
+      "debugging": "Fehlersuche",
+      "debuggingHint": "Im Produkt stimmt etwas nicht",
+      "incident": "Störung",
+      "incidentHint": "Ein Ausfall oder Datenproblem wird gerade behandelt",
+      "support": "Support",
+      "supportHint": "Eine Frage aus der Organisation beantworten",
+      "development": "Entwicklung",
+      "developmentHint": "Eine Funktion bauen oder testen"
+    },
+    "sidebar": {
+      "title": "Sammlungen",
+      "refresh": "Zahlen aktualisieren",
+      "filter": "Sammlungen filtern",
+      "nodes": "Knotensammlungen",
+      "edges": "Kantensammlungen",
+      "none": "Keine",
+      "openHint": "Eine Stichprobe von {{name}} laden"
+    },
+    "query": {
+      "collection": "Sammlung",
+      "field": "Feld",
+      "op": "Vergleich",
+      "ops": {
+        "eq": "ist gleich",
+        "prefix": "beginnt mit",
+        "contains": "enthält"
+      },
+      "value": "Wert (leer lädt eine Stichprobe)",
+      "search": "Suchen",
+      "sample": "Stichprobe laden",
+      "history": "Letzte Suchen",
+      "loadMore": "Mehr laden",
+      "filterToggle": "Feldfilter",
+      "fieldsDeclared": "Felder",
+      "fieldsSeen": "In geladenen Knoten gesehen",
+      "fieldOther": "Anderes Feld…",
+      "pickField": "Aus der Liste wählen"
+    },
+    "views": {
+      "graph": "Graph",
+      "table": "Tabelle",
+      "raw": "Rohdaten"
+    },
+    "errors": {
+      "session": "Ihre Explorer-Sitzung ist beendet.",
+      "refused": "Sie haben keinen Zugriff mehr auf den Daten-Explorer.",
+      "off": "Der Daten-Explorer wurde auf diesem Server ausgeschaltet.",
+      "notFound": "Kein Knoten mit dieser ID in dieser Sammlung.",
+      "tooSlow": "Das Lesen hat zu lange gedauert. Grenzen Sie es mit einem Filter ein.",
+      "rateLimited": "Zu viele Lesezugriffe in einer Minute. Warten Sie kurz und versuchen Sie es erneut.",
+      "unavailable": "Der Speicher hat nicht geantwortet. Es wurde nichts geändert; versuchen Sie es erneut.",
+      "invalid": "Die Anfrage war ungültig. Leeren Sie die Ansicht und suchen Sie erneut.",
+      "full": "Die Ansicht enthält die meisten Knoten, die sie zeichnen kann (50.000). Blenden Sie Knoten aus oder leeren Sie die Ansicht, um mehr zu laden."
+    },
+    "inspector": {
+      "empty": "Klicken Sie auf einen Knoten, um seine Eigenschaften zu sehen. Doppelklicken Sie, um seine Nachbarn zu laden.",
+      "group": "Gruppe",
+      "missing": "Fehlt",
+      "close": "Schließen",
+      "groupBody": "{{loaded}} von {{total}} {{edge}}-Nachbarn sind gezeichnet. Laden Sie sie seitenweise.",
+      "loadMore": "Nächste Seite laden",
+      "expandAll": "Alle erweitern",
+      "focus": "Fokussieren",
+      "hide": "Ausblenden",
+      "edges": "Kanten",
+      "noEdges": "Dieser Knoten hat keine Kanten.",
+      "out": "Ausgehend",
+      "in": "Eingehend",
+      "expand": "Erweitern",
+      "properties": "Eigenschaften",
+      "noProps": "Keine gespeicherten Eigenschaften.",
+      "copied": "Kopiert",
+      "copyId": "ID kopieren",
+      "redacted": "verborgen",
+      "pending": "Noch nicht gezeichnet",
+      "pendingCount": "{{loaded}} von {{total}} geladen",
+      "edgeBadge": "Beziehung",
+      "from": "Von",
+      "to": "Nach"
+    },
+    "table": {
+      "collection": "Sammlung",
+      "label": "Bezeichnung",
+      "key": "Schlüssel",
+      "edge": "Kante",
+      "from": "Von",
+      "to": "Nach",
+      "nodes": "Knoten",
+      "edges": "Kanten",
+      "rows": "{{n}} Zeilen",
+      "empty": "Noch nichts in der Ansicht."
+    },
+    "raw": {
+      "empty": "Noch keine Antwort.",
+      "cut": "{{n}} weitere Zeichen nicht angezeigt",
+      "copy": "JSON kopieren"
+    },
+    "canvas": {
+      "label": "Graph mit {{nodes}} Knoten und {{edges}} Kanten",
+      "emptyTitle": "Mit einer Sammlung beginnen",
+      "emptyBody": "Wählen Sie links eine Sammlung oder suchen Sie einen Knoten über ein Feld. Doppelklicken Sie auf einen Knoten, um ihn zu erweitern.",
+      "zoomIn": "Vergrößern",
+      "zoomOut": "Verkleinern",
+      "fit": "An Bildschirm anpassen",
+      "relayout": "Neu anordnen",
+      "counts": "{{nodes}} Knoten · {{edges}} Kanten",
+      "large": "Große Ansicht",
+      "largeHint": "Kanten und Beschriftungen werden beim Bewegen eines großen Graphen ausgeblendet, damit er flüssig bleibt.",
+      "keys": {
+        "title": "Tastenkürzel",
+        "expand": "erweitern",
+        "hide": "ausblenden",
+        "fit": "an Bildschirm anpassen",
+        "clear": "Auswahl aufheben",
+        "find": "in Ansicht suchen",
+        "panels": "Seitenleisten aus- oder einblenden"
+      },
+      "noWebglTitle": "Dieser Browser kann den Graphen nicht zeichnen",
+      "noWebglBody": "Ein großer Graph braucht zum flüssigen Zeichnen WebGL 2, das dieser Browser oder Rechner nicht bietet (keine Grafikbeschleunigung). Alles andere funktioniert: Die Tabelle zeigt dieselben Knoten und Kanten.",
+      "openTable": "Tabelle öffnen",
+      "inView": "Kanten in der Ansicht: {{n}}"
+    },
+    "find": {
+      "placeholder": "In Ansicht suchen",
+      "count": "{{at}} von {{total}}",
+      "none": "Kein Treffer",
+      "previous": "Vorheriger Treffer",
+      "next": "Nächster Treffer",
+      "clear": "Leeren"
+    },
+    "panels": {
+      "hideCollections": "Sammlungen ausblenden",
+      "showCollections": "Sammlungen einblenden",
+      "hideDetails": "Details ausblenden",
+      "showDetails": "Details einblenden"
+    }
   }
 }

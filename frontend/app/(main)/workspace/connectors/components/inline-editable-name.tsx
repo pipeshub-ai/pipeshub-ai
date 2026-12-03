@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -42,6 +42,7 @@ export function InlineEditableName({
     isEditing,
     editValue,
     isBusy,
+    renameError,
     inputRef,
     measureRef,
     inputWidth,
@@ -50,6 +51,7 @@ export function InlineEditableName({
     handleKeyDown,
     handleChange,
   } = useInlineRename({ connectorId, currentName: name });
+  const errorId = useId();
 
   return (
     <Flex align="center" style={{ position: 'relative', minWidth: 0, ...style }}>
@@ -67,31 +69,40 @@ export function InlineEditableName({
       />
 
       {isEditing ? (
-        <input
-          ref={inputRef}
-          aria-label={t('workspace.connectors.settingsTab.instanceName')}
-          value={editValue}
-          maxLength={INLINE_RENAME_MAX_LENGTH}
-          onChange={handleChange}
-          onBlur={() => void saveRename()}
-          onKeyDown={handleKeyDown}
-          onClick={(e) => e.stopPropagation()}
-          disabled={isBusy}
-          style={{
-            font: 'inherit',
-            fontSize,
-            color: 'var(--gray-12)',
-            backgroundColor: 'var(--color-surface)',
-            border: '1px solid var(--accent-8)',
-            borderRadius: 'var(--radius-1)',
-            padding: 'var(--space-1) var(--space-2)',
-            outline: 'none',
-            width: inputWidth ? `${inputWidth}px` : 'auto',
-            minWidth: '60px',
-            maxWidth: '100%',
-            boxSizing: 'border-box',
-          }}
-        />
+        <Flex direction="column" gap="1" style={{ minWidth: 0, maxWidth: '100%' }}>
+          <input
+            ref={inputRef}
+            aria-label={t('workspace.connectors.settingsTab.instanceName')}
+            value={editValue}
+            maxLength={INLINE_RENAME_MAX_LENGTH}
+            onChange={handleChange}
+            onBlur={() => void saveRename()}
+            onKeyDown={handleKeyDown}
+            onClick={(e) => e.stopPropagation()}
+            disabled={isBusy}
+            aria-invalid={renameError ? true : undefined}
+            aria-describedby={renameError ? errorId : undefined}
+            style={{
+              font: 'inherit',
+              fontSize,
+              color: 'var(--gray-12)',
+              backgroundColor: 'var(--color-surface)',
+              border: `1px solid ${renameError ? 'var(--red-8)' : 'var(--accent-8)'}`,
+              borderRadius: 'var(--radius-1)',
+              padding: 'var(--space-1) var(--space-2)',
+              outline: 'none',
+              width: inputWidth ? `${inputWidth}px` : 'auto',
+              minWidth: '60px',
+              maxWidth: '100%',
+              boxSizing: 'border-box',
+            }}
+          />
+          {renameError ? (
+            <Text id={errorId} role="alert" size="1" color="red" onClick={(e) => e.stopPropagation()}>
+              {renameError}
+            </Text>
+          ) : null}
+        </Flex>
       ) : (
         <Flex
           align="center"

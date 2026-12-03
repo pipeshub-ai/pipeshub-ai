@@ -88,6 +88,13 @@ describe('deleting one item', () => {
     expect(toasts()).toEqual([{ variant: 'error', title: 'Delete failed', description: 'Only the owner can delete this file.' }]);
   });
 
+  it('never shows our own refusal, which names the id, before any request is sent', async () => {
+    const api = fakeApi({});
+    await expect(store().deleteNode('f1', 'folder', undefined)).rejects.toBeDefined();
+    expect(api.sent).toEqual([]);
+    expect(toasts()).toEqual([{ variant: 'error', title: 'Delete failed', description: 'Failed to delete. Please try again.' }]);
+  });
+
   it('still reports success when only the follow-up refresh fails', async () => {
     fakeApi({ [`DELETE ${KB}/record/r1`]: { status: 200 } });
     await store().deleteNode('r1', 'record', 'kb-1', async () => {

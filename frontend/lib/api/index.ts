@@ -31,4 +31,5 @@ export type {
   UseMutationToastOptions,
 } from './use-mutation';
 export { withToast } from './with-toast';
+export { toastApiFailure } from './error-toast';
 export type { WithToastOptions } from './with-toast';

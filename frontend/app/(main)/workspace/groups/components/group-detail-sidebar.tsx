@@ -6,6 +6,7 @@ import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/config';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import {
   WorkspaceRightPanel,
   FormField,
@@ -142,15 +143,8 @@ export function GroupDetailSidebar({
 
       closeDetailPanel();
       onUpdateSuccess?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t(
-          'workspace.groups.edit.deleteError',
-          'Failed to delete group'
-        ),
-        duration: 5000,
-      });
+    } catch (error) {
+      toastApiFailure(error, t('workspace.groups.edit.deleteError', 'Failed to delete group'));
     } finally {
       setIsDeleting(false);
     }

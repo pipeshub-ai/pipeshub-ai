@@ -22,7 +22,7 @@ const speech = vi.hoisted(() => ({
   toggle: vi.fn(),
   stop: vi.fn(),
   resetTranscript: vi.fn(),
-  onError: null as null | ((error: string, refusal?: string) => void),
+  onError: null as null | ((error: string, refusal?: string, cause?: unknown) => void),
 }));
 const device = vi.hoisted(() => ({ isMobile: false }));
 const steering = vi.hoisted(() => ({ steerRunningTask: vi.fn() }));
@@ -67,7 +67,7 @@ vi.mock('@/chat/streaming', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-chat-speech-recognition', () => ({
-  useChatSpeechRecognition: (opts: { onError?: (error: string, refusal?: string) => void }) => {
+  useChatSpeechRecognition: (opts: { onError?: (error: string, refusal?: string, cause?: unknown) => void }) => {
     speech.onError = opts.onError ?? null;
     return {
       ...speech.state,
@@ -2359,6 +2359,40 @@ describe('ChatInput — model, voice and search view', () => {
     act(() => speech.onError?.('Request failed', 'This request is not allowed right now. Ask your admin.'));
 
     expect(toastTitles()).toEqual(['This request is not allowed right now. Ask your admin.']);
+  });
+
+  it("says why dictation failed, in the server's words", () => {
+    renderInput();
+    const failure = { type: 'SERVER_ERROR', statusCode: 400, message: 'The audio format is not supported by the speech model.' };
+
+    act(() => speech.onError?.('transcription-failed', undefined, failure));
+
+    expect(toastTitles()).toEqual(['The audio format is not supported by the speech model.']);
+  });
+
+  it('says dictation failed in our own words when the server text is technical', () => {
+    renderInput();
+    const failure = { type: 'SERVER_ERROR', statusCode: 500, message: 'Request failed with status code 500' };
+
+    act(() => speech.onError?.('transcription-failed', undefined, failure));
+
+    expect(toastTitles()).toEqual(["Couldn't turn your speech into text. Please try again."]);
+  });
+
+  it('says when a recording is too long to transcribe', () => {
+    renderInput();
+
+    act(() => speech.onError?.('audio-too-large'));
+
+    expect(toastTitles()).toEqual(['The recording is too long to transcribe. Record a shorter message.']);
+  });
+
+  it('says when voice input stopped for any other reason', () => {
+    renderInput();
+
+    act(() => speech.onError?.('recording-error'));
+
+    expect(toastTitles()).toEqual(['Voice input stopped because of an error. Please try again.']);
   });
 
   it('explains why voice input is off when no speech model is set up', () => {

@@ -11,6 +11,8 @@ import { emptyModel, mergeExpand } from '../model/graph-model';
 import { noticesFor } from '../status';
 
 vi.mock('react-i18next', () => ({
+  // The notices read the server's words through the API error helpers, which load the i18n config.
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, unknown>) => {
       let cur: unknown = en;
@@ -116,6 +118,24 @@ describe('Notices', () => {
     expect(screen.getByRole('alert').textContent).toContain(en.graph.error.unavailable);
     expect(screen.getByText(en.graph.status.stale)).toBeTruthy();
     expect(screen.getByText(en.graph.incomplete)).toBeTruthy();
+  });
+
+  it("reads the server's words after the ambiguous notice: they name the repositories that match", () => {
+    ui(
+      <Notices
+        notices={noticesFor({
+          status: 'ready',
+          incomplete: false,
+          verify: 'ok',
+          failure: 'ambiguous',
+          failureDetail: 'Matching repositories: acme/shop, beta/shop', // the graph view's 409 (graph_view.py)
+          simplified: false,
+        })}
+      />,
+    );
+    expect(screen.getByRole('status').textContent).toContain(
+      `${en.graph.error.ambiguous} Matching repositories: acme/shop, beta/shop.`,
+    );
   });
 });
 

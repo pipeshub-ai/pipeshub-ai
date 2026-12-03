@@ -4,6 +4,7 @@ import { AxiosError, AxiosHeaders, type AxiosResponse, type InternalAxiosRequest
 import { ErrorType, processError, type ProcessedError } from '@/lib/api/api-error';
 import {
   extractErrorCode,
+  resolveConnectionSecretError,
   resolveModelConfigSaveError,
 } from '../resolve-model-config-save-error';
 
@@ -187,5 +188,17 @@ describe('resolveModelConfigSaveError: the reason the model check gave, for ever
     const error = new AxiosError('Request failed with status code 500');
     error.response = { status: 500, statusText: '', data: {}, headers: new AxiosHeaders(), config: { headers: new AxiosHeaders() } } as never;
     expect(resolveModelConfigSaveError(processError(error as never), t)).toBe('Server error. Please try again later.');
+  });
+});
+
+describe('the model dialog never shows technical text as the reason', () => {
+  const technical = processed({ type: ErrorType.VALIDATION_ERROR, message: 'Traceback (most recent call last): KeyError' });
+
+  it('resolveModelConfigSaveError falls back to its sentence', () => {
+    expect(resolveModelConfigSaveError(technical, t)).toBe('workspace.aiModels.configSaveErrorFallback');
+  });
+
+  it('resolveConnectionSecretError falls back to its sentence', () => {
+    expect(resolveConnectionSecretError(technical, t, 'workspace.aiModels.someFallback')).toBe('workspace.aiModels.someFallback');
   });
 });

@@ -372,6 +372,9 @@ async def test_stopping_keeps_the_leases_renewed_while_a_cancelled_handler_clean
         async def sweep(self) -> None:
             return None
 
+        async def nack(self, *_a: object, **_k: object) -> bool:  # the stop gives back the claim it cut
+            return True
+
     c.queue = Queue()  # type: ignore[assignment]
     c._held[("t", 1)] = SimpleNamespace()  # type: ignore[assignment]  # a claim is being worked on: the heartbeat is busy
     c._beat_task = asyncio.create_task(c._heartbeat_loop())
