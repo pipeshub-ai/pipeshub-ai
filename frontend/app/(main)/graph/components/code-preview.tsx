@@ -69,7 +69,7 @@ export function CodePreview({ recordId, from, to, highlight, read }: CodePreview
             const line = startLine + i;
             return (
               <div key={line} style={{ display: 'flex', whiteSpace: 'pre', paddingRight: 10, background: line === highlight ? 'var(--accent-a4)' : undefined }}>
-                <span aria-hidden="true" style={{ flex: 'none', width: '4em', paddingRight: 10, textAlign: 'right', color: 'var(--gray-10)', userSelect: 'none' }}>
+                <span aria-hidden="true" style={{ flex: 'none', width: '4em', paddingRight: 10, textAlign: 'right', color: 'var(--gray-11)', userSelect: 'none' }}>
                   {line}
                 </span>
                 {text}
