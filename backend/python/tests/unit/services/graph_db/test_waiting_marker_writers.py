@@ -39,7 +39,11 @@ def test_every_neo4j_statement_that_sets_a_records_status_keeps_the_waiting_labe
 
 
 def test_the_kh_state_fragment_every_other_neo4j_record_write_carries_keeps_the_label_too() -> None:
-    from app.services.graph_db.neo4j.neo4j_provider import _cypher_kh_node_state, _cypher_kh_state_for, _cypher_waiting_state
+    from app.services.graph_db.neo4j.neo4j_provider import (
+        _cypher_kh_node_state,
+        _cypher_kh_state_for,
+        _cypher_waiting_state,
+    )
 
     assert "RecordWaiting" in _cypher_waiting_state("n") and _cypher_waiting_state("n") in _cypher_kh_node_state("n")
     assert _cypher_kh_state_for("n", "Record", {"indexingStatus"}) == _cypher_waiting_state("n")      # a status write alone: the label, not the whole state
@@ -103,7 +107,10 @@ def test_every_arango_function_whose_statement_writes_the_status_marks_or_is_lis
 
 def test_a_statement_that_knows_the_status_it_writes_sets_or_removes_the_label_directly() -> None:
     """One operation, no test of the node and no loop: a label set on a node that has it, or removed from one that has not, writes nothing."""
-    from app.services.graph_db.neo4j.neo4j_provider import _cypher_kh_state_for, _cypher_waiting_state
+    from app.services.graph_db.neo4j.neo4j_provider import (
+        _cypher_kh_state_for,
+        _cypher_waiting_state,
+    )
 
     assert _cypher_waiting_state("n", "QUEUED") == "SET n:RecordWaiting"
     assert _cypher_waiting_state("n", "NOT_STARTED") == "SET n:RecordWaiting"

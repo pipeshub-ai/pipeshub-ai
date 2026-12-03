@@ -700,7 +700,11 @@ class TestAStatusWrittenFromAVariableThatQueuesTheRecordSetsTheClockOnEveryStore
     the CAS to QUEUED) take their patch from the rule, so the rule sets the clock the stranded sweep ages a waiting record from."""
 
     def test_the_four_builders_set_it_for_a_queue_status_and_only_there(self) -> None:
-        from app.modules.indexing.record_diagnostics import aql_parts, cypher_parts, sql_patch
+        from app.modules.indexing.record_diagnostics import (
+            aql_parts,
+            cypher_parts,
+            sql_patch,
+        )
 
         assert "queuedAtTimestamp" in cypher_parts("n", WriteKind.STATUS_VAR)[1]
         assert "queuedAtTimestamp" in aql_parts("doc", WriteKind.STATUS_VAR)[1]

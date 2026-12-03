@@ -33,7 +33,7 @@ class _Tx:
 def _provider(seen: list[tuple[str, tuple]], replies: list[list[dict]]) -> MagicMock:
     provider = MagicMock()
 
-    async def q(fn, *_a, **_k):
+    async def q(fn, *_a, **_k):  # noqa: ANN202
         return await fn(_Tx(seen, replies))
 
     provider._q = q

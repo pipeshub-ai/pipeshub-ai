@@ -65,7 +65,7 @@ def disable_distributed_concurrency_by_default(monkeypatch):
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _make_container():
+def _make_container():  # noqa: ANN202
     """Build a mock IndexingAppContainer with common providers.
 
     Includes a default kafka_consumers entry with a mock retry producer so

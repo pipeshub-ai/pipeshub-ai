@@ -28,13 +28,13 @@ async def _loop(monkeypatch: pytest.MonkeyPatch, *, sweep_clears_the_wait: bool)
     graph.records["r1"]["queuedAtTimestamp"] = clock["now"]
     sends = 0
 
-    async def run_coordination(coro):  # noqa: ANN001, ANN202
+    async def run_coordination(coro):  # noqa: ANN202
         return await coro
 
     if sweep_clears_the_wait:                       # the negative control: the claim of r3 of the design, which this test exists to fail
         real = graph.update_node_fields_if_match
 
-        async def clearing(key, collection, updates, expected, *a, **k):  # noqa: ANN001, ANN002, ANN003, ANN202
+        async def clearing(key, collection, updates, expected, *a, **k):  # noqa: ANN202
             if "deferralPending" in updates:
                 updates = {**updates, "retryNotBefore": None, "rateLimitedSince": None}
             return await real(key, collection, updates, expected, *a, **k)
