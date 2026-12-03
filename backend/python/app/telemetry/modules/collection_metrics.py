@@ -1,8 +1,9 @@
 """Self-telemetry: whether this install currently consents to metric collection.
 
-Set to ``1`` every push tick while the shared ``enableMetricCollection`` flag
-is on. Nothing is recorded or sent while consent is off, so at the collector an
-opt-out shows up as the series going stale rather than an explicit ``0``.
+Set every push tick from the shared ``enableMetricCollection`` flag. Nothing is
+pushed while consent is off, so at the collector an opt-out shows up as the series
+going stale rather than an explicit ``0``. Where recording waits for consent
+(``COLLECTION_NEEDS_CONSENT``) the ``0`` is not recorded either.
 """
 
 from app.telemetry.backend import METRICS_BACKEND

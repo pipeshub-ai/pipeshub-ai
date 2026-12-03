@@ -1,5 +1,7 @@
-"""Telemetry collects only when the deployment flag is on AND an admin switched
-Data Collection on: nothing may be recorded that the admin cannot see or stop."""
+"""Where a build sets ``COLLECTION_NEEDS_CONSENT``, telemetry collects only when the
+deployment flag is on AND an admin switched Data Collection on: nothing may be
+recorded that the admin cannot see or stop. The default build records on the flag
+alone and the switch only starts or stops the push, as the Node service does."""
 
 import asyncio
 from collections.abc import Iterator
@@ -8,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app import edition
 from app.telemetry import flag
 from app.telemetry.backend import PrometheusBackend
 from app.telemetry.event_buffer import event_buffer, record_event
@@ -16,7 +19,8 @@ from app.telemetry.pusher import MetricsPusher
 
 
 @pytest.fixture(autouse=True)
-def _consent_back_on() -> Iterator[None]:
+def _consent_back_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setattr(flag, "COLLECTION_NEEDS_CONSENT", True)
     yield
     flag.set_collection_consent(True)
     event_buffer.drain()
@@ -190,3 +194,32 @@ async def test_the_first_push_after_an_opt_in_carries_the_consent_gauge(monkeypa
 
     assert seen
     assert 'pipeshub_metric_collection_enabled{service="query"} 1.0' in seen[0]
+
+
+def test_the_default_build_does_not_wait_for_consent() -> None:
+    assert edition.COLLECTION_NEEDS_CONSENT is False
+
+
+def test_without_required_consent_collecting_follows_the_flag_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(flag, "COLLECTION_NEEDS_CONSENT", False)
+    monkeypatch.setenv(flag.TELEMETRY_COLLECTION_FLAG, "true")
+    flag.set_collection_consent(False)
+    assert flag.telemetry_collecting() is True
+    monkeypatch.setenv(flag.TELEMETRY_COLLECTION_FLAG, "false")
+    assert flag.telemetry_collecting() is False
+
+
+async def test_without_required_consent_an_opt_out_stops_the_push_and_keeps_what_was_gathered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(flag, "COLLECTION_NEEDS_CONSENT", False)
+    monkeypatch.setenv(flag.TELEMETRY_COLLECTION_FLAG, "true")
+    record_event("gathered_while_on")
+    pusher = _pusher("false")
+
+    await _one_tick(pusher)
+
+    assert flag.telemetry_collecting() is True
+    assert event_buffer.size() == 1
+    pusher._push.assert_not_called()
+    pusher._ship_events.assert_not_called()

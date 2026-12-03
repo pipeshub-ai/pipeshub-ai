@@ -16,6 +16,10 @@ TELEMETRY_DEFAULT_ENABLED = True
 # The admin's Data Collection switch before an admin has set it.
 METRICS_CONSENT_DEFAULT = True
 
+# Whether recording waits for the admin's Data Collection switch as well as the flag. Off, the switch only starts
+# or stops the push, as in the Node service's ``COLLECTION_NEEDS_CONSENT``.
+COLLECTION_NEEDS_CONSENT = False
+
 # The most characters of a tool call's arguments the chat transcript keeps; the live stream sends the
 # same preview as ``argsPreview``, which the chat shows as it is.
 TOOL_ARGS_PREVIEW_CHARS = 2000

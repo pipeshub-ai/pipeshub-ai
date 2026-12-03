@@ -12,6 +12,7 @@ from urllib.parse import urlsplit, urlunsplit
 import aiohttp
 
 from app.core.org_context import spawn_detached
+from app.telemetry import flag
 from app.telemetry.backend import METRICS_BACKEND
 from app.telemetry.event_buffer import event_buffer
 from app.telemetry.flag import (
@@ -144,9 +145,13 @@ class MetricsPusher:
                 else:
                     self._waiting_for_config_logged = False
                     if not cfg["enabled"]:
-                        # Switched off: what was gathered before must never be sent later.
-                        event_buffer.switch_off()
-                        METRICS_BACKEND.reset()
+                        if flag.COLLECTION_NEEDS_CONSENT:
+                            # Switched off: what was gathered before must never be sent later.
+                            event_buffer.switch_off()
+                            METRICS_BACKEND.reset()
+                        else:
+                            # Recording does not wait for consent: switching off only stops the push.
+                            set_metric_collection_enabled(self._service_name, False)
                     else:
                         set_collection_consent(True)
                         # After the consent: the write is dropped while consent is off.

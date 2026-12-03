@@ -9,7 +9,11 @@ consent in the KV store, which only matters once this flag is on.
 
 import os
 
-from app.edition import METRICS_CONSENT_DEFAULT, TELEMETRY_DEFAULT_ENABLED
+from app.edition import (
+    COLLECTION_NEEDS_CONSENT,
+    METRICS_CONSENT_DEFAULT,
+    TELEMETRY_DEFAULT_ENABLED,
+)
 
 TELEMETRY_COLLECTION_FLAG = "TELEMETRY_COLLECTION_FLAG"
 
@@ -33,6 +37,6 @@ def set_collection_consent(given: bool) -> None:  # noqa: FBT001 - the switch's 
 
 def telemetry_collecting() -> bool:
     """Whether anything may be recorded right now: the deployment allows telemetry
-    and an admin has switched Data Collection on, so the admin can always see and
-    stop whatever is collected."""
-    return telemetry_enabled() and _Consent.given
+    and, where recording waits for consent (``COLLECTION_NEEDS_CONSENT``), an admin
+    has switched Data Collection on, so the admin can see and stop what is collected."""
+    return telemetry_enabled() and (not COLLECTION_NEEDS_CONSENT or _Consent.given)
