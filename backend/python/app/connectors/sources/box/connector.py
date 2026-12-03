@@ -1152,6 +1152,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         listing: Listing | None = None,
         place: Ancestry | None = None,
         scope: BoxScope | None = None,
+        apply_indexing_switches: bool = True,
     ) -> Optional[RecordUpdate]:
         """
         Process a single Box entry and detect changes. ``ds`` is the identity its collaborators are read as, unless
@@ -1161,6 +1162,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         Nothing the folder and owner filters leave out is written: ``place`` (or ``listing.place``) is where the entry
         sits among the folders; without one, an entry its owner read is placed by its path, and any other cannot be
         placed, so it is not written. ``scope`` (a reindex's, read just before) replaces this run's.
+        ``apply_indexing_switches`` False (a reindex) stores no record AUTO_INDEX_OFF for the indexing switches.
         """
         try:
             entry_type = entry.get('type')
@@ -1299,7 +1301,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 permissions = links or None
 
             # Respect indexing filters for shared / shared_with_me (same as Drive)
-            if self.indexing_filters:
+            if self.indexing_filters and apply_indexing_switches:
                 # Box has no per-type switch: FILES answers "off" only while manual indexing is on, as for Drive and
                 # Dropbox, so every record waits for "Manual index".
                 files_disabled = not self.indexing_filters.is_enabled(IndexingFilterKey.FILES, default=True)
@@ -5268,6 +5270,9 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                             record_group_id=owner_id,
                             ds=ds,
                             scope=scope,
+                            # A reindex ("Manual index") is an explicit request to index these records: the switches
+                            # that held them back on a sync do not hold them back again, as on the other connectors.
+                            apply_indexing_switches=False,
                         )
 
                         if update_result:

@@ -33,6 +33,12 @@ def switches(**values: bool) -> dict[str, Any]:
 
 
 async def synced(box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, **values: bool) -> dict[str, str]:
+    return (await synced_by(box_api, db, checkpoints, **values))[1]
+
+
+async def synced_by(
+    box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, **values: bool,
+) -> tuple[BoxConnector, dict[str, str]]:
     company(box_api, db)
     box_api.add_file(LINKED, "link.txt", ALICE, shared_link_access="open")
     box_api.add_user(EVE, "eve@acme.test", "Eve")
@@ -41,7 +47,7 @@ async def synced(box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeChe
     box_api.collaborate(EVES, ALICE)
     connector = await ready_connector(db, checkpoints, ccg_config(**switches(**values)) if values else None)
     await connector.run_sync()
-    return {ext: r.indexing_status for ext, r in db.records.items()}
+    return connector, {ext: r.indexing_status for ext, r in db.records.items()}
 
 
 def test_box_offers_enable_manual_indexing_like_the_other_connectors() -> None:
@@ -91,3 +97,20 @@ async def test_switches_on_hold_nothing_back(values: dict[str, bool], box_api, d
     status = await synced(box_api, db, checkpoints, **values)
 
     assert OFF not in status.values()
+
+
+@pytest.mark.parametrize("values", [
+    {"enable_manual_sync": True}, {"shared": False}, {"shared_with_me": False},
+    {"enable_manual_sync": True, "shared": False, "shared_with_me": False},
+])
+async def test_manual_index_indexes_what_a_switch_held_back(values: dict[str, bool], box_api, db, checkpoints) -> None:
+    """"Manual index" reindexes the AUTO_INDEX_OFF records: the reindex re-reads each one at the source and writes it
+    again, and the switch that held it back on the sync does not hold it back again."""
+    connector, status = await synced_by(box_api, db, checkpoints, **values)
+    held = [db.records[ext] for ext, st in status.items() if st == OFF]
+    assert held
+
+    # The instance that synced holds the switches it read, as the live connector service's does.
+    await connector.reindex_records(held)
+
+    assert all(db.records[r.external_record_id].indexing_status != OFF for r in held)
