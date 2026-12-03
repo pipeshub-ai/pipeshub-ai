@@ -2535,6 +2535,15 @@
           "alerts": "Set alerts and export logs for compliance reviews"
         }
       },
+      "agentActivity": {
+        "heading": "Agent activity is available in Enterprise Edition",
+        "message": "See every call that agents and integrations make with your workspace's access tokens.",
+        "benefits": {
+          "everyCall": "Each call with its person, token, route or MCP tool, status and duration",
+          "filters": "Filter by token type and status, and spot calls refused for a missing scope",
+          "retention": "Successful reads grouped by minute, and entries kept for 30 days"
+        }
+      },
       "usage": {
         "heading": "Usage & billing is available in Enterprise Edition",
         "message": "See and control AI spend. Track it by user, agent, connector and model, set how much each user can spend, and manage credits and invoices.",
@@ -2668,6 +2677,10 @@
           "auditLogs": {
             "name": "Audit logs",
             "description": "Track every action by actor, time, IP address and outcome. Filter, alert and export."
+          },
+          "agentActivity": {
+            "name": "Agent activity",
+            "description": "See the calls agents make with personal access tokens, OAuth app tokens and service tokens."
           },
           "usage": {
             "name": "Usage & billing",
@@ -6377,29 +6390,6 @@
         "write": "asks the user first",
         "destructive": "blocked unless the agent's action rules allow it"
       }
-    },
-    "agentActivity": {
-      "title": "Agent activity",
-      "subtitle": "Calls made in this workspace with personal access tokens, OAuth app tokens and service tokens, newest first. Successful reads are grouped by minute. Calls from the signed-in dashboard are not recorded, and entries are kept for 30 days.",
-      "filterKind": "Token type",
-      "filterStatus": "Status",
-      "allKinds": "All token types",
-      "allStatuses": "All statuses",
-      "kindPat": "Personal access token",
-      "kindOauth": "OAuth app",
-      "kindDelegated": "Service token",
-      "columnUser": "User",
-      "columnToken": "Token",
-      "columnRequest": "Request",
-      "columnStatus": "Status",
-      "columnTime": "Time",
-      "scopeDenied": "Missing scope",
-      "rolledUp": "{{calls}} calls",
-      "loadMore": "Load more",
-      "retry": "Retry",
-      "loadError": "Agent activity could not be loaded.",
-      "emptyTitle": "No calls yet",
-      "emptyDescription": "Calls made with access tokens appear here."
     }
   },
   "filePreview": {

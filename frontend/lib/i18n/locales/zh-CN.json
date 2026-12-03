@@ -2596,6 +2596,15 @@
           "alerts": "设置提醒，并导出日志用于合规审查"
         }
       },
+      "agentActivity": {
+        "heading": "智能体活动功能仅在企业版中提供",
+        "message": "查看智能体和集成使用工作区访问令牌发出的每次调用。",
+        "benefits": {
+          "everyCall": "每次调用的用户、令牌、路由或 MCP 工具、状态和耗时",
+          "filters": "按令牌类型和状态筛选，找出因缺少权限范围而被拒绝的调用",
+          "retention": "成功的读取按分钟合并，记录保留 30 天"
+        }
+      },
       "usage": {
         "heading": "用量和账单功能仅在企业版中提供",
         "message": "查看并控制 AI 支出。按用户、智能体、连接器和模型跟踪，设置每个用户可用的额度，并管理额度和发票。",
@@ -2729,6 +2738,10 @@
           "auditLogs": {
             "name": "审计日志",
             "description": "按执行者、时间、IP 地址和结果跟踪每项操作。可筛选、提醒和导出。"
+          },
+          "agentActivity": {
+            "name": "智能体活动",
+            "description": "查看智能体使用个人访问令牌、OAuth 应用令牌和服务令牌发出的调用。"
           },
           "usage": {
             "name": "用量和账单",
@@ -6420,29 +6433,6 @@
         "write": "先询问用户",
         "destructive": "除非智能体的操作规则允许，否则会被阻止"
       }
-    },
-    "agentActivity": {
-      "title": "智能体活动",
-      "subtitle": "此工作区中使用个人访问 token、OAuth 应用 token 和服务 token 发起的调用，按时间从新到旧排列。成功的读取调用按分钟合并。已登录的控制台发起的调用不会被记录，条目保留 30 天。",
-      "filterKind": "token 类型",
-      "filterStatus": "状态",
-      "allKinds": "所有 token 类型",
-      "allStatuses": "所有状态",
-      "kindPat": "个人访问 token",
-      "kindOauth": "OAuth 应用",
-      "kindDelegated": "服务 token",
-      "columnUser": "用户",
-      "columnToken": "token",
-      "columnRequest": "请求",
-      "columnStatus": "状态",
-      "columnTime": "时间",
-      "scopeDenied": "缺少权限范围",
-      "rolledUp": "{{calls}} 次调用",
-      "loadMore": "加载更多",
-      "retry": "重试",
-      "loadError": "无法加载智能体活动。",
-      "emptyTitle": "暂无调用",
-      "emptyDescription": "使用访问 token 发起的调用会显示在这里。"
     }
   },
   "filePreview": {

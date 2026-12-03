@@ -2755,6 +2755,15 @@
           "alerts": "Nastavení upozornění a export protokolů pro kontroly souladu"
         }
       },
+      "agentActivity": {
+        "heading": "Aktivita agentů je k dispozici v edici Enterprise",
+        "message": "Podívejte se na každé volání, které agenti a integrace provedou s přístupovými tokeny vašeho pracovního prostoru.",
+        "benefits": {
+          "everyCall": "Každé volání s osobou, tokenem, cestou nebo nástrojem MCP, stavem a dobou trvání",
+          "filters": "Filtrování podle typu tokenu a stavu a odhalení volání odmítnutých kvůli chybějícímu rozsahu",
+          "retention": "Úspěšná čtení seskupená po minutách a záznamy uchovávané 30 dní"
+        }
+      },
       "usage": {
         "heading": "Využití a fakturace jsou k dispozici v edici Enterprise",
         "message": "Sledujte a řiďte útratu za AI. Sledujte ji podle uživatele, agenta, konektoru a modelu, určete, kolik může každý uživatel utratit, a spravujte kredity a faktury.",
@@ -2888,6 +2897,10 @@
           "auditLogs": {
             "name": "Protokoly auditu",
             "description": "Sledujte každou akci podle aktéra, času, IP adresy a výsledku. Filtrování, upozornění a export."
+          },
+          "agentActivity": {
+            "name": "Aktivita agentů",
+            "description": "Podívejte se na volání, která agenti provádějí s osobními přístupovými tokeny, tokeny aplikací OAuth a servisními tokeny."
           },
           "usage": {
             "name": "Využití a fakturace",
@@ -6653,29 +6666,6 @@
         "write": "nejprve se zeptá uživatele",
         "destructive": "blokováno, pokud to pravidla akcí agenta nepovolí"
       }
-    },
-    "agentActivity": {
-      "title": "Aktivita agentů",
-      "subtitle": "Volání v tomto pracovním prostoru provedená s osobními přístupovými tokeny, tokeny aplikací OAuth a servisními tokeny, od nejnovějších. Úspěšná čtení jsou seskupena po minutách. Volání z přihlášeného panelu se nezaznamenávají a záznamy se uchovávají 30 dní.",
-      "filterKind": "Typ tokenu",
-      "filterStatus": "Stav",
-      "allKinds": "Všechny typy tokenů",
-      "allStatuses": "Všechny stavy",
-      "kindPat": "Osobní přístupový token",
-      "kindOauth": "Aplikace OAuth",
-      "kindDelegated": "Servisní token",
-      "columnUser": "Uživatel",
-      "columnToken": "Token",
-      "columnRequest": "Požadavek",
-      "columnStatus": "Stav",
-      "columnTime": "Čas",
-      "scopeDenied": "Chybí oprávnění",
-      "rolledUp": "Volání: {{calls}}",
-      "loadMore": "Načíst další",
-      "retry": "Zkusit znovu",
-      "loadError": "Aktivitu agentů se nepodařilo načíst.",
-      "emptyTitle": "Zatím žádná volání",
-      "emptyDescription": "Zde se zobrazí volání provedená s přístupovými tokeny."
     }
   },
   "filePreview": {

@@ -2589,6 +2589,15 @@
           "alerts": "Configure alertas y exporte los registros para revisiones de cumplimiento"
         }
       },
+      "agentActivity": {
+        "heading": "La actividad de agentes está disponible en Enterprise Edition",
+        "message": "Vea cada llamada que los agentes y las integraciones hacen con los tokens de acceso de su espacio de trabajo.",
+        "benefits": {
+          "everyCall": "Cada llamada con su persona, token, ruta o herramienta MCP, estado y duración",
+          "filters": "Filtre por tipo de token y estado, y detecte llamadas rechazadas por falta de un ámbito",
+          "retention": "Lecturas correctas agrupadas por minuto y entradas conservadas durante 30 días"
+        }
+      },
       "usage": {
         "heading": "Uso y facturación está disponible en Enterprise Edition",
         "message": "Vea y controle el gasto en IA. Sígalo por usuario, agente, conector y modelo, fije cuánto puede gastar cada usuario y gestione créditos y facturas.",
@@ -2722,6 +2731,10 @@
           "auditLogs": {
             "name": "Registros de auditoría",
             "description": "Siga cada acción por autor, hora, dirección IP y resultado. Filtre, reciba alertas y exporte."
+          },
+          "agentActivity": {
+            "name": "Actividad de agentes",
+            "description": "Vea las llamadas que hacen los agentes con tokens de acceso personal, tokens de aplicaciones OAuth y tokens de servicio."
           },
           "usage": {
             "name": "Uso y facturación",
@@ -6459,29 +6472,6 @@
         "write": "pide confirmación al usuario primero",
         "destructive": "bloqueada salvo que las reglas de acción del agente lo permitan"
       }
-    },
-    "agentActivity": {
-      "title": "Actividad de agentes",
-      "subtitle": "Llamadas hechas en este espacio de trabajo con tokens de acceso personal, tokens de aplicaciones OAuth y tokens de servicio, las más recientes primero. Las lecturas correctas se agrupan por minuto. Las llamadas desde el panel con sesión iniciada no se registran, y las entradas se conservan 30 días.",
-      "filterKind": "Tipo de token",
-      "filterStatus": "Estado",
-      "allKinds": "Todos los tipos de token",
-      "allStatuses": "Todos los estados",
-      "kindPat": "Token de acceso personal",
-      "kindOauth": "Aplicación OAuth",
-      "kindDelegated": "Token de servicio",
-      "columnUser": "Usuario",
-      "columnToken": "Token",
-      "columnRequest": "Solicitud",
-      "columnStatus": "Estado",
-      "columnTime": "Hora",
-      "scopeDenied": "Falta un ámbito",
-      "rolledUp": "{{calls}} llamadas",
-      "loadMore": "Cargar más",
-      "retry": "Reintentar",
-      "loadError": "No se pudo cargar la actividad de agentes.",
-      "emptyTitle": "Aún no hay llamadas",
-      "emptyDescription": "Aquí aparecen las llamadas hechas con tokens de acceso."
     }
   },
   "filePreview": {
