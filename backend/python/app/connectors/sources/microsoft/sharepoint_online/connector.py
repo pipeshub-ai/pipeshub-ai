@@ -1837,17 +1837,19 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
 
             yield DRIVE_CHECKPOINT
             if found_outside:
-                # The page's moves in scope are stored now, so a folder they left no longer holds them.
+                # The page's moves in scope are stored now, so a folder they left no longer holds them. The library's
+                # token goes first: delta does not report what a removal took again, so a removal cut short (a failed
+                # delete, a stop or a restart mid-way) followed by the folder moving back would leave it gone. The
+                # page's own token save below puts it back once the removal is complete; otherwise the next run lists
+                # the library in full.
+                if not relist:
+                    await self._forget_library(site_id, drive_id)
                 removal = await self.remove_records_found_outside(self._folder_scope, list(found_outside.values()))
                 found_outside = {}
                 self._folder_scope_removed += removal.removed
                 if not removal.complete:
-                    # What went before the failure is not reported again by delta, so a folder moved back before
-                    # the next run would come back without it: the next run lists the library in full instead.
                     item_failed = True
-                    if not relist:
-                        relist = True
-                        await self._forget_library(site_id, drive_id)
+                    relist = True
             next_link = result.get('next_link')
             if next_link:
                 if not item_failed and not relist:
