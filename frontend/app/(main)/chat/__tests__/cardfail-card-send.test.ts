@@ -24,10 +24,12 @@ import { useChatStore } from '../store';
 const CONFIG_UNAVAILABLE = 'HTTP_AGENT_HARNESS_RUN_CONFIG_UNAVAILABLE';
 
 /** A refused request as `apiClient` rejects it (`ProcessedError`); no status: no answer came. */
-const refusal = (status: number | undefined, code?: string) =>
-  Object.assign(new Error(code ?? 'network'), {
+const refusal = (status: number | undefined, code?: string, message?: string) =>
+  Object.assign(new Error(message ?? code ?? 'network'), {
     ...(status !== undefined ? { statusCode: status } : {}),
-    originalError: { response: status !== undefined ? { status, data: code ? { error: { code } } : {} } : undefined },
+    originalError: {
+      response: status !== undefined ? { status, data: code || message ? { error: { ...(code ? { code } : {}), ...(message ? { message } : {}) } } : {} } : undefined,
+    },
   });
 
 afterEach(() => {
@@ -59,6 +61,18 @@ describe('CARDFAIL-1: which failures a card retries', () => {
     expect(sendFailureOfError(new StreamError('offline'))).toEqual({ retry: true, reason: 'offline' });
     expect(sendFailureOfError(new StreamError('busy', 503))).toEqual({ retry: true, reason: 'restarting' });
     expect(sendFailureOfError(new TypeError('Failed to fetch'))).toEqual({ retry: true, reason: 'offline' });
+  });
+
+  it("E3: a refusal carries the server's readable reason; a retry does not", () => {
+    expect(sendFailureOf(403, 'HTTP_AGENT_HARNESS_X', 'Not yours to answer.')).toEqual({ retry: false, code: 'HTTP_AGENT_HARNESS_X', message: 'Not yours to answer.' });
+    expect(sendFailureOf(503, 'HTTP_AGENT_HARNESS_X', 'Restarting.')).toEqual({ retry: true, reason: 'restarting' });
+    expect(sendFailureOfError(new DurableAdmissionError('HTTP_AGENT_HARNESS_X', null, 403, 'Not yours to answer.'))).toEqual({
+      retry: false,
+      code: 'HTTP_AGENT_HARNESS_X',
+      message: 'Not yours to answer.',
+    });
+    expect(sendFailureOfError(new StreamError('Not yours.', 403, 'FORBIDDEN', { serverText: true }))).toEqual({ retry: false, code: 'FORBIDDEN', message: 'Not yours.' });
+    expect(sendFailureOfError(new StreamError('App words.', 403, 'FORBIDDEN'))).toEqual({ retry: false, code: 'FORBIDDEN' });
   });
 });
 
@@ -117,6 +131,12 @@ describe('CARDFAIL-1: the shared send', () => {
     expect(cardSendState('k')).toBeUndefined();
     expect(await sendCard('q', attempt, { again: vi.fn(), keepRefusal: true })).toEqual({ refused: 'X' });
     expect(cardSendState('q')).toEqual({ phase: 'refused', code: 'X' });
+  });
+
+  it("E3: a kept refusal keeps the server's reason for the card to say", async () => {
+    const attempt = vi.fn<() => Promise<SendAttempt<string>>>().mockResolvedValue({ failed: { retry: false, code: 'X', message: 'Not yours to answer.' } });
+    expect(await sendCard('q2', attempt, { again: vi.fn(), keepRefusal: true })).toEqual({ refused: 'X', message: 'Not yours to answer.' });
+    expect(cardSendState('q2')).toEqual({ phase: 'refused', code: 'X', message: 'Not yours to answer.' });
   });
 
   it('CF-7: a send that may not be repeated unasked offers Try again at once', async () => {
@@ -200,6 +220,38 @@ describe('CARDFAIL-1: an approval decided while PipesHub restarts', () => {
     expect(post).toHaveBeenCalledTimes(1);
     expect([card()?.status, card()?.errorCode]).toEqual(['pending', 'HTTP_AGENT_HARNESS_APPROVER_REQUIRED']);
     expect(cardSendState(approvalKey(card()!))).toBeUndefined();
+  });
+
+  it("E3: a refusal this build has no words for keeps the server's reason on the card", async () => {
+    vi.spyOn(apiClient, 'post').mockRejectedValue(refusal(403, 'HTTP_AGENT_HARNESS_SOMETHING_NEW', 'Only the agent owner can approve this action.'));
+    await decideApproval(SLOT, card()!, 'approved');
+    expect([card()?.status, card()?.errorCode, card()?.errorMessage]).toEqual([
+      'pending',
+      'HTTP_AGENT_HARNESS_SOMETHING_NEW',
+      'Only the agent owner can approve this action.',
+    ]);
+  });
+
+  it("E3: a refusal's reason is cleared when the choice is sent again and taken", async () => {
+    const post = vi.spyOn(apiClient, 'post').mockRejectedValueOnce(refusal(403, 'HTTP_AGENT_HARNESS_SOMETHING_NEW', 'Only the agent owner can approve this action.'));
+    await decideApproval(SLOT, card()!, 'approved');
+    expect(card()?.errorMessage).toBe('Only the agent owner can approve this action.');
+    post.mockResolvedValueOnce({ data: {} } as never);
+    await decideApproval(SLOT, card()!, 'approved');
+    expect([card()?.status, card()?.errorCode, card()?.errorMessage]).toEqual(['approved', null, null]);
+  });
+
+  it("E3: a refusal's reason is cleared when the ask is decided elsewhere", async () => {
+    vi.spyOn(apiClient, 'post').mockRejectedValueOnce(refusal(403, 'HTTP_AGENT_HARNESS_SOMETHING_NEW', 'Only the agent owner can approve this action.'));
+    await decideApproval(SLOT, card()!, 'approved');
+    approvalStreamCallbacks(SLOT).onApprovalResolved?.({ interactionId: 'ix.approve.t1.0', decision: 'denied' } as never);
+    expect([card()?.status, card()?.errorCode, card()?.errorMessage]).toEqual(['denied', null, null]);
+  });
+
+  it('E3: technical text in a refusal never reaches the card', async () => {
+    vi.spyOn(apiClient, 'post').mockRejectedValue(refusal(400, 'HTTP_AGENT_HARNESS_SOMETHING_NEW', "KeyError: 'interactionId'"));
+    await decideApproval(SLOT, card()!, 'approved');
+    expect([card()?.errorCode, card()?.errorMessage]).toEqual(['HTTP_AGENT_HARNESS_SOMETHING_NEW', null]);
   });
 
   it('CF-12: decided elsewhere while the send waits: the retries stop and the card shows that decision', async () => {

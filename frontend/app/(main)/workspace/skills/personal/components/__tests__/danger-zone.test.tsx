@@ -13,7 +13,7 @@ const api = vi.hoisted(() => ({
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => null }));
-vi.mock('../../api', () => ({ SkillsApi: api, isSkillConflictError: () => false }));
+vi.mock('../../api', () => ({ SkillsApi: api, isSkillConflictError: () => false, skillInUseOf: () => null }));
 vi.mock('../../store', () => ({ useSkillsStore: () => ({ skills: [] }) }));
 
 import { DangerZone } from '../skill-editor-panel';

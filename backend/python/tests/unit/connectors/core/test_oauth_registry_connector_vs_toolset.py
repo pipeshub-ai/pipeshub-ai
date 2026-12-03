@@ -82,7 +82,7 @@ class _MemoryConfigService:
     ) -> list | dict | None:
         return self.store.get(path, default)
 
-    async def set_config(self, path: str, value: list | dict) -> bool:
+    async def set_config(self, path: str, value: list | dict, **_: object) -> bool:
         self.store[path] = value
         return True
 

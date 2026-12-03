@@ -416,6 +416,7 @@ class GitHubTeamsConnector(BaseConnector):
             await self.repos.timestamps.cancel()
             await self.runtime.refresh_token_if_needed()
             self.logger.info("Starting GitHub Teams sync")
+            await self.runtime.log_rate_budget()
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "githubteams", self.connector_id, self.logger
             )
@@ -512,6 +513,7 @@ class GitHubTeamsConnector(BaseConnector):
     async def cleanup(self) -> None:
         """Release connector resources (background tasks, data source)."""
         self.logger.info("Cleaning up GitHub Teams connector resources.")
+        self.runtime.flush_refusals()
         await self.repos.timestamps.cancel()
         try:
             await self.repos.git.close()

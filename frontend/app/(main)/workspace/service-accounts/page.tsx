@@ -9,6 +9,8 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { EntityEmptyState, ConfirmationDialog, EntityRowActionMenu } from '../components';
 import { isOwnerHandoverRefusal } from '../components/owner-handover';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { PAGE_PADDING_TOP, usePagePaddingTop } from '../components/settings-page-container';
@@ -57,11 +59,7 @@ function ServiceAccountsPageContent() {
       const data = await ServiceAccountsApi.list();
       setAccounts(data.serviceAccounts ?? []);
     } catch (err: unknown) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : t('workspace.serviceAccounts.errorGeneric')
-      );
+      setError(loadFailureText(t('workspace.serviceAccounts.errorGeneric'), err));
     } finally {
       setIsLoading(false);
     }
@@ -112,12 +110,7 @@ function ServiceAccountsPageContent() {
         setDisableTarget(null);
         void fetchAccounts();
       } catch (err: unknown) {
-        addToast({
-          variant: 'error',
-          title: t('workspace.serviceAccounts.updateErrorTitle'),
-          description: err instanceof Error ? err.message : undefined,
-          duration: 4000,
-        });
+        toastApiFailure(err, t('workspace.serviceAccounts.updateErrorTitle'));
       } finally {
         setIsDisabling(false);
       }
@@ -138,16 +131,16 @@ function ServiceAccountsPageContent() {
       setDeleteTarget(null);
       void fetchAccounts();
     } catch (err: unknown) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.serviceAccounts.deleteErrorTitle'),
-        description: isOwnerHandoverRefusal(err)
-          ? t('workspace.serviceAccounts.deleteNoAdminForHandover')
-          : err instanceof Error
-            ? err.message
-            : undefined,
-        duration: isOwnerHandoverRefusal(err) ? 8000 : 4000,
-      });
+      if (isOwnerHandoverRefusal(err)) {
+        addToast({
+          variant: 'error',
+          title: t('workspace.serviceAccounts.deleteErrorTitle'),
+          description: t('workspace.serviceAccounts.deleteNoAdminForHandover'),
+          duration: 8000,
+        });
+      } else {
+        toastApiFailure(err, t('workspace.serviceAccounts.deleteErrorTitle'));
+      }
     } finally {
       setIsDeleting(false);
     }

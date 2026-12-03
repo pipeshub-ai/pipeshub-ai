@@ -35,7 +35,7 @@ How a query reaches each store:
 | `common/` | Helpers shared by the providers (record visibility, name matching, cascade retry) |
 | `conditions.py`, `push_claim.py`, `edge_effects.py` | Shared types for conditional writes, push claims and edge-write results |
 | `graph_db_factory.py`, `arango/arango.py`, `interface/graph_db.py` | The old `GraphDBFactory` / `ArangoService` / `IGraphService`. Only example scripts and `sources/client/asana` use them. Don't use them in new code |
-| `../../exceptions/graph_db_exceptions.py` | `GraphQueryError`, `PermissionVerificationUnavailableError` and the other graph errors |
+| `../../exceptions/graph_db_exceptions.py` | `GraphQueryError`, `PermissionVerificationUnavailableError` and the other graph errors. `GraphUnavailableError` (a `GraphQueryError`, raised only by `ArangoHTTPClient.get_document(raise_on_error=True)` for 502/503/504) and `Neo4jUnavailableError` (a `RuntimeError`, raised by `Neo4jClient` when it has no driver or cannot rebuild one) mean the server could not serve; the message classifier retries a record they stopped |
 
 ## Rules
 

@@ -1,6 +1,7 @@
 import { AxiosError, isAxiosError } from 'axios';
 import { adminRefusals } from './admin-refusals';
 import { i18n } from '@/lib/i18n';
+import { VENDOR_PATTERN_SOURCES } from '@/lib/contracts/harness/vectors/token-patterns';
 
 export enum ErrorType {
   AUTHENTICATION_ERROR = 'AUTHENTICATION_ERROR',
@@ -32,6 +33,8 @@ export interface ProcessedError {
 interface NestedApiError {
   code?: string;
   message?: string;
+  /** Node error middleware: another service's reason in words, beside our own message. */
+  reason?: string;
   details?: Record<string, unknown>;
   fieldErrors?: Array<{ field?: unknown; message?: unknown }>;
 }
@@ -42,7 +45,7 @@ interface ApiErrorResponse {
   errors?: Record<string, string[]>;
   details?: Record<string, unknown>;
   /** FastAPI / similar */
-  detail?: string | Array<string | { msg?: string }> | { message?: unknown; reasonCode?: unknown };
+  detail?: string | Array<string | { msg?: string; loc?: unknown }> | { message?: unknown; reason?: unknown; error?: unknown; reasonCode?: unknown };
   /** Retrieval/search and other services: machine-readable outcome (e.g. `accessible_records_not_found`). */
   status?: string;
   /** Why a search found nothing: codes the client words (see AccessNotice). */
@@ -94,28 +97,50 @@ export function refusalMessage(error: unknown): string | undefined {
   return typeof message === 'string' && message && adminRefusals().isRefusedCall({ statusCode, code }) ? message : undefined;
 }
 
+function textOf(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 /**
- * Best-effort user-facing message from a parsed JSON API error body (e.g. fetch responses).
+ * One FastAPI validation entry (`{loc, msg}`) as a sentence that names its
+ * field: "Field required" alone does not say which field.
+ */
+function validationEntryText(entry: unknown): string {
+  if (typeof entry === 'string') return entry.trim();
+  if (!entry || typeof entry !== 'object') return '';
+  const msg = textOf((entry as { msg?: unknown }).msg);
+  if (!msg) return '';
+  const loc = (entry as { loc?: unknown }).loc;
+  // The nearest named segment: a list item's location ends in its index
+  // (['body', 'record_ids', 0]), and the field is the name before it.
+  const field = Array.isArray(loc)
+    ? [...loc].reverse().find((part): part is string => typeof part === 'string' && !!part && part !== 'body')
+    : undefined;
+  return field ? `${field}: ${msg}` : msg;
+}
+
+/**
+ * Best-effort user-facing message from a parsed JSON API error body, whatever
+ * its status: `{message}`, `{reason}`, `{error: "..."}`, the Node envelope
+ * `{error: {message, reason}}`, `{errors: {field: [..]}}`, and FastAPI's
+ * `{detail: "..."}`, `{detail: {message}}` and `{detail: [{loc, msg}]}`.
+ * Null when the body carries no words.
  */
 export function extractApiErrorMessage(data: unknown): string | null {
   if (data == null || typeof data !== 'object') return null;
   const d = data as ApiErrorResponse;
 
-  const nestedErrorMessage =
-    typeof d.error === 'string'
-      ? d.error
-      : d.error && typeof d.error === 'object' && 'message' in d.error
-        ? String((d.error as { message?: string }).message ?? '')
-        : '';
+  const message = textOf(d.message);
+  if (message) return message;
+  const reason = textOf(d.reason);
+  if (reason) return reason;
 
-  if (typeof d.message === 'string' && d.message.trim()) {
-    return d.message.trim();
-  }
-  if (typeof d.reason === 'string' && d.reason.trim()) {
-    return d.reason.trim();
-  }
-  if (nestedErrorMessage.trim()) {
-    return nestedErrorMessage.trim();
+  if (typeof d.error === 'string') {
+    if (d.error.trim()) return d.error.trim();
+  } else if (d.error && typeof d.error === 'object') {
+    // Our own sentence first; the reason another service gave only when there is none.
+    const nested = textOf(d.error.message) || textOf(d.error.reason);
+    if (nested) return nested;
   }
 
   if (d.errors && typeof d.errors === 'object') {
@@ -131,15 +156,14 @@ export function extractApiErrorMessage(data: unknown): string | null {
   }
   // A Python refusal with a reason code: `{detail: {reasonCode, message}}` (e.g. `mcp_tool_unapproved`).
   if (d.detail && typeof d.detail === 'object' && !Array.isArray(d.detail)) {
-    const message = (d.detail as { message?: unknown }).message;
-    if (typeof message === 'string' && message.trim()) return message.trim();
+    const detail = d.detail as { message?: unknown; reason?: unknown; error?: unknown };
+    const text = textOf(detail.message) || textOf(detail.reason) || textOf(detail.error);
+    if (text) return text;
   }
-  if (Array.isArray(d.detail) && d.detail.length > 0) {
-    const first = d.detail[0];
-    if (typeof first === 'string' && first.trim()) return first.trim();
-    if (first && typeof first === 'object' && typeof (first as { msg?: string }).msg === 'string') {
-      const msg = (first as { msg: string }).msg.trim();
-      if (msg) return msg;
+  if (Array.isArray(d.detail)) {
+    for (const entry of d.detail) {
+      const text = validationEntryText(entry);
+      if (text) return text;
     }
   }
 
@@ -219,18 +243,9 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
       : undefined;
   const requestId =
     typeof data?.requestId === 'string' ? data.requestId : nestedRequestId;
-  // Handle nested error objects: { error: { code: '...', message: '...' } }
-  const errorField =
-    typeof data?.error === 'string'
-      ? data.error
-      : (data?.error as Record<string, string> | undefined)?.message;
-  // Also check `detail` for FastAPI-style error responses.
-  const detailField = typeof data?.detail === 'string' ? data.detail : undefined;
-  // Check `reason` for Python backend error responses (e.g., KB permission errors).
-  const reasonField = typeof (data as { reason?: string })?.reason === 'string' ? (data as { reason: string }).reason : undefined;
   // Only the server's own words, never axios's ("Request failed with status
   // code 500"): each case below supplies a sentence a person can act on.
-  const message = data?.message || reasonField || errorField || detailField || '';
+  const message = extractApiErrorMessage(data) ?? '';
 
   // Map HTTP status codes to error types
   const processed = ((): ProcessedError => {
@@ -279,9 +294,7 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
         return {
           type: ErrorType.VALIDATION_ERROR,
           message:
-            extractApiErrorMessage(data) ||
-            (typeof message === 'string' ? message.trim() : '') ||
-            (status === 413 ? i18n.t('apiError.uploadTooLarge') : i18n.t('apiError.invalidRequest')),
+            message || (status === 413 ? i18n.t('apiError.uploadTooLarge') : i18n.t('apiError.invalidRequest')),
           statusCode: status,
           details: data?.errors ? { errors: data.errors } : bodyDetails,
           originalError: error,
@@ -301,15 +314,61 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
       case 429:
       case 503:
       case 504: {
-        const serverMessage = data?.message || reasonField || errorField || detailField;
         return {
           type: ErrorType.SERVER_ERROR,
-          message: serverMessage || busyMessage(retryAfterSeconds(error)),
+          message: message || busyMessage(retryAfterSeconds(error)),
           statusCode: status,
           details: data?.accessNotices ? { ...bodyDetails, accessNotices: data.accessNotices } : bodyDetails,
           originalError: error,
         };
       }
+
+      // Statuses with no case of their own, each read as the nearest kind the
+      // toast has a title for.
+      case 402: // Payment Required: a plan or billing limit someone has to lift.
+        return {
+          type: ErrorType.CONFLICT,
+          message: message || i18n.t('apiError.paymentRequired'),
+          statusCode: status,
+          details: bodyDetails,
+          originalError: error,
+        };
+
+      case 410: // Gone: the thing existed and was removed for good.
+        return {
+          type: ErrorType.NOT_FOUND,
+          message: message || i18n.t('apiError.gone'),
+          statusCode: status,
+          details: bodyDetails,
+          originalError: error,
+        };
+
+      case 412: // Precondition Failed: it changed since the caller last read it.
+        return {
+          type: ErrorType.CONFLICT,
+          message: message || i18n.t('apiError.preconditionFailed'),
+          statusCode: status,
+          details: bodyDetails,
+          originalError: error,
+        };
+
+      case 415: // Unsupported Media Type: the file or content type is refused.
+        return {
+          type: ErrorType.VALIDATION_ERROR,
+          message: message || i18n.t('apiError.unsupportedMediaType'),
+          statusCode: status,
+          details: bodyDetails,
+          originalError: error,
+        };
+
+      case 501: // Not Implemented: the server cannot do this at all.
+        return {
+          type: ErrorType.SERVER_ERROR,
+          message: message || i18n.t('apiError.notImplemented'),
+          statusCode: status,
+          details: bodyDetails,
+          originalError: error,
+        };
 
       case 500:
       case 502:
@@ -343,26 +402,131 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
 
 /**
  * Text that describes our machinery rather than the reader's problem: Python
- * reprs, tracebacks, ids, axios's own wording, internal service names. A
- * message matching any of these is dropped in favour of the caller's fallback.
+ * reprs, tracebacks, stack frames, SQL, JSON, axios's own wording, internal
+ * service names. A message matching any of these is dropped in favour of the
+ * caller's fallback. Ids are not here: `withoutIds` takes them out of an
+ * otherwise readable sentence first.
  */
+// Every vendor credential shape the gateways refuse and the approval card masks
+// (contracts/harness/vectors/token-patterns.json): OpenAI, Anthropic, Slack,
+// GitHub, GitLab, AWS, Google, PipesHub PATs, JWTs, private keys.
+const VENDOR_CREDENTIAL: readonly RegExp[] = VENDOR_PATTERN_SOURCES.map(({ source }) => new RegExp(source));
+
+export const INTERNAL_URL =
+  /\bhttps?:\/\/(?:\[[0-9a-f:.]+\]|(?:(?:\d{1,3}\.){3}\d{1,3}|[a-z0-9-]+|[a-z0-9.-]+\.(?:svc|internal|local))(?![a-z0-9-]|\.[a-z0-9]))/i;
+
 const TECHNICAL_MESSAGE_PATTERNS: RegExp[] = [
   // The HTTP client's own wording. Only this exact shape: "The status code
   // field is required." is a sentence a person can act on.
   /request failed with status code/i,
   /traceback/i,
   /\[object object\]/i,
-  /^[A-Za-z_]*(Error|Exception)\b/,
+  // A class name in front of its message ("TypeError: ...", "Error: ...",
+  // "pydantic.ValidationError: ...", "HTTPException(...)"). A sentence that
+  // starts with the word ("Error setting smtp config") is written for a reader.
+  /^(?:[A-Za-z_]\w*\.)*[A-Za-z_]*(?:Error|Exception)\s*[:(]/,
   /\b(KeyError|TypeError|ValueError|AttributeError|NoneType|undefined is not)\b/,
-  /\b[0-9a-f]{24}\b/i, // Mongo ObjectId
-  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i, // UUID
+  // A sentence that opens with the word "Exception" is a log line, not a reply.
+  /^[A-Za-z_]*Exception\b/,
+  // The ArangoDB driver's own error: "[HTTP 404][ERR 1202] document not found".
+  /\[ERR \d+\]/,
+  // Stack frames: Python's `File "x.py", line 3` and JavaScript's `at fn (x.js:1:2)`.
+  /File "[^"]*", line \d+/,
+  /^\s*at\s.*:\d+:\d+\)?\s*$/m,
+  // SQL and the database driver's own complaints.
+  /\b(?:SELECT\b[\s\S]*\bFROM|INSERT INTO|UPDATE\b[\s\S]*\bSET|DELETE FROM)\b/,
+  /\b(?:violates (?:unique|foreign key|not-null|check) constraint|duplicate key value|syntax error at or near|psycopg|sqlalchemy)\b/i,
+  // A JSON object or a list of objects stringified into the message. A list of
+  // plain strings (`Allowed types: ["pdf", "docx"]`) is written for a reader.
+  /\{\s*"|\[\s*\{/,
   /\b(kafka|redis|mongodb|qdrant|arangodb|neo4j|etcd)\b/i,
+  // Every message our Node API writes with one of these names is a 5xx about
+  // its own plumbing ("Failed to get response from AI service"), where the
+  // generic server sentence says more; its readable 4xx refusals never name them.
   /\b(connector service|indexing service|query service|ai service|backend service)\b/i,
   /ECONNREFUSED|ECONNRESET|ENOTFOUND|socket hang up/i,
+  // Node's system error codes, with or without "connect " in front.
+  /\b(?:ENOENT|ETIMEDOUT|EACCES|EPERM|EPIPE|EEXIST|EISDIR|ENOTDIR|EMFILE|EADDRINUSE|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN)\b/,
+  // JavaScript runtime failures.
+  /Cannot read propert(?:y|ies)\b.*\bof (?:undefined|null)\b/i,
+  /\bis not a function\b/,
+  /Unexpected (?:token\b.*\bin JSON|end of JSON input)/i,
+  // A path on the server: "/app/dist/x.js", "/usr/local/bin/x", "C:\\Program Files\\x".
+  /(?:^|[\s'"(=:])\/(?:app|usr|var|home|opt|tmp|etc|srv|root|proc|mnt|data|node_modules|dist|src)\/\S/,
+  /\b[A-Za-z]:\\[^\s\\]/,
+  // A host and port: "10.0.0.5:8091", "localhost:8000".
+  /\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}\b|\blocalhost:\d{2,5}\b/i,
+  // A URL to an internal host: an IP, a single-label name ("http://connector-service:8088",
+  // localhost) or a cluster or private suffix (.svc, .internal, .local). A public URL in a
+  // sentence (a docs link) stays. Covers every URL `isReadableServerText` (stream-errors) drops.
+  INTERNAL_URL,
+  // A credential echoed back. The server should never send one; if it does, the
+  // whole sentence goes: a PipesHub token, a JWT, an Authorization value, or a
+  // long hex or base64 secret (mixed case and digits, so long words still show).
+  /\bph(?:pat|svc)_[A-Za-z0-9_-]{8,}/,
+  /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}/,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/i,
+  /\b[0-9a-f]{32,}\b/i,
+  /(?<![\w+/=-])(?=[\w+/=-]*\d)(?=[\w+/=-]*[a-z])(?=[\w+/=-]*[A-Z])[\w+/=-]{32,}/,
+  ...VENDOR_CREDENTIAL,
+  // A provider key shown masked ("sk-proj-****abcd"), and OpenAI's own refusal of one.
+  /(?<![A-Za-z0-9_])sk-(?:proj-)?[A-Za-z0-9_-]*\*{2,}[A-Za-z0-9_-]*/,
+  /\bIncorrect API key provided\b/i,
 ];
 
 function looksTechnical(message: string): boolean {
   return TECHNICAL_MESSAGE_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+// A UUID or a Mongo ObjectId, with the quotes or brackets around it, an
+// "id"/"with id" label in front of it, and the word it may be the object of
+// ("to", "with", "and", ...), captured so the caller can tell whether the
+// sentence still reads without it.
+const ID_IN_TEXT =
+  /(\s+(?:to|for|of|in|on|from|with|by|at|the|a|an|and|or)\b)?\s*[([]?(\b(?:with\s+)?id\b\s*[:=#]?\s*)?[`'"]?\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24})\b[`'")\]]?/gi;
+
+// Next to an id, these make it part of a path, a key or a file name
+// ("/records/<id>/stream", "recordId=<id>", "<id>.json"), not a word of the sentence.
+const GLUED_BEFORE = /[\w/\\=&?#@%+.-]/;
+const GLUED_AFTER = /^(?:[\w/\\=&?#@%+-]|\.\w)/;
+
+/**
+ * The sentence without the ids in it: "Agent 3f2a…-… not found" reads
+ * "Agent not found". An id means nothing to the reader, but the words around
+ * it often do, so only the id goes. Empty when what is left would not read as
+ * a sentence: an id inside a path or key, an id that was the object of a word
+ * in the middle of a clause ("Moved to <id> yesterday"), or a single word.
+ */
+export function withoutIds(message: string): string {
+  let unreadable = false;
+  const masked = message.replace(
+    ID_IN_TEXT,
+    (match: string, word: string | undefined, label: string | undefined, offset: number, whole: string) => {
+      const spaced = /^\s/.test(match);
+      const before = offset > 0 && !spaced ? whole[offset - 1] : '';
+      const rest = whole.slice(offset + match.length);
+      if ((before && GLUED_BEFORE.test(before)) || GLUED_AFTER.test(rest)) unreadable = true;
+      // A key and its value with spaces around the sign ("recordId = <id>").
+      if (spaced && offset > 0 && whole[offset - 1] === '=') unreadable = true;
+      // The id opened its sentence as the subject ("<id> was deleted"): the rest has nothing to be about.
+      if (/(?:^|[.!?])\s*$/.test(whole.slice(0, offset)) && /^\s*[a-z]/.test(rest)) unreadable = true;
+      // "with id <id>" is a label, not a word the id is the object of.
+      const governed = word && !(label && /^\s*with$/i.test(word));
+      // At the end of its clause the word goes with the id ("No access to <id>." -> "No access.");
+      // in the middle of one, nothing is left for it to govern.
+      if (governed && !/^\s*(?:[.,;:!?)]|$)/.test(rest)) unreadable = true;
+      return '';
+    },
+  );
+  if (masked === message) return message;
+  if (unreadable) return '';
+  const text = masked
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([.,;:!?])/g, '$1')
+    // A colon or comma the id followed, now in front of a sentence end or the end.
+    .replace(/[:,;]+(?=[.!?]?(?:\s|$))/g, '')
+    .trim();
+  return text.split(/\s+/).length > 1 ? text : '';
 }
 
 /**
@@ -380,10 +544,27 @@ function messageOf(error: unknown): string {
   return typeof loose === 'string' ? loose : '';
 }
 
+/**
+ * A request the app itself stopped (a newer one superseded it, the page closed,
+ * the account changed): nothing the reader did, so never its own sentence.
+ */
+function wasCancelled(error: unknown): boolean {
+  if (isAxiosError(error)) return processError(error).type === ErrorType.REQUEST_CANCELLED;
+  if (isProcessedError(error)) return error.type === ErrorType.REQUEST_CANCELLED;
+  const name = (error as { name?: unknown } | null)?.name;
+  return name === 'AbortError' || name === 'CanceledError';
+}
+
 export function getUserFacingErrorMessage(error: unknown, fallback: string): string {
   // A caught value can be anything, including `{ message: null }`; this is the
   // worst place to throw, so nothing here assumes a string.
-  const text = messageOf(error).trim();
+  // "Request was cancelled." is the client's bookkeeping, not news for the reader.
+  if (wasCancelled(error)) return fallback;
+  const raw = messageOf(error).trim();
+  // The whole text first: masking an id can break the shape that marks it as
+  // technical (`{"<id>":"..."}` would read `{:"..."}`).
+  if (looksTechnical(raw)) return fallback;
+  const text = withoutIds(raw);
   if (!text || looksTechnical(text)) return fallback;
   return text;
 }

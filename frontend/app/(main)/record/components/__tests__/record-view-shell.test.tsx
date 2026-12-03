@@ -153,6 +153,26 @@ describe('RecordViewShell when the record cannot be read', () => {
     expect(screen.queryByTestId('no-access-page')).toBeNull();
   });
 
+  it("says why a load failed in the server's words, never our own code's error text", async () => {
+    const { KnowledgeBaseApi } = await import('@/app/(main)/knowledge-base/api');
+    vi.mocked(KnowledgeBaseApi.getRecordDetails).mockRejectedValueOnce(new TypeError("Cannot read properties of undefined (reading 'record')"));
+    const first = renderShell();
+    expect(await screen.findAllByText('Could not load this record.')).not.toHaveLength(0);
+    expect(document.body.textContent).not.toContain('Cannot read properties');
+    first.unmount();
+
+    vi.mocked(KnowledgeBaseApi.getRecordDetails).mockRejectedValueOnce({
+      type: 'SERVER_ERROR',
+      statusCode: 502,
+      message: 'The connector for this record is paused',
+      requestId: 'req-7',
+    });
+    renderShell();
+    expect(
+      await screen.findAllByText('Could not load this record. The connector for this record is paused. Reference: req-7'),
+    ).not.toHaveLength(0);
+  });
+
   it('keeps the preview handling when only the stream says 404: the record opens, it is not a no-access page', async () => {
     const { KnowledgeBaseApi } = await import('@/app/(main)/knowledge-base/api');
     vi.mocked(KnowledgeBaseApi.streamRecord).mockRejectedValue({ type: 'NOT_FOUND', message: 'file gone', statusCode: 404 });

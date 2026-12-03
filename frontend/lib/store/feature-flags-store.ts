@@ -32,6 +32,8 @@ interface FeatureFlagsState {
   engineRuns: boolean;
   /** The server serves "Continue privately" (SS3): the durable harness infrastructure is ready. */
   continuePrivately: boolean;
+  /** The server turned the data explorer on (`DATA_EXPLORER_ENABLED`); its routes still check for an org admin. */
+  dataExplorer: boolean;
   loading: boolean;
   /**
    * The last read failed, so `flags` is a stand-in (`{}`, or the last good answer) and says nothing about what the
@@ -82,6 +84,7 @@ interface EffectiveFlagsResponse {
   harnessReconcile?: unknown;
   continuePrivately?: unknown;
   engineRuns?: unknown;
+  dataExplorer?: unknown;
 }
 
 /** One read: asked again on no answer (NO_ANSWER_RETRY_MS); a read that still fails falls back and retries later. */
@@ -131,6 +134,7 @@ export const useFeatureFlagsStore = create<FeatureFlagsStore>()(
       harnessReconcile: false,
       continuePrivately: false,
       engineRuns: false,
+      dataExplorer: false,
       loading: false,
       readFailed: false,
       retrying: false,
@@ -153,6 +157,7 @@ export const useFeatureFlagsStore = create<FeatureFlagsStore>()(
               state.harnessReconcile = data?.harnessReconcile === true;
               state.continuePrivately = data?.continuePrivately === true;
               state.engineRuns = data?.engineRuns === true;
+              state.dataExplorer = data?.dataExplorer === true;
               state.loading = false;
               state.readFailed = false;
               state.retrying = false;
@@ -289,6 +294,9 @@ export const selectEngineRunsEnabled = (s: Pick<FeatureFlagsState, 'engineRuns'>
 /** Whether this deployment serves "Continue privately" on shared conversations (SS3). */
 export const selectContinuePrivatelyEnabled = (s: Pick<FeatureFlagsState, 'continuePrivately'>) =>
   s.continuePrivately === true;
+
+/** The data explorer is served by this deployment; only org admins may open it. */
+export const selectDataExplorerEnabled = (s: Pick<FeatureFlagsState, 'dataExplorer'>) => s.dataExplorer === true;
 
 /** Reusing previewed record content defaults to enabled; admins opt out from Labs. */
 export const selectRecordPreviewCacheEnabled = (s: FeatureFlagsStore) =>

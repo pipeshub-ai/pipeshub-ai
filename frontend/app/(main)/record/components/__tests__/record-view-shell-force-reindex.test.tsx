@@ -50,6 +50,7 @@ vi.mock('@/lib/record-content', async () => {
 
 import { KnowledgeBaseApi } from '@/app/(main)/knowledge-base/api';
 import { RecordViewShell } from '../record-view-shell';
+import { useToastStore } from '@/lib/store/toast-store';
 
 const reindexItem = KnowledgeBaseApi.reindexItem as unknown as ReturnType<typeof vi.fn>;
 
@@ -87,5 +88,25 @@ describe('RecordViewShell reindex', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Retry indexing' }));
     await waitFor(() => expect(reindexItem).toHaveBeenCalledTimes(1));
     expect(reindexItem).toHaveBeenCalledWith('r1');
+  });
+
+  it("a refused reindex says why under its title: the call is quiet, so this toast is the only one", async () => {
+    env.status = 'FAILED';
+    useToastStore.getState().clearAll();
+    // What apiClient rejects with for the quiet reindex call.
+    reindexItem.mockRejectedValueOnce({
+      type: 'VALIDATION_ERROR',
+      statusCode: 400,
+      message: 'This connector is paused; resume it to reindex its records',
+      requestId: 'req-4',
+    });
+    renderShell();
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry indexing' }));
+
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.filter((t) => t.variant === 'error').map((t) => [t.title, t.description])).toEqual([
+        ['Failed to submit reindex request', 'This connector is paused; resume it to reindex its records. Reference: req-4'],
+      ]),
+    );
   });
 });

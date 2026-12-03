@@ -13,6 +13,7 @@ import { useCommandStore } from '@/lib/store/command-store';
 import { BUILTIN_BUS } from '../../builtin-commands';
 import { ChatMessageExtras, chatExtension, chatModelOptions, FeedbackDislikeExtras } from '@/config';
 import { toast } from '@/lib/store/toast-store';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { touchTarget } from '@/app/components/ui/responsive';
 import { useChatSpeechSynthesis } from '@/lib/hooks/use-chat-speech-synthesis';
@@ -24,6 +25,7 @@ import { modelDisplayLabel } from '../../utils/apply-conversation-model-info';
 import { useFeatureFlagsStore, selectProjectsEnabled } from '@/lib/store/feature-flags-store';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
 import { useCoarsePointer } from '../selected-collections';
+import { toastApiFailure } from '@/lib/api/error-toast';
 
 // ========================================
 // Types & Constants
@@ -238,13 +240,14 @@ export function MessageActions({
 
   const { isSpeaking, isSupported: isTtsSupported, speak, stop: stopSpeech } = useChatSpeechSynthesis({
     lang: i18n.language,
-    onError: (error, refusal) => {
+    onError: (error, refusal, cause) => {
       if (refusal) {
         toast.error(refusal);
       } else if (error === 'not-supported') {
         toast.error(t('chat.ttsNotSupported'));
       } else {
-        toast.error(t('chat.ttsFailed'));
+        // The server's reason when it wrote one for a reader; otherwise our own line.
+        toast.error(getUserFacingErrorMessage(cause, t('chat.ttsFailed')));
       }
     },
   });
@@ -282,8 +285,8 @@ export function MessageActions({
       // Pressed once saved, as the form's own submit does: a failed save leaves the button as it was.
       setFeedbackGiven('like');
       toast.success(t('chat.thankYouForFeedback'), { description: t('chat.feedbackHelpsImprove') });
-    } catch {
-      toast.error(t('chat.feedbackError', 'Failed to submit feedback'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.feedbackError', 'Failed to submit feedback'));
     }
   }, [messageId, scopedSlotId, t]);
 
@@ -299,8 +302,8 @@ export function MessageActions({
       setFeedbackGiven('like');
       setLikeOpen(false);
       toast.success(t('chat.thankYouForFeedback'), { description: t('chat.feedbackHelpsImprove') });
-    } catch {
-      toast.error(t('chat.feedbackError', 'Failed to submit feedback'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.feedbackError', 'Failed to submit feedback'));
     } finally {
       setLikeSubmitting(false);
     }
@@ -345,8 +348,8 @@ export function MessageActions({
       // Pressed once saved, as the form's own submit does: a failed save leaves the button as it was.
       setFeedbackGiven('dislike');
       toast.success(t('chat.thankYouForFeedback'), { description: t('chat.feedbackHelpsImprove') });
-    } catch {
-      toast.error(t('chat.feedbackError', 'Failed to submit feedback'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.feedbackError', 'Failed to submit feedback'));
     }
   }, [messageId, scopedSlotId, t, dislikeExtra]);
 
@@ -363,8 +366,8 @@ export function MessageActions({
       setFeedbackGiven('dislike');
       setDislikeOpen(false);
       toast.success(t('chat.thankYouForFeedback'), { description: t('chat.feedbackHelpsImprove') });
-    } catch {
-      toast.error(t('chat.feedbackError', 'Failed to submit feedback'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.feedbackError', 'Failed to submit feedback'));
     } finally {
       setDislikeSubmitting(false);
     }
@@ -421,8 +424,8 @@ export function MessageActions({
         }),
       );
       toast.success(t('chat.toasts.forkSuccess'));
-    } catch {
-      toast.error(t('chat.toasts.forkError'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.toasts.forkError'));
     } finally {
       setIsForking(false);
     }

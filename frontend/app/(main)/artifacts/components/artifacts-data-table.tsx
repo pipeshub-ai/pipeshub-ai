@@ -19,6 +19,8 @@ interface ArtifactsDataTableProps extends ArtifactActionHandlers {
   ownership: ArtifactsOwnership;
   isLoading: boolean;
   error: string | null;
+  /** Why the list did not load, in the server's words; the generic hint when empty. */
+  errorHint?: string;
   /** Search, type or date filters are narrowing the list. */
   hasActiveFilters: boolean;
   sortBy: ArtifactsSortField;
@@ -83,6 +85,7 @@ export function ArtifactsDataTable({
   ownership,
   isLoading,
   error,
+  errorHint,
   hasActiveFilters,
   sortBy,
   sortOrder,
@@ -113,7 +116,7 @@ export function ArtifactsDataTable({
       <CenteredState
         icon={<MaterialIcon name="cloud_off" size={40} color="var(--slate-11)" />}
         title={error}
-        hint={t('artifacts.loadFailedHint')}
+        hint={errorHint || t('artifacts.loadFailedHint')}
         action={
           <Button variant="soft" color="gray" onClick={onRetry}>
             <MaterialIcon name="refresh" size={16} />

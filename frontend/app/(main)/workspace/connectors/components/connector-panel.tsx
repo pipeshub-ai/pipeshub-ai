@@ -30,6 +30,7 @@ import {
   resolveOAuthFieldVisibility,
 } from '../utils/auth-helpers';
 import { trimAuthPayloadForApi, trimConnectorConfig, stripLinkedOAuthAppCredentials } from '../utils/trim-config';
+import { withServerReason } from '../utils/failure-messages';
 import { collectSyncCustomFieldErrors, syncCustomFieldErrorMessage } from '../utils/sync-custom-fields-validation';
 import { connectorTypeKey, localizeSyncField } from '../utils/localize-sync-field';
 import {
@@ -695,8 +696,8 @@ export function ConnectorPanel() {
             ConnectorsApi.getConnectorConfig(newConnectorId),
           ]);
           setSchemaAndConfig(schemaRes.schema, configRes);
-        } catch {
-          setSaveError(t('workspace.connectors.errors.createdConfigUnavailable'));
+        } catch (error) {
+          setSaveError(withServerReason(t('workspace.connectors.errors.createdConfigUnavailable'), error));
         } finally {
           setIsLoadingConfig(false);
         }

@@ -53,6 +53,8 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(search),
 }));
 vi.mock('react-i18next', () => ({
+  // The notices read the server's words through the API error helpers, which load the i18n config.
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, unknown>) => {
       let cur: unknown = en;

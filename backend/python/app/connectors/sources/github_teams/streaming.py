@@ -19,7 +19,10 @@ from fastapi.responses import StreamingResponse
 from app.config.constants.arangodb import MimeTypes
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.stream_purpose import is_streaming_for_indexing
-from app.connectors.core.base.error.stream_errors import connector_not_ready
+from app.connectors.core.base.error.stream_errors import (
+    connector_not_ready,
+    mark_connector_paused,
+)
 from app.models.entities import CodeFileRecord, FileRecord, Record, RecordType
 from app.sources.external.github.github_async import rate_limit_reserve_exempt
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
@@ -50,12 +53,21 @@ class StreamingHelper:
 
         Indexing stops at the reserve like sync does: the refusal reaches it as
         a 429 with the reset as ``Retry-After``, and it puts the record back in
-        line until then. A person opening a file is exempt: that is one request
-        they asked for, and refusing it while GitHub would grant it only gets
-        in their way.
+        line until then. When the core pool itself is spent or at the reserve,
+        the 429 also says the wait holds for the whole connector. A person
+        opening a file is exempt: that is one request they asked for, and
+        refusing it while GitHub would grant it only gets in their way.
         """
         if is_streaming_for_indexing():
-            return await self._stream_record(record)
+            try:
+                return await self._stream_record(record)
+            except HTTPException as exc:
+                # The core pool is spent or at the reserve: every record of this connector
+                # is refused until its reset, not this one alone.
+                data_source = self.c.data_source
+                if data_source is not None and data_source.paused_until("core") is not None:
+                    mark_connector_paused(exc)
+                raise
         with rate_limit_reserve_exempt():
             return await self._stream_record(record)
 
