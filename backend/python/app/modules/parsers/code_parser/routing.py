@@ -29,7 +29,7 @@ from app.utils.user_errors import (
     unsupported_file_type,
 )
 
-__all__ = ["CodeFilePlan", "CodeFileRoute", "SkipCause", "name_skip", "plan_code_file", "repository_text_skip", "skipped_by_name"]
+__all__ = ["CodeFilePlan", "CodeFileRoute", "SkipCause", "has_grammar", "name_skip", "plan_reads_as_lines", "plan_code_file", "repository_skip", "repository_text_skip", "skipped_by_name"]
 
 
 class CodeFileRoute(str, Enum):
@@ -183,6 +183,39 @@ def name_skip(record_name: str | None, file_path: str | None = None) -> CodeFile
     if ext in _DATA_WITHOUT_A_PARSER:
         return _skip(SkipCause.NO_PARSER, unsupported_file_type(ext))
     return None
+
+
+def has_grammar(record_name: str | None, *extensions: str | None) -> bool:
+    """Whether the code route parses this file with a tree-sitter grammar, by its name or any of the extensions given.
+
+    The one question the repository lines route asks about code: a language the registry knows without a grammar (read as line
+    spans, or as text) is not code here, so this does not depend on which languages exist.
+    """
+    candidates = (_extension(record_name), *(_declared_extension(e) for e in extensions))
+    return any(ext and config_for_extension(ext) is not None for ext in candidates)
+
+
+def plan_reads_as_lines(record_name: str | None, *extensions: str | None) -> bool:
+    """Whether the code route reads a repository file of this name as data or text (its lines), not as code.
+
+    It asks the planner itself, so a language with a grammar, one read as line spans, or any the registry adds later is code
+    here exactly when the code route says so.
+    """
+    declared = next((e for e in extensions if e), None)
+    plan = plan_code_file(record_name or "", None, declared, b"x\n", repository_file=True)
+    return plan.route in (CodeFileRoute.STRUCTURED, CodeFileRoute.TEXT)
+
+
+def repository_skip(record_name: str | None, file_path: str | None, content: bytes) -> CodeFilePlan | None:
+    """Every skip a repository file read as lines gets, as the code route gives it: by name, an LFS pointer, generated content,
+    over the size limit, or binary."""
+    if (skip := name_skip(record_name, file_path)) is not None:
+        return skip
+    if len(content) <= _LFS_POINTER_MAX_BYTES and content.startswith(_LFS_POINTER_PREFIX):
+        return _skip(SkipCause.LFS_POINTER, LFS_POINTER_SKIPPED)
+    if is_generated_content(content):
+        return _skip(SkipCause.GENERATED, GENERATED_FILE_SKIPPED)
+    return repository_text_skip(content)
 
 
 def skipped_by_name(record_name: str | None) -> bool:
