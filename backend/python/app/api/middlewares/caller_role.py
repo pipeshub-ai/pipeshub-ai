@@ -149,7 +149,8 @@ async def _service_credentials(config_service: ConfigurationService) -> dict[str
 
 def _forwarded_headers(headers: Mapping[str, str]) -> dict[str, str]:
     present = {name.lower(): value for name, value in headers.items()}
-    return {name: present[name] for name in _FORWARDED_HEADERS if present.get(name)}
+    # A value outside ASCII cannot be sent on; Node judges the call without it.
+    return {name: present[name] for name in _FORWARDED_HEADERS if present.get(name) and present[name].isascii()}
 
 
 async def fetch_caller_role(

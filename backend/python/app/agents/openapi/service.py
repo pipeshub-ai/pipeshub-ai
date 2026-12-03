@@ -220,12 +220,13 @@ def _selected_operations(available: list[CompiledOperation], names: list[str]) -
 def credentials_still_apply(old: ApiToolsetInstance, new: ApiToolsetInstance) -> bool:
     """False when an edit changes the scheme, or where the credentials would be sent: a
     credential a member gave for one host must not go to another without them reconnecting."""
-    if old.auth_scheme.name != new.auth_scheme.name:
-        return False
-    if _origin(old.base_url) != _origin(new.base_url):
-        return False
-    return _origin(resolve_url(old.base_url, old.auth_scheme.token_url)) == _origin(
-        resolve_url(new.base_url, new.auth_scheme.token_url))
+    return _credential_target(old) == _credential_target(new)
+
+
+def _credential_target(instance: ApiToolsetInstance) -> list[object]:
+    """The scheme and the origins its credentials go to, as a flat JSON list so a sign-in state can keep a copy."""
+    token_url = resolve_url(instance.base_url, instance.auth_scheme.token_url)
+    return [instance.auth_scheme.name, *_origin(instance.base_url), *_origin(token_url)]
 
 
 def connection_target(instance: ApiToolsetInstance) -> list[Any]:
@@ -409,6 +410,8 @@ async def start_sign_in(
         "targetFingerprint": await current_target_fingerprint(store, instance),
         "codeVerifier": verifier,
         "expiresAt": int(time.time()) + SIGN_IN_STATE_TTL_SECONDS,
+        # An edit that sends credentials elsewhere before the sign-in finishes refuses it.
+        "target": _credential_target(instance),
     })
     params = {
         "response_type": "code",
@@ -443,8 +446,9 @@ async def finish_sign_in(
         raise ApiToolsetError("This sign-in link has expired or was already used. Start the sign-in again.")
     instance = await store.get_instance(org_id, str(record["instanceId"]))
     oauth_app = await store.get_oauth_client(str(record["instanceId"])) if instance else None
-    if instance is None or oauth_app is None:
-        raise ApiToolsetError("The API action was changed or removed during sign-in. Start the sign-in again.")
+    # Checked before the exchange: an edited token URL may be another host's, which must not get the code or the app secret.
+    if instance is None or oauth_app is None or not _signs_in_to(record, instance):
+        raise ApiToolsetError(_CHANGED_DURING_SIGN_IN)
     signed_in_for = record.get("targetFingerprint")
     if signed_in_for is not None and signed_in_for != await current_target_fingerprint(store, instance):
         raise ApiToolsetError("The API action was changed during sign-in. Start the sign-in again.")
@@ -456,10 +460,23 @@ async def finish_sign_in(
         )
     except MCPOAuthError as e:
         raise ApiToolsetError("The API's OAuth server refused the sign-in. Try again, or check the OAuth app.") from e
+    # And after it: an edit or a removal during the exchange has already deleted the credentials for the old target.
+    current = await store.get_instance(org_id, instance.id)
+    if current is None or not credentials_still_apply(instance, current):
+        raise ApiToolsetError(_CHANGED_DURING_SIGN_IN)
     await store.save_credentials(instance.id, str(record["ownerId"]), ApiToolsetCredentials(
         oauth=tokens, target_fingerprint=signed_in_for, connected_at=int(time.time() * 1000) if signed_in_for else None,
     ))
     return instance
+
+
+_CHANGED_DURING_SIGN_IN = "The API action was changed or removed during sign-in. Start the sign-in again."
+
+
+def _signs_in_to(record: dict[str, Any], instance: ApiToolsetInstance) -> bool:
+    """Whether `instance` still sends credentials where the sign-in was started for. A state saved before
+    sign-ins recorded that has no target, so it is held to `instance`."""
+    return record.get("target", _credential_target(instance)) == _credential_target(instance)
 
 
 def _pkce_challenge(verifier: str) -> str:

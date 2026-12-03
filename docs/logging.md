@@ -219,7 +219,7 @@ the auth middleware bound.
 | Event | Level | Fields |
 | --- | --- | --- |
 | `http.request.end` | INFO; DEBUG for a `/health*` answer below 400; INFO for a 4xx (WARNING for `reason=org_mismatch`); WARNING for a 5xx answered without an exception; an unhandled exception: ERROR with its stack (`internal`); an `HTTPException` of 500 or more that was raised: its class's level; WARNING at most, with no second stack, for an exception already logged; INFO with `error_class=cancelled reason=client_disconnect` when the client left before the answer was complete (see "When the client leaves" below) | `method`, `route`, `status`, `duration_ms`, `client_ip`, `outcome`, `error_class` (4xx, 5xx), `reason`, and for an exception the `log_failure` fields plus `cause_type` |
-| `auth.unexpected_error` | ERROR (`internal`) | the `log_failure` fields without `error_message`; the stack with each exception as `Type: <message omitted>`. Written by the auth gate's catch-alls (`auth.py`), which answer the 401 `auth_error` |
+| `auth.unexpected_error` | ERROR (`internal`) | the `log_failure` fields without `error_message`; the stack with each exception as `Type: <message omitted>`. Written by the auth gate's catch-alls (`auth.py`), which answer the 500 `auth_error` |
 
 - `route` is the template (`/api/v1/kb/{kb_id}`), the same one `MetricsMiddleware` uses (`app/utils/route_template.py`); a request
   refused before routing gets the route it would have reached. `unmatched` when no route matches. The raw path and the query
@@ -252,14 +252,17 @@ the auth middleware bound.
   gets the same status, detail and headers), whose `reason` this line carries: `missing_header`, `bad_scheme`, `missing_token`,
   `no_scopes`, `expired`, `invalid_token`, `scope_not_accepted`, `missing_org`, `session_ended`, `token_revoked`, `unconfirmed`
   (503: Node could not confirm the session), `unauthenticated`, `service_token_not_allowed`, `service_token_required`,
-  `insufficient_scope`, `org_mismatch`, `not_admin`, `auth_error`, `auth_config` (500). A refusal is INFO because an expired
+  `insufficient_scope`, `org_mismatch`, `not_admin`, `auth_error` and `auth_config` (both 500). A refusal is INFO because an expired
   session is routine; `org_mismatch` (a service token naming another org) is WARNING. Alert on `reason`, not on the level.
   A store or service the check needs that could not answer (`error_class.retry_later`) is not a refusal: the gate answers the
   user-lookup 503 (`Retry-After: 5`, no `reason`, class `unavailable` or `timeout`, no `error_message`); a secret that
   cannot be read for another reason is `auth_config` (500), logged without the store's text (its cause is stamped
-  `hide_text`). `auth_error` is an exception the gate did not expect: it is logged once where it is caught, as
-  `auth.unexpected_error` (ERROR, `internal`, no `error_message`, the stack without messages), and the request's line
-  stays the INFO refusal.
+  `hide_text`). `auth_error` is an exception the gate did not expect (a bug, or a secret of the wrong shape): the check did
+  not finish, so it answers 500 "Internal server error" with no `WWW-Authenticate`, never a 401 that would tell the client
+  to drop a token that is fine. It is logged once where it is caught, as `auth.unexpected_error` (ERROR, `internal`, no
+  `error_message`, the stack without messages), and the request's line is WARNING (`internal`, `cause_type`, no stack).
+  What a client sends never reaches it: a non-ASCII `Authorization` header is `bad_scheme`, and a forwarded header value
+  outside ASCII is not sent on to Node.
 - Code that turns a failure into a response itself (the auth middleware's 401, a route that answers a 200 after a dependency
   failed) hands it over with `mark_request_failure(request, exc=None, /, *, error_class=None, reason=None,
   include_error_text=True)`. The line then logs it as a failure whatever the status: a 2xx or 3xx and a 5xx at the class's

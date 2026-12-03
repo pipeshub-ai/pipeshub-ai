@@ -114,6 +114,14 @@ def _invalid_credentials(reason: str) -> AuthRejected:
     return AuthRejected(status.HTTP_401_UNAUTHORIZED, "Could not validate credentials", reason=reason, headers=_BEARER)
 
 
+def _check_failed() -> AuthRejected:
+    # A bug in the check is ours, not the token's: a 401 would tell the client to drop a token that is fine.
+    rejected = AuthRejected(status.HTTP_500_INTERNAL_SERVER_ERROR, "Internal server error", reason="auth_error")
+    # The request line classifies a 500 by its cause; one that carries a status (an HTTP client's 404) is still ours.
+    error_class.mark_error(rejected, "internal")
+    return rejected
+
+
 async def get_config_service(request: Request) -> ConfigurationService:
     """Get configuration service from request container."""
     container = request.app.container
@@ -139,7 +147,7 @@ def extract_bearer_token(authorization_header: Optional[str]) -> str:
             status.HTTP_401_UNAUTHORIZED, "Authorization header is missing", reason="missing_header", headers=_BEARER,
         )
 
-    if not authorization_header.startswith("Bearer "):
+    if not authorization_header.isascii() or not authorization_header.startswith("Bearer "):
         raise AuthRejected(
             status.HTTP_401_UNAUTHORIZED, "Authorization header must start with 'Bearer '", reason="bad_scheme",
             headers=_BEARER,
@@ -333,7 +341,7 @@ async def isJwtTokenValid(request: Request) -> dict:
         ) from e
     except Exception as e:
         error_class.log_failure(logger, "auth.unexpected_error", e, error_class="internal", include_error_text=False)
-        raise _invalid_credentials("auth_error") from e
+        raise _check_failed() from e
 
 
 # Dependency for injecting authentication
@@ -370,7 +378,7 @@ async def authMiddleware(request: Request) -> Request:
     except Exception as e:
         raise_if_unavailable(e)
         error_class.log_failure(logger, "auth.unexpected_error", e, error_class="internal", include_error_text=False)
-        raise AuthRejected(status.HTTP_401_UNAUTHORIZED, "Not authenticated", reason="auth_error", headers=_BEARER) from e
+        raise _check_failed() from e
 
     return request
 

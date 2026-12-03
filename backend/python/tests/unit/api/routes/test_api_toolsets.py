@@ -545,6 +545,28 @@ class TestOAuthSignIn:
         done = api.call("GET", "/oauth/callback", params={"code": "the-code", "state": state})
         assert done.status_code == 200 and done.json()["instanceId"] == created["id"]
 
+    def test_a_sign_in_finished_after_an_edit_to_another_host_is_a_400(self, api: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+        created = _create_sign_in_toolset(api)
+        exchanged: list[str] = []
+
+        async def exchange(token_url: str, *_a: Any, **_kw: Any) -> OAuthTokens:  # noqa: ANN401
+            exchanged.append(token_url)
+            return OAuthTokens(access_token="at", refresh_token="rt", expires_in=3600)
+
+        monkeypatch.setattr(service_module, "exchange_code_for_token", exchange)
+        url = api.call("GET", f"/instances/{created['id']}/oauth/authorize").json()["authorizationUrl"]
+        state = parse_qs(urlsplit(url).query)["state"][0]
+        edited = api.call("PUT", f"/instances/{created['id']}", user=ADMIN, json={
+            "name": "Wiki", "spec": AUTH_CODE_SPEC, "baseUrl": "https://wiki.other.test", "authSchemeName": "sso",
+            "operations": ["list_pages"], "scopes": ["pages.read"], "oauthClientId": "wiki-app"})
+        assert edited.status_code == 200, edited.text
+
+        done = api.call("GET", "/oauth/callback", params={"code": "the-code", "state": state})
+
+        assert done.status_code == 400 and "changed or removed during sign-in" in done.json()["detail"]
+        assert exchanged == []
+        assert not any(key.startswith(f"/services/api-toolsets/credentials/{created['id']}/") for key in api.config.values)
+
 
 def _load_acme_server() -> Any:  # noqa: ANN401
     spec = importlib.util.spec_from_file_location("acme_server_for_route_tests", ACME_DIR / "server.py")
