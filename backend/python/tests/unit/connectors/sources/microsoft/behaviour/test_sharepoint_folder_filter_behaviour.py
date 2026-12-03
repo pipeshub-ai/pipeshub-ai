@@ -224,12 +224,21 @@ def sent(connector: SharePointConnector, title_part: str) -> list[dict[str, Any]
     return [n for n in connector._notification_service.sent if title_part in str(n.get("title"))]
 
 
+async def notices_delivered(connector: SharePointConnector) -> None:
+    """Wait for the notices a run handed off: ``BaseConnector.notify`` publishes each in a task of its own."""
+    pending = list(connector._background_tasks)
+    if pending:
+        await asyncio.gather(*pending)
+
+
 async def sync(connector: SharePointConnector, *, full: bool = False) -> None:
-    """One run; a full one starts with no sync point, as the platform's full sync does."""
+    """One run, and the notices it sent; a full one starts with no sync point, as the platform's full sync does."""
     if full:
         connector.drive_delta_sync_point.data_store_provider.sync_points.clear()
-    await connector.run_sync()
-    await asyncio.sleep(0)
+    try:
+        await connector.run_sync()
+    finally:
+        await notices_delivered(connector)
 
 
 # ---- exclude -------------------------------------------------------------------------------------------------
@@ -884,8 +893,9 @@ class TestMoves:
         await sync(connector)
 
         written = [record.external_record_id for batch in db.record_batches[batches:] for record in batch]
-        assert sorted(written) == ["u", "u0", "u1", "u2"]
-        assert connector.stats["items_processed"] == 4, "delta's later report of what the listing wrote is skipped"
+        assert sorted(written) == ["u", "u0", "u1", "u2"], "delta's later report of what the listing wrote is not"
+        # written again: its eTag is the one listed, so only its grants are read and replaced.
+        assert sorted(record.external_record_id for record, _ in db.permission_updates) == ["u1", "u2"]
         assert token(checkpoints) == "d2"
 
     async def test_without_a_folder_filter_a_new_folder_is_not_listed(
@@ -1427,7 +1437,6 @@ class TestInclude:
 
         with pytest.raises(FilterSettingsUnavailableError):
             await sync(connector)
-        await asyncio.sleep(0)
 
         assert db.records == {}
         assert not [r for r in api.graph_calls() if "/users" in r.url.path or "/drives" in r.url.path]
@@ -1552,6 +1561,17 @@ class TestPicker:
             "folder_ids", search="https://contoso.sharepoint.com/sites/other/Shared%20Documents/Specs")
 
         assert response.options == []
+
+    @pytest.mark.parametrize("link", ["https://[", "https://contoso.sharepoint.com:port/sites/eng/Shared%20Documents"])
+    async def test_a_malformed_link_gives_no_option(
+        self, connector: SharePointConnector, api: Any, link: str,  # noqa: ANN401
+    ) -> None:
+        api.requests.clear()
+
+        response = await connector.get_filter_options("folder_ids", search=link)
+
+        assert response.success and response.options == []
+        assert api.graph_calls() == []
 
     async def test_a_typed_id_is_offered_as_graph_names_the_folder(
         self, connector: SharePointConnector, api: Any, library: Library,  # noqa: ANN401

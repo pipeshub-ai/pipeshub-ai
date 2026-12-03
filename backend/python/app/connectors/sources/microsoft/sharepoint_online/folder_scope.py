@@ -85,7 +85,10 @@ def link_path(link: str) -> str | None:
     A library's view of a folder carries the folder in its ``id`` parameter (``.../Forms/AllItems.aspx?id=/sites/x/
     Shared Documents/Specs``); a plain link is the folder's own path. Sharing links (``/:f:/...``) name no path.
     """
-    parsed = urlparse(link.strip())
+    try:
+        parsed = urlparse(link.strip())
+    except ValueError:  # a malformed address, such as an unclosed IPv6 bracket
+        return None
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return None
     folder = (parse_qs(parsed.query).get("id") or [None])[0] or unquote(parsed.path)

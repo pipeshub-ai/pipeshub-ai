@@ -112,6 +112,7 @@ from app.connectors.core.registry.folder_id_scope import (
     ScopeOutcome,
     check_records,
     forget_applied_scope,
+    remove_contents_first,
     scope_applied,
 )
 from app.connectors.core.registry.types import (
@@ -338,6 +339,11 @@ _FOLDER_PLACES: contextvars.ContextVar[FolderPlaces | None] = contextvars.Contex
 _REINDEX_READS: contextvars.ContextVar[dict[str, DriveItem] | None] = contextvars.ContextVar(
     "sharepoint_reindex_reads", default=None
 )
+# The same check's reads of where folders are now, left set with _REINDEX_READS: the batch's reindex_records places
+# each file with them, so a folder is read once per batch and both steps place it alike.
+_REINDEX_PLACES: contextvars.ContextVar[FolderPlaces | None] = contextvars.ContextVar(
+    "sharepoint_reindex_places", default=None
+)
 
 
 class FolderNotPlaced(RuntimeError):
@@ -349,10 +355,15 @@ class FolderNotPlaced(RuntimeError):
 class _ListedBelow:
     """What one library's run listed itself under folders it writes as new (``_list_below``)."""
 
-    # Written from a listing, by external id, with the eTag listed: delta may report the same items later in the run.
-    written: dict[str, str | None] = field(default_factory=dict)
+    # Processed by delta or a listing in this run, by external id: a listing does not write these again. Cleared with
+    # ``folders`` by a found-outside removal, which may have taken them: a folder back in scope later in the run is
+    # listed again, with what is under it.
+    seen: set[str] = field(default_factory=set)
     # The folders whose children were listed.
     folders: set[str] = field(default_factory=set)
+    # Folders written in this run where the filter leaves them out, while it holds, by external id: their children
+    # were not listed. A listing that meets one in scope lists them.
+    owed: set[str] = field(default_factory=set)
     # Listed in this run and left out by the folder filter, by external id. A listing still places these: a folder
     # reported back on a later page puts them in scope again, and delta does not report them again.
     left_out: set[str] = field(default_factory=set)
@@ -380,10 +391,12 @@ class _ReindexScope:
 
 
 class _ReindexFilters:
-    """The saved sync filters of one reindex, read once and strictly, when the first record needs them."""
+    """The saved sync filters of one reindex, read once and strictly, when the first record needs them. Where each
+    folder is, is read afresh at the source, none trusted as stored; ``places``: the filter check's reads of them."""
 
-    def __init__(self, connector: "SharePointConnector") -> None:
+    def __init__(self, connector: "SharePointConnector", places: FolderPlaces | None = None) -> None:
         self._connector = connector
+        self._places = places
         self._scope: _ReindexScope | None = None
 
     async def get(self) -> _ReindexScope:
@@ -395,9 +408,10 @@ class _ReindexFilters:
                 connector.config_service, connector.connector_id, folder_scope,
                 filter_key=connector.folder_scope_filter,
             )
-            self._scope = _ReindexScope(
-                sync_filters, folder_scope, applied, connector._new_folder_places(folder_scope)
-            )
+            places = self._places
+            if places is None or places.excluded != frozenset(map(match_key, folder_scope.folder_ids)):
+                places = connector._new_folder_places(folder_scope, afresh=True)
+            self._scope = _ReindexScope(sync_filters, folder_scope, applied, places)
         return self._scope
 
 SP_PRINCIPAL_USER = 1
@@ -1784,12 +1798,12 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                     continue
                 external_id = self._delta_external_id(item, drive_id)
                 listed.add(external_id)
-                if external_id in below.written and below.written[external_id] == getattr(item, 'e_tag', None):
-                    # Written in this run from its folder's children, as it is now.
-                    continue
+                # Processed again when a listing wrote it in this run: a sharing-only change leaves the eTag alone,
+                # and only this read of its permissions sees one made after the listing.
+                below.seen.add(external_id)
                 try:
                     if filtered and getattr(item, 'deleted', None) is None and await self._left_out_by_folder_filter(
-                        item, drive_id, places, found_outside
+                        item, drive_id, places, found_outside, below
                     ):
                         below.left_out.add(external_id)
                         continue
@@ -1836,20 +1850,23 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 await asyncio.sleep(0)
 
             yield DRIVE_CHECKPOINT
-            if found_outside:
+            if any(self._folder_scope.outcome(place) is ScopeOutcome.SKIP for _, place in found_outside.values()):
                 # The page's moves in scope are stored now, so a folder they left no longer holds them. The library's
                 # token goes first: delta does not report what a removal took again, so a removal cut short (a failed
                 # delete, a stop or a restart mid-way) followed by the folder moving back would leave it gone. The
                 # page's own token save below puts it back once the removal is complete; otherwise the next run lists
-                # the library in full.
+                # the library in full. The records the page could not place go along, so they are kept, with the
+                # folders they are still stored under.
                 if not relist:
                     await self._forget_library(site_id, drive_id)
                 removal = await self.remove_records_found_outside(self._folder_scope, list(found_outside.values()))
-                found_outside = {}
+                below.seen.clear()
+                below.folders.clear()
                 self._folder_scope_removed += removal.removed
                 if not removal.complete:
                     item_failed = True
                     relist = True
+            found_outside = {}
             next_link = result.get('next_link')
             if next_link:
                 if not item_failed and not relist:
@@ -2048,12 +2065,14 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
 
     async def _left_out_by_folder_filter(
         self, item: DriveItem, drive_id: str, places: FolderPlaces, found_outside: dict[str, tuple[Record, Ancestry]],
+        below: _ListedBelow,
     ) -> bool:
         """Whether the folder filter leaves this listed drive item out, so it is not written.
 
         A stored record of an item left out goes, with what is stored under it, once the page's writes are stored
         (``found_outside``); while the filter holds, it is written as before. An item that cannot be placed raises
-        FolderNotPlaced: it is never taken as in scope, nor removed."""
+        FolderNotPlaced: it is never taken as in scope, nor removed. Its stored record goes in ``found_outside`` as
+        not placed, so a folder it is still stored under keeps it, and is kept too."""
         scope = self._folder_scope
         external_id = self._delta_external_id(item, drive_id)
         place = await places.place_item(drive_id, item)
@@ -2062,14 +2081,18 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             found_outside.pop(external_id, None)
         if outcome is ScopeOutcome.KEEP:
             return False
-        if outcome is ScopeOutcome.UNKNOWN:
-            raise FolderNotPlaced("the folders above it could not all be read")
         stored = await self.data_entities_processor.get_record_by_external_id(
             self.connector_id, external_id, raise_on_error=True
         )
+        if outcome is ScopeOutcome.UNKNOWN:
+            if stored is not None:
+                found_outside[external_id] = (stored, place)
+            raise FolderNotPlaced("the folders above it could not all be read")
         if stored is None:
             return True
         if self._folder_scope_held:
+            if getattr(item, 'folder', None) is not None or getattr(item, 'package', None) is not None:
+                below.owed.add(external_id)
             return False
         found_outside[external_id] = (stored, place)
         return True
@@ -2139,11 +2162,17 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                     places.saw(drive_id, child)
                 for child in items:
                     external_id = self._delta_external_id(child, drive_id) if getattr(child, 'id', None) else None
-                    if external_id is None or (external_id in listed and external_id not in below.left_out):
+                    if external_id is None:
+                        continue
+                    if external_id in below.seen and external_id not in below.left_out:
+                        if external_id in below.owed:
+                            # Written in this run where the filter left it out, without its children.
+                            pending.append(child.id)
                         continue
                     listed.add(external_id)
+                    below.seen.add(external_id)
                     try:
-                        if await self._left_out_by_folder_filter(child, drive_id, places, found_outside):
+                        if await self._left_out_by_folder_filter(child, drive_id, places, found_outside, below):
                             below.left_out.add(external_id)
                             continue
                         below.left_out.discard(external_id)
@@ -2164,7 +2193,6 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                         if drive_id not in unreadable_noted:
                             unreadable_noted.add(drive_id)
                             self._health.skipped(f"permissions in library {drive_id}", "unreadable")
-                    below.written[external_id] = getattr(child, 'e_tag', None)
                     written = self._to_write(record_update)
                     if written is not None:
                         yield written
@@ -2234,6 +2262,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         reads: dict[str, DriveItem] = {}
         ancestries = {record.id: await self._place_now(record, places, reads) for record in records}
         _REINDEX_READS.set(reads)
+        _REINDEX_PLACES.set(places)
         check = check_records(scope, records, ancestries)
         if not check.outside or await scope_applied(
             self.config_service, self.connector_id, scope, filter_key=self.folder_scope_filter,
@@ -5016,9 +5045,10 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
 
             # Get all active users for permissions
             users = await self.data_entities_processor.get_all_active_users()
-            within = _ReindexFilters(self)
+            within = _ReindexFilters(self, _REINDEX_PLACES.get())
             reads = _REINDEX_READS.get() or {}
             _REINDEX_READS.set(None)
+            _REINDEX_PLACES.set(None)
 
             # Check records at source for updates
             updated_records = []
@@ -5118,12 +5148,15 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                     item = await self._safe_api_call(read_item)
 
             if not item:
-                # The read answers nothing for an outage too: only Graph's 404 says the item is gone.
-                if await self._graph_says_gone(read_item):
+                # The read answers nothing for an outage too: only Graph's 404 says the item is gone. A second read
+                # that succeeds is checked like the first.
+                gone, item = await self._graph_probe(read_item)
+                if gone:
                     self.logger.info(f"File item {item_id} is gone at the source; removing it instead of reindexing")
                     return await self._remove_reindexed_record(record)
-                self.logger.warning(f"File item {item_id} could not be read at the source")
-                return None
+                if not item:
+                    self.logger.warning(f"File item {item_id} could not be read at the source")
+                    return None
 
             # Check if item is deleted
             if hasattr(item, 'deleted') and item.deleted is not None:
@@ -5199,14 +5232,13 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         if outcome is ScopeOutcome.KEEP:
             return None
         if outcome is ScopeOutcome.SKIP and within.applied:
-            places = _FOLDER_PLACES.set(within.places)
+            # The record alone, once nothing is stored under it, as the check before the reindex removes: what is
+            # stored under a folder may have moved elsewhere since, and the sync places it.
             try:
-                await self.remove_records_found_outside(within.folder_scope, [(record, place)])
+                await remove_contents_first(self.data_entities_processor, self.connector_id, [record], self.logger)
             except Exception as e:
                 error_class.log_failure(self.logger, "sharepoint.reindex_remove_failed", e, level=logging.WARNING,
                                         include_error_text=False, record_id=record.id)
-            finally:
-                _FOLDER_PLACES.reset(places)
         return NOT_REINDEXED
 
     async def _check_and_fetch_updated_page_record(
