@@ -11,6 +11,7 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import delete_config_or_raise
 from app.config.constants.arangodb import CollectionNames, Connectors, ProgressStatus
 from app.connectors.services import late_write_sweep, storage_release
 from app.connectors.services.connector_intents import ConnectorIntentStore
@@ -221,10 +222,11 @@ async def delete_org_global_keys(config_service: ConfigurationService, org_id: s
     org's collections and its pins in shared collections (``<collection>/<org>``). Org ids are unique tokens, so a
     collection whose name carries the id is the org's."""
     for directory in org_keyed_directories():
-        await config_service.delete_config(f"{directory}{org_id}")
+        # Checked: a delete the store failed raises, so the pass fails and is retried instead of answering done.
+        await delete_config_or_raise(config_service, f"{directory}{org_id}")
         # A listed key is deleted as listed: a store may list it under a namespace of its own.
         for key in await config_service.list_keys_in_directory(f"{directory}{org_id}/"):
-            await config_service.delete_config(key)
+            await delete_config_or_raise(config_service, key)
     base = f"{EPOCH_DIRECTORY}/"
     for key in await config_service.list_keys_in_directory(base):
         if key.startswith(base) and org_id in key[len(base):].split("/", 1)[0]:

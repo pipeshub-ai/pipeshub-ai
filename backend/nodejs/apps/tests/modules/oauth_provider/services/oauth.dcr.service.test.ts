@@ -6,7 +6,7 @@ import { OAuthDcrService } from '../../../../src/modules/oauth_provider/services
 import { OAuthGrantType } from '../../../../src/modules/oauth_provider/schema/oauth.app.schema'
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
-import { BadRequestError, ForbiddenError } from '../../../../src/libs/errors/http.errors'
+import { BadRequestError, ForbiddenError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors'
 import { setUserRepository } from '../../../../src/libs/repositories/user'
 import { setIdentityPort } from '../../../../src/libs/repositories/identity'
 import { createMockLogger, createSnakeCaseLogKeyGuard, MockLogger } from '../../../helpers/mock-logger'
@@ -130,7 +130,8 @@ describe('OAuthDcrService', () => {
     const error = await empty
       .register({ client_name: 'Cursor', redirect_uris: ['http://127.0.0.1/cb'], scope: 'user:read' })
       .catch((e: unknown) => e)
-    expect(error).to.be.instanceOf(BadRequestError)
+    // Not the client's metadata: the instance is not set up yet, so the client may retry (503).
+    expect(error).to.be.instanceOf(ServiceUnavailableError)
   })
 
   it('should register a public client without returning a secret', async () => {

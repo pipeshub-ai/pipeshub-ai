@@ -60,6 +60,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "remove_listed_authenticator_links": (PROJECTED, ""),
     "restore_external_memberships": (NO_PROJECTION, "clears a note on permission edges (keptExternal): kg holds no field of it"),
     "remove_sync_point": (NO_PROJECTION, _SYNC),
+    "relink_classified_departments": (NO_PROJECTION, _ENTITY),
     "stage_state_compare_and_set": (NO_PROJECTION, "stage states of the indexing pipeline"),
     "stash_external_memberships": (NO_PROJECTION, "notes on permission edges whom they kept (keptExternal): kg holds no field of it"),
     "stage_state_create": (NO_PROJECTION, "stage states of the indexing pipeline"),

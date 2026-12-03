@@ -5685,6 +5685,7 @@ describe('ConfigurationManager Controller', () => {
       )
       expect(next.calledOnce).to.be.true
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
       expect(kvs.compareAndSet.called).to.be.false
     })
 
@@ -5697,6 +5698,7 @@ describe('ConfigurationManager Controller', () => {
         next,
       )
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
     })
 
     it('rejects updating a bot to another bot\'s credentials', async () => {
@@ -5711,6 +5713,7 @@ describe('ConfigurationManager Controller', () => {
         next,
       )
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
     })
 
     it('allows updating a bot with its own unchanged credentials', async () => {

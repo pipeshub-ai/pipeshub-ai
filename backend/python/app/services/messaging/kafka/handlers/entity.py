@@ -62,6 +62,11 @@ from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
 )
+from app.services.graph_db.departments import (
+    ensure_org_departments,
+    link_org_departments,
+    seed_departments,
+)
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.paid_cache import access as paid_cache_access
@@ -299,39 +304,25 @@ class EntityEventService(BaseEventService):
                 created = await self.graph_provider.create_node_if_absent(
                     org_id, CollectionNames.ORGS.value, {k: v for k, v in org_data.items() if k != "id"}
                 )
-                if not created:
-                    return True  # it is there: the event, or what made it, did the rest
             else:
+                created = True
                 await self.graph_provider.batch_upsert_nodes(
                     [org_data], CollectionNames.ORGS.value
                 )
+            # Before the early return, so a bootstrap retried after a failure that followed the org's write still gets them.
+            try:
+                await seed_departments(self.graph_provider)
+                linked = await link_org_departments(self.graph_provider, payload["orgId"])
+            except Exception as e:
+                if not bootstrap:
+                    raise  # the event is delivered again
+                # A first request does not wait on departments: the orgCreated event and the start-up step write them.
+                error_class.log_failure(self.logger, "entity_event.step_failed", e, step="org_departments")
+                linked = 0
+            if not created:
+                return True  # it is there: the event, or what made it, did the rest
 
-            # raise_on_error: a failed read would otherwise create the org with no
-            # department links and acknowledge the event.
-            departments = await self.graph_provider.get_nodes_by_filters(
-                collection=CollectionNames.DEPARTMENTS.value,
-                filters={"orgId": None},
-                raise_on_error=True,
-            )
-
-            # Create relationships between org and departments
-            org_department_relations = []
-            for department in departments:
-                dept_id = department.get("id") or department.get("_key")
-                relation_data = {
-                    "from_id": payload["orgId"],
-                    "from_collection": CollectionNames.ORGS.value,
-                    "to_id": dept_id,
-                    "to_collection": CollectionNames.DEPARTMENTS.value,
-                    "createdAtTimestamp": get_epoch_timestamp_in_ms(),
-                }
-                org_department_relations.append(relation_data)
-
-            if org_department_relations:
-                await self.graph_provider.batch_create_edges(
-                    org_department_relations,
-                    CollectionNames.ORG_DEPARTMENT_RELATION.value,
-                )
+            if linked:
                 self.logger.info(
                     f"Successfully created organization: {payload['orgId']} and relationships with departments"
                 )
@@ -549,6 +540,14 @@ class EntityEventService(BaseEventService):
                 if org.get("registeredName"):
                     org_payload["registeredName"] = org["registeredName"]
                 await self._handle_org_created(org_payload, bootstrap=True)
+            else:
+                # A bootstrap or event that wrote the org and then failed left it without departments: the next first request repairs them
+                # (both writes are no-ops once they are there). A failure here does not stop the caller's user being written; the
+                # orgCreated event and the start-up step write them too.
+                try:
+                    await ensure_org_departments(self.graph_provider, org_id)
+                except Exception as e:
+                    error_class.log_failure(self.logger, "entity_event.step_failed", e, step="ensure_user_departments")
             user_payload = {"orgId": org_id, "userId": user_id, "email": user["email"], "fullName": user.get("fullName") or ""}
             if user.get("kind"):
                 user_payload["kind"] = user["kind"]
