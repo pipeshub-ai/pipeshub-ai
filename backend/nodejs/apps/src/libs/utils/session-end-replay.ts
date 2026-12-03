@@ -183,6 +183,11 @@ async function replayOrg(
   return true;
 }
 
+/** Whether the erase of a removed organisation has completed, read now from the organisation's own record. */
+export const erasedByNow = async (orgId: string): Promise<boolean> =>
+  (await getOrgEraseRepository()?.getProgress(orgId, 'deleted'))?.erasedAt !==
+  undefined;
+
 /** One pass over every organisation. Never throws: what failed shows as `complete: false`. */
 export async function replaySessionEnds(
   windowMs: number,
@@ -190,9 +195,7 @@ export async function replaySessionEnds(
     identity: getIdentityPort(),
     activities: getActivityRepository(),
     users: getUserRepository(),
-    erased: async (orgId) =>
-      (await getOrgEraseRepository()?.getProgress(orgId, 'deleted'))
-        ?.erasedAt !== undefined,
+    erased: erasedByNow,
   },
 ): Promise<ReplayResult> {
   const result: ReplayResult = { complete: false, orgs: 0, records: 0 };

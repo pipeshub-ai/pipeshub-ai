@@ -19,7 +19,9 @@ import {
   setSessionEndedReader,
   setSessionEndedWriter,
 } from '../../src/libs/utils/session-ended-marker';
-import { replaySessionEnds } from '../../src/libs/utils/session-end-replay';
+import { erasedByNow, replaySessionEnds } from '../../src/libs/utils/session-end-replay';
+import { setOrgEraseRepository } from '../../src/libs/repositories/org-erase';
+import { PgOrgEraseRepository } from '../../src/libs/repositories/org-erase/pg';
 import { ACTIVITY_SPEC, IdentityWorld, ORG_SPEC, USER_SPEC } from './pg-identity-harness';
 import { OrgLedger, PG_BINS, PgStack, haveStack, newId, startPgStack } from './pg-store-harness';
 
@@ -112,6 +114,43 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       expect((await deps.identity.orgsForSessionEnds(new Date(0))).map((r) => r.orgId)).to.not.include(org);
     });
 
+    it('an organisation erased after it was listed gets no organisation record, and an erased one never hides a live one', async () => {
+      setOrgEraseRepository(new PgOrgEraseRepository());
+      try {
+        const live = await world.newOrg();
+        const gone = await world.newOrg();
+        await activities.record({ userId: newId(), orgId: live, ipAddress: 'ip', activityType: 'LOGOUT' });
+        await inOrg(gone, () => orgs.softDelete(gone), await world.adminOf(gone));
+        const erase = (): Promise<unknown> =>
+          stack.admin((c) => c.query("UPDATE identity.orgs SET erase = jsonb_build_object('erasedAt', 1) WHERE org_id = $1", [gone]));
+        // listed as removed, then erased before its record is written
+        const racing = {
+          ...deps,
+          identity: {
+            orgsForSessionEnds: async (since: Date) => {
+              const listed = await deps.identity.orgsForSessionEnds(since);
+              expect(listed.map((r) => r.orgId)).to.include(gone);
+              await erase();
+              return listed;
+            },
+          },
+          erased: erasedByNow,
+        };
+        kv.clear();
+        const r = await replaySessionEnds(WINDOW, racing);
+        expect(r.complete).to.equal(true);
+        expect(keysOf(gone)).to.deep.equal([]);
+        expect(keysOf(live).length).to.equal(1);
+        // erased before the list: not listed, and the live organisation's record is written all the same
+        kv.clear();
+        await replaySessionEnds(WINDOW, { ...deps, erased: erasedByNow });
+        expect(keysOf(gone)).to.deep.equal([]);
+        expect(keysOf(live).length).to.equal(1);
+      } finally {
+        setOrgEraseRepository();
+      }
+    });
+
     it('the list of organisations returns ids, the removed flag and time only, for every live organisation', async () => {
       const live = await world.newOrg();
       const rows = await deps.identity.orgsForSessionEnds(new Date());
@@ -138,12 +177,18 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
 
     it('uses the index on removed members (the removed rows of one organisation, by change time)', async () => {
       const org = await world.newOrg();
+      // the read of one page, without its order and limit (the few removed rows are ordered afterwards), planned with a sequential scan off
       const plan = await stack.admin(async (c) => {
-        await c.query('SET LOCAL enable_seqscan = off').catch(() => undefined);
-        return c.query(
-          "EXPLAIN SELECT u.id, u.updated_at FROM identity.users u WHERE u.org_id = $1 AND u.is_deleted AND u.updated_at >= now() ORDER BY u.id LIMIT 10",
-          [org],
-        );
+        await c.query('BEGIN');
+        try {
+          await c.query('SET LOCAL enable_seqscan = off');
+          return await c.query(
+            'EXPLAIN SELECT u.id, u.updated_at FROM identity.users u WHERE u.org_id = $1 AND u.is_deleted AND u.updated_at >= now()',
+            [org],
+          );
+        } finally {
+          await c.query('ROLLBACK');
+        }
       });
       const text = plan.rows.map((r: Record<string, string>) => Object.values(r)[0]).join('\n');
       expect(text).to.contain('users_removed_by_time');

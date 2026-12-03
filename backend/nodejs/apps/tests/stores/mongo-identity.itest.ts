@@ -176,8 +176,20 @@ describe('Identity repositories against a real MongoDB', function () {
       .find({ orgId: org, isDeleted: false, activityType: { $in: ['LOGOUT'] }, createdAt: { $gte: new Date(0) }, userId: { $ne: null } })
       .sort({ userId: 1, createdAt: -1, _id: -1 })
       .explain('queryPlanner');
-    const text = JSON.stringify(plan);
-    expect(text).to.contain('org_session_ending_scan');
-    expect(text).to.not.contain('"stage":"SORT"');
+    // only the plan that was chosen counts: a rejected plan may well sort
+    const winning = (plan as { queryPlanner: { winningPlan: unknown } }).queryPlanner.winningPlan;
+    const stages: string[] = [];
+    const walk = (node: unknown): void => {
+      if (node === null || typeof node !== 'object') return;
+      const n = node as { stage?: string; indexName?: string; inputStage?: unknown; inputStages?: unknown[]; queryPlan?: unknown };
+      if (typeof n.stage === 'string') stages.push(n.stage);
+      if (typeof n.indexName === 'string') stages.push(`index:${n.indexName}`);
+      walk(n.inputStage);
+      walk(n.queryPlan);
+      for (const child of n.inputStages ?? []) walk(child);
+    };
+    walk(winning);
+    expect(stages).to.include('index:org_session_ending_scan');
+    expect(stages).to.not.include('SORT');
   });
 });
