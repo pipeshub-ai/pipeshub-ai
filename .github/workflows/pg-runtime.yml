@@ -30,6 +30,7 @@ on:
       - 'backend/python/tests/integration/pg_fault/**'
       - 'backend/python/app/services/graph_db/postgres/**'
       - 'backend/python/app/migrations/local_repo_browse_migration.py'
+      - 'backend/python/app/connectors/sources/local_folder/**'
       - 'backend/python/app/agents/agent_loop/skills/**'
       - 'backend/python/app/agent_loop_lib/modules/providers/skills/**'
       - 'backend/python/app/api/routes/skills.py'
@@ -55,6 +56,13 @@ on:
       - 'backend/python/app/services/graph_db/graph_db_provider_factory.py'
       - 'backend/python/app/models/permission.py'
       - 'backend/python/tests/integration/graph_db/postgres/**'
+      # The cleanup contract (tests/cleanup_contract) and the cleanup code it reaches outside services/graph_db and vector_db.
+      - 'backend/python/tests/cleanup_contract/**'
+      - 'backend/python/app/connectors/services/trash_purge.py'
+      - 'backend/python/app/connectors/services/ungranted_records.py'
+      - 'backend/python/app/connectors/core/sync/full_sync_delete.py'
+      - 'backend/python/app/services/janitor/**'
+      - 'backend/python/app/services/principal_lifecycle/**'
       - 'backend/python/tests/integration/graph_db/test_code_graph_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_accessible_containers_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_stage_states_it.py'
@@ -136,7 +144,7 @@ jobs:
         # scripts/test_pg_runtime_shards.py checks that every case runs exactly once; each shard checks its run against its own
         # collection, so no count is written here. The jobs are sized to about 25 min of the 45 min limit (shard 1: 30-40 of
         # 60); --durations in the graph step prints the per-test times to rebalance by.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
         include:
           # test_conformance_kh_pg.py alone is longer than a shard should be: its two slowest cases run on their own, and the
           # rest is split by the state of the copy
@@ -152,7 +160,11 @@ jobs:
             graph_k: not [not_current-adversarial] and not [current-adversarial] and not_current
           - shard: 6
             graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
-            graph_k: not [not_current-adversarial] and not [current-adversarial] and not not_current
+            graph_k: not [not_current-adversarial] and not [current-adversarial] and not not_current and not each_window_is_decided
+          # the window-classes case alone (14 min on 18, more on 17): with shard 3 or 6 it passed their 45 min limit
+          - shard: 9
+            graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
+            graph_k: not [not_current-adversarial] and not [current-adversarial] and not not_current and each_window_is_decided
           # test_kg_read.py stays in shard 5, behind most of the files that run before it in the whole folder: its plan gate
           # depends on the statistics they leave. From shard 5, by test: the corpus of test_kh_all_records_grants.py (4-5 min).
           - shard: 4

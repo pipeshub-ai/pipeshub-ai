@@ -67,6 +67,7 @@ describe('notification/service/notification.signed', () => {
     );
     // The consumer stores through insertNew, which skips a row its recipient already has.
     setNotificationRepository({
+      invalidPaths: () => [],
       insertNew: sinon.stub().callsFake(async (docs: Array<Record<string, unknown>>) => {
         for (const doc of docs) stored.push({ org: getCurrentOrgId(), doc: { ...doc, assignedTo: String(doc.assignedTo) } });
         return { inserted: docs.map((d, i) => ({ ...d, _id: `n${i}` })), duplicates: 0, refused: [] };

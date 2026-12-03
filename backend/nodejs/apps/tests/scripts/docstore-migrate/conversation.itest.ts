@@ -35,7 +35,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(stray.length, `${name} missing: ${stray.join(',')}`).to.equal(expected);
         expect(d.filter((x) => x.kind !== 'missing_in_pg'), name).to.deep.equal([]);
       }
-      expect(await count(stack, 'conversation.chat_messages')).to.equal(5);
+      expect(await count(stack, 'conversation.chat_messages')).to.equal(6); // the removed row goes as its marker
       expect(await count(stack, 'conversation.chat_session_members')).to.equal(2); // S1: two users (U2 once)
       expect(await count(stack, 'conversation.citations')).to.equal(2);
       expect(await copyAgainInserts(docs, mappings)).to.equal(0);

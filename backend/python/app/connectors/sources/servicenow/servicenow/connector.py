@@ -1155,6 +1155,8 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
     def _utc_now() -> str:
         return datetime.now(timezone.utc).strftime(ServiceNowDefaults.DATETIME_FORMAT)
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped an article or a knowledge base after an error did not see
         it, so it unlinks nothing."""

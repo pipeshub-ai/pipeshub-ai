@@ -68,6 +68,8 @@ export interface IProject {
   archivedBy?: string;
   isDeleted: boolean;
   deletedBy?: string;
+  /** When it was deleted (ms); absent on a project deleted before this was recorded. */
+  deletedAt?: number;
   lastActivityAt: number;
   metadata?: Map<string, unknown>;
   createdAt?: Date;

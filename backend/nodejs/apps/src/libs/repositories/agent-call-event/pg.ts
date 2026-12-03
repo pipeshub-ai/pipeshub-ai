@@ -128,4 +128,17 @@ export class PgAgentCallRepository implements AgentCallRepository {
       return rows.map(dto);
     });
   }
+
+  async deleteForUser(orgId: string, userId: string): Promise<number> {
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const id = oidOf(userId);
+      if (!id) return 0;
+      const { rowCount } = await k.query(
+        '/* pipeshub:oauth.agent_call_delete_for_user */ DELETE FROM oauth.agent_call_events WHERE org_id = $1 AND user_id = $2',
+        [k.orgId, id],
+      );
+      return rowCount ?? 0;
+    });
+  }
 }
