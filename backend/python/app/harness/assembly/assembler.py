@@ -1841,8 +1841,11 @@ def _sub_agent_spec(
             loop=ReActLoop(),
         )
     from app.agents.agent_loop.factory import session_tool_grant
+    from app.harness.assembly.deep import without_coordinator_memory_tools
 
-    names = [n for n in spec.tool_names if TAG_UI_ONLY not in registry.tags_for_name(n)]
+    names = without_coordinator_memory_tools(
+        [n for n in spec.tool_names if TAG_UI_ONLY not in registry.tags_for_name(n)]
+    )
     # The child's session list is fixed at its first request (R4): what the loop granted it mid-run is in it now.
     names = session_tool_grant(names, env.context, registry) if names else names
     return spec.model_copy(update={"tool_names": names, "max_turns": claim.spec.budgets.max_turns}), domain

@@ -603,6 +603,7 @@ TRASH_STATE_FIELDS = (
     "deletedByUserId",
     "purgeAttempts",
     "purgeLastError",
+    "purgeLastFailedAt",
     "trashedExternalRecordId",
 )
 
@@ -711,6 +712,7 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "deleteBatchId",
     "purgeAttempts",
     "purgeLastError",
+    "purgeLastFailedAt",
     "trashedExternalRecordId",
     "rateLimitedSince",
     "deferredUntilMs",

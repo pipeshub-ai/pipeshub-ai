@@ -33,7 +33,6 @@ KEPT_BY_CALLER = {
 
 # Writers that cannot change a stamp's inputs, and why.
 UNTOUCHED = {
-    "_delete_unlinked_taxonomy_nodes": "taxonomy nodes",
     "_move_stub_edges_query": "a user stub's edges, to the user that replaces it",
     "_record_group_link_cypher": "the builder of link_record_to_group, whose statement keeps the tree state",
     "_replace_edges_to_cypher": "the builder of replace_edges_to, which refuses hierarchy and inherit edges",
@@ -55,6 +54,7 @@ UNTOUCHED = {
     "create_organization_if_absent": "Organization nodes",
     "create_taxonomy_node_if_absent": "taxonomy nodes",
     "delete_node_if_match": "deletes a node: its edges and their index entries go with it",
+    "delete_nodes_if": "deletes nodes: their edges and their index entries go with them",
     "delete_records_recursive": "deletes records and sets a survivor's external parent id",
     "ensure_app_membership": "a principal's edge to an App",
     "ensure_taxonomy_hierarchy_edge": "taxonomy edges",

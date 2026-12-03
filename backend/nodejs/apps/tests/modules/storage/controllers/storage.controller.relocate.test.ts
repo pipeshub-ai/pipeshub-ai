@@ -17,6 +17,7 @@ type Filter = Record<string, any>
 const matchValue = (value: any, want: any): boolean => {
   if (want !== null && typeof want === 'object' && !(want instanceof mongoose.Types.ObjectId)) {
     if ('$in' in want) return want.$in.map(String).includes(String(value))
+    if ('$ne' in want) return String(value) !== String(want.$ne)
     if ('$elemMatch' in want) {
       return (value ?? []).some((el: Row) => matches(el, want.$elemMatch))
     }
@@ -378,6 +379,62 @@ describe('StorageController shared-content handover', () => {
       expect(first.virtualRecordIds).to.have.length(2)
       expect(first.next).to.be.a('string')
       expect([...first.virtualRecordIds, ...second.virtualRecordIds].sort()).to.deep.equal(['v1', 'v2', 'v3'])
+      expect(second.next).to.equal(null)
+    })
+  })
+
+  describe('listConnectorDocuments', () => {
+    const list = async (connectorId: string, q: Row = {}, org = orgId) => {
+      const res = makeRes()
+      const next = sinon.stub()
+      await controller.listConnectorDocuments(request({ params: { connectorId }, query: q }, org), res, next)
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false
+      return res.body
+    }
+    const pushFolder = (kb: string, org = orgId) => `${base(org)}/PipesHub/KnowledgeBase/push/${kb}`
+    const pushTags = (kb: string, key: string) => [
+      { key: 'connectorId', value: kb },
+      { key: 'pushRecordKey', value: key },
+      { key: 'compression', value: { algorithm: 'zstd' } },
+    ]
+
+    it("lists the live documents in the connector's folder with their string tags and creation time", async () => {
+      const mine = doc({ documentName: 'k1', documentPath: pushFolder('kb-1'), customMetadata: pushTags('kb-1', 'k1'), createdAt: 1000 })
+      doc({ documentName: 'k2', documentPath: pushFolder('kb-1'), customMetadata: pushTags('kb-1', 'k2'), isDeleted: true })
+      doc({ documentName: 'k3', documentPath: pushFolder('kb-2'), customMetadata: pushTags('kb-2', 'k3') })
+      doc({ documentName: 'k4', documentPath: pushFolder('kb-1'), customMetadata: pushTags('kb-other', 'k4') })
+      doc({ documentName: 'k5', documentPath: `${base()}/elsewhere`, customMetadata: pushTags('kb-1', 'k5') })
+      doc({ orgId: otherOrg, documentName: 'k6', documentPath: pushFolder('kb-1', otherOrg), customMetadata: pushTags('kb-1', 'k6') })
+
+      const body = await list('kb-1', { path: 'PipesHub/KnowledgeBase/push/kb-1' })
+
+      expect(body).to.deep.equal({
+        documents: [
+          {
+            documentId: String(mine._id),
+            documentName: 'k1',
+            documentPath: pushFolder('kb-1'),
+            createdAt: 1000,
+            tags: { connectorId: 'kb-1', pushRecordKey: 'k1' },
+          },
+        ],
+        next: null,
+      })
+    })
+
+    it('without a folder lists everything the connector owns, and pages by document id', async () => {
+      for (const key of ['k1', 'k2', 'k3']) {
+        doc({ documentName: key, documentPath: pushFolder('kb-1'), customMetadata: pushTags('kb-1', key) })
+      }
+      doc({ documentName: 'k4', documentPath: `${base()}/elsewhere`, customMetadata: pushTags('kb-1', 'k4') })
+
+      const first = await list('kb-1', { limit: 3 })
+      const second = await list('kb-1', { limit: 3, after: first.next })
+
+      expect(first.documents).to.have.length(3)
+      expect(first.next).to.equal(first.documents[2].documentId)
+      const names = [...first.documents, ...second.documents].map((d: Row) => d.documentName).sort()
+      expect(names).to.deep.equal(['k1', 'k2', 'k3', 'k4'])
       expect(second.next).to.equal(null)
     })
   })

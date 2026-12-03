@@ -385,7 +385,7 @@ export class ScheduledJobsBackfillMigration {
       for (const item of items) {
         if (item.unreadable) continue; // still owed; never read as "sync is off"
         try {
-          if (item.missing) {
+          if (item.missing || item.deleting) {
             await this.scheduler.removeJobsForConnector(
               item.connectorId,
               orgOf.get(item.connectorId) ?? item.orgId,

@@ -4,10 +4,11 @@
  * read the organisation the request is running as. An address is unique inside the organisation, removed accounts included.
  * The last-admin rule is serialised by locking the organisation row (`lockOrgAdminChanges`).
  */
+import { markMembershipsEnded } from '../../utils/session-ended-marker';
 import {
-  SERVICE_ACCOUNT_ADMIN_ROLE_MESSAGE,
   assertReservedEmailDomainBelongsToServiceAccount,
   assertServiceAccountRole,
+  serviceAccountAdminRoleError,
 } from '../../../modules/user_management/constants/service-account.constants';
 import { stripNul } from '../strip-nul';
 import { ValidationError } from '../../errors/validation.error';
@@ -32,6 +33,7 @@ import type {
   UserAccountState,
   UserAuthSnapshot,
   UserDto,
+  UserPurgeState,
   UserFields,
   UserRepository,
   UserRole,
@@ -62,13 +64,15 @@ interface UserRow {
   address: Record<string, unknown> | null;
   is_deleted: boolean;
   deleted_by: string | null;
+  deleted_at: Date | null;
+  purge: UserPurgeState | null;
   version: number;
   created_at: Date;
   updated_at: Date;
 }
 
 const COLS = `u.id, u.org_id, u.slug, u.full_name, u.first_name, u.last_name, u.middle_name, u.email, u.mobile, u.has_logged_in, u.designation, u.kind,
-  u.description, u.is_disabled, u.restore_op_id, u.role, u.address, u.is_deleted, u.deleted_by, u.version, u.created_at, u.updated_at`;
+  u.description, u.is_disabled, u.restore_op_id, u.role, u.address, u.is_deleted, u.deleted_by, u.deleted_at, u.purge, u.version, u.created_at, u.updated_at`;
 
 function dto(r: UserRow): UserDto {
   const o: Record<string, unknown> = {
@@ -95,6 +99,8 @@ function dto(r: UserRow): UserDto {
   if (r.restore_op_id !== null) o.restoreOpId = r.restore_op_id;
   if (r.address !== null) o.address = r.address;
   if (r.deleted_by !== null) o.deletedBy = r.deleted_by;
+  if (r.deleted_at) o.deletedAt = r.deleted_at;
+  if (r.purge) o.purge = r.purge;
   return o as unknown as UserDto;
 }
 
@@ -486,6 +492,16 @@ export class PgUserRepository implements UserRepository, Importable {
     ).map(dto);
   }
 
+  async listIdsInOrg(orgId: string): Promise<string[]> {
+    return (
+      await this.rowsOf(
+        '/* pipeshub:identity.user_list_ids_in_org */ SELECT @{COLS} FROM identity.users u WHERE u.org_id = $1 ORDER BY u.id',
+        orgId,
+        [],
+      )
+    ).map((r) => dto(r)._id);
+  }
+
   async listSummariesByIds(
     orgId: string,
     ids: string[],
@@ -846,7 +862,7 @@ export class PgUserRepository implements UserRepository, Importable {
   ): Promise<UserDto | null> {
     const oid = oidOf(id);
     if (oid === undefined) return null;
-    return inUnit(tx, { write: true }, async (k) => {
+    const updated = await inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const cur = await k.query<UserRow>(
         `/* pipeshub:identity.user_lock_live */ SELECT ${COLS} FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND NOT u.is_deleted FOR UPDATE`,
@@ -870,20 +886,38 @@ export class PgUserRepository implements UserRepository, Importable {
         `/* pipeshub:identity.user_update */ UPDATE identity.users u SET ${sets.join(', ')}, updated_at = $${String(cols.length + 3)} WHERE u.org_id = $1 AND u.id = $2::text RETURNING ${COLS}`,
         [k.orgId, oid, ...cols.map(([, , v]) => v), new Date()],
       );
-      return rows[0] ? dto(rows[0]) : null;
+      const row = rows[0] ? dto(rows[0]) : null;
+      if (row && fields.isDeleted === true) {
+        k.afterCommit(() => markMembershipsEnded([{ orgId, userId: row._id }]));
+      }
+      return row;
     });
+    return updated;
   }
 
   async markDeleted(
     orgId: string,
     id: string,
-    extra?: { signedOut?: boolean; deletedBy?: string; onlyMember?: boolean },
+    extra?: {
+      signedOut?: boolean;
+      deletedBy?: string;
+      onlyMember?: boolean;
+      onlyLive?: boolean;
+      heirUserId?: string | null;
+      handedOverProjects?: string[];
+      deleteData?: boolean;
+    },
   ): Promise<UserDto | null> {
     const oid = oidOf(id);
     if (oid === undefined) return null;
-    return inUnit(undefined, { write: true }, async (k) => {
+    const removed = await inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
-      const sets = ['is_deleted = true', 'updated_at = $3'];
+      // Only the removal of a live account starts the grace window and stores the heir (the right side reads the old row).
+      const sets = [
+        'is_deleted = true',
+        'updated_at = $3',
+        'deleted_at = CASE WHEN u.is_deleted THEN u.deleted_at ELSE $3 END',
+      ];
       const values: unknown[] = [k.orgId, oid, new Date()];
       if (extra?.signedOut) sets.push('has_logged_in = false');
       if (extra && 'deletedBy' in extra) {
@@ -894,12 +928,35 @@ export class PgUserRepository implements UserRepository, Importable {
         );
         sets.push(`deleted_by = $${String(values.length)}`);
       }
+      if (extra && 'heirUserId' in extra) {
+        values.push(
+          JSON.stringify({
+            ...(extra.heirUserId
+              ? {
+                  heirUserId: oidOf(extra.heirUserId) ?? null,
+                  ...(extra.handedOverProjects?.length
+                    ? { handedOverProjects: extra.handedOverProjects }
+                    : {}),
+                }
+              : {}),
+            ...(extra.deleteData ? { deleteData: true } : {}),
+          }),
+        );
+        sets.push(
+          `purge = CASE WHEN u.is_deleted THEN u.purge ELSE $${String(values.length)}::jsonb END`,
+        );
+      }
       const { rows } = await k.query<UserRow>(
-        `/* pipeshub:identity.user_mark_deleted */ UPDATE identity.users u SET ${sets.join(', ')} WHERE u.org_id = $1 AND u.id = $2::text${extra?.onlyMember ? " AND u.role <> 'admin'" : ''} RETURNING ${COLS}`,
+        `/* pipeshub:identity.user_mark_deleted */ UPDATE identity.users u SET ${sets.join(', ')} WHERE u.org_id = $1 AND u.id = $2::text${extra?.onlyMember ? " AND u.role <> 'admin'" : ''}${extra?.onlyLive ? ' AND NOT u.is_deleted' : ''} RETURNING ${COLS}`,
         values,
       );
-      return rows[0] ? dto(rows[0]) : null;
+      const row = rows[0] ? dto(rows[0]) : null;
+      // The person's sessions end with the membership, in the Python services too (once this commits).
+      if (row)
+        k.afterCommit(() => markMembershipsEnded([{ orgId, userId: row._id }]));
+      return row;
     });
+    return removed;
   }
 
   async restoreByEmails(
@@ -912,7 +969,7 @@ export class PgUserRepository implements UserRepository, Importable {
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       await k.query(
-        "/* pipeshub:identity.user_restore */ UPDATE identity.users u SET is_deleted = false, role = 'member', updated_at = $3 WHERE u.org_id = $1 AND u.email = ANY($2::text[]) AND u.is_deleted",
+        "/* pipeshub:identity.user_restore */ UPDATE identity.users u SET is_deleted = false, role = 'member', deleted_at = NULL, purge = NULL, updated_at = $3 WHERE u.org_id = $1 AND u.email = ANY($2::text[]) AND u.is_deleted AND u.purge->'requestedAt' IS NULL",
         [k.orgId, list, new Date()],
       );
       const { rows } = await k.query<UserRow>(
@@ -920,6 +977,83 @@ export class PgUserRepository implements UserRepository, Importable {
         [k.orgId, list],
       );
       return rows.map(dto);
+    });
+  }
+
+  async stampDeletedAt(
+    orgId: string,
+    at: Date,
+    limit: number,
+  ): Promise<number> {
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        `/* pipeshub:identity.user_stamp_deleted_at */ UPDATE identity.users u SET deleted_at = $2
+          WHERE u.org_id = $1 AND u.id IN (SELECT x.id FROM identity.users x WHERE x.org_id = $1 AND x.is_deleted AND x.deleted_at IS NULL ORDER BY x.id LIMIT $3)`,
+        [k.orgId, at, limit],
+      );
+      return rowCount ?? 0;
+    });
+  }
+
+  async listPurgeDue(
+    orgId: string,
+    cutoff: Date,
+    limit: number,
+    after?: { deletedAt: Date; id: string },
+  ): Promise<UserDto[]> {
+    return (
+      await this.rowsOf(
+        '/* pipeshub:identity.user_list_purge_due */ SELECT @{COLS} FROM identity.users u WHERE u.org_id = $1 AND u.is_deleted AND u.deleted_at <= $2 AND ($4::timestamptz IS NULL OR u.deleted_at > $4::timestamptz OR (u.deleted_at = $4::timestamptz AND u.id > $5::text)) ORDER BY u.deleted_at, u.id LIMIT $3',
+        orgId,
+        [
+          cutoff,
+          limit,
+          after?.deletedAt ?? null,
+          after ? (oidOf(after.id) ?? after.id) : null,
+        ],
+      )
+    ).map(dto);
+  }
+
+  async setPurgeState(
+    orgId: string,
+    id: string,
+    deletedAt: Date,
+    purge: UserPurgeState | null,
+  ): Promise<boolean> {
+    const oid = oidOf(id);
+    if (oid === undefined) return false;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        '/* pipeshub:identity.user_set_purge */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3',
+        [
+          k.orgId,
+          oid,
+          deletedAt,
+          purge ? JSON.stringify(stripNul(purge, 'user', 'purge')) : null,
+        ],
+      );
+      return (rowCount ?? 0) > 0;
+    });
+  }
+
+  /** Its credential row goes with it (the foreign key cascades). */
+  async hardDeleteIfStillDeleted(
+    orgId: string,
+    id: string,
+    deletedAt: Date,
+  ): Promise<boolean> {
+    const oid = oidOf(id);
+    if (oid === undefined) return false;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        '/* pipeshub:identity.user_hard_delete_if_still_deleted */ DELETE FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3',
+        [k.orgId, oid, deletedAt],
+      );
+      return (rowCount ?? 0) > 0;
     });
   }
 
@@ -932,8 +1066,7 @@ export class PgUserRepository implements UserRepository, Importable {
         "/* pipeshub:identity.user_promote_check */ SELECT 1 FROM identity.users u WHERE u.org_id = $1 AND u.id = ANY($2::text[]) AND u.kind = 'service' AND NOT u.is_deleted LIMIT 1",
         [k.orgId, list],
       );
-      if (service.rows.length > 0)
-        throw new Error(SERVICE_ACCOUNT_ADMIN_ROLE_MESSAGE);
+      if (service.rows.length > 0) throw serviceAccountAdminRoleError();
       await k.query(
         "/* pipeshub:identity.user_promote */ UPDATE identity.users u SET role = 'admin', updated_at = $3 WHERE u.org_id = $1 AND u.id = ANY($2::text[]) AND NOT u.is_deleted",
         [k.orgId, list, new Date()],
@@ -951,8 +1084,7 @@ export class PgUserRepository implements UserRepository, Importable {
           "/* pipeshub:identity.user_role_check */ SELECT 1 FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND u.kind = 'service'",
           [k.orgId, oid],
         );
-        if (service.rows.length > 0)
-          throw new Error(SERVICE_ACCOUNT_ADMIN_ROLE_MESSAGE);
+        if (service.rows.length > 0) throw serviceAccountAdminRoleError();
       }
       await k.query(
         '/* pipeshub:identity.user_set_role */ UPDATE identity.users u SET role = $3, updated_at = $4 WHERE u.org_id = $1 AND u.id = $2::text AND NOT u.is_deleted',
@@ -1134,8 +1266,8 @@ export class PgUserRepository implements UserRepository, Importable {
       assertServiceAccountRole('service', input.role);
       const { rows } = await k.query<UserRow>(
         `/* pipeshub:identity.service_restore */ UPDATE identity.users u SET full_name = $3, role = $4, is_disabled = true, is_deleted = false, restore_op_id = $5,
-            description = $6, deleted_by = NULL, updated_at = $7
-          WHERE u.org_id = $1 AND u.id = $2::text AND u.kind = 'service' AND u.is_deleted RETURNING ${COLS}`,
+            description = $6, deleted_by = NULL, deleted_at = NULL, purge = NULL, updated_at = $7
+          WHERE u.org_id = $1 AND u.id = $2::text AND u.kind = 'service' AND u.is_deleted AND u.purge->'requestedAt' IS NULL RETURNING ${COLS}`,
         [
           k.orgId,
           oid,

@@ -118,6 +118,10 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
         Rule.ALL,
         "per-user sync drops grants a user lost and deletes records nobody holds; a trashed record's grant goes too",
     ),
+    "get_records_without_grants": (
+        Rule.ALL, "a record nobody can read goes whether or not it is in the trash; the delete then follows the trash flag",
+    ),
+    "get_unseen_records_to_keep": (Rule.ALL, "reports trashed records on purpose, so a full sync never deletes them"),
     "get_file_record_by_id": (Rule.ALL, _BY_KEY),
     "get_record_by_path": (Rule.ALL, _SYNC_LOOKUP),
     "get_records_by_file_path": (

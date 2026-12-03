@@ -45,10 +45,7 @@ export function getUserAccountServerReason(err: unknown): string | undefined {
  * they read as a sentence, a plain sentence for a network failure or timeout,
  * else `fallback`. Never axios's "Request failed with status code 500".
  */
-export function getUserAccountApiErrorMessage(
-  err: unknown,
-  fallback = 'Something went wrong. Please try again.',
-): string {
+export function getUserAccountApiErrorMessage(err: unknown, fallback: string): string {
   return getUserFacingErrorMessage(err, fallback).replace(BLOCKED_UNTIL_MARKER, '').trim() || fallback;
 }
 

@@ -28,6 +28,8 @@ import {
 } from '../../../libs/utils/image.utils';
 import { Response, NextFunction } from 'express';
 import { refuseIfDraining } from '../../../libs/repositories/drain';
+import { createScheduleStore } from '../../../libs/repositories/agent-harness/schedules';
+import { detachAgentFromSlackBots } from '../../configuration_manager/controller/cm_controller';
 import {
   getConversationRepository,
   type ConversationRepository,
@@ -172,6 +174,7 @@ import type { RunFeedbackService } from '../../agent-harness/application/run-fee
 import type { AgentDataEraser } from '../../agent-harness/ports/agent-erasures';
 import type { AgentErasureQueue } from '../../agent-harness/ports/agent-erasures';
 import { AGENT_DELETE_CONFIRM_AFTER_MS } from '../../agent-harness/domain/session-erasure';
+import { revokeDeletedConversationAccess } from '../lifecycle/access-revocation';
 import { principalRefFor } from '../../agent-harness/domain/run-spec';
 import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
 import {
@@ -1949,7 +1952,7 @@ const deleteConversation = async (
         { session: session || undefined },
       ).lean();
       const citationIds = sessionMessages
-        .filter((msg) => msg.citations && msg.citations.length)
+        .filter((msg) => msg.citations?.length)
         .flatMap((msg) =>
           msg.citations?.map(
             (citation: IMessageCitation) => citation.citationId,
@@ -1995,6 +1998,10 @@ const deleteConversation = async (
       requestId,
     );
     await discardCompareBranches(orgId, conversationId);
+    await revokeDeletedConversationAccess(
+      appConfig,
+      result.updatedConversation,
+    );
 
     const response = {
       id: conversationId,
@@ -3345,6 +3352,7 @@ async function regenerateAnswersInternal(
 
     if (!stream) {
       if (upstreamAbort.isAborted()) return;
+      // eslint-disable-next-line no-restricted-syntax -- our fault, not the caller's: answered as the 500 sentence
       throw new Error('Failed to get stream from AI service');
     }
     runStarted = true;
@@ -6452,6 +6460,29 @@ export const deleteAgent =
       }
       const agent = aiResponse.data;
       conversationExtensions().agents.changed(callerIdentityOf(req), agentKey);
+      // Every member's chats go with the agent; the agent purge task repeats this before it removes the agent for good.
+      if (agentKey) {
+        try {
+          const chats = await convRepo().softDeleteByAgent(
+            orgId,
+            agentKey,
+            userId,
+          );
+          logger.info('agent.chats_deleted', {
+            requestId,
+            orgId,
+            agentKey,
+            chats,
+          });
+        } catch (error) {
+          logger.warn('agent.chats_delete_failed', {
+            requestId,
+            orgId,
+            agentKey,
+            errorType: error instanceof Error ? error.name : typeof error,
+          });
+        }
+      }
       // After the delete: only the query service decides who may delete an agent (C-14 AGENT_DATA_STORES).
       try {
         const erased = agentKey
@@ -6497,6 +6528,62 @@ export const deleteAgent =
       next(backendError);
     }
   };
+
+/** The agent purge, before it removes a deleted agent for good: every chat of that agent in the token's org. */
+export const deleteAgentChatsInternal =
+  (keyValueStoreService?: KeyValueStoreService) =>
+  async (
+    req: AuthenticatedServiceRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const orgId = req.tokenPayload?.orgId as string | undefined;
+      const agentKey = req.params.agentKey;
+      if (!orgId) throw new BadRequestError('Organization ID is required');
+      if (!agentKey) throw new BadRequestError('Agent key is required');
+      const deleted = await convRepo().softDeleteByAgent(orgId, agentKey, null);
+      // Only the agent purge calls this: the schedules the delete disabled go with the agent.
+      const schedules = await createScheduleStore().purgeAgent(orgId, agentKey);
+      let slackBots = 0;
+      try {
+        if (keyValueStoreService)
+          slackBots = await detachAgentFromSlackBots(
+            keyValueStoreService,
+            agentKey,
+          );
+      } catch (error) {
+        // Unreadable bot settings must not keep the agent forever; a bot still naming it finds no agent.
+        logger.warn('agent.slack_bots_detach_failed', {
+          orgId,
+          agentKey,
+          errorType: error instanceof Error ? error.name : typeof error,
+        });
+      }
+      res.status(HTTP_STATUS.OK).json({ deleted, schedules, slackBots });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+/** The artifact sweep: which of the named conversations of the token's org exist, deleted ones included. */
+export const conversationsExistInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { ids } = req.body as { ids: string[] };
+    const states = await convRepo().sessionDeletionStates(orgId, ids);
+    res
+      .status(HTTP_STATUS.OK)
+      .json({ existing: states.map((s) => s.sessionId) });
+  } catch (error) {
+    next(error);
+  }
+};
 
 export const streamAgentConversation = (
   appConfig: AppConfig,
@@ -7054,6 +7141,7 @@ const deleteAgentConversationOf = async (
         req,
         conversationGrantOf(req),
       );
+      await revokeDeletedConversationAccess(appConfig, conversation);
     }
 
     res.status(200).json({
