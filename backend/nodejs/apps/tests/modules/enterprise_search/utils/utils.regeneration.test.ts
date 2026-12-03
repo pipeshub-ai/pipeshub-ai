@@ -28,6 +28,7 @@ import { CONVERSATION_STATUS } from '../../../../src/modules/enterprise_search/c
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
+import type { Tx } from '../../../../src/libs/repositories/uow'
 import { MongoTx } from '../../../../src/libs/repositories/mongo'
 import type {
   IAIModel,

@@ -546,12 +546,7 @@ export async function copySessionUpToMessage(
     await appendMessages(
       forkId,
       orgId,
-      await withCopiedCitations(
-        copied,
-        orgId,
-        unit,
-        repo,
-      ),
+      await withCopiedCitations(copied, orgId, unit, repo),
       unit,
     );
     messageCount += rows.length;
