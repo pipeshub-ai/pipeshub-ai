@@ -4,12 +4,13 @@ import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Flex, Text, TextField, Button, Spinner, Select, AlertDialog, Box } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { useAuthStore } from '@/config';
+import { useAuthStore, GuestGuard } from '@/config';
 import { isValidEmail, validatePassword } from '@/lib/utils/validators';
 import { toast } from '@/lib/store/toast-store';
-import { GuestGuard } from '@/app/components/ui/guest-guard';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { getOrgExists } from '@/lib/api/org-exists-public';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { apiErrorStatus } from '@/lib/api/caught-api-error';
 import { fetchAndSetCurrentUser } from '@/lib/auth/hydrate-user';
 import { useAuthWideLayout } from '@/lib/hooks/use-breakpoint';
 import { useLanguageStore, type Language } from '@/lib/store/language-store';
@@ -122,22 +123,14 @@ export default function SignUpPage() {
         registeredName: registeredName.trim(),
       });
     } catch (err: unknown) {
-      type HttpErr = {
-        response?: { data?: { error?: { message?: string }; message?: string }; status?: number };
-        message?: string;
-      };
-      const error = err as HttpErr;
-      const msg =
-        error?.response?.data?.error?.message ??
-        error?.response?.data?.message ??
-        error?.message ??
-        t('auth.signUp.failToast');
+      const msg = getUserFacingErrorMessage(err, t('auth.signUp.failToast'));
 
       toast.dismiss(toastId);
       toast.error(msg);
 
+      // 409 is the conflict status; the English check is the fallback for a duplicate refused with another one.
       if (
-        error?.response?.status === 409 ||
+        apiErrorStatus(err) === 409 ||
         msg.toLowerCase().includes('already exists') ||
         msg.toLowerCase().includes('already registered')
       ) {
@@ -151,7 +144,7 @@ export default function SignUpPage() {
     try {
       await AuthApi.initAuth();
       const session = await AuthApi.signInWithPassword(email.trim(), password);
-      if (!session.accessToken || !session.refreshToken) {
+      if (!session.accessToken) {
         throw new Error('Sign-in returned no session');
       }
       setTokens(session.accessToken, session.refreshToken);

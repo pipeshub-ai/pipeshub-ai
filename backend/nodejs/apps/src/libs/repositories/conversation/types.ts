@@ -74,6 +74,9 @@ export interface ChatSessionDto {
   compactedAtTimestamp?: number;
   projectId?: string;
   projectVisibility?: 'private' | 'project';
+  /** Compare models: present only on a hidden branch, the id of the chat it branched from. */
+  compareOf?: string;
+  compareFromMessageId?: string;
   createdAt?: Date;
   updatedAt?: Date;
   __v?: number;
@@ -100,6 +103,11 @@ export interface NewSession {
   conversationSource?: 'agent_chat';
   projectId?: string;
   projectVisibility?: 'private' | 'project';
+  compareOf?: string;
+  compareFromMessageId?: string;
+  /** The agent harness's executor pin and import ledger, for a session it creates (a durable chat, a fork). */
+  harnessVersion?: HarnessVersionDto;
+  harnessLedger?: HarnessLedgerDto;
 }
 
 export interface MessageCitationDto {
@@ -133,13 +141,179 @@ export interface MessageDto {
   tools?: IToolCallItem[];
   reasoning?: IReasoningTurn[];
   parts?: IMessagePart[];
+  /** The version of the stored content (an answer or error row); its label is never returned. */
+  labelVer?: string;
   createdAt?: Date;
   updatedAt?: Date;
+  /** The agent harness's fields (WP109-FU-2); `label` only when read `withLabels`. */
+  senderId?: string;
+  foreignTurn?: boolean;
+  copied?: boolean;
+  runId?: string;
+  errorCode?: string;
+  errorServers?: string[];
+  errorStop?: IMessage['errorStop'];
+  truncatedBy?: IMessage['truncatedBy'];
+  budgetScope?: IMessage['budgetScope'];
+  runOutcome?: IMessage['runOutcome'];
+  notFound?: IMessage['notFound'];
+  limits?: IMessage['limits'];
+  command?: IMessage['command'];
+  earlierResults?: IMessage['earlierResults'];
+  label?: IMessage['label'];
 }
+
+/** The first question or note of a session, removed or not: what a title made from the session's first message came from. */
+export interface OpeningMessageDto {
+  content: string;
+  appliedFilters?: IAppliedFilters;
+}
+
+/**
+ * A message with what the reader check reads of it, its label and archive included. Read by the reader
+ * check only; nothing built from it is returned to a client.
+ */
+export interface MessageLabelRow {
+  _id: string;
+  sessionId: string;
+  orgId: string;
+  /** Its place in its chat: where its turn is read from when an answer from before labels is checked. */
+  seq?: number;
+  messageType: string;
+  content: string;
+  parts?: unknown[];
+  labelVer?: string;
+  provenance?: unknown;
+  labelHistory?: unknown[];
+  requestedBy?: string;
+  authorUserId?: string;
+  runId?: string;
+  respondingAgentKey?: string;
+  sharedFrom?: unknown;
+  /** A shared copy taken out of its chat: what it was made from, and the copy that took its place. */
+  removedFrom?: unknown;
+  again?: unknown;
+  consent?: unknown;
+  consentTo?: unknown;
+  createdAt?: Date;
+  removedAt?: Date;
+  /** A question that answers a card: the card it was bound to when it was sent. A store that binds none leaves it out. */
+  answersCard?: string;
+  /** The agents the row is kept to the users of (`IMessage.agentUsersOnly`). A store that keeps none leaves it out. */
+  agentUsersOnly?: string[];
+}
+
+/**
+ * The reader check's closure of one answer version, as stored (`StoredClosure` in `privacy/closure.ts`): keyed
+ * `rowId@ver`, of one org, never returned to a client. Every field is named: a store that left one out would keep
+ * closures no read can take.
+ */
+export interface AnswerClosureDoc {
+  _id: string;
+  orgId: string;
+  sessionId?: string;
+  rowId: string;
+  ver: string;
+  rev: number;
+  self: unknown;
+  add: unknown;
+  chain: unknown;
+  folded: unknown;
+  size: number;
+  spans: unknown;
+  pub: unknown;
+  shares: unknown;
+  digest: string;
+  at: Date;
+}
+
+/** A message that carries a share, on its current version (`consent`) or an archived one (`labelHistory[].consent`). */
+export interface ShareMarkRow {
+  _id: string;
+  sessionId: string;
+  labelVer?: string;
+  consent?: unknown;
+  labelHistory?: Array<{ ver?: unknown; consent?: unknown }>;
+}
+
+/** The most question ids one `findAnswers` call takes; a caller with more sends them in batches. */
+export const MAX_ANSWER_LOOKUP = 100;
 
 /** A message as the store returns it. */
 export interface MessageRow {
   dto: MessageDto;
+}
+
+/** An answer (or failed answer) row of one chat, as the answer-share writes address it. */
+export interface AnswerRowRef {
+  orgId: string;
+  sessionId: string;
+  messageId: string;
+}
+
+/** A member's ask to see one version of an answer. */
+export interface ShareRequestDto {
+  by: string;
+  at: Date;
+  /** The answer's `labelVer` asked about. */
+  ver: string;
+  state: 'open' | 'shared' | 'dismissed' | 'void';
+  /** The asking member's membership when they asked: a removal and re-add voids the ask. */
+  memberSince?: string;
+}
+
+/** How an ask is closed in place: answered by a share is `setAnswerConsent`'s. `void`: its sender is no longer that member. */
+export type ClosedShareRequestState = 'dismissed' | 'void';
+
+/** The asker's consent to show one version of an answer to more people than can open what it used. */
+export interface AnswerConsentDto {
+  by: string;
+  at: Date;
+  ver: string;
+  scope: 'everyone' | 'people';
+  how?: 'earlier';
+  /** Agents the share stays with (`AnswerConsent.agents`). */
+  agents?: string[];
+  /** The earlier shares it counts on (`AnswerConsent.on`). */
+  on?: Array<{ row: string; ver: string }>;
+}
+
+/** One person a share with people covers, in the membership they had when it was made. */
+export interface AnswerConsentEntryDto {
+  userId: string;
+  memberSince: string;
+}
+
+export interface NewAnswerShare {
+  /** The answer's version as read; absent for a row from before labels. */
+  labelVer: string | undefined;
+  /** The share as read (null: none): written only over that one. */
+  expected: AnswerConsentDto | null;
+  consent: AnswerConsentDto;
+  /**
+   * A share with people names them; a share with everyone stores no one. Those named beside `covers` are kept from the
+   * share as read: it is written only while each of them is still named there.
+   */
+  consentTo?: AnswerConsentEntryDto[];
+  /** Whose open asks for `consent.ver` this share answers. */
+  covers: 'everyone' | readonly string[];
+}
+
+/** A share changed for some people alone, while it is still the one read. */
+export interface AnswerConsentChange {
+  /** The answer's version as read; absent for a row from before labels. */
+  labelVer: string | undefined;
+  /** The share as read: changed only while it is still that one. */
+  expected: AnswerConsentDto;
+  /** Stop: a share with people names them no more, one with everyone leaves them out. Else one with everyone covers them again. */
+  stop: boolean;
+  people: readonly string[];
+}
+
+/** A share that was ended, with whom it covered. */
+export interface EndedAnswerShare {
+  consent: AnswerConsentDto;
+  consentTo: AnswerConsentEntryDto[];
 }
 
 export interface NewMessage extends Omit<IMessage, 'citations'> {
@@ -256,6 +430,8 @@ export type SessionSummary = Pick<
   | 'modelInfo'
   | 'projectId'
   | 'projectVisibility'
+  | 'metadata'
+  | 'agentKey'
 >;
 
 export interface AgentArchiveGroup {
@@ -296,13 +472,83 @@ export interface AttachmentsAndCitedRecords {
   }>;
 }
 
+export type HarnessVersionDto = 'legacy' | 'durable-v1';
+
+/** The durable harness's import ledger: the messages it accounted for, up to `seq` (agent-harness session-import). */
+export interface HarnessLedgerDto {
+  seq: number;
+  digest: string;
+  diverged?: boolean;
+}
+
+/** A session with the agent harness's own fields, which no other read returns (WP109-FU-2). Deleted sessions included. */
+export interface HarnessSessionRow {
+  /** As a lean read gives it, `sharedWith` included. */
+  session: ChatSessionDto;
+  sessionType: 'chat' | 'agent';
+  nextSeq: number;
+  harnessVersion?: HarnessVersionDto;
+  harnessLedger?: HarnessLedgerDto;
+  erasureRequestedAt?: number;
+}
+
+/** The agent harness's fields a write sets, with the session's status and activity when given. Only the fields present are written. */
+export interface HarnessSessionPatch {
+  harnessVersion?: HarnessVersionDto;
+  harnessLedger?: HarnessLedgerDto;
+  erasureRequestedAt?: number;
+  status?: string;
+  lastActivityAt?: number;
+}
+
+/** A deleted session whose erasure was asked for and has not finished (the marker goes with the session). */
+export interface ErasureRequestDto {
+  orgId: string;
+  sessionId: string;
+  requestedAt: number;
+  deletedBy?: string;
+}
+
+/** A session's deletion fields and how many messages and citation links it holds (the erasure backfill). */
+export interface SessionDeletionDto {
+  orgId: string;
+  sessionId: string;
+  isDeleted: boolean;
+  deletedBy?: string;
+  erasureRequestedAt?: number;
+  updatedAt?: Date;
+  messages: number;
+  citations: number;
+}
+
+/** A person's own conversation, as `listUserSessionsAfter` lists it. */
+export interface UserSessionDto {
+  _id: string;
+  sessionType: 'chat' | 'agent';
+  title?: string;
+  agentKey?: string;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+/** A caller-allocated session id that a session already holds (`NewSession.id`): nothing was written. */
+export class SessionExistsError extends Error {
+  constructor(readonly id: string) {
+    super('A conversation with this id already exists');
+    this.name = 'SessionExistsError';
+  }
+}
+
 export interface ConversationRepository {
   /** False when the store is not connected (unit tests); callers skip optional reads then. */
   isConnected(): boolean;
   /** A session by id alone, for reloading a row the caller already authorised. */
   findById(id: string): Promise<ChatSessionDto | null>;
   // ---- sessions: create and read
-  /** Creates the session and its first message together (one `Tx` when given). */
+  /**
+   * Creates the session and its first message together (one `Tx` when given). A `fields.id` some session already
+   * holds is refused `SessionExistsError` and writes nothing, so a caller-derived id makes a create happen once.
+   */
   openSession(
     fields: NewSession,
     firstMessage: NewMessage,
@@ -337,6 +583,12 @@ export interface ConversationRepository {
     actor: SessionActor,
     tx?: Tx,
   ): Promise<ChatSessionDto | null>;
+  /** The caller's own live, unarchived chats copied from `sourceId`, oldest first, so the original can link to its forks. */
+  listForksOf(
+    scope: SessionScope,
+    sourceId: string,
+    actor: SessionActor,
+  ): Promise<ChatSessionDto[]>;
   /** Initiator of a conversation the caller may share. Plain chats unless a scope says otherwise. */
   findForShare(
     id: string,
@@ -400,9 +652,16 @@ export interface ConversationRepository {
     agentLimit: number;
     chatsPerAgent: number;
   }): Promise<{ groups: AgentArchiveGroup[]; totalAgents: number }>;
-  /** Ids of the sessions with a message whose text matches. */
+  /**
+   * Ids of `userId`'s own sessions with a message of theirs whose text matches:
+   * their questions and answers, never tool output. A chat shared with them or
+   * visible through a project matches by title alone (`listSessions` with
+   * `search`): a message there can be an answer hidden from them, and a match on
+   * its text would tell whether it holds the words searched for.
+   */
   findIdsByContent(
     orgId: string,
+    userId: string,
     escapedSearch: string,
     limit?: number,
   ): Promise<ContentMatches>;
@@ -434,6 +693,26 @@ export interface ConversationRepository {
     userId: string,
     projectIds: string[],
   ): Promise<Map<string, number>>;
+  /** Compare models: the hidden branches of a chat that its owner started, oldest first. */
+  listBranches(
+    orgId: string,
+    parentId: string,
+    userId: string,
+    tx?: Tx,
+  ): Promise<ChatSessionDto[]>;
+  /** Compare models: every branch the user started, in any chat, last touched before `beforeMs`. */
+  listStaleBranches(
+    orgId: string,
+    userId: string,
+    beforeMs: number,
+  ): Promise<ChatSessionDto[]>;
+  /** Compare models: removes branches of a chat for good, with their messages. Every branch when `ids` is omitted. */
+  discardBranches(
+    orgId: string,
+    parentId: string,
+    ids?: string[],
+    tx?: Tx,
+  ): Promise<void>;
   /** Clears the project link of every session of a project. */
   unlinkProject(projectId: string, tx?: Tx): Promise<void>;
   /** Clears one session's project link, only while it still points at `projectId`. */
@@ -451,6 +730,18 @@ export interface ConversationRepository {
     tx?: Tx,
   ): Promise<ChatSessionDto | null>;
   setTitle(id: string, title: string, tx?: Tx): Promise<ChatSessionDto | null>;
+  /**
+   * Sets the title only while it is still `expected`, so a rename made meanwhile is never overwritten, and moves the
+   * session's change marker where the store keeps one. Not an edit of the chat: `updatedAt` stays. False when the
+   * title changed or the session is gone.
+   */
+  replaceTitle(
+    sessionId: string,
+    orgId: string,
+    expected: string,
+    title: string,
+    tx?: Tx,
+  ): Promise<boolean>;
   /** Replaces the member list. `clearShareLink` also clears the link when nobody is left. */
   setSharing(
     scope: SessionScope,
@@ -468,8 +759,12 @@ export interface ConversationRepository {
     archived: { by: string } | null,
     tx?: Tx,
   ): Promise<ChatSessionDto | null>;
-  /** Removes a session and its messages outright: for a copy that failed half-way, never shown to anyone. */
-  discardSession(id: string, orgId: string, tx?: Tx): Promise<void>;
+  /** Removes a session and its messages outright: for a copy that failed half-way, never shown to anyone, and for erasure. */
+  discardSession(
+    id: string,
+    orgId: string,
+    tx?: Tx,
+  ): Promise<{ sessions: number; messages: number }>;
   /**
    * The owner pins or unpins their own chat. Pinning an archived chat finds nothing; unpinning always works so a stale pin can be
    * cleared. Neither changes `updatedAt`. Repeating either is a no-op that still returns the row.
@@ -487,7 +782,11 @@ export interface ConversationRepository {
     tx?: Tx,
   ): Promise<{ session: ChatSessionDto; citationIds: string[] } | null>;
   /** Soft delete of an agent chat by a member with write access. */
-  softDeleteAgent(id: string, userId: string): Promise<ChatSessionDto | null>;
+  softDeleteAgent(
+    id: string,
+    userId: string,
+    tx?: Tx,
+  ): Promise<ChatSessionDto | null>;
   setProjectLink(
     scope: SessionScope,
     id: string,
@@ -552,6 +851,50 @@ export interface ConversationRepository {
     feedback: unknown,
     tx?: Tx,
   ): Promise<MessageDto | null>;
+  /**
+   * Messages of the org by id, in any of its chats and removed ones included, with their labels: for the
+   * reader check only. Ids that are not messages of the org are left out.
+   */
+  listMessageLabels(
+    orgId: string,
+    messageIds: string[],
+  ): Promise<Map<string, MessageLabelRow>>;
+  /**
+   * The answers and errors of these chats of the org that one of `runIds` wrote, by the run of their current version
+   * (`runId`) or of an archived one (`labelHistory[].runId`), read as `listMessageLabels` reads them; removed ones
+   * included. For the reader check only: a file a run read takes the label of the version its writing run wrote. A
+   * store that keeps no runs on a message finds none, so such a file hides what was built on it.
+   */
+  listMessagesOfRuns(
+    orgId: string,
+    sessionIds: string[],
+    runIds: string[],
+  ): Promise<MessageLabelRow[]>;
+  /**
+   * The stored closures of answer versions of the org, by key (`rowId@ver`); a key with none is left out. For the reader
+   * check only. A store that keeps no closures finds none, and the reader check makes them on every read.
+   */
+  listAnswerClosures(
+    orgId: string,
+    keys: string[],
+  ): Promise<Map<string, AnswerClosureDoc>>;
+  /** Stores closures of answer versions of the org, each replacing any stored under its key. */
+  saveAnswerClosures(
+    orgId: string,
+    closures: AnswerClosureDoc[],
+  ): Promise<void>;
+  /**
+   * The messages of these chats of the org that carry a share, on their current version or an archived one, with
+   * nothing else of them: what the reader check reads to notice a share made after a closure. A store that keeps no
+   * shares on a message (it reads them as absent everywhere) finds none.
+   */
+  listShareMarks(orgId: string, sessionIds: string[]): Promise<ShareMarkRow[]>;
+  /** The session's first question or note, removed or not; null when it has none. */
+  findOpeningMessage(
+    sessionId: string,
+    orgId: string,
+    tx?: Tx,
+  ): Promise<OpeningMessageDto | null>;
   /** One message of a session. */
   findMessage(
     sessionId: string,
@@ -559,7 +902,10 @@ export interface ConversationRepository {
     messageId: string,
     tx?: Tx,
   ): Promise<MessageDto | null>;
-  /** Oldest first unless `order` is 'desc'. Never returns messages for more than one session. */
+  /**
+   * Oldest first unless `order` is 'desc'. Never returns messages for more than one session. With `maxSeq`, only the
+   * messages up to that place in the chat (the turn a message closes, read newest first).
+   */
   listMessages(
     sessionId: string,
     q: {
@@ -568,6 +914,11 @@ export interface ConversationRepository {
       limit?: number;
       withCitations?: boolean;
       order?: 'asc' | 'desc';
+      /** A durable answer's label (P2.5a), never read unless asked for: it names sources a reader may not see. */
+      withLabels?: boolean;
+      /** Only messages after this seq (a keyset page); with `skip` it counts from there. */
+      afterSeq?: number;
+      maxSeq?: number;
     },
     tx?: Tx,
   ): Promise<MessageRow[]>;
@@ -583,12 +934,212 @@ export interface ConversationRepository {
     lastSeq: number,
   ): Promise<string[]>;
   countMessages(sessionId: string, orgId: string): Promise<number>;
+  /** The newest question of the session asked at or before `at`, or null. */
+  findLatestQuestionBefore(
+    sessionId: string,
+    orgId: string,
+    at: Date,
+  ): Promise<string | null>;
+  /**
+   * The answer to each of these questions of the session: the message right after the question, among questions and
+   * answers, when it is an answer. At most `MAX_ANSWER_LOOKUP` ids per call; other ids are skipped.
+   */
+  findAnswers(
+    sessionId: string,
+    orgId: string,
+    questionIds: string[],
+  ): Promise<Map<string, string>>;
   /** Attachment ids and the cited record of each citation, for permission sync. */
   listAttachmentsAndCitedRecords(
     sessionId: string,
   ): Promise<AttachmentsAndCitedRecords[]>;
 
+  // ---- answer shares: one atomic write each, guarded by what must still hold, so concurrent asks never refuse each
+  // other or the asker's own share, dismiss or stop; each gives the row a fresh change stamp
+  /**
+   * Adds a member's ask while the answer is still at `labelVer`: one waiting ask per person per version. A dismissed,
+   * answered or void ask of theirs leaves them free to ask again. The write holds the rule: no ask of theirs for the
+   * version may be open, and if they asked before, the answer's share must still be `share`, the one the caller read
+   * and found does not cover them (none, or one that no longer does: the reader check's `consentCovers` decides that,
+   * so this store does not). False when the answer moved on, the row is gone or the rule no longer holds: asks
+   * arriving together, a double click included, add one.
+   */
+  addShareRequest(
+    row: AnswerRowRef,
+    labelVer: string | undefined,
+    request: ShareRequestDto,
+    share: AnswerConsentDto | null,
+    tx?: Tx,
+  ): Promise<boolean>;
+  /**
+   * Closes the open asks for version `ver` (only those of `by`, when given, and only those made in another membership
+   * than `notSince`, when that is) where they are. Whose asks it closed; none when no such ask was open, and then
+   * nothing is written.
+   */
+  closeShareRequests(
+    row: AnswerRowRef,
+    asks: {
+      ver: string;
+      state: ClosedShareRequestState;
+      by?: readonly string[];
+      /** A membership (`ShareRequestDto.memberSince`), or null for one no row dates: an ask with no membership stays. */
+      notSince?: string | null;
+    },
+    tx?: Tx,
+  ): Promise<string[]>;
+  /**
+   * Shares the answer while it is still at `labelVer` and its share is still `expected`, and answers the open asks it
+   * covers where they are. Whose asks it answered; null when the answer or its share changed since they were read.
+   */
+  setAnswerConsent(
+    row: AnswerRowRef,
+    share: NewAnswerShare,
+    tx?: Tx,
+  ): Promise<string[] | null>;
+  /** Stops the answer's share for some people alone, or covers them again (`AnswerConsentChange`); false when it changed since. */
+  changeAnswerConsent(
+    row: AnswerRowRef,
+    change: AnswerConsentChange,
+    tx?: Tx,
+  ): Promise<boolean>;
+  /**
+   * Ends the answer's share, whatever version it was for (only one `onlyBy` made, when given): the share it ended,
+   * with whom it covered; null when there was none.
+   */
+  clearAnswerConsent(
+    row: AnswerRowRef,
+    onlyBy?: string,
+    tx?: Tx,
+  ): Promise<EndedAnswerShare | null>;
+  /**
+   * Ends the shares of the answer's earlier versions, which its archived labels keep (only one `onlyBy` made, or of
+   * version `ver`, when given): those it ended.
+   */
+  clearArchivedConsents(
+    row: AnswerRowRef,
+    only?: { by?: string; ver?: string },
+    tx?: Tx,
+  ): Promise<AnswerConsentDto[]>;
+
   // ---- citations
   createCitations(cs: NewCitation[], tx?: Tx): Promise<CitationDto[]>;
   getCitations(ids: string[], orgId: string): Promise<CitationDto[]>;
+  /** Removes citations of the org outright (erasure); the count removed. */
+  deleteCitations(ids: string[], orgId: string, tx?: Tx): Promise<number>;
+
+  // ---- the agent harness's fields and sweeps (WP109-FU-2)
+  /** `forUpdate`: the session row stays locked to the end of `tx` (PostgreSQL), so a check of it holds for the write after. */
+  findHarnessSession(
+    id: string,
+    orgId: string,
+    opts?: { forUpdate?: boolean },
+    tx?: Tx,
+  ): Promise<HarnessSessionRow | null>;
+  /** False when the session does not exist. */
+  setHarnessFields(
+    id: string,
+    orgId: string,
+    patch: HarnessSessionPatch,
+    tx?: Tx,
+  ): Promise<boolean>;
+  /**
+   * ADR-UI-01 D2: moves `userId`'s "seen up to" mark on the session to `at` unless it already is later, without
+   * touching the session's own times; the mark held, or null when there is no such session.
+   */
+  markHarnessSeen(
+    id: string,
+    orgId: string,
+    userId: string,
+    at: number,
+    tx?: Tx,
+  ): Promise<number | null>;
+  /** ADR-UI-01 D2: `userId`'s marks on these sessions of the org; a session they never marked is left out. */
+  harnessSeenMarks(
+    orgId: string,
+    userId: string,
+    ids: readonly string[],
+  ): Promise<Map<string, number>>;
+  /** Live sessions of the org last active before `before`, least recently active first. */
+  listIdleSessions(
+    orgId: string,
+    before: number,
+    limit: number,
+  ): Promise<string[]>;
+  /** Deletes a live session still idle since before `before`, marked for erasure at `at`; false when it no longer is. */
+  expireIdleSession(
+    orgId: string,
+    id: string,
+    before: number,
+    at: number,
+    tx?: Tx,
+  ): Promise<boolean>;
+  /** Deleted sessions of every org marked for erasure, by (requestedAt, id) after `after`. */
+  listErasureRequests(
+    after: { requestedAt: number; sessionId: string } | null,
+    limit: number,
+  ): Promise<ErasureRequestDto[]>;
+  /** Deleted sessions by id after `after`, of one org or (null) of every org. */
+  listDeletedSessions(
+    after: string | null,
+    limit: number,
+    orgId: string | null,
+  ): Promise<SessionDeletionDto[]>;
+  /** The named sessions of the org, deleted or not, by id. */
+  sessionDeletionStates(
+    orgId: string,
+    ids: readonly string[],
+  ): Promise<SessionDeletionDto[]>;
+  /** The user's own sessions that are not deleted (archived included), chats and agent chats, by id after `after`. */
+  listUserSessionsAfter(
+    orgId: string,
+    userId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<UserSessionDto[]>;
+  /** Marks the attachments naming `recordIds` removed in the org's messages outside one session; the messages changed. */
+  markAttachmentsRemoved(
+    orgId: string,
+    exceptSessionId: string,
+    recordIds: readonly string[],
+  ): Promise<number>;
+  /** For each record id some message of the org attaches, one session whose message does. */
+  findAttachmentCarriers(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<Map<string, string>>;
+  /** The titles of the org's chats among `ids` (plain and agent chats alike) that are not deleted, by id; for display only. */
+  listTitles(
+    orgId: string,
+    ids: readonly string[],
+  ): Promise<Map<string, string>>;
+
+  // ---- an org's or a person's deletion (ORGDEL, CLEANUP-G1, G2)
+  /** The person's own sessions that are not deleted, by id; `shared` when someone else holds a share of it. */
+  listOwnedForHandover(
+    orgId: string,
+    userId: string,
+  ): Promise<Array<{ sessionId: string; shared: boolean }>>;
+  /** The sessions `fromUserId` owns among `ids` become `toUserId`'s (owner and initiator) and `toUserId` no longer holds a share of them; how many moved. */
+  transferOwners(
+    orgId: string,
+    ids: readonly string[],
+    fromUserId: string,
+    toUserId: string,
+    tx?: Tx,
+  ): Promise<number>;
+  /** Marks the sessions deleted with their erasure asked for at `at` (an earlier request's time stands); how many there were. */
+  markDeletedForErasure(
+    orgId: string,
+    ids: readonly string[],
+    at: number,
+    tx?: Tx,
+  ): Promise<number>;
+  /** Every session id of the org, deleted or not, after `after` in id order. */
+  listSessionIdsAfter(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<string[]>;
+  /** Removes up to `limit` of the org's citations (its erasure); how many it removed. */
+  deleteOrgCitations(orgId: string, limit: number): Promise<number>;
 }

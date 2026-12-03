@@ -1,5 +1,6 @@
 import { apiClient } from '@/lib/api';
-import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
+import { useChatStore } from './store';
+import { revalidateSwrKey, SWR_NS, writeSwrKey } from '@/lib/api/swr-cache';
 import type {
   CreateProjectInput,
   ListProjectsParams,
@@ -12,6 +13,29 @@ import type {
 } from './project-types';
 
 const PROJECTS_BASE_URL = '/api/v1/projects';
+
+/** SWR key of one project's detail (`GET /projects/:projectId`). */
+export const projectDetailKey = (projectId: string) => [SWR_NS.projectDetails, projectId] as const;
+
+/**
+ * Marks a deleted or left project as gone (`null`) without asking the server:
+ * that would only bring back a 404. Readers treat `null` like that 404.
+ */
+function forgetProject(projectId: string): void {
+  writeSwrKey<ProjectDetail | null>(projectDetailKey(projectId), null);
+}
+
+/** Pin, unpin, archive or unarchive; readers of the cached project then refetch it. */
+async function postProjectAction(
+  projectId: string,
+  action: 'archive' | 'unarchive' | 'pin' | 'unpin',
+): Promise<ProjectDetail> {
+  const { data } = await apiClient.post<{ project: ProjectDetail }>(
+    `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/${action}`,
+  );
+  revalidateSwrKey(projectDetailKey(projectId));
+  return data.project;
+}
 
 /** One row from `GET /:projectId/conversations` — raw `chatSessions` fields (not the enriched `/conversations` shape). */
 export interface ProjectConversationRow {
@@ -41,8 +65,9 @@ export interface ProjectConversationsResult {
 }
 
 export const ProjectApi = {
-  async list(params: ListProjectsParams = {}): Promise<ProjectsListResult> {
+  async list(params: ListProjectsParams = {}, options: { suppressErrorToast?: boolean } = {}): Promise<ProjectsListResult> {
     const { data } = await apiClient.get<ProjectsListResult>(PROJECTS_BASE_URL, {
+      ...(options.suppressErrorToast ? { suppressErrorToast: true } : {}),
       params: {
         page: params.page ?? 1,
         limit: params.limit ?? 20,
@@ -85,37 +110,15 @@ export const ProjectApi = {
 
   async remove(projectId: string): Promise<void> {
     await apiClient.delete(`${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}`);
-    // The server unlinks the project's chats, so they move into Recents.
-    revalidateSwrNamespace(SWR_NS.conversationLists);
+    // The server unlinks the project's chats, so they move into Recents (the rail's own load and the cached lists).
+    useChatStore.getState().bumpConversationsVersion();
+    forgetProject(projectId);
   },
 
-  async archive(projectId: string): Promise<ProjectDetail> {
-    const { data } = await apiClient.post<{ project: ProjectDetail }>(
-      `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/archive`,
-    );
-    return data.project;
-  },
-
-  async unarchive(projectId: string): Promise<ProjectDetail> {
-    const { data } = await apiClient.post<{ project: ProjectDetail }>(
-      `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/unarchive`,
-    );
-    return data.project;
-  },
-
-  async pin(projectId: string): Promise<ProjectDetail> {
-    const { data } = await apiClient.post<{ project: ProjectDetail }>(
-      `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/pin`,
-    );
-    return data.project;
-  },
-
-  async unpin(projectId: string): Promise<ProjectDetail> {
-    const { data } = await apiClient.post<{ project: ProjectDetail }>(
-      `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/unpin`,
-    );
-    return data.project;
-  },
+  archive: (projectId: string) => postProjectAction(projectId, 'archive'),
+  unarchive: (projectId: string) => postProjectAction(projectId, 'unarchive'),
+  pin: (projectId: string) => postProjectAction(projectId, 'pin'),
+  unpin: (projectId: string) => postProjectAction(projectId, 'unpin'),
 
   async listConversations(
     projectId: string,
@@ -140,10 +143,15 @@ export const ProjectApi = {
     return data.kbId;
   },
 
-  async listMembers(projectId: string): Promise<ProjectMember[]> {
-    const { data } = await apiClient.get<{ members: ProjectMember[] }>(
-      `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/members`,
-    );
+  async listMembers(
+    projectId: string,
+    /** `quiet`: the caller shows the failure itself, so the API client adds no toast. */
+    { quiet = false }: { quiet?: boolean } = {},
+  ): Promise<ProjectMember[]> {
+    const url = `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/members`;
+    const { data } = quiet
+      ? await apiClient.get<{ members: ProjectMember[] }>(url, { suppressErrorToast: true })
+      : await apiClient.get<{ members: ProjectMember[] }>(url);
     return data.members ?? [];
   },
 
@@ -154,11 +162,13 @@ export const ProjectApi = {
       principalType?: ProjectPrincipalType;
       role: ProjectMemberRole;
     }>,
+    /** `quiet`: the caller shows the failure itself, so the API client adds no toast. */
+    { quiet = false }: { quiet?: boolean } = {},
   ): Promise<ProjectMember[]> {
-    const { data } = await apiClient.put<{ members: ProjectMember[] }>(
-      `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/members`,
-      { members },
-    );
+    const url = `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/members`;
+    const { data } = quiet
+      ? await apiClient.put<{ members: ProjectMember[] }>(url, { members }, { suppressErrorToast: true })
+      : await apiClient.put<{ members: ProjectMember[] }>(url, { members });
     return data.members ?? [];
   },
 
@@ -170,13 +180,22 @@ export const ProjectApi = {
     projectId: string,
     memberPrincipalId: string,
     principalType: ProjectPrincipalType = 'user',
+    /** `quiet`: the caller shows the failure itself, so the API client adds no toast. */
+    { quiet = false }: { quiet?: boolean } = {},
   ): Promise<{ members: ProjectMember[]; removed: boolean }> {
     const { data } = await apiClient.delete<{ members?: ProjectMember[]; removed?: boolean }>(
       `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/members/${encodeURIComponent(memberPrincipalId)}`,
-      { params: { principalType } },
+      { params: { principalType }, ...(quiet ? { suppressErrorToast: true } : {}) },
     );
     // Older servers omit `removed`; a 200 from them always meant a removal.
     return { members: data.members ?? [], removed: data.removed !== false };
+  },
+
+  /** Removes the caller (`myUserId`) from the project; once left, it is no longer theirs to open. */
+  async leave(projectId: string, myUserId: string): Promise<{ members: ProjectMember[]; removed: boolean }> {
+    const result = await ProjectApi.removeMember(projectId, myUserId);
+    if (result.removed) forgetProject(projectId);
+    return result;
   },
 
   async setConversationProject(

@@ -23,27 +23,27 @@ from unittest.mock import ANY, AsyncMock, MagicMock
 import pytest
 from fastapi import HTTPException
 
+from app.config.constants.arangodb import ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
-
+from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.github_teams.constants import CODE_FILE_MAX_SIZE_BYTES
 from app.connectors.sources.github_teams.models import (
     blob_external_id as _blob_external_id,
+)
+from app.connectors.sources.github_teams.models import (
     tree_external_id as _tree_external_id,
 )
 from app.connectors.sources.github_teams.repos import ReposSync
 from app.connectors.sources.github_teams.timestamps import (
     aggregate_folder_timestamps as _aggregate_folder_timestamps,
 )
-from app.config.constants.arangodb import ProgressStatus
-from app.connectors.core.registry.filters import FilterCollection
 from app.models.entities import CodeFileRecord
 from app.modules.parsers.code_parser.path_policy import PathPolicy
 from app.services.graph_db.common.record_visibility import RecordVisibility
-
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
-    make_comparison,
     make_compare_file,
+    make_comparison,
     make_git_tree,
     make_mock_connector,
     make_repo,
@@ -855,6 +855,8 @@ class TestFullSync:
             make_tree_element(".env", entry_type="blob", sha="sha-env", size=10),
             make_tree_element(".env.example", entry_type="blob", sha="sha-env-ex", size=10),
             make_tree_element("deploy/server.pem", entry_type="blob", sha="sha-pem", size=10),
+            make_tree_element(".kube/config", entry_type="blob", sha="sha-kube", size=10),
+            make_tree_element("keys/id_rsa_work", entry_type="blob", sha="sha-key", size=10),
             make_tree_element(".eslintrc.json", entry_type="blob", sha="sha-lint", size=10),
             make_tree_element("big.bin", entry_type="blob", sha="sha-big", size=999_999_999),
             make_tree_element("ok.py", entry_type="blob", sha="sha-ok", size=10),
@@ -1003,6 +1005,16 @@ class TestExcludedTrees:
         assert deleted == {"src/lib.py", "build/moved.py"}
         sync._apply_code_renames.assert_not_awaited()
 
+    def test_a_changed_credential_file_has_its_record_deleted(self) -> None:
+        """The record may predate the rule that now excludes the path; it holds the old secret."""
+        sync = ReposSync(make_mock_connector())
+        deletes, adds, modifies, renames = sync._drop_excluded_changes(
+            {}, {}, {".kube/config": "s-k", "src/a.py": "s-a"}, []
+        )
+        assert deletes == {".kube/config": ""}
+        assert modifies == {"src/a.py": "s-a"}
+        assert adds == {} and renames == []
+
     async def test_records_left_from_before_the_rules_are_pruned_past_the_valve(self) -> None:
         """An old sync may have stored thousands of node_modules records; they
         must not trip the truncated-walk valve that guards real deletions."""
@@ -1124,7 +1136,9 @@ class TestIncrementalSyncEndToEnd:
     async def test_overflow_files_limit_triggers_fallback(self) -> None:
         c = make_mock_connector()
         repo = make_repo(repo_id=1)
-        from app.connectors.sources.github_teams.constants import COMPARE_COMMITS_FILES_LIMIT
+        from app.connectors.sources.github_teams.constants import (
+            COMPARE_COMMITS_FILES_LIMIT,
+        )
         many_files = [
             make_compare_file(filename=f"f{i}.py", status="modified", sha=f"sha-{i}")
             for i in range(COMPARE_COMMITS_FILES_LIMIT)
@@ -1802,7 +1816,9 @@ class TestFullSyncFailures:
 
 class TestIncrementalCompareLimits:
     async def test_compare_files_cap_returns_false(self) -> None:
-        from app.connectors.sources.github_teams.constants import COMPARE_COMMITS_FILES_LIMIT
+        from app.connectors.sources.github_teams.constants import (
+            COMPARE_COMMITS_FILES_LIMIT,
+        )
 
         c = make_mock_connector()
         files = [
@@ -1814,7 +1830,9 @@ class TestIncrementalCompareLimits:
         assert await ReposSync(c)._incremental_sync(make_repo(repo_id=1), "old", "new") is False
 
     async def test_compare_commits_cap_returns_false(self) -> None:
-        from app.connectors.sources.github_teams.constants import COMPARE_COMMITS_TOTAL_LIMIT
+        from app.connectors.sources.github_teams.constants import (
+            COMPARE_COMMITS_TOTAL_LIMIT,
+        )
 
         c = make_mock_connector()
         truncated = make_git_tree([], truncated=True)

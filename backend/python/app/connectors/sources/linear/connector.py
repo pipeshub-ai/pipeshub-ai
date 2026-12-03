@@ -33,6 +33,14 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
 )
+from app.connectors.core.base.connector.failure_notices import (
+    note_token_accepted,
+    notify_init_failed,
+    notify_reconnect,
+    renew_access_token,
+    switched_off_after_rejection,
+)
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -83,6 +91,8 @@ from app.connectors.sources.linear.api_gateway import (
     LinearGateway,
     LinearNotFound,
     LinearRateLimited,
+    LinearTransientError,
+    classify,
 )
 from app.connectors.sources.linear.common.apps import LinearApp
 from app.connectors.sources.linear.listing_checkpoint import (
@@ -150,9 +160,9 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # Config path for Linear connector
 LINEAR_CONFIG_PATH = "/services/connectors/{connector_id}/config"
-# Renamed when projects stopped being shared into their non-lead teams: a key with no
-# checkpoint re-lists every project once, and that rewrite drops the old team edges.
-PROJECTS_CHECKPOINT_KEY = "projects-by-lead-team"
+# Renamed when projects stopped being shared into their non-lead teams, and again when archived
+# projects joined the listing: a key with no checkpoint re-lists every project once.
+PROJECTS_CHECKPOINT_KEY = "projects-with-archived"
 
 # Placeholder ancestor sweep (parent sub-issue hierarchy left out of sync filters)
 PLACEHOLDER_SWEEP_BATCH: int = 50
@@ -454,7 +464,10 @@ class LinearConnector(BaseConnector):
 
         # Collaborators: one talks to Linear, one removes records, one compares both sides.
         self._api = LinearGateway(
-            lambda: self._get_fresh_datasource(), logger, sleep=lambda seconds: self._sleep(seconds))
+            lambda: self._get_fresh_datasource(), logger, sleep=lambda seconds: self._sleep(seconds),
+            renew=lambda refused: self._renew_refused_token(refused),
+        )
+        self._renew_lock = asyncio.Lock()
         self._remover = RecordRemover(data_entities_processor, connector_id, logger)
         self._reconciler = SourceReconciler(
             self._api, data_entities_processor, self._remover, self.reconcile_sync_point,
@@ -462,9 +475,12 @@ class LinearConnector(BaseConnector):
         )
         # Per-run state
         self._full_member_emails: set[str] = set()
+        # This run's user listing, for the authenticator's link; None until the user sync builds one.
+        self._user_listing: SourceUserListing | None = None
         self._refreshed_issue_ids: set[str] = set()
         self._refreshed_project_ids: set[str] = set()
         self._team_visibility: dict[str, str] = {}
+        self._team_permissions: dict[str, list[Permission]] = {}
         # False once this run skipped something after an error; see full_sync_coverage
         self._read_everything = True
         # Parents of the issues this run wrote; see _sweep_placeholder_records
@@ -504,7 +520,11 @@ class LinearConnector(BaseConnector):
 
             # Validate connection by fetching organization info
             org_response = await self._with_transient_retry("organization", self.data_source.organization)
+            if not org_response.success and isinstance(classify(org_response), LinearAuthError):
+                org_response = await self._organization_with_renewed_token(org_response)
             if not org_response.success:
+                if isinstance(rejected := classify(org_response), LinearAuthError):
+                    raise rejected
                 raise Exception(f"Failed to connect to Linear: {org_response.message}")
 
             org_data = org_response.data.get("organization", {}) if org_response.data else {}
@@ -521,6 +541,57 @@ class LinearConnector(BaseConnector):
         except Exception as e:
             self.logger.error(f"❌ Failed to initialize Linear client: {e}")
             raise ConnectorInitError(str(e)) from e
+
+    async def _organization_with_renewed_token(self, refused: GraphQLResponse) -> GraphQLResponse:
+        """The organization, asked again after renewing the token Linear refused at start-up. Renewing goes
+        through the token refresh service, which counts a refused refresh token towards turning sync off."""
+        try:
+            why = await renew_access_token(self)
+        except Exception as e:
+            # A renewal that may work next time is no reason to ask the owner to reconnect.
+            raise Exception(f"Linear refused the stored token ({refused.message}), and it could not be renewed now: {e}") from e
+        if why is not None:
+            raise LinearAuthError(
+                f"Linear refused the stored token ({refused.message}), and {why}", HttpStatusCode.UNAUTHORIZED.value
+            )
+        self.data_source = await self._get_fresh_datasource()
+        return await self._with_transient_retry("organization", self.data_source.organization)
+
+    async def _renew_refused_token(self, refused: LinearAuthError) -> None:
+        """After Linear refused the token mid-run: return with a new one in use, or raise why there is none.
+        Renewing goes through the token refresh service, which counts a refused refresh token towards turning
+        sync off."""
+        sent_with = self._token_in_use()
+        # Requests refused together renew once: the rest find the new token and retry with it.
+        async with self._renew_lock:
+            await self._get_fresh_datasource()
+            if self._token_in_use() != sent_with:
+                return  # saved or renewed since the request was sent
+            try:
+                why = await renew_access_token(self)
+            except Exception as e:
+                # A renewal that may work next time is no reason to ask the owner to reconnect.
+                raise LinearTransientError(
+                    f"Linear refused the stored token ({refused}), and it could not be renewed now: {type(e).__name__}"
+                ) from e
+            if why is not None:
+                raise LinearAuthError(
+                    f"Linear refused the stored token ({refused}), and {why}", HttpStatusCode.UNAUTHORIZED.value
+                )
+            await self._get_fresh_datasource()
+
+    def _token_in_use(self) -> str | None:
+        token = self.external_client.get_client().get_token() if self.external_client else None
+        return token if isinstance(token, str) else None
+
+    async def on_background_init_failed(self, error: Optional[Exception]) -> None:
+        # A dead token stops every run at start-up, so it is told and counted the way a run's own 401 is.
+        rejected = getattr(error, "__cause__", None)
+        if isinstance(rejected, LinearAuthError):
+            if not await switched_off_after_rejection(self, rejected):
+                await notify_reconnect(self, self._sync_failure_message(rejected))
+            return
+        await notify_init_failed(self, "Linear", error)
 
     async def _with_transient_retry(
         self,
@@ -576,7 +647,7 @@ class LinearConnector(BaseConnector):
             fresh_token = auth_config.get("apiToken", "")
 
         if not fresh_token:
-            raise Exception("No access token available")
+            raise LinearAuthError("No access token available")
 
         # Get current token from client
         internal_client = self.external_client.get_client()
@@ -688,6 +759,8 @@ class LinearConnector(BaseConnector):
     async def _register_authenticated_identity(self) -> None:
         """Record which source account this connector is authenticated as, so a creator whose
         PipesHub email differs still resolves that account's permissions for this connector."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self._user_listing)
         if not self.data_source:
             return
         viewer = {}
@@ -703,7 +776,8 @@ class LinearConnector(BaseConnector):
             return
         email = viewer.get("email")
         await self.register_authenticated_source_user(
-            email.strip() if isinstance(email, str) else None, viewer.get("id")
+            email.strip() if isinstance(email, str) else None, viewer.get("id"),
+            listing=self._user_listing,
         )
 
     async def run_sync(self) -> None:
@@ -716,17 +790,18 @@ class LinearConnector(BaseConnector):
         token or exhausting the rate limit stops the sync (the next run resumes where
         this one stopped); any other failure is reported and the remaining steps run.
         """
+        self._user_listing = None
         try:
+            # Needs no client: a run that cannot start still removes a link it should not keep.
+            await self.drop_authenticator_link_if_listed()
+
             self.logger.info(f"🚀 Starting Linear sync for connector {self.connector_id}")
 
             if not self.data_source:
                 init_error = RuntimeError(
                     f"Linear connector {self.connector_id} not initialized. Call init() first."
                 )
-                init_error._notification_sent = True
                 raise init_error
-
-            await self._register_authenticated_identity()
 
             # Load sync and indexing filters (loaded in run_sync to ensure latest values)
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -748,10 +823,14 @@ class LinearConnector(BaseConnector):
                 return
 
             # Step 2: Fetch and sync Linear users
-            linear_users = await self._fetch_users()
-            if linear_users:
-                await self.data_entities_processor.on_new_app_users(linear_users)
-                self.logger.info(f"👥 Synced {len(linear_users)} Linear users")
+            async with self.removing_listed_authenticator_link_on_failure():
+                linear_users = await self._fetch_users()
+                if linear_users:
+                    await self.data_entities_processor.on_new_app_users(linear_users)
+                    self.logger.info(f"👥 Synced {len(linear_users)} Linear users")
+                # Also when nobody is eligible: everyone stored then loses the connector.
+                await self._withdraw_absent_app_users(linear_users)
+            await self._register_authenticated_identity()
 
             # Step 3: Get team_ids filter and fetch teams
             team_ids = None
@@ -869,7 +948,12 @@ class LinearConnector(BaseConnector):
 
         except Exception as e:
             self.logger.error(f"❌ Error during Linear sync: {e}", exc_info=True)
-            if not isinstance(e, ConnectorInitError) and not getattr(e, "_notification_sent", False):
+            if isinstance(e, LinearAuthError):
+                if not await switched_off_after_rejection(self, e):
+                    await notify_reconnect(self, self._sync_failure_message(e))
+            elif isinstance(e, LinearRateLimited):
+                pass  # the next run continues where the limit stopped this one
+            elif not isinstance(e, ConnectorInitError) and not getattr(e, "_notification_sent", False):
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,
                     severity=NotificationSeverity.ERROR,
@@ -877,6 +961,7 @@ class LinearConnector(BaseConnector):
                     message=self._sync_failure_message(e),
                 )
             raise
+        note_token_accepted(self)
 
     @staticmethod
     def _sync_failure_message(error: Exception) -> str:
@@ -884,11 +969,6 @@ class LinearConnector(BaseConnector):
             return (
                 "Linear rejected the connector's credentials, so nothing could be synced. "
                 "Reconnect Linear (or replace the API key) in the connector's settings."
-            )
-        if isinstance(error, LinearRateLimited):
-            return (
-                "Linear's rate limit was reached and did not clear in time. The sync stopped "
-                "where it was and the next run continues from there."
             )
         return (
             f"The sync stopped due to an error: {str(error)[:200]}. Recent Linear changes "
@@ -966,6 +1046,20 @@ class LinearConnector(BaseConnector):
         if await self._reconciler.due(forced=forced):
             await self._reconciler.run(synced_team_ids)
 
+    async def _withdraw_absent_app_users(self, listed: list[AppUser]) -> None:
+        """Take the connector away from stored users the complete user read no longer lists as
+        active: Linear leaves suspended accounts out of it. A failed read raises before this
+        runs, so an incomplete list never strips anyone. Reactivation saves the user again."""
+        # PipesHub finds a user by email, so an account whose email changed gets a second node
+        # while the old one keeps the connector: match the stored relation on both.
+        kept = {(u.email.lower(), u.source_user_id) for u in listed}
+        gone = [
+            u for u in await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
+            if ((u.email or "").lower(), u.source_user_id) not in kept
+        ]
+        if gone:
+            await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone)
+
     async def _fetch_users(self) -> List[AppUser]:
         """
         Fetch all Linear users using cursor-based pagination.
@@ -975,16 +1069,25 @@ class LinearConnector(BaseConnector):
             raise ValueError("DataSource not initialized")
 
         all_users: List[Dict[str, Any]] = []
+        # Suspended users are listed too (includeDisabled), so a person the listing leaves out has no account.
+        listing = self._user_listing = SourceUserListing(includes_inactive=True)
         try:
             async for users_list, _, _ in self._api.pages(
                 "users", ["users"], page_size=50,
-                fetch=lambda ds, first, after: ds.users(first=first, after=after),
+                fetch=lambda ds, first, after: ds.users(first=first, after=after, includeDisabled=True),
+                explicit_end=True,
             ):
+                for user in users_list:
+                    # A row without an email may be anyone: an unidentified row.
+                    email = user.get("email")
+                    listing.add_row(email if isinstance(email, str) else None, user.get("id"))
                 all_users.extend(users_list)
         except LinearApiError as e:
             if self._stops_the_sync(e):
                 raise
             raise RuntimeError(f"Failed to fetch users: {e}") from e
+        # pages() raises unless Linear says the list ends, so a return is the end.
+        listing.finish()
 
         # Convert Linear users to AppUser objects
         app_users: List[AppUser] = []
@@ -1102,6 +1205,7 @@ class LinearConnector(BaseConnector):
 
         # Convert teams to both UserGroups and RecordGroups
         user_groups: List[Tuple[AppUserGroup, List[AppUser]]] = []
+        self._team_permissions = {}  # this run's teams only
         record_groups: List[Tuple[RecordGroup, List[Permission]]] = []
         # Linear has no per-issue access, so a team's audience is everything in it.
         # A team with sub-teams is not declared: a private sub-team is hidden from the
@@ -1181,7 +1285,8 @@ class LinearConnector(BaseConnector):
             # 3. Permissions: see team_access (team members; workspace members for public
             #    teams; parent team members for restricted teams)
             self._team_visibility[team_id] = visibility(team)
-            record_groups.append((record_group, team_permissions(team, teams_by_id)))
+            self._team_permissions[team_id] = team_permissions(team, teams_by_id)
+            record_groups.append((record_group, self._team_permissions[team_id]))
 
         self.logger.info(
             f"📥 Fetched {len(all_teams)} Linear teams, "
@@ -1328,11 +1433,13 @@ class LinearConnector(BaseConnector):
         """Whether the team has any issue the incremental listing would return."""
         team_filter: dict[str, Any] = {"team": {"id": {"eq": team_id}}}
         self._apply_date_filters_to_linear_filter(team_filter, since)
-        data = await self._api.call("issueIds", {"first": 1, "filter": team_filter})
+        data = await self._api.call("issueIds", {"first": 1, "filter": team_filter, "includeArchived": True})
         return bool(((data.get("issues") or {}).get("nodes") or []))
 
     def _team_issue_checkpoint(self, team_id: str) -> ListingCheckpoint:
-        return self._checkpoint(self.issues_sync_point, f"team_issues_{team_id}")
+        # v2: listings include archived issues. The new key lists each team once in full, so
+        # issues archived before an older checkpoint are picked up.
+        return self._checkpoint(self.issues_sync_point, f"team_issues_v2_{team_id}")
 
     async def _hold_checkpoint(self, checkpoint: ListingCheckpoint, team_key: str, failures: list[str]) -> bool:
         """Some issues of this run could not be stored. Keep the checkpoint so the next
@@ -1698,7 +1805,7 @@ class LinearConnector(BaseConnector):
             try:
                 pages = self._api.pages(
                     "issues", ["issues"], page_size=batch_size, after=after_cursor,
-                    fetch=lambda ds, first, after: ds.issues(first=first, after=after, filter=team_filter),
+                    fetch=lambda ds, first, after: ds.issues(first=first, after=after, filter=team_filter, includeArchived=True),
                 )
                 async for issues_list, end_cursor, _ in pages:
                     if issues_list:
@@ -1710,6 +1817,9 @@ class LinearConnector(BaseConnector):
                         # Linear's team filter also returns sub-team issues; each is synced in its own team's pass.
                         issue_team_id = (issue_data.get("team") or {}).get("id")
                         if issue_team_id and issue_team_id != team_id:
+                            continue
+                        # includeArchived also lists the trash; trashed issues leave through the deletion sync.
+                        if issue_data.get("trashed"):
                             continue
                         try:
                             batch_records.extend(await self._issue_to_records(
@@ -2255,9 +2365,13 @@ class LinearConnector(BaseConnector):
 
             async for projects_list, end_cursor, _ in self._api.pages(
                 "projects", ["projects"], page_size=PROJECT_PAGE_SIZE, after=run.cursor,
-                fetch=lambda ds, first, after: ds.projects(first=first, after=after, filter=project_filter),
+                fetch=lambda ds, first, after: ds.projects(
+                    first=first, after=after, filter=project_filter, includeArchived=True),
             ):
                 for project_data in projects_list:
+                    # includeArchived also lists the trash; trashed projects leave through the deletion sync.
+                    if project_data.get("trashed"):
+                        continue
                     try:
                         records = await self._project_to_records(project_data.get("id", ""), set(scope))
                         if records:
@@ -2297,20 +2411,48 @@ class LinearConnector(BaseConnector):
                 ),
             )
 
+    @staticmethod
+    def _project_teams(project_data: dict[str, Any], scope: set[str]) -> list[str]:
+        """The synced teams a project belongs to, sorted by id."""
+        return sorted(t["id"] for t in ((project_data.get("teams") or {}).get("nodes") or [])
+                      if t and t.get("id") in scope)
+
     def _project_home(self, project_data: dict[str, Any], scope: set[str]) -> str | None:
         """The one synced team a project is filed under: its lead team, else the first by
         id, so the choice never depends on the order teams are read.
 
-        Only this team's readers see the project and its children. Linear also shows it
-        to the readers of its other teams; filing it under those too listed its documents,
-        links and files at the top of each of them as well as under the project.
+        Filing it under every team listed its documents, links and files at the top of
+        each of them as well as under the project, so the other teams' readers are
+        granted on the project record instead (``_project_extra_permissions``).
         ``leadTeamId`` is marked internal in Linear's schema, hence the fallback."""
         lead_team_id = project_data.get("leadTeamId")
         if lead_team_id in scope:
             return lead_team_id
-        teams = sorted(t["id"] for t in ((project_data.get("teams") or {}).get("nodes") or [])
-                       if t and t.get("id") in scope)
+        teams = self._project_teams(project_data, scope)
         return teams[0] if teams else None
+
+    def _project_extra_permissions(
+        self, project_data: dict[str, Any], scope: set[str], home: str
+    ) -> list[Permission]:
+        """Linear shows a project to the readers of every team it belongs to
+        (linear.app/docs/private-teams). Those of the synced teams other than its home
+        team; its children inherit them from the project."""
+        grants = {
+            (p.entity_type, p.external_id): p
+            for team_id in self._project_teams(project_data, scope) if team_id != home
+            for p in self._team_permissions.get(team_id, [])
+        }
+        return list(grants.values())
+
+    def _project_grants_stamp(self, project_data: dict[str, Any], scope: set[str]) -> str:
+        """A fingerprint of what the project's synced teams grant in this run, kept in its
+        revision so a team made private, or taken out of the sync, refreshes the project."""
+        keys = sorted({
+            f"{p.entity_type}:{p.external_id}:{p.email}:{p.type}"
+            for team_id in self._project_teams(project_data, scope)
+            for p in self._team_permissions.get(team_id, [])
+        })
+        return hashlib.sha256("|".join(keys).encode()).hexdigest()[:16]
 
     async def _fetch_full_project(self, project_id: str) -> dict[str, Any] | None:
         """A project with every nested list read to its end. None when Linear no longer
@@ -2323,6 +2465,7 @@ class LinearConnector(BaseConnector):
         if not project:
             return None
         for field, operation, size in (
+            ("teams", "projectTeams", NESTED_PAGE_SIZE),
             ("externalLinks", "projectExternalLinks", NESTED_PAGE_SIZE),
             ("documents", "projectDocuments", NESTED_PAGE_SIZE),
             ("projectMilestones", "projectMilestones", NESTED_PAGE_SIZE),
@@ -2346,7 +2489,8 @@ class LinearConnector(BaseConnector):
         if not project_id:
             return []
         full_project_data = await self._fetch_full_project(project_id)
-        if full_project_data is None:
+        # Trashed projects leave through the deletion sync; a comment on one must not write it back.
+        if full_project_data is None or full_project_data.get("trashed"):
             return []
 
         team_id = self._project_home(full_project_data, scope)
@@ -2427,8 +2571,18 @@ class LinearConnector(BaseConnector):
         for child_record, _ in batch_records:
             child_record.shared_groups_complete = project_record.shared_groups_complete
 
+        grants: list[Permission] = []
+        if self._team_permissions:
+            # A rewrite, so a team taken off the project takes its readers' grants with it.
+            project_record.rewrite_permissions = True
+            grants = self._project_extra_permissions(full_project_data, scope, team_id)
+            if project_record.external_revision_id:
+                project_record.external_revision_id += f":{self._project_grants_stamp(full_project_data, scope)}"
+        else:
+            # Without this run's teams a rewrite would wipe the grants; keep the stored ones.
+            self.logger.warning(f"Team permissions not read in this run; project {project_id} keeps its stored grants")
         # The project first: a child written before it finds no parent in its team.
-        return [(project_record, []), *batch_records]
+        return [(project_record, grants), *batch_records]
 
     async def _sync_comment_activity(self, synced_team_ids: set[str]) -> None:
         """Queue issues and projects for re-indexing when their discussion changed.
@@ -2478,10 +2632,10 @@ class LinearConnector(BaseConnector):
         for start in range(0, len(issue_ids), ISSUE_REFRESH_BATCH):
             batch = issue_ids[start:start + ISSUE_REFRESH_BATCH]
             data = await self._api.run(
-                "issues", lambda ds, ids=batch: ds.issues(first=len(ids), filter={"id": {"in": ids}}))
+                "issues", lambda ds, ids=batch: ds.issues(first=len(ids), filter={"id": {"in": ids}}, includeArchived=True))
             for issue_data in ((data.get("issues") or {}).get("nodes") or []):
                 team_id = (issue_data.get("team") or {}).get("id")
-                if not team_id or team_id not in scope:
+                if not team_id or team_id not in scope or issue_data.get("trashed"):
                     continue
                 known = await self.data_entities_processor.get_record_by_external_id(
                     connector_id=self.connector_id, external_record_id=issue_data.get("id", ""))
@@ -3523,17 +3677,18 @@ class LinearConnector(BaseConnector):
 
     @staticmethod
     def _project_children_stamp(project_data: dict[str, Any]) -> str | None:
-        """A fingerprint of a project's external links and milestones.
+        """A fingerprint of a project's teams, external links and milestones.
 
         Adding, editing or removing one does not change the project's ``updatedAt``, so
         the fingerprint is kept in the record's revision and compared on every sync with
         what the light project listing reports. None when a list is not fully known.
         """
         parts: list[str] = []
-        for field in ("externalLinks", "projectMilestones"):
+        for field in ("teams", "externalLinks", "projectMilestones"):
             connection = project_data.get(field) or {}
             if (connection.get("pageInfo") or {}).get("hasNextPage"):
                 return None
+            # A team has no updatedAt: its id alone says whether the set changed.
             parts.append(",".join(sorted(
                 f"{node.get('id')}@{node.get('updatedAt')}" for node in connection.get("nodes") or [] if node)))
         return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
@@ -4132,9 +4287,11 @@ class LinearConnector(BaseConnector):
                 self.logger.info(f"✅ Removed {removed} projects that are gone from Linear")
             changed = []
             for project_id, record in stored.items():
-                stamp = self._project_children_stamp(listed.get(project_id) or {})
-                if (stamp and project_id not in self._refreshed_project_ids
-                        and not (record.external_revision_id or "").endswith(f":{stamp}")):
+                project = listed.get(project_id) or {}
+                stamp = self._project_children_stamp(project)
+                # No stamp (a list longer than the listing's page): refresh, so a team change is never missed.
+                if project_id not in self._refreshed_project_ids and (stamp is None or not (
+                        record.external_revision_id or "").endswith(f":{stamp}:{self._project_grants_stamp(project, team_ids)}")):
                     changed.append(project_id)
             await self._refresh_projects(sorted(changed), team_ids)
         except Exception as e:

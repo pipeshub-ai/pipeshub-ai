@@ -9,12 +9,60 @@ import { randomUUID } from 'crypto';
 export interface RequestContextStore {
   rootId: string;
   /**
-   * Set by the auth layer once the JWT is decoded (context middleware runs
-   * before auth, so org is unknown at store-creation time). Never written to a
-   * log record raw: the logging provider decides how, or whether, to show it.
+   * Set by the auth layer once the token is verified (context middleware runs
+   * before auth, so org is unknown at store-creation time). The logging
+   * provider decides how, or whether, it is shown on a record.
    */
   orgId?: string;
+  /**
+   * The relay header of the /mcp call this request belongs to. Forwarded on calls to the other
+   * services, so the role lookup they make with the same bearer can show it came from /mcp.
+   */
+  mcpRelay?: string;
+  /** Set with `orgId`, from the same verified token, and shown the same way. */
+  userId?: string;
+  /**
+   * The sources the verified token may reach (a connected app's or a personal access token's knowledge limit), set
+   * by the auth layer with `userId`. Absent for a session or a token with no limit.
+   */
+  knowledgeLimit?: KnowledgeLimitClaim;
+  /** Ids bound with `bindLogContext`, added to every later line of this context. */
+  logFields?: LogContextFields;
 }
+
+export const HEADER_MCP_RELAY = 'x-pipeshub-mcp-relay';
+
+/** A token's knowledge limit as it is signed (`KnowledgeLimit` in the API): ids of apps, record groups and records. */
+export interface KnowledgeLimitClaim {
+  apps: string[];
+  recordGroups: string[];
+  records: string[];
+}
+
+/**
+ * The ids a request may add to its log lines; the names match the Python
+ * side's. `org_id`, `user_id` and `request_id` are not here: only the context
+ * and auth layers set those.
+ */
+export const LOG_CONTEXT_KEYS = [
+  'conversation_id',
+  'agent_id',
+  'run_id',
+  'connector_id',
+  'connector_type',
+  'record_id',
+  'kb_id',
+  'tool',
+  'tool_call_id',
+  'mcp_server_id',
+  'toolset_id',
+] as const;
+
+export type LogContextFields = Partial<
+  Record<(typeof LOG_CONTEXT_KEYS)[number], string | number>
+>;
+
+const LOG_CONTEXT_KEY_SET: ReadonlySet<string> = new Set(LOG_CONTEXT_KEYS);
 
 export const HEADER_REQUEST_ID = 'x-request-id';
 export const ENVELOPE_REQUEST_ID = 'requestId';
@@ -51,14 +99,77 @@ export function getRootId(): string | undefined {
 }
 
 /**
- * Attach the org to the in-flight context (no-op without a context). Called by
- * the auth layer after JWT decode; mutates the current store in place so the
- * ambient context the logging layer reads picks it up without re-binding.
+ * Attach the verified org and user to the in-flight context (no-op without a context). Called by the auth layer
+ * after the token is verified; mutates the current store in place so every later line of the request, the
+ * error middleware's included, carries them without re-binding. Empty or non-string values are ignored.
  */
-export function setContextOrgId(orgId: unknown): void {
+export function setContextIdentity(ids: {
+  orgId?: unknown;
+  userId?: unknown;
+}): void {
   const ctx = storage.getStore();
-  if (ctx && typeof orgId === 'string' && orgId) {
-    ctx.orgId = sanitizeRootId(orgId);
+  if (!ctx) return;
+  const orgId =
+    typeof ids.orgId === 'string' ? sanitizeRootId(ids.orgId) : undefined;
+  const userId =
+    typeof ids.userId === 'string' ? sanitizeRootId(ids.userId) : undefined;
+  if (orgId) ctx.orgId = orgId;
+  if (userId) ctx.userId = userId;
+}
+
+const idList = (value: unknown): string[] =>
+  Array.isArray(value)
+    ? value.filter((v): v is string => typeof v === 'string' && v !== '')
+    : [];
+
+/**
+ * Attach the verified token's knowledge limit to the in-flight context (no-op without a context or a limit). Called by
+ * the auth layer with `setContextIdentity`, from the same verified token. A limit that names nothing is kept as such:
+ * it lets the token reach nothing, never everything.
+ */
+export function setContextKnowledgeLimit(limit: unknown): void {
+  const ctx = storage.getStore();
+  if (!ctx || typeof limit !== 'object' || limit === null) return;
+  const claim = limit as Record<string, unknown>;
+  ctx.knowledgeLimit = {
+    apps: idList(claim.apps),
+    recordGroups: idList(claim.recordGroups),
+    records: idList(claim.records),
+  };
+}
+
+/**
+ * The knowledge limit of the request in flight when it is `userId`'s own: a check made in it for someone else (who is
+ * told of a notice, for example) is not bound by the caller's token.
+ */
+export function knowledgeLimitOf(
+  userId: string,
+): KnowledgeLimitClaim | undefined {
+  const ctx = storage.getStore();
+  return ctx?.knowledgeLimit !== undefined && ctx.userId === userId
+    ? ctx.knowledgeLimit
+    : undefined;
+}
+
+/** Whether the request in flight came with a token limited to some sources. */
+export function requestHasKnowledgeLimit(): boolean {
+  return storage.getStore()?.knowledgeLimit !== undefined;
+}
+
+/**
+ * Add ids to every later log line of the current context (no-op without one). Keys outside
+ * `LOG_CONTEXT_KEYS` are dropped, so a caller can neither fake the identity nor overwrite a record's
+ * `level` or `message`; null and undefined values are skipped so optional ids can be passed as they are.
+ */
+export function bindLogContext(fields: LogContextFields): void {
+  const ctx = storage.getStore();
+  if (!ctx) return;
+  // Read as unknown: the types stop neither a JS caller nor an `as any` from passing other keys or null.
+  const kept = Object.entries(fields as Record<string, unknown>).filter(
+    ([key, value]) => LOG_CONTEXT_KEY_SET.has(key) && value != null,
+  );
+  if (kept.length > 0) {
+    ctx.logFields = { ...ctx.logFields, ...Object.fromEntries(kept) };
   }
 }
 
@@ -85,14 +196,27 @@ export function currentDisplayId(suffix = ''): string {
   return `${ctx.rootId}${suffix}`;
 }
 
-/** Add the root id to outbound HTTP headers (returns a copy, never mutates). */
+/**
+ * Add the root id and any /mcp relay header to outbound HTTP headers (returns a copy, never mutates).
+ * With a context the root id replaces any request id already there (in any case): callers pass the
+ * inbound headers on, and the service must get the sanitised root, not the client's raw id.
+ */
 export function injectRequestHeaders(
   headers: Record<string, string> = {},
 ): Record<string, string> {
-  const out = { ...headers };
   const ctx = storage.getStore();
-  if (ctx && !hasHeader(out, HEADER_REQUEST_ID)) {
+  const out = ctx
+    ? Object.fromEntries(
+        Object.entries(headers).filter(
+          ([name]) => name.toLowerCase() !== HEADER_REQUEST_ID,
+        ),
+      )
+    : { ...headers };
+  if (ctx) {
     out[HEADER_REQUEST_ID] = ctx.rootId;
+  }
+  if (ctx?.mcpRelay && !hasHeader(out, HEADER_MCP_RELAY)) {
+    out[HEADER_MCP_RELAY] = ctx.mcpRelay;
   }
   return out;
 }

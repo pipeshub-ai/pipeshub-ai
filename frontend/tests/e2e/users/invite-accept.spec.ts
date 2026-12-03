@@ -11,7 +11,8 @@ import { test, expect } from '../fixtures/api-context.fixture';
 import { ensureSmtpConfigured } from '../helpers/smtp.helper';
 import { acceptInvite, deleteUserByEmail, signInAs, uniqueMemberEmail } from '../helpers/members.helper';
 
-test.describe('Invite a teammate', () => {
+// @disposable (WP-71): invites people by email and needs SMTP, which only a stack made for the run may be given.
+test.describe('Invite a teammate', { tag: '@disposable' }, () => {
   let email: string | undefined;
 
   test.beforeEach(async ({ apiContext }) => {
@@ -49,7 +50,7 @@ test.describe('Invite a teammate', () => {
     const memberPage = await signInAs(browser, member);
     try {
       await expect(memberPage).toHaveURL(/\/chat\//);
-      await expect(memberPage.locator('textarea').last()).toBeVisible({ timeout: 20_000 });
+      await expect(memberPage.getByTestId('chat-composer').last()).toBeVisible({ timeout: 20_000 });
       // The prompt appears only after the profile loads, so let the page settle before checking.
       await memberPage.waitForLoadState('networkidle');
       await expect(memberPage.getByRole('dialog', { name: 'Complete Your Profile' })).toBeHidden();

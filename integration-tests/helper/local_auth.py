@@ -55,8 +55,8 @@ TEST_CLIENT_SCOPES = (
     "connector:sync",
     "connector:delete",
     "code:read",
+    "code:write",
     "config:read",
-    "config:write",
     "crawl:read",
     "crawl:write",
     "crawl:delete",
@@ -71,6 +71,8 @@ TEST_CLIENT_SCOPES = (
     "project:delete",
     "skill:read",
     "skill:write",
+    "prompt:read",
+    "prompt:write",
 )
 
 

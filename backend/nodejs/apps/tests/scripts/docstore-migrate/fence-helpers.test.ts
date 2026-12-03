@@ -4,23 +4,23 @@ import { FENCE_WAIT_QUEUE_MS, fenceCutoverWaitMs } from '../../../src/libs/repos
 import { FENCED_APP_NAME, fenceClientOptions } from '../../../src/libs/repositories/fence'
 import { drain } from '../../../src/scripts/docstore-migrate/drain'
 import { resolveChange } from '../../../src/scripts/docstore-migrate/follow'
-import { appClients, describeClients, fenceTuning, sleep } from '../../../src/scripts/docstore-migrate/fence'
+import { appClients, describeClients, fenceTestMs, fenceTuning, sleep } from '../../../src/scripts/docstore-migrate/fence'
 import { nonObjectIdSample } from '../../../src/scripts/docstore-migrate/preflight'
 
 /** A runtime whose MongoDB answers every `$currentOp` aggregate with `rows`. */
 const rtWith = (rows: unknown[], options: Record<string, unknown> = {}, mongoUri = 'mongodb://localhost:27017/es') => {
   const admin = { aggregate: () => ({ toArray: async () => rows }) }
   return {
-    cfg: { mongoUri },
+    cfg: { mongoUri, appMongoUri: mongoUri },
     mongo: { db: () => admin },
     db: () => ({ client: { options, db: () => admin } }),
   } as never
 }
 
 describe('docstore-migrate fence helpers', () => {
-  const saved = { hooks: process.env.MIGRATE_TEST_HOOKS, opts: process.env.MIGRATE_FENCE_CLIENT_OPTIONS }
+  const saved = { hooks: process.env.MIGRATE_TEST_HOOKS, opts: process.env.MIGRATE_FENCE_CLIENT_OPTIONS, ms: process.env.MIGRATE_FENCE_TEST_MS }
   afterEach(() => {
-    for (const [k, v] of [['MIGRATE_TEST_HOOKS', saved.hooks], ['MIGRATE_FENCE_CLIENT_OPTIONS', saved.opts]] as const)
+    for (const [k, v] of [['MIGRATE_TEST_HOOKS', saved.hooks], ['MIGRATE_FENCE_CLIENT_OPTIONS', saved.opts], ['MIGRATE_FENCE_TEST_MS', saved.ms]] as const)
       if (v === undefined) delete process.env[k]
       else process.env[k] = v
   })
@@ -29,15 +29,15 @@ describe('docstore-migrate fence helpers', () => {
     // this tool's client does not retry writes and waits 8 s for a server; the application retries and waits 5 s
     const tool = { connectTimeoutMS: 10000, serverSelectionTimeoutMS: 8000, retryWrites: false, waitQueueTimeoutMS: 0 }
     const o = fenceTuning.clientOptions(rtWith([], tool))
-    expect(o).to.deep.equal({ waitQueueTimeoutMS: FENCE_WAIT_QUEUE_MS, connectTimeoutMS: 30000, serverSelectionTimeoutMS: 5000, retryWrites: true })
-    // 2.5 s for every writer to see the fence, then twice (a retry) the 30 s queue, 30 s connect and 5 s selection
-    expect(fenceCutoverWaitMs(o)).to.equal(132_500)
+    expect(o).to.deep.equal({ waitQueueTimeoutMS: FENCE_WAIT_QUEUE_MS, serverSelectionTimeoutMS: 5000, socketTimeoutMS: 45000, retryWrites: true, maxAdaptiveRetries: 0 })
+    // 2.5 s for every writer to see the fence, then twice (a retry) the 5 s selection and 10 s queue, and the 45 s socket timeout between
+    expect(fenceCutoverWaitMs(o)).to.equal(77_500)
   })
 
-  it('options in the URI that the application would also read count: a URI without write retries halves the send bound', () => {
-    const o = fenceTuning.clientOptions(rtWith([], {}, 'mongodb://localhost:27017/es?retryWrites=false&connectTimeoutMS=10000'))
-    expect(o).to.include({ retryWrites: false, connectTimeoutMS: 10000, serverSelectionTimeoutMS: 5000 })
-    expect(fenceCutoverWaitMs(o)).to.equal(2500 + 30000 + 10000 + 5000)
+  it('options in the URI that the application would also read count: a URI without write retries leaves one attempt', () => {
+    const o = fenceTuning.clientOptions(rtWith([], {}, 'mongodb://localhost:27017/es?retryWrites=false'))
+    expect(o).to.include({ retryWrites: false, serverSelectionTimeoutMS: 5000 })
+    expect(fenceCutoverWaitMs(o)).to.equal(2500 + 5000 + 10000)
   })
 
   it('test hooks shorten the client options only when both variables are set', () => {
@@ -45,6 +45,20 @@ describe('docstore-migrate fence helpers', () => {
     expect(fenceTuning.clientOptions(rtWith([]))).to.include({ waitQueueTimeoutMS: FENCE_WAIT_QUEUE_MS })
     process.env.MIGRATE_TEST_HOOKS = '1'
     expect(fenceTuning.clientOptions(rtWith([]))).to.deep.equal({ waitQueueTimeoutMS: 100 })
+  })
+
+  it('MIGRATE_FENCE_TEST_MS shortens the cutover waits only with the hooks on, and only as a non-negative whole number', () => {
+    process.env.MIGRATE_FENCE_TEST_MS = '200'
+    expect(fenceTestMs()).to.equal(undefined)
+    process.env.MIGRATE_TEST_HOOKS = '1'
+    expect(fenceTestMs()).to.equal(200)
+    process.env.MIGRATE_FENCE_TEST_MS = '0'
+    expect(fenceTestMs()).to.equal(0)
+    delete process.env.MIGRATE_FENCE_TEST_MS
+    expect(fenceTestMs()).to.equal(undefined)
+    for (const bad of ['-1', 'abc', '1.5', '1e3', ' 5', 'Infinity'])
+      process.env.MIGRATE_FENCE_TEST_MS = bad,
+        expect(() => fenceTestMs(), bad).to.throw(/MIGRATE_FENCE_TEST_MS/)
   })
 
   it('counts the operations $currentOp lists as fenced writes', async () => {
@@ -89,7 +103,7 @@ describe('docstore-migrate fence helpers', () => {
     const saved = process.env.DOC_STORE_FENCE
     try {
       process.env.DOC_STORE_FENCE = 'on'
-      expect(fenceClientOptions()).to.deep.equal({ waitQueueTimeoutMS: FENCE_WAIT_QUEUE_MS, appName: FENCED_APP_NAME })
+      expect(fenceClientOptions()).to.deep.equal({ waitQueueTimeoutMS: FENCE_WAIT_QUEUE_MS, maxAdaptiveRetries: 0, appName: FENCED_APP_NAME })
       delete process.env.DOC_STORE_FENCE
       expect(fenceClientOptions()).to.deep.equal({})
     } finally {

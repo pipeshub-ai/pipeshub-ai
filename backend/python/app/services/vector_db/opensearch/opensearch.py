@@ -49,6 +49,8 @@ import asyncio
 import json
 import re
 import time
+from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Union
 
 from opensearchpy import AsyncOpenSearch  # type: ignore
@@ -57,10 +59,25 @@ from opensearchpy.exceptions import NotFoundError
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
+from app.services.permissions.mode import scope_fields_enabled
+from app.services.permissions.scope_fields import (
+    SCOPE_FENCE_FIELD,
+    SCOPE_KEYS,
+    checked_fence,
+)
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     RECORD_GROUP_IDS_FIELD,
     ROOT_RECORD_GROUP_IDS_FIELD,
+    SCOPE_KEYWORD_INDEXES,
+)
+from app.services.vector_db.errors import OrgRequired, PartialResult
+from app.services.vector_db.filters import (
+    forbid_fence_in_payload,
+    forbid_org_in_payload,
+    is_missing,
+    keep_org_in_overwrite,
+    require_filter_org,
 )
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
@@ -73,6 +90,7 @@ from app.services.vector_db.models import (
     FusionMethod,
     HealthStatus,
     HybridSearchRequest,
+    MemoryTier,
     QuantizationType,
     ScrollResult,
     SearchFailureKind,
@@ -91,6 +109,7 @@ from app.services.vector_db.opensearch.utils import (
     STEMMED_SUBFIELD,
     OpenSearchUtils,
 )
+from app.services.vector_db.storage_layout import refuse_unsupported
 from app.utils.logger import create_logger
 from app.utils.loop_local import LoopLocal, running_loop
 
@@ -123,6 +142,39 @@ _DEFAULT_CONFIDENCE_INTERVAL = 0.99
 _DEFAULT_RRF_RANK_CONSTANT = 60
 # A partial update re-reads the document when another write lands between its
 # read and write; without retries it fails the item with a 409.
+_MERGE_FN = (
+    "void merge(Map t, Map s) { for (e in s.entrySet()) { def v = e.getValue(); def c = t.get(e.getKey()); "
+    "if (v instanceof Map && c instanceof Map) { merge(c, v) } else { t.put(e.getKey(), v) } } } "
+)
+_MERGE_IF_ORG_SCRIPT = _MERGE_FN + (
+    "if (ctx._source.metadata == null || ctx._source.metadata.orgId != params.org) { ctx.op = 'noop' } "
+    "else { merge(ctx._source, params.doc) }"
+)
+# The same, and a noop while the stored fence is above the writer's; a document without one counts as the oldest. The check, the merge and
+# the new fence are one step on the shard: a concurrent update of the document is a version conflict that reruns the script.
+_FENCED_MERGE_IF_ORG_SCRIPT = _MERGE_FN + (
+    f"def fence = ctx._source.{SCOPE_FENCE_FIELD}; "
+    "if (ctx._source.metadata == null || ctx._source.metadata.orgId != params.org || (fence != null && fence > params.fence)) "
+    "{ ctx.op = 'noop' } "
+    f"else {{ merge(ctx._source, params.doc); ctx._source.{SCOPE_FENCE_FIELD} = params.fence }}"
+)
+# Bounded: a conflict means a concurrent writer; a few refreshed passes outlast it, more would hide a bug.
+_DELETE_CONFLICT_RETRIES = 5
+_ANY = "*"  # a written point that names no virtual record
+_UNREFRESHED_MAX = 10_000
+_DEFAULT_VISIBLE_AFTER_SECONDS = 35.0  # the 30 s refresh_interval the provider creates indexes with, and a margin
+_VISIBLE_MARGIN_SECONDS = 5.0
+_INTERVAL_REREAD_SECONDS = 60.0
+_INTERVAL_UNITS = {"nanos": 1e-9, "micros": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
+
+
+def _interval_seconds(raw: object) -> float | None:
+    """A refresh_interval setting ("30s", "1m", "500ms") in seconds; None for -1 (never) or anything unreadable."""
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(nanos|micros|ms|s|m|h|d)\s*", str(raw or ""))
+    if match is None:
+        return None
+    seconds = float(match.group(1)) * _INTERVAL_UNITS[match.group(2)]
+    return seconds if seconds > 0 else None
 _UPDATE_RETRY_ON_CONFLICT = 3
 
 # Progress of the stemmed-field backfill, kept in the index's own ``_meta`` so
@@ -153,6 +205,31 @@ class _LoopClient:
         self.checking = asyncio.Lock()
 
 
+# Lucene memory-maps every file and pins none, so "pinned" has no equivalent.
+# "cold" is how it already reads them; "cached" is a preload of the structure's
+# files into the page cache when the index opens. Only the vector files have a
+# preload mapping here: payload, payload indexes and the lexical index stay cold.
+_COLD_OR_CACHED = frozenset({MemoryTier.COLD, MemoryTier.CACHED})
+_OPENSEARCH_TIERS = {
+    "originals": _COLD_OR_CACHED,
+    "quantized": _COLD_OR_CACHED,
+    "hnsw": _COLD_OR_CACHED,
+    "payload": frozenset({MemoryTier.COLD}),
+    "payload_indexes": frozenset({MemoryTier.COLD}),
+    "sparse_index": frozenset({MemoryTier.COLD}),
+}
+# Lucene's file extensions for raw vectors, scalar-quantized vectors and the HNSW graph.
+_PRELOAD_EXTENSIONS = {"originals": "vec", "quantized": "veq", "hnsw": "vex"}
+
+
+def _preload_setting(config: CollectionConfig) -> dict[str, Any]:
+    extensions = sorted(
+        ext for name, ext in _PRELOAD_EXTENSIONS.items()
+        if getattr(config.tiers, name) == MemoryTier.CACHED
+    )
+    return {"index.store.preload": extensions} if extensions else {}
+
+
 class OpenSearchService(IVectorDBService):
     """Fully-async OpenSearch provider implementing IVectorDBService."""
 
@@ -167,6 +244,14 @@ class OpenSearchService(IVectorDBService):
         self._clients: LoopLocal[_LoopClient] = LoopLocal(self._new_loop_client)
         # Assigned through `client` (tests); served to every loop as-is.
         self._client_override: AsyncOpenSearch | None = None
+        # Per index, what this process wrote since the index last refreshed: virtual record id -> when
+        # (``_ANY`` for a point that names none). Only a delete that could match such a point refreshes first.
+        # shortcut: writes by other processes are not seen here and wait for the index's own 30 s refresh;
+        # upgrade to a refresh before every delete if cross-process delete-after-write must be exact.
+        self._unrefreshed: dict[str, dict[str, float]] = {}
+        # Per index: (seconds after which a write is visible, or None when the index does not refresh on
+        # its own or the setting is unknown; read at). Re-read now and then, so an operator change is seen.
+        self._visible_after: dict[str, tuple[float | None, float]] = {}
 
     @property
     def client(self) -> AsyncOpenSearch | None:
@@ -185,6 +270,52 @@ class OpenSearchService(IVectorDBService):
         if self._cfg is None:
             raise RuntimeError("OpenSearch config not loaded. Call connect() first.")
         return _LoopClient(self._build_client(self._cfg))
+
+    async def _guard_scope_mapping(self, collection_name: str, keys: Any) -> bool:  # noqa: ANN401
+        """Before the first write that carries scope fields to an index: the id lists must be mapped as keyword. An index
+        created before they existed maps an unseen string field dynamically as text (split on hyphens, and impossible to change
+        afterwards), where a `terms` filter on a path id would never match. Map the fields when they are absent. When one is
+        already mapped as anything else, return False: the caller writes the point **without** the scope fields (it stays
+        unstamped, which is the legacy filter), so indexing and membership go on; this is logged once per index and listed in
+        ``scope_blocked``, and such an index must never be switched to the scope filter."""
+        mapped: set[str] = self.__dict__.setdefault("_scope_mapped", set())
+        blocked: set[str] = self.__dict__.setdefault("scope_blocked", set())
+        if collection_name in blocked:
+            return False
+        if collection_name in mapped or not set(keys) & set(SCOPE_KEYS):
+            return True
+        await self._assert_connected()
+        try:
+            got = await self.client.indices.get_mapping(index=collection_name)  # type: ignore
+        except NotFoundError:
+            return True  # no index to guard: the write itself reports a missing index as it always did; nothing is remembered
+        # A name may be an alias over several indices: every one behind it must map the fields as keyword.
+        for index, body in got.items():
+            props = body.get("mappings", {}).get("properties", {})
+            missing = {}
+            for field, _ in SCOPE_KEYWORD_INDEXES:
+                kind = (props.get(field) or {}).get("type")
+                if kind is None:
+                    missing[field] = {"type": "keyword"}
+                elif kind != "keyword":
+                    blocked.add(collection_name)
+                    logger.error(
+                        "index '%s' maps '%s' as %s, not keyword: scope fields are not written to it and it must not be switched to "
+                        "the scope filter (re-create the index, or reindex it with the keyword mapping)", index, field, kind)
+                    return False
+            if missing:
+                await self.client.indices.put_mapping(index=index, body={"properties": missing})  # type: ignore
+        mapped.add(collection_name)
+        return True
+
+    def _forget_scope_mapping(self, collection_name: str) -> None:
+        """An index that is created or deleted is a different one next time: what was learned about its mapping no longer holds."""
+        self.__dict__.setdefault("_scope_mapped", set()).discard(collection_name)
+        self.__dict__.setdefault("scope_blocked", set()).discard(collection_name)
+
+    @staticmethod
+    def _without_scope(payload: dict) -> dict:
+        return {k: v for k, v in payload.items() if k not in SCOPE_KEYS}
 
     # ------------------------------------------------------------------
     # Factory
@@ -389,9 +520,15 @@ class OpenSearchService(IVectorDBService):
         config: Optional[CollectionConfig] = None,
     ) -> None:
         await self._assert_connected()
+        self._forget_scope_mapping(collection_name)
         if config is None:
             config = CollectionConfig()
 
+        refuse_unsupported(
+            "OpenSearch", collection_name, config,
+            quantization_ok=lambda c: c.quantization in (QuantizationType.NONE, QuantizationType.SCALAR),
+            allowed_tiers=_OPENSEARCH_TIERS,
+        )
         space_type = _SPACE_TYPE_MAP.get(config.distance_metric, "cosinesimil")
 
         # Read tuning params from service config; fall back to defaults when
@@ -455,6 +592,7 @@ class OpenSearchService(IVectorDBService):
                     # Lower than the default 10 to trade a little more background
                     # merge I/O for fewer segments at search time.
                     "index.merge.policy.segments_per_tier": segments_per_tier,
+                    **_preload_setting(config),
                 },
                 "mappings": {
                     # Map every string field under metadata.* to keyword so that
@@ -489,6 +627,8 @@ class OpenSearchService(IVectorDBService):
                         "connectorIds": {"type": "keyword"},
                         "recordGroupIds": {"type": "keyword"},
                         "rootRecordGroupIds": {"type": "keyword"},
+                        # scope fields (permission model): keyword mappings up front, so a dynamic mapping never types them as text
+                        **({field: {"type": "keyword"} for field, _ in SCOPE_KEYWORD_INDEXES} if scope_fields_enabled() else {}),
                         # Keep explicit keyword declarations for the two most-used
                         # filter fields so the mapping is readable without introspection.
                         "metadata": {
@@ -699,6 +839,7 @@ class OpenSearchService(IVectorDBService):
 
     async def delete_collection(self, collection_name: str) -> None:
         await self._assert_connected()
+        self._forget_scope_mapping(collection_name)
         if await self.client.indices.exists(index=collection_name):  # type: ignore
             await self.client.indices.delete(index=collection_name)  # type: ignore
             logger.info(f"Deleted OpenSearch index '{collection_name}'")
@@ -723,9 +864,9 @@ class OpenSearchService(IVectorDBService):
         # field_name e.g. "metadata.virtualRecordId"
         # Build nested mapping path
         parts = field_name.split(".")
+        os_type = _mapping_type(field_name, field_schema)
         if len(parts) == 2:
             parent, child = parts
-            os_type = "keyword" if field_schema.get("type") == "keyword" else "text"
             mapping_body = {
                 "properties": {
                     parent: {
@@ -737,10 +878,37 @@ class OpenSearchService(IVectorDBService):
                 }
             }
         else:
-            os_type = "keyword" if field_schema.get("type") == "keyword" else "text"
             mapping_body = {"properties": {field_name: {"type": os_type}}}
 
         await self.client.indices.put_mapping(index=collection_name, body=mapping_body)  # type: ignore
+
+    async def existing_payload_indexes(
+        self, collection_name: str, fields: Mapping[str, dict]
+    ) -> frozenset[str] | None:
+        """From the index mapping: a field counts when it is mapped with the type ``create_index`` would give it."""
+        await self._assert_connected()
+        try:
+            mapping = await self.client.indices.get_mapping(index=collection_name)  # type: ignore
+        except Exception as exc:
+            if _is_not_found_error(exc):
+                return frozenset()
+            raise
+        # Keyed by the concrete index, which is not the name asked for when that name is an alias.
+        body: Any = {}
+        if isinstance(mapping, Mapping):
+            body = mapping.get(collection_name) or next(iter(mapping.values()), {})
+        props = ((body or {}).get("mappings") or {}).get("properties") or {}
+        present: set[str] = set()
+        for field_name, wanted in fields.items():
+            node: Mapping | None = {"properties": props}
+            for part in field_name.split("."):
+                node = ((node or {}).get("properties") or {}).get(part)
+                if not isinstance(node, Mapping):
+                    node = None
+                    break
+            if node is not None and node.get("type") == _mapping_type(field_name, wanted):
+                present.add(field_name)
+        return frozenset(present)
 
     # ------------------------------------------------------------------
     # Filter construction
@@ -797,9 +965,10 @@ class OpenSearchService(IVectorDBService):
             if with_payload
             else {"exclude": ["dense_embedding"]}
         )
+        page_size = min(limit, 10000)  # the store's page ceiling: a full page of that size, not of *limit*, means there may be more
         body: Dict[str, Any] = {
             "query": bool_query,
-            "size": min(limit, 10000),
+            "size": page_size,
             "_source": source,
             "sort": [{"point_id": "asc"}],
         }
@@ -812,12 +981,12 @@ class OpenSearchService(IVectorDBService):
 
         result = await self.client.search(index=collection_name, body=body)  # type: ignore
         hits = result.get("hits", {}).get("hits", [])
-        if len(hits) > limit:
-            hits = hits[:limit]
+        if len(hits) > page_size:
+            hits = hits[:page_size]
         points = [self._hit_to_point(hit) for hit in hits]
         # Return a cursor for the next page when the result set is full
         next_offset = None
-        if len(hits) == limit and hits:
+        if len(hits) == page_size and hits:
             last_sort = hits[-1].get("sort")
             if not last_sort:
                 # No sort value on a full page means the documents predate the
@@ -833,6 +1002,56 @@ class OpenSearchService(IVectorDBService):
 
         return ScrollResult(points=points, next_offset=next_offset)
 
+    async def scroll_with_vectors(
+        self,
+        collection_name: str,
+        scroll_filter: FilterExpression,
+        limit: int,
+        offset: Optional[str] = None,
+    ) -> ScrollResult:
+        """``scroll`` with ``dense_embedding`` kept in ``_source``. The text is searched server-side, so there is no sparse vector."""
+        await self._assert_connected()
+        page_size = min(limit, 10000)  # the store's page ceiling: a full page of that size, not of *limit*, means there may be more
+        body: dict[str, Any] = {
+            "query": OpenSearchUtils.filter_expression_to_bool_query(scroll_filter),
+            "size": page_size,
+            "sort": [{"point_id": "asc"}],
+        }
+        if offset is not None:
+            try:
+                body["search_after"] = json.loads(offset)
+            except (ValueError, TypeError):
+                body["search_after"] = [offset]
+        result = await self.client.search(index=collection_name, body=body)  # type: ignore
+        hits = (result.get("hits", {}).get("hits", []))[:page_size]
+        points = []
+        for hit in hits:
+            point = self._hit_to_point(hit)
+            dense = hit.get("_source", {}).get("dense_embedding")
+            point.dense_vector = list(dense) if dense is not None else None
+            points.append(point)
+        next_offset = None
+        if len(hits) == page_size and hits:
+            last_sort = hits[-1].get("sort")
+            if not last_sort:
+                raise RuntimeError(f"Cannot page '{collection_name}': documents have no 'point_id' to sort on.")
+            next_offset = json.dumps(last_sort)
+        return ScrollResult(points=points, next_offset=next_offset)
+
+    async def count_points(self, collection_name: str, count_filter: FilterExpression) -> int:
+        await self._assert_connected()
+        result = await self.client.count(  # type: ignore
+            index=collection_name, body={"query": OpenSearchUtils.filter_expression_to_bool_query(count_filter)},
+        )
+        if result.get("_shards", {}).get("failed"):
+            raise PartialResult(f"{collection_name}: {result['_shards']['failed']} shard(s) failed to count")
+        return int(result["count"])
+
+    async def make_searchable(self, collection_name: str) -> None:
+        """A write reaches a search at the next refresh (30 s here), a get by id at once: publish every write acknowledged so far."""
+        await self._assert_connected()
+        await self.client.indices.refresh(index=collection_name)  # type: ignore
+
     @staticmethod
     def _hit_to_point(hit: Dict[str, Any]) -> VectorPoint:
         source = hit.get("_source", {})
@@ -844,6 +1063,7 @@ class OpenSearchService(IVectorDBService):
                 CONNECTOR_IDS_FIELD: list(source.get(CONNECTOR_IDS_FIELD) or []),
                 RECORD_GROUP_IDS_FIELD: list(source.get(RECORD_GROUP_IDS_FIELD) or []),
                 ROOT_RECORD_GROUP_IDS_FIELD: list(source.get(ROOT_RECORD_GROUP_IDS_FIELD) or []),
+                **{k: source[k] for k in (*SCOPE_KEYS, SCOPE_FENCE_FIELD) if k in source},
             },
         )
 
@@ -863,6 +1083,32 @@ class OpenSearchService(IVectorDBService):
         )
         return [self._hit_to_point(doc) for doc in result.get("docs", []) if doc.get("found")]
 
+    async def existing_point_ids(self, collection_name: str, ids: list[str]) -> set[str]:
+        """``mget`` with the source switched off: realtime, and no payload or vector crosses the wire."""
+        await self._assert_connected()
+        if not ids:
+            return set()
+        result = await self.client.mget(  # type: ignore
+            index=collection_name,
+            body={"ids": list(ids)},
+            _source=False,
+        )
+        return {doc["_id"] for doc in result.get("docs", []) if doc.get("found")}
+
+    async def _clause_limit(self) -> int:
+        """The cluster's ``indices.query.bool.max_clause_count`` (1024 unless set), read once. If it cannot be read the default is assumed: a
+        smaller assumed limit only refuses a filter, it never sends a search that fails."""
+        if self.__dict__.get("_max_clause_count") is None:
+            limit = 1024
+            try:
+                got = await self.client.cluster.get_settings(include_defaults=True, flat_settings=True)  # type: ignore
+                key = "indices.query.bool.max_clause_count"
+                limit = int(next((got[k][key] for k in ("transient", "persistent", "defaults") if key in (got.get(k) or {})), 1024))
+            except Exception as exc:
+                logger.warning(f"OpenSearch max_clause_count not read, assuming 1024: {exc}")
+            self.__dict__["_max_clause_count"] = limit
+        return self.__dict__["_max_clause_count"]
+
     async def query_nearest_points(
         self,
         collection_name: str,
@@ -879,7 +1125,7 @@ class OpenSearchService(IVectorDBService):
             await self._ensure_rrf_pipeline(collection_name)
 
         async def _one_search(req: HybridSearchRequest) -> List[SearchResult]:
-            body = OpenSearchUtils.build_hybrid_query(req)
+            body = OpenSearchUtils.build_hybrid_query(req, await self._clause_limit() if req.scope_filter is not None else 1024)
             # Only attach the RRF pipeline when the request is genuinely hybrid
             # (has both a dense leg and a text/BM25 leg).  Single-leg queries
             # must not use it — the score-ranker-processor produces nonsensical
@@ -945,6 +1191,8 @@ class OpenSearchService(IVectorDBService):
           the merge policy keeps the segment count low continuously.
         """
         await self._assert_connected()
+        if not await self._guard_scope_mapping(collection_name, {k for p in points for k in p.payload}):
+            points = [replace(p, payload=self._without_scope(p.payload)) for p in points]
         start = time.perf_counter()
         logger.debug(
             f"Upserting {len(points)} points into OpenSearch index '{collection_name}'"
@@ -959,19 +1207,97 @@ class OpenSearchService(IVectorDBService):
             for p in points
         ]
 
-        await os_helpers.async_bulk(
-            self.client,
-            actions,
-            chunk_size=batch_size,
-            raise_on_error=True,
-            refresh=refresh,
-        )
+        started = time.monotonic()
+        try:
+            await os_helpers.async_bulk(
+                self.client,
+                actions,
+                chunk_size=batch_size,
+                raise_on_error=True,
+                refresh=refresh,
+            )
+        except BaseException:
+            # Earlier chunks may be indexed and unrefreshed; a later delete must still see them.
+            self._note_unrefreshed(collection_name, points)
+            raise
+        if refresh and actions:  # an empty batch sends no bulk request, so no refresh ran
+            self._forget_refreshed(collection_name, started)
+        else:
+            self._note_unrefreshed(collection_name, points)
 
         elapsed = time.perf_counter() - start
         logger.info(
             f"Upsert complete: {len(points)} points in {elapsed:.2f}s "
             f"({len(points)/elapsed:.0f} pts/s)"
         )
+
+    def _forget_refreshed(self, collection_name: str, refreshed_at: float) -> None:
+        """Drop the pending writes a refresh that began at ``refreshed_at`` covered; a write noted after it
+        (by a concurrent caller) may not be in that refresh and stays."""
+        pending = self._unrefreshed.get(collection_name)
+        if pending is None:
+            return
+        for key in [k for k, t in pending.items() if t <= refreshed_at]:
+            pending.pop(key, None)
+        if not pending:
+            self._unrefreshed.pop(collection_name, None)
+
+    def _note_unrefreshed(self, collection_name: str, points: list[VectorPoint]) -> None:
+        now = time.monotonic()
+        pending = self._unrefreshed.setdefault(collection_name, {})
+        for p in points:
+            meta = (p.payload or {}).get("metadata") or {}
+            pending[meta.get("virtualRecordId") or _ANY] = now
+        window = self._visible_after.get(collection_name, (_DEFAULT_VISIBLE_AFTER_SECONDS, 0.0))[0]
+        if len(pending) > _UNREFRESHED_MAX and window is not None:  # old entries are visible by now
+            for key in [k for k, t in pending.items() if now - t > window]:
+                pending.pop(key, None)
+
+    async def _visible_after_seconds(self, collection_name: str) -> float | None:
+        """How long after a write the index shows it without a refresh from us: its ``refresh_interval`` plus a
+        margin; None when the index never refreshes by itself (-1) or the setting cannot be read."""
+        now = time.monotonic()
+        cached = self._visible_after.get(collection_name)
+        if cached is not None and now - cached[1] < _INTERVAL_REREAD_SECONDS:
+            return cached[0]
+        try:
+            reply = await self.client.indices.get_settings(  # type: ignore
+                index=collection_name, name="index.refresh_interval", include_defaults=True,
+            )
+            body = next(iter(reply.values()))
+            raw = ((body.get("settings") or {}).get("index") or {}).get("refresh_interval") or (
+                (body.get("defaults") or {}).get("index") or {}
+            ).get("refresh_interval")
+            seconds = _interval_seconds(raw)
+            window = None if seconds is None else seconds + _VISIBLE_MARGIN_SECONDS
+        except Exception:
+            window = None
+        self._visible_after[collection_name] = (window, now)
+        return window
+
+    async def _needs_refresh_before_delete(self, collection_name: str, filter: FilterExpression) -> bool:  # noqa: A002
+        """Whether a point the index has not refreshed yet could match the filter."""
+        window = await self._visible_after_seconds(collection_name)
+        if window is None:
+            return True  # no automatic refresh to rely on: every delete refreshes
+        pending = self._unrefreshed.get(collection_name)
+        if not pending:
+            return False
+        now = time.monotonic()
+        live = {k for k, t in pending.items() if now - t <= window}
+        if not live:
+            self._unrefreshed.pop(collection_name, None)
+            return False
+        pinned: set = set()
+        for cond in filter.must:
+            if cond.key == "metadata.virtualRecordId":
+                # Only real ids pin: a length-bound condition (values_count_lte) carries none.
+                if cond.values is not None:
+                    pinned.update(cond.values)
+                elif cond.value is not None:
+                    pinned.add(cond.value)
+        # A filter that names no virtual record (entities, a connector) could match any pending point.
+        return not pinned or _ANY in live or bool(pinned & live)
 
     async def delete_points(
         self,
@@ -990,20 +1316,39 @@ class OpenSearchService(IVectorDBService):
                 "whose field is absent satisfies those too, so this would delete "
                 "most of the index. Pair it with a value match (e.g. connectorIds)."
             )
+        require_filter_org(filter)
         await self._assert_connected()
         bool_query = OpenSearchUtils.filter_expression_to_bool_query(filter)
-        # Opt-in only: the index runs a 30s refresh_interval on purpose, and
-        # forcing a refresh per call creates a Lucene segment per call. The
-        # connector cleanup asks for it because it re-reads the matched set to
-        # decide when it is done; per-record deletes must not.
-        await self.client.delete_by_query(  # type: ignore
-            index=collection_name,
-            body={"query": bool_query},
-            conflicts="proceed",
-            slices="auto",
-            wait_for_completion=True,
-            refresh=refresh,
-        )
+        # ``refresh`` (after the delete) is opt-in: the connector cleanup asks for it because it re-reads
+        # the matched set to decide when it is done; per-record deletes must not.
+        # The query runs on the last refreshed view (the index refreshes every 30 s on purpose). A
+        # document indexed since then is invisible to it and would stay searchable after the delete,
+        # so the index is refreshed first; deletes are rare next to writes, so the cost is accepted.
+        # A document rewritten after that refresh is a version conflict that ``conflicts="proceed"``
+        # would skip: a conflict refreshes and goes again, and one that does not clear raises, never
+        # a silent partial delete.
+        if await self._needs_refresh_before_delete(collection_name, filter):
+            refreshed_at = time.monotonic()
+            await self.client.indices.refresh(index=collection_name)  # type: ignore
+            self._forget_refreshed(collection_name, refreshed_at)
+        for attempt in range(_DELETE_CONFLICT_RETRIES + 1):
+            response = await self.client.delete_by_query(  # type: ignore
+                index=collection_name,
+                body={"query": bool_query},
+                conflicts="proceed",
+                slices="auto",
+                wait_for_completion=True,
+                refresh=refresh,
+            )
+            conflicts = (response or {}).get("version_conflicts") or 0
+            if not conflicts:
+                break
+            if attempt == _DELETE_CONFLICT_RETRIES:
+                raise RuntimeError(
+                    f"delete_points on '{collection_name}' left {conflicts} document(s) behind: "
+                    f"version conflicts did not clear after {_DELETE_CONFLICT_RETRIES} retries"
+                )
+            await self.client.indices.refresh(index=collection_name)  # type: ignore
         logger.info(f"Deleted points from OpenSearch index '{collection_name}'")
 
     async def overwrite_payload(
@@ -1025,7 +1370,13 @@ class OpenSearchService(IVectorDBService):
                 "every document in the index. Populate at least one filter condition "
                 "(e.g. virtualRecordId)."
             )
+        require_filter_org(points)
+        keep_org_in_overwrite(payload, points)
         await self._assert_connected()
+        if not await self._guard_scope_mapping(collection_name, payload):
+            payload = self._without_scope(payload)
+            if not payload:
+                return
         bool_query = OpenSearchUtils.filter_expression_to_bool_query(points)
         script_parts = []
         params: Dict[str, Any] = {}
@@ -1074,6 +1425,8 @@ class OpenSearchService(IVectorDBService):
                 "set_payload called with an empty filter — this would update the entire "
                 "index. Populate at least one filter condition (e.g. virtualRecordId)."
             )
+        require_filter_org(filter)
+        forbid_org_in_payload(payload)
         await self.overwrite_payload(collection_name, payload, filter, refresh=refresh)
 
     async def update_payload_by_ids(
@@ -1081,17 +1434,30 @@ class OpenSearchService(IVectorDBService):
         collection_name: str,
         point_ids: List[str],
         payload: dict,
+        *,
+        org_id: str,
     ) -> None:
         """A bulk partial update by ``_id`` reaches documents the index has
-        not refreshed yet, which ``update_by_query`` cannot."""
+        not refreshed yet, which ``update_by_query`` cannot. Only the points of
+        ``org_id`` are touched."""
         await self._assert_connected()
+        if is_missing(org_id):
+            raise OrgRequired("update_payload_by_ids needs the org of the points")
+        forbid_org_in_payload(payload)
         if not point_ids:
             return
+        if not await self._guard_scope_mapping(collection_name, payload):
+            payload = self._without_scope(payload)
+            if not payload:
+                return
         doc = OpenSearchUtils.nest_dotted_keys(payload)
+        # A scripted update checks the org on the document itself (a bulk update by _id sees unrefreshed
+        # writes) and is a noop for another org's id; it merges objects recursively like a partial doc.
         actions = [
             {
                 "_op_type": "update", "_index": collection_name, "_id": point_id,
-                "doc": doc, "retry_on_conflict": _UPDATE_RETRY_ON_CONFLICT,
+                "script": {"lang": "painless", "source": _MERGE_IF_ORG_SCRIPT, "params": {"org": org_id, "doc": doc}},
+                "retry_on_conflict": _UPDATE_RETRY_ON_CONFLICT,
             }
             for point_id in point_ids
         ]
@@ -1105,6 +1471,71 @@ class OpenSearchService(IVectorDBService):
                 f"update_payload_by_ids on '{collection_name}' failed for "
                 f"{len(failed)} of {len(point_ids)} point(s): {failed[0]}"
             )
+
+    generation_fence = True
+
+    async def update_payloads_by_ids(self, collection_name: str, updates: Mapping[str, dict], *, org_id: str, **extra: object) -> None:
+        """With ``fence=n``: one bulk request of scripted updates (``_FENCED_MERGE_IF_ORG_SCRIPT``), each a noop for another org's point and
+        for one whose ``scopeFence`` is above ``n``. Without a fence it is ``update_payload_by_ids`` for each distinct payload."""
+        fence = extra.pop("fence", None)
+        if fence is None:
+            await super().update_payloads_by_ids(collection_name, updates, org_id=org_id, **extra)
+            return
+        fence = checked_fence(fence)
+        await self._assert_connected()
+        if is_missing(org_id):
+            raise OrgRequired("update_payload_by_ids needs the org of the points")
+        for payload in updates.values():
+            forbid_org_in_payload(payload)
+            forbid_fence_in_payload(payload)
+        if not updates:
+            return
+        if not await self._guard_scope_mapping(collection_name, {k for p in updates.values() for k in p}):
+            # a point whose scope fields cannot be written must not take the fence: a later correct write at an equal or lower one would be refused
+            updates = {i: p for i, p in updates.items() if self._without_scope(p) == p}
+            if not updates:
+                return
+        actions = [
+            {
+                "_op_type": "update", "_index": collection_name, "_id": point_id,
+                "script": {"lang": "painless", "source": _FENCED_MERGE_IF_ORG_SCRIPT,
+                           "params": {"org": org_id, "doc": OpenSearchUtils.nest_dotted_keys(payload), "fence": int(fence)}},
+                "retry_on_conflict": _UPDATE_RETRY_ON_CONFLICT,
+            }
+            for point_id, payload in updates.items()
+        ]
+        _, errors = await os_helpers.async_bulk(self.client, actions, raise_on_error=False, refresh=False)
+        failed = [e for e in errors if (e.get("update") or {}).get("status") != 404]
+        if failed:
+            raise RuntimeError(
+                f"update_payloads_by_ids on '{collection_name}' failed for {len(failed)} of {len(actions)} point(s): {failed[0]}"
+            )
+
+    async def swap_array_value(self, collection_name: str, field: str, old: str, new: str, points: FilterExpression, *,
+                               fence: int | None = None) -> int | None:
+        if points.is_empty():
+            raise ValueError("swap_array_value called with an empty filter")
+        require_filter_org(points)
+        if fence is not None:
+            fence = checked_fence(fence)
+        await self._assert_connected()
+        if not await self._guard_scope_mapping(collection_name, {field: [new]}):
+            return None
+        query: dict[str, Any] = OpenSearchUtils.filter_expression_to_bool_query(points)
+        stamp = ""
+        if fence is not None:
+            # the query skips a point a later reader wrote; the script checks again when it runs, and a point it changes takes the fence
+            query = {"bool": {"must": [query], "must_not": [{"range": {SCOPE_FENCE_FIELD: {"gt": int(fence)}}}]}}
+            stamp = (f"def f = ctx._source.{SCOPE_FENCE_FIELD}; if (f != null && f > params.fence) {{ ctx.op = 'noop'; return; }} "
+                     f"ctx._source.{SCOPE_FENCE_FIELD} = params.fence; ")
+        done = await self.client.update_by_query(  # type: ignore
+            index=collection_name, conflicts="proceed", refresh=True,
+            body={"query": query, "script": {
+                "lang": "painless", "params": {"old": old, "new": new, "field": field, "fence": int(fence) if fence is not None else 0},
+                "source": stamp + "def a = new ArrayList(ctx._source[params.field] == null ? [] : ctx._source[params.field]); "
+                          "a.removeIf(x -> x == params.old); if (!a.contains(params.new)) { a.add(params.new) } "
+                          "ctx._source[params.field] = a"}})
+        return int(done.get("updated", 0))
 
     # ------------------------------------------------------------------
     # Performance utilities
@@ -1176,6 +1607,13 @@ class OpenSearchService(IVectorDBService):
 # ---------------------------------------------------------------------------
 # Module-level helpers
 # ---------------------------------------------------------------------------
+
+
+def _mapping_type(field_name: str, field_schema: dict) -> str:
+    """The mapping type ``create_index`` gives a payload field (a ``parent.child`` field is keyword or text only)."""
+    if len(field_name.split(".")) == 2:
+        return "keyword" if field_schema.get("type") == "keyword" else "text"
+    return {"keyword": "keyword", "integer": "long"}.get(field_schema.get("type"), "text")
 
 
 def _is_not_found_error(exc: Exception) -> bool:

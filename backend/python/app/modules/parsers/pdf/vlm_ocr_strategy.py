@@ -6,9 +6,11 @@ import os
 import re
 import tempfile
 import threading
+import zlib
 from io import BytesIO
 from typing import TYPE_CHECKING, Any, Dict, Optional, cast
 
+import numpy as np
 import pdfplumber
 from langchain.chat_models.base import BaseChatModel
 from langchain_core.messages import HumanMessage
@@ -22,16 +24,28 @@ from app.exceptions.indexing_exceptions import (
 )
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.parsers.pdf.ocr_handler import OCRStrategy
-from app.modules.parsers.pdf.pdf_rasterizer import render_batch_from_path_sync
+from app.modules.parsers.pdf.pdf_rasterizer import (
+    cancel_on,
+    render_batch_from_path_sync,
+)
 from app.services.llm_gateway.gateway import get_llm_gateway, provider_key
+from app.services.paid_cache import NotCached, cache_key, paid_cache_for
+from app.services.paid_cache.keys import KIND_OCR_PAGE, sha256_hex
 from app.utils.aimodels import (
+    INDEXING_SDK_RETRIES,
     LLMProvider,
     coerce_message_content_to_text,
-    get_generator_model,
     is_multimodal_llm,
 )
-from app.utils.env_config import env_int
-from app.utils.llm import LLMUnavailableError, get_llm_for_role, load_ai_models
+from app.utils.env_config import env_int, env_positive_int
+from app.utils.error_class import log_failure
+from app.utils.is_truncated import is_truncated
+from app.utils.llm import (
+    LLMUnavailableError,
+    build_chat_model,
+    get_llm_for_role,
+    load_ai_models,
+)
 from app.utils.opik import get_llm_invoke_config
 
 if TYPE_CHECKING:
@@ -45,6 +59,122 @@ DEFAULT_MAX_PAGES = 500
 def vlm_ocr_max_pages() -> int:
     return max(1, env_int(MAX_PAGES_ENV, DEFAULT_MAX_PAGES))
 
+
+
+# A cut-off page is resent once at this cap (OpenAI-compatible endpoints only), leaving this much of the context for the input.
+RETRY_OUTPUT_TOKENS_ENV = "VLM_OCR_MAX_OUTPUT_TOKENS_RETRY"
+DEFAULT_RETRY_OUTPUT_TOKENS = 16384
+CONTEXT_INPUT_HEADROOM = 8192
+# A text layer shorter than this says too little to stand in for a page (``needs_ocr``'s MIN_TEXT_LENGTH).
+MIN_TEXT_LAYER_CHARS = 100
+# The split row is the one with the least ink in this middle band of the page.
+SPLIT_BAND = (0.3, 0.7)
+
+
+class VlmOutputTruncated(DocumentProcessingError):
+    """The model's answer for a page was cut off at its output-token cap. ``partial`` is the cleaned text it gave;
+    ``usage`` the provider's output and reasoning token counts, where it reported them."""
+
+    def __init__(self, message: str, partial: str = "", usage: dict[str, int] | None = None) -> None:
+        super().__init__(message)
+        self.partial = partial
+        self.usage = usage or {}
+
+
+def _output_usage(response: object) -> dict[str, int]:
+    """``output_tokens`` and ``reasoning_tokens`` from a reply's usage, each only when the provider reported it."""
+    usage = getattr(response, "usage_metadata", None)
+    if not isinstance(usage, dict):
+        return {}
+    details = usage.get("output_token_details")
+    counts = {
+        "output_tokens": usage.get("output_tokens"),
+        "reasoning_tokens": details.get("reasoning") if isinstance(details, dict) else None,
+    }
+    return {name: value for name, value in counts.items() if isinstance(value, int) and not isinstance(value, bool)}
+
+
+def _lines_repeat_at_end(lines: list[str]) -> tuple[int, int]:
+    """``(unit, copies)`` of the shortest run of lines (up to 8) repeated at least 3 times at the end, else ``(0, 0)``."""
+    stripped = [line.strip() for line in lines]
+    total = len(stripped)
+    for unit in range(1, 9):
+        if total < 3 * unit:
+            break
+        tail = stripped[total - unit:]
+        copies = 1
+        while (copies + 1) * unit <= total and stripped[total - (copies + 1) * unit:total - copies * unit] == tail:
+            copies += 1
+        if copies >= 3:
+            return unit, copies
+    return 0, 0
+
+
+def _tail_repeats(text: str) -> bool:
+    """Whether a cut-off answer ends in a loop (the model repeating itself until the cap), not in dense content."""
+    if _lines_repeat_at_end([line for line in text.split("\n")[:-1] if line.strip()])[1]:
+        return True
+    return _compresses_like_a_loop(text[-2000:], 1000)
+
+
+def _compresses_like_a_loop(text: str, min_length: int) -> bool:
+    """A loop within one line (or of near-identical lines) compresses far better than any page of text does."""
+    raw = text.encode()
+    return len(raw) >= min_length and len(zlib.compress(raw)) < 0.1 * len(raw)
+
+
+def _trim_partial(text: str) -> str:
+    """The part of a cut-off answer that can be indexed: without the line the cut fell in, an unfinished table row, or a
+    repeating tail. Output that is mostly a loop is dropped whole."""
+    lines = text.split("\n")[:-1]
+    while lines and lines[-1].lstrip().startswith("|") and not lines[-1].rstrip().endswith("|"):
+        lines.pop()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    before = len("\n".join(lines))
+    while lines and _compresses_like_a_loop(lines[-1], 200):
+        lines.pop()
+    unit, copies = _lines_repeat_at_end(lines)
+    if copies:
+        lines = lines[:len(lines) - (copies - 1) * unit]
+    kept = "\n".join(lines).strip()
+    return "" if before and (before - len(kept)) * 2 > before else kept
+
+
+def _png_data_url(image: Image.Image) -> str:
+    buf = BytesIO()
+    image.save(buf, format="PNG")
+    return f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}"
+
+
+def _split_page_image(data_url: str) -> tuple[str, str]:
+    """The page image as top and bottom halves, cut at the row with the least ink in the middle of the page.
+
+    shortcut: a cut on a low-ink row splits no text line, but the bottom half of a table loses its header row, a two-column
+    page reads top-left, top-right, bottom-left, bottom-right, and a page scanned sideways (no /Rotate) is cut across its
+    lines. All of these still index the page's words; a layout-aware split would need region detection.
+    """
+    raw = base64.b64decode(data_url.split(",", 1)[1])
+    with Image.open(BytesIO(raw)) as image:
+        image.load()
+        width, height = image.size
+        ink = 255 - np.asarray(image.convert("L"), dtype=np.int64)
+        low, high = int(height * SPLIT_BAND[0]), max(int(height * SPLIT_BAND[1]), int(height * SPLIT_BAND[0]) + 1)
+        cut = low + int(ink[low:high].sum(axis=1).argmin())
+        return _png_data_url(image.crop((0, 0, width, cut))), _png_data_url(image.crop((0, cut, width, height)))
+
+
+def _context_length(llm_config: dict[str, Any]) -> int | None:
+    """The context window an admin set, in either shape the config manager sends; None when unset or unusable."""
+    for source in (llm_config, llm_config.get("configuration") or {}):
+        raw = source.get("contextLength")
+        if raw in (None, ""):
+            continue
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return None
+    return None
 
 
 def _without_frames(error: BaseException) -> BaseException:
@@ -106,7 +236,13 @@ class VLMOCRStrategy(OCRStrategy):
     # Pages rendered per process-pool submission to cap worker memory usage.
     # At 200 DPI each page is ~11 MB as a numpy array; 20 pages ≈ 220 MB peak.
     PAGE_RENDER_BATCH_SIZE = int(os.getenv('PAGE_RENDER_BATCH_SIZE', '20'))
-    MAX_OUTPUT_TOKENS = 4096
+    MAX_OUTPUT_TOKENS = env_positive_int("VLM_OCR_MAX_OUTPUT_TOKENS", 4096)
+    RETRY_MAX_OUTPUT_TOKENS = env_positive_int(RETRY_OUTPUT_TOKENS_ENV, DEFAULT_RETRY_OUTPUT_TOKENS)
+    # The indexing role's effort. A reasoning model left at the factory default spends most of a page's output cap on
+    # reasoning, and the page's text is cut off. The factory sends it only to a model flagged as reasoning.
+    REASONING_EFFORT = "low"
+    # pdfplumber pages of one document share its file: their text layers are read one at a time.
+    _TEXT_LAYER_LOCK = threading.Lock()
     _MULTIPLICATION_ASTERISK = re.compile(
         r"(?<![0-9A-Za-z])(?P<left>\d[\dA-Za-z]*)\s*\*\s*(?=\d)"
     )
@@ -179,8 +315,8 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         self._pdf_path = None
         self._page_images: Dict[int, str] = {}
 
-    def _create_llm_from_config(self, config: Dict[str, Any]) -> BaseChatModel:
-        """Helper to create an LLM instance from a configuration dictionary."""
+    async def _create_llm_from_config(self, config: Dict[str, Any]) -> BaseChatModel:
+        """Helper to create an LLM instance from a configuration dictionary, inside the org's region pin."""
         self.llm_config = config
         provider = config["provider"]
         model_string = config.get("configuration", {}).get("model")
@@ -189,7 +325,11 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             model_name = model_names[0] if model_names else None
         else:
             model_name = None
-        return get_generator_model(provider, config, model_name)
+        # The gateway is the one retry layer of a page's paid call: the SDK client repeats nothing.
+        return await build_chat_model(
+            self.config, provider, config, model_name,
+            reasoning_effort=self.REASONING_EFFORT, sdk_retries=INDEXING_SDK_RETRIES,
+        )
 
     async def _get_multimodal_llm(self) -> BaseChatModel:
         """
@@ -212,12 +352,14 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         try:
             # 1. Check indexing role assignment first — use it if multimodal
             try:
-                _, role_config = await get_llm_for_role(self.config, "indexing", reasoning_effort="low")
+                _, role_config = await get_llm_for_role(
+                    self.config, "indexing", reasoning_effort=self.REASONING_EFFORT, sdk_retries=INDEXING_SDK_RETRIES,
+                )
                 if is_multimodal_llm(role_config):
                     self.logger.info(
                         f"✅ Using indexing-role LLM for VLM OCR: {role_config.get('provider')}"
                     )
-                    return self._create_llm_from_config(role_config)
+                    return await self._create_llm_from_config(role_config)
             except Exception:
                 pass
 
@@ -255,7 +397,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
 
                 if is_default and is_multimodal:
                     self.logger.info(f"✅ Using default multimodal LLM: {config.get('provider')}")
-                    return self._create_llm_from_config(config)
+                    return await self._create_llm_from_config(config)
 
                 if is_default:
                     default_config = config
@@ -273,7 +415,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                 )
 
             if first_multimodal_config:
-                return self._create_llm_from_config(first_multimodal_config)
+                return await self._create_llm_from_config(first_multimodal_config)
 
             error_msg = (
                 "❌ No multimodal LLM found in configuration. "
@@ -334,9 +476,16 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                 "Rendering page batch %d–%d of %d", batch[0], batch[-1], total
             )
             sink = _RenderSink()
+            stop = threading.Event()
             try:
-                await asyncio.to_thread(self._render_into, batch, sink)
+                # The thread copies this context, so its render can see the event.
+                with cancel_on(stop):
+                    await asyncio.to_thread(self._render_into, batch, sink)
                 self._page_images.update(sink.close())
+            except asyncio.CancelledError:
+                # A thread cannot be cancelled; this tells a render waiting for a lane to leave.
+                stop.set()
+                raise
             finally:
                 sink.close()
 
@@ -345,93 +494,128 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
 
     _coerce_content_to_text = staticmethod(coerce_message_content_to_text)
 
-    async def _call_llm_for_markdown(self, image_base64: str, page_number: int) -> str:
-        """
-        Call LLM with page image to get markdown output
-
-        Args:
-            image_base64: Base64-encoded image with data URI prefix
-            page_number: Page number for the prompt
-
-        Returns:
-            str: Markdown content from LLM
-        """
-        try:
-            # Format prompt with page number
-            prompt = self.DEFAULT_PROMPT
-
-            # Create multimodal message
-            message = HumanMessage(
-                content=[
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": image_base64}},
-                ]
-            )
-
-            # Call LLM
-            self.logger.debug(f"📤 Calling LLM for page {page_number}")
-            invoke_kwargs: dict[str, Any] = {}
-            if (
-                self.llm_config
-                and self.llm_config.get("provider") == LLMProvider.OPENAI_COMPATIBLE.value
-            ):
-                invoke_kwargs = {
-                    "max_tokens": self.MAX_OUTPUT_TOKENS,
-                    "temperature": 0,
+    def _invoke_kwargs(self, max_tokens: int | None = None) -> dict[str, Any]:
+        invoke_kwargs: dict[str, Any] = {}
+        if (
+            self.llm_config
+            and self.llm_config.get("provider") == LLMProvider.OPENAI_COMPATIBLE.value
+        ):
+            invoke_kwargs = {
+                "max_tokens": max_tokens or self.MAX_OUTPUT_TOKENS,
+                "temperature": 0,
+            }
+            model_name = str(
+                self.llm_config.get("configuration", {}).get("model", "")
+            ).lower()
+            if "qwen" in model_name:
+                invoke_kwargs["extra_body"] = {
+                    "chat_template_kwargs": {"enable_thinking": False},
                 }
-                model_name = str(
-                    self.llm_config.get("configuration", {}).get("model", "")
-                ).lower()
-                if "qwen" in model_name:
-                    invoke_kwargs["extra_body"] = {
-                        "chat_template_kwargs": {"enable_thinking": False},
-                    }
+        return invoke_kwargs
 
-            llm = self.llm
-            if llm is None:
-                raise DocumentProcessingError("VLM OCR has no model loaded")
-            response = await get_llm_gateway().invoke(
-                llm,
-                [message],
-                provider=provider_key(llm),
-                call_site="vlm_ocr",
-                config=get_llm_invoke_config(llm),
-                **invoke_kwargs,
-            )
+    def _note_page_sent(self) -> None:
+        """A request of this attempt reached the provider (a stored page result is not one)."""
+        self._attempt_sent = True
 
-            response_metadata = getattr(response, "response_metadata", {}) or {}
-            if response_metadata.get("finish_reason") == "length":
-                raise DocumentProcessingError(
-                    f"VLM OCR output was truncated for page {page_number}"
-                )
-
-            # Extract content. LangChain message content may be a plain string or
-            # a list of content blocks (e.g. Gemini returns the latter), so coerce
-            # to text before any string handling.
-            raw_content = getattr(response, "content", response)
-            markdown_content = self._coerce_content_to_text(raw_content)
-            markdown_content = self._MULTIPLICATION_ASTERISK.sub(
-                r"\g<left>×", markdown_content
-            )
-
-            # Clean up: Remove markdown code block wrapper if present
-            markdown_content = markdown_content.strip()
-            if markdown_content.startswith("```markdown"):
-                markdown_content = markdown_content[len("```markdown"):].strip()
-                if markdown_content.endswith("```"):
-                    markdown_content = markdown_content[:-3].strip()
-            elif markdown_content.startswith("```"):
-                # Handle generic code block wrapper
-                markdown_content = markdown_content[3:].strip()
-                if markdown_content.endswith("```"):
-                    markdown_content = markdown_content[:-3].strip()
-
-            self.logger.debug(f"✅ Received markdown for page {page_number} ({len(markdown_content)} chars)")
-            return markdown_content
-
-        except Exception as e:
-            self.logger.error(f"❌ Error calling LLM for page {page_number}: {str(e)}")
+    async def _send_page(self, image_base64: str, page_number: int, max_tokens: int | None = None) -> str:
+        """One paid model call for a page, noting that it went out unless the provider refused it before sending."""
+        try:
+            markdown = await self._ocr_page_with_model(image_base64, page_number, max_tokens)
+        except LLMUnavailableError as error:
+            if error.sent is not False:
+                self._note_page_sent()
             raise
+        except Exception:
+            self._note_page_sent()
+            raise
+        self._note_page_sent()
+        return markdown
+
+    async def _call_llm_for_markdown(
+        self, image_base64: str, page_number: int, max_tokens: int | None = None,
+    ) -> str:
+        """The page's markdown: the record's stored result for this page render, or one paid model call.
+
+        A retry of a failed document, a replay, a replica race and a re-update of the same record all reach
+        the same key (the page render's hash, the model, the prompt and the call's params), so a page that was
+        read once is never paid for again. An empty page is returned but not stored.
+        """
+        llm = self.llm
+        key = None if llm is None else cache_key(
+            KIND_OCR_PAGE,
+            llm=llm,
+            prompt=self.DEFAULT_PROMPT,
+            input_digest=sha256_hex(image_base64),
+            params={**self._invoke_kwargs(max_tokens), "dpi": self.RENDER_DPI},
+        )
+        if key is None:
+            return await self._send_page(image_base64, page_number, max_tokens)
+
+        async def compute() -> "str | NotCached[str]":
+            markdown = await self._send_page(image_base64, page_number, max_tokens)
+            return markdown if markdown else NotCached(markdown)
+
+        return await paid_cache_for(self.config, self.logger).get_or_compute(key, compute)
+
+    async def _ocr_page_with_model(self, image_base64: str, page_number: int, max_tokens: int | None = None) -> str:
+        """One paid call: the page image to markdown."""
+        # Format prompt with page number
+        prompt = self.DEFAULT_PROMPT
+
+        # Create multimodal message
+        message = HumanMessage(
+            content=[
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": image_base64}},
+            ]
+        )
+
+        # Call LLM
+        self.logger.debug(f"📤 Calling LLM for page {page_number}")
+        invoke_kwargs = self._invoke_kwargs(max_tokens)
+
+        llm = self.llm
+        if llm is None:
+            raise DocumentProcessingError("VLM OCR has no model loaded")
+        response = await get_llm_gateway().invoke(
+            llm,
+            [message],
+            provider=provider_key(llm),
+            call_site="vlm_ocr",
+            config=get_llm_invoke_config(llm),
+            **invoke_kwargs,
+        )
+
+        # Extract content. LangChain message content may be a plain string or
+        # a list of content blocks (e.g. Gemini returns the latter), so coerce
+        # to text before any string handling.
+        raw_content = getattr(response, "content", response)
+        markdown_content = self._coerce_content_to_text(raw_content)
+        markdown_content = self._MULTIPLICATION_ASTERISK.sub(
+            r"\g<left>×", markdown_content
+        )
+
+        # Clean up: Remove markdown code block wrapper if present
+        markdown_content = markdown_content.strip()
+        if markdown_content.startswith("```markdown"):
+            markdown_content = markdown_content[len("```markdown"):].strip()
+            if markdown_content.endswith("```"):
+                markdown_content = markdown_content[:-3].strip()
+        elif markdown_content.startswith("```"):
+            # Handle generic code block wrapper
+            markdown_content = markdown_content[3:].strip()
+            if markdown_content.endswith("```"):
+                markdown_content = markdown_content[:-3].strip()
+
+        if is_truncated(response):
+            # A cut-off answer is never stored (the result cache sees the raise), but its text may still be indexed.
+            raise VlmOutputTruncated(
+                f"VLM OCR output was truncated for page {page_number}", partial=markdown_content,
+                usage=_output_usage(response),
+            )
+
+        self.logger.debug(f"✅ Received markdown for page {page_number} ({len(markdown_content)} chars)")
+        return markdown_content
 
     async def process_page(self, page, page_number: Optional[int] = None) -> Dict[str, Any]:
         """
@@ -448,21 +632,111 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             page_number = page.page_number
         self.logger.info(f"📄 Processing page {page_number} with VLM OCR")
 
-        try:
-            image_base64 = self._page_images.get(page_number)
-            if image_base64 is None:
-                raise KeyError(f"No pre-rendered image for page {page_number}")
-            markdown = await self._call_llm_for_markdown(image_base64, page_number)
+        image_base64 = self._page_images.get(page_number)
+        if image_base64 is None:
+            raise KeyError(f"No pre-rendered image for page {page_number}")
+        markdown = await self._call_llm_for_markdown(image_base64, page_number)
 
-            return {
-                "page_number": page_number,
-                "markdown": markdown,
-                "width": page.width,
-                "height": page.height,
-            }
-        except Exception as e:
-            self.logger.error(f"❌ Error processing page {page_number}: {str(e)}")
-            raise
+        return {
+            "page_number": page_number,
+            "markdown": markdown,
+            "width": page.width,
+            "height": page.height,
+        }
+
+    def _retry_cap(self) -> int | None:
+        """The cap of the one larger resend of a cut-off page, or None when there is none.
+
+        Only an OpenAI-compatible call carries a per-call cap (``_invoke_kwargs``); other providers would get the same
+        answer again. A configured context window bounds it, so the input still fits.
+        """
+        config = self.llm_config or {}
+        if config.get("provider") != LLMProvider.OPENAI_COMPATIBLE.value:
+            return None
+        cap = self.RETRY_MAX_OUTPUT_TOKENS
+        context = _context_length(config)
+        if context is not None and context > 0:
+            cap = min(cap, context - CONTEXT_INPUT_HEADROOM)
+        return cap if cap > self.MAX_OUTPUT_TOKENS else None
+
+    def _text_layer(self, page: Any) -> str:  # noqa: ANN401
+        """The page's own text layer, when it is readable and long enough to stand in for the page; else ``""``."""
+        with self._TEXT_LAYER_LOCK:
+            try:
+                if OCRStrategy.has_unreadable_text(page):
+                    return ""
+                text = page.extract_text()
+            except Exception:
+                return ""
+        text = text.strip() if isinstance(text, str) else ""
+        return text if len(text) >= MIN_TEXT_LAYER_CHARS else ""
+
+    async def _read_halves(self, image_base64: str, page_number: int) -> "tuple[str, bool] | None":
+        """The page read as two halves: ``(text, read whole)``, or None when the image could not be split."""
+        try:
+            halves = await asyncio.to_thread(_split_page_image, image_base64)
+        except Exception as error:
+            log_failure(self.logger, "vlm_ocr.page_split_failed", error, include_error_text=False, page=page_number)
+            return None
+        texts: list[str] = []
+        whole = True
+        for half in halves:
+            try:
+                texts.append(await self._call_llm_for_markdown(half, page_number))
+            except (NonRetryableError, LLMUnavailableError):
+                raise
+            except VlmOutputTruncated as cut:
+                texts.append(_trim_partial(cut.partial))
+                whole = False
+            except Exception as error:
+                log_failure(self.logger, "vlm_ocr.page_half_failed", error, include_error_text=False, page=page_number)
+                whole = False
+        return "\n\n".join(text for text in texts if text), whole
+
+    async def _read_cut_off_page(self, page: Any, page_number: int, cut: VlmOutputTruncated) -> "tuple[str, bool]":  # noqa: ANN401
+        """A page whose answer was cut off at the output cap: ``(its text, read whole)``.
+
+        Tried in order: one resend at a larger cap (when there is one and the cut-off answer is not a loop, which fills any
+        cap and would only run into the client timeout), the page in two halves, then the longer of what the halves read
+        and the page's text layer, and last the cut-off answers trimmed of their incomplete end.
+
+        shortcut: a page that ends partial is not cached, so every reindex of the record pays its sends again; storing
+        partial results would need a cache entry that says it is partial.
+        """
+        partials = [cut.partial]
+        image = self._page_images.get(page_number)
+        cap = self._retry_cap()
+        loops = _tail_repeats(cut.partial)
+        self.logger.warning(
+            "vlm_ocr.page_truncated",
+            extra={"page": page_number, "tail_repeats": loops, "resend": bool(cap and not loops), **cut.usage},
+        )
+        if image is not None and cap is not None and not loops:
+            try:
+                markdown = await self._call_llm_for_markdown(image, page_number, max_tokens=cap)
+                # The first send ran into the cap, so the page has text: an empty answer is not a read.
+                if markdown:
+                    return markdown, True
+            except (NonRetryableError, LLMUnavailableError):
+                raise
+            except VlmOutputTruncated as again:
+                partials.append(again.partial)
+            except Exception as error:
+                # A server that refuses the larger cap (a 400 on prompt + max_tokens over its context) still gets the halves.
+                log_failure(self.logger, "vlm_ocr.page_resend_failed", error, include_error_text=False, page=page_number)
+        read = ""
+        if image is not None:
+            halves = await self._read_halves(image, page_number)
+            if halves is not None:
+                read, whole = halves
+                if whole and read:
+                    return read, True
+        # The halves read in part, or not at all: the page's own text layer may hold more of it.
+        best = max(read, await asyncio.to_thread(self._text_layer, page), key=len)
+        if best:
+            return best, False
+        trimmed = [kept for kept in map(_trim_partial, partials) if kept]
+        return (max(trimmed, key=len) if trimmed else ""), False
 
     async def _preprocess_document(self) -> Dict[str, Any]:
         """
@@ -472,19 +746,37 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             Dict containing pages with markdown and metadata
         """
         pages = self.doc.pages
+        self._attempt_sent = False
         self.logger.info(f"🚀 Processing {len(pages)} pages with VLM OCR (concurrency: {self.CONCURRENCY_LIMIT})")
 
         semaphore = asyncio.Semaphore(self.CONCURRENCY_LIMIT)
-        # Pages that failed after every retry were indexed empty. Only a count and the
-        # last error, without its frames, are kept, so failed pages keep no images.
+        # Pages that yielded no text at all. Only a count and the last error, without its frames, are kept, so failed
+        # pages keep no images.
         unreadable_count = 0
+        # Pages not read whole (no text, or only part of it): the record's note names them.
+        unreadable_pages: list[int] = []
+        # A page's failed attempt that is not a provider refusal was answered or timed out on the wire: a request went out.
+        retried_after_send = False
         last_unreadable: Exception | None = None
 
-        async def process_page_with_retry(page: object, page_number: int) -> Dict[str, Any]:
-            """Process page with retry logic (3 total attempts)"""
+        def unread(page: object, page_number: int, markdown: str, error: Exception) -> dict[str, Any]:
             nonlocal unreadable_count, last_unreadable
+            unreadable_pages.append(page_number)
+            if not markdown:
+                unreadable_count += 1
+                _without_frames(error)
+                last_unreadable = error
+            return {
+                "page_number": page_number,
+                "markdown": markdown,
+                "width": getattr(page, "width", None),
+                "height": getattr(page, "height", None),
+            }
+
+        async def process_page_with_retry(page: object, page_number: int) -> Dict[str, Any]:
+            """Process page with retry logic (3 total attempts); a cut-off page is read another way instead."""
+            nonlocal retried_after_send
             async with semaphore:
-                last_error = None
                 for attempt in range(self.MAX_RETRY_ATTEMPTS + 1):
                     try:
                         result = await self.process_page(page, page_number)
@@ -495,27 +787,37 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                         # A provider that is down, or a call that must not be retried: blank pages
                         # would index an empty document, so the record fails as a whole.
                         raise
-                    except Exception as e:
-                        last_error = e
-                        if attempt < self.MAX_RETRY_ATTEMPTS:
-                            self.logger.warning(
-                                f"⚠️ Retry {attempt + 1}/2 for page {page_number}: {str(e)}"
-                            )
-                        else:
-                            # One page the model cannot read must not cost the document.
-                            self.logger.warning(
-                                "Page %s could not be read after %d attempts (%s); indexing it empty",
-                                page_number, attempt + 1, last_error,
-                            )
-                            unreadable_count += 1
-                            _without_frames(e)
-                            last_unreadable = e
+                    except VlmOutputTruncated as cut:
+                        # The same send comes back cut off again: the page is read another way, never just resent.
+                        retried_after_send = True
+                        markdown, whole = await self._read_cut_off_page(page, page_number, cut)
+                        if whole:
                             return {
                                 "page_number": page_number,
-                                "markdown": "",
+                                "markdown": markdown,
                                 "width": getattr(page, "width", None),
                                 "height": getattr(page, "height", None),
                             }
+                        log_failure(
+                            self.logger, "vlm_ocr.page_failed", cut, include_error_text=False,
+                            page=page_number, attempts=attempt + 1, partial=bool(markdown),
+                        )
+                        return unread(page, page_number, markdown, cut)
+                    except Exception as e:
+                        retried_after_send = True
+                        if attempt < self.MAX_RETRY_ATTEMPTS:
+                            self.logger.warning(
+                                "VLM OCR page %d failed (attempt %d of %d); retrying",
+                                page_number, attempt + 1, self.MAX_RETRY_ATTEMPTS + 1,
+                                extra={"error_type": type(e).__name__},
+                            )
+                        else:
+                            # One page the model cannot read must not cost the document.
+                            log_failure(
+                                self.logger, "vlm_ocr.page_failed", e, include_error_text=False,
+                                page=page_number, attempts=attempt + 1,
+                            )
+                            return unread(page, page_number, "", e)
                 raise AssertionError("unreachable: the last attempt returns")
 
         # Rolling window: at most `window` rendered page images are alive at once
@@ -524,7 +826,10 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         # a slow page never holds up the others. A slot is freed when the page's image is
         # dropped (its call succeeded or it was given up).
         window = max(1, self.PAGE_RENDER_BATCH_SIZE)
-        render_chunk = max(1, window // 4)
+        # A render hands the parent its pages as arrays (up to 30 MB each) until they are
+        # encoded, so a chunk is capped at the default's 5 pages: a raised window then keeps
+        # more encoded images alive, never more arrays, and the parent's 0.5 GiB estimate holds.
+        render_chunk = max(1, min(window // 4, 5))
         slots = asyncio.Semaphore(window)
         ready: asyncio.Queue[Optional[int]] = asyncio.Queue()
         n_workers = max(1, min(self.CONCURRENCY_LIMIT, len(pages)))
@@ -564,9 +869,21 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                     task.cancel()
             # Each stopped worker keeps its error, and that error's frames hold the
             # image of the page it was reading.
-            for outcome in await asyncio.gather(*tasks, return_exceptions=True):
+            outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+            for outcome in outcomes:
                 if isinstance(outcome, BaseException):
                     _without_frames(outcome)
+            # A provider's refusal before anything was sent says the record is not at fault, but only when no page sent: a page
+            # that went out (answered, failed or unreadable) may be what opened the circuit, so the attempt counts.
+            refusals = [o for o in outcomes if isinstance(o, LLMUnavailableError) and o.sent is False]
+            any_sent = getattr(self, "_attempt_sent", False) or unreadable_count > 0 or retried_after_send or any(
+                isinstance(o, LLMUnavailableError) and o.sent is not False for o in outcomes
+            )
+            if any_sent:
+                # Every refusal: the one that ends the run is whichever settled first, not the first in task order.
+                for refusal in refusals:
+                    refusal.sent = True
+                    refusal.requests = max(refusal.requests, 1)
             raise
         finally:
             del tasks
@@ -574,7 +891,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         pages_results = [results[n] for n in range(1, len(pages) + 1)]
 
         if pages and last_unreadable is not None and unreadable_count == len(pages):
-            # Every page failing alike (no rendered images, output always truncated) is
+            # Every page yielding no text at all (no rendered images, every answer a loop) is
             # systemic: an empty document would be indexed as a success. Fail the record.
             self.logger.error("❌ VLM OCR could not read any of the %d pages", len(pages))
             raise last_unreadable
@@ -584,6 +901,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             "pages": pages_results,
             "markdown": doc_markdown,
             "total_pages": len(pages),
+            "unreadable_pages": sorted(unreadable_pages),
         }
 
         self.logger.info(f"✅ Completed processing {len(pages)} pages")
@@ -690,9 +1008,6 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             self.document_analysis_result = await self._preprocess_document()
 
             self.logger.info("✅ Document loaded and processed successfully")
-        except Exception as e:
-            self.logger.error(f"❌ Error loading document: {str(e)}")
-            raise
         finally:
             doc, path = self.doc, self._pdf_path
             self.doc = None

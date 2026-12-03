@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import { installMemoryStorage, jwtExpiringIn } from '@/lib/api/__tests__/sse-response';
+import { en } from '@/lib/__tests__/test-i18n';
 import type { CitationApiResponse } from '@/chat/types';
 import type { CitationData, CitationMaps, StreamingCitationData } from '../types';
 
@@ -20,9 +21,11 @@ vi.mock('@/config', async () => {
 const push = vi.fn();
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
 
-const { useAuthStore } = await import('@/lib/store/auth-store');
+const { useAuthStore } = await import('@/config');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
 const { useChatStore } = await import('@/chat/store');
+const { clearRecordContent } = await import('@/lib/record-content');
+const { useToastStore } = await import('@/lib/store/toast-store');
 const {
   buildCitationMapsFromApi,
   buildCitationMapsFromStreaming,
@@ -128,7 +131,8 @@ describe('clicking a citation', () => {
   const createObjectURL = vi.fn(() => 'blob:preview-1');
 
   beforeEach(() => {
-    useAuthStore.setState({ accessToken: jwtExpiringIn(3600), refreshToken: 'r' });
+    useAuthStore.setState({ accessToken: jwtExpiringIn(3600, { orgId: 'o1', userId: 'u1' }) });
+    clearRecordContent();
     useChatStore.setState({ previewFile: null, previewMode: 'sidebar' });
     push.mockReset();
     openWindow.mockReset();
@@ -232,6 +236,83 @@ describe('clicking a citation', () => {
       expect(createObjectURL).not.toHaveBeenCalled();
     });
 
+    describe('jumping between citations of one record', () => {
+      const pdfRoutes = (streamReply?: () => Promise<{ status: number; data: Blob; headers: Record<string, string> }>) => ({
+        [`GET ${KB}/record/r1`]: { status: 200, data: { record: { mimeType: 'application/pdf', recordName: 'Q3 report.pdf', previewRenderable: true } } },
+        [`GET ${KB}/stream/record/r1`]:
+          streamReply ?? { status: 200, data: new Blob(['%PDF'], { type: 'application/pdf' }), headers: { etag: '"v1"' } },
+      });
+
+      it('a jump within the shown record does not fetch', async () => {
+        const api = fakeApi(pdfRoutes());
+        await actions().onPreview(citation({ citationId: 'c1', pageNum: [4] }), maps);
+        const shown = preview()!;
+        const detailsBefore = api.count(`GET ${KB}/record/r1`);
+
+        for (let i = 0; i < 10; i++) {
+          await actions().onPreview(citation({ citationId: i % 2 ? 'c1' : 'c3', pageNum: [i % 2 ? 4 : 9] }), maps);
+        }
+
+        expect(api.count(`GET ${KB}/stream/record/r1`)).toBe(1);
+        expect(api.count(`GET ${KB}/record/r1`)).toBe(detailsBefore);
+        expect(preview()?.url).toBe(shown.url);
+        expect(preview()?.blob).toBe(shown.blob);
+        expect(preview()).toMatchObject({ initialCitationId: 'c1', initialPage: 4 });
+        expect(preview()?.jumpSeq).toBe((shown.jumpSeq ?? 0) + 10);
+        // The same set of citations keeps its identity, so renderers do not re-apply highlights.
+        expect(preview()?.citations).toBe(shown.citations);
+      });
+
+      it('the same chip twice counts as two jumps', async () => {
+        fakeApi(pdfRoutes());
+        await actions().onPreview(citation({ citationId: 'c3', pageNum: [9] }), maps);
+        const before = preview()!.jumpSeq ?? 0;
+        await actions().onPreview(citation({ citationId: 'c3', pageNum: [9] }), maps);
+        await actions().onPreview(citation({ citationId: 'c3', pageNum: [9] }), maps);
+        expect(preview()?.jumpSeq).toBe(before + 2);
+      });
+
+      it('a citation of the other kind of stream takes the full path', async () => {
+        const api = fakeApi(pdfRoutes());
+        await actions().onPreview(citation({ citationId: 'c1' }), maps);
+        const deck = { mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', recordName: 'deck.pptx', extension: 'pptx' };
+        await actions().onPreview(citation({ citationId: 'c1', ...deck }), maps);
+        expect(api.count(`GET ${KB}/record/r1`)).toBe(2);
+      });
+
+      it('a citation without type fields never guesses', async () => {
+        const api = fakeApi(pdfRoutes());
+        await actions().onPreview(citation({ citationId: 'c1' }), maps);
+        await actions().onPreview(citation({ citationId: 'c3', mimeType: '', extension: '' }), maps);
+        expect(api.count(`GET ${KB}/record/r1`)).toBe(2);
+      });
+
+      it('a chip while loading re-targets and the load lands on the last target', async () => {
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const api = fakeApi(
+          pdfRoutes(async () => {
+            await gate;
+            return { status: 200, data: new Blob(['%PDF'], { type: 'application/pdf' }), headers: { etag: '"v1"' } };
+          }),
+        );
+        const first = actions().onPreview(citation({ citationId: 'c1', pageNum: [4] }), maps);
+        await vi.waitFor(() => expect(api.count(`GET ${KB}/stream/record/r1`)).toBe(1));
+        expect(preview()?.isLoading).toBe(true);
+
+        await actions().onPreview(citation({ citationId: 'c3', pageNum: [9] }), maps);
+        expect(preview()).toMatchObject({ isLoading: true, initialCitationId: 'c3', initialPage: 9 });
+
+        release();
+        await first;
+
+        expect(api.count(`GET ${KB}/stream/record/r1`)).toBe(1);
+        expect(preview()).toMatchObject({ isLoading: false, initialCitationId: 'c3', initialPage: 9 });
+        expect(preview()?.citations?.map((c) => c.id)).toEqual(['c1', 'c3']);
+        expect(preview()?.jumpSeq).toBeGreaterThan(0);
+      });
+    });
+
     it('does not download a file that cannot be previewed', async () => {
       const api = fakeApi({
         [`GET ${KB}/record/r1`]: { status: 200, data: { record: { mimeType: 'application/zip', previewRenderable: false, webUrl: 'https://drive.example/z' } } },
@@ -245,6 +326,22 @@ describe('clicking a citation', () => {
       fakeApi({ [`GET ${KB}/record/r1`]: { status: 200, data: {} } });
       await actions().onPreview(citation());
       expect(preview()).toMatchObject({ isLoading: false, error: 'Record details unavailable' });
+    });
+
+    it.each([403, 404])('says the document cannot be opened when the server answers %i, in the preview only (no "not found" toast)', async (status) => {
+      useToastStore.getState().clearAll();
+      fakeApi({ [`GET ${KB}/record/r1`]: { status } });
+      await actions().onPreview(citation());
+      expect(preview()).toMatchObject({ isLoading: false, error: en.chat.cannotOpenSource });
+      // A source someone else's answer cites may be one the reader can't open: "moved or deleted" would be wrong.
+      expect(useToastStore.getState().toasts).toEqual([]);
+    });
+
+    it('keeps the general error for any other failure', async () => {
+      fakeApi({ [`GET ${KB}/record/r1`]: { status: 500 } });
+      await actions().onPreview(citation());
+      expect(preview()?.error).toBeTruthy();
+      expect(preview()?.error).not.toBe(en.chat.cannotOpenSource);
     });
   });
 });

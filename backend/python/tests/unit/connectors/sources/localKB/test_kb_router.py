@@ -1,6 +1,7 @@
 import inspect
 import json
 import re
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -53,6 +54,14 @@ def _make_app(kb_service_mock=None, kafka_service_mock=None, logger_mock=None):
         return await call_next(request)
 
     return app, _kb, _kafka
+
+
+@pytest.fixture(autouse=True)
+def _upload_grant_is_checked_elsewhere() -> Iterator[None]:
+    """These tests are about the handlers' plumbing with a mocked service. The grant check itself
+    (a missing, forged, expired or mis-bound grant is refused) is tested in test_kb_upload_grant.py."""
+    with patch("app.connectors.sources.localKB.api.kb_router._granted_documents", AsyncMock(return_value=frozenset())):
+        yield
 
 
 class TestParseCommaSeparatedStr:
@@ -299,6 +308,20 @@ class TestListUserKnowledgeBases:
         assert call_kwargs["page"] == 2
         assert call_kwargs["permissions"] == ["OWNER", "READER"]
 
+    def test_the_folders_truncated_flag_reaches_the_caller(self) -> None:
+        app, kb_svc, _ = _make_app()
+        kb = {"id": "kb1", "name": "KB", "createdAtTimestamp": 1, "updatedAtTimestamp": 2, "createdBy": "u1",
+              "folders": [{"id": f"f{i:03}", "name": f"f{i:03}"} for i in range(100)]}
+        kb_svc.list_user_knowledge_bases = AsyncMock(return_value={
+            "knowledgeBases": [{**kb, "foldersTruncated": True}, {**kb, "id": "kb2", "folders": []}],
+            "pagination": self._valid_pagination, "filters": self._valid_filters,
+        })
+        resp = TestClient(app).get("/api/v1/kb/")
+        assert resp.status_code == 200
+        first, second = resp.json()["knowledgeBases"]
+        assert len(first["folders"]) == 100 and first["foldersTruncated"] is True
+        assert second["foldersTruncated"] is False          # a store that leaves it out has not truncated
+
     def test_service_failure(self):
         app, kb_svc, _ = _make_app()
         kb_svc.list_user_knowledge_bases = AsyncMock(return_value={
@@ -357,6 +380,21 @@ class TestUpdateKnowledgeBase:
         client = TestClient(app)
         resp = client.put("/api/v1/kb/kb1", content="bad", headers={"content-type": "application/json"})
         assert resp.status_code == 400
+
+    def test_a_refused_field_comes_back_without_the_value_sent(self) -> None:
+        # F47: only `input` is dropped; Node logs this body.
+        app, kb_svc, _ = _make_app()
+        description = "F47SEED-kb-description-Ada " + "y" * 2000
+        resp = TestClient(app).put("/api/v1/kb/kb1", json={"description": description})
+        assert resp.status_code == 422
+        (entry,) = resp.json()["detail"]
+        assert "input" not in entry
+        assert entry["loc"] == ["description"]
+        assert entry["msg"] == "String should have at most 2000 characters"
+        assert entry["ctx"] == {"max_length": 2000}
+        assert entry["url"].startswith("https://errors.pydantic.dev/")
+        assert "F47SEED" not in resp.text
+        kb_svc.update_knowledge_base.assert_not_called()
 
     def test_failure(self):
         app, kb_svc, _ = _make_app()
@@ -812,25 +850,11 @@ class TestRemovedCreateRecordsRoutes:
         assert resp.status_code == 405
 
 
-class TestListKbRecords:
-    def test_success(self):
+class TestRemovedListRecordsRoute:
+    def test_get_kb_records_is_not_routed(self):
         app, kb_svc, _ = _make_app()
-        kb_svc.list_kb_records = AsyncMock(return_value={
-            "records": [],
-            "pagination": {
-                "page": 1, "limit": 20, "totalCount": 0, "totalPages": 0,
-            },
-            "filters": {
-                "applied": {},
-                "available": {
-                    "recordTypes": [], "origins": [], "connectors": [],
-                    "indexingStatus": [], "permissions": [],
-                },
-            },
-        })
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/kb1/records")
-        assert resp.status_code == 200
+        resp = TestClient(app).get("/api/v1/kb/kb1/records")
+        assert resp.status_code == 405
 
 
 class TestGetKbChildren:
@@ -1773,27 +1797,6 @@ class TestUploadRecordsToFolderFullCoverage:
         client = TestClient(app)
         resp = client.post("/api/v1/kb/kb1/folder/f1/upload", json=self._files_body())
         assert resp.status_code == 500
-
-
-class TestListKbRecordsFullCoverage:
-    def test_success(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.list_kb_records = AsyncMock(return_value={
-            "records": [],
-            "pagination": {
-                "page": 1, "limit": 20, "totalCount": 0, "totalPages": 0,
-            },
-            "filters": {
-                "applied": {},
-                "available": {
-                    "recordTypes": [], "origins": [], "connectors": [],
-                    "indexingStatus": [], "permissions": [],
-                },
-            },
-        })
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/kb1/records")
-        assert resp.status_code == 200
 
 
 class TestGetKbChildrenFullCoverage:

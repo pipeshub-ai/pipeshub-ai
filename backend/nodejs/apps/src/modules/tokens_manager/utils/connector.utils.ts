@@ -4,7 +4,8 @@ import {
   ConnectorServiceResponse,
 } from '../../../libs/commands/connector_service/connector.service.command';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
-import { Response } from 'express';
+import { Response, Router } from 'express';
+import { bindPathLogFields } from '../../../libs/middlewares/safe-path-params.middleware';
 import { isLocalFsConnector } from '../../../utils/local-fs-utils';
 import {
   DesktopPresence,
@@ -25,6 +26,7 @@ import {
   NotFoundError,
 } from '../../../libs/errors/http.errors';
 import {
+  BackendCallOptions,
   handleBackendError as mapBackendError,
   retryAfterToSeconds,
   SERVICE_UNAVAILABLE_MESSAGE,
@@ -40,8 +42,23 @@ export { retryAfterToSeconds, SERVICE_UNAVAILABLE_MESSAGE };
  * to a getter, and the suites for the modules that call this replace the
  * property with a stub.
  */
-export const handleBackendError = (error: unknown, operation: string): Error =>
-  mapBackendError(error, operation);
+export const handleBackendError = (
+  error: unknown,
+  operation: string,
+  options?: BackendCallOptions,
+): Error => mapBackendError(error, operation, options);
+
+/**
+ * Names the connector (and record) a request is about on every line it writes: the service call
+ * lines, the error line and the access line. Register after `guardPathParams`.
+ */
+export const bindConnectorLogFields = (router: Router): void => {
+  bindPathLogFields(router, {
+    connectorId: 'connector_id',
+    connectorType: 'connector_type',
+    recordId: 'record_id',
+  });
+};
 
 // Helper function to execute connector service commands
 export const executeConnectorCommand = async <T = unknown>(
@@ -102,31 +119,32 @@ export interface ConnectorInstanceSummary {
 
 /**
  * Throws what Python answered when it refuses the read (a 404 for a connector
- * the caller cannot open stays a 404), and a 500 only for a 200 with no
- * `connector` body.
+ * the caller cannot open stays a 404), and a 500 for a 2xx with no
+ * `connector` body (other statuses map through `handleBackendError`).
  */
 export const fetchConnectorInstanceSummary = async (
   connectorId: string,
   appConfig: AppConfig,
   headers: Record<string, string>,
+  options: Pick<ConnectorServiceCommandOptions, 'timeoutMs'> = {},
 ): Promise<ConnectorInstanceSummary> => {
   const response = await executeConnectorCommand(
     `${appConfig.connectorBackend}/api/v1/connectors/${encodeURIComponent(connectorId)}`,
     HttpMethod.GET,
     headers,
+    undefined,
+    options,
   );
 
   if (!(response.statusCode >= 200 && response.statusCode < 300)) {
-    throw handleBackendError(response, 'getting connector');
+    throw handleBackendError(response, 'load this connector');
   }
 
   const data = response.data as
     | { connector?: ConnectorInstanceSummary }
     | undefined;
   if (!data?.connector) {
-    throw new InternalServerError(
-      `Failed to fetch connector ${connectorId} state`,
-    );
+    throw new InternalServerError('Failed to fetch connector state');
   }
   return data.connector;
 };

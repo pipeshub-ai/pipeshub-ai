@@ -1450,17 +1450,17 @@ class TestCreateOrUpdateOAuthConfig:
         assert result is not None
         assert result != "nonexistent"
 
-    async def test_exception_returns_none(self):
+    async def test_a_failed_store_read_raises(self):
         from app.connectors.api.router import _create_or_update_oauth_config
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(side_effect=RuntimeError("db error"))
 
-        with patch(
+        with pytest.raises(RuntimeError), patch(
             "app.connectors.api.router._get_oauth_field_names_from_registry",
             return_value=["clientId"],
         ):
-            result = await _create_or_update_oauth_config(
+            await _create_or_update_oauth_config(
                 connector_type="GMAIL",
                 auth_config={},
                 instance_name="Test",
@@ -1470,8 +1470,6 @@ class TestCreateOrUpdateOAuthConfig:
                 config_service=config_service,
                 base_url="",
             )
-
-        assert result is None
 
 
 # ===========================================================================
@@ -2624,12 +2622,15 @@ class TestToggleRollsBackOnPublishFailure:
         org = {"_key": "o1", "accountType": "individual"}
         graph_provider = AsyncMock()
         graph_provider.get_document = AsyncMock(return_value=org)
+        # The toggle's number, as the stores return it from the increment.
+        graph_provider.increment_node_field = AsyncMock(return_value=4)
+        stored = {"updatedAtTimestamp": current_version, "toggleSeq": 4}
 
         async def compare_and_set(key, collection, updates, expected) -> bool:
             if revert_error is not None:
                 raise revert_error
             assert collection == CollectionNames.APPS.value
-            return expected == {"updatedAtTimestamp": current_version}
+            return all(stored.get(k) == v for k, v in expected.items())
 
         graph_provider.update_node_fields_if_match = AsyncMock(side_effect=compare_and_set)
         instance = _make_instance(

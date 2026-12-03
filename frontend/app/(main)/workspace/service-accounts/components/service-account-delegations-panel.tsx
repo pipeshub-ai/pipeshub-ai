@@ -8,12 +8,12 @@ import {
   Flex,
   IconButton,
   Text,
-  TextField,
 } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { ConfirmationDialog, FormField, WorkspaceRightPanel } from '../../components';
+import { ConfirmationDialog, FormField, FormFieldTextField, WorkspaceRightPanel } from '../../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { DelegationsApi } from '../api';
 import type { Delegation, DelegationEvent, ServiceAccount } from '../types';
@@ -161,12 +161,7 @@ export function ServiceAccountDelegationsPanel({
           ? log.reason
           : null;
     if (failure !== null) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.serviceAccounts.delegations.loadErrorTitle'),
-        description: failure instanceof Error ? failure.message : undefined,
-        duration: 4000,
-      });
+      toastApiFailure(failure, t('workspace.serviceAccounts.delegations.loadErrorTitle'));
     }
   }, [accountId, addToast, t]);
 
@@ -204,12 +199,7 @@ export function ServiceAccountDelegationsPanel({
       setReason('');
       void refresh();
     } catch (err: unknown) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.serviceAccounts.delegations.grantErrorTitle'),
-        description: err instanceof Error ? err.message : undefined,
-        duration: 6000,
-      });
+      toastApiFailure(err, t('workspace.serviceAccounts.delegations.grantErrorTitle'));
     } finally {
       setIsGranting(false);
     }
@@ -228,12 +218,7 @@ export function ServiceAccountDelegationsPanel({
       setRevokeTarget(null);
       void refresh();
     } catch (err: unknown) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.serviceAccounts.delegations.revokeErrorTitle'),
-        description: err instanceof Error ? err.message : undefined,
-        duration: 4000,
-      });
+      toastApiFailure(err, t('workspace.serviceAccounts.delegations.revokeErrorTitle'));
     } finally {
       setIsRevoking(false);
     }
@@ -262,7 +247,7 @@ export function ServiceAccountDelegationsPanel({
       >
         <Flex direction="column" gap="3">
           {account && (
-            <Text size="1" style={{ color: 'var(--slate-10)', ...MONO }}>
+            <Text size="1" style={{ color: 'var(--slate-11)', ...MONO }}>
               {account.email}
             </Text>
           )}
@@ -294,7 +279,7 @@ export function ServiceAccountDelegationsPanel({
     >
       <Flex direction="column" gap="4">
         {account && (
-          <Text size="1" style={{ color: 'var(--slate-10)', ...MONO }}>
+          <Text size="1" style={{ color: 'var(--slate-11)', ...MONO }}>
             {account.email}
           </Text>
         )}
@@ -320,14 +305,14 @@ export function ServiceAccountDelegationsPanel({
             label={t('workspace.serviceAccounts.delegations.subjectLabel')}
             required
           >
-            <TextField.Root
+            <FormFieldTextField
               value={subject}
               placeholder={t(
                 'workspace.serviceAccounts.delegations.subjectPlaceholder'
               )}
               onChange={(e) => setSubject(e.target.value)}
             />
-            <Text size="1" style={{ color: 'var(--slate-10)' }}>
+            <Text size="1" style={{ color: 'var(--slate-11)' }}>
               {t('workspace.serviceAccounts.delegations.subjectHelp')}
             </Text>
           </FormField>
@@ -335,14 +320,14 @@ export function ServiceAccountDelegationsPanel({
             label={t('workspace.serviceAccounts.delegations.reasonLabel')}
             optional
           >
-            <TextField.Root
+            <FormFieldTextField
               value={reason}
               placeholder={t(
                 'workspace.serviceAccounts.delegations.reasonPlaceholder'
               )}
               onChange={(e) => setReason(e.target.value)}
             />
-            <Text size="1" style={{ color: 'var(--slate-10)' }}>
+            <Text size="1" style={{ color: 'var(--slate-11)' }}>
               {t('workspace.serviceAccounts.delegations.reasonHelp')}
             </Text>
           </FormField>
@@ -364,11 +349,11 @@ export function ServiceAccountDelegationsPanel({
             {t('workspace.serviceAccounts.delegations.listTitle')}
           </Text>
           {isLoading && delegations.length === 0 ? (
-            <Text size="1" style={{ color: 'var(--slate-10)' }}>
+            <Text size="1" style={{ color: 'var(--slate-11)' }}>
               {t('workspace.serviceAccounts.delegations.loading')}
             </Text>
           ) : delegations.length === 0 ? (
-            <Text size="1" style={{ color: 'var(--slate-10)' }}>
+            <Text size="1" style={{ color: 'var(--slate-11)' }}>
               {t('workspace.serviceAccounts.delegations.none')}
             </Text>
           ) : (
@@ -397,7 +382,7 @@ export function ServiceAccountDelegationsPanel({
                     )}
                   </Flex>
                   {delegation.subjectEmail && (
-                    <Text size="1" style={{ color: 'var(--slate-10)', ...MONO }}>
+                    <Text size="1" style={{ color: 'var(--slate-11)', ...MONO }}>
                       {delegation.subjectEmail}
                     </Text>
                   )}
@@ -439,7 +424,7 @@ export function ServiceAccountDelegationsPanel({
             {t('workspace.serviceAccounts.delegations.logHelp')}
           </Text>
           {events.length === 0 ? (
-            <Text size="1" style={{ color: 'var(--slate-10)' }}>
+            <Text size="1" style={{ color: 'var(--slate-11)' }}>
               {t('workspace.serviceAccounts.delegations.logNone')}
             </Text>
           ) : (
@@ -462,12 +447,12 @@ export function ServiceAccountDelegationsPanel({
                       {event.subjectEmail ?? event.requestedSubject}
                     </Text>
                     {event.refusedReason && (
-                      <Text size="1" style={{ color: 'var(--slate-10)', ...MONO }}>
+                      <Text size="1" style={{ color: 'var(--slate-11)', ...MONO }}>
                         {event.refusedReason}
                       </Text>
                     )}
                     {event.actedByEmail && (
-                      <Text size="1" style={{ color: 'var(--slate-10)' }}>
+                      <Text size="1" style={{ color: 'var(--slate-11)' }}>
                         {t('workspace.serviceAccounts.delegations.byAdmin', {
                           admin: event.actedByEmail,
                         })}
@@ -479,7 +464,7 @@ export function ServiceAccountDelegationsPanel({
                       </Text>
                     )}
                   </Flex>
-                  <Text size="1" style={{ color: 'var(--slate-10)' }}>
+                  <Text size="1" style={{ color: 'var(--slate-11)' }}>
                     {formatWhen(event.createdAt, i18n.language)}
                   </Text>
                 </Flex>

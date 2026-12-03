@@ -1,5 +1,6 @@
 import 'reflect-metadata';
-import { configureEnvelope, deriveKey, sign } from '../../../src/libs/context/envelope';
+import { configureEnvelope, configureInbox, deriveKey, sign } from '../../../src/libs/context/envelope';
+import { MemInbox } from '../../helpers/memory-inbox';
 import { currentOrgContext, makeOrgContext, orgContextStorage, runWithOrgContext } from '../../../src/libs/context/orgContext';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -25,6 +26,7 @@ class MockRedisClient extends EventEmitter {
   xack = sinon.stub().resolves(1);
   xgroup = sinon.stub().resolves();
   xautoclaim = sinon.stub().resolves(['0-0', [], []]);
+  xpending = sinon.stub().resolves([]);
   ping = sinon.stub().resolves('PONG');
   exists = sinon.stub().resolves(0);
   scan = sinon.stub().resolves(['0', []]);
@@ -258,6 +260,82 @@ describe('Redis Streams Service', () => {
         expect(args).to.include('msg-key');
       });
 
+      describe('a message handed over as JSON text, with ENVELOPE_SIGN on', () => {
+        const ORG = '6b0900000000000000000a01';
+        const OTHER = '6b0900000000000000000b02';
+        const text = (payload: unknown) => JSON.stringify({ eventType: 'appEnabled', timestamp: 1, payload });
+        let saved: string | undefined;
+        const sent = () => {
+          const args = mockRedis.xadd.firstCall.args;
+          return JSON.parse(args[args.indexOf('value') + 1]);
+        };
+        const inOrg = <T>(org: string, fn: () => Promise<T>) =>
+          runWithOrgContext(makeOrgContext({ orgId: org, userId: null, kind: 'service', source: 'test' }), fn);
+
+        beforeEach(() => {
+          saved = process.env.ENVELOPE_SIGN;
+          process.env.ENVELOPE_SIGN = 'true';
+          const key = deriveKey('text-signing-test');
+          configureEnvelope(async () => [key], null, key);
+        });
+        afterEach(() => {
+          configureEnvelope(null);
+          if (saved === undefined) delete process.env.ENVELOPE_SIGN;
+          else process.env.ENVELOPE_SIGN = saved;
+        });
+
+        it('is signed under the org bound at publish, as an object', async () => {
+          await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value: text({ orgId: ORG, apps: ['x'] }) }));
+          const v = sent();
+          expect(v.ctx?.orgId).to.equal(ORG);
+          expect(JSON.parse(v.payload)).to.deep.include({ orgId: ORG, apps: ['x'] });
+        });
+
+        it('is sent as before when no org is bound (it cannot be signed)', async () => {
+          const value = text({ orgId: ORG });
+          await producer.publish('sync-events', { key: 'k', value });
+          expect(sent()).to.equal(value);
+        });
+
+        it('is sent as before when it names another org than the one bound (never signed for another org)', async () => {
+          const value = text({ orgId: OTHER });
+          await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value }));
+          expect(sent()).to.equal(value);
+        });
+
+        for (const [label, value] of [
+          ['text that is not JSON', 'not json'],
+          ['JSON with no payload object', JSON.stringify({ eventType: 'x', payload: 'text' })],
+          ['a JSON list', JSON.stringify([1, 2])],
+        ] as const) {
+          it(`${label} is sent as before`, async () => {
+            await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value }));
+            expect(sent()).to.equal(value);
+          });
+        }
+
+        it('text that already carries a ctx, naming another org, is sent as before (its ctx is never taken as signed)', async () => {
+          const value = JSON.stringify({ eventType: 'x', ctx: { orgId: OTHER, sig: 'forged' }, payload: { orgId: OTHER } });
+          await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value }));
+          expect(sent()).to.equal(value);
+        });
+
+        it('text that carries a ctx and names the bound org is signed afresh, never with the ctx it carried', async () => {
+          const value = JSON.stringify({ eventType: 'x', ctx: { orgId: OTHER, sig: 'forged' }, payload: { orgId: ORG } });
+          await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value }));
+          const v = sent();
+          expect(v.ctx?.orgId).to.equal(ORG);
+          expect(v.ctx?.sig).to.not.equal('forged');
+        });
+
+        it('with signing off, text is sent exactly as before', async () => {
+          process.env.ENVELOPE_SIGN = 'false';
+          const value = text({ orgId: ORG });
+          await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value }));
+          expect(sent()).to.equal(value);
+        });
+      });
+
       it('should JSON-stringify the message value', async () => {
         const msg: StreamMessage<{ data: number }> = {
           key: 'k',
@@ -266,7 +344,10 @@ describe('Redis Streams Service', () => {
         await producer.publish('topic', msg);
         const args = mockRedis.xadd.firstCall.args;
         const valueIdx = args.indexOf('value');
-        expect(JSON.parse(args[valueIdx + 1])).to.deep.equal({ data: 42 });
+        // Every published event carries an event id (a UUID at publish), signed or not.
+        const { eventId, ...body } = JSON.parse(args[valueIdx + 1]);
+        expect(body).to.deep.equal({ data: 42 });
+        expect(eventId).to.match(/^[0-9a-f-]{36}$/);
       });
 
       it('should include headers when present', async () => {
@@ -729,6 +810,25 @@ describe('Redis Streams Service', () => {
         await drain(forged, handler);
         expect(handler.called).to.be.false;
         expect(mockRedis.xack.called).to.be.true;
+      });
+
+      it('an event delivered twice (a reclaimed entry and a replayed copy) runs once and both are acked', async () => {
+        const inbox = new MemInbox();
+        configureInbox(inbox);
+        try {
+          const handler = sinon.stub().resolves();
+          const m = sign(KEY, 'test-stream', { orgId: 'org_a' }, makeOrgContext({ orgId: 'org_a', userId: 'u', kind: 'user', source: 'jwt' }));
+          const fields = ['key', 'k', 'value', JSON.stringify(m)];
+          mockRedis.xautoclaim.onFirstCall().resolves(['0-0', [['1-0', fields], ['2-0', fields]], []]);
+          mockRedis.xreadgroup.callsFake(async () => { consumer.running = false; return null; });
+          await consumer.consume(handler);
+          await consumer.consumeLoopPromise;
+          expect(handler.callCount).to.equal(1);
+          expect(mockRedis.xack.args.map((a: unknown[]) => a[2])).to.include.members(['1-0', '2-0']);
+          expect([...inbox.rows]).to.deep.equal([`org_a|test-group|${m.ctx.eventId}`]);
+        } finally {
+          configureInbox(null);
+        }
       });
 
       it('the consume loop does not keep the caller org context', async () => {

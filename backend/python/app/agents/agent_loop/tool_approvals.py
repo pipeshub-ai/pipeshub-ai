@@ -18,7 +18,11 @@ deletes data at Block. A toolset tool: reads and changes at Allow, one that dele
   "Don't ask again" also saves the answer as the person's rule for an MCP tool or a personal
   toolset; an org toolset's rules change only in its rules editor.
 - Nobody can answer a card outside the PipesHub web app (Slack, the API, the MCP gateway, a
-  service account): there, Ask is Block. Only a pre-approved tool runs there.
+  service account): there, Ask is Block. Only a pre-approved tool runs there. A turn a schedule
+  fired is the exception (ADR-SCH-02 D4): its person reads it later, so its Ask waits for them,
+  until the firing's deadline, and they answer it in that conversation.
+- PipesHub's own platform tools (`schedule_create`) ask every time: no rule, no "Don't ask
+  again", and the env switches below do not turn them off.
 
 Enforced at the tool executor's one checkpoint (PreToolUse). `MCP_TOOL_APPROVALS=false` turns it
 off for MCP tools, `TOOLSET_TOOL_APPROVALS=false` for toolset tools. Approvals are bound to the
@@ -31,8 +35,9 @@ from __future__ import annotations
 import json
 import logging
 import time
+import unicodedata
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from pydantic import Field, ValidationError
@@ -40,8 +45,8 @@ from pydantic import Field, ValidationError
 from app.agent_loop_lib.core.messages import AssistantMessage, ToolMessage, UserMessage
 from app.agent_loop_lib.core.types import ToolCall
 from app.agent_loop_lib.events.base import AgentEvent, EventType, ToolCallStatus
-from app.agent_loop_lib.hooks.middleware.decisions import PendingApproval
-from app.agent_loop_lib.tools.executor import ToolExecutor
+from app.agent_loop_lib.hooks.middleware.decisions import PendingApproval, PreDecision
+from app.agent_loop_lib.tools.executor import ToolExecutor, log_tool_call_end
 from app.agents.actions.util.read_only_sql import read_only_statement
 from app.agents.agent_loop import parked_turn
 from app.agents.constants.mcp_server_constants import (
@@ -51,10 +56,17 @@ from app.agents.constants.mcp_server_constants import (
 )
 from app.agents.constants.toolset_constants import get_toolset_tool_rules_path
 from app.agents.mcp.models import MCPCamelModel
+from app.modules.agents.privacy.ledger import (
+    note_shared_sign_in,
+    note_tool_finished,
+    note_tool_started,
+)
 from app.utils.env_utils import env_bool
+from app.utils.error_class import log_failure
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from app.agent_loop_lib.agent import Agent
     from app.agent_loop_lib.context.manager import ContextManager
@@ -73,7 +85,8 @@ logger = logging.getLogger(__name__)
 
 ENABLED_ENV = "MCP_TOOL_APPROVALS"
 TOOLSET_ENABLED_ENV = "TOOLSET_TOOL_APPROVALS"
-APPROVAL_TTL_SECONDS = 900
+# A card saved before keeps its own `expires_at`.
+APPROVAL_TTL_SECONDS = 3600
 # A saved call and its claim are kept longer than they can be answered, so a late or repeated
 # answer still finds the call it was about and is told what happened to it.
 _RECORD_TTL_SECONDS = 86400
@@ -89,18 +102,33 @@ _MAX_PREVIEW_CHARS = 2_000
 _MAX_CARD_ARGUMENT_CHARS = 8_000
 # The stopped turn is kept (`parked_turn`) until the card can no longer be answered.
 TURN_TTL_SECONDS = APPROVAL_TTL_SECONDS + 600
+# The longest a scheduled turn's ask waits for its person: a firing's longest deadline (Node's MAX_DEADLINE_S),
+# which is also how long a saved call is kept past being answerable.
+SCHEDULED_ASK_MAX_SECONDS = _RECORD_TTL_SECONDS
+_TURN_TTL = "_tool_approval_turn_ttl"
 # How the result of a call that stopped on a card starts (its row, and its result in the history).
-WAITING_PREFIX = "Waiting for your approval to run"
+WAITING_PREFIX = parked_turn.WAITING_PREFIX
 
 Rule = Literal["allow", "ask", "block"]
 Decision = Literal["allow", "deny"]
-# Whose tool: an MCP server's, or a toolset's.
-Source = Literal["mcp", "toolset"]
+# Whose tool: an MCP server's, a toolset's, PipesHub's own (a platform tool such as `schedule_create`), or (for a
+# restricted card) any other registered tool.
+Source = Literal["mcp", "toolset", "platform", "tool"]
+# Set on a call's `ToolCallContext.metadata` by a check that will ask about it on a restricted
+# card: the gate then asks no card of its own for it.
+RESTRICTED_CALL = "_tool_approval_restricted"
+# A restricted card shows the whole call; a larger one isn't asked about.
+MAX_RESTRICTED_CARD_BYTES = 64 * 1024
 
 # `context.tool_state` keys.
 TOOLS_BY_PATH = "_mcp_tools_by_path"
 # The toolset tools the gate checks, by path (`ApprovalTarget`s, filled by `tool_loader`).
 TOOLSET_TOOLS_BY_PATH = "_toolset_tools_by_path"
+# The platform tools the gate checks, by path (`ApprovalTarget`s with source `platform`).
+PLATFORM_TOOLS_BY_PATH = "_platform_tools_by_path"
+# MCP paths of stand-ins that never reach a server (an unconnected server's masked tools, WS-09): no rule to read.
+_NO_SERVER_PATHS = "_mcp_paths_never_reaching_a_server"
+MCP_PATH_PREFIX = "/mcp/"
 _RULES_CACHE = "_tool_approval_rules"
 _PENDING_IN_RUN = "_tool_approval_pending_id"
 _STOPPED_CALL = "_tool_approval_stopped_call"
@@ -109,6 +137,9 @@ PENDING_MESSAGE = "_tool_approval_pending_message"
 _APPROVED_CALL = "_tool_approval_running"
 # This request answers a card and continues the turn it stopped (read by the stream bridge).
 RESUMING = "_tool_approval_resuming"
+# A durable run: its kernel asks the person for an Ask call before the call reaches this gate
+# (`app.harness.tool_rules`), so the gate only refuses what is blocked.
+KERNEL_ASKS = "_tool_approval_kernel_asks"
 _RESUME_HISTORY = "_tool_approval_resume_history"
 
 
@@ -131,6 +162,10 @@ class PendingCall(MCPCamelModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
     # The model's id for the call: the answer becomes that call's result, on that call's row.
     tool_call_id: str = ""
+    # Asked on a restricted card: its answer never becomes a rule.
+    restricted: bool = False
+    # Asked in a sub-agent's run: the call's row is nested in its parent's reply, so no history holds the call.
+    nested: bool = False
     created_at: float
     expires_at: float
 
@@ -142,6 +177,9 @@ class ToolApprovalAnswer(MCPCamelModel):
     decision: Decision
     # "Don't ask again for this tool": the answer becomes the person's rule for it.
     remember: bool = False
+    # The history row that held the card, as the app's server found it when it bound the answer; the call runs only
+    # while the history it sent still gives the model that row.
+    card_row_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
 
 
 class Outcome(MCPCamelModel):
@@ -154,9 +192,13 @@ class Outcome(MCPCamelModel):
     preview: str = ""
     summary: Optional[str] = None
     ran: bool = False
+    # Why an allowed call didn't run, when the card says so: the person no longer has access to the turn it was in.
+    reason: Optional[Literal["access_lost"]] = None
 
 
 def enabled(source: Source = "mcp") -> bool:
+    if source == "platform":
+        return True
     return env_bool(TOOLSET_ENABLED_ENV if source == "toolset" else ENABLED_ENV, True)
 
 
@@ -166,6 +208,14 @@ def organization_toolset_tool_rules() -> bool:
     from app import edition_config
 
     return bool(getattr(edition_config, "organization_toolset_tool_rules", False))
+
+
+def agent_credentials_admin_only() -> bool:
+    """Whether only an org admin sets a service account agent's own credentials and changes its
+    tools (an edition extension point): everyone who uses the agent acts with them."""
+    from app import edition_config
+
+    return bool(getattr(edition_config, "agent_credentials_admin_only", False))
 
 
 @dataclass(frozen=True)
@@ -186,6 +236,14 @@ class ApprovalTarget:
     # Whose starting rules apply where nobody set one, when not its source's own. An API action's
     # operation is any REST call an admin picked from a spec, so it starts like an MCP tool.
     defaults: Source | None = None
+    # Why a call cannot succeed, checked before any card (a platform tool's own pre-card checks): such a call is
+    # refused to the model without asking anyone. None: the call may be asked about.
+    refuses: Callable[[dict[str, Any]], Optional[str]] | None = None
+    # The card's details about the thing a call changes, read before asking (a schedule's current values), or why the
+    # call cannot succeed (it is gone, or changed since the model read it), which is refused without asking.
+    reads: Callable[[dict[str, Any]], Awaitable[tuple[Optional[dict[str, Any]], Optional[str]]]] | None = None
+    # The tool's id on the card (`pipeshub@schedules/create`), so the app picks a card by it, never by a name.
+    tool_id: Optional[str] = None
 
     @property
     def own_rules(self) -> bool:
@@ -276,6 +334,8 @@ class Verdict:
 _STARTING_RULES: dict[Source, dict[str, Rule]] = {
     "mcp": {"read": "allow", "write": "ask", "destructive": "block"},
     "toolset": {"read": "allow", "write": "allow", "destructive": "ask"},
+    # Nobody sets a rule for a platform tool: each call that acts asks.
+    "platform": {"read": "allow", "write": "ask", "destructive": "ask"},
 }
 
 
@@ -313,6 +373,25 @@ def watched(context: "AgentContext") -> bool:
     )
 
 
+def answered_later_until(context: "AgentContext") -> Optional[float]:
+    """Until when (epoch s) an ask in a turn a schedule fired waits for its person (ADR-SCH-02 D4): the firing's
+    deadline, capped at `SCHEDULED_ASK_MAX_SECONDS`. None for any other turn, or a deadline already past. The marks
+    grant nothing: the call still runs only on the person's own answer, in their own request."""
+    deadline = context.ask_deadline
+    if not context.schedule_firing_id or deadline is None:
+        return None
+    if not context.conversation_id or context.is_service_account:
+        return None
+    now = time.time()
+    until = min(deadline, now + SCHEDULED_ASK_MAX_SECONDS)
+    return until if until > now else None
+
+
+def can_ask(context: "AgentContext") -> bool:
+    """Whether an Ask in this run can be answered: now, by someone watching, or later, in a scheduled turn."""
+    return watched(context) or answered_later_until(context) is not None
+
+
 # ---------------------------------------------------------------------------
 # Stores
 # ---------------------------------------------------------------------------
@@ -330,7 +409,7 @@ def _model(model: type, raw: Any) -> Any:  # noqa: ANN401
     try:
         return model.model_validate(raw) if isinstance(raw, dict) else model()
     except ValidationError:
-        logger.warning(f"Ignoring a malformed {model.__name__} record")
+        log_event(logger, "tool_approval.record_malformed", level=logging.WARNING, record=model.__name__)
         return model()
 
 
@@ -359,6 +438,8 @@ class Claim:
     status: Literal["claimed", "used", "expired", "unknown"]
     pending: Optional[PendingCall] = None
     outcome: Optional[Outcome] = None
+    # Why an answer is `unknown`, for the log only (not part of what the claim is).
+    reason: Literal["", "not_found", "other_user", "other_conversation"] = field(default="", compare=False)
 
 
 async def claim_pending(
@@ -372,10 +453,11 @@ async def claim_pending(
     except ValidationError:
         pending = None
     if pending is None:
-        return Claim("unknown")
-    if (pending.org_id, pending.user_id, pending.conversation_id) != (org_id, user_id, conversation_id or ""):
-        logger.warning(f"Tool approval {approval_id} was answered by another user or from another conversation; ignored")
-        return Claim("unknown")
+        return Claim("unknown", reason="not_found")
+    if (pending.org_id, pending.user_id) != (org_id, user_id):
+        return Claim("unknown", reason="other_user")
+    if pending.conversation_id != (conversation_id or ""):
+        return Claim("unknown", reason="other_conversation")
     claim_path = get_mcp_tool_approval_claim_path(approval_id)
     earlier = await _read(config_service, claim_path)
     if isinstance(earlier, dict):
@@ -396,29 +478,111 @@ def _outcome_of(raw: Any) -> Optional[Outcome]:  # noqa: ANN401
 
 async def _keep_outcome(config_service: "ConfigurationService", approval_id: str, outcome: Outcome) -> None:
     try:
-        await _write(
+        kept = await _write(
             config_service, get_mcp_tool_approval_claim_path(approval_id),
             {"claimedAt": time.time(), "outcome": outcome.model_dump(by_alias=True)}, ttl_seconds=_RECORD_TTL_SECONDS,
         )
     except Exception as e:
-        logger.warning(f"Couldn't keep the outcome of tool approval {approval_id}: {e}")
+        log_failure(logger, "tool_approval.outcome_not_kept", e, approval_id=approval_id)
+        return
+    if not kept:
+        log_event(
+            logger, "tool_approval.outcome_not_kept", level=logging.WARNING, approval_id=approval_id, error_class="unavailable",
+        )
 
 
 # ---------------------------------------------------------------------------
 # The gate (PreToolUse)
 # ---------------------------------------------------------------------------
 
+def never_reaches_a_server(context: "AgentContext", path: str) -> None:
+    """Marks an MCP path whose tool answers without calling its server, so the gate has no rule to check."""
+    context.tool_state.setdefault(_NO_SERVER_PATHS, set()).add(path)
+
+
+def unresolved_mcp_call(context: "AgentContext", path: str) -> bool:
+    """A call to an MCP tool whose server and rules the gate cannot find (GATE-FAILOPEN-1). It is refused: run
+    unchecked, a person's Block or a write's starting Ask would be skipped."""
+    return (
+        enabled("mcp")
+        and path.startswith(MCP_PATH_PREFIX)
+        and path not in context.tool_state.get(TOOLS_BY_PATH, {})
+        and path not in context.tool_state.get(_NO_SERVER_PATHS, set())
+    )
+
+
+def unresolved_message(path: str) -> str:
+    tool = path.rsplit("/", 1)[-1]
+    return (
+        f"{tool} couldn't be checked against the tool approval rules, so it wasn't run. "
+        "Tell the user it may need to be connected again."
+    )
+
+
 def _target(context: "AgentContext", path: str) -> Optional[ApprovalTarget]:
     """The tool a call is for, when the gate checks that kind of tool."""
     adapter: Optional[MCPToolAdapter] = context.tool_state.get(TOOLS_BY_PATH, {}).get(path)
     if adapter is not None:
         return _mcp_target(adapter) if enabled("mcp") else None
+    platform: Optional[ApprovalTarget] = context.tool_state.get(PLATFORM_TOOLS_BY_PATH, {}).get(path)
+    if platform is not None:
+        return platform
     target: Optional[ApprovalTarget] = context.tool_state.get(TOOLSET_TOOLS_BY_PATH, {}).get(path)
     return target if target is not None and enabled("toolset") else None
 
 
-def _identity(target: ApprovalTarget) -> tuple[str, str, str]:
-    return target.source, target.instance_id, target.tool_name
+@dataclass(frozen=True)
+class _ApprovedCall:
+    """The call on the card this request answers, while the answer runs it: the tool's path and the
+    arguments the person saw."""
+
+    tool_path: str
+    arguments: str
+
+
+def _arguments_key(arguments: object) -> str:
+    return json.dumps(arguments, sort_keys=True, default=str, ensure_ascii=False, separators=(",", ":"))
+
+
+# A built-in tool has no server to name on its card: what it does, in words, by its path. The web app knows
+# them too, to translate them (`BUILT_IN_TOOLS`, `frontend/app/(main)/chat/tool-approval.ts`).
+_BUILT_IN_WORDS: dict[str, str] = {
+    "/dynamic/dynamic/fetch_url": "Open a web page",
+    "/toolsets/coding_sandbox/run_code": "Run code",
+    "/toolsets/coding_sandbox/install_packages": "Install code packages",
+}
+
+
+def _built_in_words(tool_path: str, name: str) -> str:
+    """Without words of its own, a tool's name as it reads, less the group it is called under."""
+    return _BUILT_IN_WORDS.get(tool_path) or name.rsplit("__", 1)[-1].replace("_", " ").strip().capitalize() or name
+
+
+def call_target(context: "AgentContext", tool_path: str, tool: "Tool | None", name: str) -> ApprovalTarget:
+    """What a restricted card is asked about: the call's MCP server or toolset when it has one
+    (whatever its own approvals setting), else the registered tool `name` itself."""
+    adapter: Optional[MCPToolAdapter] = context.tool_state.get(TOOLS_BY_PATH, {}).get(tool_path)
+    if adapter is not None:
+        return _mcp_target(adapter)
+    target: Optional[ApprovalTarget] = context.tool_state.get(TOOLSET_TOOLS_BY_PATH, {}).get(tool_path)
+    if target is not None:
+        return target
+    words = _built_in_words(tool_path, name)
+    return ApprovalTarget(
+        source="tool", instance_id="", tool_name=name, owner=words, kind="write", tool=tool, title=words,  # type: ignore[arg-type]
+    )
+
+
+def is_approved_call(context: "AgentContext", ctx: "ToolCallContext") -> bool:
+    """Whether `ctx` is the call a person just approved on its card, as they saw it: the same tool
+    with the same arguments, while their answer runs it. A later call, or one whose arguments changed
+    on the way to the tool, is judged as if no card had been answered."""
+    approved = context.tool_state.get(_APPROVED_CALL)
+    return (
+        isinstance(approved, _ApprovedCall)
+        and ctx.tool_path == approved.tool_path
+        and _arguments_key(ctx.tool_input) == approved.arguments
+    )
 
 
 @dataclass
@@ -434,7 +598,10 @@ async def _rules_for(context: "AgentContext", source: Source, instance_id: str, 
     key = (source, instance_id)
     if key not in cache:
         try:
-            if source == "mcp":
+            if source == "platform":
+                # No rule, the org's included, can answer a platform tool's call (ADR-SCH-01 D2).
+                rules = ToolRules()
+            elif source == "mcp":
                 rules = await load_own_rules(context.config_service, user_id=context.user_id, instance_id=instance_id)
             elif instance_id and (personal or organization_toolset_tool_rules()):
                 # A personal instance's rules are its owner's, in every edition.
@@ -444,7 +611,8 @@ async def _rules_for(context: "AgentContext", source: Source, instance_id: str, 
                 # apart, every tool starts from what it does to data.
                 rules = ToolRules()
         except Exception as e:
-            logger.warning(f"Couldn't read the tool rules of {source} instance {instance_id}: {e}")
+            # Once per request and instance (cached); each refused call's tool_call.end says deny_reason=rules_unavailable.
+            log_failure(logger, "tool_approval.rules_unavailable", e, source=source)
             cache[key] = _InstanceRules(ToolRules(), unavailable=True)
         else:
             cache[key] = _InstanceRules(rules)
@@ -481,21 +649,68 @@ def _card_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
     return {"arguments": None, "argumentsPreview": text[:_MAX_CARD_ARGUMENT_CHARS] + "…"}
 
 
+# Kept as they are on the card: line breaks and tabs.
+_SHOWN_CONTROLS = frozenset("\n\r\t")
+
+
+def _shown_text(text: str) -> str:
+    """`text` with every character a person can't see written out as `\\u{XXXX}`: format and control
+    characters (zero-width, bidirectional overrides, tags) and private-use ones."""
+    return "".join(
+        f"\\u{{{ord(ch):04X}}}"
+        if ch not in _SHOWN_CONTROLS and unicodedata.category(ch) in ("Cf", "Cc", "Co", "Cs")
+        else ch
+        for ch in text
+    )
+
+
+def shown_value(value: Any) -> Any:  # noqa: ANN401
+    """A JSON-like value as a restricted card shows it: every string through `_shown_text`."""
+    if isinstance(value, str):
+        return _shown_text(value)
+    if isinstance(value, dict):
+        return {_shown_text(str(k)): shown_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [shown_value(v) for v in value]
+    return value
+
+
+def restricted_card_too_large(arguments: dict[str, Any]) -> bool:
+    return len(json.dumps(arguments, default=str, ensure_ascii=False).encode()) > MAX_RESTRICTED_CARD_BYTES
+
+
+# `Verdict.reason` -> the `deny_reason` on the call's tool_call.end.
+_DENY_CODE = {"own": "rule", "default": "default_rule", "unattended": "unattended"}
+
+
 def approval_gate(context: "AgentContext") -> Any:  # noqa: ANN401
-    """PreToolUse middleware; registered last, so nothing after it can still deny a call it
-    leaves pending."""
+    """PreToolUse middleware. It asks only once the middleware after it have passed the call, so
+    a call one of them denies never leaves a card waiting, whatever order they were added in."""
 
     async def _gate(ctx: "ToolCallContext", next_fn: Any) -> None:  # noqa: ANN401
         target = _target(context, ctx.tool_path)
         if target is None:
+            if unresolved_mcp_call(context, ctx.tool_path):
+                ctx.deny(unresolved_message(ctx.tool_path))
             await next_fn()
             return
         target = replace(target, kind=call_kind(target, ctx.tool_path, ctx.tool_input))
+        approved_call = bool(context.tool_state.get(KERNEL_ASKS)) or is_approved_call(context, ctx)
+        problem = None if approved_call or target.refuses is None else target.refuses(dict(ctx.tool_input))
+        shown: Optional[dict[str, Any]] = None
+        if problem is None and not approved_call and target.reads is not None:
+            shown, problem = await target.reads(dict(ctx.tool_input))
+        if problem is not None:
+            # A call that cannot succeed is refused as it is: nobody is asked about it.
+            ctx.deny(problem, code="invalid_call")
+            await next_fn()
+            return
         rules = await _rules_for(context, target.source, target.instance_id, personal=target.personal)
         if rules.unavailable:
             ctx.deny(
                 f"The approval rules for {target.tool_name} on {target.owner} couldn't be checked, "
-                "so it wasn't run. Tell the user to try again in a moment."
+                "so it wasn't run. Tell the user to try again in a moment.",
+                code="rules_unavailable",
             )
             await next_fn()
             return
@@ -503,37 +718,71 @@ def approval_gate(context: "AgentContext") -> Any:  # noqa: ANN401
             own=rules.rules.tools.get(target.tool_name),
             kind=target.kind,
             source=target.defaults or target.source,
-            watched=watched(context),
-            approved_call=context.tool_state.get(_APPROVED_CALL) == _identity(target),
+            watched=can_ask(context),
+            approved_call=approved_call,
             enabled_on_project=context.project_tools_selected,
         )
         if verdict.rule == "block":
-            ctx.deny(_blocked_message(verdict.reason, target))
-        elif verdict.rule == "ask":
-            await _ask(context, ctx, target)
+            ctx.deny(_blocked_message(verdict.reason, target), code=_DENY_CODE.get(verdict.reason, verdict.reason))
         await next_fn()
+        # A restricted card asks about this call instead, and stands over any Allow.
+        if verdict.rule == "ask" and ctx.decision != PreDecision.DENY and not ctx.metadata.get(RESTRICTED_CALL):
+            await _ask(context, ctx, target, shown=shown)
 
     return _gate
 
 
-async def _ask(context: "AgentContext", ctx: "ToolCallContext", target: ApprovalTarget) -> None:
+async def ask_restricted(
+    context: "AgentContext", ctx: "ToolCallContext", target: ApprovalTarget, *, card: dict[str, Any],
+) -> None:
+    """Holds the call on a restricted card: the whole payload, characters nobody can see written out,
+    `card`'s fields, and no "Don't ask again". A payload too large to show is refused instead."""
+    if restricted_card_too_large(ctx.tool_input):
+        ctx.deny(
+            f"{target.tool_name} on {target.owner} wasn't run: what it would send is too large to show the user "
+            "in full for approval. Tell the user what you wanted to send.",
+            code="restricted_card_too_large",
+        )
+        return
+    await _ask(context, ctx, target, restricted=card)
+
+
+async def _ask(
+    context: "AgentContext", ctx: "ToolCallContext", target: ApprovalTarget, *,
+    restricted: Optional[dict[str, Any]] = None, shown: Optional[dict[str, Any]] = None,
+) -> None:
     tool_name, server = target.tool_name, target.owner
+    if context.tool_state.get(_APPROVED_CALL) is not None:
+        # Only the approved call runs while its answer runs it; held again here, it isn't what the card showed.
+        ctx.deny(
+            f"{tool_name} on {server} wasn't run: it changed after the user approved it. "
+            "If it's still needed, call the tool again to ask the user for this one.",
+            code="approved_call_changed",
+        )
+        return
     if context.tool_state.get(_PENDING_IN_RUN):
         # The model reads this when the answer to the other card resumes the turn: it must ask again
         # then, or the action is silently dropped.
         ctx.deny(
             "Not run yet: only one action can wait for the user's approval at a time, and another one is waiting. "
-            f"After the user answers it, call {tool_name} again with the same arguments to ask for this one."
+            f"After the user answers it, call {tool_name} again with the same arguments to ask for this one.",
+            code="approval_busy",
         )
         return
     now = time.time()
+    # Nobody watching here means a scheduled turn (the gate asks only where an answer can come): its ask waits.
+    later = None if watched(context) else answered_later_until(context)
+    expires_at = later if later is not None else now + APPROVAL_TTL_SECONDS
+    record_ttl = _RECORD_TTL_SECONDS if later is None else int(later - now) + _RECORD_TTL_SECONDS
+    context.tool_state[_TURN_TTL] = TURN_TTL_SECONDS if later is None else int(later - now) + 600
     call = getattr(ctx.scope, "call", None)
     pending = PendingCall(
         approval_id=uuid.uuid4().hex, org_id=context.org_id, user_id=context.user_id,
         conversation_id=context.conversation_id or "", source=target.source, personal=target.personal,
         instance_id=target.instance_id,
         server_name=server, tool_name=tool_name, arguments=dict(ctx.tool_input), tool_call_id=getattr(call, "id", None) or "",
-        created_at=now, expires_at=now + APPROVAL_TTL_SECONDS,
+        restricted=restricted is not None, nested=ctx.scope is not None and ctx.scope.turn.run.identity.parent_run_id is not None,
+        created_at=now, expires_at=expires_at,
     )
     # Taken before the write is awaited: calls in one wave run concurrently.
     context.tool_state[_PENDING_IN_RUN] = pending.approval_id
@@ -541,27 +790,53 @@ async def _ask(context: "AgentContext", ctx: "ToolCallContext", target: Approval
     try:
         saved = await _write(
             context.config_service, get_mcp_tool_approval_path(pending.approval_id),
-            pending.model_dump(by_alias=True), ttl_seconds=_RECORD_TTL_SECONDS,
+            pending.model_dump(by_alias=True), ttl_seconds=record_ttl,
         )
     except Exception as e:
-        logger.warning(f"Couldn't save a tool approval for {tool_name}: {e}")
-        saved = False
+        log_failure(
+            logger, "tool_approval.requested", e, outcome="failure", reason="not_saved", approval_id=pending.approval_id,
+        )
+        saved = None
+    else:
+        if not saved:
+            log_event(
+                logger, "tool_approval.requested", level=logging.WARNING, outcome="failure", reason="not_saved",
+                error_class="unavailable", approval_id=pending.approval_id,
+            )
     if not saved:
         context.tool_state.pop(_PENDING_IN_RUN, None)
-        ctx.deny(f"{tool_name} on {server} needs approval, and the approval couldn't be saved, so it wasn't run.")
+        ctx.deny(
+            f"{tool_name} on {server} needs approval, and the approval couldn't be saved, so it wasn't run.",
+            code="approval_not_saved",
+        )
         return
-    message = f"{WAITING_PREFIX} {tool_name} on {server}."
+    asked = f"“{server}”" if target.source == "tool" else f"{tool_name} on {server}"
+    message = f"{WAITING_PREFIX} {asked}."
     context.tool_state[PENDING_MESSAGE] = message
+    card_arguments = (
+        {"arguments": shown_value(pending.arguments), "restricted": True, **restricted}
+        if restricted is not None else _card_arguments(pending.arguments)
+    )
     ctx.ask_later(PendingApproval(
         message=message,
         details={
+            # First, so nothing it holds can stand in for the approval's own fields.
+            **(shown or {}),
             "approvalId": pending.approval_id, "instanceId": target.instance_id, "serverName": server,
             "toolName": tool_name, "toolTitle": target.title, "readOnly": target.kind == "read", "kind": target.kind,
-            # "Don't ask again" sets the person's own rule; an org toolset's rules are the admin's.
-            "canRemember": target.own_rules,
-            "expiresAt": int(pending.expires_at * 1000), **_card_arguments(pending.arguments),
+            # "Don't ask again" sets the person's own rule; an org toolset's rules are the admin's. A
+            # restricted card is about this call's content, which no rule can approve ahead of time.
+            "canRemember": target.own_rules and restricted is None,
+            "expiresAt": int(pending.expires_at * 1000), **card_arguments,
+            "source": target.source, **({"toolId": target.tool_id} if target.tool_id else {}),
         },
     ))
+    # The executor binds the call's tool, tool_call_id and server/toolset id; the arguments are never logged.
+    log_event(
+        logger, "tool_approval.requested", outcome="success", approval_id=pending.approval_id,
+        source=target.source, kind=target.kind, personal=target.personal, restricted=restricted is not None,
+        later=later is not None,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -601,23 +876,37 @@ def resume_parked_call(context: "AgentContext") -> Any:  # noqa: ANN401
         history: Optional[ContextManager] = context.tool_state.pop(_RESUME_HISTORY, None)
         answer, context.tool_approval = context.tool_approval, None
         if history is None or answer is None:
+            if answer is not None:
+                # Not the app's answer text, or nobody watching: an ordinary message, and the answer is dropped.
+                log_event(
+                    logger, "tool_approval.answered", approval_id=answer.approval_id, decision="ignored",
+                    reason="not_resumable",
+                )
             await next_fn()
             return
         settled = await _settle(context, ctx.scope, answer)
         names = await parked_turn.restore(context, history, call_id=settled.call_id)
         if names:
             _show_tools(ctx.scope, names)
+        await _answer_after_others(context, history, settled.call_id)
         await _bind(history, settled, ctx.scope.goal)
+        parked_turn.carried_on(context, len(await history.messages()))
         await next_fn()
 
     return _middleware
 
 
+def awaiting_approval(context: "AgentContext") -> bool:
+    """The run stopped on an approval card and waits for the person's answer."""
+    return bool(context.tool_state.get(_PENDING_IN_RUN))
+
+
 async def keep_stopped_turn(context: "AgentContext", agent: "Agent") -> None:
     """After a run that stopped on a card: the turn as the model had it, for the answer (`parked_turn`)."""
     call_id = context.tool_state.get(_STOPPED_CALL)
-    if context.tool_state.get(_PENDING_IN_RUN) and call_id:
-        await parked_turn.keep(context, agent, call_id=call_id, ttl_seconds=TURN_TTL_SECONDS)
+    if awaiting_approval(context) and call_id:
+        ttl = context.tool_state.get(_TURN_TTL, TURN_TTL_SECONDS)
+        await parked_turn.keep(context, agent, call_id=call_id, ttl_seconds=ttl)
 
 
 def _show_tools(run: "RunScope", names: list[str]) -> None:
@@ -638,6 +927,63 @@ class _Settled:
     arguments: dict[str, Any]
     result: str
     is_error: bool
+    # How the card was answered (`Outcome.answer`), and why an allowed call didn't run (`Outcome.reason`), when it
+    # was; whether it was a restricted card, whose arguments and result may hold what the run read; whether a
+    # sub-agent asked (`PendingCall.nested`); and whether this request's history still gives the model the turn.
+    answer: str = ""
+    restricted: bool = False
+    nested: bool = False
+    reason: Optional[str] = None
+    carried: bool = True
+
+    def unshown(self) -> str:
+        """The outcome without the call's arguments or what it returned, for a history that no longer
+        carries the turn the call was in."""
+        if self.answer != "allowed" or self.reason is not None:
+            return self.result
+        if self.is_error:
+            return ("The user approved the action on their card, but it didn't complete. Its details aren't shown "
+                    "here: the reply it was in is no longer in this conversation's history.")
+        return ("The user approved the action on their card, and it ran. Its details aren't shown here: the reply "
+                "it was in is no longer in this conversation's history.")
+
+
+_NOT_RUN_REASON = {"expired": "expired", "declined": "declined"}
+
+
+def _turn_carried(context: "AgentContext", answer: ToolApprovalAnswer, pending: PendingCall) -> bool:
+    """Whether the history the app's server sent with the answer still gives the model the turn the card stopped:
+    the row that held the card (`card_row_id`), sealed with its id as every row given to the model is. With no row
+    named, the call's own result in that history; a sub-agent's call, whose row is nested in its parent's reply,
+    can only be checked by its row."""
+    rows = [row for row in context.previous_conversations or () if isinstance(row, dict)]
+    if answer.card_row_id is not None:
+        return any(row.get("_ref") == answer.card_row_id for row in rows)
+    if pending.nested:
+        return True
+    return any(
+        isinstance(result, dict) and result.get("tool_id") == pending.tool_call_id
+        for row in rows if row.get("role") == "bot_response"
+        for result in row.get("tool_results") or ()
+    )
+
+
+def _log_answered(
+    answer: ToolApprovalAnswer, pending: Optional[PendingCall], decision: str, *, call_id: str = "", tool: str = "",
+    outcome: Optional[Outcome] = None, reason: Optional[str] = None, remembered: Optional[str] = None,
+    level: int = logging.INFO, error_class: Optional[str] = None,
+) -> None:
+    """The answer's one `tool_approval.answered` line. `_settle` runs before any tool call, so nothing has
+    bound the instance: it is passed here. Never the call's arguments."""
+    instance: dict[str, str] = {}
+    if pending is not None and pending.instance_id and pending.source != "platform":
+        instance["mcp_server_id" if pending.source == "mcp" else "toolset_id"] = pending.instance_id
+    log_event(
+        logger, "tool_approval.answered", level=level, approval_id=answer.approval_id, decision=decision, reason=reason,
+        remember=answer.remember, remembered=remembered, ran=outcome.ran if outcome else None,
+        status=outcome.status if outcome else None, tool=tool or None, tool_call_id=call_id or None,
+        error_class=error_class, **instance,
+    )
 
 
 async def _settle(context: "AgentContext", run: "RunScope", answer: ToolApprovalAnswer) -> _Settled:
@@ -647,28 +993,55 @@ async def _settle(context: "AgentContext", run: "RunScope", answer: ToolApproval
             org_id=context.org_id, user_id=context.user_id, conversation_id=context.conversation_id,
         )
     except Exception as e:
-        logger.warning(f"Couldn't claim tool approval {answer.approval_id}: {e}")
+        log_failure(logger, "tool_approval.answered", e, decision="claim_failed", approval_id=answer.approval_id)
         # Nothing was claimed, so the card can be answered again.
         return _Settled("", "", {}, "The user's answer to the approval request couldn't be applied, so nothing ran. "
                         "Tell them to answer the card again.", True)
     pending = claim.pending
     if pending is None:
+        other_user = claim.reason == "other_user"
+        _log_answered(
+            answer, None, "refused", reason=claim.reason or "not_found",
+            level=logging.WARNING if other_user else logging.INFO, error_class="forbidden" if other_user else None,
+        )
         return _Settled("", "", {}, "The approval request the user answered wasn't found, so nothing ran.", True)
-    target = _target_for(context, pending)
+    target = _target_for(context, pending, run)
+    # "Don't ask again" is never offered on a restricted card; an answer that asks for it anyway changes no rule.
+    remember = answer.remember and not pending.restricted
     call_id = pending.tool_call_id or f"approval_{pending.approval_id[:16]}"
     tool_name = target.tool.name if target is not None else pending.tool_name
     if claim.status == "used":
         outcome = claim.outcome
         if outcome is None:
+            _log_answered(answer, pending, "already_answered", call_id=call_id, tool=tool_name, reason="in_progress")
             # The first answer is still being applied; its own request finishes the row.
             return _Settled(call_id, tool_name, pending.arguments, (
                 f"The user already answered the approval for {pending.tool_name} on {pending.server_name}; "
                 "it may still be running. Don't run it again."
-            ), True)
+            ), True, restricted=pending.restricted, nested=pending.nested)
+        _log_answered(answer, pending, "already_answered", call_id=call_id, tool=tool_name, outcome=outcome)
+        if outcome.ran:
+            _note_earlier_result(call_id, tool_name, pending, target)
         await _show(run, call_id, tool_name, pending, target, outcome)
-        return _Settled(call_id, tool_name, pending.arguments, outcome.result, outcome.status != "completed")
+        return _Settled(
+            call_id, tool_name, pending.arguments, outcome.result, outcome.status != "completed",
+            answer=outcome.answer, restricted=pending.restricted, nested=pending.nested, reason=outcome.reason,
+            carried=_turn_carried(context, answer, pending),
+        )
     tool, server = pending.tool_name, pending.server_name
     outcome: Optional[Outcome] = None
+    remembered: Optional[str] = None
+    # Approving a card grants no access the person has since lost: decided with the claim, so the refusal is the
+    # card's settled outcome and no later answer runs the call.
+    carried = _turn_carried(context, answer, pending)
+    if claim.status == "expired":
+        decision = "expired"
+    elif answer.decision == "deny":
+        decision = "declined"
+    elif not carried:
+        decision = "access_lost"
+    else:
+        decision = "approved" if target is not None else "unavailable"
     try:
         if claim.status == "expired":
             outcome = Outcome(
@@ -684,8 +1057,15 @@ async def _settle(context: "AgentContext", run: "RunScope", answer: ToolApproval
                 # "That call", not the tool: another call of it may still be waiting to be asked for.
                 "Tell them you didn't do it because they declined, and don't make that call again unless they ask for it.",
             )
-            if answer.remember:
-                await _remember(context, pending, "block")
+            if remember:
+                remembered = await _remember(context, pending, "block")
+        elif not carried:
+            outcome = Outcome(
+                answer="allowed", status="blocked", reason="access_lost",
+                preview="Didn't run: you no longer have access to something it used.",
+                result=f"The user approved {tool} on {server}, but it didn't run, because they no longer have access "
+                "to something it used. Tell them it didn't run and why, and don't call it again.",
+            )
         elif target is None:
             outcome = Outcome(
                 answer="allowed", status="blocked", preview="This tool is no longer available.",
@@ -693,66 +1073,116 @@ async def _settle(context: "AgentContext", run: "RunScope", answer: ToolApproval
             )
         else:
             outcome = await _run(context, run, target, pending, call_id)
-            if answer.remember and outcome.status != "blocked":
-                await _remember(context, pending, "allow")
+            if remember and outcome.status != "blocked":
+                remembered = await _remember(context, pending, "allow")
     finally:
+        # Kept even when the run is stopped mid-call, so a later answer says what may have happened.
+        kept = outcome or Outcome(
+            answer="allowed", status="failed", ran=True, preview="Stopped before its result came back.",
+            result=f"The user approved running {tool} on {server}, but the request was stopped while it ran, so it "
+            "may or may not have run. Don't run it again; tell the user to check its effect.",
+        )
+        # Logged before the awaited write: a second cancel arriving during it would skip the rest of this block.
+        _log_answered(
+            answer, pending, decision, call_id=call_id, tool=tool_name, outcome=kept, remembered=remembered,
+            reason="stopped" if outcome is None else ("tool_gone" if decision == "unavailable" else None),
+        )
         if claim.status == "claimed":
-            # Kept even when the run is stopped mid-call, so a later answer says what may have happened.
-            await _keep_outcome(context.config_service, pending.approval_id, outcome or Outcome(
-                answer="allowed", status="failed", ran=True, preview="Stopped before its result came back.",
-                result=f"The user approved running {tool} on {server}, but the request was stopped while it ran, so it "
-                "may or may not have run. Don't run it again; tell the user to check its effect.",
-            ))
-    if outcome.answer != "allowed" or target is None:
+            await _keep_outcome(context.config_service, pending.approval_id, kept)
+    if outcome.answer != "allowed" or target is None or outcome.reason is not None:
+        # Not run: the parked call's one `tool_call.end` (the executor logs it when it runs).
+        log_tool_call_end(
+            outcome="skipped", reason=outcome.reason or _NOT_RUN_REASON.get(outcome.answer, "unavailable"),
+            tool=tool_name, tool_call_id=call_id,
+        )
         await _show(run, call_id, tool_name, pending, target, outcome)
-    return _Settled(call_id, tool_name, pending.arguments, outcome.result, outcome.status != "completed")
+    return _Settled(
+        call_id, tool_name, pending.arguments, outcome.result, outcome.status != "completed",
+        answer=outcome.answer, restricted=pending.restricted, nested=pending.nested, reason=outcome.reason,
+        carried=carried,
+    )
 
 
-async def _remember(context: "AgentContext", pending: PendingCall, rule: Rule) -> None:
+def _note_earlier_result(call_id: str, tool_name: str, pending: PendingCall, target: Optional[ApprovalTarget]) -> None:
+    """The model is given what the call returned to an earlier answer of its card, and nothing runs: tagged for the
+    label as the executor tags a call that ran. A tool this request no longer has could have used any sign-in."""
+    note_tool_started(call_id, target.tool.path if target is not None else "", tool_name)
+    note_tool_finished(call_id)
+    shared = getattr(target.tool, "shared_sign_in", None) if target is not None else pending.instance_id
+    if shared:
+        note_shared_sign_in(shared)
+
+
+async def _saved(save: Any, rule: Rule) -> str:  # noqa: ANN401
+    """Awaits a rules write: `saved`, or `failed` logged once (a raise, or the store saying no)."""
+    try:
+        ok = await save
+    except Exception as e:
+        log_failure(logger, "tool_approval.rule_not_saved", e, rule=rule, step="save")
+        return "failed"
+    if not ok:
+        log_event(
+            logger, "tool_approval.rule_not_saved", level=logging.WARNING, rule=rule, step="save", error_class="unavailable",
+        )
+        return "failed"
+    return "saved"
+
+
+async def _remember(context: "AgentContext", pending: PendingCall, rule: Rule) -> str:
     """ "Don't ask again for this tool": the answer becomes the person's rule for it. A Deny set
     since the card was shown stands over an Allow. An org toolset's rules are the admin's: an answer
-    never changes them, whatever the request says."""
+    never changes them, whatever the request says. A platform tool's answer is never kept: it asks every
+    time. Returns what came of it, for the log."""
+    if pending.source == "platform":
+        return "not_allowed"
     if pending.source != "mcp":
-        await _remember_for_personal_toolset(context, pending, rule)
-        return
+        return await _remember_for_personal_toolset(context, pending, rule)
     rules = await _rules_for(context, "mcp", pending.instance_id)
-    if rules.unavailable or (rule == "allow" and rules.rules.tools.get(pending.tool_name) == "block"):
-        return
+    if rules.unavailable:
+        return "failed"
+    if rule == "allow" and rules.rules.tools.get(pending.tool_name) == "block":
+        return "block_kept"
     rules.rules.tools[pending.tool_name] = rule
-    try:
-        await save_own_rules(context.config_service, rules.rules, user_id=context.user_id, instance_id=pending.instance_id)
-    except Exception as e:
-        logger.warning(f"Couldn't save the rule for {pending.tool_name}: {e}")
+    return await _saved(
+        save_own_rules(context.config_service, rules.rules, user_id=context.user_id, instance_id=pending.instance_id), rule,
+    )
 
 
-async def _remember_for_personal_toolset(context: "AgentContext", pending: PendingCall, rule: Rule) -> None:
+async def _remember_for_personal_toolset(context: "AgentContext", pending: PendingCall, rule: Rule) -> str:
     """A personal toolset instance's rules are its owner's: the answer is saved there, once the
     instance is confirmed to be this person's own (the saved call alone doesn't prove it)."""
     if not pending.personal:
-        return
+        return "not_allowed"
     from app.agents.toolset_store import get_personal_instance
 
     try:
         own = await get_personal_instance(context.config_service, context.org_id, context.user_id, pending.instance_id)
     except Exception as e:
-        logger.warning(f"Couldn't check the toolset instance of {pending.tool_name}: {e}")
-        return
+        log_failure(logger, "tool_approval.rule_not_saved", e, rule=rule, step="check_instance")
+        return "failed"
     if own is None:
-        return
+        return "not_allowed"
     rules = await _rules_for(context, "toolset", pending.instance_id, personal=True)
-    if rules.unavailable or (rule == "allow" and rules.rules.tools.get(pending.tool_name) == "block"):
-        return
+    if rules.unavailable:
+        return "failed"
+    if rule == "allow" and rules.rules.tools.get(pending.tool_name) == "block":
+        return "block_kept"
     rules.rules.tools[pending.tool_name] = rule
-    try:
-        await save_instance_rules(context.config_service, rules.rules, instance_id=pending.instance_id)
-    except Exception as e:
-        logger.warning(f"Couldn't save the rule for {pending.tool_name}: {e}")
+    return await _saved(save_instance_rules(context.config_service, rules.rules, instance_id=pending.instance_id), rule)
 
 
-def _target_for(context: "AgentContext", pending: PendingCall) -> Optional[ApprovalTarget]:
+def _target_for(context: "AgentContext", pending: PendingCall, run: Any = None) -> Optional[ApprovalTarget]:  # noqa: ANN401
     """The tool a saved call was for, as this request loaded it."""
+    if pending.source == "tool":
+        registry = getattr(getattr(run, "runtime", None), "tool_registry", None)
+        if registry is None or not registry.has(pending.tool_name):
+            return None
+        tool = registry.resolve_by_name(pending.tool_name)
+        return call_target(context, tool.path, tool, pending.tool_name)
     if pending.source == "mcp":
         targets = [_mcp_target(adapter) for adapter in context.tool_state.get(TOOLS_BY_PATH, {}).values()]
+    elif pending.source == "platform":
+        targets = list(context.tool_state.get(PLATFORM_TOOLS_BY_PATH, {}).values())
     else:
         targets = list(context.tool_state.get(TOOLSET_TOOLS_BY_PATH, {}).values())
     return next((t for t in targets if (t.instance_id, t.tool_name) == (pending.instance_id, pending.tool_name)), None)
@@ -773,6 +1203,11 @@ def _start_payload(call_id: str, tool_name: str, pending: PendingCall, target: O
 async def _show(run: Any, call_id: str, tool_name: str, pending: PendingCall, target: Optional[ApprovalTarget], outcome: Outcome) -> None:  # noqa: ANN401
     """The stopped call's row, settled: the same id, so it replaces the card's row in the reply."""
     start = _start_payload(call_id, tool_name, pending, target, outcome.answer)
+    if outcome.reason is not None:
+        # The card says why it didn't run. A call refused for lost access shows none of its arguments: they may
+        # hold what the person can no longer read.
+        start.update(args={}, approval_reason=outcome.reason)
+        start.pop("args_summary", None)
     if outcome.ran:
         # Kept on the reply's part: regenerating that reply could run the action again.
         start["approved"] = True
@@ -801,13 +1236,14 @@ async def _run(context: "AgentContext", run: Any, target: ApprovalTarget, pendin
 
     call = ToolCall(id=call_id, name=name, arguments=pending.arguments)
     await _emit(run, EventType.TOOL_CALL_START, {**_start_payload(call_id, name, pending, target, "allowed"), "approved": True})
-    context.tool_state[_APPROVED_CALL] = _identity(target)
+    context.tool_state[_APPROVED_CALL] = _ApprovedCall(target.tool.path, _arguments_key(pending.arguments))
     try:
         result = await ToolExecutor(run.runtime.tool_registry, run.runtime.hooks).call_tool(
             call, session_id=run.session_id, on_denied=_on_denied,
         )
     except Exception as e:
-        logger.warning(f"Running the approved call {tool} failed: {e}", exc_info=True)
+        # The executor already logged it with its stack; this line is DEBUG then.
+        log_failure(logger, "tool_approval.run_failed", e, include_error_text=False)
         outcome = Outcome(
             answer="allowed", status="failed", ran=True, preview="Something went wrong while it ran.",
             result=f"The user approved running {tool} on {server}, but something went wrong while it ran, so it may "
@@ -855,35 +1291,71 @@ def _quietly(fn: Any, *args: Any) -> Any:  # noqa: ANN401
         return None
 
 
-async def _bind(history: "ContextManager", settled: _Settled, goal: Any) -> None:  # noqa: ANN401
-    """Makes the outcome the stopped call's result in the conversation the model reads. The turn's
-    closing words ("Waiting for your approval…") go: the result follows the call. A call the history
-    doesn't have (a sub-agent's, whose row is nested) is added after it, with its result. Call ids
-    are unique in the history, so the call is looked for in all of it: adding one that is already
-    there would repeat its id, which providers refuse."""
-    messages = list(await history.messages())
-    while messages and isinstance(messages[-1], AssistantMessage) and not messages[-1].tool_calls:
-        messages.pop()
-    if settled.call_id:
-        candidates = range(len(messages) - 1, -1, -1)
+def _stopped_index(messages: list[Any], call_id: str) -> Optional[int]:
+    """Where the stopped call's result is. Call ids are unique in the history, so it is looked for in
+    all of it; without an id, in the last turn, by its waiting words."""
+    if call_id:
+        candidates: range = range(len(messages) - 1, -1, -1)
     else:
         turn_start = max((i for i, m in enumerate(messages) if isinstance(m, UserMessage)), default=0)
         candidates = range(turn_start, len(messages))
-    index = next((
-        i for i in candidates
-        if isinstance(messages[i], ToolMessage) and _is_stopped_call(messages[i], settled.call_id)
-    ), None)
+    return next((i for i in candidates if isinstance(messages[i], ToolMessage) and _is_stopped_call(messages[i], call_id)), None)
+
+
+async def _answer_after_others(context: "AgentContext", history: "ContextManager", call_id: str) -> None:
+    """When other people wrote after the turn that stopped (a room), the person's answer to its card
+    follows their rows as the person's own words for this request: the request then ends on the
+    person's message, never on someone else's reply, and the stopped turn stays where it is."""
+    messages = list(await history.messages())
+    index = _stopped_index(messages, call_id)
+    if index is not None:
+        newest = not any(isinstance(m, UserMessage) and not m.injected for m in messages[index + 1:])
+    else:
+        newest = bool(messages) and parked_turn.closes_a_stopped_turn(messages[-1])
+    if not newest and isinstance(context.query, str) and context.query.strip():
+        await history.add(UserMessage(content=context.query.strip()))
+
+
+def _drop_closing_words(messages: list[Any], index: int) -> None:
+    """The stopped turn's closing words ("Waiting for your approval…") go: the result follows the
+    call. They follow the turn's last result; whatever comes after them, another person's turn
+    included, stays."""
+    end = index + 1
+    while end < len(messages) and isinstance(messages[end], ToolMessage):
+        end += 1
+    stop = end
+    while stop < len(messages) and parked_turn.closes_a_stopped_turn(messages[stop]):
+        stop += 1
+    del messages[end:stop]
+
+
+async def _bind(history: "ContextManager", settled: _Settled, goal: Any) -> None:  # noqa: ANN401
+    """Makes the outcome the stopped call's result in the conversation the model reads, in place, and
+    drops the turn's closing words. A sub-agent's call, whose row is nested, is added at the end with
+    its result: adding one that is already there would repeat its id, which providers refuse. Any
+    other call the history doesn't have was in a turn the history no longer carries, and a call asked
+    on a restricted card may hold what the run read: either is told as its outcome alone."""
+    messages = list(await history.messages())
+    index = _stopped_index(messages, settled.call_id)
     if index is not None:
         messages[index] = ToolMessage(
             content=settled.result, tool_call_id=messages[index].tool_call_id, is_error=settled.is_error,
         )
-    elif settled.call_id:
-        messages.append(AssistantMessage(
-            content=[], tool_calls=[ToolCall(id=settled.call_id, name=settled.tool, arguments=settled.arguments)],
-        ))
-        messages.append(ToolMessage(content=settled.result, tool_call_id=settled.call_id, is_error=settled.is_error))
+        _drop_closing_words(messages, index)
     else:
-        goal.constraints.append(settled.result)
+        while messages and parked_turn.closes_a_stopped_turn(messages[-1]):
+            messages.pop()
+        if settled.call_id and settled.nested and settled.carried and not settled.restricted:
+            messages.append(AssistantMessage(
+                content=[], tool_calls=[ToolCall(id=settled.call_id, name=settled.tool, arguments=settled.arguments)],
+            ))
+            messages.append(ToolMessage(content=settled.result, tool_call_id=settled.call_id, is_error=settled.is_error))
+        elif settled.call_id:
+            # Node blanked or removed the reply, or the model may not be given the call: what came of it, and
+            # nothing of the call itself.
+            goal.constraints.append(settled.unshown())
+        else:
+            goal.constraints.append(settled.result)
     await history.clear()
     for message in messages:
         await history.add(message)

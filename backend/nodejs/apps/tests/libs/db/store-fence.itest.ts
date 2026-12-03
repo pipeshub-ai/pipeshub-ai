@@ -174,7 +174,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       if (written.status === 'rejected') throw written.reason
       const frozenAt = frozen.value
       const [row] = await commitTimes('slow')
-      expect(row.ts.getTime()).to.be.at.most(frozenAt.getTime())
+      expect(row!.ts.getTime()).to.be.at.most(frozenAt.getTime())
       expect(await insert(rt, 'late').catch((x) => x)).to.be.instanceOf(DbReadOnly)
     })
 
@@ -306,7 +306,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       it('the store epoch is read through the kernel reader at boot and the empty branches are at epoch 1', async () => {
         const rt = runtime()
         expect(await readStoreEpoch(rt)).to.equal(1)
-        const branches = { platform: { requires: 1, code: 1 }, identity: { requires: 1, code: 1 }, conversation: { requires: 1, code: 1 }, content: { requires: 1, code: 1 }, oauth: { requires: 1, code: 4 }, integrations: { requires: 1, code: 1 }, platform_data: { requires: 1, code: 1 } }
+        const branches = { platform: { requires: 1, code: 1 }, identity: { requires: 1, code: 1 }, conversation: { requires: 1, code: 1 }, content: { requires: 1, code: 1 }, oauth: { requires: 1, code: 4 }, integrations: { requires: 1, code: 1 }, platform_data: { requires: 1, code: 6 } }
         await waitForSchema(rt, branches)
         await setFence('mongo', 1, false)
         expect(await readStoreEpoch(rt).catch((x) => x)).to.have.property('problems')
@@ -317,14 +317,15 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(v).to.deep.equal([])
         const t = await admin(async (c) => (await c.query(DOCSTORE_TABLES_SQL)).rows.map((r) => `${r.nspname}.${r.relname}`))
         expect(t).to.deep.equal([
-          'content.documents', 'content.project_members', 'content.projects',
+          'content.documents', 'content.project_members', 'content.projects', 'content.prompts',
           'conversation.chat_messages', 'conversation.chat_session_members', 'conversation.chat_sessions', 'conversation.citations',
           'conversation.semantic_search_members', 'conversation.semantic_searches',
-          'identity.org_auth_config', 'identity.org_logos', 'identity.orgs', 'identity.slug_counters', 'identity.used_reset_links',
-          'identity.user_activities', 'identity.user_credentials', 'identity.user_group_members', 'identity.user_groups', 'identity.user_pictures', 'identity.users', 'integrations.slack_threads', 'oauth.access_tokens',
-          'oauth.apps', 'oauth.authorization_codes', 'oauth.delegation_events', 'oauth.device_authorizations', 'oauth.refresh_tokens',
+          'identity.org_auth_config', 'identity.org_logos', 'identity.org_slugs', 'identity.orgs', 'identity.session_families', 'identity.slug_counters', 'identity.used_reset_links',
+          'identity.user_activities', 'identity.user_credentials', 'identity.user_group_members', 'identity.user_groups', 'identity.user_pictures', 'identity.users', 'integrations.slack_threads', 'integrations.slack_user_links', 'oauth.access_tokens',
+          'oauth.agent_call_events', 'oauth.agent_registrations', 'oauth.apps', 'oauth.authorization_codes', 'oauth.delegation_events', 'oauth.device_authorizations', 'oauth.refresh_tokens',
           'oauth.service_account_delegations',
-          'platform.connectors_config', 'platform.docstore_changes', 'platform.mail_log', 'platform.notifications', 'platform.outbox', 'platform.store_epoch',
+          'platform.connectors_config', 'platform.docstore_changes', 'platform.docstore_keymap', 'platform.docstore_keymap_deployment', 'platform.docstore_refused',
+          'platform.mail_log', 'platform.notifications', 'platform.outbox', 'platform.store_epoch',
         ])
       })
 
@@ -343,5 +344,5 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
 const DOCSTORE_TABLES_SQL = `SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition
     AND n.nspname IN ('identity', 'conversation', 'content', 'platform', 'oauth', 'integrations')
-    AND NOT (n.nspname = 'platform' AND (c.relname IN ('deployment_profile', 'consumer_inbox', 'jobs', 'kv_entries') OR c.relname LIKE 'queue\\_%' OR c.relname LIKE 'sched\\_%'))
+    AND NOT (n.nspname = 'platform' AND (c.relname IN ('deployment_profile', 'consumer_inbox', 'jobs', 'kv_entries', 'kv_access', 'cache_entries') OR c.relname LIKE 'queue\\_%' OR c.relname LIKE 'sched\\_%'))
   ORDER BY 1, 2`

@@ -1,99 +1,113 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
-import { Flex, Box, Text } from '@radix-ui/themes';
+import { useState, useRef, useMemo, useEffect } from 'react';
+import { Flex, Box, Text, Button, VisuallyHidden } from '@radix-ui/themes';
+import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { UserAvatar } from '@/app/components/ui/user-avatar';
 import { HEADER_ELEMENT_SIZE, ICON_SIZE_DEFAULT } from '@/app/components/sidebar';
+import { SIDEBAR_FOCUS_CLASS } from '@/app/components/sidebar/sidebar-focus-style';
 import { WorkspaceMenu } from '@/config';
 import type { OrgInfo } from '@/app/components/workspace-menu';
-import { fetchOrgWithLogo } from '@/chat/api';
+import { useOrg, useOrgLogo } from '@/app/(main)/workspace/general/use-org';
 
 /**
  * Sidebar footer — organisation selector button + popup menu.
  *
- * Fetches organisation details on mount (not on popup open) and
- * caches the result for the session.
+ * Reads the org and its logo from the session cache (fetched once, refreshed
+ * by the General settings writes).
  */
 export function ChatSidebarFooter() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const [org, setOrg] = useState<OrgInfo | null>(null);
   const triggerRef = useRef<HTMLDivElement>(null);
+  const { t } = useTranslation();
+  const { data: orgData } = useOrg();
+  const { data: logoData } = useOrgLogo();
+  const orgLogoUrl = logoData ?? null;
 
-  // Fetch org + logo on mount — uses a module-level singleton so the
-  // network request fires exactly once regardless of StrictMode double-mount
-  // or component remounts across navigation.
-  useEffect(() => {
-    fetchOrgWithLogo().then(({ org: data, logoUrl }) => {
-      if (!data) return;
-      setOrg({
-        _id: data._id,
-        registeredName: data.registeredName,
-        shortName: data.shortName,
-        domain: data.domain,
-        accountType: data.accountType,
-        logoUrl,
-      });
-    });
-  }, []);
+  const org = useMemo<OrgInfo | null>(
+    () =>
+      orgData
+        ? {
+            _id: orgData._id,
+            registeredName: orgData.registeredName,
+            shortName: orgData.shortName,
+            domain: orgData.domain,
+            accountType: orgData.accountType,
+            logoUrl: orgLogoUrl,
+          }
+        : null,
+    [orgData, orgLogoUrl],
+  );
 
-  const orgLogoUrl = org?.logoUrl ?? null;
+  const orgName = org?.shortName || org?.registeredName;
+  // The button is named by its content, so what is drawn on it is always part of its name (WCAG 2.5.3 Label in Name). An aria-label would be
+  // compared with the drawn text by axe's label-content-name-mismatch, which reads the avatar's initials and the name run together
+  // ("E2E2E") whether or not they are aria-hidden. The initials only repeat the name, so the avatar is hidden from the name; the words that
+  // say what the button is follow the name, visually hidden.
+  const triggerWords = t('workspaceMenu.triggerLabelNoName');
 
   return (
     <Box style={{ padding: 'var(--space-2)', position: 'relative' }}>
       <WorkspaceMenu
         isOpen={isMenuOpen}
+        onOpen={() => setIsMenuOpen(true)}
         onClose={() => setIsMenuOpen(false)}
         org={org}
-        triggerRef={triggerRef}
+        trigger={
+          // A real button, so the menu opens from the keyboard and focus comes back to it.
+          <Button
+            type="button"
+            variant="soft"
+            color="gray"
+            size="3"
+            className={SIDEBAR_FOCUS_CLASS}
+            style={{
+              width: '100%',
+              justifyContent: 'flex-start',
+              gap: 'var(--space-2)',
+              paddingInline: 'var(--space-2)',
+              borderRadius: 'var(--radius-1)',
+              boxShadow: 'inset 0 0 0 1px var(--border-subtle)',
+            }}
+          >
+            {/* Org avatar — logo if available, else initial */}
+            <span aria-hidden="true" style={{ display: 'flex', flexShrink: 0 }}>
+              <UserAvatar
+                fullName={orgName}
+                src={orgLogoUrl}
+                size={HEADER_ELEMENT_SIZE}
+                radius="small"
+              />
+            </span>
+
+            {/* Org name */}
+            <Text
+              size="2"
+              weight="medium"
+              style={{
+                flex: 1,
+                minWidth: 0,
+                textAlign: 'left',
+                color: 'var(--text-primary)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {orgName}
+            </Text>
+            <VisuallyHidden> {triggerWords}</VisuallyHidden>
+
+            <MaterialIcon
+              name={isMenuOpen ? 'expand_less' : 'expand_more'}
+              size={ICON_SIZE_DEFAULT}
+              color="var(--text-secondary)"
+              style={{ userSelect: 'none', flexShrink: 0 }}
+            />
+          </Button>
+        }
       />
-
-      <Flex
-        ref={triggerRef}
-        align="center"
-        gap="2"
-        onClick={() => setIsMenuOpen((prev) => !prev)}
-        style={{
-          width: '100%',
-          // Avatar gets the same inset on every side; the chevron keeps the wider right edge
-          padding: 'var(--space-1) var(--space-2) var(--space-1) var(--space-1)',
-          background: 'var(--olive-2)',
-          border: '1px solid var(--olive-3)',
-          borderRadius: 'var(--radius-1)',
-          cursor: 'pointer',
-        }}
-      >
-        {/* Org avatar — logo if available, else initial */}
-        <UserAvatar
-          fullName={org?.shortName || org?.registeredName}
-          src={orgLogoUrl}
-          size={HEADER_ELEMENT_SIZE}
-          radius="small"
-        />
-
-        {/* Org name */}
-        <Text
-          size="2"
-          weight="medium"
-          style={{
-            flex: 1,
-            textAlign: 'left',
-            color: 'var(--emerald-12)',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {org?.shortName || org?.registeredName}
-        </Text>
-
-        <MaterialIcon
-          name={isMenuOpen ? 'keyboard_arrow_down' : 'keyboard_arrow_up'}
-          size={ICON_SIZE_DEFAULT}
-          color="var(--slate-11)"
-          style={{ userSelect: 'none' }}
-        />
-      </Flex>
     </Box>
   );
 }

@@ -91,7 +91,7 @@ class TestRetrievalCountsTheLinkedAccount:
 
     async def test_neo4j_query_iterates_the_principals_of_that_connector(self) -> None:
         provider = _neo4j()
-        provider.client.execute_query = AsyncMock(return_value=[{"virtualId": "v1", "recordId": "r1"}])
+        provider.client.execute_query = AsyncMock(return_value=[{"pairs": [["v1", "r1"]]}])
 
         result = await provider._get_virtual_ids_for_connector(CREATOR_ID, ORG, "jira-1", None)
 
@@ -100,7 +100,7 @@ class TestRetrievalCountsTheLinkedAccount:
         query = provider.client.execute_query.await_args.args[0]
         assert "(caller)-[:AUTHENTICATED_AS {connectorId: $connectorId}]->(source_account:User)" in query
         assert "UNWIND [caller] + source_accounts AS userDoc" in query
-        assert query.count("{userId: $userId}") == 1
+        assert query.count("{userId: $userId, orgId: $orgId}") == 1
 
     async def test_the_bulk_gate_runs_one_task_per_connector(self) -> None:
         provider = _arango()

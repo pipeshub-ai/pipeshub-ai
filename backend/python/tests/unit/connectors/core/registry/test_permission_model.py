@@ -23,6 +23,7 @@ from app.connectors.core.registry.connector_registry import ConnectorRegistry
 APP_LEVEL_CONNECTORS = [
     "app.connectors.sources.s3.connector",
     "app.connectors.sources.minio.connector",
+    "app.connectors.sources.cloudflare_r2.connector",
     "app.connectors.sources.google_cloud_storage.connector",
     "app.connectors.sources.azure_blob.connector",
     "app.connectors.sources.azure_files.connector",
@@ -159,6 +160,12 @@ class TestDeclaredConnectors:
         assert models == {PermissionModel.RECORD_LEVEL.value}
 
 
+def _graph() -> MagicMock:
+    graph = MagicMock()
+    graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}])
+    return graph
+
+
 def _registry() -> ConnectorRegistry:
     container = MagicMock()
     container.logger.return_value = MagicMock()
@@ -201,7 +208,7 @@ class TestPersistAndBackfill:
     @pytest.mark.asyncio
     async def test_new_instance_carries_the_flag(self) -> None:
         registry = _registry()
-        graph = MagicMock()
+        graph = _graph()
         graph.get_document = AsyncMock(return_value={"_key": "org-1"})
         graph.batch_upsert_nodes = AsyncMock(return_value=True)
         graph.batch_create_edges = AsyncMock(return_value=True)
@@ -233,7 +240,7 @@ class TestPersistAndBackfill:
             "S3": {"config": {"permissionModel": PermissionModel.APP_LEVEL.value}},
             "DRIVE": {"config": {"permissionModel": PermissionModel.RECORD_LEVEL.value}},
         }
-        graph = MagicMock()
+        graph = _graph()
         graph.get_all_documents = AsyncMock(
             return_value=[
                 {"_key": "a", "type": "S3", "isActive": True},  # missing flag
@@ -252,7 +259,7 @@ class TestPersistAndBackfill:
                 {"_key": "kb", "type": Connectors.KNOWLEDGE_BASE.value, "isActive": True},
             ]
         )
-        graph.update_node = AsyncMock(return_value=True)
+        graph.update_node_fields_if_match = AsyncMock(return_value=True)
         graph.batch_update_connector_status = AsyncMock(return_value=0)
         registry._graph_provider = graph
 
@@ -260,9 +267,77 @@ class TestPersistAndBackfill:
 
         updated = {
             call.args[0]: call.args[2]["permissionModel"]
-            for call in graph.update_node.await_args_list
+            for call in graph.update_node_fields_if_match.await_args_list
         }
         assert updated == {"a": PermissionModel.APP_LEVEL.value, "b": PermissionModel.APP_LEVEL.value}
+
+    @pytest.mark.asyncio
+    async def test_a_limited_instance_stays_app_level_across_a_restart(self) -> None:
+        """While ``accessLimit`` is set the instance is held at APP_LEVEL. The
+        sweep used to put the type's model back on every start, which would
+        undo the limit; an instance with no limit is corrected as before."""
+        registry = _registry()
+        registry._connectors = {
+            "DRIVE": {"config": {"permissionModel": PermissionModel.RECORD_LEVEL.value}},
+        }
+        graph = _graph()
+        graph.get_all_documents = AsyncMock(
+            return_value=[
+                # limited, and already written the way the limit writes it: left alone
+                {"_key": "limited", "type": "DRIVE", "isActive": True, "accessLimit": "CREATOR",
+                 "permissionModel": PermissionModel.APP_LEVEL.value},
+                {"_key": "limited-org", "type": "DRIVE", "isActive": True, "accessLimit": "ORG",
+                 "permissionModel": PermissionModel.APP_LEVEL.value},
+                # limited but holding the type's model: put back to APP_LEVEL, never left record-level
+                {"_key": "limited-stale", "type": "DRIVE", "isActive": True, "accessLimit": "CREATOR",
+                 "permissionModel": PermissionModel.RECORD_LEVEL.value},
+                # not limited (absent, or cleared to null) and stale: corrected to the type's model
+                {"_key": "open-stale", "type": "DRIVE", "isActive": True,
+                 "permissionModel": PermissionModel.APP_LEVEL.value},
+                {"_key": "cleared-stale", "type": "DRIVE", "isActive": True, "accessLimit": None,
+                 "permissionModel": PermissionModel.APP_LEVEL.value},
+                {"_key": "open-current", "type": "DRIVE", "isActive": True,
+                 "permissionModel": PermissionModel.RECORD_LEVEL.value},
+            ]
+        )
+        graph.update_node_fields_if_match = AsyncMock(return_value=True)
+        graph.batch_update_connector_status = AsyncMock(return_value=0)
+        registry._graph_provider = graph
+
+        assert await registry.sync_with_database() is True
+
+        calls = graph.update_node_fields_if_match.await_args_list
+        written = {call.args[0]: call.args[2] for call in calls}
+        assert written == {
+            "limited-stale": {"permissionModel": PermissionModel.APP_LEVEL.value},
+            "open-stale": {"permissionModel": PermissionModel.RECORD_LEVEL.value},
+            "cleared-stale": {"permissionModel": PermissionModel.RECORD_LEVEL.value},
+        }
+        # the sweep never writes the limit itself, and writes only while the limit it read is still there
+        assert all("accessLimit" not in fields for fields in written.values())
+        assert {call.args[0]: call.args[3] for call in calls} == {
+            "limited-stale": {"accessLimit": "CREATOR"}, "open-stale": {"accessLimit": None}, "cleared-stale": {"accessLimit": None},
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_limit_set_or_cleared_since_the_read_keeps_the_model_it_wrote(self) -> None:
+        """The model is written only while the limit is the one it was chosen from: when a limit was set or cleared
+        between the read and the write (the conditional write does not apply), the sweep writes nothing else."""
+        registry = _registry()
+        registry._connectors = {"DRIVE": {"config": {"permissionModel": PermissionModel.RECORD_LEVEL.value}}}
+        graph = _graph()
+        graph.get_all_documents = AsyncMock(return_value=[
+            {"_key": "limited-stale", "type": "DRIVE", "isActive": True, "accessLimit": "CREATOR",
+             "permissionModel": PermissionModel.RECORD_LEVEL.value},
+        ])
+        graph.update_node_fields_if_match = AsyncMock(return_value=False)        # the limit changed since the read
+        graph.update_node = AsyncMock(return_value=True)
+        graph.batch_update_connector_status = AsyncMock(return_value=0)
+        registry._graph_provider = graph
+
+        assert await registry.sync_with_database() is True
+        graph.update_node_fields_if_match.assert_awaited_once()
+        assert all("permissionModel" not in call.args[2] for call in graph.update_node.await_args_list)
 
     @pytest.mark.asyncio
     async def test_requests_root_membership_once_for_root_scoped_connectors(self) -> None:
@@ -275,7 +350,7 @@ class TestPersistAndBackfill:
             "SLACK": {"config": {"permissionModel": PermissionModel.RECORD_LEVEL.value}},
             "DRIVE": {"config": {"permissionModel": PermissionModel.RECORD_LEVEL.value}},
         }
-        graph = MagicMock()
+        graph = _graph()
         graph.get_all_documents = AsyncMock(
             return_value=[
                 {"_key": "slack-old", "type": "SLACK", "isActive": True,
@@ -312,7 +387,7 @@ class TestPersistAndBackfill:
         registry._connectors = {
             "SLACK": {"config": {"permissionModel": PermissionModel.RECORD_LEVEL.value}}
         }
-        graph = MagicMock()
+        graph = _graph()
         graph.get_all_documents = AsyncMock(
             return_value=[{"_key": "slack-new", "type": "SLACK", "isActive": True,
                            "permissionModel": PermissionModel.RECORD_LEVEL.value,
@@ -348,7 +423,7 @@ class TestPersistAndBackfill:
                 "config": {"permissionModel": PermissionModel.RECORD_LEVEL.value},
             }
             registry._connectors = {connector_type: meta}
-            graph = MagicMock()
+            graph = _graph()
             graph.batch_upsert_nodes = AsyncMock(return_value=[{"_key": "k"}])
             graph.batch_create_edges = AsyncMock(return_value=[{"_key": "e"}])
             graph.get_document = AsyncMock(return_value={"_key": "o"})
@@ -375,7 +450,7 @@ class TestPersistAndBackfill:
         registry._connectors = {
             "SLACK": {"config": {"permissionModel": PermissionModel.RECORD_LEVEL.value}}
         }
-        graph = MagicMock()
+        graph = _graph()
         graph.get_all_documents = AsyncMock(
             return_value=[{"_key": "slack-old", "type": "SLACK", "isActive": True,
                            "permissionModel": PermissionModel.RECORD_LEVEL.value}]
@@ -390,11 +465,11 @@ class TestPersistAndBackfill:
     async def test_backfill_failure_does_not_fail_sync(self) -> None:
         registry = _registry()
         registry._connectors = {"S3": {"config": {"permissionModel": PermissionModel.APP_LEVEL.value}}}
-        graph = MagicMock()
+        graph = _graph()
         graph.get_all_documents = AsyncMock(
             return_value=[{"_key": "a", "type": "S3", "isActive": True}]
         )
-        graph.update_node = AsyncMock(side_effect=RuntimeError("graph down"))
+        graph.update_node_fields_if_match = AsyncMock(side_effect=RuntimeError("graph down"))
         graph.batch_update_connector_status = AsyncMock(return_value=0)
         registry._graph_provider = graph
 
@@ -404,7 +479,7 @@ class TestPersistAndBackfill:
     async def test_unregistered_types_are_left_alone(self) -> None:
         registry = _registry()
         registry._connectors = {}
-        graph = MagicMock()
+        graph = _graph()
         graph.get_all_documents = AsyncMock(
             return_value=[{"_key": "a", "type": "RETIRED", "isActive": False}]
         )
@@ -421,7 +496,7 @@ class TestPersistAndBackfill:
         registry._connectors = {
             Connectors.KNOWLEDGE_BASE.value: {"config": {}},
         }
-        graph = MagicMock()
+        graph = _graph()
         graph.get_all_documents = AsyncMock(
             return_value=[{"_key": "kb", "type": Connectors.KNOWLEDGE_BASE.value, "isActive": True}]
         )

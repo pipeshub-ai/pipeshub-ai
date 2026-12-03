@@ -27,13 +27,17 @@ from app.exceptions.indexing_exceptions import (
     MultimodalModelNotConfiguredError,
     PasswordProtectedError,
     ProcessingError,
+    ProviderRateLimitedTooLongError,
     RecordStatusUpdateError,
     VectorStoreError,
 )
 from app.exceptions.storage_exceptions import StorageRequestRejectedError
+from app.modules.parsers.worker_deaths import is_retrying_death
 from app.services.base_client import ServiceCallError
+from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.parsing.interface import ParseErrorCode
 from app.utils.api_call import ApiCallError
+from app.utils.embedding_retry import is_quota_exhausted
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -151,6 +155,21 @@ PARSE_WORKER_OUT_OF_MEMORY = (
     "into smaller files and sync or upload them again; if it keeps failing, ask your admin "
     "to give PipesHub more memory."
 )
+PARSE_WORKER_KILLED_RETRYING = (
+    "The process reading this file was stopped because the server was short of memory, "
+    "which is not a problem with the file. PipesHub will retry it automatically."
+)
+
+
+def retry_reason(exc: BaseException | None) -> str:
+    """The reason to store on a record that failed this time and is queued to run again.
+
+    A parse worker killed under memory pressure says so: the next delivery usually succeeds once the
+    other work has eased, and nobody needs to split the file yet. Any other failure is the generic text.
+    """
+    if is_retrying_death(exc):
+        return PARSE_WORKER_KILLED_RETRYING
+    return RETRY_SCHEDULED
 
 
 # Written for people by the code that raised them, and more specific than any
@@ -174,6 +193,79 @@ def unsupported_file_type(extension: str | None) -> str:
     ext = (extension or "").strip().lstrip(".").lower()
     what = f".{ext} files" if ext and ext not in {"unknown", "none"} else "this type of file"
     return f"PipesHub can't read {what} yet. Convert the file to PDF, DOCX or TXT to make it searchable."
+
+
+def _size_label(size: int) -> str:
+    return f"{size // (1024 * 1024)} MB" if size >= 1024 * 1024 else f"{size // 1024} KiB"
+
+
+def file_too_large_to_read(extension: str | None) -> str:
+    from app.config.file_types import TEXT_LOG_HARD_LIMIT_BYTES
+
+    ext = (extension or "").strip().lstrip(".").lower()
+    what = f".{ext} file" if ext and ext not in {"unknown", "none"} else "file"
+    return (
+        f"This {what} is too large to index (over {_size_label(TEXT_LOG_HARD_LIMIT_BYTES)}). "
+        "It can still be found by its name."
+    )
+
+
+# A fixed product limit of this edition, kept on purpose: PDFs over it are indexed only by the edition
+# _EDITION_TEXT names. Do not raise it, remove it, make it configurable or read it from a hook.
+MAX_INDEXED_PDF_PAGES = 500
+
+_EDITION_TEXT = "Supported in Enterprise Edition."
+
+
+def pdf_over_page_limit(pages: int) -> str:
+    return f"This PDF has {pages:,} pages; PDFs over {MAX_INDEXED_PDF_PAGES} pages are not indexed. {_EDITION_TEXT}"
+
+
+PDF_PAGE_LIMIT_NOTE = (
+    f"Indexed before the {MAX_INDEXED_PDF_PAGES}-page limit; it stays indexed until a change to its bytes is detected. "
+    f"PDFs over {MAX_INDEXED_PDF_PAGES} pages: {_EDITION_TEXT}"
+)
+
+
+# The record field for a note on how a record was indexed (shown on a COMPLETED record), kept apart
+# from `reason`, which says why a record or one of its stages was not done.
+INDEXING_NOTE_FIELD = "indexingNote"
+
+
+_UNREADABLE_PAGES_SUFFIX = "could not be fully read and may be missing from search and chat."
+
+
+def unreadable_pages_note(pages: list[int]) -> str:
+    """The note on a record whose OCR read some pages only in part or not at all, naming them as ranges (``1, 3–5``)."""
+    numbers = sorted(set(pages))
+    runs: list[list[int]] = []
+    for number in numbers:
+        if runs and number == runs[-1][-1] + 1:
+            runs[-1].append(number)
+        else:
+            runs.append([number])
+    named = ", ".join(str(run[0]) if len(run) == 1 else f"{run[0]}–{run[-1]}" for run in runs)
+    label = "page" if len(numbers) == 1 else "pages"
+    return f"Text on {label} {named} {_UNREADABLE_PAGES_SUFFIX}"
+
+
+def is_unreadable_pages_note(value: object) -> bool:
+    return isinstance(value, str) and value.endswith(_UNREADABLE_PAGES_SUFFIX)
+
+
+def partly_indexed_text() -> str:
+    from app.config.file_types import TEXT_LOG_MAX_BYTES
+
+    return (
+        "Only the first and last part of this file is indexed "
+        f"(file is larger than {_size_label(TEXT_LOG_MAX_BYTES)})."
+    )
+
+
+def binary_text_file(extension: str | None) -> str:
+    ext = (extension or "").strip().lstrip(".").lower()
+    what = f".{ext} file" if ext and ext not in {"unknown", "none"} else "file"
+    return f"This {what} holds binary data, not text, so PipesHub can't read it."
 
 
 # What a synced item is called in a reason. Some sources let a file be fixed
@@ -339,6 +431,16 @@ def _ai_messages(model: str) -> dict[str, str]:
             f"The {model} is busy right now, so this file wasn't indexed. Reindex it in "
             "a few minutes."
         ),
+        "quota_exceeded": (
+            f"The {model}'s provider account is out of credit, so this file wasn't indexed. "
+            "An admin can add credit with the provider or choose another model in "
+            "Workspace → AI Models, then Reindex the file."
+        ),
+        "budget_exceeded": (
+            f"The {model}'s usage limit has been reached, so this file wasn't indexed. It is tried "
+            "again on its own; an admin can raise the limit or choose another model in "
+            "Workspace → AI Models."
+        ),
         "auth_error": (
             f"The {model} rejected PipesHub's API key, so this file wasn't indexed. An "
             "admin can update the key in Workspace → AI Models, then Reindex the file."
@@ -414,7 +516,13 @@ _CONTENT_ERRORS = (
 )
 _STORAGE_ERRORS = (VectorStoreError, RecordStatusUpdateError)
 _EMBEDDING_ERRORS = (EmbeddingError, EmbeddingModelUnavailableError)
-_PASSWORD_HINTS = ("password", "encrypted", "decrypt")
+# Exception types libraries raise for a locked file, by module and class name (a bare name is not enough: jwt and nats
+# also have an ``InvalidKeyError``). Only the type counts: an error's text can quote a file's name or content.
+_PASSWORD_ERROR_TYPES = frozenset({
+    "pypdf.errors.FileNotDecryptedError", "pypdf.errors.WrongPasswordError", "PyPDF2.errors.FileNotDecryptedError",
+    "PyPDF2.errors.WrongPasswordError", "pikepdf._core.PasswordError", "pikepdf.PasswordError",
+    "msoffcrypto.exceptions.InvalidKeyError", "msoffcrypto.exceptions.DecryptionError",
+})
 _TOO_LARGE_HINTS = ("file too large", "file is too large", "file size exceeds", "exceeds the maximum")
 _TOO_LARGE_FOR_MODEL_HINTS = ("context length", "context_length", "maximum context", "too many tokens", "token limit")
 
@@ -526,12 +634,19 @@ def _provider_code(chain: list[BaseException]) -> str:
     chars") that read as status codes, and their status codes are ours.
     """
     theirs = [e for e in chain if not _ours(e)]
+    # A gateway's budget refusal is read from its body, whatever status it came with (400, 401, 402, 403 or 429
+    # by gateway version), before any status advice that would blame the file or the settings.
+    if chain and is_budget_refusal(chain[0]):
+        return "budget_exceeded"
     for e in theirs:
         # Bedrock documents NotAuthorized, a missing permission, as HTTP 400,
         # which would otherwise read as a request the model could not process.
         if _aws_error_code(e) == "NotAuthorized":
             return "auth_error"
         status = _status_code(e)
+        # An empty balance: OpenAI answers it 429 and Anthropic 400, and neither is fixed by waiting.
+        if status in (400, 402, 429) and is_quota_exhausted(e):
+            return "quota_exceeded"
         if status == 429:
             return "rate_limit"
         if status in (401, 403):
@@ -547,7 +662,7 @@ def _provider_code(chain: list[BaseException]) -> str:
     for e in theirs:
         name = type(e).__name__
         if "RateLimit" in name:
-            return "rate_limit"
+            return "quota_exceeded" if is_quota_exhausted(e) else "rate_limit"
         if "Authentication" in name or "PermissionDenied" in name:
             return "auth_error"
         if "ContextWindow" in name or "ContextLength" in name:
@@ -606,6 +721,11 @@ def provider_error_code(exc: BaseException) -> str:
     return _provider_code(list(_chain(exc)))
 
 
+def provider_response_status(exc: BaseException) -> int | None:
+    """The HTTP status of the response an AI provider sent, or ``None`` when no response arrived."""
+    return next((status for e in _chain(exc) if not _ours(e) and (status := _status_code(e)) is not None), None)
+
+
 def _llm_not_configured(exc: BaseException) -> bool:
     try:
         from app.utils.llm import LLMNotConfiguredError
@@ -625,7 +745,7 @@ def _file_problem(chain: list[BaseException]) -> str | None:
     text = " ".join(str(e) for e in chain).lower()
     if any(isinstance(e, MemoryError) for e in chain) or any(h in text for h in _TOO_LARGE_HINTS):
         return FILE_TOO_LARGE
-    if any(h in text for h in _PASSWORD_HINTS):
+    if any(f"{type(e).__module__}.{type(e).__qualname__}" in _PASSWORD_ERROR_TYPES for e in chain):
         return PASSWORD_PROTECTED
     return None
 
@@ -677,8 +797,8 @@ def is_password_protected(exc: BaseException | None) -> bool:
     ``PASSWORD_PROTECTED`` rather than ``FAILED``.
 
     Only the typed error counts, or the parsing service's PASSWORD_REQUIRED code.
-    The wording of an error does not: a reason can still read "password-protected"
-    from ``_PASSWORD_HINTS`` for a file nothing recognised as encrypted.
+    The wording of an error does not. A library's own error type can still give the reason (``_PASSWORD_ERROR_TYPES``)
+    for a file nothing recognised as encrypted.
     """
     if exc is None:
         return False
@@ -694,6 +814,11 @@ def _reason(exc: BaseException | None) -> str:
         return GENERIC_FAILURE
     chain = list(_chain(exc))
 
+    # The final text of a record whose worker was killed: the retry promised while it waited did not come, so this
+    # is the second death (or the last attempt) and the advice is to make the file smaller.
+    if is_retrying_death(exc):
+        return PARSE_WORKER_OUT_OF_MEMORY
+
     for e in chain:
         # The source refused the item, and the connector said why in its own words.
         if isinstance(e, ApiCallError) and e.source_reason:
@@ -705,6 +830,14 @@ def _reason(exc: BaseException | None) -> str:
         if getattr(e, "code", None) == ParseErrorCode.UNSUPPORTED_FORMAT:
             details = getattr(e, "details", None) or {}
             return unsupported_file_type(details.get("extension"))
+        # A file found damaged says why in its own words, ahead of the processing error
+        # that wraps it in-process (which would read as a generic unreadable file).
+        if getattr(e, "code", None) == ParseErrorCode.PARSE_FAILED:
+            user_reason = (getattr(e, "details", None) or {}).get("user_reason")
+            if isinstance(user_reason, str) and user_reason:
+                return user_reason
+        if isinstance(e, ProviderRateLimitedTooLongError):
+            return str(e)
         if _llm_not_configured(e):
             return str(e)
         if e.args and isinstance(e.args[0], str) and e.args[0] in _STORED_AS_WRITTEN:

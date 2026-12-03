@@ -2,8 +2,9 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { Types } from 'mongoose'
-import { readableRecordIds } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
-import { addComputedFields } from '../../../../src/modules/enterprise_search/utils/utils'
+import { REDACTED, readableRecordIds, historyForModel, viewerOf, newReadable, redactMessagesFor, redactConversationFor } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { CitationAccess } from '../../../../src/modules/agent-harness/projection/citation-access'
+import { addComputedFields, formatPreviousConversations } from '../../../../src/modules/enterprise_search/utils/utils'
 import {
   searchArchivedConversations,
   getAgentConversationById,
@@ -19,6 +20,12 @@ import Citation from '../../../../src/modules/enterprise_search/schema/citation.
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
+import { behindGuard, realGuards } from '../helpers/guarded-chat'
+import { SharedArtifactService } from '../../../../src/modules/agent-harness/application/shared-artifacts'
+import { InMemoryArtifactReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-artifact-access'
+import { conversationExtensions, useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
+import { chatArchivesScope, withListScope } from '../helpers/list-scope'
+import { VECTOR_EXAMPLES } from '../../agent-harness/support/canary-scan'
 
 /**
  * A shared conversation, archive or saved search shows each viewer only the
@@ -33,6 +40,13 @@ const SESSION = 'dddddddddddddddddddddddd'
 const CIT_OK = 'eeeeeeeeeeeeeeeeeeeeeeee'
 const CIT_NO = 'ffffffffffffffffffffffff'
 const SECRET = 'SECRET-quarterly-numbers'
+/** A citation the viewer may not read: upstream's redacted fields, plus the placeholder the chat renders (it keeps its [N] by its chunk). */
+const withheld = (index: number, chunkIndex: number | null = 1) => ({
+  redacted: true,
+  reason: 'no_access',
+  citationId: `unavailable-${index}`,
+  citationData: { ...(chunkIndex === null ? {} : { chunkIndex }), unavailable: true },
+})
 
 const appConfig: any = {
   aiBackend: 'http://localhost:8000',
@@ -47,6 +61,20 @@ const chain = (value: unknown): any => {
   q.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(value).then(ok, bad)
   return q
 }
+
+/** `ChatSessionMessage.find` as a page reads it: each query gets the rows its `skip` and `limit` select. */
+const pageReads = (rows: any[]): sinon.SinonStub =>
+  (ChatSessionMessage.find as sinon.SinonStub).callsFake(() => {
+    let skip = 0
+    let limit: number | undefined
+    const q: any = chain(undefined)
+    q.skip = sinon.stub().callsFake((n: number) => ((skip = n), q))
+    q.limit = sinon.stub().callsFake((n: number) => ((limit = n), q))
+    const value = () => rows.slice(skip, limit === undefined ? undefined : skip + limit).map((m) => ({ ...m }))
+    q.exec = sinon.stub().callsFake(async () => value())
+    q.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(value()).then(ok, bad)
+    return q
+  })
 
 const citation = (id: string, recordId: string, content: string) => ({
   _id: id,
@@ -93,22 +121,23 @@ const richAnswer = () => ({
   },
   followUpQuestions: [{ question: 'And the budget?', confidence: 'High' }],
   parts: [
-    { type: 'text', content: 'visible answer text' },
+    { type: 'text', content: 'visible answer text', isFinal: true },
     { type: 'reasoning', content: 'thinking prose' },
     { type: 'tool_call', toolName: 'read', status: 'completed', args: `{"record_id":"${R_NO}"}`, resultPreview: `{"id":"${R_NO}","title":"${TOOL_TEXT}"}`, resultSummary: TOOL_TEXT, resultView: { rows: [{ id: R_NO, name: TOOL_TEXT }] }, artifactId: R_NO },
     { type: 'sub_agent', roleName: 'worker', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] },
+    { type: 'text', content: 'narration between steps' },
   ],
 })
 
 /** Everything except record references is as the owner sees it; references to R_NO are gone. */
-const expectRecordsOnlyRedacted = (message: any, readableToo = true) => {
+const expectRecordsOnlyRedacted = (message: any, readableToo = true, artifactsChecked = true) => {
   const wire = JSON.stringify({ ...message, tools: undefined, parts: undefined })
   expect(wire).to.not.contain(SECRET)
   expect(wire).to.not.contain(R_NO)
   expect(message.content).to.equal('The answer [1][2]')
   expect(message.reasoning).to.deep.equal([{ content: 'I looked at the pages' }])
   expect(message.followUpQuestions).to.have.length(1)
-  expect(message.parts[0]).to.deep.equal({ type: 'text', content: 'visible answer text' })
+  expect(message.parts[0]).to.deep.equal({ type: 'text', content: 'visible answer text', isFinal: true })
   expect(message.parts[1]).to.deep.equal({ type: 'reasoning', content: 'thinking prose' })
   const hidden = { redacted: true, reason: 'no_access', name: 'Restricted source' }
   expect(message.referenceData[1]).to.deep.equal(hidden)
@@ -116,7 +145,12 @@ const expectRecordsOnlyRedacted = (message: any, readableToo = true) => {
   expect(message.appliedFilters.records[1]).to.deep.equal(hidden)
   // Tool steps and results are shown as written (per-record redaction of them is a follow-up).
   expect(message.tools).to.deep.equal(richAnswer().tools)
-  expect(message.parts).to.deep.equal(richAnswer().parts)
+  // The harness hides an artifact the viewer cannot read (SS0): its id leaves the tool step; the step stays as written.
+  const parts = richAnswer().parts.map((part) => {
+    if (!artifactsChecked || !('artifactId' in part)) return part
+    return Object.fromEntries(Object.entries(part).filter(([key]) => key !== 'artifactId'))
+  })
+  expect(message.parts).to.deep.equal(parts)
   if (readableToo) {
     expect(message.referenceData[0].name).to.equal(OK_NAME)
     expect(message.appliedFilters.records[0].name).to.equal(OK_NAME)
@@ -134,6 +168,14 @@ const req = (userId: string, extra: Record<string, unknown> = {}): any => ({
   ...extra,
 })
 
+type Handler = (req: never, res: never, next: never) => Promise<unknown>
+
+// Each handler runs behind the guard its route mounts, which also reads the chat with `ChatSession.findOne`.
+const getChat = () => behindGuard(realGuards(), 'read', getConversationById(appConfig) as Handler, 'chat') as any
+const getAgentChat = () => behindGuard(realGuards(), 'read', getAgentConversationById(appConfig) as Handler, 'agent') as any
+const listArchives = () => withListScope(listAllArchivesConversation(appConfig) as Handler, 'chat', chatArchivesScope) as any
+const searchArchives = () => withListScope(searchArchivedConversations(appConfig) as Handler, 'chat', chatArchivesScope) as any
+
 const res = (): any => {
   const r: any = { status: sinon.stub(), json: sinon.stub() }
   r.status.returns(r)
@@ -142,7 +184,7 @@ const res = (): any => {
 
 /** Stubs the access route: it names `readable` as readable; `null` makes it fail. Returns the calls seen. */
 const askedUrls: string[] = []
-const stubAccess = (readable: string[] | null) => {
+const stubAccess = (readable: string[] | null, unmatched: string[] = []) => {
   askedUrls.length = 0
   const asked: string[][] = []
   sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
@@ -151,28 +193,36 @@ const stubAccess = (readable: string[] | null) => {
       asked.push(body.recordIds ?? [])
       askedUrls.push(...(body.webUrls ?? []))
       if (readable === null) throw new Error('access service down')
-      return { statusCode: 200, data: { accessible: readable.filter((r) => !r.startsWith('http')), accessibleUrls: readable.filter((r) => r.startsWith('http')) }, msg: '' } as any
+      return { statusCode: 200, data: { accessible: readable.filter((r) => !r.startsWith('http')), accessibleUrls: readable.filter((r) => r.startsWith('http')), unmatchedUrls: unmatched }, msg: '' } as any
     }
     return { statusCode: 200, data: {}, msg: '' } as any // the unrelated permission sync
   })
   return asked
 }
 
-const stubConversation = (messages: unknown[]) => {
+const stubConversation = (messages: unknown[], sharedWith: unknown[] = [{ userId: VIEWER }], kind: { agentKey?: string } = {}) => {
   sinon.stub(ProjectService, 'getAccessibleProjectIds').resolves([])
   sinon.stub(ProjectService, 'orgHasTeamMembers').resolves(false)
   sinon.stub(Users, 'find').returns(chain([]))
   sinon.stub(ChatSession, 'findOne').returns(
-    chain({ _id: SESSION, title: 't', initiator: OWNER, isShared: true, sharedWith: [{ userId: VIEWER }], status: 'complete' }),
+    chain({ _id: SESSION, orgId: ORG, userId: OWNER, ...kind, title: 't', initiator: OWNER, isShared: true, sharedWith, status: 'complete' }),
   )
+  sinon.stub(ChatSession, 'find').returns(chain([]))
   sinon.stub(ChatSessionMessage, 'countDocuments').resolves(messages.length)
   sinon.stub(ChatSessionMessage, 'find').returns(chain(messages))
 }
 
-const fetchConversation = async (userId: string) => {
+/**
+ * Per-record redaction applies to every message of another user. Answers that used a lost record
+ * are hidden whole (tests below), so these use a question turn, where per-record redaction shows.
+ */
+const stubPeerConversation = (messages: unknown[]) =>
+  stubConversation(messages.map((m) => ({ ...(m as object), messageType: 'user_query' })))
+
+const fetchConversation = async (userId: string, handler: () => any = getChat) => {
   const r = res()
   const next = sinon.stub()
-  await getConversationById(appConfig)(req(userId, { params: { conversationId: SESSION } }), r, next)
+  await handler()(req(userId, { params: { conversationId: SESSION } }), r, next)
   sinon.assert.notCalled(next)
   return r.json.firstCall.args[0].conversation.messages[0]
 }
@@ -182,12 +232,14 @@ describe('shared chats: per-viewer citations', () => {
 
   it('a viewer gets a placeholder for each citation, excerpt and attachment they cannot read', async () => {
     const asked = stubAccess(['rec-ok', 'att-ok'])
-    stubConversation([answer()])
+    stubPeerConversation([answer()])
     const message = await fetchConversation(VIEWER)
 
     expect(message.citations).to.have.length(2)
     expect(message.citations[0].citationData.content).to.equal('readable text')
-    expect(message.citations[1]).to.deep.equal({ redacted: true, reason: 'no_access' })
+    expect(message.citations[1]).to.deep.equal(withheld(1))
+    // upstream's wire contract holds for every org: a withheld citation carries its redacted fields
+    expect(message.citations[1]).to.include(REDACTED)
     expect(message.attachments).to.deep.equal([{ recordId: 'att-ok', recordName: 'ok.pdf' }])
     const wire = JSON.stringify(message)
     for (const leaked of [SECRET, 'rec-no', 'att-no', 'hidden-name', CIT_NO]) expect(wire).to.not.contain(leaked)
@@ -196,14 +248,14 @@ describe('shared chats: per-viewer citations', () => {
 
   it('keeps every field and hides only the references to records the viewer cannot read', async () => {
     stubAccess(['rec-ok', R_OK])
-    stubConversation([richAnswer()])
+    stubPeerConversation([richAnswer()])
     expectRecordsOnlyRedacted(await fetchConversation(VIEWER))
   })
 
   it('reference data with a vendor id is shown when the record at its address is readable', async () => {
     stubAccess(['https://jira/PA-1'])
     const rd = (id: string, webUrl?: string) => ({ name: `Ticket ${id}`, id, ...(webUrl && { webUrl }) })
-    stubConversation([{ ...answer(), referenceData: [rd('PA-1', 'https://jira/PA-1'), rd('PA-2', 'https://jira/PA-2'), rd('PA-3'), rd('PA-4', 'https://jira/unresolved')] }])
+    stubPeerConversation([{ ...answer(), referenceData: [rd('PA-1', 'https://jira/PA-1'), rd('PA-2', 'https://jira/PA-2'), rd('PA-3'), rd('PA-4', 'https://jira/unresolved')] }])
     const message = await fetchConversation(VIEWER)
 
     expect(message.referenceData[0].name).to.equal('Ticket PA-1')
@@ -213,14 +265,14 @@ describe('shared chats: per-viewer citations', () => {
 
   it('a readable vendor id or recordId never admits an entry whose url is unreadable (Q3a)', async () => {
     stubAccess(['https://x/ok', R_OK])
-    stubConversation([{ ...answer(), referenceData: [{ name: SECRET, id: R_OK, webUrl: 'https://x/hidden' }] }])
+    stubPeerConversation([{ ...answer(), referenceData: [{ name: SECRET, id: R_OK, webUrl: 'https://x/hidden' }] }])
     const message = await fetchConversation(VIEWER)
     expect(JSON.stringify(message.referenceData)).to.not.contain(SECRET)
   })
 
   it('a readable url is not a readable id, and a vendor id that equals one is ignored (Q3b)', async () => {
     stubAccess(['https://x/ok'])
-    stubConversation([{ ...answer(), referenceData: [
+    stubPeerConversation([{ ...answer(), referenceData: [
       { name: 'ok', id: 'PA-1', webUrl: 'https://x/ok' },
       { name: SECRET, id: 'https://x/ok', webUrl: 'https://x/hidden' },
       { name: `${SECRET}-by-record`, recordId: 'https://x/ok' },
@@ -232,14 +284,14 @@ describe('shared chats: per-viewer citations', () => {
 
   it('vendor-id reference data stays hidden when the access check fails', async () => {
     stubAccess(null)
-    stubConversation([{ ...answer(), referenceData: [{ name: 'Ticket', id: 'PA-1', webUrl: 'https://jira/PA-1' }] }])
+    stubPeerConversation([{ ...answer(), referenceData: [{ name: 'Ticket', id: 'PA-1', webUrl: 'https://jira/PA-1' }] }])
     const message = await fetchConversation(VIEWER)
     expect(message.referenceData[0].name).to.equal('Restricted source')
   })
 
   it('a failed access check hides every record reference but leaves the rest of the chat', async () => {
     stubAccess(null)
-    stubConversation([richAnswer()])
+    stubPeerConversation([richAnswer()])
     const message = await fetchConversation(VIEWER)
     expectRecordsOnlyRedacted(message, false)
     expect(message.referenceData[0].redacted).to.equal(true)
@@ -248,7 +300,7 @@ describe('shared chats: per-viewer citations', () => {
 
   it('the owner still gets every field and reference', async () => {
     stubAccess([])
-    stubConversation([richAnswer()])
+    stubPeerConversation([richAnswer()])
     const message = await fetchConversation(OWNER)
     expect(message.parts[2].resultPreview).to.contain(TOOL_TEXT)
     expect(message.referenceData[1].name).to.equal(SECRET)
@@ -260,9 +312,9 @@ describe('shared chats: per-viewer citations', () => {
         ? ({ statusCode: 503, data: { accessible: ['rec-no', 'att-no'], accessibleUrls: ['https://x/rec-no'] } } as any)
         : ({ statusCode: 200, data: {} } as any)
     })
-    stubConversation([{ ...answer(), referenceData: [{ name: SECRET, id: 'v-1', webUrl: 'https://x/rec-no' }] }])
+    stubPeerConversation([{ ...answer(), referenceData: [{ name: SECRET, id: 'v-1', webUrl: 'https://x/rec-no' }] }])
     const message = await fetchConversation(VIEWER)
-    expect(message.citations).to.deep.equal([{ redacted: true, reason: 'no_access' }, { redacted: true, reason: 'no_access' }])
+    expect(message.citations).to.deep.equal([withheld(0), withheld(1)])
     expect(message.attachments).to.deep.equal([])
     expect(JSON.stringify(message)).to.not.contain(SECRET)
   })
@@ -280,30 +332,31 @@ describe('shared chats: per-viewer citations', () => {
     expect(readable.ids.size).to.equal(0)
   })
 
-  it('access checks are batched at 500 ids per call and ids are checked once', async () => {
+  it('one read asks for its ids in one request, each id once', async () => {
     const asked = stubAccess([])
     const ids = Array.from({ length: 1203 }, (_, i) => `r${i % 1100}`)
     await readableRecordIds(appConfig, { userId: VIEWER, orgId: ORG }, ids)
-    expect(asked.map((a) => a.length)).to.deep.equal([500, 500, 100])
+    expect(asked.map((a) => a.length)).to.deep.equal([1100])
     expect(new Set(asked.flat()).size).to.equal(1100)
   })
 
-  it('a citation whose document was deleted is a placeholder, not passed through', async () => {
+  it('a citation whose document was deleted hides the answer as unconfirmed, never as record-free', async () => {
     stubAccess(['rec-ok'])
-    stubConversation([{ messageType: 'bot_response', content: 'x', citations: [{ citationId: null, excerpt: SECRET }] }])
+    stubConversation([{ messageType: 'bot_response', content: SECRET, citations: [{ citationId: null, excerpt: SECRET }] }])
     const message = await fetchConversation(VIEWER)
-    expect(message.citations).to.deep.equal([{ redacted: true, reason: 'no_access' }])
+    expect(message.answerHidden).to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
+    expect(JSON.stringify(message)).to.not.contain(SECRET)
   })
 
   it('the owner is recognised when the chat stores its initiator as an ObjectId', async () => {
     const asked = stubAccess([])
-    stubConversation([answer()])
+    stubPeerConversation([answer()])
     ;(ChatSession.findOne as sinon.SinonStub).returns(
-      chain({ _id: SESSION, title: 't', initiator: new Types.ObjectId(OWNER), isShared: true, sharedWith: [{ userId: VIEWER }], status: 'complete' }),
+      chain({ _id: SESSION, orgId: ORG, userId: new Types.ObjectId(OWNER), title: 't', initiator: new Types.ObjectId(OWNER), isShared: true, sharedWith: [{ userId: VIEWER }], status: 'complete' }),
     )
     const message = await fetchConversation(OWNER)
     expect(message.citations[1].citationData.content).to.equal(SECRET)
-    expect(asked).to.have.length(0)
+    expect(asked.length, 'the question\'s files and filters are checked for its answer').to.be.at.most(1)
   })
 
   it('an agent conversation opened by a project member or shared user is redacted too', async () => {
@@ -311,36 +364,37 @@ describe('shared chats: per-viewer citations', () => {
     sinon.stub(ProjectService, 'getAccessibleProjectIds').resolves([])
     sinon.stub(ProjectService, 'orgHasTeamMembers').resolves(false)
     sinon.stub(Users, 'find').returns(chain([]))
-    sinon.stub(ChatSession, 'findOne').returns(chain({ _id: SESSION, orgId: ORG, title: 't', initiator: OWNER, isShared: true, sharedWith: [], status: 'complete' }))
+    sinon.stub(ChatSession, 'findOne').returns(chain({ _id: SESSION, orgId: ORG, userId: OWNER, agentKey: 'agent-1', title: 't', initiator: OWNER, isShared: true, sharedWith: [{ userId: VIEWER }], status: 'complete' }))
+    sinon.stub(ChatSession, 'find').returns(chain([]))
     sinon.stub(ChatSessionMessage, 'countDocuments').resolves(1)
-    sinon.stub(ChatSessionMessage, 'find').returns(chain([richAnswer()]))
+    sinon.stub(ChatSessionMessage, 'find').returns(chain([{ ...richAnswer(), messageType: 'user_query' }]))
     const r = res()
     const next = sinon.stub()
-    await getAgentConversationById(appConfig)(req(VIEWER, { params: { conversationId: SESSION, agentKey: 'agent-1' } }), r, next)
+    await getAgentChat()(req(VIEWER, { params: { conversationId: SESSION, agentKey: 'agent-1' } }), r, next)
 
     sinon.assert.notCalled(next)
     const message = r.json.firstCall.args[0].conversation.messages[0]
     expectRecordsOnlyRedacted(message)
-    expect(message.citations[1]).to.deep.equal({ redacted: true, reason: 'no_access' })
+    expect(message.citations[1]).to.deep.equal(withheld(1))
     expect(message.attachments).to.deep.equal([{ recordId: 'att-ok', recordName: 'ok.pdf' }])
   })
 
-  it('the owner sees everything and no access check is made', async () => {
-    const asked = stubAccess([])
-    stubConversation([answer()])
+  it('the owner\'s own question is passed through untouched', async () => {
+    stubAccess([])
+    stubPeerConversation([answer()])
     const message = await fetchConversation(OWNER)
 
     expect(message.citations[1].citationData.content).to.equal(SECRET)
     expect(message.attachments[1].recordId).to.equal('att-no')
-    expect(asked).to.have.length(0)
+    expect(message.answerHidden).to.equal(undefined)
   })
 
   it('redacts everything when the access check fails', async () => {
     stubAccess(null)
-    stubConversation([answer()])
+    stubPeerConversation([answer()])
     const message = await fetchConversation(VIEWER)
 
-    expect(message.citations).to.deep.equal([{ redacted: true, reason: 'no_access' }, { redacted: true, reason: 'no_access' }])
+    expect(message.citations).to.deep.equal([withheld(0), withheld(1)])
     expect(message.attachments).to.deep.equal([])
     expect(JSON.stringify(message)).to.not.contain(SECRET)
   })
@@ -350,12 +404,13 @@ describe('shared chats: per-viewer citations', () => {
     const archived = { _id: SESSION, title: 't', initiator: OWNER, isShared: true, sharedWith: [{ userId: VIEWER }], updatedAt: new Date(), archivedBy: OWNER }
     sinon.stub(ChatSession, 'find').returns(chain([archived]))
     sinon.stub(ChatSession, 'countDocuments').resolves(1)
-    sinon.stub(ChatSessionMessage, 'find').returns(chain([{ sessionId: SESSION, ...richAnswer(), citations: [], attachments: [] }]))
+    sinon.stub(ChatSessionMessage, 'find').returns(chain([{ sessionId: SESSION, ...richAnswer(), messageType: 'user_query', citations: [], attachments: [] }]))
     const r = res()
-    await listAllArchivesConversation(appConfig)(req(VIEWER), r, sinon.stub())
+    await listArchives()(req(VIEWER), r, sinon.stub())
 
     const message = r.json.firstCall.args[0].conversations[0].messages[0]
-    expectRecordsOnlyRedacted(message)
+    // The archive list is redacted by record access only: the harness's artifact check runs on a conversation read.
+    expectRecordsOnlyRedacted(message, true, false)
   })
 
   it('an archive of another user\'s chat resolves stored citation ids and redacts the same way', async () => {
@@ -368,7 +423,7 @@ describe('shared chats: per-viewer citations', () => {
       chain([
         {
           sessionId: SESSION,
-          messageType: 'bot_response',
+          messageType: 'user_query',
           citations: [{ citationId: CIT_OK, excerpt: 'readable excerpt' }, { citationId: CIT_NO, excerpt: SECRET, context: SECRET }],
           attachments: [],
         },
@@ -382,12 +437,13 @@ describe('shared chats: per-viewer citations', () => {
     )
     const r = res()
     const next = sinon.stub()
-    await listAllArchivesConversation(appConfig)(req(VIEWER), r, next)
+    await listArchives()(req(VIEWER), r, next)
 
     sinon.assert.notCalled(next)
     const [citations] = [r.json.firstCall.args[0].conversations[0].messages[0].citations]
     expect(citations[0].excerpt).to.equal('readable excerpt')
-    expect(citations[1]).to.deep.equal({ redacted: true, reason: 'no_access' })
+    // A bare stored id: its chunk is not read.
+    expect(citations[1]).to.deep.equal(withheld(1, null))
     expect(JSON.stringify(citations)).to.not.contain(SECRET)
   })
 
@@ -441,13 +497,17 @@ describe('shared chats: per-viewer citations', () => {
   it('archive search leaves owner-only fields out for a user the chat is shared with', async () => {
     const owned = { _id: SESSION, userId: OWNER, initiator: OWNER, title: 't', isShared: true, sharedWith: [{ userId: VIEWER, accessLevel: 'read' }], failReason: SECRET, compactedSummary: SECRET, conversationErrors: [{ message: SECRET }], source: 'assistant' }
     sinon.stub(ChatSessionMessage, 'aggregate').resolves([])
+    // The caller's own matching answers, which the content search checks for them: none here.
+    sinon.stub(ChatSessionMessage, 'find').returns(chain([]))
+    // The content search first reads the sessions the caller may see.
+    sinon.stub(ChatSession, 'find').returns(chain([{ _id: SESSION }]))
     sinon.stub(ChatSession, 'aggregate').resolves([owned] as never)
     sinon.stub(ChatSession, 'countDocuments').resolves(1)
     sinon.stub(Users, 'find').returns(chain([]))
     const run = async (userId: string) => {
       const r = res()
       const next = sinon.stub()
-      await searchArchivedConversations(appConfig)(req(userId, { query: { search: 't' } }), r, next)
+      await searchArchives()(req(userId, { query: { search: 't' } }), r, next)
       sinon.assert.notCalled(next)
       return r.json.firstCall.args[0].conversations[0]
     }
@@ -463,7 +523,7 @@ describe('shared chats: per-viewer citations', () => {
     sinon.stub(ChatSessionMessage, 'find').returns(chain([]))
     const run = async (userId: string) => {
       const r = res()
-      await listAllArchivesConversation(appConfig)(req(userId), r, sinon.stub())
+      await listArchives()(req(userId), r, sinon.stub())
       return r.json.firstCall.args[0].conversations[0]
     }
     expect(JSON.stringify(await run(VIEWER))).to.not.contain(SECRET)
@@ -499,14 +559,1113 @@ describe('shared chats: per-viewer citations', () => {
     expect(JSON.stringify(r.json.firstCall.args[0].searchHistory)).to.not.contain(SECRET)
   })
 
-  it('a search the viewer owns is returned untouched', async () => {
-    const asked = stubAccess([])
+  it('a search the viewer owns, whose records are all readable, is returned untouched', async () => {
+    const asked = stubAccess(['rec-no'])
     const search = { _id: 's1', userId: VIEWER, citationIds: [citation(CIT_NO, 'rec-no', SECRET)], records: { 'rec-no': 'x' } }
     sinon.stub(EnterpriseSemanticSearch, 'find').returns(chain([search]))
     const r = res()
     await getSearchById(appConfig)(req(VIEWER, { params: { searchId: SESSION } }), r, sinon.stub())
 
     expect(r.json.firstCall.args[0][0]).to.deep.equal(search) // a copy: the repository hands out plain rows
-    expect(asked).to.have.length(0)
+    expect(asked).to.have.length(1)
+  })
+
+  it('a search the viewer owns hides hit text and record entries for a record they lost', async () => {
+    stubAccess(['rec-ok'])
+    const bare = new Types.ObjectId()
+    const search = { _id: 's1', userId: VIEWER, citationIds: [citation(CIT_OK, 'rec-ok', 'readable text'), citation(CIT_NO, 'rec-no', SECRET), bare, { content: 'no record here' }], records: { 'rec-ok': 'a', 'rec-no': SECRET } }
+    sinon.stub(EnterpriseSemanticSearch, 'find').returns(chain([search]))
+    const r = res()
+    await getSearchById(appConfig)(req(VIEWER, { params: { searchId: SESSION } }), r, sinon.stub() as any)
+
+    const out = r.json.firstCall.args[0][0]
+    expect(out.citationIds[0].content).to.equal('readable text')
+    expect(out.citationIds[1]).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+    expect(String(out.citationIds[2])).to.equal(String(bare))
+    expect(out.citationIds[3]).to.deep.equal({ content: 'no record here' })
+    expect(out.records).to.deep.equal({ 'rec-ok': 'a' })
+    expect(JSON.stringify(out)).to.not.contain(SECRET)
+  })
+
+  it('a search the viewer owns hides its hits as unconfirmed when the access check fails', async () => {
+    stubAccess(null)
+    const search = { _id: 's1', userId: VIEWER, citationIds: [citation(CIT_NO, 'rec-no', SECRET)], records: { 'rec-no': SECRET } }
+    sinon.stub(EnterpriseSemanticSearch, 'find').returns(chain([search]))
+    const r = res()
+    await getSearchById(appConfig)(req(VIEWER, { params: { searchId: SESSION } }), r, sinon.stub() as any)
+
+    const out = r.json.firstCall.args[0][0]
+    expect(out.citationIds).to.deep.equal([{ redacted: true, reason: 'access_check_unavailable' }])
+    expect(JSON.stringify(out)).to.not.contain(SECRET)
+  })
+})
+
+const QUESTION = 'What were the quarterly numbers?'
+const asked = () => ({ messageType: 'user_query', content: QUESTION })
+const fetchAll = async (userId: string) => {
+  const r = res()
+  const next = sinon.stub()
+  await getChat()(req(userId, { params: { conversationId: SESSION } }), r, next)
+  sinon.assert.notCalled(next)
+  const messages: any[] = r.json.firstCall.args[0].conversation.messages
+  return { question: messages.find((m) => m.messageType === 'user_query'), answer: messages.find((m) => m.messageType === 'bot_response') }
+}
+
+describe('lost access hides the whole answer, for the owner too', () => {
+  afterEach(() => sinon.restore())
+  const lost = { redacted: true, reason: 'no_longer_accessible' }
+
+  it('the owner\'s answer citing a record they lost is hidden whole; the question stays', async () => {
+    stubAccess(['rec-ok', 'att-ok'])
+    stubConversation([asked(), richAnswer()])
+    const { question, answer: a } = await fetchAll(OWNER)
+
+    expect(question.content).to.equal(QUESTION)
+    expect(a.answerHidden).to.deep.equal(lost)
+    expect(a.content).to.equal('This answer used content you can no longer access.')
+    for (const k of ['citations', 'attachments', 'referenceData', 'followUpQuestions', 'reasoning', 'tools', 'parts']) expect(a[k], k).to.deep.equal([])
+    const wire = JSON.stringify(a)
+    for (const leaked of [SECRET, 'The answer', 'readable text', 'I looked at', 'And the budget', 'visible answer text', TOOL_TEXT, R_NO]) expect(wire).to.not.contain(leaked)
+  })
+
+  it('a mixed answer, one record readable and one not, is hidden whole', async () => {
+    stubAccess(['rec-ok'])
+    stubConversation([asked(), answer()])
+    const { answer: a } = await fetchAll(OWNER)
+    expect(a.answerHidden).to.deep.equal(lost)
+    expect(JSON.stringify(a)).to.not.contain('readable text')
+  })
+
+  it('the owner\'s answer whose records are all readable is unchanged', async () => {
+    stubAccess(['rec-ok', 'rec-no', 'att-ok', 'att-no'])
+    stubConversation([asked(), answer()])
+    const { answer: a } = await fetchAll(OWNER)
+
+    expect(a.answerHidden).to.equal(undefined)
+    expect(a.content).to.equal('The answer [1][2]')
+    expect(a.citations[1].citationData.content).to.equal(SECRET)
+    expect(a.attachments).to.have.length(2)
+  })
+
+  it('an answer naming no record is unchanged and costs no access check', async () => {
+    const calls = stubAccess([])
+    stubConversation([asked(), { messageType: 'bot_response', content: 'Plain answer', citations: [] }])
+    const { answer: a } = await fetchAll(OWNER)
+    expect(a.content).to.equal('Plain answer')
+    expect(a.answerHidden).to.equal(undefined)
+    expect(calls).to.have.length(0)
+  })
+
+  it('a shared viewer gets the whole answer hidden, not only its citations', async () => {
+    stubAccess(['rec-ok', 'att-ok'])
+    stubConversation([asked(), richAnswer()])
+    const { answer: a } = await fetchAll(VIEWER)
+
+    // Hidden from them as sources they can't open: only its asker had them, and lost them.
+    expect(a.answerHidden).to.deep.equal(REDACTED)
+    expect(JSON.stringify(a)).to.not.contain('The answer')
+    expect(JSON.stringify(a)).to.not.contain('And the budget')
+    expect(JSON.stringify(a)).to.not.contain('I looked at')
+  })
+
+  it('an access check that throws hides the answer as unconfirmed, never shows it', async () => {
+    stubAccess(null)
+    stubConversation([asked(), answer()])
+    const { question, answer: a } = await fetchAll(OWNER)
+
+    expect(question.content).to.equal(QUESTION)
+    expect(a.answerHidden).to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
+    expect(a.content).to.equal("We couldn't confirm your access. Try again.")
+    expect(JSON.stringify(a)).to.not.contain(SECRET)
+    expect(JSON.stringify(a)).to.not.contain('The answer')
+  })
+
+  it('an archive list hides the owner\'s lost-access answer too', async () => {
+    stubAccess(['rec-ok'])
+    const archived = { _id: SESSION, title: 't', initiator: OWNER, userId: OWNER, updatedAt: new Date(), archivedBy: OWNER }
+    sinon.stub(ChatSession, 'find').returns(chain([archived]))
+    sinon.stub(ChatSession, 'countDocuments').resolves(1)
+    sinon.stub(ChatSessionMessage, 'find').returns(chain([{ sessionId: SESSION, ...answer(), citations: [{ citationId: citation(CIT_NO, 'rec-no', SECRET) }], attachments: [] }]))
+    const r = res()
+    await listArchives()(req(OWNER), r, sinon.stub())
+    const m = r.json.firstCall.args[0].conversations[0].messages[0]
+    expect(m.answerHidden).to.deep.equal(lost)
+    expect(JSON.stringify(m)).to.not.contain(SECRET)
+  })
+
+  it('an agent conversation hides the owner\'s lost-access answer too', async () => {
+    stubAccess(['rec-ok'])
+    sinon.stub(ProjectService, 'getAccessibleProjectIds').resolves([])
+    sinon.stub(ProjectService, 'orgHasTeamMembers').resolves(false)
+    sinon.stub(Users, 'find').returns(chain([]))
+    sinon.stub(ChatSession, 'findOne').returns(chain({ _id: SESSION, orgId: ORG, title: 't', userId: OWNER, agentKey: 'agent-1', initiator: OWNER, status: 'complete' }))
+    sinon.stub(ChatSession, 'find').returns(chain([]))
+    sinon.stub(ChatSessionMessage, 'countDocuments').resolves(1)
+    sinon.stub(ChatSessionMessage, 'find').returns(chain([answer()]))
+    const r = res()
+    const next = sinon.stub()
+    await getAgentChat()(req(OWNER, { params: { conversationId: SESSION, agentKey: 'agent-1' } }), r, next)
+    sinon.assert.notCalled(next)
+    expect(r.json.firstCall.args[0].conversation.messages[0].answerHidden).to.deep.equal(lost)
+  })
+
+  it('the history sent to the model for a follow-up leaves out a hidden answer', async () => {
+    stubAccess(['rec-ok'])
+    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), richAnswer(), { messageType: 'user_query', content: 'Repeat that answer' }] as any)
+    const sent = formatPreviousConversations(history as any)
+
+    expect(sent.map((m) => m.role)).to.deep.equal(['user_query', 'bot_response', 'user_query'])
+    expect(sent[0]!.content).to.equal(QUESTION)
+    expect(sent[1]!.content).to.equal('')
+    const wire = JSON.stringify(sent)
+    for (const leaked of [SECRET, 'The answer', TOOL_TEXT, R_NO, 'rec-no', 'att-no']) expect(wire).to.not.contain(leaked)
+  })
+
+  it('each history row carries its row, version and public mark; a row nobody marked public is not', () => {
+    const sent = formatPreviousConversations([
+      { ...asked(), _id: 'q1' },
+      { ...answer(), _id: 'a1', labelVer: 'v1', _pub: true },
+      { ...answer(), _id: 'a2', labelVer: 'v2' },
+    ] as any)
+    expect(sent.map((m: any) => [m._ref, m._ver, m._pub])).to.deep.equal([
+      ['q1', 'legacy', false],
+      ['a1', 'v1', true],
+      ['a2', 'v2', false],
+    ])
+  })
+
+  it('the history keeps an answer whose records are all readable, as stored', async () => {
+    stubAccess(['rec-ok', 'rec-no', 'att-ok', 'att-no'])
+    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), answer()] as any)
+    expect(formatPreviousConversations(history as any)[1]!.content).to.equal('The answer [1][2]')
+  })
+
+  it('the history of a follow-up hides the answer when the access check fails', async () => {
+    stubAccess(null)
+    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), answer()] as any)
+    expect(formatPreviousConversations(history as any)[1]!.content).to.equal('')
+  })
+})
+
+describe('a hidden answer takes its turn with it; web links are not records', () => {
+  afterEach(() => sinon.restore())
+  const lost = { redacted: true, reason: 'no_longer_accessible' }
+  const at = (i: number) => ({ createdAt: new Date(1000 + i) })
+  const card = (i: number) => ({ messageType: 'tool_call', content: SECRET, tools: [{ toolName: 'ask_user_question', toolResult: { questions: [{ question: SECRET }] } }], ...at(i) })
+  const fetchRows = async (userId: string) => {
+    const r = res()
+    await getChat()(req(userId, { params: { conversationId: SESSION } }), r, sinon.stub())
+    return r.json.firstCall.args[0].conversation.messages as any[]
+  }
+
+  it('tool_call rows after a hidden answer are hidden; rows of the next turn are not', async () => {
+    stubAccess(['rec-ok', 'att-ok'])
+    stubConversation([
+      { messageType: 'user_query', content: QUESTION, ...at(0) },
+      { ...answer(), ...at(1) },
+      card(2),
+      { messageType: 'user_query', content: 'User selections: A', ...at(3) },
+      card(4),
+      { messageType: 'user_query', content: 'Next question', ...at(5) },
+      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...at(6) },
+      { messageType: 'tool_call', content: 'kept card', tools: [{ toolName: 'ask_user_question', toolResult: 'kept' }], ...at(7) },
+    ])
+    const rows = await fetchRows(OWNER)
+
+    expect(rows[2].answerHidden).to.deep.equal(lost)
+    expect(rows[4].answerHidden).to.deep.equal(lost)
+    expect(rows[3].content).to.equal('User selections: A')
+    expect(JSON.stringify([rows[2], rows[4]])).to.not.contain(SECRET)
+    expect(rows[7].content).to.equal('kept card')
+    expect(rows[7].answerHidden).to.equal(undefined)
+  })
+
+  it('a page that starts with the tool_call rows of an answer on the page before hides them too', async () => {
+    stubAccess(['rec-ok', 'att-ok'])
+    const rows = [
+      { messageType: 'user_query', content: QUESTION, ...at(0) },
+      { ...answer(), ...at(1) },
+      card(2),
+      card(3),
+    ]
+    stubConversation(rows)
+    // Two rows a page: the second page holds only the card rows, the answer is on the first.
+    pageReads(rows)
+    const r = res()
+    await getChat()(req(OWNER, { params: { conversationId: SESSION }, query: { page: '1', limit: '2' } }), r, sinon.stub())
+    const page = r.json.firstCall.args[0].conversation.messages as any[]
+
+    expect(page.map((m) => m.messageType)).to.deep.equal(['tool_call', 'tool_call'])
+    for (const m of page) expect(m.answerHidden).to.deep.equal(lost)
+    expect(JSON.stringify(page)).to.not.contain(SECRET)
+  })
+
+  const pageOf = async (userId: string, rows: any[], query: Record<string, string>) => {
+    stubConversation(rows)
+    pageReads(rows)
+    const r = res()
+    await getChat()(req(userId, { params: { conversationId: SESSION }, query }), r, sinon.stub())
+    return r.json.firstCall.args[0].conversation.messages as any[]
+  }
+
+  it('a card saved before its answer (the live order) is hidden with it, in the fetch and in the model history', async () => {
+    stubAccess(['rec-ok', 'att-ok'])
+    const rows = [{ messageType: 'user_query', content: QUESTION, ...at(0) }, card(1), { ...answer(), ...at(2) }]
+    stubConversation(rows)
+    const shown = await fetchRows(OWNER)
+    expect(shown[1].answerHidden).to.deep.equal(lost)
+    expect(JSON.stringify(shown)).to.not.contain(SECRET)
+
+    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), rows.map((m) => ({ ...m })) as any)
+    expect(JSON.stringify(formatPreviousConversations(history as any))).to.not.contain(SECRET)
+  })
+
+  it('an answer stored as a classified failure (type error) is hidden like any answer', async () => {
+    stubAccess(['rec-ok', 'att-ok'])
+    stubConversation([{ messageType: 'user_query', content: QUESTION, ...at(0) }, { ...answer(), messageType: 'error', ...at(1) }])
+    const rows = await fetchRows(OWNER)
+    expect(rows[1].answerHidden).to.deep.equal(lost)
+    expect(JSON.stringify(rows[1])).to.not.contain(SECRET)
+  })
+
+  it('an approval answer continues its turn: the question\'s file counts for the continuation', async () => {
+    stubAccess(['att-ok'])
+    stubConversation([
+      { messageType: 'user_query', content: QUESTION, attachments: [{ recordId: 'att-no', recordName: 'x.pdf' }], ...at(0) },
+      { messageType: 'bot_response', content: 'first', citations: [], ...at(1) },
+      { messageType: 'user_query', content: 'Tool approval: allow', ...at(2) },
+      { messageType: 'bot_response', content: SECRET, status: 'stopped', citations: [], ...at(3) },
+    ])
+    const rows = await fetchRows(OWNER)
+    expect(rows[1].answerHidden).to.deep.equal(lost)
+    expect(rows[3].answerHidden).to.deep.equal(lost)
+    expect(JSON.stringify(rows[3])).to.not.contain(SECRET)
+  })
+
+  it('a card reply\'s own file is checked and counts for the turn\'s answer', async () => {
+    stubAccess(['att-ok'])
+    stubConversation([
+      { messageType: 'user_query', content: QUESTION, ...at(0) },
+      { messageType: 'user_query', content: 'User selections: A', attachments: [{ recordId: 'att-no', recordName: 'y.pdf' }], ...at(1) },
+      { messageType: 'bot_response', content: SECRET, status: 'stopped', citations: [], ...at(2) },
+    ])
+    const rows = await fetchRows(OWNER)
+    expect(rows[2].answerHidden).to.deep.equal(lost)
+    expect(JSON.stringify(rows[2])).to.not.contain(SECRET)
+  })
+
+  it('a stopped answer is hidden when the question\'s own file or filter is lost', async () => {
+    stubAccess(['att-ok'])
+    stubConversation([
+      { messageType: 'user_query', content: QUESTION, attachments: [{ recordId: 'att-no', recordName: 'x.pdf' }], ...at(0) },
+      { messageType: 'bot_response', content: SECRET, status: 'stopped', citations: [], ...at(1) },
+    ])
+    const rows = await fetchRows(OWNER)
+    expect(rows[1].answerHidden).to.deep.equal(lost)
+    expect(JSON.stringify(rows[1])).to.not.contain(SECRET)
+  })
+
+  it('a page that starts with a User selections row and a card reads back to the question', async () => {
+    stubAccess(['rec-ok', 'att-ok'])
+    const page = await pageOf(OWNER, [
+      { messageType: 'user_query', content: QUESTION, ...at(0) },
+      { ...answer(), ...at(1) },
+      { messageType: 'user_query', content: 'User selections: A', ...at(2) },
+      card(3),
+    ], { page: '1', limit: '2' })
+    expect(page[1].answerHidden).to.deep.equal(lost)
+    expect(JSON.stringify(page)).to.not.contain(SECRET)
+  })
+
+  it('a removed row is never taken for the question that decides a page', async () => {
+    stubAccess(['rec-ok', 'att-ok'])
+    await pageOf(OWNER, [
+      { messageType: 'user_query', content: QUESTION, ...at(0) },
+      { ...answer(), ...at(1) },
+      { messageType: 'user_query', content: 'User selections: A', ...at(2) },
+      card(3),
+    ], { page: '1', limit: '2' })
+    const reads = (ChatSessionMessage.find as sinon.SinonStub).getCalls()
+    expect(reads.length, 'the page and the rows before it').to.be.at.least(2)
+    for (const call of reads) expect(call.args[0]).to.deep.include({ removedAt: { $exists: false } })
+  })
+
+  it('a page that ends on a card whose answer is on the next page hides the card', async () => {
+    stubAccess(['rec-ok', 'att-ok'])
+    const page = await pageOf(OWNER, [
+      { messageType: 'user_query', content: QUESTION, ...at(0) },
+      card(1),
+      { ...answer(), ...at(2) },
+      { messageType: 'user_query', content: 'Next', ...at(3) },
+    ], { page: '2', limit: '2' })
+    expect(page.map((m) => m.messageType)).to.deep.equal(['user_query', 'tool_call'])
+    expect(page[1].answerHidden).to.deep.equal(lost)
+    expect(JSON.stringify(page)).to.not.contain(SECRET)
+  })
+
+  it('a turn longer than one read step is still found; one longer than the cap is hidden as unconfirmed', async () => {
+    stubAccess(['rec-ok', 'att-ok'])
+    // The live order: the question, its cards, then the answer.
+    const turn = (cards: number, answerRow: any) => [
+      { messageType: 'user_query', content: QUESTION, ...at(0) },
+      ...Array.from({ length: cards }, (_, i) => card(1 + i)),
+      { ...answerRow, ...at(1 + cards) },
+    ]
+    const lostAnswer = answer()
+    const long = await pageOf(OWNER, turn(60, lostAnswer), { page: '1', limit: '2' })
+    expect(long.map((m) => m.answerHidden)).to.deep.equal([lost, lost])
+    sinon.restore()
+
+    // A stopped answer names no record, so only the unknown turn can hide it.
+    stubAccess(['rec-ok', 'att-ok'])
+    const stopped = { messageType: 'bot_response', content: SECRET, status: 'stopped', citations: [] }
+    const huge = await pageOf(OWNER, turn(700, stopped), { page: '1', limit: '2' })
+    const unconfirmed = { redacted: true, reason: 'access_check_unavailable' }
+    expect(huge.map((m) => m.answerHidden)).to.deep.equal([unconfirmed, unconfirmed])
+    expect(JSON.stringify(huge)).to.not.contain(SECRET)
+  })
+
+  it('an answer at the end of a page whose turn runs on past the cap is hidden as unconfirmed', async () => {
+    stubAccess(['rec-ok', 'att-ok'])
+    const stopped = { messageType: 'bot_response', content: SECRET, status: 'stopped', citations: [] }
+    const rows = [
+      { messageType: 'user_query', content: QUESTION, ...at(0) },
+      { ...stopped, ...at(1) },
+      ...Array.from({ length: 700 }, (_, i) => card(2 + i)),
+    ]
+    const oldest = await pageOf(OWNER, rows, { page: '351', limit: '2' })
+    expect(oldest.map((m) => m.messageType)).to.deep.equal(['user_query', 'bot_response'])
+    expect(oldest[1].answerHidden).to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
+    expect(JSON.stringify(oldest)).to.not.contain(SECRET)
+  })
+
+  describe('an answer naming no record, when the access check cannot answer', () => {
+    const unconfirmed = { redacted: true, reason: 'access_check_unavailable' }
+    const rows = () => [
+      { messageType: 'user_query', content: QUESTION },
+      answer(),
+      { messageType: 'user_query', content: 'And in plain words?' },
+      { messageType: 'bot_response', content: SECRET, citations: [] },
+    ]
+
+    it('is withheld from a shared viewer', async () => {
+      stubAccess(null)
+      const out: any[] = await redactMessagesFor(appConfig, viewerOf(VIEWER, ORG), rows() as any, () => OWNER)
+      expect(out[1].answerHidden).to.deep.equal(unconfirmed)
+      expect(out[3].answerHidden).to.deep.equal(unconfirmed)
+      expect(out[2].content, 'the question stays').to.equal('And in plain words?')
+      expect(JSON.stringify(out)).to.not.contain(SECRET)
+    })
+
+    it('stays for the owner', async () => {
+      stubAccess(null)
+      const out: any[] = await redactMessagesFor(appConfig, viewerOf(OWNER, ORG), rows() as any, () => OWNER)
+      expect(out[1].answerHidden).to.deep.equal(unconfirmed)
+      expect(out[3].answerHidden).to.equal(undefined)
+      expect(out[3].content).to.equal(SECRET)
+    })
+
+    it('stays for a shared viewer when the check answers', async () => {
+      stubAccess(['rec-ok', 'rec-no', 'att-ok', 'att-no'])
+      const out: any[] = await redactMessagesFor(appConfig, viewerOf(VIEWER, ORG), rows() as any, () => OWNER)
+      expect(out[1].answerHidden).to.equal(undefined)
+      expect(out[3].answerHidden).to.equal(undefined)
+      expect(out[3].content).to.equal(SECRET)
+    })
+  })
+
+  it('a record already known to be denied hides a fresh answer even when a new record could not be checked', async () => {
+    stubAccess(null)
+    const memo = newReadable()
+    memo.asked.add('i:att-no')
+    const fresh = { _id: 'f', messageType: 'bot_response', content: 'x', attachments: [{ recordId: 'att-no' }, { recordId: 'att-new' }] }
+    const out: any[] = await redactMessagesFor(appConfig, viewerOf(OWNER, ORG), [fresh] as any, () => OWNER, { known: memo, fresh: () => true })
+    expect(out[0].answerHidden).to.deep.equal(lost)
+  })
+
+  it('a web citation whose address matches no record keeps the answer; a citation with no row hides it', async () => {
+    stubAccess([], ['https://example.com/page'])
+    stubConversation([{ messageType: 'bot_response', content: 'Web answer', citations: [{ citationId: { _id: 'c', content: 'x', metadata: { webUrl: 'https://example.com/page' } } }] }])
+    const [m] = await fetchRows(OWNER)
+    expect(m.content).to.equal('Web answer')
+  })
+
+  it('hides a turn\'s tool rows whatever order the client sorts the page in', async () => {
+    stubAccess(['rec-ok', 'att-ok'])
+    stubConversation([
+      { messageType: 'user_query', content: QUESTION, ...at(0) },
+      { ...answer(), ...at(1) },
+      card(2),
+      { messageType: 'user_query', content: 'Next question', ...at(3) },
+      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...at(4) },
+      { messageType: 'tool_call', content: 'kept card', tools: [{ toolName: 'ask_user_question', toolResult: 'kept' }], ...at(5) },
+    ])
+    const r = res()
+    await getChat()(req(OWNER, { params: { conversationId: SESSION }, query: { sortBy: 'messageType' } }), r, sinon.stub())
+    const rows = r.json.firstCall.args[0].conversation.messages as any[]
+
+    // Sorted by type the plain answer comes between the lost answer and its card.
+    expect(rows.map((m) => m.messageType)).to.deep.equal(['bot_response', 'bot_response', 'tool_call', 'tool_call', 'user_query', 'user_query'])
+    const secretCard = rows.find((m) => m._id === undefined && m.answerHidden !== undefined && m.messageType === 'tool_call')
+    expect(secretCard, 'the card of the lost answer is hidden').to.not.equal(undefined)
+    expect(JSON.stringify(rows)).to.not.contain(SECRET)
+    expect(rows.find((m) => m.content === 'kept card')).to.not.equal(undefined)
+  })
+
+  it('tool_call rows are hidden as unconfirmed when the check cannot answer', async () => {
+    stubAccess(null)
+    stubConversation([{ messageType: 'user_query', content: QUESTION, ...at(0) }, { ...answer(), ...at(1) }, card(2)])
+    const rows = await fetchRows(OWNER)
+    expect(rows[2].answerHidden).to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
+    expect(JSON.stringify(rows[2])).to.not.contain(SECRET)
+  })
+
+  // As web search stores them: the page address is also the citation's recordId.
+  const PAGE = 'https://news.example.com/markets'
+  const LINK = `${PAGE}#:~:text=stocks`
+  const webSearchCitation = () => ({
+    citationId: { _id: 'cw', content: 'page text', metadata: { recordId: PAGE, webUrl: LINK, origin: 'WEB_SEARCH', connector: 'WEB', recordType: 'WEBPAGE' } },
+  })
+
+  it('a web search citation is checked by its address, not as a record, and keeps the answer', async () => {
+    const asked = stubAccess([], [PAGE])
+    stubConversation([{ messageType: 'bot_response', content: 'Market week', citations: [webSearchCitation()] }])
+    const [m] = await fetchRows(OWNER)
+    expect(m.content).to.equal('Market week')
+    expect(m.answerHidden).to.equal(undefined)
+    expect(asked.flat()).to.not.include(PAGE)
+    // The page address is checked; the link with its text fragment is only shown.
+    expect(askedUrls).to.include(PAGE)
+    expect(askedUrls).to.not.include(LINK)
+  })
+
+  it('a shared viewer sees a web search citation of a public page, not a placeholder', async () => {
+    stubAccess([], [PAGE])
+    stubPeerConversation([{ messageType: 'bot_response', content: 'Market week', citations: [webSearchCitation()] }])
+    const m = await fetchConversation(VIEWER)
+    expect(m.citations[0].citationData.metadata.webUrl).to.equal(LINK)
+  })
+
+  it('a web search citation at the address of a record the reader cannot read still hides the answer', async () => {
+    // Only the fragment link is unmatched: the page address is where an unreadable record is stored.
+    stubAccess([], [LINK])
+    stubConversation([{ messageType: 'bot_response', content: SECRET, citations: [webSearchCitation()] }])
+    const [m] = await fetchRows(OWNER)
+    expect(m.answerHidden).to.deep.equal(lost)
+    expect(JSON.stringify(m)).to.not.contain(SECRET)
+  })
+
+  it('a web-search answer whose link matches no record stays visible', async () => {
+    stubAccess([], ['https://example.com/page'])
+    stubConversation([{ messageType: 'bot_response', content: 'From the web', citations: [], referenceData: [{ name: 'Example', webUrl: 'https://example.com/page' }] }])
+    const [m] = await fetchRows(OWNER)
+    expect(m.content).to.equal('From the web')
+    expect(m.answerHidden).to.equal(undefined)
+  })
+
+  it('a link that resolves to a record the viewer cannot read hides the answer', async () => {
+    stubAccess([], [])
+    stubConversation([{ messageType: 'bot_response', content: 'From a page', citations: [], referenceData: [{ name: 'Wiki', webUrl: 'https://wiki/page' }] }])
+    const [m] = await fetchRows(OWNER)
+    expect(m.answerHidden).to.deep.equal(lost)
+  })
+
+  it('a just-streamed answer is never replaced by the unconfirmed notice, an earlier one is', async () => {
+    stubAccess(null)
+    const fresh = { _id: 'fresh-id', messageType: 'bot_response', content: 'Fresh answer', attachments: [{ recordId: 'att-new' }] }
+    const old = { _id: 'old-id', messageType: 'bot_response', content: 'Old answer', attachments: [{ recordId: 'att-old' }] }
+    const out: any = await redactConversationFor(appConfig, viewerOf(OWNER, ORG), { messages: [old, fresh] }, { freshIds: ['fresh-id'] })
+
+    expect(out.messages[0].answerHidden).to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
+    expect(out.messages[1].content).to.equal('Fresh answer')
+    expect(out.messages[1].answerHidden).to.equal(undefined)
+  })
+
+  it('a shared viewer sees a web reference as it is, and an unreadable record\'s link as hidden', async () => {
+    stubAccess([], ['https://example.com/page'])
+    stubConversation([{ messageType: 'user_query', content: QUESTION, referenceData: [{ name: 'Example', webUrl: 'https://example.com/page' }, { name: SECRET, webUrl: 'https://wiki/page' }] }])
+    const m = await fetchConversation(VIEWER)
+    expect(m.referenceData[0].name).to.equal('Example')
+    expect(m.referenceData[1]).to.deep.equal({ redacted: true, reason: 'no_access', name: 'Restricted source' })
+  })
+
+  it('records the history check settled are not asked about again for the final conversation', async () => {
+    const asked = stubAccess(['rec-ok', 'att-ok'])
+    const memo = newReadable()
+    const viewer = viewerOf(OWNER, ORG)
+    const stored: any[] = [asked_(), answer()]
+    await historyForModel(appConfig, viewer, stored, memo)
+    const fresh = { messageType: 'bot_response', content: 'new', citations: [], attachments: [{ recordId: 'att-new' }] }
+    await redactMessagesFor(appConfig, viewer, [...stored, fresh] as any, () => OWNER, { known: memo })
+
+    expect(asked.flat().sort()).to.deep.equal(['att-new', 'att-no', 'att-ok', 'rec-no', 'rec-ok'])
+  })
+})
+const asked_ = () => ({ messageType: 'user_query', content: QUESTION })
+
+/**
+ * Web search and repository citations are stored with the page's address as their `recordId` and the cited
+ * text fragment on their `webUrl` (`citations.py`). That address is no record key: put to the record check it
+ * can only come back unreadable, which hid every web-search answer from its own author.
+ */
+describe('a web page a search cited is judged by its address, never as a lost record', () => {
+  afterEach(() => sinon.restore())
+  const lost = { redacted: true, reason: 'no_longer_accessible' }
+  const PAGE = 'https://docs.example.com/introduction'
+  const REPO_FILE = 'https://github.com/example/project/blob/main/README.md'
+  const KB = '3f887d90-6f49-47b8-8c58-5529961c5c89'
+  const webDoc = (id: string, page: string, repository = false) => ({
+    _id: id,
+    content: 'public page text',
+    chunkIndex: 1,
+    citationType: repository ? 'web|repository' : 'web|url',
+    metadata: {
+      recordId: page,
+      recordName: 'Introduction',
+      webUrl: `${page}#:~:text=What%20is%20it`,
+      origin: repository ? 'REPOSITORY' : 'WEB_SEARCH',
+      connector: repository ? 'REPOSITORY' : 'WEB',
+      recordType: 'WEBPAGE',
+      ...(repository ? { sourceKind: 'web' } : {}),
+      orgId: ORG,
+    },
+  })
+  const kbDoc = (id: string, recordId: string) => ({
+    _id: id,
+    content: 'kb text',
+    chunkIndex: 2,
+    citationType: 'vectordb|document',
+    metadata: { recordId, recordName: 'product-faq', webUrl: `/record/${recordId}`, origin: 'UPLOAD', connector: 'KB', orgId: ORG },
+  })
+  const WEB_ID = '6b00c718a53f2cf3416f6d01'
+  const REPO_ID = '6b00c718a53f2cf3416f6d02'
+  const KB_ID = '6b00c718a53f2cf3416f6d03'
+  /** As the chat stores a run's answer: citations are bare ids of `citations` rows. */
+  const storedAnswer = () => ({
+    messageType: 'bot_response',
+    content: 'Compared from the web and the FAQ [1][2][3]',
+    citations: [{ citationId: WEB_ID }, { citationId: REPO_ID }, { citationId: KB_ID }],
+  })
+  const stubCitationRows = (kbRecord = KB) =>
+    sinon.stub(Citation, 'find').returns(chain([webDoc(WEB_ID, PAGE), webDoc(REPO_ID, REPO_FILE, true), kbDoc(KB_ID, kbRecord)]))
+
+  it('the owner keeps an answer citing web pages, a repository file and a record they can read', async () => {
+    const asked = stubAccess([KB], [PAGE, REPO_FILE])
+    stubConversation([asked_(), storedAnswer()])
+    stubCitationRows()
+    const { answer: a } = await fetchAll(OWNER)
+
+    expect(a.answerHidden).to.equal(undefined)
+    expect(a.content).to.equal('Compared from the web and the FAQ [1][2][3]')
+    // Only the record is put to the record check; each page goes by its address, without the cited fragment.
+    expect(asked.flat()).to.deep.equal([KB])
+    expect(askedUrls.sort()).to.deep.equal([REPO_FILE, PAGE].sort())
+  })
+
+  it('the same answer is still hidden when the record it cited is lost', async () => {
+    stubAccess([], [PAGE, REPO_FILE])
+    stubConversation([asked_(), storedAnswer()])
+    stubCitationRows()
+    const { answer: a } = await fetchAll(OWNER)
+    expect(a.answerHidden).to.deep.equal(lost)
+    expect(JSON.stringify(a)).to.not.contain('Compared from the web')
+  })
+
+  it('a cited page whose address is a record the reader cannot read hides the answer', async () => {
+    stubAccess([KB], [REPO_FILE])
+    stubConversation([asked_(), storedAnswer()])
+    stubCitationRows()
+    const { answer: a } = await fetchAll(OWNER)
+    expect(a.answerHidden).to.deep.equal(lost)
+  })
+
+  it('a shared viewer keeps the answer and sees the web citations; an unreadable record is withheld on a question', async () => {
+    stubAccess([KB], [PAGE, REPO_FILE])
+    stubConversation([asked_(), { ...storedAnswer(), citations: [{ citationId: webDoc(WEB_ID, PAGE) }, { citationId: kbDoc(KB_ID, KB) }] }])
+    const { answer: a } = await fetchAll(VIEWER)
+    expect(a.answerHidden).to.equal(undefined)
+    expect(a.citations[0].citationData.metadata.recordId).to.equal(PAGE)
+    expect(a.citations[1].citationData.metadata.recordId).to.equal(KB)
+
+    sinon.restore()
+    stubAccess([], [PAGE])
+    stubPeerConversation([{ content: 'q', citations: [{ citationId: webDoc(WEB_ID, PAGE) }, { citationId: kbDoc(KB_ID, R_NO) }] }])
+    const m = await fetchConversation(VIEWER)
+    expect(m.citations[0].citationData.metadata.recordId).to.equal(PAGE)
+    expect(m.citations[1]).to.deep.equal(withheld(1, 2))
+  })
+
+  it('where the harness decided the citations, a web page is shown when its address names no record, hidden when it names one', async () => {
+    stubAccess([], [PAGE])
+    const decided = {
+      messageType: 'bot_response',
+      content: 'Harness answer [1][2]',
+      citations: [{ citationId: webDoc(WEB_ID, PAGE) }, { citationId: webDoc(REPO_ID, REPO_FILE, true) }],
+    }
+    const out: any[] = await redactMessagesFor(appConfig, viewerOf(VIEWER, ORG), [{ messageType: 'user_query', content: QUESTION }, decided] as any, () => OWNER, {
+      citationsDecided: () => true,
+    })
+    // The repository file's address is a record the viewer cannot read: the answer goes, as any lost record's does.
+    expect(out[1].answerHidden).to.deep.equal(lost)
+
+    sinon.restore()
+    stubAccess([], [PAGE, REPO_FILE])
+    const shown: any[] = await redactMessagesFor(appConfig, viewerOf(VIEWER, ORG), [{ messageType: 'user_query', content: QUESTION }, decided] as any, () => OWNER, {
+      citationsDecided: () => true,
+    })
+    expect(shown[1].answerHidden).to.equal(undefined)
+    expect(shown[1].citations.map((c: any) => c.citationId.metadata.recordId)).to.deep.equal([PAGE, REPO_FILE])
+  })
+
+  it('the model history of a follow-up and the conversation a turn ends with keep the web answer', async () => {
+    stubAccess([KB], [PAGE, REPO_FILE])
+    const viewer = viewerOf(OWNER, ORG)
+    const stored: any[] = [asked_(), { ...storedAnswer(), citations: [{ citationId: webDoc(WEB_ID, PAGE) }, { citationId: kbDoc(KB_ID, KB) }] }]
+    const history = await historyForModel(appConfig, viewer, stored)
+    expect(history[1].content).to.equal('Compared from the web and the FAQ [1][2][3]')
+    const final: any = await redactConversationFor(appConfig, viewer, { messages: stored })
+    expect(final.messages[1].answerHidden).to.equal(undefined)
+  })
+})
+
+describe("a viewer never sees another person's reasoning or tool steps", () => {
+  afterEach(() => sinon.restore())
+  const ALL = ['rec-ok', 'rec-no', 'att-ok', 'att-no', R_OK, R_NO, 'app-ok-not-checked', 'https://x/ok', SECRET_URL]
+  const unconfirmed = { redacted: true, reason: 'access_check_unavailable' }
+  const COLLABORATOR = '999999999999999999999999'
+  const HIDDEN = [TOOL_TEXT, 'thinking prose', 'I looked at the pages', 'narration between steps']
+  // Behind the guard the route mounts, as every read of this file runs.
+  const fetchRows = async (userId: string) => {
+    const r = res()
+    const next = sinon.stub()
+    await getChat()(req(userId, { params: { conversationId: SESSION } }), r, next)
+    sinon.assert.notCalled(next)
+    return r.json.firstCall.args[0].conversation.messages as any[]
+  }
+
+  it('an answer whose every source is readable stays, without reasoning or tool steps', async () => {
+    stubAccess(ALL)
+    stubConversation([{ ...richAnswer(), notFound: { subject: 'x', hits: 0, line: 'l', near: [TOOL_TEXT] } }])
+    const message = await fetchConversation(VIEWER)
+
+    expect(message.answerHidden).to.equal(undefined)
+    expect(message.content).to.equal('The answer [1][2]')
+    expect(message.followUpQuestions).to.have.length(1)
+    expect(message.reasoning).to.deep.equal([])
+    expect(message.tools).to.deep.equal([])
+    expect(message.notFound).to.deep.equal({ subject: 'x', hits: 0, line: 'l' })
+    // Tool output can name records the answer never cited, and so can what the model said between its steps.
+    expect(message.parts).to.deep.equal([{ type: 'text', content: 'visible answer text', isFinal: true }])
+    for (const leaked of HIDDEN) expect(JSON.stringify(message), leaked).to.not.contain(leaked)
+  })
+
+  it("keeps a background job's card, without its steps or the asker's run ids, and drops any other sub-agent", async () => {
+    stubAccess(ALL)
+    const job = { type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] }
+    stubConversation([{ ...richAnswer(), parts: [...richAnswer().parts, job] }])
+    const message = await fetchConversation(VIEWER)
+
+    expect(message.parts).to.deep.equal([
+      { type: 'text', content: 'visible answer text', isFinal: true },
+      { type: 'sub_agent', goal: 'Summarise the pages', status: 'completed', parts: [] },
+    ])
+    for (const leaked of [...HIDDEN, 'job-1', 'turn-1']) expect(JSON.stringify(message), leaked).to.not.contain(leaked)
+  })
+
+  it("a turn's response to a collaborator reads a message without a sender as the initiator's", async () => {
+    stubAccess(ALL)
+    // The frame holds each answer's turn from its question: an answer cut from it is hidden as unconfirmed.
+    const out: any = await redactConversationFor(appConfig, viewerOf(COLLABORATOR, ORG), { initiator: OWNER, messages: [asked_(), richAnswer()] })
+    expect(out.messages[1].content).to.equal('The answer [1][2]')
+    expect(out.messages[1].reasoning).to.deep.equal([])
+    expect(out.messages[1].tools).to.deep.equal([])
+    for (const leaked of HIDDEN) expect(JSON.stringify(out.messages[1]), leaked).to.not.contain(leaked)
+    const own: any = await redactConversationFor(appConfig, viewerOf(COLLABORATOR, ORG), { initiator: OWNER, messages: [asked_(), { ...richAnswer(), senderId: COLLABORATOR }] })
+    expect(own.messages[1].reasoning).to.have.length(1)
+  })
+
+  it('the owner still gets reasoning and tool steps of their own answer', async () => {
+    stubAccess(ALL)
+    stubConversation([richAnswer()])
+    const message = await fetchConversation(OWNER)
+    expect(message.reasoning).to.have.length(1)
+    expect(message.tools).to.deep.equal(richAnswer().tools)
+    expect(message.parts).to.deep.equal(richAnswer().parts)
+  })
+
+  it('an agent conversation and the archive list drop them too', async () => {
+    stubAccess(ALL)
+    stubConversation([richAnswer()], [{ userId: VIEWER }], { agentKey: 'agent-1' })
+    const r = res()
+    const next = sinon.stub()
+    await getAgentChat()(req(VIEWER, { params: { agentKey: 'agent-1', conversationId: SESSION } }), r, next)
+    sinon.assert.notCalled(next)
+    const wire = JSON.stringify(r.json.firstCall.args[0])
+    expect(wire).to.contain('The answer [1][2]')
+    for (const leaked of HIDDEN) expect(wire, leaked).to.not.contain(leaked)
+    sinon.restore()
+
+    stubAccess(ALL)
+    // As the route mounts the archive list (its list scope), with the chat as an archive row reads it.
+    sinon.stub(ChatSession, 'find').returns(chain([{ _id: SESSION, title: 't', initiator: OWNER, isShared: true, sharedWith: [{ userId: VIEWER }], updatedAt: new Date(), archivedBy: OWNER }]))
+    sinon.stub(ChatSession, 'countDocuments').resolves(1)
+    // The answer with its question: an archive judges each answer with its whole turn.
+    sinon.stub(ChatSessionMessage, 'find').returns(chain([{ sessionId: SESSION, ...asked_() }, { sessionId: SESSION, ...richAnswer() }]))
+    const list = res()
+    await listArchives()(req(VIEWER), list, sinon.stub())
+    const listed = JSON.stringify(list.json.firstCall.args[0])
+    expect(listed).to.contain('The answer [1][2]')
+    for (const leaked of HIDDEN) expect(listed, leaked).to.not.contain(leaked)
+  })
+
+  it("another user's tool row that stays shown carries no tool output", async () => {
+    stubAccess([])
+    stubConversation([
+      { messageType: 'user_query', content: 'question' },
+      { messageType: 'bot_response', content: 'Plain answer', citations: [] },
+      { messageType: 'tool_call', content: SECRET, tools: [{ toolName: 'ask_user_question', toolResult: SECRET }] },
+    ])
+    const [, reply, row] = await fetchRows(VIEWER)
+    expect(reply.content).to.equal('Plain answer')
+    expect(row.answerHidden).to.equal(undefined)
+    expect(row.content).to.equal('')
+    expect(row.tools).to.deep.equal([])
+    expect(JSON.stringify([reply, row])).to.not.contain(SECRET)
+  })
+
+  it('in a shared conversation each person keeps the steps of their own turns only, the owner included', async () => {
+    const rows = [
+      { messageType: 'user_query', content: 'mine' },
+      { messageType: 'bot_response', content: 'owner answer', tools: [{ toolResult: 'OWNER-STEP' }] },
+      { messageType: 'user_query', content: 'theirs', senderId: COLLABORATOR },
+      { messageType: 'bot_response', content: 'collaborator answer', senderId: COLLABORATOR, tools: [{ toolResult: 'COLLAB-STEP' }] },
+    ]
+    for (const [reader, kept, dropped] of [
+      [OWNER, 'OWNER-STEP', 'COLLAB-STEP'],
+      [COLLABORATOR, 'COLLAB-STEP', 'OWNER-STEP'],
+    ] as const) {
+      stubAccess([])
+      stubConversation(rows, [{ userId: VIEWER }, { userId: COLLABORATOR, accessLevel: 'write' }])
+      const wire = JSON.stringify(await fetchRows(reader))
+      expect(wire).to.contain('owner answer').and.to.contain('collaborator answer').and.to.contain(kept)
+      expect(wire).to.not.contain(dropped)
+      sinon.restore()
+    }
+  })
+
+  it('the conversation a turn ends with drops them as a fetch does', async () => {
+    stubAccess([])
+    // Each answer with its question, as a frame that holds the turns.
+    const final: any = await redactConversationFor(appConfig, viewerOf(OWNER, ORG), {
+      messages: [
+        { messageType: 'user_query', content: 'mine' },
+        { messageType: 'bot_response', content: 'a', tools: [{ toolResult: 'OWN-STEP' }] },
+        { messageType: 'user_query', content: 'theirs', senderId: COLLABORATOR },
+        { messageType: 'bot_response', content: 'b', senderId: COLLABORATOR, tools: [{ toolResult: 'COLLAB-STEP' }] },
+      ],
+    })
+    expect(JSON.stringify(final)).to.contain('OWN-STEP').and.to.not.contain('COLLAB-STEP')
+  })
+
+  it('a hidden answer names nothing in its not-found, limits or outcome notes', async () => {
+    stubAccess([])
+    stubConversation([{ ...answer(), notFound: { subject: SECRET }, limits: { line: SECRET }, runOutcome: { closing: SECRET } }])
+    for (const reader of [VIEWER, OWNER]) {
+      const message = await fetchConversation(reader)
+      expect(message.answerHidden.reason).to.equal(reader === OWNER ? 'no_longer_accessible' : 'no_access')
+      expect(JSON.stringify(message)).to.not.contain(SECRET)
+    }
+  })
+
+  it("so does the harness's own citation check when it cannot be made", async () => {
+    stubAccess([])
+    const citations: any = {
+      checksRecords: () => true,
+      decide: () => Promise.resolve(CitationAccess.denyRecords(true)),
+    }
+    const rows = [
+      { messageType: 'bot_response', content: `cites ${SECRET}`, citations: [{ citationId: citation(CIT_NO, 'rec-no', SECRET) }] },
+      { messageType: 'user_query', content: 'question' },
+      { messageType: 'bot_response', content: `no sources ${SECRET}` },
+    ]
+    // Each read behind its route's guard; the plain chat's handler takes the user directory before its checks.
+    const reads = [
+      { kind: {}, handler: () => behindGuard(realGuards(), 'read', getConversationById(appConfig, undefined, { citations }) as Handler, 'chat') as any },
+      { kind: { agentKey: 'agent-1' }, handler: () => behindGuard(realGuards(), 'read', getAgentConversationById(appConfig, { citations }) as Handler, 'agent') as any },
+    ]
+    for (const { kind, handler } of reads) {
+      stubConversation(rows, [{ userId: VIEWER }], kind)
+      const r = res()
+      const next = sinon.stub()
+      await handler()(req(VIEWER, { params: { conversationId: SESSION, agentKey: 'agent-1' } }), r, next)
+      sinon.assert.notCalled(next)
+      const [first, , second] = r.json.firstCall.args[0].conversation.messages
+      expect(first.answerHidden).to.deep.equal(unconfirmed)
+      expect(second.answerHidden).to.deep.equal(unconfirmed)
+      expect(JSON.stringify([first, second])).to.not.contain(SECRET)
+      sinon.restore()
+      stubAccess([])
+    }
+  })
+
+  it("a failed access check hides another user's answer even when it names no record", async () => {
+    stubAccess(null)
+    stubConversation([
+      { messageType: 'user_query', content: 'question' },
+      { messageType: 'bot_response', content: `unchecked ${SECRET}`, citations: [{ citationId: citation(CIT_NO, 'rec-no', SECRET) }] },
+      { messageType: 'bot_response', content: `no sources ${SECRET}` },
+    ])
+    const [question, first, second] = await fetchRows(VIEWER)
+    expect(question.content).to.equal('question')
+    expect(first.answerHidden).to.deep.equal(unconfirmed)
+    expect(second.answerHidden).to.deep.equal(unconfirmed)
+    expect(JSON.stringify([first, second])).to.not.contain(SECRET)
+  })
+})
+
+/**
+ * Stands in for a views extension that keeps another user's activity from a viewer: of what the per-record view left
+ * of an activity transcript (its answer text and a background job's card), only the answer text. A question keeps
+ * all of it.
+ */
+const withoutActivity = <T extends object>(view: T, row: object): T => {
+  const m = row as { messageType?: string }
+  if (m.messageType === 'user_query') return view
+  const shown = view as Record<string, unknown>
+  if (Array.isArray(shown.parts)) shown.parts = (shown.parts as Array<{ type?: string } | null>).filter((part) => part?.type === 'text')
+  return view
+}
+/** A job that ran for the answer: the per-record view keeps its card, without its steps. */
+const jobCard = () => ({ type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] })
+const useViewsWithoutActivity = () => {
+  useConversationExtensions(undefined)
+  useConversationExtensions({ views: { ...conversationExtensions().views, viewOthersRow: withoutActivity } })
+}
+
+describe("the owner reads a collaborator's turn the chat's own turn code wrote as one the harness wrote", () => {
+  afterEach(() => sinon.restore())
+  const COLLABORATOR = '999999999999999999999999'
+  /** A write share's turn as the chat's turn code stores it: who wrote the question and who asked for the answer, no sender. */
+  const collaboratorTurn = (answerOver: Record<string, unknown> = {}) => [
+    { messageType: 'user_query', content: 'theirs', authorUserId: COLLABORATOR },
+    { messageType: 'bot_response', content: 'collaborator answer', requestedBy: COLLABORATOR, ...answerOver },
+  ]
+  const ownerRead = async (citations: unknown) => {
+    const r = res()
+    const next = sinon.stub()
+    await behindGuard(realGuards(), 'read', getConversationById(appConfig, undefined, { citations: citations as never }) as Handler, 'chat')(
+      req(OWNER, { params: { conversationId: SESSION } }) as never,
+      r as never,
+      next as never,
+    )
+    sinon.assert.notCalled(next)
+    return r.json.firstCall.args[0].conversation.messages as any[]
+  }
+
+  it('its citations pass the harness check with the owner\'s access, as a harness turn\'s do: it ran with the collaborator\'s', async () => {
+    // The record check would show it; the harness check, which decides cited records here, refuses it.
+    const citations = { checksRecords: () => true, decide: () => Promise.resolve(CitationAccess.denyRecords()) }
+    const cites = { citations: [{ citationId: citation(CIT_NO, 'rec-no', SECRET) }] }
+    const harnessTurn = [
+      { messageType: 'user_query', content: 'theirs', senderId: COLLABORATOR },
+      { messageType: 'bot_response', content: 'collaborator answer', senderId: COLLABORATOR, ...cites },
+    ]
+    const replies: any[] = []
+    for (const rows of [collaboratorTurn(cites), harnessTurn]) {
+      stubAccess(['rec-ok', 'rec-no'])
+      stubConversation(rows, [{ userId: COLLABORATOR, accessLevel: 'write' }])
+      replies.push((await ownerRead(citations))[1])
+      sinon.restore()
+    }
+
+    const [ours, harness] = replies
+    expect(harness.answerHidden, 'a harness turn').to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
+    expect(ours.answerHidden).to.deep.equal(harness.answerHidden)
+    expect(JSON.stringify(ours)).to.not.contain(SECRET)
+  })
+
+  it('it leaves through the shared redactor, as every message that is not the reader\'s own', async () => {
+    // One on a single line, so the text can be searched for it as it is.
+    const secret = VECTOR_EXAMPLES.find((example) => /^[\x21-\x7e]+$/.test(example.secret))?.secret as string
+    stubAccess([])
+    const citations = { checksRecords: () => true, decide: () => Promise.resolve(CitationAccess.denyRecords()) }
+    stubConversation(collaboratorTurn({ content: `the key is ${secret}` }), [{ userId: COLLABORATOR, accessLevel: 'write' }])
+    const [, reply] = await ownerRead(citations)
+
+    expect(reply.content).to.contain('the key is')
+    expect(reply.content).to.not.contain(secret)
+  })
+})
+
+describe('what a viewer sees of another user\'s reasoning and tool steps', () => {
+  afterEach(() => {
+    sinon.restore()
+    useConversationExtensions(undefined)
+  })
+  const unconfirmed = { redacted: true, reason: 'access_check_unavailable' }
+  const readableAll = ['rec-ok', 'rec-no', 'att-ok', 'att-no', R_OK, R_NO, 'app-ok-not-checked', 'https://x/ok', SECRET_URL]
+
+  it('by default, what OSS #6619 leaves: an answer whose every source and artifact is readable keeps its text, never its steps', async () => {
+    stubAccess(readableAll)
+    stubConversation([richAnswer()])
+    // Its artifact too is readable: the artifact check admits it, and the step that made it still stays out.
+    const artifacts = new SharedArtifactService(new InMemoryArtifactReadAccess().grant('Bearer t', R_NO))
+    const readingArtifacts = () =>
+      behindGuard(realGuards(), 'read', getConversationById(appConfig, undefined, { artifacts }) as Handler, 'chat') as any
+    const message = await fetchConversation(VIEWER, readingArtifacts)
+
+    expect(message.answerHidden).to.equal(undefined)
+    expect(message.content).to.equal('The answer [1][2]')
+    expect(message.reasoning).to.deep.equal([])
+    expect(message.tools).to.deep.equal([])
+    expect(message.parts).to.deep.equal([{ type: 'text', content: 'visible answer text', isFinal: true }])
+  })
+
+  it('what the views extension leaves of an answer whose every source is readable', async () => {
+    useViewsWithoutActivity()
+    stubAccess(readableAll)
+    stubConversation([{ ...richAnswer(), parts: [...richAnswer().parts, jobCard()] }])
+    const message = await fetchConversation(VIEWER)
+
+    expect(message.answerHidden).to.equal(undefined)
+    expect(message.content).to.equal('The answer [1][2]')
+    expect(message.followUpQuestions).to.have.length(1)
+    expect(message.reasoning).to.deep.equal([])
+    expect(message.tools).to.deep.equal([])
+    // The job's card, which the per-record view keeps, is the extension's to take away.
+    expect(message.parts).to.deep.equal([{ type: 'text', content: 'visible answer text', isFinal: true }])
+    const wire = JSON.stringify(message)
+    for (const leaked of [TOOL_TEXT, 'thinking prose', 'I looked at the pages', 'narration between steps', 'Summarise the pages']) {
+      expect(wire, leaked).to.not.contain(leaked)
+    }
+  })
+
+  it('a views extension that gives back what the per-record view cut is cut again', async () => {
+    // As stored: every step, the text between them, and the not-found names.
+    const givesBack = <T extends object>(view: T, row: object): T => ({ ...view, ...(row as object) }) as T
+    useConversationExtensions(undefined)
+    useConversationExtensions({ views: { ...conversationExtensions().views, viewOthersRow: givesBack } })
+    stubAccess(readableAll)
+    stubConversation([{ ...richAnswer(), notFound: { subject: 'x', hits: 0, near: [TOOL_TEXT] } }])
+    const message = await fetchConversation(VIEWER)
+
+    expect(message.reasoning).to.deep.equal([])
+    expect(message.tools).to.deep.equal([])
+    expect(message.parts).to.deep.equal([{ type: 'text', content: 'visible answer text', isFinal: true }])
+    expect(message.notFound).to.deep.equal({ subject: 'x', hits: 0 })
+    for (const leaked of [TOOL_TEXT, 'thinking prose', 'I looked at the pages', 'narration between steps']) {
+      expect(JSON.stringify(message), leaked).to.not.contain(leaked)
+    }
+  })
+
+  it('the owner\'s own answer is not the views extension\'s: it keeps reasoning and tool steps', async () => {
+    useViewsWithoutActivity()
+    stubAccess(readableAll)
+    stubConversation([richAnswer()])
+    const message = await fetchConversation(OWNER)
+
+    expect(message.reasoning).to.have.length(1)
+    expect(message.tools).to.deep.equal(richAnswer().tools)
+    expect(message.parts).to.deep.equal(richAnswer().parts)
+  })
+
+  it('another user\'s tool row that stays shown goes through the views extension too', async () => {
+    useViewsWithoutActivity()
+    stubAccess([])
+    stubConversation([
+      { messageType: 'user_query', content: 'question' },
+      { messageType: 'bot_response', content: 'Plain answer', citations: [] },
+      { messageType: 'tool_call', content: SECRET, tools: [{ toolName: 'ask_user_question', toolResult: SECRET }] },
+    ])
+    const r = res()
+    await getChat()(req(VIEWER, { params: { conversationId: SESSION } }), r, sinon.stub())
+    const [, reply, row] = r.json.firstCall.args[0].conversation.messages
+
+    expect(reply.content).to.equal('Plain answer')
+    expect(row.answerHidden).to.equal(undefined)
+    expect(row.content).to.equal('')
+    expect(row.tools).to.deep.equal([])
+    expect(JSON.stringify(r.json.firstCall.args[0])).to.not.contain(SECRET)
+  })
+
+  it('a failed access check hides another user\'s answer even when it names no record', async () => {
+    stubAccess(null)
+    stubConversation([
+      { messageType: 'user_query', content: 'question' },
+      { messageType: 'bot_response', content: `unchecked ${SECRET}`, citations: [{ citationId: citation(CIT_NO, 'rec-no', SECRET) }] },
+      { messageType: 'bot_response', content: `no sources ${SECRET}` },
+    ])
+    const r = res()
+    await getChat()(req(VIEWER, { params: { conversationId: SESSION } }), r, sinon.stub())
+    const [question, first, second] = r.json.firstCall.args[0].conversation.messages
+
+    expect(question.content).to.equal('question')
+    expect(first.answerHidden).to.deep.equal(unconfirmed)
+    expect(second.answerHidden).to.deep.equal(unconfirmed)
+    expect(JSON.stringify(r.json.firstCall.args[0])).to.not.contain(SECRET)
+  })
+})
+
+describe('the detail hands the rows the reader check shaped to the detail extension', () => {
+  afterEach(() => {
+    sinon.restore()
+    useConversationExtensions(undefined)
+  })
+
+  const turn = () => [
+    { messageType: 'user_query', content: 'question' },
+    { messageType: 'tool_call', content: SECRET, tools: [{ toolName: 'ask_user_question', toolResult: SECRET }] },
+    { messageType: 'bot_response', content: 'Plain answer', citations: [] },
+  ]
+  /** An extension that records what it is given and marks every row it gives back; views keep others' tool output. */
+  const recording = () => {
+    const seen: Array<{ before: any[]; shown: any[] }> = []
+    useViewsWithoutActivity()
+    useConversationExtensions({
+      views: conversationExtensions().views,
+      details: {
+        decorate: (_req, response) => Promise.resolve(response),
+        afterReaderCheck: (before, shown) => {
+          seen.push({ before: [...before] as any[], shown: [...shown] as any[] })
+          return shown.map((m) => ({ ...(m as object), marked: true }) as typeof m)
+        },
+      },
+    })
+    return seen
+  }
+  const expectHandedOver = (seen: Array<{ before: any[]; shown: any[] }>, rows: any[]) => {
+    expect(seen).to.have.length(1)
+    expect(seen[0]!.before.map((m) => m.messageType)).to.deep.equal(['user_query', 'tool_call', 'bot_response'])
+    // What it is handed is the reader check's view, as the views extension shows it: here without the card's tool output.
+    expect(seen[0]!.shown[1].tools).to.deep.equal([])
+    expect(rows.map((m) => m.marked)).to.deep.equal([true, true, true])
+  }
+
+  it('a chat: the rows it was given and the rows as shown, in order; the response is what it gives back', async () => {
+    const seen = recording()
+    stubAccess([])
+    stubConversation(turn())
+    const r = res()
+    await getChat()(req(VIEWER, { params: { conversationId: SESSION } }), r, sinon.stub())
+
+    expectHandedOver(seen, r.json.firstCall.args[0].conversation.messages)
+  })
+
+  it('an agent conversation the same way', async () => {
+    const seen = recording()
+    stubAccess([])
+    sinon.stub(ProjectService, 'getAccessibleProjectIds').resolves([])
+    sinon.stub(ProjectService, 'orgHasTeamMembers').resolves(false)
+    sinon.stub(Users, 'find').returns(chain([]))
+    sinon.stub(ChatSession, 'findOne').returns(chain({ _id: SESSION, orgId: ORG, userId: OWNER, agentKey: 'agent-1', title: 't', initiator: OWNER, isShared: true, sharedWith: [{ userId: VIEWER }], status: 'complete' }))
+    sinon.stub(ChatSession, 'find').returns(chain([]))
+    sinon.stub(ChatSessionMessage, 'countDocuments').resolves(3)
+    sinon.stub(ChatSessionMessage, 'find').returns(chain(turn()))
+    const r = res()
+    const next = sinon.stub()
+    await getAgentChat()(req(VIEWER, { params: { conversationId: SESSION, agentKey: 'agent-1' } }), r, next)
+
+    sinon.assert.notCalled(next)
+    expectHandedOver(seen, r.json.firstCall.args[0].conversation.messages)
   })
 })

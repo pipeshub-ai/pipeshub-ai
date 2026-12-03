@@ -27,10 +27,12 @@ from pydantic import ValidationError
 from app.agents.agent_loop.cancellation.in_process import (
     InProcessRunCancellationRegistry,
 )
-from app.agents.agent_loop.cancellation.registry import CancelOutcome, RunOwner
+from app.agents.agent_loop.cancellation.policy import CancelRequester
+from app.utils.logging_fields import log_once
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.context import CancellationToken
+    from app.agents.agent_loop.cancellation.registry import CancelOutcome, RunOwner
     from app.config.key_value_store import KeyValueStore
 
 __all__ = ["KVBackedRunCancellationRegistry"]
@@ -40,7 +42,9 @@ _KEY_SUFFIX = ":cancel"
 # Bounds a leaked key if a producer's `finally` never runs (process killed
 # mid-run) — not the normal cleanup path, `unregister()` deletes it.
 _TTL_SECONDS = 600
-_POLL_INTERVAL_SECONDS = 1.0
+_POLL_INTERVAL_SECONDS = 2.0
+_POLL_WARNING_KEY = "cancellation:kv_poll_failed"
+_POLL_WARNING_INTERVAL_SECONDS = 60.0
 
 
 def _key(run_id: str) -> str:
@@ -61,7 +65,7 @@ class KVBackedRunCancellationRegistry:
         await self._local.register(run_id, token, owner)
         self._watchers[run_id] = asyncio.create_task(self._watch(run_id, token))
 
-    async def cancel(self, run_id: str, requester: RunOwner) -> CancelOutcome:
+    async def cancel(self, run_id: str, requester: CancelRequester) -> CancelOutcome:
         outcome = await self._local.cancel(run_id, requester)
         if outcome != "not_found":
             # This worker owns the run — "cancelled"/"forbidden" are both
@@ -105,15 +109,18 @@ class KVBackedRunCancellationRegistry:
                 try:
                     raw = await self._store.get_key(_key(run_id))
                 except Exception:
-                    self._log.debug(
-                        "KVBackedRunCancellationRegistry: poll failed for run_id=%s",
+                    # The store raises without logging; a WARNING now and then shows a
+                    # partition between this worker and the store, without one line per tick.
+                    level = logging.WARNING if log_once(_POLL_WARNING_KEY, _POLL_WARNING_INTERVAL_SECONDS) else logging.DEBUG
+                    self._log.log(
+                        level, "KVBackedRunCancellationRegistry: poll failed for run_id=%s",
                         run_id, exc_info=True,
                     )
                     continue
                 if not raw:
                     continue
                 try:
-                    requester = RunOwner.model_validate_json(raw)
+                    requester = CancelRequester.model_validate_json(raw)
                 except (ValidationError, ValueError):
                     self._log.warning(
                         "KVBackedRunCancellationRegistry: malformed cancel payload for run_id=%s",

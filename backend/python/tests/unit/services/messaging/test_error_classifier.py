@@ -19,12 +19,13 @@ from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
     _classify_aiohttp_transport_error,
-    _extract_status_code,
     _get_root_cause,
     _is_retryable_status,
     _iter_exception_chain,
+    extract_status_code,
     format_exception_chain,
 )
+from tests.support.raised import raised_from
 
 
 class TestHttpStatusCodeClassification:
@@ -63,6 +64,11 @@ class TestHttpStatusCodeClassification:
     def test_classify_by_http_status_retryable_408(self):
         """Test that 408 Request Timeout is transient."""
         result = MessageErrorClassifier.classify_by_http_status(408)
+        assert result == MessageErrorType.TRANSIENT
+
+    def test_classify_by_http_status_retryable_409(self) -> None:
+        """Test that 409 (connector unusable until reconnected) is transient."""
+        result = MessageErrorClassifier.classify_by_http_status(409)
         assert result == MessageErrorType.TRANSIENT
 
     def test_classify_by_http_status_retryable_429(self):
@@ -115,20 +121,20 @@ class TestStatusCodeExtraction:
         """Test extraction from exception with status_code attribute."""
         exc = Exception("API error")
         exc.status_code = 503
-        assert _extract_status_code(exc) == 503
+        assert extract_status_code(exc) == 503
 
     def test_extract_status_code_from_status_attr(self):
         """Test extraction from exception with status attribute."""
         exc = Exception("API error")
         exc.status = 429
-        assert _extract_status_code(exc) == 429
+        assert extract_status_code(exc) == 429
 
     def test_extract_status_code_from_response_status_code(self):
         """Test extraction from exception with response.status_code (httpx style)."""
         exc = Exception("HTTP error")
         exc.response = MagicMock()
         exc.response.status_code = 502
-        assert _extract_status_code(exc) == 502
+        assert extract_status_code(exc) == 502
 
     def test_extract_status_code_from_code_attr(self):
         """Test extraction from aiohttp ClientResponseError status."""
@@ -141,7 +147,7 @@ class TestStatusCodeExtraction:
                 status=504,
                 message="Gateway Timeout",
             )
-            assert _extract_status_code(exc) == 504
+            assert extract_status_code(exc) == 504
         except ImportError:
             pytest.skip("aiohttp not available")
 
@@ -152,25 +158,25 @@ class TestStatusCodeExtraction:
             "Error": {"Code": "ServiceUnavailable"},
             "ResponseMetadata": {"HTTPStatusCode": 503},
         }
-        assert _extract_status_code(exc) == 503
+        assert extract_status_code(exc) == 503
 
     def test_extract_status_code_returns_none_when_missing(self):
         """Test that None is returned when no status code is available."""
         exc = Exception("Generic error")
-        assert _extract_status_code(exc) is None
+        assert extract_status_code(exc) is None
 
     def test_extract_status_code_ignores_string_status(self):
         """Google-style string .status must not be treated as an HTTP code."""
         exc = Exception("Quota exceeded")
         exc.status = "RESOURCE_EXHAUSTED"
         exc.code = 429
-        assert _extract_status_code(exc) == 429
+        assert extract_status_code(exc) == 429
 
     def test_extract_status_code_string_status_alone_returns_none(self):
         """String-only .status is ignored so classify does not TypeError."""
         exc = Exception("Quota exceeded")
         exc.status = "RESOURCE_EXHAUSTED"
-        assert _extract_status_code(exc) is None
+        assert extract_status_code(exc) is None
 
 
 class TestExceptionWithStatusCode:
@@ -508,6 +514,23 @@ class TestOpenAIErrors:
             assert result == MessageErrorType.TRANSIENT
         except ImportError:
             pytest.skip("OpenAI not available")
+
+    def test_openai_empty_balance_is_terminal_although_it_is_a_429(self) -> None:
+        """A 429 that says the account is out of credit fails the same way on every redelivery."""
+        import httpx
+        import openai
+
+        from app.exceptions.indexing_exceptions import EmbeddingError
+
+        exc = openai.RateLimitError(
+            "Error code: 429",
+            response=httpx.Response(429, request=httpx.Request("POST", "http://x/v1/embeddings")),
+            body={"error": {"message": "no credit", "type": "insufficient_quota", "code": "insufficient_quota"}},
+        )
+        assert MessageErrorClassifier.classify_by_exception(exc) == MessageErrorType.TERMINAL
+        wrapped = EmbeddingError("Dense embedding failed")
+        wrapped.__cause__ = exc
+        assert MessageErrorClassifier.classify_by_exception(wrapped) == MessageErrorType.TERMINAL
 
     def test_openai_auth_error(self):
         """Test that OpenAI auth errors are terminal."""
@@ -1243,3 +1266,310 @@ def test_a_final_error_raised_from_a_connection_error_is_terminal() -> None:
             raise Final("stop") from cause
     except Final as exc:
         assert MessageErrorClassifier.classify_by_exception(exc) == MessageErrorType.TERMINAL
+
+
+class TestARecordsSchemaRefusalIsTransient:
+    """A records write refused by a schema narrower than ours aborts its transaction, nothing is kept, and the next delivery
+    finds the schema wide: the consumer must retry it, not mark the record FAILED on its first delivery. The store's own answer
+    is a 400, which alone reads as terminal."""
+
+    @staticmethod
+    def _refusal(shape: str) -> Exception:
+        from app.exceptions.graph_db_exceptions import RecordSchemaNarrowError
+        from app.services.graph_db.arango.arango_http_client import ArangoQueryError
+
+        body = '{"error":true,"errorNum":1620,"errorMessage":"Document does not match the record schema."}'
+        causes = {
+            "aql": ArangoQueryError("Query failed", 400, body),
+            "document patch": Exception(f"Failed to update document (status=400): {body}"),
+            "batch insert": Exception("Batch insert failed with 1 error(s): Item 0: [1620] Document does not match the record schema."),
+        }
+        try:
+            raise RecordSchemaNarrowError("the records schema refused a write in transaction 1; it was aborted") from causes[shape]
+        except RecordSchemaNarrowError as error:
+            return error
+
+    @pytest.mark.parametrize("shape", ["aql", "document patch", "batch insert"])
+    def test_it_is_transient_whatever_the_store_answered(self, shape: str) -> None:
+        assert MessageErrorClassifier.classify_by_exception(self._refusal(shape)) == MessageErrorType.TRANSIENT
+
+    def test_it_is_transient_when_wrapped_by_a_stage(self) -> None:
+        from app.exceptions.indexing_exceptions import IndexingError
+
+        outer = IndexingError("write failed")
+        outer.__cause__ = self._refusal("aql")
+        assert MessageErrorClassifier.classify_by_exception(outer) == MessageErrorType.TRANSIENT
+
+    def test_the_stores_bare_400_is_still_terminal(self) -> None:
+        """The control: without the exception type in the chain, a 400 stays terminal (a data refusal is permanent)."""
+        from app.services.graph_db.arango.arango_http_client import ArangoQueryError
+
+        bare = ArangoQueryError("Query failed", 400, '{"errorNum":1620}')
+        assert MessageErrorClassifier.classify_by_exception(bare) == MessageErrorType.TERMINAL
+
+
+class TestWorkerDeathRetryIsReadFromExplicitCausesOnly:
+    @staticmethod
+    def _wrap(inner: BaseException) -> DocumentProcessingError:
+        try:
+            raise DocumentProcessingError("Failed to process document") from inner
+        except DocumentProcessingError as wrapped:
+            return wrapped
+
+    def test_a_retried_death_that_caused_the_failure_is_transient(self) -> None:
+        from app.modules.parsers.parse_pool import ParseWorkerError
+
+        killed = ParseWorkerError("killed", "crashed", retrying=True)
+        assert MessageErrorClassifier.classify_by_exception(self._wrap(killed)) == MessageErrorType.TRANSIENT
+
+    def test_a_terminal_error_raised_while_a_death_was_handled_stays_terminal(self) -> None:
+        from app.modules.parsers.parse_pool import ParseWorkerError
+        from app.services.parsing.interface import ParseError, ParseErrorCode
+
+        try:
+            try:
+                raise ParseWorkerError("killed", "crashed", retrying=True)
+            except ParseError:
+                raise ParseError(ParseErrorCode.PARSE_FAILED, "OCR found no text")  # noqa: B904
+        except ParseError as later:
+            wrapped = self._wrap(later)
+
+        assert MessageErrorClassifier.classify_by_exception(wrapped) == MessageErrorType.TERMINAL
+
+    def test_a_second_death_raised_while_the_first_was_handled_stays_terminal(self) -> None:
+        from app.modules.parsers.parse_pool import ParseWorkerError
+        from app.services.parsing.interface import ParseError
+
+        try:
+            try:
+                raise ParseWorkerError("killed", "crashed", retrying=True)
+            except ParseError:
+                raise ParseWorkerError("too large", "crashed")  # noqa: B904
+        except ParseError as later:
+            wrapped = self._wrap(later)
+
+        assert MessageErrorClassifier.classify_by_exception(wrapped) == MessageErrorType.TERMINAL
+
+
+def test_a_body_larger_than_the_whole_spool_budget_is_terminal() -> None:
+    """A retry would download the same body to the same refusal; the room for it never comes."""
+    from app.utils.spool import SpoolBodyTooLarge
+
+    assert MessageErrorClassifier.classify_by_exception(
+        SpoolBodyTooLarge("the body is larger than the spool budget")
+    ) == MessageErrorType.TERMINAL
+
+
+class TestAModelOutageUnderTheProcessorCatchAllIsTransient:
+    """Rule 0c4: the processor wraps errors it never inspected in a plain DocumentProcessingError, which says only where
+    the error was caught. A model provider that could not serve (LLMUnavailableError) under it is retried; a verdict
+    raised from the outage, and every other cause, keeps the wrapper's TERMINAL."""
+
+    @staticmethod
+    def _wrap(inner: BaseException) -> DocumentProcessingError:
+        return raised_from(DocumentProcessingError("Failed to process document"), inner)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [{}, {"sent": False}, {"chargeable": True, "charged": 1}],
+        ids=["timed_out", "circuit_open_nothing_sent", "chargeable"],
+    )
+    def test_a_provider_outage_is_transient(self, kwargs: dict) -> None:
+        """Every way the gateway reports an outage, including its open circuit (gateway.py, sent=False)."""
+        from app.services.llm_gateway.gateway import ProviderUnavailableError
+
+        outage = ProviderUnavailableError("p could not serve the call", provider="p", **kwargs)
+        assert MessageErrorClassifier.classify_by_exception(self._wrap(outage)) == MessageErrorType.TRANSIENT
+
+    def test_a_content_error_stays_terminal_when_the_outage_type_cannot_be_imported(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Rule 0c4's lazy import failing falls through to the content-error rule, not to the TRANSIENT fallback."""
+        import sys
+
+        monkeypatch.setitem(sys.modules, "app.utils.llm", None)  # makes the import raise ImportError
+        wrapped = self._wrap(ValueError("not a PDF"))
+        assert MessageErrorClassifier.classify_by_exception(wrapped) == MessageErrorType.TERMINAL
+
+    def test_a_rate_limit_that_could_not_be_handed_back_is_transient(self) -> None:
+        """record.py: it "stays an ordinary failure, counted by its attempts", not a verdict on the first one."""
+        from app.services.llm_gateway.gateway import RateLimited
+
+        limited = RateLimited("model busy", provider="p", retry_after=600.0)
+        assert MessageErrorClassifier.classify_by_exception(self._wrap(limited)) == MessageErrorType.TRANSIENT
+
+    def test_the_base_outage_type_is_transient(self) -> None:
+        """vlm_ocr_strategy wraps "Failed to get multimodal LLM" over require_placement's LLMUnavailableError."""
+        from app.utils.llm import PLACEMENT_UNREADABLE, LLMUnavailableError
+
+        unreadable = raised_from(
+            DocumentProcessingError("Failed to get multimodal LLM"), LLMUnavailableError(PLACEMENT_UNREADABLE)
+        )
+        assert MessageErrorClassifier.classify_by_exception(unreadable) == MessageErrorType.TRANSIENT
+
+    def test_a_verdict_raised_from_the_outage_stays_terminal(self) -> None:
+        """ProviderRateLimitedTooLongError (a subclass) is record.py's deliberate end after the wall-time limit."""
+        from app.exceptions.indexing_exceptions import ProviderRateLimitedTooLongError
+        from app.services.llm_gateway.gateway import RateLimited
+
+        wrapped = self._wrap(RateLimited("model busy", provider="p", retry_after=600.0))
+        for cause in (wrapped, wrapped.__cause__):
+            too_long = raised_from(ProviderRateLimitedTooLongError("rate limited for over 6 hours"), cause)
+            assert MessageErrorClassifier.classify_by_exception(too_long) == MessageErrorType.TERMINAL
+
+    def test_out_of_credit_behind_a_provider_outage_stays_terminal(self) -> None:
+        """A chat model's empty balance reaches here as the gateway's outage: rule 0c3 runs first."""
+        import httpx
+        import openai
+
+        from app.services.llm_gateway.gateway import ProviderUnavailableError
+
+        empty = openai.RateLimitError(
+            "Error code: 429",
+            response=httpx.Response(429, request=httpx.Request("POST", "http://x/v1/chat/completions")),
+            body={"error": {"message": "no credit", "type": "insufficient_quota", "code": "insufficient_quota"}},
+        )
+        outage = raised_from(ProviderUnavailableError("p could not serve the call", provider="p"), empty)
+        assert MessageErrorClassifier.classify_by_exception(self._wrap(outage)) == MessageErrorType.TERMINAL
+
+    def test_a_deliberate_stop_under_an_outage_stays_terminal(self) -> None:
+        from app.exceptions.non_retryable import NonRetryableError
+        from app.services.llm_gateway.gateway import ProviderUnavailableError
+
+        outage = raised_from(ProviderUnavailableError("p could not serve", provider="p"), NonRetryableError("no"))
+        assert MessageErrorClassifier.classify_by_exception(self._wrap(outage)) == MessageErrorType.TERMINAL
+
+    def test_a_content_error_raised_while_handling_an_outage_stays_terminal(self) -> None:
+        """A fallback that read the file after the model failed and found it unreadable: its own verdict (context only)."""
+        from app.services.llm_gateway.gateway import ProviderUnavailableError
+
+        try:
+            try:
+                raise ProviderUnavailableError("p could not serve the call", provider="p")
+            except ProviderUnavailableError:
+                raise DocumentProcessingError("the fallback parser could not read the file")  # noqa: B904
+        except DocumentProcessingError as later:
+            assert MessageErrorClassifier.classify_by_exception(later) == MessageErrorType.TERMINAL
+
+    def test_a_bare_timeout_under_the_wrapper_stays_terminal(self) -> None:
+        """The shape of LibreOffice's "conversion timed out" verdict: only a model outage's own type says retry."""
+        assert MessageErrorClassifier.classify_by_exception(self._wrap(TimeoutError())) == MessageErrorType.TERMINAL
+
+
+def _store_outages() -> list:
+    """One outage of each of PipesHub's own stores, built by the code that raises it where that is cheap."""
+    from neo4j.exceptions import (
+        ConnectionAcquisitionTimeoutError,
+        ServiceUnavailable,
+        SessionExpired,
+    )
+
+    from app.core.db.errors import CommitOutcomeUnknown, PoolTimeout, TooManyConnections
+    from app.core.db.pool import connect_failure
+    from app.exceptions.graph_db_exceptions import (
+        GraphUnavailableError,
+        Neo4jUnavailableError,
+    )
+    from app.modules.transformers.blob_storage import (
+        StorageLookupUnavailableError,
+        _storage_status_error,
+    )
+
+    return [
+        pytest.param(StorageLookupUnavailableError("Storage answered 503 for document d-1"), id="storage_lookup"),
+        pytest.param(_storage_status_error(503, "Failed to upload record"), id="storage_503"),
+        pytest.param(_storage_status_error(502, "Failed to upload record"), id="storage_502"),
+        pytest.param(raised_from(Neo4jUnavailableError("Neo4j reconnection failed"), ServiceUnavailable("x")), id="neo4j_down"),
+        pytest.param(ServiceUnavailable("Unable to retrieve routing information"), id="neo4j_service_unavailable"),
+        pytest.param(SessionExpired("connection lost"), id="neo4j_session_expired"),
+        pytest.param(ConnectionAcquisitionTimeoutError("pool exhausted"), id="neo4j_pool_exhausted"),
+        pytest.param(GraphUnavailableError("Could not read records/r-1: ArangoDB answered 503"), id="arango_503"),
+        pytest.param(connect_failure(ConnectionRefusedError(111, "Connection refused")), id="postgres_cannot_connect"),
+        pytest.param(TooManyConnections(), id="postgres_too_many_connections"),
+        pytest.param(PoolTimeout("no pooled connection became free in time"), id="postgres_pool_timeout"),
+        pytest.param(CommitOutcomeUnknown("connection lost after COMMIT was sent"), id="postgres_commit_unknown"),
+    ]
+
+
+def _verdicts_that_stay() -> list:
+    from neo4j.exceptions import Neo4jError, ResultConsumedError, ServiceUnavailable
+
+    from app.core.db.errors import DbTimeout
+    from app.exceptions.graph_db_exceptions import (
+        GraphMemoryLimitError,
+        GraphQueryError,
+    )
+    from app.exceptions.indexing_exceptions import ProviderRateLimitedTooLongError
+    from app.modules.parsers.parse_pool import ParseWorkerError
+    from app.modules.transformers.blob_storage import (
+        StorageLookupUnavailableError,
+        _storage_status_error,
+    )
+
+    memory_pool = "Neo.TransientError.General.MemoryPoolOutOfMemoryError"  # transient by name, refused the same way again
+    return [
+        pytest.param(ParseWorkerError("worker died", "crashed"), id="worker_death"),
+        pytest.param(Neo4jError._hydrate_neo4j(code=memory_pool, message="m"), id="neo4j_transient_raw"),
+        pytest.param(ResultConsumedError(object(), "the result was consumed"), id="neo4j_result_consumed"),
+        pytest.param(_storage_status_error(500, "Failed to upload record"), id="storage_500"),
+        pytest.param(BrokenPipeError(), id="broken_pipe"),
+        pytest.param(GraphMemoryLimitError("too large", operation="bulk", size=10), id="graph_memory_limit"),
+        pytest.param(GraphQueryError("Could not read records/r-1: ArangoDB answered 404"), id="graph_query_error"),
+        pytest.param(RuntimeError("event loop is closed"), id="runtime_error"),
+        pytest.param(DbTimeout("canceling statement due to statement timeout"), id="postgres_statement_timeout"),
+        pytest.param(raised_from(ValueError("unreadable page"), StorageLookupUnavailableError("x")), id="outage_below_content"),
+        pytest.param(raised_from(ProviderRateLimitedTooLongError("gave up"), ServiceUnavailable("x")), id="verdict_over_outage"),
+    ]
+
+
+class TestAStoreOutageUnderTheProcessorCatchAllIsTransient:
+    """Rule 0c4 for PipesHub's own stores: blob storage, Neo4j, ArangoDB and PostgreSQL. An outage the processor's
+    catch-all wrapped is retried, as it is unwrapped; a content error, a verdict subclass, or an error that can be about
+    the file keeps the wrapper's TERMINAL."""
+
+    @staticmethod
+    def _wrap(inner: BaseException, message: str = "Failed to process document") -> DocumentProcessingError:
+        return raised_from(DocumentProcessingError(f"{message}: {inner}"), inner)
+
+    @pytest.mark.parametrize("outage", _store_outages())
+    def test_a_store_outage_is_transient(self, outage: BaseException) -> None:
+        assert MessageErrorClassifier.classify_by_exception(outage) == MessageErrorType.TRANSIENT
+        assert MessageErrorClassifier.classify_by_exception(self._wrap(outage)) == MessageErrorType.TRANSIENT
+
+    def test_a_record_status_write_that_hit_a_graph_outage_is_transient(self) -> None:
+        from neo4j.exceptions import ServiceUnavailable
+
+        failed = self._wrap(ServiceUnavailable("down"), "Error updating record status")
+        assert MessageErrorClassifier.classify_by_exception(failed) == MessageErrorType.TRANSIENT
+
+    async def test_a_storage_lookup_that_hit_a_graph_outage_is_transient(self) -> None:
+        import logging
+        from unittest.mock import AsyncMock, patch
+
+        from neo4j.exceptions import ServiceUnavailable
+
+        from app.modules.transformers.blob_storage import (
+            BlobStorage,
+            StorageLookupUnavailableError,
+        )
+
+        storage = BlobStorage(logging.getLogger("store-outage"), MagicMock(), graph_provider=MagicMock())
+        with patch.object(storage, "get_document_id_by_virtual_record_id", AsyncMock(side_effect=ServiceUnavailable("x"))):
+            with pytest.raises(StorageLookupUnavailableError) as lookup:
+                await storage.get_actual_content_path("org-1", "vr-1")
+        assert MessageErrorClassifier.classify_by_exception(self._wrap(lookup.value)) == MessageErrorType.TRANSIENT
+
+    @pytest.mark.parametrize("cause", _verdicts_that_stay())
+    def test_a_cause_that_can_be_about_the_file_stays_terminal(self, cause: BaseException) -> None:
+        assert MessageErrorClassifier.classify_by_exception(self._wrap(cause)) == MessageErrorType.TERMINAL
+
+    def test_an_outage_only_as_context_stays_terminal(self) -> None:
+        from neo4j.exceptions import ServiceUnavailable
+
+        try:
+            try:
+                raise ServiceUnavailable("down")
+            except ServiceUnavailable:
+                raise DocumentProcessingError("the fallback parser could not read the file")  # noqa: B904
+        except DocumentProcessingError as later:
+            assert MessageErrorClassifier.classify_by_exception(later) == MessageErrorType.TERMINAL

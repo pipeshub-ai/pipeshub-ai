@@ -15,6 +15,10 @@ import {
   type OAuthTokenRepository,
 } from '../../src/libs/repositories/oauth-token';
 import type { IdentityLookup } from '../../src/libs/repositories/identity-lookup';
+import { NO_APP_CREATOR, OAuthGrantType, setOAuthAppRepository } from '../../src/libs/repositories/oauth-app';
+import { FirstPartyDeviceAppService } from '../../src/modules/oauth_provider/services/oauth.first_party_device.service';
+import { AgentMcpScopes } from '../../src/modules/oauth_provider/config/scopes.config';
+import { createMockLogger } from '../helpers/mock-logger';
 import { describeOAuthAppContract } from './contract/oauth-app.contract';
 import { describeOAuthTokenContract } from './contract/oauth-token.contract';
 import {
@@ -83,6 +87,7 @@ const APP_OPTIONAL: Array<[string, string]> = [
   ['privacy_policy_url', 'privacyPolicyUrl'],
   ['terms_of_service_url', 'termsOfServiceUrl'],
   ['deleted_by', 'deletedBy'],
+  ['owner_format', 'ownerFormat'],
 ];
 const ACCESS_ALWAYS = [
   '_id',
@@ -136,8 +141,14 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       findOwned: 0,
       listOwned: 0,
       updateOwned: 0,
-      listClientIdsCreatedBy: 0,
-      softDeleteCreatedBy: 0,
+      findInOrg: 0,
+      listInOrg: 0,
+      listClientIdsActingAsCreator: 0,
+      softDeleteActingAsCreator: 0,
+      transferCreatedBy: 0,
+      listClientSecrets: 0,
+      replaceClientSecret: 0,
+      disownInstanceApps: 0,
     });
     // the ledger learns hex ids only; a client id is not one, so these calls run in the org that holds the client
     const BY_CLIENT = new Set([
@@ -191,6 +202,88 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
                 [id, at],
               ) },
           ),
+        clearOwnerFormat: (id) =>
+          stack.admin(async (c) => {
+            await c.query('UPDATE oauth.apps SET owner_format = NULL WHERE id = $1', [id]);
+          }),
+      });
+    });
+
+    describe('OAuthAppRepository on PostgreSQL only', () => {
+      it('takes the borrowed creator off the first-party device app too', async () => {
+        const org = newId();
+        const device = await appRepo.create({
+          clientId: 'pipeshub-agent',
+          clientSecretEncrypted: 'enc',
+          name: 'PipesHub agent',
+          orgId: org,
+          createdBy: newId(),
+          redirectUris: [],
+          allowedGrantTypes: [OAuthGrantType.DEVICE_CODE, OAuthGrantType.REFRESH_TOKEN],
+          allowedScopes: ['org:read'],
+          isConfidential: false,
+        });
+        await stack.admin(async (c) => {
+          await c.query('UPDATE oauth.apps SET owner_format = NULL WHERE org_id = $1 AND id = $2', [org, device._id]);
+        });
+        expect(await appRepo.disownInstanceApps(org, org)).to.equal(1);
+        const stored = await stack.admin(async (c) =>
+          (await c.query('SELECT created_by FROM oauth.apps WHERE org_id = $1 AND id = $2', [org, device._id])).rows[0]);
+        expect(stored?.created_by).to.equal(NO_APP_CREATOR);
+      });
+
+      // A row's org is part of its key and its row policy: it cannot be moved to another org here.
+      it('refuses to move instance apps to another organisation, and changes nothing', async () => {
+        const org = newId();
+        const app = await appRepo.create({
+          clientId: `cid-${newId()}`,
+          clientSecretEncrypted: 'enc',
+          name: 'App',
+          orgId: org,
+          createdBy: newId(),
+          redirectUris: ['https://a.example/cb'],
+          allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE],
+          allowedScopes: ['org:read'],
+          isConfidential: false,
+          isDynamic: true,
+        });
+        await stack.admin(async (c) => {
+          await c.query('UPDATE oauth.apps SET owner_format = NULL WHERE org_id = $1 AND id = $2', [org, app._id]);
+        });
+        const error = await appRepo.disownInstanceApps(org, newId()).catch((e: unknown) => e);
+        expect((error as Error).message).to.match(/not supported on PostgreSQL/);
+        expect((await appRepo.findByClientId(app.clientId))?.createdBy).to.equal(app.createdBy);
+      });
+    });
+
+    describe('the first-party device app', () => {
+      // Discovery and device login reach any server of the install at once: the first requests race, and every server
+      // must hand out the same client_id afterwards.
+      it('concurrent first requests on two servers store one app, and every later request gets its client_id', async () => {
+        const org = newId();
+        const server = () =>
+          new FirstPartyDeviceAppService(
+            createMockLogger() as never,
+            { encrypt: () => 'enc' } as never,
+            { getAllowedScopeNamesForRole: () => [...AgentMcpScopes, 'offline_access'] } as never,
+            { mcpScopes: [] } as never,
+            async () => org,
+          );
+        process.env.DOC_STORE = 'postgres';
+        setOAuthAppRepository(rawApps);
+        try {
+          expect(await Promise.all([server().getOrCreate(), server().getOrCreate()])).to.deep.equal([
+            'pipeshub-agent',
+            'pipeshub-agent',
+          ]);
+          expect(await server().getOrCreate()).to.equal('pipeshub-agent');
+          const rows = await stack.admin(async (c) =>
+            (await c.query("SELECT org_id, created_by FROM oauth.apps WHERE client_id = 'pipeshub-agent' AND org_id = $1", [org])).rows);
+          expect(rows).to.deep.equal([{ org_id: org, created_by: NO_APP_CREATOR }]);
+        } finally {
+          setOAuthAppRepository();
+          delete process.env.DOC_STORE;
+        }
       });
     });
 
@@ -258,6 +351,23 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       };
       const approve = (id: string, userId: string) =>
         inOrg(orgId, () => raw.decideDevice(id, { status: OAuthDeviceCodeStatus.APPROVED, userId, orgId }), userId);
+
+      it('runs a device poll as the org that holds the device code, and as none for another code or client', async () => {
+        const lookup: IdentityLookup = scoped(new PgIdentityLookup(), ledger);
+        ledger.learn({ orgId });
+        const code = `dc-${newId()}`;
+        await tokens.createDevice({
+          deviceCodeHash: createHash('sha256').update(code).digest('hex'),
+          userCode: newId().slice(-12).toUpperCase(),
+          clientId: 'c',
+          scopes: ['a'],
+          interval: 5,
+          expiresAt: new Date(Date.now() + 600_000),
+        });
+        expect(await lookup.resolveDeviceOrg(code, 'c')).to.equal(orgId);
+        expect(await lookup.resolveDeviceOrg(code, 'other-client')).to.equal(null);
+        expect(await lookup.resolveDeviceOrg(`dc-${newId()}`, 'c')).to.equal(null);
+      });
 
       it('approves a pending request, lets the same person confirm again, and refuses anyone after that or after a denial', async () => {
         const first = await device();

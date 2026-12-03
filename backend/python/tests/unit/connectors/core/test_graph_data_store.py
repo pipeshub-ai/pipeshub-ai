@@ -6,7 +6,7 @@ import logging
 import random
 from collections.abc import Callable
 from typing import Never
-from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
+from unittest.mock import AsyncMock, MagicMock, call, create_autospec, patch
 
 import pytest
 
@@ -23,6 +23,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
 )
 from app.models.entities import Person
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.errors import UniqueConstraintViolation
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 
@@ -46,6 +47,7 @@ def mock_graph_provider():
     # Make all methods async
     provider.begin_transaction = AsyncMock(return_value="txn-123")
     provider.commit_transaction = AsyncMock()
+    provider.lock_external_app_memberships = AsyncMock()
     provider.rollback_transaction = AsyncMock()
     provider.get_document = AsyncMock(return_value=None)
     provider.get_record_by_external_id = AsyncMock(return_value=None)
@@ -464,17 +466,47 @@ class TestGraphTransactionStore:
 
     @pytest.mark.asyncio
     async def test_get_user_by_email(self, tx_store, mock_graph_provider) -> None:
-        result = await tx_store.get_user_by_email("test@example.com")
+        result = await tx_store.get_user_by_email("test@example.com", org_id="org-1")
         assert result is None
         mock_graph_provider.get_user_by_email.assert_awaited_once_with(
-            "test@example.com", transaction="txn-123", raise_on_error=False
+            "test@example.com", transaction="txn-123", raise_on_error=False, org_id="org-1"
         )
+        await tx_store.get_user_by_email("other@example.com", raise_on_error=True, org_id="org-1")
+        assert mock_graph_provider.get_user_by_email.await_args == call(
+            "other@example.com", transaction="txn-123", raise_on_error=True, org_id="org-1"
+        )
+        with pytest.raises(TypeError):      # no unscoped read: an address is unique only within an org
+            await tx_store.get_user_by_email("test@example.com")  # type: ignore[call-arg]
+
+    @pytest.mark.asyncio
+    async def test_get_users_by_emails_asks_once_and_remembers_the_members(self, tx_store, mock_graph_provider) -> None:
+        ann = MagicMock(id="u1")
+        mock_graph_provider.get_users_by_emails = AsyncMock(return_value={"ann@x.io": ann})
+        assert await tx_store.get_users_by_emails(["Ann@x.io", "bob@x.io"], org_id="org-1") == {"ann@x.io": ann}
+        assert await tx_store.get_users_by_emails(["ann@x.io", "bob@x.io", "cat@x.io"], org_id="org-1") == {"ann@x.io": ann}
+        assert mock_graph_provider.get_users_by_emails.await_args_list == [
+            call(["ann@x.io", "bob@x.io"], transaction="txn-123", raise_on_error=False, org_id="org-1"),
+            call(["bob@x.io", "cat@x.io"], transaction="txn-123", raise_on_error=False, org_id="org-1"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_get_user_by_email_in_an_org_is_scoped_and_memoised_per_org(
+        self, tx_store, mock_graph_provider
+    ) -> None:
+        mock_graph_provider.get_user_by_email = AsyncMock(return_value=MagicMock(id="u1"))
+        await tx_store.get_user_by_email("test@example.com", org_id="org-1")
+        await tx_store.get_user_by_email("test@example.com", org_id="org-1")
+        await tx_store.get_user_by_email("test@example.com", org_id="org-2")
+
+        assert mock_graph_provider.get_user_by_email.await_args_list == [
+            call("test@example.com", transaction="txn-123", raise_on_error=False, org_id="org-1"),
+            call("test@example.com", transaction="txn-123", raise_on_error=False, org_id="org-2"),
+        ]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("method", "args"),
         [
-            ("get_user_by_email", ("test@example.com",)),
             ("get_person_by_email", ("test@example.com", "org-1")),
             ("upsert_person_by_email", (Person(email="test@example.com", org_id="org-1"),)),
         ],
@@ -794,8 +826,8 @@ class TestGraphTransactionStore:
 
     @pytest.mark.asyncio
     async def test_batch_upsert_app_users(self, tx_store, mock_graph_provider) -> None:
-        await tx_store.batch_upsert_app_users([])
-        mock_graph_provider.batch_upsert_app_users.assert_awaited_once_with([], transaction="txn-123")
+        await tx_store.batch_upsert_app_users([], "org-1")
+        mock_graph_provider.batch_upsert_app_users.assert_awaited_once_with([], transaction="txn-123", org_id="org-1")
 
     @pytest.mark.asyncio
     async def test_get_first_user_with_permission_to_node(self, tx_store, mock_graph_provider) -> None:
@@ -898,6 +930,13 @@ class TestGraphTransactionStore:
         mock_graph_provider.get_all_orgs.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_get_all_orgs_passes_raise_on_error(self, tx_store, mock_graph_provider) -> None:
+        await tx_store.get_all_orgs(is_external=True, raise_on_error=True)
+        mock_graph_provider.get_all_orgs.assert_awaited_once_with(
+            active=True, is_external=True, transaction="txn-123", raise_on_error=True
+        )
+
+    @pytest.mark.asyncio
     async def test_create_user_groups(self, tx_store, mock_graph_provider) -> None:
         group = MagicMock()
         group.to_arango_base_user_group.return_value = {"_key": "g1"}
@@ -969,7 +1008,14 @@ class TestGraphTransactionStore:
     async def test_get_edges_from_node(self, tx_store, mock_graph_provider) -> None:
         await tx_store.get_edges_from_node("node1", "edge_coll")
         mock_graph_provider.get_edges_from_node.assert_awaited_once_with(
-            "node1", "edge_coll", transaction="txn-123"
+            "node1", "edge_coll", transaction="txn-123", raise_on_error=False
+        )
+
+    @pytest.mark.asyncio
+    async def test_get_edges_from_node_passes_raise_on_error(self, tx_store, mock_graph_provider) -> None:
+        await tx_store.get_edges_from_node("node1", "edge_coll", raise_on_error=True)
+        mock_graph_provider.get_edges_from_node.assert_awaited_once_with(
+            "node1", "edge_coll", transaction="txn-123", raise_on_error=True
         )
 
     @pytest.mark.asyncio
@@ -1021,8 +1067,13 @@ class TestGraphTransactionStore:
     async def test_get_nodes_by_field_in(self, tx_store, mock_graph_provider) -> None:
         await tx_store.get_nodes_by_field_in("records", "status", ["active"], return_fields=["_key"])
         mock_graph_provider.get_nodes_by_field_in.assert_awaited_once_with(
-            "records", "status", ["active"], ["_key"], transaction="txn-123"
+            "records", "status", ["active"], ["_key"], transaction="txn-123", raise_on_error=False
         )
+
+    @pytest.mark.asyncio
+    async def test_get_nodes_by_field_in_forwards_raise_on_error(self, tx_store, mock_graph_provider) -> None:
+        await tx_store.get_nodes_by_field_in("records", "status", ["active"], raise_on_error=True)
+        assert mock_graph_provider.get_nodes_by_field_in.await_args.kwargs["raise_on_error"] is True
 
     @pytest.mark.asyncio
     async def test_remove_nodes_by_field(self, tx_store, mock_graph_provider) -> None:
@@ -1135,7 +1186,7 @@ class TestGraphTransactionStoreRecordGroupPermissions:
 
     @pytest.mark.asyncio
     async def test_empty_permissions_returns_early(self, tx_store, mock_graph_provider) -> None:
-        await tx_store.batch_upsert_record_group_permissions("grp1", [], "conn1")
+        await tx_store.batch_upsert_record_group_permissions("grp1", [], "conn1", "org-1")
         mock_graph_provider.batch_create_edges.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1145,7 +1196,7 @@ class TestGraphTransactionStoreRecordGroupPermissions:
         perm.email = "missing@example.com"
         mock_graph_provider.get_user_by_email.return_value = None
 
-        await tx_store.batch_upsert_record_group_permissions("grp1", [perm], "conn1")
+        await tx_store.batch_upsert_record_group_permissions("grp1", [perm], "conn1", "org-1")
         mock_graph_provider.batch_create_edges.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1158,7 +1209,7 @@ class TestGraphTransactionStoreRecordGroupPermissions:
         perm.email = "user@example.com"
         perm.to_arango_permission = MagicMock(return_value={"edge": "data"})
 
-        await tx_store.batch_upsert_record_group_permissions("grp1", [perm], "conn1")
+        await tx_store.batch_upsert_record_group_permissions("grp1", [perm], "conn1", "org-1")
         mock_graph_provider.batch_create_edges.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -1168,7 +1219,7 @@ class TestGraphTransactionStoreRecordGroupPermissions:
         perm.external_id = "missing_group"
         mock_graph_provider.get_user_group_by_external_id.return_value = None
 
-        await tx_store.batch_upsert_record_group_permissions("grp1", [perm], "conn1")
+        await tx_store.batch_upsert_record_group_permissions("grp1", [perm], "conn1", "org-1")
         mock_graph_provider.batch_create_edges.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1181,7 +1232,7 @@ class TestGraphTransactionStoreRecordGroupPermissions:
         perm.external_id = "ext_group_1"
         perm.to_arango_permission = MagicMock(return_value={"edge": "data"})
 
-        await tx_store.batch_upsert_record_group_permissions("grp1", [perm], "conn1")
+        await tx_store.batch_upsert_record_group_permissions("grp1", [perm], "conn1", "org-1")
         mock_graph_provider.batch_create_edges.assert_awaited_once()
 
 
@@ -1742,6 +1793,49 @@ class TestTransactionRollsBackOnCancellation:
             await task
 
         mock_graph_provider.rollback_transaction.assert_awaited_once()
+
+
+class TestAUniqueConstraintHitIsNoError:
+    """The transaction rolls back as ever, and whoever opened it decides what the hit means."""
+
+    @staticmethod
+    def _store() -> tuple[GraphDataStore, MagicMock, MagicMock]:
+        provider = MagicMock()
+        provider.begin_transaction = AsyncMock(return_value="txn-1")
+        provider.commit_transaction = AsyncMock()
+        provider.rollback_transaction = AsyncMock()
+        provider.is_write_conflict = MagicMock(return_value=False)
+        provider.is_transient_error = MagicMock(return_value=False)
+        logger = MagicMock()
+        return GraphDataStore(logger, provider), provider, logger
+
+    @pytest.mark.asyncio
+    async def test_it_rolls_back_and_logs_no_error(self) -> None:
+        store, provider, logger = self._store()
+
+        async def taken(tx_store) -> None:
+            raise UniqueConstraintViolation("already exists with label `AgentInstances`: 'taken-handle'")
+
+        with pytest.raises(UniqueConstraintViolation):
+            await store.execute_in_transaction(taken)
+
+        provider.rollback_transaction.assert_awaited_once()
+        provider.commit_transaction.assert_not_awaited()
+        logger.error.assert_not_called()
+        assert "taken-handle" not in str(logger.mock_calls)
+
+    @pytest.mark.asyncio
+    async def test_any_other_failure_is_still_an_error(self) -> None:
+        store, provider, logger = self._store()
+
+        async def broken(tx_store) -> None:
+            raise RuntimeError("connection reset")
+
+        with pytest.raises(RuntimeError):
+            await store.execute_in_transaction(broken)
+
+        provider.rollback_transaction.assert_awaited_once()
+        logger.error.assert_called_once()
 
 
 class TestExecuteInTransactionRetriesTransientFailures:

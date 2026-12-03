@@ -6,6 +6,7 @@ import { Badge, Box, Button, Callout, Dialog, Flex, IconButton, Separator, Text,
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { isProcessedError } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { McpServersApi } from '../../../workspace/mcp-servers/api';
 import {
   buildMultiEnvAuthPayload,
@@ -14,6 +15,8 @@ import {
   needsMultiEnvAuth,
 } from '../../../workspace/mcp-servers/stdio-env-auth';
 import type { McpMyServerEntry } from '../../../workspace/mcp-servers/types';
+import { McpLogoImage } from '../../../workspace/mcp-servers/components';
+import { useMcpServerLogo } from '../../../workspace/mcp-servers/logo-store';
 import { mcpOAuthFailureMessage, useMcpOAuthPopup } from '../../../workspace/mcp-servers/hooks/use-mcp-oauth-popup';
 import {
   toolsetDialogBackdropStyle,
@@ -23,9 +26,11 @@ import {
   toolsetDialogPrimaryActionsStyle,
 } from './toolset-config-dialog-styles';
 import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
+import { SecretTextField } from '@/app/components/ui/secret-text-field';
 
+/** The server's reason when it wrote one for a reader; never our own code's error text or a stack-trace line. */
 function extractErrorDetail(e: unknown): string | undefined {
-  return isProcessedError(e) ? e.message : e instanceof Error ? e.message : undefined;
+  return (isProcessedError(e) && getUserFacingErrorMessage(e, '')) || undefined;
 }
 
 export interface McpCredentialsDialogProps {
@@ -66,6 +71,7 @@ export function McpCredentialsDialog({
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(instance.isAuthenticated);
+  const logo = useMcpServerLogo(instance._id);
 
   const verifyAuthenticated = useCallback(async (): Promise<boolean> => {
     const found = agentKey
@@ -190,7 +196,7 @@ export function McpCredentialsDialog({
                     flexShrink: 0,
                   }}
                 >
-                  <MaterialIcon name="hub" size={28} color="var(--slate-11)" />
+                  {logo ? <McpLogoImage src={logo} size={28} /> : <MaterialIcon name="hub" size={28} color="var(--slate-11)" />}
                 </Box>
                 <Box style={{ minWidth: 0 }}>
                   <Dialog.Title style={{ marginBottom: 4 }}>{t('agentBuilder.mcpCredentialsTitle')}</Dialog.Title>
@@ -251,9 +257,8 @@ export function McpCredentialsDialog({
                     <Text size="2" weight="medium" mb="2" style={{ color: 'var(--slate-12)', display: 'block' }}>
                       {t('workspace.mcpServers.form.headerValue', { headerName: instance.headerName || 'Authorization' })}
                     </Text>
-                    <TextField.Root
+                    <SecretTextField
                       size="2"
-                      type="password"
                       value={headerValue}
                       onChange={(e) => setHeaderValue(e.target.value)}
                       disabled={busy}
@@ -267,9 +272,9 @@ export function McpCredentialsDialog({
                         {envKey}
                         {!requiredEnv.includes(envKey) ? ' (optional)' : ''}
                       </Text>
-                      <TextField.Root
+                      <SecretTextField
                         size="2"
-                        type={isSecretFieldName(envKey) ? 'password' : 'text'}
+                        masked={isSecretFieldName(envKey)}
                         value={envValues[envKey] ?? ''}
                         onChange={(e) => setEnvValues((prev) => ({ ...prev, [envKey]: e.target.value }))}
                         disabled={busy}
@@ -282,9 +287,8 @@ export function McpCredentialsDialog({
                     <Text size="2" weight="medium" mb="2" style={{ color: 'var(--slate-12)', display: 'block' }}>
                       {t('workspace.mcpServers.form.apiToken')}
                     </Text>
-                    <TextField.Root
+                    <SecretTextField
                       size="2"
-                      type="password"
                       value={apiToken}
                       onChange={(e) => setApiToken(e.target.value)}
                       disabled={busy}

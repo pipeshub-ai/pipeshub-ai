@@ -126,6 +126,30 @@ class TestNormalizeList:
 # _render_flat_text
 # ---------------------------------------------------------------------------
 
+class TestPageInsideBounds:
+    async def test_a_source_still_being_prepared_says_so_through_a_bounded_listing(self) -> None:
+        """A selection search or a partial bound reads its rows a batch at a time and rebuilds the page: a source still being prepared
+        answers an empty first page with no cursor, and the rebuilt page still says it is being prepared, not that nothing matched."""
+        from app.agents.actions.knowledge_graph.ops.listing import _page_inside_bounds
+        from app.connectors.sources.localKB.api.knowledge_hub_models import (
+            KnowledgeHubNodesResponse,
+            PaginationInfo,
+        )
+
+        preparing = KnowledgeHubNodesResponse(success=True, items=[], preparing=True,
+                                              pagination=PaginationInfo(limit=50, totalItems=0, hasNext=False, hasPrev=False))
+
+        async def fetch(_position: object, **_: object) -> KnowledgeHubNodesResponse:
+            return preparing
+
+        async def inside(ids: list[str]) -> set[str]:
+            return set(ids)
+        response, hint = await _page_inside_bounds(fetch, inside, page=1, limit=10)
+
+        assert response.preparing is True and response.items == [] and hint is None
+        assert "still being prepared" in _render_flat_text(response, "budget")
+
+
 class TestRenderFlatText:
     def test_failure_with_error(self) -> None:
         resp = _response(success=False, error="boom")
@@ -142,6 +166,11 @@ class TestRenderFlatText:
     def test_empty_items_with_query(self) -> None:
         resp = _response(items=[])
         assert _render_flat_text(resp, "test") == 'No items found matching "test".'
+
+    def test_a_source_still_being_prepared_says_so_instead_of_no_items(self) -> None:
+        resp = _response(items=[])
+        resp.preparing = True
+        assert "still being prepared" in _render_flat_text(resp, None)
 
     def test_none_items_no_query(self) -> None:
         resp = _response(items=None)
@@ -329,6 +358,36 @@ class TestExecuteListFiles:
             ok, text = await execute_list_files(state)
         assert ok is True
         assert "Doc A" in text
+
+    @pytest.mark.asyncio
+    async def test_in_a_turn_others_read_a_source_it_may_not_name_is_left_out_and_counted(self) -> None:
+        from app.modules.agents.context.named_sources import (
+            NAMED_SOURCES_KEY,
+            NamedSources,
+        )
+
+        scope = KnowledgeScope(app_ids=("app-1",), kb_ids=())
+        record = _item_with_enum("record", "rec-1")
+        record.name = "Doc A"
+        app = _item_with_enum("app", "app-private")
+        app.name = "Dana private notes"
+        mock_service = AsyncMock()
+        mock_service.get_nodes = AsyncMock(return_value=_response(items=[record, app]))
+        state: dict[str, Any] = {
+            "graph_provider": AsyncMock(), "org_id": "org-1", "user_id": "u-1", "logger": MagicMock(),
+            NAMED_SOURCES_KEY: NamedSources(limited=True, unnamed=True),
+        }
+        with (
+            patch("app.agents.actions.knowledge_graph.ops.scope.resolve_scope", new_callable=AsyncMock, return_value=scope),
+            patch("app.agents.actions.knowledge_graph.ops.listing.KnowledgeHubService", return_value=mock_service),
+            patch("app.modules.agents.qna.chat_state.remember_record_ids"),
+            patch("app.utils.chat_helpers.get_record_id_shortener_if_enabled", return_value=None),
+        ):
+            ok, text = await execute_list_files(state)
+        assert ok is True
+        assert "Doc A" in text
+        assert "Dana private notes" not in text and "app-private" not in text
+        assert "1 other source not listed" in text
 
     @pytest.mark.asyncio
     async def test_query_too_short_ignored(self) -> None:

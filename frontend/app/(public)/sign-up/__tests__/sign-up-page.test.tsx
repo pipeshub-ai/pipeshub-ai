@@ -4,6 +4,7 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import { Theme } from '@radix-ui/themes';
 
 import en from '@/lib/i18n/locales/en-US.json';
+import { serverRefusal } from '@/lib/api/__tests__/public-errors';
 
 const push = vi.fn();
 const replace = vi.fn();
@@ -22,6 +23,7 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/config', () => ({
   useAuthStore: (fn: (s: object) => unknown) => fn({ isHydrated: true, setTokens, setUser }),
+  GuestGuard: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
 vi.mock('@/lib/api/org-exists-public', () => ({
@@ -48,9 +50,6 @@ vi.mock('@/lib/store/toast-store', () => ({
   },
 }));
 vi.mock('@/lib/hooks/use-breakpoint', () => ({ useAuthWideLayout: () => false }));
-vi.mock('@/app/components/ui/guest-guard', () => ({
-  GuestGuard: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
 vi.mock('@/app/components/ui/auth-guard', () => ({ LoadingScreen: () => <div>loading</div> }));
 vi.mock('../../components/auth-hero', () => ({ default: () => null }));
 vi.mock('../../components/auth-title-section', () => ({ default: () => null }));
@@ -69,6 +68,7 @@ vi.mock('react-i18next', () => ({
       return typeof cur === 'string' ? cur : key;
     },
   }),
+  initReactI18next: { type: '3rdParty', init: () => undefined },
 }));
 
 import SignUpPage from '../signUpPage';
@@ -152,7 +152,7 @@ describe('SignUpPage', () => {
   });
 
   it('does not try to sign in when creating the org fails', async () => {
-    signUp.mockRejectedValue({ response: { status: 400, data: { message: 'There is already an organization' } } });
+    signUp.mockRejectedValue(serverRefusal(400, { error: { code: 'HTTP_BAD_REQUEST', message: 'There is already an organization' } }));
 
     await signUpThroughTheForm();
 
@@ -161,5 +161,32 @@ describe('SignUpPage', () => {
     expect(signInWithPassword).not.toHaveBeenCalled();
     expect(push).not.toHaveBeenCalled();
     expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("shows the server's reason when creating the org fails with a 5xx", async () => {
+    signUp.mockRejectedValue(
+      serverRefusal(500, { error: { code: 'HTTP_INTERNAL_SERVER_ERROR', message: 'The database is starting up. Try again in a minute.' } }),
+    );
+
+    await signUpThroughTheForm();
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith('The database is starting up. Try again in a minute.'));
+  });
+
+  it("never shows axios's text when the server sent no reason", async () => {
+    signUp.mockRejectedValue(serverRefusal(502));
+
+    await signUpThroughTheForm();
+
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    expect(String(toastError.mock.calls[0][0])).not.toMatch(/status code/);
+  });
+
+  it('marks the email when the server answers 409, whatever its words', async () => {
+    signUp.mockRejectedValue(serverRefusal(409, { error: { code: 'HTTP_CONFLICT', message: 'Duplicate key.' } }));
+
+    await signUpThroughTheForm();
+
+    expect(await screen.findByText(en.auth.signUp.errors.emailAlreadyExists)).toBeTruthy();
   });
 });

@@ -6,7 +6,7 @@ import {
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
-import { isValidId } from '../../../libs/repositories/ids';
+import { idOf, isValidId } from '../../../libs/repositories/ids';
 import { getProjectRepository } from '../../../libs/repositories/project';
 import { Logger } from '../../../libs/services/logger.service';
 import { AppConfig } from '../../tokens_manager/config/config';
@@ -14,6 +14,7 @@ import { ProjectDto } from '../../projects/types/project.interfaces';
 import { ProjectService } from '../../projects/services/project.service';
 import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
 import { ProjectsFeature } from '../../projects/utils/projects-feature';
+import { markScopeDenied } from '../../../libs/middlewares/agent-call-recorder';
 
 const logger = Logger.getInstance({ service: 'ProjectContext' });
 
@@ -32,6 +33,8 @@ export interface ProjectCaller {
   resolveTeamIds: () => Promise<string[]>;
   /** The scopes of an OAuth token or PAT; undefined for a session token, which is not scope-limited. */
   oauthScopes?: string[];
+  /** Called when the call is refused for a missing scope, so the call's audit row says so. */
+  onScopeDenied?: () => void;
 }
 
 type TokenFields = { isOAuth?: boolean; oauthScopes?: string[] };
@@ -44,6 +47,7 @@ export function projectCallerFromRequest(
   return {
     resolveTeamIds: () => resolveCallerTeamIds(req, appConfig),
     oauthScopes: user?.isOAuth === true ? (user.oauthScopes ?? []) : undefined,
+    onScopeDenied: () => markScopeDenied(req),
   };
 }
 
@@ -71,7 +75,8 @@ export async function accessibleProjectIdsFor(
  */
 function assertProjectReadScope(caller: ProjectCaller | undefined): void {
   const scopes = caller?.oauthScopes;
-  if (scopes && !scopes.includes(OAuthScopeNames.PROJECT_READ)) {
+  if (caller && scopes && !scopes.includes(OAuthScopeNames.PROJECT_READ)) {
+    caller.onScopeDenied?.();
     throw new ForbiddenError(
       `Insufficient scope. Required: ${OAuthScopeNames.PROJECT_READ}`,
     );
@@ -155,7 +160,9 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
  * runs — this function is the one that gets the final say on both
  * `filters` and `tools` for a project-scoped turn:
  *  - `projectInstructions` — set whenever the project has instructions
- *    (additive; never touches `filters`/agent identity — see prompt_builder.py).
+ *    (additive; never touches `filters`/agent identity — see prompt_builder.py),
+ *    with `projectId`, the project they came from: an answer given them is
+ *    labelled with that project, so only people who can open it read the answer.
  *  - `filters.apps`/`filters.kb` — `requested ∩ project.knowledgeScope`,
  *    falling back to the *whole* project set when the request carried none
  *    for that dimension. `filters.kb` additionally always includes the
@@ -185,6 +192,8 @@ export function applyProjectScope(
 
   if (context.instructions) {
     aiPayload.projectInstructions = context.instructions;
+    // As text: a project read from the store may carry its id as an ObjectId.
+    aiPayload.projectId = idOf(context.projectId);
   }
 
   const requestedFilters =

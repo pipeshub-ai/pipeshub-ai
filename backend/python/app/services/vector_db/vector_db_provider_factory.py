@@ -10,6 +10,7 @@ Supported providers (VECTOR_DB_TYPE values)
 ``qdrant``     – Qdrant (default) — sparse + dense, native RRF
 ``opensearch`` – OpenSearch >= 2.19 — dense KNN + BM25, RRF pipeline
 ``redis``      – Redis >= 8.4 — dense KNN + BM25, native FT.HYBRID RRF
+``pgvector``   – PostgreSQL with pgvector >= 0.7 — dense + sparse, RRF in Python
 """
 
 import os
@@ -17,6 +18,7 @@ from logging import Logger
 
 from app.config.configuration_service import ConfigurationService
 from app.services.vector_db.interface.vector_db import IVectorDBService
+from app.services.vector_db.traffic import VectorLane, govern_vector_traffic
 from app.telemetry.modules.db_metrics import instrument_store
 
 
@@ -35,11 +37,16 @@ class VectorDBProviderFactory:
     async def create_provider(
         logger: Logger,
         config_service: ConfigurationService,
+        lane: VectorLane | None = None,
     ) -> IVectorDBService:
         """Create and return a connected IVectorDBService.
 
         The provider type is read from the ``VECTOR_DB_TYPE`` environment
         variable.  Defaults to ``qdrant``.
+
+        ``lane`` is the traffic lane this process's calls are admitted through
+        (``traffic.py``); ``None`` sets no limit. Every provider reports its
+        health to the resource governor either way.
 
         Raises:
             ValueError: If VECTOR_DB_TYPE is an unsupported value.
@@ -52,16 +59,19 @@ class VectorDBProviderFactory:
         )
 
         if provider_type == "qdrant":
-            return instrument_store(await VectorDBProviderFactory._create_qdrant(logger, config_service), "vector")
+            provider = await VectorDBProviderFactory._create_qdrant(logger, config_service)
         elif provider_type == "opensearch":
-            return instrument_store(await VectorDBProviderFactory._create_opensearch(logger, config_service), "vector")
+            provider = await VectorDBProviderFactory._create_opensearch(logger, config_service)
         elif provider_type == "redis":
-            return instrument_store(await VectorDBProviderFactory._create_redis(logger, config_service), "vector")
+            provider = await VectorDBProviderFactory._create_redis(logger, config_service)
+        elif provider_type == "pgvector":
+            provider = await VectorDBProviderFactory._create_pgvector(logger, config_service)
         else:
             raise ValueError(
                 f"Unsupported VECTOR_DB_TYPE='{provider_type}'. "
-                "Supported values: qdrant, opensearch, redis"
+                "Supported values: qdrant, opensearch, redis, pgvector"
             )
+        return govern_vector_traffic(instrument_store(provider, "vector"), lane)
 
     # ------------------------------------------------------------------
     # Provider-specific creators
@@ -136,6 +146,22 @@ class VectorDBProviderFactory:
             logger.error(f"❌ Failed to create Redis vector provider: {e}")
             raise
 
+    @staticmethod
+    async def _create_pgvector(
+        logger: Logger,
+        config_service: ConfigurationService,
+    ) -> IVectorDBService:
+        from app.services.vector_db.pgvector.pgvector import PgVectorService
+
+        try:
+            logger.debug("Creating pgvector provider…")
+            provider = await PgVectorService.create(config_service)
+            logger.info("✅ pgvector provider created and connected")
+            return provider
+        except Exception as e:
+            logger.error(f"❌ Failed to create pgvector provider: {e}")
+            raise
+
 
 # ---------------------------------------------------------------------------
 # Convenience function (mirrors create_graph_db_provider)
@@ -144,9 +170,11 @@ class VectorDBProviderFactory:
 async def create_vector_db_provider(
     logger: Logger,
     config_service: ConfigurationService,
+    lane: VectorLane | None = None,
 ) -> IVectorDBService:
     """Convenience wrapper around VectorDBProviderFactory.create_provider()."""
     return await VectorDBProviderFactory.create_provider(
         logger=logger,
         config_service=config_service,
+        lane=lane,
     )

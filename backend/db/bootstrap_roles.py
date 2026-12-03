@@ -1,17 +1,25 @@
 """Create the role layout the migrations and the catalog check expect: ``python -m db.bootstrap_roles [--vetted a,b]``.
 
+The vetted owners are those of the shipped schemas, of every schema an extra migration location's manifest defines functions in
+(``location_vetted_schemas``), and of the ``--vetted`` schemas.
+
 Idempotent and additive: a missing role is created, a missing membership is granted, an existing role is never
 altered (passwords included). Needs an administrative credential (``PG_ADMIN_URL``: CREATEROLE, and database
 ownership for the REVOKEs). No role created here has SUPERUSER, CREATEROLE or BYPASSRLS.
 
-Logins get a password only when the matching variable is set (``PG_NODE_PASSWORD``, ``PG_MIGRATE_PASSWORD`` ...); ``pipeshub_ro`` and ``pipeshub_restore`` never get one here (a restore window sets its own).
+Every login that is about to be created needs its password variable (``PG_NODE_PASSWORD``, ``PG_MIGRATE_PASSWORD`` ...), or the run stops with
+an error before it creates anything. ``PG_BOOTSTRAP_ALLOW_NO_PASSWORD=1`` waives that for peer, trust or certificate authentication.
+A password never reaches the server: each is sent as its SCRAM-SHA-256 verifier, computed here.
+``pipeshub_ro`` and ``pipeshub_restore`` never get a password here (a restore window sets its own).
 ``PG_BOOTSTRAP_EXTENSIONS`` (comma list, e.g. ``vector,pg_trgm``) installs extensions into schema ``ext``.
+``PG_MONITOR_PASSWORD`` (optional) creates ``pipeshub_monitor``, the metrics exporter's login: a member of ``pg_monitor`` and nothing else.
 """
 import contextlib
 import os
 import re
 import sys
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 
 import psycopg
 from psycopg import sql
@@ -35,28 +43,64 @@ LARGE_OBJECTS_SQL = """DO $$ DECLARE f regprocedure; BEGIN
            AND p.proname ~ '^(lo_|lo(read|write)$)' LOOP
     EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', f);
   END LOOP; END $$"""
-SHIPPED_VETTED = ("kernel", "platform", "identity")      # schemas of the shipped revisions that own SECURITY DEFINER functions
-_SCHEMA = re.compile(r"^[a-z][a-z0-9_]*$")
+MONITOR = "pipeshub_monitor"   # opt-in: made only with a password; kernel_0019 accepts its one membership, pg_monitor
+SHIPPED_VETTED = ("kernel", "platform", "identity", "retrieval", "graph", "kg")      # schemas of the shipped revisions that own SECURITY DEFINER functions
+
+
+def location_vetted_schemas() -> list[str]:
+    """The schemas whose SECURITY DEFINER functions an extra migration location defines (its ``vetted/manifest.yaml``): each needs
+    its vetted owner, which a migration cannot create (no migrate login has CREATEROLE). None without extra locations."""
+    from db.lib.vetted import load
+    from db.locations import extra_locations
+    return list(dict.fromkeys(f.schema for loc in extra_locations()
+                              if (m := Path(loc) / "vetted" / "manifest.yaml").is_file() for f in load(m)))
+
+
+def _verifier(conn: psycopg.Connection, role: str, password: str) -> str:
+    """The SCRAM-SHA-256 verifier of ``password``, computed by libpq on this side (PQencryptPasswordConn): what the server stores."""
+    return conn.pgconn.encrypt_password(password.encode(), role.encode(), b"scram-sha-256").decode()
+
+
+class MissingPassword(ValueError):
+    pass
+
+
+# a schema name as a vetted manifest names it (db.lib.vetted: lower case, digits, underscores, not starting with a digit), short enough
+# that its owner's name pipeshub_vetted_<schema> fits PostgreSQL's 63-byte identifiers (a longer one would be cut and not match)
+_SCHEMA = re.compile(r"^[a-z_][a-z0-9_]{0,46}$")
 
 
 def bootstrap(conn: psycopg.Connection, vetted_schemas: Iterable[str] = (), passwords: Mapping[str, str] | None = None,
-              extensions: Iterable[str] = ()) -> list[str]:
+              extensions: Iterable[str] = (), *, allow_no_password: bool = True) -> list[str]:
     """Apply the layout on an autocommit admin connection; returns what it created.
 
     ``extensions`` are installed into schema ``ext`` (created here when missing, owned by the owner role): an extension such as
-    pgvector needs a superuser, so it is the administrator's step, never a migration's."""
+    pgvector needs a superuser, so it is the administrator's step, never a migration's.
+
+    ``allow_no_password=False`` (what the command line passes unless waived) refuses to create a password-less login."""
     passwords = passwords or {}
+    vetted_schemas = [*location_vetted_schemas(), *vetted_schemas]
     vetted = [f"pipeshub_vetted_{s}" for s in dict.fromkeys([*SHIPPED_VETTED, *vetted_schemas])]   # the shipped schemas' functions need theirs
     if bad := [s for s in vetted_schemas if not _SCHEMA.match(s)]:
         raise ValueError(f"not a schema name: {bad}")
     existing = {r[0] for r in conn.execute("SELECT rolname FROM pg_roles")}
+    if not allow_no_password and (bare := [v for r, v in PASSWORD_VARS.items() if r not in existing and not passwords.get(r)]):
+        raise MissingPassword(
+            f"no password for a login role that would be created: set {', '.join(bare)}, "
+            "or set PG_BOOTSTRAP_ALLOW_NO_PASSWORD=1 if these roles use peer, trust or certificate authentication")
     made = []
+    # Statements carrying a verifier stay out of the statement log, the statistics and pg_stat_activity (which pg_monitor reads) where this
+    # login may switch them off; the server never gets a password in any case, only its SCRAM verifier (_verifier).
+    for setting in ("SET log_statement = 'none'", "SET log_min_error_statement = 'panic'", "SET track_activities = off",
+                    "SET pg_stat_statements.track = 'none'"):
+        with contextlib.suppress(psycopg.errors.InsufficientPrivilege):
+            conn.execute(setting)
     for name, login in [*ROLES, *[(v, False) for v in vetted]]:
         if name in existing:
             continue
         stmt = sql.SQL("CREATE ROLE {} {}").format(sql.Identifier(name), sql.SQL("LOGIN" if login else "NOLOGIN"))
         if login and passwords.get(name):
-            stmt += sql.SQL(" PASSWORD {}").format(sql.Literal(passwords[name]))
+            stmt += sql.SQL(" PASSWORD {}").format(sql.Literal(_verifier(conn, name, passwords[name])))
         conn.execute(stmt)
         made.append(name)
     # The owner may only hand out membership of a vetted role (ADMIN), never use it: a revision that creates
@@ -66,6 +110,12 @@ def bootstrap(conn: psycopg.Connection, vetted_schemas: Iterable[str] = (), pass
         conn.execute(sql.SQL("GRANT {} TO {} WITH {} INHERIT {}, SET {}").format(
             sql.Identifier(role), sql.Identifier(member), sql.SQL("ADMIN TRUE," if role in vetted else ""),
             sql.SQL(str(inherit).upper()), sql.SQL(str(set_).upper())))
+    if passwords.get(MONITOR):     # granting pg_monitor needs an administrator, so a migration cannot
+        if MONITOR not in existing:
+            conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(MONITOR),
+                                                                             sql.Literal(_verifier(conn, MONITOR, passwords[MONITOR]))))
+            made.append(MONITOR)
+        conn.execute(sql.SQL("GRANT pg_monitor TO {} WITH INHERIT TRUE, SET FALSE").format(sql.Identifier(MONITOR)))
     db = sql.Identifier(conn.info.dbname)
     conn.execute(sql.SQL("GRANT CREATE ON DATABASE {} TO pipeshub_owner").format(db))
     conn.execute(sql.SQL("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC").format(db))   # a warning unless we own the database
@@ -91,9 +141,14 @@ def main(argv: list[str]) -> int:
         print("usage: python -m db.bootstrap_roles [--vetted schema,schema]   (PG_BOOTSTRAP_EXTENSIONS=vector,pg_trgm installs extensions)", file=sys.stderr)
         return 2
     extensions = [e for e in os.environ.get("PG_BOOTSTRAP_EXTENSIONS", "").split(",") if e]
-    passwords = {role: os.environ[var] for role, var in PASSWORD_VARS.items() if os.environ.get(var)}
+    passwords = {role: os.environ[var] for role, var in {**PASSWORD_VARS, MONITOR: "PG_MONITOR_PASSWORD"}.items() if os.environ.get(var)}
+    waived = os.environ.get("PG_BOOTSTRAP_ALLOW_NO_PASSWORD") == "1"
     with psycopg.connect(url, autocommit=True) as conn:
-        made = bootstrap(conn, schemas, passwords, extensions)
+        try:
+            made = bootstrap(conn, schemas, passwords, extensions, allow_no_password=waived)
+        except MissingPassword as e:
+            print(f"bootstrap_roles: {e}", file=sys.stderr)
+            return 2
     print("bootstrap_roles: created " + (", ".join(made) or "nothing (layout already in place)"))
     return 0
 

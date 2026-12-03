@@ -2,6 +2,9 @@
 
 import json
 import logging
+import random
+import re
+from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -10,6 +13,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from pydantic import BaseModel
 
 from app.utils.streaming import (
+    INCOMPLETE_CITE_RE,
     AnswerParserState,
     _append_task_markers,
     _apply_structured_output,
@@ -23,8 +27,8 @@ from app.utils.streaming import (
     escape_ctl,
     extract_json_from_string,
     find_unescaped_quote,
-    invoke_with_row_descriptions_and_reflection,
     invoke_with_structured_output_and_reflection,
+    link_workspace_files,
     stream_content,
     strip_llm_authored_markers_in_parts,
 )
@@ -331,7 +335,43 @@ class TestAppendTaskMarkers:
         assert "::download_conversation_task[report.csv](https://example.com/report.csv)" in result
         assert "::download_conversation_task[data.xlsx](https://example.com/data.xlsx)" in result
 
-    def test_none_tasks(self):
+    def test_artifact_without_record_id_emits_no_marker(self) -> None:
+        tasks = [{"type": "artifacts", "artifacts": [
+            {"fileName": "a.csv", "signedUrl": "https://x.blob.core.windows.net/c/a.csv?sv=2024&sig=abc"},
+            {"fileName": "b.csv", "downloadUrl": "https://example.com/b.csv"},
+        ]}]
+        assert _append_task_markers("Answer text", tasks) == "Answer text"
+
+    def test_artifact_with_record_id_emits_record_marker_even_with_signed_url(self) -> None:
+        tasks = [{"type": "artifacts", "artifacts": [
+            {"fileName": "a.csv", "recordId": "r1", "mimeType": "text/csv",
+             "signedUrl": "https://x?sig=abc"},
+        ]}]
+        result = _append_task_markers("Answer text", tasks)
+        assert "::artifact[a.csv](record:r1)" in result
+        assert "sig=" not in result
+
+    @pytest.mark.parametrize("url", [
+        "https://s.blob.core.windows.net/c/f.csv?sv=2024-11-04&sig=abc%3D&se=2026",
+        "https://b.s3.amazonaws.com/f.csv?X-Amz-Signature=deadbeef&X-Amz-Expires=600",
+        "https://storage.googleapis.com/b/f.csv?X-Goog-Signature=abcd",
+        "https://b.s3.amazonaws.com/f.csv?Signature=abc&Expires=1",
+        "https://h/f.csv?a=1&SIG=abc",
+    ])
+    def test_legacy_task_with_signature_url_dropped(self, url) -> None:
+        tasks = [{"type": "csv_download", "fileName": "f.csv", "signedUrl": url}]
+        assert _append_task_markers("Answer text", tasks) == "Answer text"
+
+    @pytest.mark.parametrize("url", [
+        "https://example.com/report.csv",
+        "http://localhost:3000/api/v1/document/abc/download?token_type=x&design=1",
+        "https://example.com/f?signed=true&sigma=2",
+    ])
+    def test_legacy_task_without_signature_kept(self, url) -> None:
+        tasks = [{"type": "csv_download", "fileName": "f.csv", "downloadUrl": url}]
+        assert f"::download_conversation_task[f.csv]({url})" in _append_task_markers("A", tasks)
+
+    def test_none_tasks(self) -> None:
         result = _append_task_markers("Answer text", None)
         assert result == "Answer text"
 
@@ -468,6 +508,18 @@ class TestAppendTaskMarkers:
         result = _append_task_markers(text, None)
         assert "[see details](/knowledge-base/123)" in result
 
+    def test_flattens_relative_link_that_is_no_app_route(self) -> None:
+        """CHAT-TL R2: `[out/12_jokes.pdf](out/12_jokes.pdf)` resolved to /chat/out/12_jokes.pdf, a dead page."""
+        assert _flatten_unusable_markdown_links("[out/x.pdf](out/x.pdf)") == "out/x.pdf"
+        assert _flatten_unusable_markdown_links("[x](./x.pdf)") == "x"
+        assert _flatten_unusable_markdown_links("[top](#answer)") == "[top](#answer)"
+
+    def test_keeps_citation_refs_the_finalizer_resolves_later(self) -> None:
+        """CTL-2 regression (golden journals): the sanitizer runs before citations are normalized, so `[source](ref1)`
+        must survive it to become a cited link."""
+        for text in ("[source](ref1)", "[source](ref1, ref2)", "[1](ref12)"):
+            assert _flatten_unusable_markdown_links(text) == text
+
     def test_flatten_unusable_markdown_links_direct(self):
         assert (
             _flatten_unusable_markdown_links("[Download](attachment://x.pdf)")
@@ -531,30 +583,25 @@ class TestAppendTaskMarkers:
         assert "https://trusted.example/chart" not in result
         assert "::artifact[chart.png](record:r1){image/png|d1|r1||1}" in result
 
-    def test_artifact_without_record_id_still_embeds_signed_url(self):
-        """No recordId means no stream-through path exists at all — the real
-        URL is the only way this artifact is ever downloadable, so the
-        ~10 min TTL trade-off is accepted rather than making it permanently
-        unreachable."""
+    def test_artifact_without_record_id_is_skipped(self) -> None:
         tasks = [
             {"type": "artifacts", "artifacts": [{
                 "fileName": "chart.png",
                 "signedUrl": "https://trusted.example/chart?sig=abc",
                 "mimeType": "image/png",
-                "documentId": "",
+                "documentId": "d1",
                 "recordId": "",
             }]},
         ]
-        result = _append_task_markers("Answer", tasks)
-        assert "::artifact[chart.png](https://trusted.example/chart?sig=abc)" in result
+        assert _append_task_markers("Answer", tasks) == "Answer"
 
     def test_multiple_markers_joined_with_double_newline(self):
         tasks = [
             {"type": "artifacts", "artifacts": [
-                {"fileName": "a.png", "signedUrl": "https://u/a", "mimeType": "image/png",
-                 "documentId": "", "recordId": ""},
-                {"fileName": "b.csv", "signedUrl": "https://u/b", "mimeType": "text/csv",
-                 "documentId": "", "recordId": ""},
+                {"fileName": "a.png", "mimeType": "image/png",
+                 "documentId": "", "recordId": "ra"},
+                {"fileName": "b.csv", "mimeType": "text/csv",
+                 "documentId": "", "recordId": "rb"},
             ]},
         ]
         result = _append_task_markers("Answer", tasks)
@@ -568,6 +615,36 @@ class TestAppendTaskMarkers:
 # ---------------------------------------------------------------------------
 # strip_llm_authored_markers_in_parts
 # ---------------------------------------------------------------------------
+class TestLinkWorkspaceFiles:
+    """CHAT-TL R2: an engine names the files it wrote by sandbox path; the reader gets the artifact."""
+
+    FILES = {"12_jokes.pdf": "rec-1", "travel_policy.md": "rec-2"}
+
+    def test_a_link_to_a_published_file_links_its_artifact(self) -> None:
+        text = "Created **[out/12_jokes.pdf](out/12_jokes.pdf)**, a PDF."
+        assert link_workspace_files(text, self.FILES) == "Created **[12_jokes.pdf](/record/rec-1)**, a PDF."
+
+    def test_a_code_span_path_links_its_artifact(self) -> None:
+        text = "I wrote **`out/travel_policy.md`**, which summarizes the rules."
+        assert link_workspace_files(text, self.FILES) == (
+            "I wrote **[travel_policy.md](/record/rec-2)**, which summarizes the rules."
+        )
+
+    def test_a_bare_path_links_its_artifact(self) -> None:
+        assert link_workspace_files("Saved to out/travel_policy.md.", self.FILES) == (
+            "Saved to [travel_policy.md](/record/rec-2)."
+        )
+
+    def test_a_file_that_was_not_published_is_its_name_without_a_link(self) -> None:
+        assert link_workspace_files("See `out/scratch.csv` and [notes](out/notes.txt).", {}) == (
+            "See scratch.csv and notes."
+        )
+
+    def test_prose_and_real_links_are_untouched(self) -> None:
+        text = "Log in/out first, then read [the guide](https://example.com/in/guide.pdf)."
+        assert link_workspace_files(text, self.FILES) == text
+
+
 class TestStripLlmAuthoredMarkersInParts:
     """The activity timeline renders narration `text` parts as raw markdown
     with no marker parsing, so a marker the model copied out of an earlier
@@ -1186,6 +1263,46 @@ class TestInvokeWithStructuredOutputAndReflection:
         assert result is not None
         assert result.answer == "pydantic"
 
+    async def test_reply_without_structured_answer_is_asked_again(self) -> None:
+        """A tool-calling parser yields None when the model answers without the tool; that reply is asked for again."""
+        from langchain_aws import ChatBedrockConverse
+
+        mock_llm = MagicMock(spec=ChatBedrockConverse)
+        mock_structured_llm = MagicMock()
+        mock_structured_llm.ainvoke = AsyncMock(
+            side_effect=[None, self.SimpleSchema(answer="second", confidence="High")],
+        )
+        mock_llm.with_structured_output = MagicMock(return_value=mock_structured_llm)
+
+        result = await invoke_with_structured_output_and_reflection(
+            mock_llm, [HumanMessage(content="test")], self.SimpleSchema, raise_call_errors=True,
+        )
+
+        assert result is not None
+        assert result.answer == "second"
+        reflection_request = mock_structured_llm.ainvoke.await_args_list[1].args[0]
+        # No empty assistant turn stands in for the missing reply.
+        assert [type(m) for m in reflection_request] == [HumanMessage, HumanMessage]
+        assert "did not contain the requested JSON answer" in reflection_request[-1].content
+
+    async def test_replies_never_holding_the_answer_return_none(self) -> None:
+        """Every reply without the structured answer ends in None, which callers read as a reply that did not fit."""
+        from langchain_aws import ChatBedrockConverse
+
+        mock_llm = MagicMock(spec=ChatBedrockConverse)
+        mock_structured_llm = MagicMock()
+        mock_structured_llm.ainvoke = AsyncMock(return_value=None)
+        mock_llm.with_structured_output = MagicMock(return_value=mock_structured_llm)
+
+        result = await invoke_with_structured_output_and_reflection(
+            mock_llm, [HumanMessage(content="test")], self.SimpleSchema, raise_call_errors=True,
+        )
+
+        assert result is None
+        assert mock_structured_llm.ainvoke.await_count == 3
+        last_request = mock_structured_llm.ainvoke.await_args_list[-1].args[0]
+        assert not any(isinstance(m, AIMessage) for m in last_request)
+
     async def test_llm_invocation_failure_returns_none(self):
         """If the LLM invocation itself fails, return None."""
         from langchain_openai import ChatOpenAI
@@ -1404,127 +1521,6 @@ class TestInvokeWithStructuredOutputAndReflection:
         assert result is None
         # Only the initial call should happen (no retries)
         assert mock_structured_llm.ainvoke.call_count == 1
-
-
-# ---------------------------------------------------------------------------
-# invoke_with_row_descriptions_and_reflection
-# ---------------------------------------------------------------------------
-class TestInvokeWithRowDescriptionsAndReflection:
-    """Tests for invoke_with_row_descriptions_and_reflection."""
-
-    async def test_success_correct_count(self):
-        """Successful invocation returning correct number of descriptions."""
-        from app.modules.parsers.excel.prompt_template import RowDescriptions
-
-        expected = RowDescriptions(descriptions=["desc1", "desc2", "desc3"])
-
-        with patch(
-            "app.utils.streaming.invoke_with_structured_output_and_reflection",
-            new_callable=AsyncMock,
-            return_value=expected,
-        ):
-            result = await invoke_with_row_descriptions_and_reflection(
-                MagicMock(), [HumanMessage(content="test")], expected_count=3
-            )
-        assert result is not None
-        assert len(result.descriptions) == 3
-
-    async def test_initial_parse_failure_returns_none(self):
-        """If initial parse fails, return None."""
-        with patch(
-            "app.utils.streaming.invoke_with_structured_output_and_reflection",
-            new_callable=AsyncMock,
-            return_value=None,
-        ):
-            result = await invoke_with_row_descriptions_and_reflection(
-                MagicMock(), [HumanMessage(content="test")], expected_count=3
-            )
-        assert result is None
-
-    async def test_count_mismatch_reflection_success(self):
-        """Count mismatch triggers reflection that succeeds."""
-        from app.modules.parsers.excel.prompt_template import RowDescriptions
-
-        wrong_count = RowDescriptions(descriptions=["d1", "d2"])
-        correct_count = RowDescriptions(descriptions=["d1", "d2", "d3"])
-
-        with patch(
-            "app.utils.streaming.invoke_with_structured_output_and_reflection",
-            new_callable=AsyncMock,
-            side_effect=[wrong_count, correct_count],
-        ):
-            result = await invoke_with_row_descriptions_and_reflection(
-                MagicMock(), [HumanMessage(content="test")], expected_count=3
-            )
-        assert result is not None
-        assert len(result.descriptions) == 3
-
-    async def test_count_mismatch_reflection_still_wrong(self):
-        """Count mismatch, reflection also returns wrong count -> None."""
-        from app.modules.parsers.excel.prompt_template import RowDescriptions
-
-        wrong1 = RowDescriptions(descriptions=["d1", "d2"])
-        wrong2 = RowDescriptions(descriptions=["d1", "d2", "d3", "d4"])
-
-        with patch(
-            "app.utils.streaming.invoke_with_structured_output_and_reflection",
-            new_callable=AsyncMock,
-            side_effect=[wrong1, wrong2],
-        ):
-            result = await invoke_with_row_descriptions_and_reflection(
-                MagicMock(), [HumanMessage(content="test")], expected_count=3
-            )
-        assert result is None
-
-    async def test_count_mismatch_reflection_parse_failure(self):
-        """Count mismatch, reflection itself fails to parse -> None."""
-        from app.modules.parsers.excel.prompt_template import RowDescriptions
-
-        wrong = RowDescriptions(descriptions=["d1"])
-
-        with patch(
-            "app.utils.streaming.invoke_with_structured_output_and_reflection",
-            new_callable=AsyncMock,
-            side_effect=[wrong, None],
-        ):
-            result = await invoke_with_row_descriptions_and_reflection(
-                MagicMock(), [HumanMessage(content="test")], expected_count=3
-            )
-        assert result is None
-
-    async def test_count_mismatch_reflection_exception(self):
-        """Count mismatch, reflection raises an exception -> None."""
-        from app.modules.parsers.excel.prompt_template import RowDescriptions
-
-        wrong = RowDescriptions(descriptions=["d1"])
-
-        with patch(
-            "app.utils.streaming.invoke_with_structured_output_and_reflection",
-            new_callable=AsyncMock,
-            side_effect=[wrong, RuntimeError("reflection exploded")],
-        ):
-            result = await invoke_with_row_descriptions_and_reflection(
-                MagicMock(), [HumanMessage(content="test")], expected_count=3
-            )
-        assert result is None
-
-    async def test_exact_match_no_reflection(self):
-        """When count matches, no reflection should be attempted."""
-        from app.modules.parsers.excel.prompt_template import RowDescriptions
-
-        exact = RowDescriptions(descriptions=["a", "b"])
-
-        mock_invoke = AsyncMock(return_value=exact)
-        with patch(
-            "app.utils.streaming.invoke_with_structured_output_and_reflection",
-            new=mock_invoke,
-        ):
-            result = await invoke_with_row_descriptions_and_reflection(
-                MagicMock(), [HumanMessage(content="test")], expected_count=2
-            )
-        assert result is not None
-        # Should only be called once (no reflection)
-        assert mock_invoke.call_count == 1
 
 
 # ---------------------------------------------------------------------------
@@ -2523,15 +2519,50 @@ class TestStreamContentUrlParseException:
 
     @pytest.mark.asyncio
     async def test_url_parse_fallback(self):
-        """The URL parse succeeds for normal URLs, test with very long URL."""
-        long_url = "https://example.com/" + "a" * 300
-        # This just tests that the function initializes correctly with a long URL
-        # It will fail at the HTTP request, but the URL parsing should succeed
-        import aiohttp
-        from fastapi import HTTPException
+        """A presigned URL longer than the log's limit is still requested unchanged (only the log is shortened)."""
+        long_url = "https://example.com/" + "a" * 300 + "?X-Amz-Signature=sig"
 
-        with pytest.raises((HTTPException, TypeError, aiohttp.ClientError, Exception)):
-            async for _ in stream_content(long_url, record_id="r1", file_name="test.pdf"):
-                pass
+        response = AsyncMock()
+        response.status = 200
+
+        async def iter_chunked(size: int) -> AsyncIterator[bytes]:
+            yield b"body"
+
+        response.content = MagicMock()
+        response.content.iter_chunked = iter_chunked
+        response.__aenter__ = AsyncMock(return_value=response)
+        response.__aexit__ = AsyncMock(return_value=False)
+        session = AsyncMock()
+        session.get = MagicMock(return_value=response)
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("app.utils.streaming.aiohttp.ClientSession", return_value=session):
+            chunks = [chunk async for chunk in stream_content(long_url, record_id="r1", file_name="test.pdf")]
+
+        assert chunks == [b"body"]
+        assert session.get.call_args.args == (long_url,)
 
 
+class TestIncompleteCitationScanIsBounded:
+    """The check runs on the whole answer for every chunk, so it must stay linear."""
+
+    @pytest.mark.parametrize("text", [
+        pytest.param("[" * 50_000 + "]x", id="open-brackets-closed-once"),
+        pytest.param("[a](" * 12_500 + ")x]", id="unclosed-targets"),
+    ])
+    def test_stays_fast(self, text: str) -> None:
+        from tests.support.cpu_budget import thread_cpu
+
+        with thread_cpu() as cpu:
+            INCOMPLETE_CITE_RE.search(text)
+        assert cpu.seconds < 1.0
+
+    @pytest.mark.parametrize("seed", range(4))
+    def test_finds_what_it_always_did(self, seed: int) -> None:
+        legacy = re.compile(r'\[[^\]]*(?:\]\([^\)]*)?$')
+        tokens = ["[", "[", "]", "](", ")", "(", " ", "\n", "source", "ref1", "https://a.io/b", "x"]
+        rng = random.Random(seed)
+        for _ in range(30_000):
+            text = "".join(rng.choice(tokens) for _ in range(rng.randint(0, 9)))
+            assert bool(INCOMPLETE_CITE_RE.search(text)) == bool(legacy.search(text)), repr(text)

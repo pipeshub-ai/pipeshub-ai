@@ -14,6 +14,7 @@ import {
   type OAuthAppRepository,
 } from '../../../src/libs/repositories/oauth-app';
 import {
+  AgentRegistrationStatus,
   OAuthDeviceCodeStatus,
   type NewAccessToken,
   type NewDeviceCode,
@@ -152,6 +153,20 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       expect(JSON.parse(JSON.stringify(found))).to.have.all.keys('_id', 'orgId', 'userId', 'clientId', 'scopes', 'expiresAt');
     });
 
+    it('resolveToken carries the token\'s stored knowledge limit, as last set', async () => {
+      const user = fx.newId();
+      const client = uniq('pat');
+      const limit = { apps: ['app-1'], recordGroups: ['rg-1'], records: [] };
+      const input = access({ userId: user, clientId: client, knowledgeLimit: limit });
+      const dto = await tokens.issueAccess(input);
+      expect((await lookup.resolveToken(input.tokenHash))?.knowledgeLimit).to.deep.equal(limit);
+      const narrower = { apps: [], recordGroups: [], records: ['rec-1'] };
+      await tokens.setAccessKnowledgeLimit(dto._id, client, user, narrower);
+      expect((await lookup.resolveToken(input.tokenHash))?.knowledgeLimit).to.deep.equal(narrower);
+      await tokens.setAccessKnowledgeLimit(dto._id, client, user, null);
+      expect(await lookup.resolveToken(input.tokenHash)).to.not.have.property('knowledgeLimit');
+    });
+
     it('resolveToken does not find an unknown or revoked token, and takes the hash as a value', async () => {
       const input = access();
       await tokens.issueAccess(input);
@@ -205,6 +220,21 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       expect(again?.revokedAt).to.be.instanceOf(Date);
       expect(again?.revokedReason).to.equal('rotated');
       expect(await tokens.findRefreshByHash(sha('nope'))).to.equal(null);
+    });
+  });
+
+  describe('access token by hash', () => {
+    it('findAccessByHash returns the row whether or not it is revoked, and nothing for an unknown hash', async () => {
+      const h = sha(uniq('at'));
+      const at = await tokens.issueAccess({ tokenHash: h, clientId: 'c', userId: fx.newId(), orgId: ORG, scopes: ['a'], expiresAt: future() });
+      expect((await tokens.findAccessByHash(h))?._id).to.equal(at._id);
+      expect(await tokens.revokeAccessByHash(h, 'c')).to.equal(true);
+      const again = await tokens.findAccessByHash(h);
+      expect(again?._id).to.equal(at._id);
+      expect(again?.clientId).to.equal('c');
+      expect(again?.isRevoked).to.equal(true);
+      expect(again?.revokedAt).to.be.instanceOf(Date);
+      expect(await tokens.findAccessByHash(sha('nope'))).to.equal(null);
     });
   });
 
@@ -373,6 +403,35 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       expect(String(row?.revokedBy)).to.equal(admin);
     });
 
+    it('setAccessKnowledgeLimit changes a live token of that client and user only; null removes the limit', async () => {
+      const user = fx.newId();
+      const client = uniq('pat');
+      const limit = { apps: ['app-1'], recordGroups: [], records: [] };
+      const t = await tokens.issueAccess(access({ userId: user, clientId: client }));
+      expect(await tokens.setAccessKnowledgeLimit('not-an-id', client, user, limit)).to.equal(null);
+      expect(await tokens.setAccessKnowledgeLimit(t._id, client, fx.newId(), limit)).to.equal(null);
+      expect(await tokens.setAccessKnowledgeLimit(t._id, 'other-client', user, limit)).to.equal(null);
+      const limited = await tokens.setAccessKnowledgeLimit(t._id, client, user, limit);
+      expect(limited?._id).to.equal(t._id);
+      expect(limited?.knowledgeLimit).to.deep.equal(limit);
+      expect((await tokens.listLiveAccessForUser(client, user, 10))[0]?.knowledgeLimit).to.deep.equal(limit);
+      const everything = await tokens.setAccessKnowledgeLimit(t._id, client, user, null);
+      expect(everything).to.not.equal(null);
+      expect(everything).to.not.have.property('knowledgeLimit');
+    });
+
+    it('setAccessKnowledgeLimit leaves a revoked or expired token alone', async () => {
+      const user = fx.newId();
+      const client = uniq('pat');
+      const limit = { apps: ['app-1'], recordGroups: [], records: [] };
+      const revoked = await tokens.issueAccess(access({ userId: user, clientId: client }));
+      await tokens.revokeAccessById(revoked._id, client, user, user);
+      expect(await tokens.setAccessKnowledgeLimit(revoked._id, client, user, limit)).to.equal(null);
+      const expired = await tokens.issueAccess(access({ userId: user, clientId: client, expiresAt: past() }));
+      expect(await tokens.setAccessKnowledgeLimit(expired._id, client, user, limit)).to.equal(null);
+      expect(await fx.rawAccess(expired._id)).to.not.have.property('knowledgeLimit');
+    });
+
     it('revokeAccessByIdForClient revokes any user\'s token of that client (administrator)', async () => {
       const client = uniq('pat');
       const admin = fx.newId();
@@ -520,6 +579,130 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       await tokens.deleteUnusedCodesForClient(client);
       expect(await tokens.findCode(c.code, c.clientId)).to.equal(null);
       expect(await tokens.findCode(used.code, used.clientId)).to.not.equal(null);
+    });
+  });
+
+  describe('agent registrations', () => {
+    const registration = () => {
+      const expiresAt = future(86_400_000);
+      return {
+        claimEmail: `${uniq('agent')}@example.com`,
+        claimTokenHash: sha(uniq('clm')),
+        attemptTokenHash: sha(uniq('cla')),
+        userCodeHash: sha(uniq('code')),
+        attemptExpiresAt: future(600_000),
+        expiresAt,
+        purgeAt: expiresAt,
+      };
+    };
+    const claimFor = async (user: string) => {
+      const made = await tokens.createAgentRegistration(registration());
+      await tokens.decideAgentRegistration(made._id, { status: AgentRegistrationStatus.CLAIMED, userId: user, orgId: ORG, scopes: ['org:read'] });
+      return made;
+    };
+
+    it('creates a pending registration found by each of its hashes and its id', async () => {
+      const r = registration();
+      const made = await tokens.createAgentRegistration(r);
+      expect(made).to.include({ claimEmail: r.claimEmail, status: AgentRegistrationStatus.PENDING, failedAttempts: 0 });
+      expect(made._id).to.match(HEX);
+      expect((await tokens.findAgentRegistrationByClaimHash(r.claimTokenHash))?._id).to.equal(made._id);
+      expect((await tokens.findAgentRegistrationByAttemptHash(r.attemptTokenHash))?._id).to.equal(made._id);
+      expect((await tokens.findAgentRegistrationById(made._id))?.claimTokenHash).to.equal(r.claimTokenHash);
+      expect(await tokens.findAgentRegistrationByClaimHash(sha('nothing'))).to.equal(null);
+    });
+
+    it('the max-th wrong code expires the registration; the ones before only count', async () => {
+      const made = await tokens.createAgentRegistration(registration());
+      for (let i = 0; i < 4; i++) await tokens.recordAgentFailedAttempt(made._id, 5);
+      expect(await tokens.findAgentRegistrationById(made._id)).to.include({ failedAttempts: 4, status: AgentRegistrationStatus.PENDING });
+      await tokens.recordAgentFailedAttempt(made._id, 5);
+      expect(await tokens.findAgentRegistrationById(made._id)).to.include({ failedAttempts: 5, status: AgentRegistrationStatus.EXPIRED });
+    });
+
+    it('a new attempt replaces the old link and code and resets the count; not once it is decided', async () => {
+      const made = await tokens.createAgentRegistration(registration());
+      await tokens.recordAgentFailedAttempt(made._id, 5);
+      const next = { attemptTokenHash: sha(uniq('cla')), userCodeHash: sha(uniq('code')), attemptExpiresAt: future(600_000) };
+      expect(await tokens.startAgentClaimAttempt(made._id, next)).to.equal(true);
+      const after = await tokens.findAgentRegistrationById(made._id);
+      expect(after).to.include({ attemptTokenHash: next.attemptTokenHash, userCodeHash: next.userCodeHash, failedAttempts: 0 });
+      await tokens.decideAgentRegistration(made._id, { status: AgentRegistrationStatus.REVOKED });
+      expect(await tokens.startAgentClaimAttempt(made._id, next)).to.equal(false);
+    });
+
+    it('decides once: claimed for a person in an org, then consumed by exactly one of many polls', async () => {
+      const made = await tokens.createAgentRegistration(registration());
+      const user = fx.newId();
+      const claim = { status: AgentRegistrationStatus.CLAIMED as const, userId: user, orgId: ORG, scopes: ['org:read', 'kb:read'] };
+      expect(await tokens.decideAgentRegistration(made._id, claim)).to.equal(true);
+      expect(await tokens.decideAgentRegistration(made._id, { status: AgentRegistrationStatus.REVOKED })).to.equal(false);
+      const polls = await Promise.all(Array.from({ length: 6 }, () => tokens.consumeAgentRegistration(made._id, future(31 * 86_400_000))));
+      const won = polls.filter((p) => p !== null);
+      expect(won).to.have.length(1);
+      expect(won[0]).to.include({ status: AgentRegistrationStatus.CONSUMED, claimedUserId: user, claimedOrgId: ORG });
+      expect(won[0]?.approvedScopes).to.deep.equal(['org:read', 'kb:read']);   // what the person approved comes back as stored
+    });
+
+    it('keeps an unclaimed row only to the end of its window; consuming moves the purge time out, once', async () => {
+      const r = registration();
+      const made = await tokens.createAgentRegistration(r);
+      expect(made.purgeAt.getTime()).to.equal(r.expiresAt.getTime());
+      await tokens.decideAgentRegistration(made._id, { status: AgentRegistrationStatus.CLAIMED, userId: fx.newId(), orgId: ORG, scopes: ['org:read'] });
+      const later = future(31 * 86_400_000);
+      const won = await tokens.consumeAgentRegistration(made._id, later);
+      expect(won?.purgeAt.getTime()).to.equal(later.getTime());
+      await tokens.consumeAgentRegistration(made._id, future(99 * 86_400_000));
+      expect((await tokens.findAgentRegistrationById(made._id))?.purgeAt.getTime()).to.equal(later.getTime());
+    });
+
+    it('lists only the person’s own claimed and consumed registrations, newest first', async () => {
+      const user = fx.newId(), other = fx.newId();
+      const first = await claimFor(user);
+      const second = await claimFor(user);
+      await tokens.consumeAgentRegistration(second._id, future(31 * 86_400_000));
+      await claimFor(other);
+      await tokens.createAgentRegistration(registration());
+      const denied = await tokens.createAgentRegistration(registration());
+      await tokens.decideAgentRegistration(denied._id, { status: AgentRegistrationStatus.REVOKED });
+      const mine = await tokens.listAgentRegistrationsForUser(user);
+      expect(mine.map((r) => r._id)).to.have.members([first._id, second._id]);
+      expect(mine.every((r) => r.claimedUserId === user)).to.equal(true);
+      expect(await tokens.listAgentRegistrationsForUser(fx.newId())).to.deep.equal([]);
+    });
+
+    it('revokes one registration for its own person only; by id alone when no person is named', async () => {
+      const user = fx.newId(), other = fx.newId();
+      const reg = await claimFor(user);
+      expect(await tokens.revokeAgentRegistration(reg._id, other)).to.equal(false);
+      expect((await tokens.findAgentRegistrationById(reg._id))?.status).to.equal(AgentRegistrationStatus.CLAIMED);
+      expect(await tokens.revokeAgentRegistration(reg._id, user)).to.equal(true);
+      expect((await tokens.findAgentRegistrationById(reg._id))?.status).to.equal(AgentRegistrationStatus.REVOKED);
+      expect(await tokens.revokeAgentRegistration(reg._id, user)).to.equal(false);
+      const again = await claimFor(user);
+      await tokens.consumeAgentRegistration(again._id, future(31 * 86_400_000));
+      expect(await tokens.revokeAgentRegistration(again._id)).to.equal(true);
+      expect((await tokens.findAgentRegistrationById(again._id))?.status).to.equal(AgentRegistrationStatus.REVOKED);
+      expect(await tokens.revokeAgentRegistration('not-an-id', user)).to.equal(false);
+      const pending = await tokens.createAgentRegistration(registration());
+      expect(await tokens.revokeAgentRegistration(pending._id)).to.equal(false);
+    });
+
+    it('a pending registration cannot be consumed', async () => {
+      const made = await tokens.createAgentRegistration(registration());
+      expect(await tokens.consumeAgentRegistration(made._id, future(31 * 86_400_000))).to.equal(null);
+    });
+
+    it('revoking a user ends their claimed and consumed registrations and no one else’s', async () => {
+      const user = fx.newId(), other = fx.newId();
+      const mine = await tokens.createAgentRegistration(registration());
+      const theirs = await tokens.createAgentRegistration(registration());
+      await tokens.decideAgentRegistration(mine._id, { status: AgentRegistrationStatus.CLAIMED, userId: user, orgId: ORG, scopes: ['org:read'] });
+      await tokens.consumeAgentRegistration(mine._id, future(31 * 86_400_000));
+      await tokens.decideAgentRegistration(theirs._id, { status: AgentRegistrationStatus.CLAIMED, userId: other, orgId: ORG, scopes: ['org:read'] });
+      await tokens.revokeAgentRegistrationsForUser(user);
+      expect((await tokens.findAgentRegistrationById(mine._id))?.status).to.equal(AgentRegistrationStatus.REVOKED);
+      expect((await tokens.findAgentRegistrationById(theirs._id))?.status).to.equal(AgentRegistrationStatus.CLAIMED);
     });
   });
 
