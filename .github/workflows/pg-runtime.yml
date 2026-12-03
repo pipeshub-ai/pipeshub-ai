@@ -143,7 +143,7 @@ jobs:
         # scripts/test_pg_runtime_shards.py checks that every case runs exactly once; each shard checks its run against its own
         # collection, so no count is written here. The jobs are sized to about 25 min of the 45 min limit (shard 1: 30-40 of
         # 60); --durations in the graph step prints the per-test times to rebalance by.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
         include:
           # test_conformance_kh_pg.py alone is longer than a shard should be: its two slowest cases run on their own, and the
           # rest is split by the state of the copy
@@ -154,13 +154,16 @@ jobs:
           - shard: 2
             graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
             graph_k: not [not_current-adversarial] and [current-adversarial]
-          # the window-classes case (14 min on 18, more on 17) runs in shard 3, the shorter half
           - shard: 3
             graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
-            graph_k: not [not_current-adversarial] and not [current-adversarial] and (not_current or each_window_is_decided)
+            graph_k: not [not_current-adversarial] and not [current-adversarial] and not_current
           - shard: 6
             graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
             graph_k: not [not_current-adversarial] and not [current-adversarial] and not not_current and not each_window_is_decided
+          # the window-classes case alone (14 min on 18, more on 17): with shard 3 or 6 it passed their 45 min limit
+          - shard: 9
+            graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
+            graph_k: not [not_current-adversarial] and not [current-adversarial] and not not_current and each_window_is_decided
           # test_kg_read.py stays in shard 5, behind most of the files that run before it in the whole folder: its plan gate
           # depends on the statistics they leave. From shard 5, by test: the corpus of test_kh_all_records_grants.py (4-5 min).
           - shard: 4
