@@ -3244,7 +3244,7 @@ def hub_servers(ctx: Ctx, features: list[str]) -> Iterator[Json]:
             answered = admin.authenticate(stdio, {"apiToken": secret})
             if answered.status >= 300:
                 raise StackError(f"the STDIO server's secret -> {answered.status}: {str(answered.body)[:300]}")
-            out["approved"] = admin.approve(stdio, ["env_digest"])
+            out["approved"] = admin.usable(stdio, ["env_digest"])
             out.update(stdio=stdio, secret=secret)
         if "mcp.oauth" in features:
             name = f"oa{ctx.marker}"
@@ -3259,7 +3259,7 @@ def hub_servers(ctx: Ctx, features: list[str]) -> Iterator[Json]:
             admin.oauth_connect(oauth)
             if ctx.api is not ctx.stack.api:
                 admin.oauth_connect(oauth, api=ctx.api)
-            admin.approve(oauth, ["whoami"])
+            admin.usable(oauth, ["whoami"])
             out["oauth"] = oauth
         if ctx.agent is not None:
             stored = (ctx.stack.api.ok("GET", f"/api/v1/agents/{ctx.agent}") or {}).get("agent") or {}
@@ -3313,13 +3313,17 @@ def _hub_turn(ctx: Ctx, features: list[str], hub: Json) -> list[Line]:
             # Today's loop cannot hold a call for a person (X-CLASSIC): the server's tool, which declares no effect and
             # so asks, is found and its call is refused with the reason, never run unasked.
             answered = hub["stdio"].tools["env_digest"] in seen and "needs someone to approve it" in seen
-        approved = bool(((hub.get("approved") or {}).get("approved") or {}).get("approvedBy"))
+        # An edition that approves MCP tools: the admin's approval is recorded. This build approves none: a connected
+        # server's discovered tools are usable at once (app/harness/mcp_hub/tool_admission.py), so nothing waits on one.
+        asked = hub.get("approved") is not None
+        approved = not asked or bool(((hub.get("approved") or {}).get("approved") or {}).get("approvedBy"))
         runners = subprocess.run(["docker", "ps", "-q", "--filter", "label=pipeshub.role=mcp-runner", "--filter",
                                   f"label=orgId={ctx.stack.org_id}"], capture_output=True, text=True, timeout=30)
         ran = bool(runners.stdout.strip())
         leaked = hub["secret"] in seen
         out.append(("mcp.hub", finished and child_ok and answered and approved and ran and not leaked,
-                    f"{head}; the manifest approved by the admin {approved}; "
+                    f"{head}; "
+                    + (f"the manifest approved by the admin {approved}; " if asked else "no approval on this build; ")
                     + (f"the tool found and its call refused for approval (today's loop) {answered}"
                        if ctx.harness and not digests else
                        f"the STDIO server answered, holding a stand-in for its secret, not the secret {answered}")
