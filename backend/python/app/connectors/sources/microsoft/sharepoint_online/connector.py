@@ -2084,7 +2084,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 self.connector_id, external_id, raise_on_error=True
             )
         except Exception as e:
-            self.logger.warning(f"⚠️ Could not read the stored record of {external_id}: {e}")
+            self.logger.warning(f"Could not read the stored record of {external_id}: {e}")
             return
         if stored is not None:
             found_outside[external_id] = (stored, Ancestry(None, complete=False))
