@@ -651,6 +651,15 @@ class RolloutPolicy(BaseModel):
     enable_named_entity_extraction: Annotated[
         StrictBool | None, Field(alias='ENABLE_NAMED_ENTITY_EXTRACTION')
     ] = None
+    knowledge_graph_tools: Annotated[
+        StrictBool | None, Field(alias='KNOWLEDGE_GRAPH_TOOLS')
+    ] = None
+    knowledge_graph_people_and_companies: Annotated[
+        StrictBool | None, Field(alias='KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES')
+    ] = None
+    knowledge_graph_record_query: Annotated[
+        StrictBool | None, Field(alias='KNOWLEDGE_GRAPH_RECORD_QUERY')
+    ] = None
     control_plane_capabilities: Annotated[
         StrictBool | None, Field(alias='CONTROL_PLANE_CAPABILITIES')
     ] = None

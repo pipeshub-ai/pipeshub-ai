@@ -1,7 +1,12 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { deleteAgent } from '../../../src/modules/enterprise_search/controller/es_controller';
+import { randomBytes } from 'node:crypto';
+import {
+  conversationsExistInternal,
+  deleteAgent,
+  deleteAgentChatsInternal,
+} from '../../../src/modules/enterprise_search/controller/es_controller';
 import { AIServiceCommand } from '../../../src/libs/commands/ai_service/ai.service.command';
 import { InMemoryMemoryStore } from '../../../src/modules/agent-harness/adapters/in-memory-memory-store';
 import { InMemoryAgentErasureQueue } from '../../../src/modules/agent-harness/adapters/in-memory-agent-erasures';
@@ -9,6 +14,10 @@ import { Logger } from '../../../src/libs/services/logger.service';
 import { ServiceUnavailableError } from '../../../src/libs/errors/http.errors';
 import { AGENT_DELETE_CONFIRM_AFTER_MS } from '../../../src/modules/agent-harness/domain/session-erasure';
 import { MEMORY_ORG, memoryFixture } from '../agent-harness/support/memory-store-contract';
+import { setConversationRepository } from '../../../src/libs/repositories/conversation';
+import { MongoScheduleStore } from '../../../src/libs/repositories/agent-harness/schedules/mongo';
+import { loadConfigurationManagerConfig } from '../../../src/modules/configuration_manager/config/config';
+import { EncryptionService } from '../../../src/libs/encryptor/encryptor';
 
 /**
  * H2 AM-2..AM-4 (P7.3 open item): deleting an agent erases its agent-scope
@@ -48,7 +57,11 @@ const agentMemories = async (store: InMemoryMemoryStore, agentKey: string) =>
 // The controller logs through the logger it took at module load, which need not be today's `Logger.getInstance()`
 // (another file in this mocha worker may have replaced the singleton): spy on the class, which every logger shares.
 describe('H2 AM: deleting an agent erases its memories', () => {
-  afterEach(() => sinon.restore());
+  beforeEach(() => setConversationRepository({ softDeleteByAgent: sinon.stub().resolves(0) } as never));
+  afterEach(() => {
+    sinon.restore();
+    setConversationRepository();
+  });
 
   it('AM-2: after the query service deleted it, the agent\'s memories are erased, another agent\'s kept', async () => {
     sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { status: 'success' } } as any);
@@ -198,4 +211,186 @@ describe('H2 AM: deleting an agent erases its memories', () => {
       expect(due.map((entry) => [entry.agentKey, entry.confirmed])).to.deep.equal([['agent-x', false]]);
     });
   }
+});
+
+describe('deleting an agent deletes its chats', () => {
+  afterEach(() => {
+    sinon.restore();
+    setConversationRepository();
+  });
+
+  const withChats = (softDeleteByAgent: sinon.SinonStub) => {
+    setConversationRepository({ softDeleteByAgent } as never);
+    return softDeleteByAgent;
+  };
+
+  it('after the query service deleted the agent, every chat of it in the org is soft-deleted by the caller', async () => {
+    sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any);
+    const softDelete = withChats(sinon.stub().resolves(3));
+    const res = response();
+    await deleteAgent(appConfig, await seeded())(request(), res, sinon.stub<unknown[]>());
+    expect(res.status.calledWith(200)).to.equal(true);
+    expect(softDelete.calledOnceWithExactly(ORG, 'agent-x', 'user-1')).to.equal(true);
+  });
+
+  for (const statusCode of [403, 404, 500]) {
+    it(`a ${statusCode} from the query service leaves the chats untouched`, async () => {
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode, data: {} } as any);
+      const softDelete = withChats(sinon.stub().resolves(0));
+      const next = sinon.stub();
+      await deleteAgent(appConfig, await seeded())(request(), response(), next);
+      expect(next.called).to.equal(true);
+      expect(softDelete.called).to.equal(false);
+    });
+  }
+
+  it('a failed chat delete still answers 200 and still erases the memories', async () => {
+    sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any);
+    const warn = sinon.spy(Logger.prototype, 'warn');
+    withChats(sinon.stub().rejects(new Error('mongo down')));
+    const store = await seeded();
+    const res = response();
+    await deleteAgent(appConfig, store)(request(), res, sinon.stub<unknown[]>());
+    expect(res.status.calledWith(200)).to.equal(true);
+    expect(await agentMemories(store, 'agent-x')).to.deep.equal([]);
+    const warned = warn.getCalls().filter((call) => call.args[0] === 'agent.chats_delete_failed');
+    expect(warned).to.have.length(1);
+  });
+
+  it('the internal route deletes the chats of the agent in the token\'s org, by nobody in particular', async () => {
+    const softDelete = withChats(sinon.stub().resolves(4));
+    const purge = sinon.stub(MongoScheduleStore.prototype, 'purgeAgent').resolves(2);
+    const res = response();
+    const next = sinon.stub();
+    await deleteAgentChatsInternal()(
+      { tokenPayload: { orgId: ORG }, params: { agentKey: 'agent-x' } } as any,
+      res,
+      next,
+    );
+    expect(next.called).to.equal(false);
+    expect(softDelete.calledOnceWithExactly(ORG, 'agent-x', null)).to.equal(true);
+    expect(purge.calledOnceWithExactly(ORG, 'agent-x')).to.equal(true);
+    expect(res.json.calledWith({ deleted: 4, schedules: 2, slackBots: 0 })).to.equal(true);
+  });
+
+  it('the internal route refuses a token without an org', async () => {
+    const softDelete = withChats(sinon.stub().resolves(0));
+    const next = sinon.stub();
+    await deleteAgentChatsInternal()({ tokenPayload: {}, params: { agentKey: 'agent-x' } } as any, response(), next);
+    expect(next.calledOnce).to.equal(true);
+    expect(softDelete.called).to.equal(false);
+  });
+});
+
+/** The Slack bot store as the config manager keeps it: one encrypted JSON value, written by compare-and-set. */
+function slackKv(configs: Array<Record<string, unknown>>) {
+  const { algorithm, secretKey } = loadConfigurationManagerConfig();
+  const crypt = () => EncryptionService.getInstance(algorithm, secretKey);
+  const seeded = configs.map((c) => ({ name: 'bot', botToken: 't', signingSecret: 's', createdAt: '', updatedAt: '', ...c }));
+  let stored: string | null = crypt().encrypt(JSON.stringify({ configs: seeded }));
+  const kv = {
+    writes: 0,
+    get: async () => stored,
+    compareAndSet: async (_key: string, expected: string | null, next: string) => {
+      if (expected !== stored) return false;
+      stored = next;
+      kv.writes += 1;
+      return true;
+    },
+    configs: () => (JSON.parse(crypt().decrypt(stored as string)) as { configs: Array<Record<string, unknown>> }).configs,
+  };
+  return kv;
+}
+
+describe("the agent purge's internal route and the Slack bots", () => {
+  let secret: string | undefined;
+  before(() => {
+    secret = process.env.SECRET_KEY;
+    process.env.SECRET_KEY ??= randomBytes(32).toString('base64');
+  });
+  after(() => {
+    if (secret === undefined) delete process.env.SECRET_KEY;
+    else process.env.SECRET_KEY = secret;
+  });
+  afterEach(() => {
+    sinon.restore();
+    setConversationRepository();
+  });
+
+  it('the internal route points the Slack bots answering as the agent back at the assistant, and only those', async () => {
+    setConversationRepository({ softDeleteByAgent: sinon.stub().resolves(0) } as never);
+    sinon.stub(MongoScheduleStore.prototype, 'purgeAgent').resolves(0);
+    const kv = slackKv([{ id: 'b1', agentId: 'agent-x' }, { id: 'b2', agentId: 'agent-y' }, { id: 'b3' }]);
+    const res = response();
+    await deleteAgentChatsInternal(kv as never)(
+      { tokenPayload: { orgId: ORG }, params: { agentKey: 'agent-x' } } as any,
+      res,
+      sinon.stub() as never,
+    );
+    expect(res.json.calledWith({ deleted: 0, schedules: 0, slackBots: 1 })).to.equal(true);
+    expect(kv.configs().map((c: { agentId?: string }) => c.agentId ?? null)).to.deep.equal([null, 'agent-y', null]);
+    const writes = kv.writes;
+    await deleteAgentChatsInternal(kv as never)(
+      { tokenPayload: { orgId: ORG }, params: { agentKey: 'agent-x' } } as any,
+      response(),
+      sinon.stub() as never,
+    );
+    expect(kv.writes).to.equal(writes);
+  });
+
+  it('unreadable Slack bot settings do not keep the agent from being purged', async () => {
+    setConversationRepository({ softDeleteByAgent: sinon.stub().resolves(0) } as never);
+    sinon.stub(MongoScheduleStore.prototype, 'purgeAgent').resolves(0);
+    const res = response();
+    const next = sinon.stub();
+    const kv = { get: async () => 'not-encrypted', compareAndSet: sinon.stub() };
+    await deleteAgentChatsInternal(kv as never)(
+      { tokenPayload: { orgId: ORG }, params: { agentKey: 'agent-x' } } as any,
+      res,
+      next,
+    );
+    expect(next.called).to.equal(false);
+    expect(res.json.calledWith({ deleted: 0, schedules: 0, slackBots: 0 })).to.equal(true);
+    expect(kv.compareAndSet.called).to.equal(false);
+  });
+
+  it('the internal route fails, and the agent purge keeps the agent, when its schedules cannot be removed', async () => {
+    setConversationRepository({ softDeleteByAgent: sinon.stub().resolves(1) } as never);
+    sinon.stub(MongoScheduleStore.prototype, 'purgeAgent').rejects(new Error('mongo down'));
+    const res = response();
+    const next = sinon.stub();
+    await deleteAgentChatsInternal()({ tokenPayload: { orgId: ORG }, params: { agentKey: 'agent-x' } } as any, res, next);
+    expect(next.calledOnce).to.equal(true);
+    expect(res.json.called).to.equal(false);
+  });
+});
+
+describe('the conversations-exist internal route', () => {
+  afterEach(() => {
+    sinon.restore();
+    setConversationRepository();
+  });
+
+  it("answers the ids the token's org holds, deleted ones included", async () => {
+    const states = sinon.stub().resolves([
+      { orgId: ORG, sessionId: 'a'.repeat(24), isDeleted: true, messages: 0, citations: 0 },
+    ]);
+    setConversationRepository({ sessionDeletionStates: states } as never);
+    const res = response();
+    const next = sinon.stub();
+    const ids = ['a'.repeat(24), 'b'.repeat(24)];
+    await conversationsExistInternal({ tokenPayload: { orgId: ORG }, body: { ids } } as any, res, next);
+    expect(next.called).to.equal(false);
+    expect(states.calledOnceWithExactly(ORG, ids)).to.equal(true);
+    expect(res.json.calledWith({ existing: ['a'.repeat(24)] })).to.equal(true);
+  });
+
+  it('refuses a token without an org', async () => {
+    const states = sinon.stub().resolves([]);
+    setConversationRepository({ sessionDeletionStates: states } as never);
+    const next = sinon.stub();
+    await conversationsExistInternal({ tokenPayload: {}, body: { ids: ['a'.repeat(24)] } } as any, response(), next);
+    expect(next.calledOnce).to.equal(true);
+    expect(states.called).to.equal(false);
+  });
 });

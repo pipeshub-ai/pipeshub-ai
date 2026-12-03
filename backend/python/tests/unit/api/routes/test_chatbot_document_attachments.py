@@ -552,8 +552,9 @@ async def test_failed_sink_rolls_back_the_records_it_already_wrote():
         orch.index = AsyncMock(side_effect=RuntimeError("sink exploded"))
         mock_sink_cls.return_value = orch
 
-        with pytest.raises(RuntimeError, match="sink exploded"):
+        with pytest.raises(HTTPException) as raised:
             await upload_chat_attachments(req, gp, AsyncMock())
+    assert raised.value.status_code == 500 and str(raised.value.__cause__) == "sink exploded"
 
     # Both collections cleaned, each with the same single record key. FILES goes
     # through delete_nodes_and_edges too, so Arango drops the isOfType edge.
