@@ -588,7 +588,7 @@ class TestBackgroundGraphMigrations:
             assert await _kh_graph_migrations(MagicMock(), MagicMock(), MagicMock(), kb_apps_done=True) is True
 
         step.assert_not_awaited()
-        assert migrations["tried"] == ["links", "folders", "hierarchy", "redundant", "repos", "listing", "order"]
+        assert migrations["tried"] == ["links", "folders", "artifacts", "teams", "agents", "hierarchy", "redundant", "repos", "listing", "order"]
 
     @pytest.mark.asyncio
     @patch.dict(os.environ, {"DATA_STORE": "neo4j"})
