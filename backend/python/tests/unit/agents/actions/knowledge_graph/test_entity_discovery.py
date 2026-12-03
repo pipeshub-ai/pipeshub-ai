@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.agents.actions.knowledge_graph.ops import entity_discovery, entity_filters
-from app.agents.actions.knowledge_graph.ops import entity_discovery
 from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     INCOMPLETE_NOTE,
     PREPARING_NOTE,
