@@ -318,7 +318,7 @@ class _Clock:
 
 
 class TestCallerRoleCache:
-    async def test_a_fresh_answer_can_be_required_and_is_still_kept(self):
+    async def test_a_fresh_answer_can_be_required_and_is_still_kept(self) -> None:
         cache = CallerRoleCache(ttl_seconds=30.0, max_entries=10)
         lookup = AsyncMock(side_effect=[_LIVE, _ENDED, _LIVE])
 
@@ -326,6 +326,31 @@ class TestCallerRoleCache:
         assert await cache.get("tok", lookup, use_cached=False) == _ENDED  # asked again though a fresh answer is held
         assert await cache.get("tok", lookup) == _ENDED  # and the newer answer is the one kept
         assert lookup.await_count == 2
+
+    async def test_dropping_the_answers_keeps_a_lookup_in_flight_shared(self) -> None:
+        cache = CallerRoleCache(ttl_seconds=30.0, max_entries=10)
+        await cache.get("other", AsyncMock(return_value=_LIVE))
+        release = asyncio.Event()
+        calls = 0
+
+        async def slow() -> CallerRole:
+            nonlocal calls
+            calls += 1
+            await release.wait()
+            return _LIVE
+
+        first = asyncio.ensure_future(cache.get("tok", slow))
+        await asyncio.sleep(0)
+        cache.drop_answers()
+        second = asyncio.ensure_future(cache.get("tok", slow))
+        await asyncio.sleep(0)
+        release.set()
+        assert await first == _LIVE
+        assert await second == _LIVE
+        assert calls == 1
+        again = AsyncMock(return_value=_ENDED)
+        assert await cache.get("other", again) == _ENDED  # the remembered answer was dropped
+        again.assert_awaited_once()
 
     async def test_answer_is_reused_until_it_expires(self):
         clock = _Clock()

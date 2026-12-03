@@ -20,7 +20,12 @@ import pytest
 from starlette.requests import Request
 
 from app.api.middlewares import auth as auth_module
-from app.api.middlewares.auth import REPLAY_STATE_KEY, SESSION_ENDED_PREFIX, AuthRejected, authMiddleware
+from app.api.middlewares.auth import (
+    REPLAY_STATE_KEY,
+    SESSION_ENDED_PREFIX,
+    AuthRejected,
+    authMiddleware,
+)
 from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from tests.support.settle import settle
 
@@ -233,10 +238,40 @@ async def test_a_failed_read_of_the_session_end_store_drops_the_cached_answers(_
     assert _node.await_count == 2
     store.fail = True
     assert (await _refused(token, store)).reason == "unconfirmed"
+    assert _node.await_count == 2, "the failed read was answered without asking Node"
     store.fail = False
     await authMiddleware(_request(token, store))
     await authMiddleware(_request(other, store))
     assert _node.await_count == 4, "both tokens were asked about again"
+
+
+async def test_a_state_that_cannot_be_read_answers_503_at_once_without_asking_node(_node: AsyncMock) -> None:
+    store = _Store(fail=True)
+    refused = await _refused(_token(), store)
+    assert (refused.status_code, refused.reason, refused.headers) == (503, "unconfirmed", {"Retry-After": "5"})
+    assert store.reads == [REPLAY_STATE_KEY], "no record was read after the state failed"
+    assert _node.await_count == 0
+
+
+async def test_a_state_read_that_fails_leaves_lookups_in_flight_alone(_node: AsyncMock) -> None:
+    release = asyncio.Event()
+    started = asyncio.Event()
+
+    async def slow(*_args: object, **_kwargs: object) -> CallerRole:
+        started.set()
+        await release.wait()
+        return CallerRole(CallerRoleStatus.VALID, "member")
+
+    _node.side_effect = slow
+    token = _token()
+    first = asyncio.ensure_future(authMiddleware(_request(token, _Store())))
+    await started.wait()
+    assert (await _refused(_token(userId="u2"), _Store(fail=True))).reason == "unconfirmed"
+    second = asyncio.ensure_future(authMiddleware(_request(token, _Store())))
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(first, second)
+    assert _node.await_count == 1, "the second request joined the lookup that was in flight"
 
 
 async def test_a_token_that_does_not_say_when_its_session_began_is_refused() -> None:

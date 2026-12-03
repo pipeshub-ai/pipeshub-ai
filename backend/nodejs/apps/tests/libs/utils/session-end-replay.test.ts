@@ -1,9 +1,9 @@
-import 'reflect-metadata'
-import { expect } from 'chai'
-import { readFileSync } from 'fs'
-import { join } from 'path'
-import sinon from 'sinon'
-import { getCurrentOrgId } from '../../../src/libs/context/orgContext'
+import 'reflect-metadata';
+import { expect } from 'chai';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import sinon from 'sinon';
+import { getCurrentOrgId } from '../../../src/libs/context/orgContext';
 import {
   MEMBERSHIP_ENDED,
   ORG_REMOVED,
@@ -18,10 +18,12 @@ import {
   REPLAY_STATE_KEY,
   parseReplayState,
   markReplayDone,
+  markReplayOff,
   markReplayRunning,
-} from '../../../src/libs/utils/session-ended-marker'
-import { setSessionClockSource } from '../../../src/libs/utils/session-clock'
-import { Logger } from '../../../src/libs/services/logger.service'
+  REPLAY_RUNNING_STALE_MS,
+} from '../../../src/libs/utils/session-ended-marker';
+import { setSessionClockSource } from '../../../src/libs/utils/session-clock';
+import { Logger } from '../../../src/libs/services/logger.service';
 import {
   type ReplayDeps,
   announceSessionEndReplay,
@@ -29,87 +31,121 @@ import {
   replayWindowMs,
   resetSessionEndReplay,
   startSessionEndReplay,
-} from '../../../src/libs/utils/session-end-replay'
+} from '../../../src/libs/utils/session-end-replay';
 
 // After a restart the session-end records are written again from the rows that hold them: each organisation's rows are read as
 // that organisation, and every key is built from that organisation.
 
-const A = 'a'.repeat(24)
-const B = 'b'.repeat(24)
-const U1 = '1'.repeat(24)
-const U2 = '2'.repeat(24)
-const HOUR = 3_600_000
-const WINDOW = 24 * HOUR
-const T = 1_700_000_000_000
+const A = 'a'.repeat(24);
+const B = 'b'.repeat(24);
+const U1 = '1'.repeat(24);
+const U2 = '2'.repeat(24);
+const HOUR = 3_600_000;
+const WINDOW = 24 * HOUR;
+const T = 1_700_000_000_000;
 
 interface Seen {
-  method: string
-  orgId: string
-  ambient: string | undefined
-  since: number
-  after: string | null
+  method: string;
+  orgId: string;
+  ambient: string | undefined;
+  since: number;
+  after: string | null;
 }
 
 function fakes(
   data: {
-    orgs: Array<{ orgId: string; removedAt: Date | null }>
-    activities?: Record<string, Array<{ userId: string; activityType: string; createdAt: Date }>>
-    removed?: Record<string, Array<{ id: string; removedAt: Date }>>
+    orgs: Array<{ orgId: string; removedAt: Date | null }>;
+    activities?: Record<
+      string,
+      Array<{ userId: string; activityType: string; createdAt: Date }>
+    >;
+    removed?: Record<string, Array<{ id: string; removedAt: Date }>>;
   },
   seen: Seen[] = [],
 ): ReplayDeps {
-  const page = <R extends object>(rows: R[], key: (r: R) => string, after: string | null, limit: number) => {
-    const rest = rows.filter((r) => after === null || key(r) > after).sort((x, y) => (key(x) < key(y) ? -1 : 1))
-    const out = rest.slice(0, limit)
-    return { rows: out, next: out.length === limit ? key(out[out.length - 1]!) : null }
-  }
+  const page = <R extends object>(
+    rows: R[],
+    key: (r: R) => string,
+    after: string | null,
+    limit: number,
+  ) => {
+    const rest = rows
+      .filter((r) => after === null || key(r) > after)
+      .sort((x, y) => (key(x) < key(y) ? -1 : 1));
+    const out = rest.slice(0, limit);
+    return {
+      rows: out,
+      next: out.length === limit ? key(out[out.length - 1]!) : null,
+    };
+  };
   return {
     identity: { orgsForSessionEnds: async () => data.orgs },
     activities: {
       listSessionEndingPage: async (orgId, since, after, limit) => {
-        seen.push({ method: 'activities', orgId, ambient: getCurrentOrgId(), since: since.getTime(), after })
-        return page(data.activities?.[orgId] ?? [], (r) => r.userId, after, limit)
+        seen.push({
+          method: 'activities',
+          orgId,
+          ambient: getCurrentOrgId(),
+          since: since.getTime(),
+          after,
+        });
+        return page(
+          data.activities?.[orgId] ?? [],
+          (r) => r.userId,
+          after,
+          limit,
+        );
       },
     },
     users: {
       listRemovedSincePage: async (orgId, since, after, limit) => {
-        seen.push({ method: 'users', orgId, ambient: getCurrentOrgId(), since: since.getTime(), after })
-        return page(data.removed?.[orgId] ?? [], (r) => r.id, after, limit)
+        seen.push({
+          method: 'users',
+          orgId,
+          ambient: getCurrentOrgId(),
+          since: since.getTime(),
+          after,
+        });
+        return page(data.removed?.[orgId] ?? [], (r) => r.id, after, limit);
       },
     },
-  }
+  };
 }
 
 describe('session-end records rewritten at start-up', () => {
-  let store: Map<string, string>
-  let writes: Array<[string, { at: number; type: string }]>
+  let store: Map<string, string>;
+  let writes: Array<[string, { at: number; type: string }]>;
 
   beforeEach(() => {
-    store = new Map()
-    writes = []
-    setSessionClockSource(async () => T)
-    setSessionEndedReader(async (key) => store.get(key) ?? null)
+    store = new Map();
+    writes = [];
+    setSessionClockSource(async () => T);
+    setSessionEndedReader(async (key) => store.get(key) ?? null);
     setSessionEndedWriter(async (key, value) => {
-      store.set(key, value)
-      writes.push([key, JSON.parse(value)])
-    })
-    resetSessionEndReplay()
-  })
+      store.set(key, value);
+      writes.push([key, JSON.parse(value)]);
+    });
+    resetSessionEndReplay();
+  });
 
   afterEach(() => {
-    setSessionEndedWriter()
-    setSessionEndedReader()
-    setSessionEndStoreReady()
-    setSessionClockSource(async () => Date.now())
-    clearStrandedSessionEnds()
-    sinon.restore()
-  })
+    setSessionEndedWriter();
+    setSessionEndedReader();
+    setSessionEndStoreReady();
+    setSessionClockSource(async () => Date.now());
+    clearStrandedSessionEnds();
+    sinon.restore();
+  });
 
-  const keys = (): string[] => writes.map(([k]) => k).filter((k) => k !== REPLAY_STATE_KEY).sort()
-  const state = () => parseReplayState(store.get(REPLAY_STATE_KEY))
+  const keys = (): string[] =>
+    writes
+      .map(([k]) => k)
+      .filter((k) => k !== REPLAY_STATE_KEY)
+      .sort();
+  const state = () => parseReplayState(store.get(REPLAY_STATE_KEY));
 
   it('keys each record by its own organisation, read as that organisation (two organisations, one person id in both)', async () => {
-    const seen: Seen[] = []
+    const seen: Seen[] = [];
     const deps = fakes(
       {
         orgs: [
@@ -117,492 +153,785 @@ describe('session-end records rewritten at start-up', () => {
           { orgId: B, removedAt: null },
         ],
         activities: {
-          [A]: [{ userId: U1, activityType: 'LOGOUT', createdAt: new Date(T - HOUR) }],
-          [B]: [{ userId: U1, activityType: 'PASSWORD CHANGED', createdAt: new Date(T - 2 * HOUR) }],
+          [A]: [
+            {
+              userId: U1,
+              activityType: 'LOGOUT',
+              createdAt: new Date(T - HOUR),
+            },
+          ],
+          [B]: [
+            {
+              userId: U1,
+              activityType: 'PASSWORD CHANGED',
+              createdAt: new Date(T - 2 * HOUR),
+            },
+          ],
         },
         removed: { [B]: [{ id: U2, removedAt: new Date(T - 3 * HOUR) }] },
       },
       seen,
-    )
-    const r = await replaySessionEnds(WINDOW, deps)
-    expect(r).to.deep.equal({ complete: true, orgs: 2, records: 3 })
+    );
+    const r = await replaySessionEnds(WINDOW, deps);
+    expect(r).to.deep.equal({ complete: true, orgs: 2, records: 3 });
     expect(writes).to.deep.include.members([
       [sessionEndedKey(A, U1), { at: T - HOUR, type: 'LOGOUT' }],
       [sessionEndedKey(B, U1), { at: T - 2 * HOUR, type: 'PASSWORD CHANGED' }],
       [sessionEndedKey(B, U2), { at: T - 3 * HOUR, type: MEMBERSHIP_ENDED }],
-    ])
-    expect(writes).to.have.length(3)
-    expect(keys().filter((k) => k.includes(`/${A}/`))).to.deep.equal([sessionEndedKey(A, U1)])
+    ]);
+    expect(writes).to.have.length(3);
+    expect(keys().filter((k) => k.includes(`/${A}/`))).to.deep.equal([
+      sessionEndedKey(A, U1),
+    ]);
     // every read ran as the organisation it asked about, and only that one
-    expect(seen).to.not.be.empty
-    for (const s of seen) expect(s.ambient, s.method).to.equal(s.orgId)
-    expect(seen.filter((s) => s.orgId === A).map((s) => s.method)).to.deep.equal(['activities', 'users'])
-  })
+    expect(seen).to.not.be.empty;
+    for (const s of seen) expect(s.ambient, s.method).to.equal(s.orgId);
+    expect(
+      seen.filter((s) => s.orgId === A).map((s) => s.method),
+    ).to.deep.equal(['activities', 'users']);
+  });
 
   it('reads rows no older than the window', async () => {
-    const seen: Seen[] = []
-    await replaySessionEnds(WINDOW, fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen))
+    const seen: Seen[] = [];
+    await replaySessionEnds(
+      WINDOW,
+      fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen),
+    );
     // the shared clock runs on from the time it was read, so allow the few milliseconds the pass took
-    expect(seen.every((s) => Math.abs(s.since - (T - WINDOW)) < 5_000)).to.equal(true)
-    expect(seen).to.not.be.empty
-  })
+    expect(
+      seen.every((s) => Math.abs(s.since - (T - WINDOW)) < 5_000),
+    ).to.equal(true);
+    expect(seen).to.not.be.empty;
+  });
 
   it('writes an organisation that was removed once, and reads none of its members', async () => {
-    const seen: Seen[] = []
-    const removedAt = new Date(T - HOUR)
+    const seen: Seen[] = [];
+    const removedAt = new Date(T - HOUR);
     const r = await replaySessionEnds(
       WINDOW,
-      fakes({ orgs: [{ orgId: A, removedAt }], activities: { [A]: [{ userId: U1, activityType: 'LOGOUT', createdAt: new Date(T) }] } }, seen),
-    )
-    expect(r.complete).to.equal(true)
-    expect(writes).to.deep.equal([[orgSessionEndedKey(A), { at: removedAt.getTime(), type: ORG_REMOVED }]])
-    expect(seen).to.deep.equal([])
-  })
+      fakes(
+        {
+          orgs: [{ orgId: A, removedAt }],
+          activities: {
+            [A]: [
+              { userId: U1, activityType: 'LOGOUT', createdAt: new Date(T) },
+            ],
+          },
+        },
+        seen,
+      ),
+    );
+    expect(r.complete).to.equal(true);
+    expect(writes).to.deep.equal([
+      [orgSessionEndedKey(A), { at: removedAt.getTime(), type: ORG_REMOVED }],
+    ]);
+    expect(seen).to.deep.equal([]);
+  });
 
   it('skips empty, upper-case and malformed ids: no record, no read', async () => {
-    const seen: Seen[] = []
-    const bad = ['', 'A'.repeat(24), 'abc', 'g'.repeat(24)]
+    const seen: Seen[] = [];
+    const bad = ['', 'A'.repeat(24), 'abc', 'g'.repeat(24)];
     const deps = fakes(
       {
-        orgs: [...bad.map((orgId) => ({ orgId, removedAt: null })), { orgId: A, removedAt: null }],
-        activities: { [A]: [...bad.map((userId) => ({ userId, activityType: 'LOGOUT', createdAt: new Date(T) })), { userId: U1, activityType: 'LOGOUT', createdAt: new Date(T) }] },
+        orgs: [
+          ...bad.map((orgId) => ({ orgId, removedAt: null })),
+          { orgId: A, removedAt: null },
+        ],
+        activities: {
+          [A]: [
+            ...bad.map((userId) => ({
+              userId,
+              activityType: 'LOGOUT',
+              createdAt: new Date(T),
+            })),
+            { userId: U1, activityType: 'LOGOUT', createdAt: new Date(T) },
+          ],
+        },
         removed: { [A]: bad.map((id) => ({ id, removedAt: new Date(T) })) },
       },
       seen,
-    )
-    const r = await replaySessionEnds(WINDOW, deps)
-    expect(r.complete).to.equal(true)
-    expect(keys()).to.deep.equal([sessionEndedKey(A, U1)])
-    expect(new Set(seen.map((s) => s.orgId))).to.deep.equal(new Set([A]))
-  })
+    );
+    const r = await replaySessionEnds(WINDOW, deps);
+    expect(r.complete).to.equal(true);
+    expect(keys()).to.deep.equal([sessionEndedKey(A, U1)]);
+    expect(new Set(seen.map((s) => s.orgId))).to.deep.equal(new Set([A]));
+  });
 
   it('pages through more people than one page holds', async () => {
     const rows = Array.from({ length: 1200 }, (_, i) => ({
       userId: i.toString(16).padStart(24, '0'),
       activityType: 'LOGOUT',
       createdAt: new Date(T - HOUR),
-    }))
-    const seen: Seen[] = []
-    const r = await replaySessionEnds(WINDOW, fakes({ orgs: [{ orgId: A, removedAt: null }], activities: { [A]: rows } }, seen))
-    expect(r).to.deep.equal({ complete: true, orgs: 1, records: 1200 })
-    expect(writes).to.have.length(1200)
-    expect(seen.filter((s) => s.method === 'activities')).to.have.length(3)
-  })
+    }));
+    const seen: Seen[] = [];
+    const r = await replaySessionEnds(
+      WINDOW,
+      fakes(
+        { orgs: [{ orgId: A, removedAt: null }], activities: { [A]: rows } },
+        seen,
+      ),
+    );
+    expect(r).to.deep.equal({ complete: true, orgs: 1, records: 1200 });
+    expect(writes).to.have.length(1200);
+    expect(seen.filter((s) => s.method === 'activities')).to.have.length(3);
+  });
 
   it('never moves a newer stored record back', async () => {
-    store.set(sessionEndedKey(A, U1), JSON.stringify({ at: T, type: 'LOGOUT' }))
+    store.set(
+      sessionEndedKey(A, U1),
+      JSON.stringify({ at: T, type: 'LOGOUT' }),
+    );
     await replaySessionEnds(
       WINDOW,
       fakes({
         orgs: [{ orgId: A, removedAt: null }],
-        activities: { [A]: [{ userId: U1, activityType: 'ROLE CHANGED', createdAt: new Date(T - HOUR) }] },
+        activities: {
+          [A]: [
+            {
+              userId: U1,
+              activityType: 'ROLE CHANGED',
+              createdAt: new Date(T - HOUR),
+            },
+          ],
+        },
         removed: { [A]: [{ id: U2, removedAt: new Date(T - HOUR) }] },
       }),
-    )
-    expect(JSON.parse(store.get(sessionEndedKey(A, U1))!)).to.deep.equal({ at: T, type: 'LOGOUT' })
-    expect(keys()).to.deep.equal([sessionEndedKey(A, U2)])
-  })
+    );
+    expect(JSON.parse(store.get(sessionEndedKey(A, U1))!)).to.deep.equal({
+      at: T,
+      type: 'LOGOUT',
+    });
+    expect(keys()).to.deep.equal([sessionEndedKey(A, U2)]);
+  });
 
   it('holds records the store refuses and writes them once it is back', async () => {
-    const error = sinon.stub(Logger.prototype, 'error')
-    const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] })
+    const error = sinon.stub(Logger.prototype, 'error');
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] });
     try {
-      let up = false
+      let up = false;
       setSessionEndedWriter(async (key, value) => {
-        if (!up) throw new TypeError('store down')
-        store.set(key, value)
-        writes.push([key, JSON.parse(value)])
-      })
+        if (!up) throw new TypeError('store down');
+        store.set(key, value);
+        writes.push([key, JSON.parse(value)]);
+      });
       const run = replaySessionEnds(
         WINDOW,
-        fakes({ orgs: [{ orgId: A, removedAt: null }], activities: { [A]: [{ userId: U1, activityType: 'LOGOUT', createdAt: new Date(T) }] } }),
-      )
-      let done = false
-      void run.then(() => (done = true))
-      while (!done) await clock.tickAsync(1000)
-      expect((await run).complete).to.equal(true)
-      expect(strandedCount()).to.equal(1)
-      expect(writes).to.deep.equal([])
-      up = true
-      expect(await retryStrandedSessionEnds()).to.equal(0)
-      expect(keys()).to.deep.equal([sessionEndedKey(A, U1)])
+        fakes({
+          orgs: [{ orgId: A, removedAt: null }],
+          activities: {
+            [A]: [
+              { userId: U1, activityType: 'LOGOUT', createdAt: new Date(T) },
+            ],
+          },
+        }),
+      );
+      let done = false;
+      void run.then(() => (done = true));
+      while (!done) await clock.tickAsync(1000);
+      expect((await run).complete).to.equal(true);
+      expect(strandedCount()).to.equal(1);
+      expect(writes).to.deep.equal([]);
+      up = true;
+      expect(await retryStrandedSessionEnds()).to.equal(0);
+      expect(keys()).to.deep.equal([sessionEndedKey(A, U1)]);
     } finally {
-      clock.restore()
-      error.restore()
+      clock.restore();
+      error.restore();
     }
-  })
+  });
 
   it('stops with an unfinished pass when too many records are held', async () => {
-    const error = sinon.stub(Logger.prototype, 'error')
-    const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] })
+    const error = sinon.stub(Logger.prototype, 'error');
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] });
     try {
       setSessionEndedWriter(async () => {
-        throw new TypeError('store down')
-      })
+        throw new TypeError('store down');
+      });
       const rows = Array.from({ length: 5200 }, (_, i) => ({
         userId: i.toString(16).padStart(24, '0'),
         activityType: 'LOGOUT',
         createdAt: new Date(T),
-      }))
-      const seen: Seen[] = []
-      const run = replaySessionEnds(WINDOW, fakes({ orgs: [{ orgId: A, removedAt: null }], activities: { [A]: rows } }, seen))
-      let result: Awaited<typeof run> | undefined
-      void run.then((r) => (result = r))
-      while (result === undefined) await clock.tickAsync(1000)
-      expect(result.complete).to.equal(false)
-      expect(strandedCount()).to.be.greaterThan(5000)
-      expect(strandedCount()).to.be.lessThan(5200)
+      }));
+      const seen: Seen[] = [];
+      const run = replaySessionEnds(
+        WINDOW,
+        fakes(
+          { orgs: [{ orgId: A, removedAt: null }], activities: { [A]: rows } },
+          seen,
+        ),
+      );
+      let result: Awaited<typeof run> | undefined;
+      void run.then((r) => (result = r));
+      while (result === undefined) await clock.tickAsync(1000);
+      expect(result.complete).to.equal(false);
+      expect(strandedCount()).to.be.greaterThan(5000);
+      expect(strandedCount()).to.be.lessThan(5200);
     } finally {
-      clock.restore()
-      error.restore()
+      clock.restore();
+      error.restore();
     }
-  })
+  });
 
   it('does nothing and reports an unfinished pass while the store is not ready', async () => {
-    setSessionEndStoreReady(() => false)
-    const seen: Seen[] = []
-    const r = await replaySessionEnds(WINDOW, fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen))
-    expect(r.complete).to.equal(false)
-    expect(seen).to.deep.equal([])
-  })
+    setSessionEndStoreReady(() => false);
+    const seen: Seen[] = [];
+    const r = await replaySessionEnds(
+      WINDOW,
+      fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen),
+    );
+    expect(r.complete).to.equal(false);
+    expect(seen).to.deep.equal([]);
+  });
 
   it('never throws; a failing read is logged with its error type only, and the other organisations still run', async () => {
-    const error = sinon.stub(Logger.prototype, 'error')
+    const error = sinon.stub(Logger.prototype, 'error');
     const deps = fakes({
       orgs: [
         { orgId: A, removedAt: null },
         { orgId: B, removedAt: null },
       ],
-      activities: { [B]: [{ userId: U1, activityType: 'LOGOUT', createdAt: new Date(T) }] },
-    })
-    const inner = deps.activities.listSessionEndingPage
+      activities: {
+        [B]: [{ userId: U1, activityType: 'LOGOUT', createdAt: new Date(T) }],
+      },
+    });
+    const inner = deps.activities.listSessionEndingPage;
     deps.activities.listSessionEndingPage = async (orgId, ...rest) => {
-      if (orgId === A) throw new RangeError(`boom for ${A} user@example.com`)
-      return inner(orgId, ...rest)
-    }
-    const r = await replaySessionEnds(WINDOW, deps)
-    expect(r.complete).to.equal(false)
-    expect(keys()).to.deep.equal([sessionEndedKey(B, U1)])
-    const line = error.getCalls().find((c) => c.args[0] === 'session_end_replay.org_failed')
-    expect(line?.args[1]).to.deep.equal({ error_type: 'RangeError' })
-    expect(JSON.stringify(error.args)).to.not.contain('example.com')
-    expect(JSON.stringify(error.args)).to.not.contain(A)
-    error.restore()
+      if (orgId === A) throw new RangeError(`boom for ${A} user@example.com`);
+      return inner(orgId, ...rest);
+    };
+    const r = await replaySessionEnds(WINDOW, deps);
+    expect(r.complete).to.equal(false);
+    expect(keys()).to.deep.equal([sessionEndedKey(B, U1)]);
+    const line = error
+      .getCalls()
+      .find((c) => c.args[0] === 'session_end_replay.org_failed');
+    expect(line?.args[1]).to.deep.equal({ error_type: 'RangeError' });
+    expect(JSON.stringify(error.args)).to.not.contain('example.com');
+    expect(JSON.stringify(error.args)).to.not.contain(A);
+    error.restore();
 
-    const failing: ReplayDeps = { ...deps, identity: { orgsForSessionEnds: async () => { throw new TypeError('down') } } }
-    expect((await replaySessionEnds(WINDOW, failing)).complete).to.equal(false)
-  })
+    const failing: ReplayDeps = {
+      ...deps,
+      identity: {
+        orgsForSessionEnds: async () => {
+          throw new TypeError('down');
+        },
+      },
+    };
+    expect((await replaySessionEnds(WINDOW, failing)).complete).to.equal(false);
+  });
 
   it('is not complete while the shared clock cannot be read', async () => {
-    const error = sinon.stub(Logger.prototype, 'error')
+    const error = sinon.stub(Logger.prototype, 'error');
     setSessionClockSource(async () => {
-      throw new Error('no clock')
-    })
-    const seen: Seen[] = []
-    const r = await replaySessionEnds(WINDOW, fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen))
-    expect(r.complete).to.equal(false)
-    expect(seen).to.deep.equal([])
-    error.restore()
-  })
+      throw new Error('no clock');
+    });
+    const seen: Seen[] = [];
+    const r = await replaySessionEnds(
+      WINDOW,
+      fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen),
+    );
+    expect(r.complete).to.equal(false);
+    expect(seen).to.deep.equal([]);
+    error.restore();
+  });
 
   describe('startSessionEndReplay', () => {
     it('runs once per process', async () => {
-      const seen: Seen[] = []
-      const deps = fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen)
-      await startSessionEndReplay({ windowMs: WINDOW, deps })
-      const first = seen.length
-      expect(first).to.be.greaterThan(0)
-      await startSessionEndReplay({ windowMs: WINDOW, deps })
-      expect(seen).to.have.length(first)
-    })
+      const seen: Seen[] = [];
+      const deps = fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen);
+      await startSessionEndReplay({ windowMs: WINDOW, deps });
+      const first = seen.length;
+      expect(first).to.be.greaterThan(0);
+      await startSessionEndReplay({ windowMs: WINDOW, deps });
+      expect(seen).to.have.length(first);
+    });
 
     it('gives up after waiting for a store that is not ready, reading nothing, and never rejects', async () => {
-      const error = sinon.stub(Logger.prototype, 'error')
-      let calls = 0
-      const deps = fakes({ orgs: [{ orgId: A, removedAt: null }] })
-      const original = deps.identity.orgsForSessionEnds
+      const error = sinon.stub(Logger.prototype, 'error');
+      let calls = 0;
+      const deps = fakes({ orgs: [{ orgId: A, removedAt: null }] });
+      const original = deps.identity.orgsForSessionEnds;
       deps.identity.orgsForSessionEnds = async (s) => {
-        calls++
-        return original(s)
-      }
-      setSessionEndStoreReady(() => false)
-      await startSessionEndReplay({ windowMs: WINDOW, deps, pollMs: 1, storeWaitMs: 20 })
-      expect(calls).to.equal(0)
-      expect(error.getCalls().some((c) => c.args[0] === 'session_end_replay.gave_up')).to.equal(true)
-      expect(store.has(REPLAY_STATE_KEY)).to.equal(false)
-      error.restore()
-    })
+        calls++;
+        return original(s);
+      };
+      setSessionEndStoreReady(() => false);
+      await startSessionEndReplay({
+        windowMs: WINDOW,
+        deps,
+        pollMs: 1,
+        storeWaitMs: 20,
+      });
+      expect(calls).to.equal(0);
+      expect(
+        error
+          .getCalls()
+          .some((c) => c.args[0] === 'session_end_replay.gave_up'),
+      ).to.equal(true);
+      expect(store.has(REPLAY_STATE_KEY)).to.equal(false);
+      error.restore();
+    });
 
     it('runs the pass again after each wait: three passes for two delays, then gives up', async () => {
-      const error = sinon.stub(Logger.prototype, 'error')
-      let calls = 0
-      const deps = fakes({ orgs: [] })
+      const error = sinon.stub(Logger.prototype, 'error');
+      let calls = 0;
+      const deps = fakes({ orgs: [] });
       deps.identity.orgsForSessionEnds = async () => {
-        calls++
-        throw new TypeError('down')
-      }
-      await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [1, 1] })
-      expect(calls).to.equal(3)
-      expect(error.getCalls().filter((c) => c.args[0] === 'session_end_replay.gave_up')).to.have.length(1)
-      error.restore()
-    })
+        calls++;
+        throw new TypeError('down');
+      };
+      await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [1, 1] });
+      expect(calls).to.equal(3);
+      expect(
+        error
+          .getCalls()
+          .filter((c) => c.args[0] === 'session_end_replay.gave_up'),
+      ).to.have.length(1);
+      error.restore();
+    });
 
     it('stops repeating once a pass completes', async () => {
-      const info = sinon.stub(Logger.prototype, 'info')
-      const error = sinon.stub(Logger.prototype, 'error')
-      let calls = 0
-      const deps = fakes({ orgs: [{ orgId: A, removedAt: null }], activities: { [A]: [{ userId: U1, activityType: 'LOGOUT', createdAt: new Date(T) }] } })
-      const inner = deps.identity.orgsForSessionEnds
+      const info = sinon.stub(Logger.prototype, 'info');
+      const error = sinon.stub(Logger.prototype, 'error');
+      let calls = 0;
+      const deps = fakes({
+        orgs: [{ orgId: A, removedAt: null }],
+        activities: {
+          [A]: [{ userId: U1, activityType: 'LOGOUT', createdAt: new Date(T) }],
+        },
+      });
+      const inner = deps.identity.orgsForSessionEnds;
       deps.identity.orgsForSessionEnds = async (since) => {
-        calls++
-        if (calls === 1) throw new TypeError('down')
-        return inner(since)
-      }
-      await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [1, 1, 1] })
-      expect(calls).to.equal(2)
-      expect(keys()).to.deep.equal([sessionEndedKey(A, U1)])
-      expect(info.getCalls().some((c) => c.args[0] === 'session_end_replay.done')).to.equal(true)
-      info.restore()
-      error.restore()
-    })
+        calls++;
+        if (calls === 1) throw new TypeError('down');
+        return inner(since);
+      };
+      await startSessionEndReplay({
+        windowMs: WINDOW,
+        deps,
+        delaysMs: [1, 1, 1],
+      });
+      expect(calls).to.equal(2);
+      expect(keys()).to.deep.equal([sessionEndedKey(A, U1)]);
+      expect(
+        info.getCalls().some((c) => c.args[0] === 'session_end_replay.done'),
+      ).to.equal(true);
+      info.restore();
+      error.restore();
+    });
 
     it('says once, without ids, when the window is shorter than a session can live', async () => {
-      const warn = sinon.stub(Logger.prototype, 'warn')
-      const old = process.env.REFRESH_TOKEN_EXPIRY
+      const warn = sinon.stub(Logger.prototype, 'warn');
+      const old = process.env.REFRESH_TOKEN_EXPIRY;
       try {
-        process.env.REFRESH_TOKEN_EXPIRY = '5000h'
-        await startSessionEndReplay({ deps: fakes({ orgs: [] }) })
-        const lines = warn.getCalls().filter((c) => c.args[0] === 'session_end_replay.window_shorter_than_session_lifetime')
-        expect(lines).to.have.length(1)
-        expect(lines[0]!.args[1]).to.deep.equal({ window_hours: 2160, lifetime_hours: 5000 })
-        warn.resetHistory()
-        resetSessionEndReplay()
-        process.env.REFRESH_TOKEN_EXPIRY = '720h'
-        await startSessionEndReplay({ deps: fakes({ orgs: [] }) })
-        expect(warn.getCalls().filter((c) => c.args[0] === 'session_end_replay.window_shorter_than_session_lifetime')).to.have.length(0)
+        process.env.REFRESH_TOKEN_EXPIRY = '5000h';
+        await startSessionEndReplay({ deps: fakes({ orgs: [] }) });
+        const lines = warn
+          .getCalls()
+          .filter(
+            (c) =>
+              c.args[0] ===
+              'session_end_replay.window_shorter_than_session_lifetime',
+          );
+        expect(lines).to.have.length(1);
+        expect(lines[0]!.args[1]).to.deep.equal({
+          window_hours: 2160,
+          lifetime_hours: 5000,
+        });
+        warn.resetHistory();
+        resetSessionEndReplay();
+        process.env.REFRESH_TOKEN_EXPIRY = '720h';
+        await startSessionEndReplay({ deps: fakes({ orgs: [] }) });
+        expect(
+          warn
+            .getCalls()
+            .filter(
+              (c) =>
+                c.args[0] ===
+                'session_end_replay.window_shorter_than_session_lifetime',
+            ),
+        ).to.have.length(0);
       } finally {
-        if (old === undefined) delete process.env.REFRESH_TOKEN_EXPIRY
-        else process.env.REFRESH_TOKEN_EXPIRY = old
-        warn.restore()
+        if (old === undefined) delete process.env.REFRESH_TOKEN_EXPIRY;
+        else process.env.REFRESH_TOKEN_EXPIRY = old;
+        warn.restore();
       }
-    })
+    });
 
     it('logs when it gives up, without ids', async () => {
-      const error = sinon.stub(Logger.prototype, 'error')
-      const deps = fakes({ orgs: [] })
+      const error = sinon.stub(Logger.prototype, 'error');
+      const deps = fakes({ orgs: [] });
       deps.identity.orgsForSessionEnds = async () => {
-        throw new TypeError('down')
-      }
-      await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [] })
-      expect(error.getCalls().some((c) => c.args[0] === 'session_end_replay.gave_up')).to.equal(true)
-      error.restore()
-    })
+        throw new TypeError('down');
+      };
+      await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [] });
+      expect(
+        error
+          .getCalls()
+          .some((c) => c.args[0] === 'session_end_replay.gave_up'),
+      ).to.equal(true);
+      error.restore();
+    });
 
     it('is started from start() without being awaited, so start-up never waits for it', () => {
-      const source = readFileSync(join(__dirname, '../../../src/app.ts'), 'utf8')
-      expect(source).to.contain('void startSessionEndReplay()')
-      expect(source).to.not.match(/await\s+startSessionEndReplay/)
-    })
+      const source = readFileSync(
+        join(__dirname, '../../../src/app.ts'),
+        'utf8',
+      );
+      expect(source).to.contain('void startSessionEndReplay()');
+      expect(source).to.not.match(/await\s+startSessionEndReplay/);
+    });
 
     it('does nothing when switched off', async () => {
-      const seen: Seen[] = []
-      await startSessionEndReplay({ windowMs: 0, deps: fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen) })
-      expect(seen).to.deep.equal([])
-      expect(keys()).to.deep.equal([])
-    })
-  })
+      const seen: Seen[] = [];
+      await startSessionEndReplay({
+        windowMs: 0,
+        deps: fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen),
+      });
+      expect(seen).to.deep.equal([]);
+      expect(keys()).to.deep.equal([]);
+    });
+  });
 
   describe('the state the Python services read before they reuse Node answers', () => {
-    const orgsDeps = (): ReplayDeps => fakes({ orgs: [{ orgId: A, removedAt: null }] })
+    const orgsDeps = (): ReplayDeps =>
+      fakes({ orgs: [{ orgId: A, removedAt: null }] });
 
     it('writes running before the server listens, and a stored running is a state with a time and the process', async () => {
-      await announceSessionEndReplay({ windowMs: WINDOW })
-      const s = state()
-      expect(s?.state).to.equal('running')
-      expect(s?.at).to.be.a('number')
-      expect(s?.instance).to.match(/^[0-9a-f]{16}$/)
-      expect(REPLAY_STATE_KEY).to.equal('/services/platform/sessionEnded/_replay')
-    })
+      await announceSessionEndReplay({ windowMs: WINDOW });
+      const s = state();
+      expect(s?.state).to.equal('running');
+      expect(s?.at).to.be.a('number');
+      expect(s?.instance).to.match(/^[0-9a-f]{16}$/);
+      expect(REPLAY_STATE_KEY).to.equal(
+        '/services/platform/sessionEnded/_replay',
+      );
+    });
 
     it('is called, and awaited, before the server listens in start()', () => {
-      const source = readFileSync(join(__dirname, '../../../src/app.ts'), 'utf8')
-      const announce = source.indexOf('await announceSessionEndReplay()')
-      expect(announce).to.be.greaterThan(-1)
-      expect(announce).to.be.lessThan(source.indexOf('this.server.listen('))
-    })
+      const source = readFileSync(
+        join(__dirname, '../../../src/app.ts'),
+        'utf8',
+      );
+      const announce = source.indexOf('await announceSessionEndReplay()');
+      expect(announce).to.be.greaterThan(-1);
+      expect(announce).to.be.lessThan(source.indexOf('this.server.listen('));
+    });
 
     it('waits no longer than its bound for a store that does not answer, and never throws', async () => {
-      setSessionEndedReader(() => new Promise(() => undefined))
-      const began = Date.now()
-      await announceSessionEndReplay({ windowMs: WINDOW, timeoutMs: 30 })
-      expect(Date.now() - began).to.be.lessThan(1_000)
-    })
+      setSessionEndedReader(() => new Promise(() => undefined));
+      const began = Date.now();
+      await announceSessionEndReplay({ windowMs: WINDOW, timeoutMs: 30 });
+      expect(Date.now() - began).to.be.lessThan(1_000);
+    });
 
     it('logs the error type only when the write fails, and lets start-up go on', async () => {
-      const error = sinon.stub(Logger.prototype, 'error')
+      const error = sinon.stub(Logger.prototype, 'error');
       setSessionEndedReader(async () => {
-        throw new RangeError('store said secret@example.com')
-      })
-      await announceSessionEndReplay({ windowMs: WINDOW })
-      const line = error.getCalls().find((c) => c.args[0] === 'session_end_replay.announce_failed')
-      expect(line?.args[1]).to.deep.equal({ error_type: 'RangeError' })
-      expect(JSON.stringify(error.args)).to.not.contain('example.com')
-      error.restore()
-    })
+        throw new RangeError('store said secret@example.com');
+      });
+      await announceSessionEndReplay({ windowMs: WINDOW });
+      const line = error
+        .getCalls()
+        .find((c) => c.args[0] === 'session_end_replay.announce_failed');
+      expect(line?.args[1]).to.deep.equal({ error_type: 'RangeError' });
+      expect(JSON.stringify(error.args)).to.not.contain('example.com');
+      error.restore();
+    });
 
     it('writes done after a completed pass, over its own running', async () => {
-      await announceSessionEndReplay({ windowMs: WINDOW })
-      const running = state()!
-      await startSessionEndReplay({ windowMs: WINDOW, deps: orgsDeps() })
-      const done = state()!
-      expect(done.state).to.equal('done')
-      expect(done.instance).to.equal(running.instance)
-      expect(writes.filter(([k]) => k === REPLAY_STATE_KEY).map(([, v]) => (v as unknown as { state: string }).state)).to.deep.equal(['running', 'done'])
-    })
+      await announceSessionEndReplay({ windowMs: WINDOW });
+      const running = state()!;
+      await startSessionEndReplay({ windowMs: WINDOW, deps: orgsDeps() });
+      const done = state()!;
+      expect(done.state).to.equal('done');
+      expect(done.instance).to.equal(running.instance);
+      expect(
+        writes
+          .filter(([k]) => k === REPLAY_STATE_KEY)
+          .map(([, v]) => (v as unknown as { state: string }).state),
+      ).to.deep.equal(['running', 'done']);
+    });
 
     it('writes running itself when the announcement before listening did not land, then done', async () => {
-      await startSessionEndReplay({ windowMs: WINDOW, deps: orgsDeps() })
-      expect(writes.filter(([k]) => k === REPLAY_STATE_KEY).map(([, v]) => (v as unknown as { state: string }).state)).to.deep.equal(['running', 'done'])
-    })
+      await startSessionEndReplay({ windowMs: WINDOW, deps: orgsDeps() });
+      expect(
+        writes
+          .filter(([k]) => k === REPLAY_STATE_KEY)
+          .map(([, v]) => (v as unknown as { state: string }).state),
+      ).to.deep.equal(['running', 'done']);
+    });
 
     it('leaves running in place when the pass did not complete', async () => {
-      const deps = orgsDeps()
+      const deps = orgsDeps();
       deps.identity.orgsForSessionEnds = async () => {
-        throw new TypeError('down')
-      }
-      const error = sinon.stub(Logger.prototype, 'error')
-      await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [1] })
-      error.restore()
-      expect(state()?.state).to.equal('running')
-    })
+        throw new TypeError('down');
+      };
+      const error = sinon.stub(Logger.prototype, 'error');
+      await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [1] });
+      error.restore();
+      expect(state()?.state).to.equal('running');
+    });
 
-    it('writes done at start when the rewrite is switched off, over a running that was written before', async () => {
-      store.set(REPLAY_STATE_KEY, JSON.stringify({ state: 'running', at: T - 1_000, instance: 'other' }))
-      await announceSessionEndReplay({ windowMs: 0 })
-      expect(state()?.state).to.equal('done')
-      resetSessionEndReplay()
-      store.delete(REPLAY_STATE_KEY)
-      await startSessionEndReplay({ windowMs: 0, deps: orgsDeps() })
-      expect(state()?.state).to.equal('done')
-    })
+    it('writes done at start when the rewrite is switched off and nothing is stored', async () => {
+      await announceSessionEndReplay({ windowMs: 0 });
+      expect(state()?.state).to.equal('done');
+      resetSessionEndReplay();
+      store.delete(REPLAY_STATE_KEY);
+      await startSessionEndReplay({ windowMs: 0, deps: orgsDeps() });
+      expect(state()?.state).to.equal('done');
+    });
+
+    it('does not write done over a running when the rewrite is switched off', async () => {
+      const running = { state: 'running', at: T - 1_000, instance: 'other' };
+      store.set(REPLAY_STATE_KEY, JSON.stringify(running));
+      await announceSessionEndReplay({ windowMs: 0 });
+      resetSessionEndReplay();
+      await startSessionEndReplay({ windowMs: 0, deps: orgsDeps() });
+      expect(JSON.parse(store.get(REPLAY_STATE_KEY)!)).to.deep.equal(running);
+      expect(await markReplayOff('me')).to.equal(false);
+      store.set(REPLAY_STATE_KEY, 'not json');
+      expect(await markReplayOff('me')).to.equal(true);
+    });
 
     it('writes running within a poll of the store coming back, before any pass', async () => {
-      let up = false
-      setSessionEndStoreReady(() => up)
-      const run = startSessionEndReplay({ windowMs: WINDOW, deps: orgsDeps(), pollMs: 1, storeWaitMs: 5_000 })
-      await new Promise((r) => setTimeout(r, 30))
-      expect(store.has(REPLAY_STATE_KEY)).to.equal(false)
-      up = true
-      await run
-      expect(writes.filter(([k]) => k === REPLAY_STATE_KEY).map(([, v]) => (v as unknown as { state: string }).state)).to.deep.equal(['running', 'done'])
-      expect(writes[0]![0]).to.equal(REPLAY_STATE_KEY)
-    })
+      let up = false;
+      setSessionEndStoreReady(() => up);
+      const run = startSessionEndReplay({
+        windowMs: WINDOW,
+        deps: orgsDeps(),
+        pollMs: 1,
+        storeWaitMs: 5_000,
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(store.has(REPLAY_STATE_KEY)).to.equal(false);
+      up = true;
+      await run;
+      expect(
+        writes
+          .filter(([k]) => k === REPLAY_STATE_KEY)
+          .map(([, v]) => (v as unknown as { state: string }).state),
+      ).to.deep.equal(['running', 'done']);
+      expect(writes[0]![0]).to.equal(REPLAY_STATE_KEY);
+    });
 
     it('retries only the done write when it fails, without running the pass again', async () => {
-      const error = sinon.stub(Logger.prototype, 'error')
-      let passes = 0
-      const deps = orgsDeps()
-      const inner = deps.identity.orgsForSessionEnds
+      const error = sinon.stub(Logger.prototype, 'error');
+      let passes = 0;
+      const deps = orgsDeps();
+      const inner = deps.identity.orgsForSessionEnds;
       deps.identity.orgsForSessionEnds = async (s) => {
-        passes++
-        return inner(s)
-      }
-      let failDone = 1
+        passes++;
+        return inner(s);
+      };
+      let failDone = 1;
       setSessionEndedWriter(async (key, value) => {
-        if (key === REPLAY_STATE_KEY && JSON.parse(value).state === 'done' && failDone-- > 0) throw new TypeError('down')
-        store.set(key, value)
-        writes.push([key, JSON.parse(value)])
-      })
-      await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [1, 1] })
-      error.restore()
-      expect(passes).to.equal(1)
-      expect(state()?.state).to.equal('done')
-    })
+        if (
+          key === REPLAY_STATE_KEY &&
+          JSON.parse(value).state === 'done' &&
+          failDone-- > 0
+        )
+          throw new TypeError('down');
+        store.set(key, value);
+        writes.push([key, JSON.parse(value)]);
+      });
+      await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [1, 1] });
+      error.restore();
+      expect(passes).to.equal(1);
+      expect(state()?.state).to.equal('done');
+    });
+
+    it('does not write done while a record is held, and writes it once the held record is written', async () => {
+      let up = false;
+      setSessionEndedWriter(async (key, value) => {
+        if (key !== REPLAY_STATE_KEY && !up) throw new TypeError('down');
+        store.set(key, value);
+        writes.push([key, JSON.parse(value)]);
+        return true;
+      });
+      const error = sinon.stub(Logger.prototype, 'error');
+      const deps = fakes({
+        orgs: [{ orgId: A, removedAt: null }],
+        activities: {
+          [A]: [
+            {
+              userId: U1,
+              activityType: 'LOGOUT',
+              createdAt: new Date(T - 1_000),
+            },
+          ],
+        },
+      });
+      const run = startSessionEndReplay({
+        windowMs: WINDOW,
+        deps,
+        pollMs: 5,
+        doneWaitMs: 20_000,
+      });
+      const waitFor = async (what: () => boolean): Promise<void> => {
+        for (let i = 0; i < 1_000 && !what(); i++)
+          await new Promise((r) => setTimeout(r, 5));
+      };
+      await waitFor(() => strandedCount() > 0);
+      expect(strandedCount()).to.equal(1);
+      await new Promise((r) => setTimeout(r, 60));
+      expect(state()?.state, 'a held record: not done').to.equal('running');
+      up = true;
+      await retryStrandedSessionEnds();
+      await run;
+      error.restore();
+      expect(strandedCount()).to.equal(0);
+      expect(keys()).to.deep.equal([sessionEndedKey(A, U1)]);
+      expect(state()?.state).to.equal('done');
+    });
+
+    it('gives up leaving a later running in place when it does not finish in time', async () => {
+      const error = sinon.stub(Logger.prototype, 'error');
+      store.set(
+        REPLAY_STATE_KEY,
+        JSON.stringify({
+          state: 'running',
+          at: Date.now() + 3_600_000,
+          instance: 'later',
+        }),
+      );
+      await startSessionEndReplay({
+        windowMs: WINDOW,
+        deps: orgsDeps(),
+        delaysMs: [],
+        doneWaitMs: 40,
+        recheckMs: 5,
+        pollMs: 5,
+      });
+      expect(state()?.instance).to.equal('later');
+      expect(
+        error
+          .getCalls()
+          .some((c) => c.args[0] === 'session_end_replay.gave_up'),
+      ).to.equal(true);
+      error.restore();
+    });
 
     describe('compare rules', () => {
       const set = (v: object): void => {
-        store.set(REPLAY_STATE_KEY, JSON.stringify(v))
-      }
+        store.set(REPLAY_STATE_KEY, JSON.stringify(v));
+      };
       it('a done replaces a running written before the pass began, by any process', async () => {
-        set({ state: 'running', at: T - 5_000, instance: 'someone-else' })
-        expect(await markReplayDone('me', T)).to.equal(true)
-        expect(state()?.state).to.equal('done')
-      })
+        set({ state: 'running', at: T - 5_000, instance: 'someone-else' });
+        expect(await markReplayDone('me', T)).to.equal('written');
+        expect(state()?.state).to.equal('done');
+      });
       it('a done leaves a running written after the pass began', async () => {
-        set({ state: 'running', at: T + 5_000, instance: 'later' })
-        expect(await markReplayDone('me', T)).to.equal(false)
-        expect(state()?.state).to.equal('running')
-        expect(state()?.instance).to.equal('later')
-      })
+        set({ state: 'running', at: T + 5_000, instance: 'later' });
+        expect(await markReplayDone('me', T)).to.equal('later-running');
+        expect(state()?.state).to.equal('running');
+        expect(state()?.instance).to.equal('later');
+      });
       it('a done is not written over a done', async () => {
-        set({ state: 'done', at: T - 1, instance: 'x' })
-        expect(await markReplayDone('me', T)).to.equal(false)
-        expect(state()?.instance).to.equal('x')
-      })
+        set({ state: 'done', at: T - 1, instance: 'x' });
+        expect(await markReplayDone('me', T)).to.equal('already-done');
+        expect(state()?.instance).to.equal('x');
+      });
       it('a done is written when nothing, or something unreadable, is stored', async () => {
-        expect(await markReplayDone('me', T)).to.equal(true)
-        store.set(REPLAY_STATE_KEY, 'not json')
-        expect(await markReplayDone('me', T)).to.equal(true)
-        expect(state()?.state).to.equal('done')
-      })
+        expect(await markReplayDone('me', T)).to.equal('written');
+        store.set(REPLAY_STATE_KEY, 'not json');
+        expect(await markReplayDone('me', T)).to.equal('written');
+        expect(state()?.state).to.equal('done');
+      });
       it('a running does not replace a later running, and does replace a done', async () => {
-        set({ state: 'running', at: Date.now() + 3_600_000, instance: 'later' })
-        expect(await markReplayRunning('me')).to.equal(undefined)
-        expect(state()?.instance).to.equal('later')
-        set({ state: 'done', at: 1, instance: 'old' })
-        expect(await markReplayRunning('me')).to.be.a('number')
-        expect(state()?.state).to.equal('running')
-      })
+        set({
+          state: 'running',
+          at: Date.now() + 3_600_000,
+          instance: 'later',
+        });
+        expect(await markReplayRunning('me')).to.equal(undefined);
+        expect(state()?.instance).to.equal('later');
+        set({ state: 'done', at: 1, instance: 'old' });
+        expect(await markReplayRunning('me')).to.be.a('number');
+        expect(state()?.state).to.equal('running');
+      });
+      it('a done replaces a running that was written longer ago than the bound, even after the pass began', async () => {
+        set({
+          state: 'running',
+          at: T - REPLAY_RUNNING_STALE_MS + 1_000,
+          instance: 'gone',
+        });
+        const passStart = T - REPLAY_RUNNING_STALE_MS - 1_000;
+        expect(await markReplayDone('me', passStart)).to.equal('later-running');
+        setSessionClockSource(async () => T + 2_000);
+        expect(await markReplayDone('me', passStart)).to.equal('written');
+        expect(state()?.state).to.equal('done');
+      });
+      it('a running written after the pass began and not yet old is left', async () => {
+        set({ state: 'running', at: T - 5 * 60_000, instance: 'busy' });
+        expect(await markReplayDone('me', T - 20 * 60_000)).to.equal(
+          'later-running',
+        );
+        expect(state()?.instance).to.equal('busy');
+      });
       it('writes with the value it read as the condition, and reads again when another process wrote in between', async () => {
-        set({ state: 'running', at: T - 5_000, instance: 'a' })
-        let first = true
+        set({ state: 'running', at: T - 5_000, instance: 'a' });
+        let first = true;
         setSessionEndedWriter(async (key, value, expected) => {
           if (first) {
-            first = false
-            set({ state: 'running', at: T + 9_000, instance: 'raced' })
-            return false
+            first = false;
+            set({ state: 'running', at: T + 9_000, instance: 'raced' });
+            return false;
           }
-          expect(expected).to.equal(store.get(key))
-          store.set(key, value)
-          return true
-        })
-        expect(await markReplayDone('me', T)).to.equal(false)
-        expect(state()?.instance).to.equal('raced')
-      })
-    })
-  })
+          expect(expected).to.equal(store.get(key));
+          store.set(key, value);
+          return true;
+        });
+        expect(await markReplayDone('me', T)).to.equal('later-running');
+        expect(state()?.instance).to.equal('raced');
+      });
+    });
+  });
 
   describe('replayWindowMs', () => {
-    const life = (h: number) => () => h * HOUR
+    const life = (h: number) => () => h * HOUR;
     it('defaults to the refresh-token lifetime', () => {
-      expect(replayWindowMs({}, life(720))).to.equal(720 * HOUR)
-      expect(replayWindowMs({ SESSION_END_REPLAY_HOURS: '' }, life(48))).to.equal(48 * HOUR)
-    })
+      expect(replayWindowMs({}, life(720))).to.equal(720 * HOUR);
+      expect(
+        replayWindowMs({ SESSION_END_REPLAY_HOURS: '' }, life(48)),
+      ).to.equal(48 * HOUR);
+    });
     it('is set in whole hours, 0 switches it off, and it stays between 1 and 2160', () => {
-      expect(replayWindowMs({ SESSION_END_REPLAY_HOURS: '6' }, life(720))).to.equal(6 * HOUR)
-      expect(replayWindowMs({ SESSION_END_REPLAY_HOURS: '0' }, life(720))).to.equal(0)
-      expect(replayWindowMs({ SESSION_END_REPLAY_HOURS: '99999' }, life(720))).to.equal(2160 * HOUR)
-      expect(replayWindowMs({}, life(5000))).to.equal(2160 * HOUR)
-      expect(replayWindowMs({}, life(0.1))).to.equal(1 * HOUR)
-    })
+      expect(
+        replayWindowMs({ SESSION_END_REPLAY_HOURS: '6' }, life(720)),
+      ).to.equal(6 * HOUR);
+      expect(
+        replayWindowMs({ SESSION_END_REPLAY_HOURS: '0' }, life(720)),
+      ).to.equal(0);
+      expect(
+        replayWindowMs({ SESSION_END_REPLAY_HOURS: '99999' }, life(720)),
+      ).to.equal(2160 * HOUR);
+      expect(replayWindowMs({}, life(5000))).to.equal(2160 * HOUR);
+      expect(replayWindowMs({}, life(0.1))).to.equal(1 * HOUR);
+    });
     it('falls back to the default for anything that is not a number', () => {
-      for (const v of ['abc', '-5', '1.5', ' ']) expect(replayWindowMs({ SESSION_END_REPLAY_HOURS: v }, life(720)), v).to.equal(720 * HOUR)
-    })
+      for (const v of ['abc', '-5', '1.5', ' '])
+        expect(
+          replayWindowMs({ SESSION_END_REPLAY_HOURS: v }, life(720)),
+          v,
+        ).to.equal(720 * HOUR);
+    });
     it('reads REFRESH_TOKEN_EXPIRY the way token signing does', () => {
-      const old = process.env.REFRESH_TOKEN_EXPIRY
+      const old = process.env.REFRESH_TOKEN_EXPIRY;
       try {
-        process.env.REFRESH_TOKEN_EXPIRY = '48h'
-        expect(replayWindowMs({})).to.equal(48 * HOUR)
-        process.env.REFRESH_TOKEN_EXPIRY = '7d'
-        expect(replayWindowMs({})).to.equal(168 * HOUR)
-        process.env.REFRESH_TOKEN_EXPIRY = 'not a duration'
-        expect(replayWindowMs({})).to.equal(720 * HOUR)
-        delete process.env.REFRESH_TOKEN_EXPIRY
-        expect(replayWindowMs({})).to.equal(720 * HOUR)
+        process.env.REFRESH_TOKEN_EXPIRY = '48h';
+        expect(replayWindowMs({})).to.equal(48 * HOUR);
+        process.env.REFRESH_TOKEN_EXPIRY = '7d';
+        expect(replayWindowMs({})).to.equal(168 * HOUR);
+        process.env.REFRESH_TOKEN_EXPIRY = 'not a duration';
+        expect(replayWindowMs({})).to.equal(720 * HOUR);
+        delete process.env.REFRESH_TOKEN_EXPIRY;
+        expect(replayWindowMs({})).to.equal(720 * HOUR);
       } finally {
-        if (old === undefined) delete process.env.REFRESH_TOKEN_EXPIRY
-        else process.env.REFRESH_TOKEN_EXPIRY = old
+        if (old === undefined) delete process.env.REFRESH_TOKEN_EXPIRY;
+        else process.env.REFRESH_TOKEN_EXPIRY = old;
       }
-    })
-  })
-})
+    });
+  });
+});
