@@ -420,9 +420,8 @@ export default function LabsPage() {
   const handleSave = useCallback(async () => {
     if (!validate()) return;
 
-    const fileSizeDirty =
-      form.fileSizeLimitMb !== savedForm.fileSizeLimitMb ||
-      form.responseLanguage !== savedForm.responseLanguage;
+    const fileSizeDirty = form.fileSizeLimitMb !== savedForm.fileSizeLimitMb;
+    const languageDirty = form.responseLanguage !== savedForm.responseLanguage;
 
     try {
       // Only what the admin changed: a flag nobody touched keeps following its release default (UX1).
@@ -436,6 +435,13 @@ export default function LabsPage() {
           variant: 'success',
           title: t('workspace.labs.toasts.saveSuccess'),
           description: t('workspace.labs.toasts.saveSuccessDescription'),
+        });
+      }
+      if (languageDirty) {
+        addToast({
+          variant: 'success',
+          title: t('workspace.labs.toasts.languageSaveSuccess'),
+          description: t('workspace.labs.toasts.languageSaveSuccessDescription'),
         });
       }
 

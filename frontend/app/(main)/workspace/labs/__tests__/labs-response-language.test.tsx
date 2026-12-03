@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { Theme } from '@radix-ui/themes';
 import { apiClient } from '@/lib/api';
 import { i18n } from '@/lib/i18n';
+import { useToastStore } from '@/lib/store/toast-store';
 import LabsPage from '../page';
 import { labsChanges, useLabsStore } from '../store';
 import type { AvailableFlag } from '../api';
@@ -83,6 +84,18 @@ describe('Labs response language', () => {
     fireEvent.click(await screen.findByRole('button', { name: /save/i }));
     await waitFor(() => expect(post).toHaveBeenCalled());
     expect(post.mock.calls[0]?.[1]).toEqual({ responseLanguage: 'Spanish', expected: { responseLanguage: '' } });
+  });
+
+  it('says the language was saved, not that the upload limit was', async () => {
+    useToastStore.getState().clearAll();
+    page();
+    await picker();
+    act(() => useLabsStore.getState().setResponseLanguage('Spanish'));
+    fireEvent.click(await screen.findByRole('button', { name: /save/i }));
+    await waitFor(() => expect(post).toHaveBeenCalled());
+    await waitFor(() => expect(useToastStore.getState().toasts.length).toBeGreaterThan(0));
+    const titles = useToastStore.getState().toasts.map((t) => t.title);
+    expect(titles).toEqual([i18n.t('workspace.labs.toasts.languageSaveSuccess')]);
   });
 
   it('clears the language by sending an empty one', async () => {

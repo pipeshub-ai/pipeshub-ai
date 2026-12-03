@@ -3772,6 +3772,8 @@
       "toasts": {
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
+        "languageSaveSuccess": "Idioma de respuesta guardado",
+        "languageSaveSuccessDescription": "Las nuevas respuestas lo usarán desde el próximo mensaje",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"

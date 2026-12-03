@@ -3876,6 +3876,8 @@
       "toasts": {
         "saveSuccess": "已儲存檔案上傳限制",
         "saveSuccessDescription": "您日後仍可變更此限制",
+        "languageSaveSuccess": "回覆語言已儲存",
+        "languageSaveSuccessDescription": "從下一則訊息起，新的回答將使用該語言",
         "saveError": "更新實驗室設定失敗",
         "discardSuccess": "已捨棄編輯",
         "discardSuccessDescription": "您的變更已還原"

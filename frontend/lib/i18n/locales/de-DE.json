@@ -3726,6 +3726,8 @@
       "toasts": {
         "saveSuccess": "Datei-Upload-Limit gespeichert",
         "saveSuccessDescription": "Sie können das Limit später ändern",
+        "languageSaveSuccess": "Antwortsprache gespeichert",
+        "languageSaveSuccessDescription": "Neue Antworten verwenden sie ab der nächsten Nachricht",
         "saveError": "Labs-Einstellungen konnten nicht aktualisiert werden",
         "discardSuccess": "Änderungen verworfen",
         "discardSuccessDescription": "Ihre Änderungen wurden zurückgesetzt"

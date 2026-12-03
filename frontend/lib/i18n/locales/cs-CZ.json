@@ -4046,6 +4046,8 @@
       "toasts": {
         "saveSuccess": "Limit velikosti nahrávaných souborů byl uložen",
         "saveSuccessDescription": "Limit můžete kdykoli později změnit",
+        "languageSaveSuccess": "Jazyk odpovědí uložen",
+        "languageSaveSuccessDescription": "Nové odpovědi ho použijí od další zprávy",
         "saveError": "Nepodařilo se aktualizovat nastavení Labs",
         "discardSuccess": "Úpravy byly zahozeny",
         "discardSuccessDescription": "Vaše změny byly vráceny zpět"
