@@ -40,6 +40,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     raise_for_stream_fetch,
     to_stream_error,
 )
@@ -506,6 +507,7 @@ class ZoomConnector(BaseConnector):
             # The next run reads what the limit cut off: nobody has anything to fix.
             self.run_state.rate_limited = True
         return response
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that left part of Zoom unread unlinks nothing it did not write."""
@@ -1383,6 +1385,8 @@ class ZoomConnector(BaseConnector):
             self.logger.error("❌ Zoom connection test failed: %s", resp.message)
             return False
         except Exception as exc:
+            if is_source_outage(exc):
+                raise
             self.logger.error("❌ Zoom connection test failed: %s", exc, exc_info=True)
             return False
 

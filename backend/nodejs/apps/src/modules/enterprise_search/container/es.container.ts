@@ -113,6 +113,10 @@ import { LiveBusCapabilityProbe } from '../../agent-harness/adapters/redis/live-
 import { createConversationReader } from '../../../libs/repositories/agent-harness/conversation-reader';
 import { createSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
 import { createConversationEraser } from '../../../libs/repositories/agent-harness/conversation-eraser';
+import {
+  defaultPurgeSteps,
+  withConversationLeftovers,
+} from '../lifecycle/janitor-tasks';
 import { HarnessAgentDeletionLookup } from '../adapters/harness-agent-deletions';
 import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 import { createAttachmentCarriers } from '../../../libs/repositories/agent-harness/attachment-carriers';
@@ -447,7 +451,15 @@ export class EnterpriseSearchAgentContainer {
           ),
         },
         erasure: {
-          conversations: createConversationEraser(queryServiceEraser),
+          conversations: withConversationLeftovers(
+            createConversationEraser(queryServiceEraser),
+            defaultPurgeSteps(() => ({
+              aiBackend: appConfig.aiBackend,
+              jwtSecret: appConfig.jwtSecret,
+              scopedJwtSecret: appConfig.scopedJwtSecret,
+              storageEndpoint: appConfig.storage.endpoint,
+            })),
+          ),
           artifacts: queryServiceEraser,
           traces: queryServiceEraser,
           liveBus: liveStreams,

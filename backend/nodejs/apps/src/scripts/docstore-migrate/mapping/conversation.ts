@@ -164,9 +164,12 @@ export const chatSessions: CollectionMapping = {
     { col: 'harness_ledger', path: 'harnessLedger', type: 'json' },
     { col: 'erasure_requested_at', path: 'erasureRequestedAt', type: 'bigint' },
     { col: 'harness_seen', path: 'harnessSeen', type: 'json' },
-    // the chat's change counter and who asked the run it failed on (conversation_0008)
+    // the chat's change counter and who asked the run it failed on (conversation_0010)
     { col: 'rev', path: 'rev', type: 'int', readAbsentAs: 0 },
     { col: 'failed_run_by', path: 'failedRunBy', type: 'oid' },
+    // the chat lifecycle's dates of a delete (conversation_0007)
+    { col: 'deleted_at', path: 'deletedAt', type: 'bigint' },
+    { col: 'access_revoked_at', path: 'accessRevokedAt', type: 'bigint' },
     { col: 'created_at', path: 'createdAt', type: 'date' },
     { col: 'updated_at', path: 'updatedAt', type: 'date' },
   ],
@@ -263,7 +266,7 @@ export const chatSessionMessages: CollectionMapping = {
     jsonArray('share_requests', 'shareRequests'),
     jsonArray('unavailable_tools', 'unavailableTools'),
     // who asked a row and the question an answer replies to, its change stamp, and a removal: a removed row is kept as an
-    // emptied marker, as on MongoDB, which every read skips (conversation_0008)
+    // emptied marker, as on MongoDB, which every read skips (conversation_0010)
     { col: 'author_user_id', path: 'authorUserId', type: 'oid' },
     { col: 'requested_by', path: 'requestedBy', type: 'oid' },
     { col: 'in_reply_to', path: 'inReplyTo', type: 'oid' },

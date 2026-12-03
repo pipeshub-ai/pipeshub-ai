@@ -93,8 +93,9 @@ const allocateRows = async (
   session: Session,
   touch: boolean,
 ): Promise<{ endSeq: number; endRev: number }> => {
+  // A deleted session takes no new rows: one landing during its purge would be left for no purge to find.
   const updated = await ChatSession.findOneAndUpdate(
-    { _id: sessionId, orgId },
+    { _id: sessionId, orgId, isDeleted: { $ne: true } },
     {
       $inc: { nextSeq: n, rev: n },
       ...(touch && { $max: { lastActivityAt: Date.now() } }),

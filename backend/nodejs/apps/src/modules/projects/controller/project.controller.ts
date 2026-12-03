@@ -1,5 +1,8 @@
 import { Response, NextFunction } from 'express';
-import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
+import {
+  AuthenticatedServiceRequest,
+  AuthenticatedUserRequest,
+} from '../../../libs/middlewares/types';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { AIServiceCommand } from '../../../libs/commands/ai_service/ai.service.command';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
@@ -240,6 +243,34 @@ export const deleteProject =
       next(error);
     }
   };
+
+/** The janitor's purge of the token's organisation's deleted projects past the grace window. */
+export const purgeDeletedProjectsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const body = req.body as {
+      deletedBefore: number;
+      deletedSince: number | null;
+      limit: number;
+      dryRun: boolean;
+    };
+    const result = await ProjectService.purgeDeleted(orgId, {
+      deletedBefore: new Date(body.deletedBefore),
+      deletedSince:
+        body.deletedSince === null ? null : new Date(body.deletedSince),
+      limit: body.limit,
+      dryRun: body.dryRun,
+    });
+    res.status(HTTP_STATUS.OK).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
 
 export const archiveProject =
   (appConfig: AppConfig): ProjectRouteHandler =>

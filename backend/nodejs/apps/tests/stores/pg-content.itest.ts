@@ -64,6 +64,7 @@ function scopedDocuments(
     findExistingIds: 0,
     subtree: 0,
     pageByConnector: 0,
+    pageConnectorDocuments: 0,
     deleteByConnector: 0,
   });
   return new Proxy(base, {
@@ -201,6 +202,9 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             removeUserFromAll: 0,
             listAccessibleIds: 0,
             bumpAclVersion: 0,
+            listPurgeable: 0,
+            dateUndatedDeletes: 0,
+            purge: 0,
           }),
           aclVersions: false,
           connectors: scoped(new PgConnectorsConfigRepository(), ledger, {
@@ -209,6 +213,8 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             createEnabled: 0,
           }),
           slack: scoped(new PgSlackThreadRepository(), ledger),
+          // a link is saved for the organisation the ledger last bound
+          installOrg: async () => ledger.lastOrg() ?? null,
           newId,
         } as unknown as RestFixture),
       );

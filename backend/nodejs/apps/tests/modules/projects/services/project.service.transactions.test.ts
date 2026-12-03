@@ -83,7 +83,7 @@ describe('ProjectService.softDelete on a replica set', () => {
     sinon.stub(ChatSession, 'find').callsFake((() => ({ limit: () => ({ lean: result }) })) as never);
   afterEach(() => sinon.restore());
 
-  it('unlinks sessions and marks the project deleted inside one committed transaction', async () => {
+  it('soft-deletes the chats of the project and marks the project deleted inside one committed transaction', async () => {
     const project = makeProjectDoc();
     const session = makeSession();
     sinon.stub(Project, 'findOne').resolves(project);
@@ -128,7 +128,7 @@ describe('ProjectService.softDelete on a replica set', () => {
     expect(session.endSession.calledOnce).to.equal(true);
   });
 
-  it('aborts without touching the project when unlinking sessions fails', async () => {
+  it('aborts without touching the project when deleting its chats fails', async () => {
     const project = makeProjectDoc();
     const unlinkError = new Error('updateMany timed out');
     const session = makeSession();
