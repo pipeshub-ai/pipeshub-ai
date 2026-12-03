@@ -799,7 +799,7 @@ class TestAgentConversationArchive(AgentConversationsTestBase):
         )
         assert resp.status_code == 404, f"{resp.status_code}: {resp.text}"
 
-    def test_post_archive_agent_conversation_already_archived_returns_400(
+    def test_post_archive_agent_conversation_already_archived_returns_409(
         self,
         created_conversations: list[tuple[str, str]],
     ) -> None:
@@ -821,7 +821,7 @@ class TestAgentConversationArchive(AgentConversationsTestBase):
             conversation_id,
             timeout=self.timeout,
         )
-        assert second_resp.status_code == 400, (
+        assert second_resp.status_code == 409, (
             f"{second_resp.status_code}: {second_resp.text}"
         )
 
@@ -986,7 +986,7 @@ class TestAgentConversationUnarchive(AgentConversationsTestBase):
         )
         assert resp.status_code == 404, f"{resp.status_code}: {resp.text}"
 
-    def test_post_unarchive_agent_conversation_not_archived_returns_400(
+    def test_post_unarchive_agent_conversation_not_archived_returns_409(
         self,
         readonly_agent_conversation: dict[str, str],
     ) -> None:
@@ -996,7 +996,7 @@ class TestAgentConversationUnarchive(AgentConversationsTestBase):
             readonly_agent_conversation["conversation_id"],
             timeout=self.timeout,
         )
-        assert resp.status_code == 400, f"{resp.status_code}: {resp.text}"
+        assert resp.status_code == 409, f"{resp.status_code}: {resp.text}"
 
     def test_post_unarchive_agent_conversation_without_auth_returns_401(self) -> None:
         resp = self.conversations.unarchive_conversation(

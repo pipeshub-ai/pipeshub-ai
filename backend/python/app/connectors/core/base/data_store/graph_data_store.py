@@ -46,6 +46,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db import edge_effects
+from app.services.graph_db.common.app_visibility import is_app_deleting
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.transaction_timeout import transaction_timeout_limit
 from app.services.graph_db.errors import UniqueConstraintViolation, error_text_matches
@@ -611,6 +612,13 @@ class GraphTransactionStore(TransactionStore):
                 {"accessLimit": access_limit, "permissionModel": permission_model}, transaction=self.txn,
             ),
             f"the access limit of connector {connector_id}",
+        )
+
+    async def lock_record_if_present(self, record_id: str, org_id: str | None) -> bool:
+        """Whether the record (of ``org_id``; None: it has none) is still there. It is write-locked until this
+        transaction ends, so a delete of it waits for the commit or fails, and sees what this transaction wrote."""
+        return await self.graph_provider.update_node_fields_if_match(
+            record_id, CollectionNames.RECORDS.value, {}, {"orgId": org_id}, transaction=self.txn,
         )
 
     async def batch_update_nodes(self, nodes: list[dict], collection: str) -> bool | None:
@@ -1483,8 +1491,17 @@ class GraphTransactionStore(TransactionStore):
         """
         Batch upsert app users.
 
-        Delegates to graph_provider for implementation.
+        Delegates to graph_provider for implementation. Skipped when the connector is gone or
+        being deleted: a sync that outlives the delete must not write the app back.
         """
+        if users:
+            connector_id = users[0].connector_id
+            app = await self.graph_provider.get_document(
+                connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True,
+            )
+            if app is None or is_app_deleting(app):
+                self.logger.warning(f"app users skipped: connector gone | connector={connector_id}")
+                return None
         return await self.graph_provider.batch_upsert_app_users(users, transaction=self.txn, org_id=org_id)
 
     async def ensure_team_app_edge(self, connector_id: str, org_id: str) -> None:
@@ -2442,6 +2459,8 @@ _HARMLESS_WRITERS = frozenset({
     # writes the app document, and adds its connector to `structural_connectors` itself (it is not a provider method, so
     # `_CONNECTOR_WRITERS` cannot list it)
     "set_app_access_limit",
+    # an empty write that only locks a record document
+    "lock_record_if_present",
 })
 CLASSIFIED_WRITERS = (
     frozenset(_STRUCTURAL_WRITERS) | frozenset(_CONNECTOR_WRITERS) | frozenset(_CONNECTOR_WRITERS_WHEN_REMOVED) | _HARMLESS_WRITERS

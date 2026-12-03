@@ -164,6 +164,12 @@ export const chatSessions: CollectionMapping = {
     { col: 'harness_ledger', path: 'harnessLedger', type: 'json' },
     { col: 'erasure_requested_at', path: 'erasureRequestedAt', type: 'bigint' },
     { col: 'harness_seen', path: 'harnessSeen', type: 'json' },
+    // the chat's change counter and who asked the run it failed on (conversation_0010)
+    { col: 'rev', path: 'rev', type: 'int', readAbsentAs: 0 },
+    { col: 'failed_run_by', path: 'failedRunBy', type: 'oid' },
+    // the chat lifecycle's dates of a delete (conversation_0007)
+    { col: 'deleted_at', path: 'deletedAt', type: 'bigint' },
+    { col: 'access_revoked_at', path: 'accessRevokedAt', type: 'bigint' },
     { col: 'created_at', path: 'createdAt', type: 'date' },
     { col: 'updated_at', path: 'updatedAt', type: 'date' },
   ],
@@ -190,11 +196,6 @@ export const chatSessions: CollectionMapping = {
   ],
   dropped: [
     {
-      path: 'failedRunBy',
-      reason:
-        "who asked the run that left the chat failed (only they are told of it); the PostgreSQL store keeps no such field, and a moved chat's failure reads as one there does",
-    },
-    {
       path: 'projectVisibleAt',
       reason:
         'when the chat last became visible to its project, which decides who reads it as a reader from before; the PostgreSQL store keeps no such field',
@@ -208,11 +209,6 @@ export const chatSessions: CollectionMapping = {
       path: 'compareFromMessageId',
       reason:
         'Compare models is off on the PostgreSQL document store; branches are not copied yet',
-    },
-    {
-      path: 'rev',
-      reason:
-        "the chat's change counter for readers holding a copy; the PostgreSQL store keeps none, and a moved chat is read whole",
     },
   ],
   transforms: [
@@ -268,6 +264,15 @@ export const chatSessionMessages: CollectionMapping = {
     { col: 'consent', path: 'consent', type: 'json' },
     jsonArray('consent_to', 'consentTo'),
     jsonArray('share_requests', 'shareRequests'),
+    jsonArray('unavailable_tools', 'unavailableTools'),
+    // who asked a row and the question an answer replies to, its change stamp, and a removal: a removed row is kept as an
+    // emptied marker, as on MongoDB, which every read skips (conversation_0010)
+    { col: 'author_user_id', path: 'authorUserId', type: 'oid' },
+    { col: 'requested_by', path: 'requestedBy', type: 'oid' },
+    { col: 'in_reply_to', path: 'inReplyTo', type: 'oid' },
+    { col: 'change_rev', path: 'changeRev', type: 'int' },
+    { col: 'removed_at', path: 'removedAt', type: 'date' },
+    { col: 'removed_by', path: 'removedBy', type: 'oid' },
   ],
   derived: [],
   // An answer with no confidence is saved with `confidence: null` (the legacy chat and the durable projection both; R48MIGFIX-1):
@@ -292,55 +297,16 @@ export const chatSessionMessages: CollectionMapping = {
       },
     },
   ],
-  // A removed row is kept as an emptied marker, so a reader that holds it learns it is gone; the PostgreSQL store keeps
-  // no markers, and a moved chat is read whole.
-  skip: (doc) =>
-    doc.removedAt !== undefined && doc.removedAt !== null
-      ? 'a removed row (an emptied marker); the PostgreSQL store keeps no markers'
-      : null,
   dropped: [
-    {
-      path: 'requestedBy',
-      reason:
-        'who asked the run behind an answer or error (a reader is shown only the failures of runs they asked); the PostgreSQL store keeps no such column, and a moved row reads as one written there',
-    },
-    {
-      path: 'inReplyTo',
-      reason:
-        'the question an answer answers; the PostgreSQL store keeps no such column',
-    },
-    {
-      path: 'removedAt',
-      reason: 'a row that has it is not copied (see skip)',
-    },
-    {
-      path: 'removedBy',
-      reason: 'a row that has it is not copied (see skip)',
-    },
-    {
-      path: 'authorUserId',
-      reason:
-        'messages keep no author column; a chat is shared with its readers whole',
-    },
     {
       path: 'sourceRecordIds',
       reason:
         'messages keep no source-record list; the citations hold the records',
     },
     {
-      path: 'changeRev',
-      reason:
-        "a row's change stamp from its chat's counter; the PostgreSQL store keeps none, and a moved chat is read whole",
-    },
-    {
       path: 'answerMatchType',
       reason:
         'marks a capability card answer for display; the PostgreSQL store keeps none, and the card reads as an answer',
-    },
-    {
-      path: 'unavailableTools',
-      reason:
-        'the tools the asker could not use on a turn, shown under it; the PostgreSQL store keeps none',
     },
   ],
 };
@@ -430,7 +396,8 @@ export const CONVERSATION_IGNORED: IgnoredCollection[] = [
   {
     collection: 'chatAnswerClosures',
     reason:
-      "the reader check's closures of answer versions; PostgreSQL keeps none and makes them from the labels on each read",
+      "the reader check's closures of answer versions, a cache: PostgreSQL makes each again from the labels on its first read",
+    tables: ['conversation.answer_closures'],
   },
 ];
 
@@ -455,6 +422,11 @@ export const CONVERSATION_INVARIANTS: Array<{ name: string; sql: string }> = [
     name: 'a citation row repeats its metadata (organisation, record id and name)',
     sql: `SELECT c.id FROM conversation.citations c
             WHERE c.org_id <> c.metadata->>'orgId' OR c.record_id <> c.metadata->>'recordId' OR c.record_name IS DISTINCT FROM c.metadata->>'recordName'`,
+  },
+  {
+    name: "no message's change stamp is past its session's counter (a new stamp would repeat it)",
+    sql: `SELECT m.id FROM conversation.chat_messages m JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
+            WHERE m.change_rev > s.rev`,
   },
   {
     name: 'no message is beyond the session allocator (next_seq is the last position handed out)',

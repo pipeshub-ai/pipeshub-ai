@@ -10,6 +10,14 @@ import {
   findSessionRefusal,
   findSessionRefusals,
 } from '../../../src/libs/utils/user-session.utils'
+import {
+  forgetOrgLiveness,
+  isOrgLive,
+  ORG_LIVENESS_TTL_MS,
+  setOrgLivenessReader,
+} from '../../../src/libs/utils/org-liveness'
+import { Org } from '../../../src/modules/user_management/schema/org.schema'
+import { createMockQuery } from '../../helpers/mock-mongo'
 
 const USER_A = '64b000000000000000000001'
 const USER_B = '64b000000000000000000002'
@@ -119,6 +127,36 @@ describe('user-session.utils', () => {
       setOrgRepository({ isActive: async () => true } as never)
       await findSessionRefusal(claims(), logger)
       expect(seen).to.deep.equal([[USER_A, ORG, ORG]])
+    })
+  })
+
+  describe('the organisation liveness cache', () => {
+    const live = (deleted: string[]) => {
+      const asked: string[] = []
+      setOrgLivenessReader(async (orgId) => {
+        asked.push(orgId)
+        return !deleted.includes(orgId)
+      })
+      return asked
+    }
+
+    it('reads each organisation once per window, and again at once after a delete here', async () => {
+      const asked = live([])
+      expect(await isOrgLive(ORG, 0)).to.equal(true)
+      expect(await isOrgLive(ORG, ORG_LIVENESS_TTL_MS - 1)).to.equal(true)
+      expect(asked).to.deep.equal([ORG])
+      expect(await isOrgLive(ORG, ORG_LIVENESS_TTL_MS)).to.equal(true)
+      expect(asked).to.have.length(2)
+      forgetOrgLiveness(ORG)
+      await isOrgLive(ORG, ORG_LIVENESS_TTL_MS + 1)
+      expect(asked).to.have.length(3)
+    })
+
+    it('by default reads the organisation record: a removed one is not live', async () => {
+      setOrgLivenessReader()
+      const findOne = sinon.stub(Org, 'findOne').returns(createMockQuery(null))
+      expect(await isOrgLive(ORG)).to.equal(false)
+      expect(findOne.firstCall.args[0]).to.deep.include({ isDeleted: { $ne: true } })
     })
   })
 

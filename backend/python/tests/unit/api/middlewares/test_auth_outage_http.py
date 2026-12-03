@@ -52,7 +52,7 @@ class Store:
     def __init__(self) -> None:
         self.error: BaseException | None = None
         self.undecodable = False
-        self.secrets: dict | None = {"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET}
+        self.stored: dict | None = {"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET}
         self.reads = 0
 
     async def get_key(self, key: str, *, raise_on_error: bool = False) -> object:
@@ -67,7 +67,7 @@ class Store:
             if raise_on_error:
                 raise DecryptionError("Decryption failed")
             return None
-        return self.secrets
+        return self.stored
 
 
 class Node:
@@ -197,7 +197,7 @@ def test_a_store_outage_on_the_secret_read_answers_503_for_a_service_token(servi
 
 
 def test_secrets_really_missing_stay_500(service) -> None:
-    service.store.secrets = None
+    service.store.stored = None
     response = _get(service, _token())
     assert (response.status_code, response.json()) == (500, {"detail": "Authentication configuration error"})
     assert "retry-after" not in response.headers

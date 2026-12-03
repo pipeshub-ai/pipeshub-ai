@@ -419,6 +419,11 @@ chatSessionMessageSchema.index(
   { orgId: 1, 'attachments.recordId': 1 },
   { partialFilterExpression: { 'attachments.recordId': { $exists: true } } },
 );
+// A citation goes once no message of the org names it (`citationIdsInUse`); only messages with citations are indexed.
+chatSessionMessageSchema.index(
+  { orgId: 1, 'citations.citationId': 1 },
+  { partialFilterExpression: { 'citations.citationId': { $exists: true } } },
+);
 
 // A chat's shared answers, current and archived: the reader check reads them to notice a share made since a closure.
 chatSessionMessageSchema.index(

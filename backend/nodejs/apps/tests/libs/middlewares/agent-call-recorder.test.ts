@@ -38,6 +38,9 @@ class FakeRepo implements AgentCallRepository {
   async list(): Promise<never[]> {
     return []
   }
+  async deleteForUser(): Promise<number> {
+    return 0
+  }
 }
 
 const query = (value: unknown) => {

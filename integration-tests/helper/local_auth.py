@@ -74,6 +74,7 @@ TEST_CLIENT_SCOPES = (
     "skill:write",
     "prompt:read",
     "prompt:write",
+    "data_explorer:read",
 )
 
 
