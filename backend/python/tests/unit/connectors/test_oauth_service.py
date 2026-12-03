@@ -1435,7 +1435,7 @@ class TestRefreshAccessToken:
         assert stored_config["credentials"]["access_token"] == "refreshed"
 
     @pytest.mark.asyncio
-    async def test_refresh_does_not_create_a_record_that_is_gone(self, mock_config_service):
+    async def test_refresh_does_not_create_a_record_that_is_gone(self, mock_config_service) -> None:
         """When the record is gone (not a dict), the refresh does not create one: a disconnect is not undone."""
         config = _make_oauth_config()
         mock_config_service.get_config = AsyncMock(return_value="not a dict")
