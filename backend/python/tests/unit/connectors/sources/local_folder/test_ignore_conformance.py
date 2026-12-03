@@ -47,14 +47,24 @@ def plain_stack(lines: list[str]) -> scan.IgnoreStack:
     return scan.IgnoreStack().extended("", scan.parse_ignore(lines))
 
 
-@pytest.mark.parametrize("seed", SEEDS)
-def test_the_fast_path_equals_the_matcher_for_the_shipped_rules(seed):
+def _shipped_rules_agree(seed, worlds_count: int) -> None:
     seed = seed_of(seed)
     print("seed", seed)
     stack = store._DEFAULT_IGNORE
     assert stack._index() is not None  # the shipped list is plain, so the sets are really in use
-    for path in worlds(seed, 2500):
+    for path in worlds(seed, worlds_count):
         assert stack.path_ignored(path) == reference(stack, path), path
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_the_fast_path_equals_the_matcher_for_the_shipped_rules(seed):
+    _shipped_rules_agree(seed, 300)  # the per-PR depth: a few seconds, also under coverage
+
+
+@pytest.mark.stress  # the deep sweep: nightly (stress-nightly.yml), skipped in the per-PR job
+@pytest.mark.parametrize("seed", SEEDS)
+def test_the_fast_path_equals_the_matcher_for_the_shipped_rules_deep(seed):
+    _shipped_rules_agree(seed, 2500)
 
 
 @pytest.mark.parametrize("seed", SEEDS)
