@@ -42,6 +42,9 @@ _FK_NEIGHBOURS = (
 REGISTRY: dict[str, tuple[Rule, str]] = {
     # Visibility chosen by the caller.
     "get_record_by_external_id": (Rule.PARAM, "connector sync passes ALL through GraphDataStore"),
+    "get_records_by_connector_external_ids": (
+        Rule.PARAM, "get_record_by_external_id for a batch: GraphDataStore passes ALL for work periods",
+    ),
     "get_records_by_status": (Rule.PARAM, "reindex, rebuild and sync sweeps must skip the trash"),
     "get_records_by_parent": (Rule.PARAM, "a folder whose children are all trashed reads as empty"),
     "get_records_by_record_ids": (Rule.PARAM, "search hydrates only live records"),

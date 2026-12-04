@@ -27,8 +27,10 @@ from app.services.graph_db.common.utils import (
 )
 from app.services.graph_db.entity_index_queries import (
     APP_STATUS_DELETING,
+    ENTITY_FACETS_STATE_FIELD,
     ENTITY_INDEX_CANDIDATE_COLLECTIONS,
     ENTITY_INDEX_STATE_FIELD,
+    ENTITY_INDEX_STATE_FIELDS,
     ENTITY_INDEX_SWEPT_AT_FIELD,
     entity_index_source,
 )
@@ -251,11 +253,14 @@ class EntityAccessMixin(PgBase):
         return await self._q(go, transaction)
 
     # ---- the entity index --------------------------------------------------------------------------------------
-    async def get_entity_index_candidate(self, collection: str, marker: str, *, sweep_before: int | None = None, transaction: str | None = None) -> dict | None:
+    async def get_entity_index_candidate(self, collection: str, marker: str, *, sweep_before: int | None = None, transaction: str | None = None,
+                                         state_field: str = ENTITY_INDEX_STATE_FIELD) -> dict | None:
         """One app (or organization) whose entity index is not at ``marker`` (an organization also when it was swept before ``sweep_before``); an app being deleted,
         and an external organization, never. The ambient org, or every org under a system context, in order."""
         if collection not in ENTITY_INDEX_CANDIDATE_COLLECTIONS:
             raise ValueError(f"{collection!r} does not carry entity index state")
+        if state_field not in ENTITY_INDEX_STATE_FIELDS or (state_field == ENTITY_FACETS_STATE_FIELD and collection != "apps"):
+            raise ValueError(f"{collection!r} does not carry {state_field!r}")
         errors: list[tuple[str, Exception]] = []
         for org_id in [None] if transaction else await self._sweep_orgs():
             with self._sweep(org_id, errors):
@@ -263,7 +268,7 @@ class EntityAccessMixin(PgBase):
                 row = await self._q(lambda tx, org=org: tx.fetchrow("""/* pipeshub:graph.get_entity_index_candidate */ SELECT n.doc FROM graph.nodes n
                     WHERE n.org_id = $1 AND n.coll = $2 AND (coalesce(n.doc->>$3, '') <> $4 OR ($5::bigint IS NOT NULL AND (n.doc->>$6 IS NULL OR n.doc->$6 < to_jsonb($5::bigint))))
                       AND (CASE WHEN $2 = 'apps' THEN coalesce(n.doc->>'status', '') <> $7 ELSE coalesce(n.doc->>'isExternal', 'false') <> 'true' END) ORDER BY n.id LIMIT 1""",
-                                                              org, collection, ENTITY_INDEX_STATE_FIELD, marker, sweep_before, ENTITY_INDEX_SWEPT_AT_FIELD, APP_STATUS_DELETING), transaction)
+                                                              org, collection, state_field, marker, sweep_before, ENTITY_INDEX_SWEPT_AT_FIELD, APP_STATUS_DELETING), transaction)
                 if row:
                     doc = _arango(_doc(row["doc"]), collection)
                     return {**doc, "orgId": org} if collection == "apps" else doc      # a legacy app with no orgId still names its org: the partition

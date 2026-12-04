@@ -172,11 +172,18 @@ from app.services.graph_db.common.record_query_rows import (
     LINKED_PER_ROW,
     ORGANIZATION_EDGES,
     PERSON_EDGES,
+    WALK_EDGES_PER_NODE,
+    WALK_RELATION,
     CandidateKey,
     RecordCandidates,
+    WalkEdge,
+    bounded_walk,
     classified_entities,
     matches_nothing,
+    pushed_list_property,
     record_query_seed,
+    walk_levels,
+    with_walked_records,
 )
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
@@ -262,6 +269,7 @@ from app.services.graph_db.dated_scope import (
 from app.services.graph_db.entity_index_queries import (
     APP_STATUS_DELETING,
     ENTITY_INDEX_SOURCES,
+    ENTITY_INDEX_STATE_FIELD,
     build_entity_index_candidate_cypher,
     build_entity_index_source_page_cypher,
     entity_index_source,
@@ -5261,6 +5269,37 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 f"Could not look up record {external_id}: {e}"
             ) from e
 
+    async def get_records_by_connector_external_ids(
+        self,
+        connector_id: str,
+        external_ids: list[str],
+        transaction: str | None = None,
+        visibility: RecordVisibility = RecordVisibility.LIVE,
+    ) -> dict[str, Record]:
+        """See :meth:`IGraphDBProvider.get_records_by_connector_external_ids`: one query."""
+        wanted = list(dict.fromkeys(external_ids))
+        if not wanted:
+            return {}
+        query = f"""
+        UNWIND $external_ids AS external_id
+        MATCH (r:Record {{externalRecordId: external_id, connectorId: $connector_id}})
+        WHERE {cypher_record_visibility("r", visibility)}
+        WITH external_id, head(collect(r)) AS r
+        RETURN external_id, r
+        """
+        try:
+            results = await self.client.execute_query(
+                query, parameters={"external_ids": wanted, "connector_id": connector_id}, txn_id=transaction,
+            )
+            return {
+                row["external_id"]: Record.from_arango_base_record(
+                    self._neo4j_to_arango_node(dict(row["r"]), CollectionNames.RECORDS.value),
+                )
+                for row in results or []
+            }
+        except Exception as e:
+            raise GraphQueryError(f"Could not look up {len(wanted)} records of connector {connector_id}") from e
+
     async def find_slack_burst_record_by_ts(
         self,
         connector_id: str,
@@ -5635,10 +5674,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         sweep_before: int | None = None,
         transaction: str | None = None,
+        state_field: str = ENTITY_INDEX_STATE_FIELD,
     ) -> dict | None:
         """See :meth:`IGraphDBProvider.get_entity_index_candidate`."""
         query = build_entity_index_candidate_cypher(
-            collection, with_sweep=sweep_before is not None,
+            collection, with_sweep=sweep_before is not None, state_field=state_field,
         )
         parameters: dict = {"marker": marker}
         if sweep_before is not None:
@@ -26709,7 +26749,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "{id: lo.id, relation: lk.relationshipType}",
             links_decide,
         )
-        return f"""_key: rec.id, recordName: rec.recordName, recordType: rec.recordType,
+        return f"""_key: rec.id, externalRecordId: rec.externalRecordId,
+                  recordName: rec.recordName, recordType: rec.recordType,
                   connectorName: rec.connectorName, connectorId: rec.connectorId,
                   recordGroupId: rec.recordGroupId, webUrl: rec.webUrl,
                   createdAt: rec.sourceCreatedAtTimestamp, updatedAt: rec.sourceLastModifiedTimestamp,
@@ -26717,7 +26758,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                   ticket: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(t:Ticket)
                     RETURN {{status: t.status, sourceStatus: t.sourceStatus, priority: t.priority,
-                            resolvedAt: t.resolvedAtTimestamp, dueAt: t.dueDateTimestamp}} LIMIT 1
+                            resolvedAt: t.resolvedAtTimestamp, dueAt: t.dueDateTimestamp,
+                            stateCategory: t.stateCategory, type: t.type, labels: t.labels,
+                            milestone: t.milestone, fixVersions: t.fixVersions, components: t.components,
+                            iterations: t.iterations, iterationIds: t.iterationIds, storyPoints: t.storyPoints}} LIMIT 1
+                  }}),
+                  project: head(COLLECT {{
+                    MATCH (rec)-[:IS_OF_TYPE]->(pj:Project)
+                    RETURN {{status: pj.status, priority: pj.priority, leadName: pj.leadName, health: pj.health,
+                            progress: pj.progress, startAt: pj.startDateTimestamp,
+                            targetAt: pj.targetDateTimestamp, completedAt: pj.completedAtTimestamp,
+                            stateCategory: pj.stateCategory}} LIMIT 1
+                  }}),
+                  pullRequest: head(COLLECT {{
+                    MATCH (rec)-[:IS_OF_TYPE]->(pr:Prs)
+                    RETURN {{status: pr.status, stateCategory: pr.stateCategory}} LIMIT 1
                   }}),
                   deal: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(d:Deals)
@@ -26841,6 +26896,22 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if entity_type in CLASSIFIED_ENTITY_TYPES:
                 condition = f"({condition} OR {self._RECORD_QUERY_UNDECIDED})"
             where.append(condition)
+        # Known misses only: a record with no stored state category or list, or no type
+        # node, stays for the evaluator, which state categories it from its status or
+        # counts it unknown.
+        for i, categories in enumerate(pushed.get("state_categories", [])):
+            params[f"state_categories_{i}"] = list(categories)
+            where.append(
+                f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(w) WHERE (w:Ticket OR w:Project OR w:Prs) "
+                f"AND w.stateCategory IS NOT NULL AND NOT w.stateCategory IN $state_categories_{i} }}"
+            )
+        for i, entry in enumerate(pushed.get("lists", [])):
+            prop = pushed_list_property(entry)
+            params[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
+            where.append(
+                f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t:Ticket) WHERE t.{prop} IS NOT NULL "
+                f"AND none(v IN t.{prop} WHERE toUpper(toString(v)) IN $lists_{i}) }}"
+            )
 
         seed = record_query_seed(pushed)
         params["seed_id"] = None
@@ -26912,11 +26983,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return RecordCandidates()
         if not self.client:
             raise RuntimeError("Neo4j client is not connected")
+        cap = max(1, scan_cap)
+        walk, walk_capped = (), False
+        if "walk" in pushdown:
+            walk, walk_capped = await self._record_query_walk(org_id, pushdown, cap, timeout_seconds)
+            if not walk:
+                return RecordCandidates(walk_capped=walk_capped)
+            pushdown = with_walked_records(pushdown, walk)
         built = self._record_query_cypher(pushdown)
         if built is None:
             return RecordCandidates()
         query, params = built
-        cap = max(1, scan_cap)
         parameters = {
             **params,
             "org_id": org_id,
@@ -26935,7 +27012,74 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         else:
             rows = await self.client.execute_query(query, parameters=parameters, **options)
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or []]
-        return RecordCandidates(keys, capped=len(keys) >= cap)
+        return RecordCandidates(keys, capped=len(keys) >= cap, walk=walk, walk_capped=walk_capped)
+
+    # One level of a walk: the children of the frontier it may enter, and on
+    # the first level the records a root links to as their member. Only the
+    # frontier is expanded, so a diamond or a cycle costs one read per level,
+    # never one per path as a variable-length pattern would.
+    _WALK_CHILD_OK = (
+        "c.orgId = $org_id AND NOT coalesce(c.isDeleted, false) AND c.recordType IN $record_types"
+    )
+    _WALK_LEVEL = f"""
+        UNWIND $frontier AS pid
+        MATCH (p:Record {{id: pid}})-[r:NODE_RELATION]->(c:Record)
+        WHERE p.orgId = $org_id AND r.relationshipType = '{WALK_RELATION}' AND {_WALK_CHILD_OK}
+        RETURN p.id AS parent, c.id AS id, c.connectorId AS connectorId
+        LIMIT $limit"""
+    _WALK_FIRST_LEVEL = f"""
+        UNWIND $frontier AS pid
+        MATCH (p:Record {{id: pid}}) WHERE p.orgId = $org_id
+        CALL {{
+          WITH p
+          MATCH (p)-[r:NODE_RELATION]->(c:Record) WHERE r.relationshipType = '{WALK_RELATION}'
+          RETURN c
+          UNION
+          WITH p
+          MATCH (p)-[lk:RECORD_LINK]-(c:Record) WHERE lk.relationshipType IN $links
+          RETURN c
+        }}
+        WITH p, c WHERE {_WALK_CHILD_OK}
+        RETURN DISTINCT p.id AS parent, c.id AS id, c.connectorId AS connectorId
+        LIMIT $limit"""
+
+    async def _record_query_walk(
+        self, org_id: str, pushed: Pushdown, cap: int, timeout_seconds: float | None,
+    ) -> tuple[tuple[WalkEdge, ...], bool]:
+        """The walk, level by level from the roots, as edges: at most
+        ``cap`` records and ``WALK_EDGES_PER_NODE`` edges a record, and
+        whether a bound stopped it."""
+        spec = pushed["walk"]
+        roots = list(spec["ids"])
+        options = {"timeout": timeout_seconds} if timeout_seconds is not None else {}
+        budget = cap * WALK_EDGES_PER_NODE
+        edges: list[WalkEdge] = []
+        seen, frontier, capped = set(roots), list(roots), False
+        for level in range(walk_levels(pushed)):
+            if not frontier or capped:
+                break
+            linked = level == 0 and bool(spec["link_relations"])
+            rows = await self.client.execute_query(
+                self._WALK_FIRST_LEVEL if linked else self._WALK_LEVEL,
+                parameters={"frontier": frontier, "org_id": org_id, "record_types": list(spec["record_types"]),
+                            "links": list(spec["link_relations"]), "limit": budget - len(edges) + 1},
+                **options,
+            )
+            rows = rows or []
+            if len(edges) + len(rows) > budget:
+                capped, rows = True, rows[:budget - len(edges)]
+            frontier = []
+            for r in rows:
+                edges.append(WalkEdge(str(r["id"]), str(r["parent"]), str(r.get("connectorId") or "")))
+                if r["id"] not in seen:
+                    seen.add(r["id"])
+                    frontier.append(r["id"])
+            if len(seen) - len(roots) > cap:
+                capped = True
+        walk, dropped = bounded_walk(roots, edges, cap)
+        self.logger.debug("record query walk: roots=%d levels<=%d edges=%d records=%d capped=%s", len(roots),
+                          walk_levels(pushed), len(walk), len({e.id for e in walk}), capped or dropped)
+        return walk, capped or dropped
 
     async def get_record_query_rows(
         self,
