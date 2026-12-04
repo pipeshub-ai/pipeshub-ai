@@ -50,7 +50,12 @@ export function notifyAnswerFinishedInBackground(slotId: string, wasStopped: boo
     messageId: answerId,
   });
   // An edition may also tell a person who left the tab, not only the chat (a desktop notice).
-  chatExtension.stream.onAnswerReady?.({ conversationId: slot.convId, answerId, href, inView, ...(title ? { title } : {}) });
+  // Its failure must not cost the person the unread mark or the toast below.
+  try {
+    chatExtension.stream.onAnswerReady?.({ conversationId: slot.convId, answerId, href, inView, ...(title ? { title } : {}) });
+  } catch (error) {
+    console.warn('onAnswerReady failed', error);
+  }
   if (inView) return;
 
   markConversationUnread(slot.convId);
