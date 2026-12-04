@@ -14,7 +14,6 @@ import * as conversationArtifacts from '../../../../src/modules/artifacts/servic
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { createTemporaryChatSweepTask } from '../../../../src/modules/enterprise_search/lifecycle/temporary-chat-task'
 import { buildSessionFilter } from '../../../../src/libs/repositories/conversation/mongo'
-import { FakeAIBackend } from './chat-test-harness'
 import { flows, startStream } from './streaming-flows'
 import { behind, behindGuard, realGuards } from '../helpers/guarded-chat'
 import { enterpriseSearchStreamCreateSchema } from '../../../../src/modules/enterprise_search/validators/es_validators'

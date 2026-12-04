@@ -10,7 +10,6 @@ import {
 import {
   BadGatewayError,
   ForbiddenError,
-  InternalServerError,
   ServiceUnavailableError,
   UnauthorizedError,
 } from '../../../../src/libs/errors/http.errors'
