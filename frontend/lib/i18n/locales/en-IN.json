@@ -4295,6 +4295,7 @@
         "loadingOptions": "Loading options…",
         "noResults": "No results found",
         "optionsLoadFailed": "We couldn't load the options for this filter. Close this list and open it again to retry.",
+        "savedValueNotFound": "{{value}} (not found)",
         "loadingMore": "Loading more…",
         "folderPaths": {
           "help": "Paths start at the top level. * matches any characters within one folder name, ** matches any number of folders, ? matches one character. Everything inside a matching folder is included. A pattern that matches nothing is flagged on the connector card.",
@@ -7167,6 +7168,9 @@
       "confirmPasswordPlaceholder": "Confirm your password",
       "passwordHint": "At least 8 characters: lowercase, uppercase, number, symbol.",
       "continueButton": "Continue",
+      "telemetryNotice": "PipesHub Community Edition is free. In return, when you create this workspace we receive your name and email, along with usage data, and our team may email you about PipesHub. You can opt out of these emails at any time, free of charge.",
+      "telemetryOptOut": "Don't email me",
+      "telemetryLearnMore": "Learn more",
       "savingToast": "Saving details...",
       "savingToastDescription": "This will take a few seconds",
       "successToast": "Account created successfully!",

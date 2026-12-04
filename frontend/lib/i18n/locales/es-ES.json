@@ -4357,6 +4357,7 @@
         "loadingOptions": "Cargando opciones…",
         "noResults": "No se han encontrado resultados",
         "optionsLoadFailed": "No se han podido cargar las opciones de este filtro. Cierre esta lista y vuelva a abrirla para reintentarlo.",
+        "savedValueNotFound": "{{value}} (no encontrado)",
         "loadingMore": "Cargando más…",
         "folderPaths": {
           "help": "Las rutas empiezan en el nivel superior. * coincide con cualquier carácter dentro de un nombre de carpeta, ** con cualquier número de carpetas y ? con un solo carácter. Se incluye todo lo que hay dentro de una carpeta que coincide. Un patrón que no coincide con nada se indica en la tarjeta del conector.",
@@ -7251,6 +7252,9 @@
       "confirmPasswordPlaceholder": "Confirma tu contraseña",
       "passwordHint": "Al menos 8 caracteres: minúscula, mayúscula, número, símbolo.",
       "continueButton": "Continuar",
+      "telemetryNotice": "PipesHub Community Edition es gratuita. A cambio, al crear este espacio de trabajo recibimos tu nombre y tu correo electrónico, junto con datos de uso, y nuestro equipo puede enviarte correos sobre PipesHub. Puedes darte de baja de estos correos en cualquier momento, sin coste.",
+      "telemetryOptOut": "No quiero recibir correos",
+      "telemetryLearnMore": "Más información",
       "savingToast": "Guardando detalles...",
       "savingToastDescription": "Esto tomará unos segundos",
       "successToast": "¡Cuenta creada exitosamente!",

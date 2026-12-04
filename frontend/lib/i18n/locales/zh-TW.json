@@ -4458,6 +4458,7 @@
         "loadingOptions": "正在載入選項…",
         "noResults": "找不到結果",
         "optionsLoadFailed": "無法載入此篩選條件的選項。請關閉此清單後重新開啟以重試。",
+        "savedValueNotFound": "{{value}}（找不到）",
         "loadingMore": "正在載入更多…",
         "folderPaths": {
           "help": "路徑從最上層開始。* 符合單一資料夾名稱中的任意字元，** 符合任意數量的資料夾，? 符合一個字元。符合的資料夾中的所有內容都會包含在內。未比對到任何內容的模式會在連接器卡片上標示。",
@@ -7208,6 +7209,9 @@
       "confirmPasswordPlaceholder": "確認您的密碼",
       "passwordHint": "至少 8 個字元：小寫字母、大寫字母、數字、符號。",
       "continueButton": "繼續",
+      "telemetryNotice": "PipesHub 社群版免費。作為交換，在您建立此工作區時，我們會收到您的姓名和電子郵件地址以及使用資料，我們的團隊可能會寄送有關 PipesHub 的電子郵件給您。您可以隨時免費取消訂閱這些郵件。",
+      "telemetryOptOut": "不要寄電子郵件給我",
+      "telemetryLearnMore": "了解更多",
       "savingToast": "正在儲存詳細資料...",
       "savingToastDescription": "這將需要幾秒鐘",
       "successToast": "帳戶建立成功！",
