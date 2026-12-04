@@ -347,6 +347,31 @@ async def test_mem02_a_correction_may_replace_a_fact_this_turn_proposed() -> Non
     assert "[mem-turn-1] The user works at Acme." in json.dumps([m.model_dump(mode="json") for m in call.messages])
 
 
+async def test_mem02_a_correction_to_words_already_known_still_retires_what_it_names() -> None:
+    """CodeRabbit: both 'lives in London' and 'lives in Paris' were known, and the message corrects London to Paris.
+    A correction is kept for what it retires; a plain repeat and a correction restating its own target are not."""
+    london = RecalledMemory("mem-london", "user", "fact", "The user lives in London.")
+    paris = RecalledMemory("mem-paris", "user", "fact", "The user lives in Paris.")
+    reply = json.dumps({"memories": [
+        {"content": "The user lives in Paris.", "kind": "fact", "replaces": "mem-london"},
+        {"content": "The user lives in Paris.", "kind": "fact"},
+        {"content": "The user lives in Paris.", "kind": "fact", "replaces": "mem-paris"},
+    ]})
+    w = await _World(reply).open()
+    source = _Source([london, paris])
+    await w.step(source, message="I don't live in London any more, it's Paris now.").run(_ending())
+    assert [(p.content, p.replaces) for p in source.proposals] == [("The user lives in Paris.", "mem-london")]
+
+
+async def test_mem02_a_correction_this_turn_already_proposed_is_proposed_once() -> None:
+    london = RecalledMemory("mem-london", "user", "fact", "The user lives in London.")
+    reply = json.dumps({"memories": [{"content": "The user lives in Paris.", "kind": "fact", "replaces": "mem-london"}]})
+    w = await _World(reply).open()
+    source = _Source([london], turn=[RecalledMemory("mem-turn-1", "user", "fact", "The user lives in Paris.")])
+    await w.step(source, message="It's Paris now, not London.").run(_ending())
+    assert source.proposals == []
+
+
 async def test_mem02_one_deadline_bounds_the_whole_pass_a_stalled_node_included() -> None:
     w = await _World(_reply((CTO, "fact"))).open()
     source = _Source(stall=True)

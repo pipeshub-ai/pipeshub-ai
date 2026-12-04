@@ -11,6 +11,7 @@ import hashlib
 import re
 from typing import TYPE_CHECKING, Any
 
+from app.config import file_types
 from app.models.blocks import (
     Block,
     BlockGroup,
@@ -194,7 +195,10 @@ class CodeFileParser:
             # The parsing service picked this parser by extension, and a name
             # like "build-script" carries none to detect a language from.
             extension_config = config_for_extension(cfg.get("extension") or "")
-            language = extension_config.name if extension_config else None
+            language = (
+                extension_config.name if extension_config
+                else file_types.CODE_LANGUAGE_BY_EXTENSION.get((cfg.get("extension") or "").lower().lstrip("."))
+            )
         container = await self.parse_to_blocks_off_loop(content, record_name, file_path, language)
         return ParseResult(
             block_container=container or BlocksContainer(),

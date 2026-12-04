@@ -40,7 +40,7 @@ from app.models.entities import FileRecord, SourcePerson
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH
 from app.services.graph_db.interface.graph_db_provider import MoveDestinationMissing
-from app.utils.user_messages import action_failed
+from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
 
 
 @pytest.fixture(autouse=True)
@@ -834,12 +834,11 @@ class TestDeleteKnowledgeBase:
         assert result["success"] is False
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("db error"))
 
         result = await service.delete_knowledge_base("kb1", "user1", "org1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
     @pytest.mark.asyncio
     async def test_publishes_bulk_delete_event(self, service, mock_kafka_service):
@@ -1032,7 +1031,7 @@ class TestDeleteKBStorageCleanup:
     @pytest.mark.asyncio
     async def test_a_completed_release_clears_its_intent(self, service, mock_config_service):
         helper = self._helper()
-        mock_config_service.list_keys_in_directory = AsyncMock(side_effect=lambda prefix: [f"{prefix}r"])
+        mock_config_service.list_keys_in_directory = AsyncMock(side_effect=lambda prefix: [f"{prefix}r"] if "/pending/" in prefix else [])
         mock_config_service.get_config = AsyncMock(side_effect=lambda key, *_a, **_k: {"orgId": "org1", "connectorId": "kb1", "requestedAt": 1} if "/pending/org1/" in key else None)
 
         await self._cleanup(service, helper)
@@ -1490,7 +1489,7 @@ class TestRecordEditContext:
         _, refusal = await service._record_edit_context("user1", "rec1")
 
         assert (refusal or {}).get("code") == code
-        service.graph_provider.get_user_kb_permission.assert_awaited_once_with("kb1", "uk1")
+        service.graph_provider.get_user_kb_permission.assert_awaited_once_with("kb1", "uk1", org_id="org1")
 
     @pytest.mark.asyncio
     async def test_a_record_outside_any_collection_is_not_found(self, service):
@@ -2006,7 +2005,7 @@ class TestCreateKbPermissions:
 
         assert result == failure
         assert service.graph_provider.create_kb_permissions.await_args.kwargs["user_ids"] == ["gk_u2"]
-        notified.assert_awaited_once_with("kb1", scope_org=None)  # no org bound in this test: the global bump
+        notified.assert_awaited_once_with("kb1", scope_org="org1")  # the org the package fixture binds, as a request does
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("role", ["ORGANIZER", "COMMENTER", "FILEORGANIZER"])
@@ -2694,11 +2693,10 @@ class TestRemoveKbPermissionException:
 
 class TestDeleteFolderException:
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("db error"))
         result = await service.delete_folder("kb1", "f1", "user1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
     @pytest.mark.asyncio
     async def test_delete_fails(self, service):
@@ -2718,11 +2716,10 @@ class TestDeleteFolderException:
 
 class TestUpdateFolderException:
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("db error"))
         result = await service.updateFolder("f1", "kb1", "user1", "New Name")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
     @pytest.mark.asyncio
     async def test_user_not_found(self, service):

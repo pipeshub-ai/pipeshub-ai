@@ -16,6 +16,13 @@ from app.services.graph_db.common.name_match import _REPLACEMENTS, name_query_ke
 # sort field -> (column, whether it is text compared as bytes: the order of the code points)
 SORTS: dict[str, tuple[str, str]] = {"name": ("name_key", "name_sort"), "updatedAt": ("updated_ms", "updated_ms"), "createdAt": ("created_ms", "created_ms"), "sizeInBytes": ("size_bytes", "size_bytes")}
 LIVE = "r.kind IN (2, 3) AND NOT r.deleted AND NOT r.placeholder AND NOT r.alien"        # as the partial indexes spell it
+
+
+def held_elsewhere(a: str) -> str:
+    """Row ``a``'s id is held by kg in another of apps, groups and records: a seek of ``records_id`` per other collection, the seek ``read.BY_ID`` reads every
+    collection by (any row of the id: deleted, placeholder or alien too). ``read.decide`` sends such an id to the walk ("ambiguous"), and a literal so held is not vouched for."""
+    return (f"EXISTS (SELECT 1 FROM unnest('{{1,2,3}}'::smallint[]) AS o(coll) CROSS JOIN LATERAL (SELECT k.id FROM kg.records k WHERE k.org_id = {a}.org_id AND k.coll = o.coll "
+            f"AND k.id >= {a}.id ORDER BY k.id LIMIT 1) t WHERE o.coll <> {a}.coll AND t.id = {a}.id)")
 # The bytes of name_sort the name indexes key on (kg_0009): a name is unbounded and a btree entry is not. Ordering by (prefix, name_sort) is ordering by name_sort.
 NAME_PREFIX = 1024
 COLS = "r.sk, r.coll, r.id, r.kind, r.folder, r.placeholder, r.hide_children, r.parent_sk, r.group_sk, r.name_key, r.name_sort, r.updated_ms, r.created_ms, r.size_bytes, r.r13, r.path IS NOT NULL AS has_path, r.class_id, r.fence_job IS NOT NULL AS fenced, r.app_sk, r.deleted, r.alien"
@@ -196,13 +203,18 @@ PAGE_RESTORE = ("/* pipeshub:kg.page_restore */ SELECT set_config('enable_sort',
                 "set_config('jit', $4, true)")
 
 
-def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: list[str] | None, admit: str | None = None, scopes: list[tuple[str, str]] | None = None) -> str:
+def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: list[str] | None, admit: str | None = None, scopes: list[tuple[str, str]] | None = None,
+             *, mark: str | None = None, held_twice: bool = False) -> str:
     """The window of the sort order past the boundary, ``$3`` rows; ``where`` is the connector's conditions and the filters (``$1`` the org, ``$2`` the connector). ``admit``, when given, is a condition
     on the rows of the window (alias ``w``: what the viewer's classes open), answered as the column ``ok`` of every row of the window, in the window's order. ``scopes`` replaces the connector's live
-    rows with other row sets (each the rows and a condition on ``r``, read in its own range: :func:`browse_scopes`): a browse's children."""
+    rows with other row sets (each the rows and a condition on ``r``, read in its own range: :func:`browse_scopes`): a browse's children. ``mark``, when given, is a condition on
+    ``r`` answered as the column ``hit`` of every row read, not a condition of the read (``kgl.within_sql``)."""
     o = order(field_, sort_dir, direction)
     base = [(ROWS, f"r.app_sk = $2 AND {LIVE}")] if scopes is None else scopes
-    reads = [f"(SELECT {COLS} FROM {rows} WHERE r.org_id = $1 AND {sc}{where}{f' AND ({b})' if b else ''} ORDER BY {o} LIMIT $3)" for rows, sc in base for b in (branches or [None])]
+    cols = COLS if mark is None else f"{COLS}, ({mark}) AS hit"
+    if held_twice:      # ``ambiguous``: :func:`held_elsewhere` of each row
+        cols += f", {held_elsewhere('r')} AS ambiguous"
+    reads = [f"(SELECT {cols} FROM {rows} WHERE r.org_id = $1 AND {sc}{where}{f' AND ({b})' if b else ''} ORDER BY {o} LIMIT $3)" for rows, sc in base for b in (branches or [None])]
     if len(reads) == 1 and admit is None:
         return "/* pipeshub:kg.listing_page */ " + reads[0][1:-1]
     inner = reads[0] if len(reads) == 1 else f"SELECT * FROM ({' UNION ALL '.join(reads)}) r ORDER BY {o} LIMIT $3"
@@ -219,8 +231,12 @@ def scan_sql(where: str, last: str) -> str:
 
 # The connector's classes as one JSON object (id -> clauses) beside how many there are: a listing reads tens of thousands of them per page, and one document decodes in a
 # fraction of the time a row each takes.
-CLASSES = """/* pipeshub:kg.listing_classes */ SELECT count(*) AS n, coalesce(json_object_agg(c.id, c.clauses), '{}')::text AS doc
-    FROM (SELECT id, clauses FROM kg.scope_classes WHERE org_id = $1 AND app_sk = $2 LIMIT $3) c"""
+# Counted first, then read, each up to ``$3`` by the connector's range of scope_classes_app (kg_0032) in its order, so the plan is that index whatever the statistics say
+# (read unordered, statistics after a large churn of other connectors' classes made the read a bitmap scan of the organisation's classes): a connector with more classes than
+# a page evaluates is refused without reading or aggregating them, and the classes of a small connector (a collection has one) are read without passing the organisation's.
+CLASSES = """/* pipeshub:kg.listing_classes */ SELECT k.n, CASE WHEN k.n < $3 THEN (SELECT coalesce(json_object_agg(c.id, c.clauses), '{}')::text
+    FROM (SELECT c.id, c.clauses FROM kg.scope_classes c WHERE c.org_id = $1 AND c.app_sk = $2 ORDER BY c.app_sk, c.id LIMIT $3) c) ELSE '{}' END AS doc
+    FROM (SELECT count(*) AS n FROM (SELECT 1 FROM kg.scope_classes WHERE org_id = $1 AND app_sk = $2 ORDER BY id LIMIT $3) x) k"""
 # The same for the classes ``$3`` only, those of the connector ``$2``: each by a seek of the key (as ``read.CLASSES``), so that stale statistics cannot turn it into a read of the org.
 CLASSES_OF = """/* pipeshub:kg.listing_classes_of */ SELECT count(*) AS n, coalesce(json_object_agg(c.id, c.clauses), '{}')::text AS doc FROM unnest($3::bigint[]) AS q(id)
     CROSS JOIN LATERAL (SELECT * FROM (SELECT k.id, k.app_sk, k.clauses FROM kg.scope_classes k WHERE k.org_id = $1 AND k.id >= q.id ORDER BY k.id LIMIT 1) s
@@ -408,7 +424,7 @@ def browse_undecided_probe_sql(where: str, app_param: str, links: str | None, cl
     child of a wide node), and the linked ones by their keys, tested whole (``classes_param``: the unvouched classes, given with ``links``). ``$3`` of them at most."""
     prim = f"r.org_id = $1 AND r.parent_sk = $2 AND {BROWSE_LIVE}"
     parts = [f"(SELECT {COLS} FROM {ROWS} WHERE {prim} AND ({_NOT_DECIDED} OR r.app_sk IS NULL){where}{_limit('$3')})",
-             # the organisation's other connectors (their keys: a handful, never deleted) and each one's children of the node, by records_child_app (its predicate's
+             # the organisation's other connectors (their keys: a handful; a gone one's is dropped once nothing names it, kg.gone) and each one's children of the node, by records_child_app (its predicate's
              # ``app_sk IS NOT NULL`` spelt out, so that the planner proves it from the statement's text, not from the join)
              f"(SELECT r.* FROM kg.node_keys a CROSS JOIN LATERAL (SELECT {COLS} FROM {ROWS} WHERE {prim} AND r.app_sk IS NOT NULL AND r.app_sk = a.sk{where}{_limit('$3')}) r "
              f"WHERE a.org_id = $1 AND a.coll = 1 AND a.sk <> {app_param}::bigint{_limit('$3')})"]
@@ -514,3 +530,38 @@ HIER_CHILDREN = """/* pipeshub:kg.listing_hier_children */ SELECT c.sk, c.kind F
   UNION ALL SELECT c.sk, c.kind FROM unnest($2::bigint[]) AS p(sk) CROSS JOIN LATERAL (SELECT l.child_sk FROM kg.links l WHERE l.org_id = $1 AND l.parent_sk = p.sk AND l.kind = 1 OFFSET 0) l
     JOIN kg.records c ON c.org_id = $1 AND c.sk = l.child_sk AND c.kind IN (2, 3)
   LIMIT $3"""
+
+
+
+def _reaches(a: str, frontier: str, hops: int) -> str:
+    """The row ``a`` (a group or a record) lies 1 to ``hops`` hierarchy hops below a node of ``frontier`` (a parameter of sks): an upward walk over what :data:`HIER_CHILDREN` reads
+    downward (the primary parent, and the parents by a hierarchy link), through any node, a deleted one too. One hop is a test of the row's own columns and a seek of links_child;
+    each further hop a seek of the node's key and of links_child."""
+    if hops < 1:
+        return "false"
+    if hops == 1:
+        return (f"({a}.parent_sk = ANY({frontier}::bigint[]) OR EXISTS (SELECT 1 FROM kg.links l WHERE l.org_id = $1 AND l.child_sk = {a}.sk AND l.kind = 1 "
+                f"AND l.parent_sk = ANY({frontier}::bigint[])))")
+    return (f"EXISTS (WITH RECURSIVE up(sk, h) AS (SELECT {a}.parent_sk, 1 WHERE {a}.parent_sk IS NOT NULL "
+            f"UNION SELECT l.parent_sk, 1 FROM kg.links l WHERE l.org_id = $1 AND l.child_sk = {a}.sk AND l.kind = 1 "
+            "UNION SELECT n.p, u.h + 1 FROM up u CROSS JOIN LATERAL ("
+            "SELECT x.parent_sk AS p FROM kg.records x WHERE x.org_id = $1 AND x.sk = u.sk AND x.kind IN (2, 3) AND x.parent_sk IS NOT NULL "
+            "UNION ALL SELECT l.parent_sk FROM kg.links l WHERE l.org_id = $1 AND l.child_sk = u.sk AND l.kind = 1 "
+            "AND EXISTS (SELECT 1 FROM kg.records x WHERE x.org_id = $1 AND x.sk = u.sk AND x.kind IN (2, 3))) n "
+            f"WHERE u.h < {int(hops)}) SELECT 1 FROM up WHERE up.sk = ANY({frontier}::bigint[]))")
+
+
+def within_sql(p: Params, app_id: str, shallow: list[int], frontier: list[int], hops: int) -> str:
+    """Row ``r`` is one of the rows ``_kh_flat_within`` lists for a depth bound whose rows are too many to carry, from the levels it could carry: ``shallow`` the rows of the
+    first ``k`` levels, ``frontier`` the rows of level ``k`` (the connector itself when ``k`` is 0) and ``hops`` the bound less ``k``. A row within the bound is one of the
+    first levels or reaches level ``k`` in at most ``hops`` hops (its way up to the connector passes there); a record the hierarchy does not place (as :data:`UNPLACED`)
+    belongs to the connector, or to a group that is one of the first levels or reaches level ``k`` in at most ``hops - 1`` hops."""
+    s = p.add(list(shallow))
+    f = p.add(list(frontier)) if hops >= 1 else "NULL"      # no hop left: nothing is read of the frontier (an unused parameter has no type)
+    groups = (f"EXISTS (SELECT 1 FROM (SELECT r.group_sk AS sk UNION SELECT l.parent_sk FROM kg.links l WHERE l.org_id = $1 AND l.child_sk = r.sk AND l.kind = 2) gs "
+              f"JOIN kg.records g ON g.org_id = $1 AND g.sk = gs.sk AND g.kind = 2 WHERE g.sk = ANY({s}::bigint[]) OR {_reaches('g', f, hops - 1)})")
+    unplaced = ("r.kind = 3 AND r.parent_sk IS NULL AND NOT EXISTS (SELECT 1 FROM kg.links l WHERE l.org_id = $1 AND l.child_sk = r.sk AND l.kind = 1) AND ("
+                "(r.coll = 3 AND EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_id = r.id AND e.from_coll = 'records' "
+                f"AND e.to_id = {p.add(app_id)} AND e.to_coll = 'apps')) OR {groups})")
+    return f"(r.sk = ANY({s}::bigint[]) OR {_reaches('r', f, hops)} OR ({unplaced}))"
+

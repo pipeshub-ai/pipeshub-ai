@@ -106,6 +106,8 @@ class TestGuardFailsClosed:
             await check_collection_info(svc, MagicMock(), 1024, MagicMock())
 
         assert exc.value.status_code == 503
+        # The Node API relays a 5xx only when it carries ``details``: the sentence and its code reach the admin as error.reason.
+        assert exc.value.detail["details"] == {"error_code": "vector_store_unverified", "reason": exc.value.detail["error"]}
 
     @pytest.mark.asyncio
     async def test_populated_collection_still_rejects_with_400(self):
@@ -150,6 +152,8 @@ class TestGuardFailsClosed:
 
         assert exc.value.status_code == 503
         assert "could not be rebuilt" in exc.value.detail["error"]
+        assert exc.value.detail["details"]["error_code"] == "vector_store_rebuild_failed"
+        assert exc.value.detail["details"]["reason"] == exc.value.detail["error"]
 
 
 class TestEmptyManifestRebuild:
@@ -257,3 +261,19 @@ class TestSurveyNeedsNoOrg:
         with pytest.raises(org_context.MissingOrgContext):
             org_context.current_org_id()
         assert await survey_managed_collections(svc, MagicMock()) == (3, 4)
+
+
+class TestOrgUnknownRefusal:
+    @pytest.mark.asyncio
+    async def test_a_per_org_vector_space_with_no_org_bound_refuses_with_a_reason_the_admin_can_read(self, monkeypatch) -> None:
+        monkeypatch.setattr("app.api.routes.health._spaces_per_org", lambda _service: True)
+        svc = _retrieval_service()
+
+        with pytest.raises(HTTPException) as exc:
+            await check_collection_info(svc, MagicMock(), 1024, MagicMock())
+
+        assert exc.value.status_code == 503
+        detail = exc.value.detail
+        assert "organisation" in detail["error"]
+        assert detail["details"] == {"error_code": "embedding_change_org_unknown", "reason": detail["error"]}
+        svc.vector_db_service.get_collection_info.assert_not_awaited()

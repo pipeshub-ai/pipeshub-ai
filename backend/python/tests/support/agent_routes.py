@@ -40,6 +40,7 @@ _SHARE_ROLES = {"OWNER", "ORGANIZER"}
 USERS: dict[str, dict[str, Any]] = {
     "alice": {"userId": "u-alice", "orgId": "org-1", "email": "alice@acme.test"},
     "bob": {"userId": "u-bob", "orgId": "org-1", "email": "bob@acme.test"},
+    "carol": {"userId": "u-carol", "orgId": "org-1", "email": "carol@acme.test"},
     "mallory": {"userId": "u-mallory", "orgId": "org-2", "email": "mallory@evil.test"},
 }
 
@@ -134,7 +135,8 @@ class InMemoryGraph:
 
     # -- IGraphDBProvider surface used by the agent routes -------------------
     async def get_user_by_user_id(
-        self, user_id: str, *, raise_on_error: bool = False, **_: Any,  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
+        self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None,
+        **_: Any,  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
     ) -> dict[str, Any] | None:
         try:
             self._enter("get_user_by_user_id", user_id)
@@ -144,7 +146,7 @@ class InMemoryGraph:
                 raise
             return None
         for doc in self.nodes.get(USERS_COLL, {}).values():
-            if doc.get("userId") == user_id:
+            if doc.get("userId") == user_id and (org_id is None or doc.get("orgId") == org_id):
                 return copy.deepcopy(doc)
         return None
 
@@ -186,7 +188,7 @@ class InMemoryGraph:
             and (app_ids is None or doc["_key"] in app_ids)
         ]
 
-    async def check_agent_permission(self, agent_id: str, user_id: str, org_id: str) -> dict | None:
+    async def check_agent_permission(self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         self._enter("check_agent_permission", agent_id, user_id, org_id)
         agent = self.nodes.get(AGENTS, {}).get(agent_id)
         if agent is None or agent.get("isDeleted"):
@@ -208,7 +210,7 @@ class InMemoryGraph:
                     }
         return None
 
-    async def get_agent(self, agent_id: str, org_id: str | None = None, transaction: str | None = None) -> dict | None:
+    async def get_agent(self, agent_id: str, org_id: str | None = None, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         self._enter("get_agent", agent_id, org_id)
         agent = self.nodes.get(AGENTS, {}).get(agent_id)
         if agent is None or agent.get("isDeleted"):
@@ -344,11 +346,11 @@ class InMemoryGraph:
                 return perm.get("role")
         return None
 
-    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None) -> list[dict]:
+    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
         self._enter("get_all_agent_templates", user_id)
         return [copy.deepcopy(t) for k, t in self.nodes.get(TEMPLATES, {}).items() if self._template_role(k, user_id)]
 
-    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None) -> dict | None:
+    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         self._enter("get_template", template_id, user_id)
         role = self._template_role(template_id, user_id)
         if role is None:
@@ -472,6 +474,14 @@ class InMemoryGraph:
         return [
             {f: d.get(f) for f in return_fields} if return_fields else copy.deepcopy(d) for d in docs
         ]
+
+    async def update_node(self, key: str, collection: str, updates: dict, transaction: str | None = None) -> bool:
+        self._enter("update_node", key, collection, updates)
+        current = self.nodes.get(collection, {}).get(key)
+        if current is None:
+            return False
+        current.update(copy.deepcopy(updates))
+        return True
 
     async def batch_create_edges(self, edges: list[dict], collection: str, transaction: str | None = None) -> bool:
         self._enter("batch_create_edges", edges, collection)

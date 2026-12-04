@@ -46,8 +46,10 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db import edge_effects
+from app.services.graph_db.common.app_visibility import is_app_deleting
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.transaction_timeout import transaction_timeout_limit
+from app.services.graph_db.errors import UniqueConstraintViolation, error_text_matches
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.taxonomy import MAX_TAXONOMY_ALIASES
 from app.services.permissions.mode import scope_fields_enabled
@@ -137,7 +139,7 @@ _WRITE_CONFLICT = re.compile(r'write-write conflict|"errorNum"\s*:\s*1200\b|\[12
 def is_write_conflict(exception: Exception) -> bool:
     """An ArangoDB write-write conflict (errorNum 1200): another transaction wrote
     the same document; running the whole transaction again is the remedy."""
-    return bool(_WRITE_CONFLICT.search(str(exception)))
+    return error_text_matches(exception, _WRITE_CONFLICT)
 
 
 # The Neo4j conflicts with a concurrent writer that a re-run resolves.
@@ -599,6 +601,26 @@ class GraphTransactionStore(TransactionStore):
             connector_id, CollectionNames.APPS.value, {}, expected, transaction=self.txn,
         )
 
+    async def set_app_access_limit(self, connector_id: str, access_limit: str | None, permission_model: str) -> None:
+        """Write the connector's ``accessLimit`` (None: no limit) and its ``permissionModel`` in one write, and raise when the app
+        document was not written. Both decide who reads the connector's records, so its structure generation moves in this
+        transaction."""
+        self.structural_connectors.add(connector_id)
+        ensure_written(
+            await self.graph_provider.update_node(
+                connector_id, CollectionNames.APPS.value,
+                {"accessLimit": access_limit, "permissionModel": permission_model}, transaction=self.txn,
+            ),
+            f"the access limit of connector {connector_id}",
+        )
+
+    async def lock_record_if_present(self, record_id: str, org_id: str | None) -> bool:
+        """Whether the record (of ``org_id``; None: it has none) is still there. It is write-locked until this
+        transaction ends, so a delete of it waits for the commit or fails, and sees what this transaction wrote."""
+        return await self.graph_provider.update_node_fields_if_match(
+            record_id, CollectionNames.RECORDS.value, {}, {"orgId": org_id}, transaction=self.txn,
+        )
+
     async def batch_update_nodes(self, nodes: list[dict], collection: str) -> bool | None:
         return await self.graph_provider.batch_update_nodes(nodes, collection, transaction=self.txn)
 
@@ -613,9 +635,11 @@ class GraphTransactionStore(TransactionStore):
             key, CollectionNames.RECORDS.value, transaction=self.txn, raise_on_error=raise_on_error
         )
 
-    async def get_app_by_id(self, connector_id: str) -> Optional[AppMetadata]:
+    async def get_app_by_id(self, connector_id: str, *, raise_on_error: bool = False) -> Optional[AppMetadata]:
         """Get app metadata by connector ID."""
-        doc = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value, transaction=self.txn)
+        doc = await self.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=raise_on_error,
+        )
         return AppMetadata.from_db_document(doc) if doc else None
 
     async def get_record_by_external_id(
@@ -693,6 +717,17 @@ class GraphTransactionStore(TransactionStore):
         """Find the Slack burst MessageRecord whose startTs <= ts <= endTs."""
         return await self.graph_provider.find_slack_burst_record_by_ts(
             connector_id, channel_id, ts, transaction=self.txn
+        )
+
+    async def get_slack_message_records_in_span(
+        self,
+        connector_id: str,
+        external_group_id: str,
+        start_ms: int,
+        end_ms: int,
+    ) -> list[Record]:
+        return await self.graph_provider.get_slack_message_records_in_span(
+            connector_id, external_group_id, start_ms, end_ms, transaction=self.txn
         )
 
     async def get_file_record_by_id(self, id: str) -> Optional[FileRecord]:
@@ -797,6 +832,24 @@ class GraphTransactionStore(TransactionStore):
 
     async def remove_unlinked_user_access_to_connector(self, connector_id: str) -> int:
         return await self.graph_provider.remove_unlinked_user_access_to_connector(connector_id, transaction=self.txn)
+
+    async def remove_grants_on_records_owned_by(
+        self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
+    ) -> int:
+        return await self.graph_provider.remove_grants_on_records_owned_by(
+            connector_id, owner_ids, owned_group_ids, transaction=self.txn,
+        )
+
+    async def get_records_owned_by(
+        self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        return await self.graph_provider.get_records_owned_by(connector_id, owner_ids, owned_group_ids, transaction=self.txn)
+
+    async def get_people_by_emails(self, emails: list[str], org_id: str) -> dict[str, list[str]]:
+        return await self.graph_provider.get_people_by_emails(emails, org_id, transaction=self.txn)
+
+    async def get_record_group_grantees(self, connector_id: str, external_group_ids: list[str]) -> dict[str, list[str]]:
+        return await self.graph_provider.get_record_group_grantees(connector_id, external_group_ids, transaction=self.txn)
 
     async def get_user_granted_records(self, connector_id: str, user_id: str) -> list[dict[str, Any]]:
         return await self.graph_provider.get_user_granted_records(connector_id, user_id, transaction=self.txn)
@@ -1438,8 +1491,17 @@ class GraphTransactionStore(TransactionStore):
         """
         Batch upsert app users.
 
-        Delegates to graph_provider for implementation.
+        Delegates to graph_provider for implementation. Skipped when the connector is gone or
+        being deleted: a sync that outlives the delete must not write the app back.
         """
+        if users:
+            connector_id = users[0].connector_id
+            app = await self.graph_provider.get_document(
+                connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True,
+            )
+            if app is None or is_app_deleting(app):
+                self.logger.warning(f"app users skipped: connector gone | connector={connector_id}")
+                return None
         return await self.graph_provider.batch_upsert_app_users(users, transaction=self.txn, org_id=org_id)
 
     async def ensure_team_app_edge(self, connector_id: str, org_id: str) -> None:
@@ -1900,7 +1962,10 @@ class GraphDataStore(DataStoreProvider):
             # each such cancel leaked one of the pool's 100 connections until
             # every query waited out the 60s acquisition timeout -- which
             # produced more record timeouts, more cancels, more leaks.
-            if isinstance(e, Exception) and self.graph_provider.is_write_conflict(e):
+            if isinstance(e, UniqueConstraintViolation):
+                # Whoever opened this decides what it means: a taken handle is retried or answered.
+                self.logger.info("Transaction hit a unique constraint, rolling back")
+            elif isinstance(e, Exception) and self.graph_provider.is_write_conflict(e):
                 self.logger.warning("Transaction hit a write conflict, rolling back: %s", _error_kind(e))
             elif isinstance(e, Exception):
                 self.logger.error(f"❌ Transaction error, rolling back: {str(e)}")
@@ -2253,6 +2318,36 @@ for _name, _of in _CONNECTOR_WRITERS.items():
     _wrap_connector_writer(_name, _of)
 
 
+# writers that name their connector and answer how many edges they removed: a call that removed none changed nothing, so it
+# moves nothing (a connector check runs them every sync)
+_CONNECTOR_WRITERS_WHEN_REMOVED: dict[str, Callable[[dict], str | None]] = {
+    # every grant on the records an owner holds: any of them may be the last on its record
+    "remove_grants_on_records_owned_by": lambda b: b["connector_id"],
+}
+
+
+def _wrap_connector_writer_when_removed(name: str, connector_of: Callable[[dict], str | None]) -> None:
+    original = getattr(GraphTransactionStore, name)
+    signature = inspect.signature(original)
+
+    @functools.wraps(original)
+    async def wrapper(self: GraphTransactionStore, *args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        removed = await original(self, *args, **kwargs)
+        if removed and self.tracked:
+            bound = signature.bind(self, *args, **kwargs)
+            bound.apply_defaults()
+            connector_id = connector_of(dict(bound.arguments))
+            if connector_id:
+                self.structural_connectors.add(str(connector_id))
+        return removed
+
+    setattr(GraphTransactionStore, name, wrapper)
+
+
+for _name, _of in _CONNECTOR_WRITERS_WHEN_REMOVED.items():
+    _wrap_connector_writer_when_removed(_name, _of)
+
+
 # stored key -> what a document without it means
 # Every node field the projector reads (`ScopeProjector` / `StampNode`): the rule, the model, deleted, placeholder; the place comes from edges and
 # from the parent id a connector writes.
@@ -2361,8 +2456,15 @@ _HARMLESS_WRITERS = frozenset({
     "name_default_knowledge_base",
     # an empty write that only locks the app document
     "lock_app_if_unchanged",
+    # writes the app document, and adds its connector to `structural_connectors` itself (it is not a provider method, so
+    # `_CONNECTOR_WRITERS` cannot list it)
+    "set_app_access_limit",
+    # an empty write that only locks a record document
+    "lock_record_if_present",
 })
-CLASSIFIED_WRITERS = frozenset(_STRUCTURAL_WRITERS) | frozenset(_CONNECTOR_WRITERS) | _HARMLESS_WRITERS
+CLASSIFIED_WRITERS = (
+    frozenset(_STRUCTURAL_WRITERS) | frozenset(_CONNECTOR_WRITERS) | frozenset(_CONNECTOR_WRITERS_WHEN_REMOVED) | _HARMLESS_WRITERS
+)
 
 
 def _scoped(name: str) -> None:

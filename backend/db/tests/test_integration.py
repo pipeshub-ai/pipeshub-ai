@@ -277,6 +277,7 @@ def test_violations_in_the_catalog_view_fail_the_run(db):
         c.execute("CREATE SCHEMA loose; CREATE TABLE loose.t (org_id text NOT NULL, x int)")
     r = run_migrate(url)
     assert r.returncode == 4 and "VIOLATION" in r.stdout and "01 unregistered" in r.stdout
+    assert "VIOLATION" in r.stderr and "01 unregistered" in r.stderr, r.stderr      # also on stderr: a caller that keeps only stderr sees the cause
 
 
 # ---- lib.ddl ---------------------------------------------------------------------------------
@@ -650,10 +651,12 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
     grants = "SELECT table_name, privilege_type FROM information_schema.role_table_grants WHERE grantee = 'pipeshub_jobs' AND table_schema = 'identity' ORDER BY 1, 2"
     gauges = {"gauge_user_counts": ["org_id", "n"], "gauge_live_orgs": ["org_id", "account_type", "domain"], "gauge_auth_configs": ["org_id", "auth_steps"]}
     readable_before = ("users", "orgs", "org_auth_config")      # what identity_0004 left the jobs role and identity_0006 takes away
-    # identity_0007 (session families) gives the jobs role SELECT and DELETE on that one table, for the expiry sweep, under its own policy
-    families = [("session_families", "DELETE"), ("session_families", "SELECT")]
+    # identity_0007 (session families) and identity_0009 (used reset links) give the jobs role SELECT and DELETE on those tables, for the
+    # expiry sweep, each under its own policy
+    swept = ("session_families", "used_reset_links")
+    families = [(t, p) for t in swept for p in ("DELETE", "SELECT")]
 
-    def as_jobs(c, readable, n_tables):
+    def as_jobs(c, readable, n_tables, swept=swept):
         tables = [r[0] for r in c.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'identity' AND table_type = 'BASE TABLE'").fetchall()]
         assert len(tables) == n_tables
         c.execute("SET ROLE pipeshub_jobs")      # no app.org_id: the system context of the gauges
@@ -663,7 +666,7 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
         for t in tables:
             if t in readable:
                 assert len(c.execute(f"SELECT 1 FROM identity.{t}").fetchall()) == 2
-            elif t == "session_families":
+            elif t in swept:
                 assert c.execute(f"SELECT 1 FROM identity.{t}").fetchall() == []
             else:
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -675,7 +678,7 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
             c.execute("INSERT INTO identity.orgs (org_id, domain, contact_email, account_type, created_at, updated_at) VALUES (%s, 'x.test', 'a@x.test', 'business', now(), now())", (org,))
             c.execute("INSERT INTO identity.users (org_id, id, slug, email, created_at, updated_at) VALUES (%s, %s, 'user-1', 'a@x.test', now(), now())", (org, "a" * 24))
             c.execute("INSERT INTO identity.org_auth_config (org_id, id, auth_steps, created_at, updated_at) VALUES (%s, %s, '[1]', now(), now())", (org, "a" * 24))
-        assert c.execute(policies).fetchone()[0] == 1
+        assert c.execute(policies).fetchone()[0] == len(swept)
         assert [tuple(x) for x in c.execute(grants)] == families
         as_jobs(c, (), 13)      # every identity table refused (identity_0008 adds org_slugs), the gauges still answer
         for fn in gauges:
@@ -686,7 +689,7 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
     with connect(cluster, name) as c:      # the downgrade gives the jobs role back what identity_0005's code may still read
         assert [tuple(x) for x in c.execute(grants)] == [(t, "SELECT") for t in ("org_auth_config", "orgs", "users")]
         assert c.execute(policies).fetchone()[0] == 3
-        as_jobs(c, readable_before, 11)
+        as_jobs(c, readable_before, 11, swept=())      # identity_0009's sweep grant is gone; used_reset_links (identity_0002) stays
         assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
         c.execute("DELETE FROM identity.org_auth_config; DELETE FROM identity.users; DELETE FROM identity.orgs")
     r = run_migrate(url, "downgrade", "identity_0004", PG_MIGRATE_ALLOW_DOWNGRADE="1")
@@ -702,7 +705,7 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
     assert r.returncode == 0, r.stdout
     assert epochs(cluster, name) == BUILT_HEADS
     with connect(cluster, name) as c:      # the tables are found whatever the session's search_path is
-        assert c.execute(policies).fetchone()[0] == 1
+        assert c.execute(policies).fetchone()[0] == len(swept)
         assert [tuple(x) for x in c.execute(grants)] == families
         assert c.execute("SELECT count(*) FROM information_schema.routine_privileges WHERE grantee = 'pipeshub_jobs' AND routine_schema = 'identity'").fetchone()[0] == 3
         assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
@@ -1107,6 +1110,15 @@ KV_MATRIX = [
     *[("indexing", k, True, True) for k in ("/migrations/pdf_page_limit_audit", "/migrations/pdf_page_limit_audit_cursor",
                                             "/migrations/pdf_page_limit_audit_reruns")],      # the PDF page limit audit (platform_0013)
     ("kv", "/migrations/pdf_page_limit_audit", False, False), ("query", "/migrations/pdf_page_limit_audit", True, False),
+    ("indexing", "/services/vectorStorage/autotune/rebuildClaim", True, True),         # the autotuner's rebuild claim (platform_0016)
+    ("indexing", "/services/vectorStorage/autotune/rebuildClaimx", False, False), ("kv", "/services/vectorStorage/autotune/rebuildClaim", False, False),
+    ("connectors", "/services/janitor/heartbeat/state", True, True),                     # the janitor's task states (platform_0017)
+    ("query", "/services/janitor/heartbeat/state", True, False), ("indexing", "/services/janitor/heartbeat/state", False, False),
+    ("connectors", "/services/janitorx", True, False),
+    ("indexing", "/services/indexing/pointsRepair/o1", True, True),                       # points repair state (platform_0018)
+    ("connectors", "/services/indexing/pointsRepair/o1", True, True), ("kv", "/services/indexing/pointsRepair/o1", False, False),
+    ("indexing", "/services/janitor/orgPurge/requested/o1", True, False), ("indexing", "/services/janitor/orgPurge/results/o1", False, False),
+    ("indexing", "/services/indexing/pointsRepairx", False, False),
     *[("indexing", k, False, False) for k in ("/services/connectors/c1/config", "/services/connectors/c1/configx/metadataSchemas",
                                               "/services/oauth/jira", "/services/toolsets/i1/u1", "/services/mcp/credentials/i1/u1",
                                               "/services/api-toolsets/credentials/i1/u1", "/services/webSearch", "/services/smtp")],

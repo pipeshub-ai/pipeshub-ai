@@ -65,10 +65,12 @@ describe('notification/service/notification.signed', () => {
     sinon.stub(RecipientResolver, 'resolveNotificationRecipientUserIds').callsFake(async (_org: unknown, ids: unknown) =>
       (Array.isArray(ids) ? ids : []).map(String),
     );
+    // The consumer stores through insertNew, which skips a row its recipient already has.
     setNotificationRepository({
-      insertMany: sinon.stub().callsFake(async (docs: Array<Record<string, unknown>>) => {
+      invalidPaths: () => [],
+      insertNew: sinon.stub().callsFake(async (docs: Array<Record<string, unknown>>) => {
         for (const doc of docs) stored.push({ org: getCurrentOrgId(), doc: { ...doc, assignedTo: String(doc.assignedTo) } });
-        return docs.map((d, i) => ({ ...d, _id: `n${i}` }));
+        return { inserted: docs.map((d, i) => ({ ...d, _id: `n${i}` })), duplicates: 0, refused: [] };
       }),
     } as never);
     const service = { sendToUser: sinon.stub() } as unknown as NotificationService;

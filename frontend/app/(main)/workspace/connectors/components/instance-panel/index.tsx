@@ -1,5 +1,6 @@
 'use client';
 
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 import React, { useState, useCallback, useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
@@ -11,9 +12,8 @@ import {
   WORKSPACE_DRAWER_POPPER_Z_INDEX,
   useWorkspaceDrawerNestedModalHost,
 } from '@/app/(main)/workspace/components/workspace-right-panel';
-import { isAxiosError } from 'axios';
 import { useToastStore } from '@/lib/store/toast-store';
-import { extractApiErrorMessage, getUserFacingErrorMessage, processError } from '@/lib/api/api-error';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { useConnectorsStore } from '../../store';
 import { ConnectorsApi } from '../../api';
 import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
@@ -125,21 +125,8 @@ export function InstanceManagementPanel() {
         defaultValue:
           'Please try again; if it keeps happening, contact your workspace admin.',
       });
-      let description: string;
-      if (isAxiosError(error)) {
-        const fromBody = extractApiErrorMessage(error.response?.data);
-        description = getUserFacingErrorMessage(
-          fromBody ? { message: fromBody } : processError(error),
-          fallback,
-        );
-      } else {
-        description = getUserFacingErrorMessage(error, fallback);
-      }
-      addToast({
-        variant: 'error',
-        title: t('workspace.connectors.removeInstanceDialog.errorTitle'),
-        description,
-      });
+      // A quiet call: the server's reason and reference go under the title.
+      toastApiFailure(error, t('workspace.connectors.removeInstanceDialog.errorTitle'), fallback);
     } finally {
       setDeleteBusy(false);
     }
@@ -163,13 +150,8 @@ export function InstanceManagementPanel() {
     let cancelled = false;
     setStatsLoading(true);
     void fetchInstanceStats(instanceId, { force: true })
-      .catch(() => {
-        if (!cancelled) {
-          addToast({
-            variant: 'error',
-            title: t('workspace.connectors.overview.refreshStatsError'),
-          });
-        }
+      .catch((error: unknown) => {
+        if (!cancelled) toastApiFailure(error, t('workspace.connectors.overview.refreshStatsError'));
       })
       .finally(() => {
         if (!cancelled) {
@@ -299,7 +281,7 @@ export function InstanceManagementPanel() {
               marginBottom: 16,
             }}
           >
-            <Tabs.List
+            <AnimatedTabsList
               size="2"
               style={{
                 flex: 1,
@@ -315,7 +297,7 @@ export function InstanceManagementPanel() {
               <Tabs.Trigger value="settings">
                 {t('workspace.connectors.instancePanel.settings')}
               </Tabs.Trigger>
-            </Tabs.List>
+            </AnimatedTabsList>
             <Button
               type="button"
               variant="outline"

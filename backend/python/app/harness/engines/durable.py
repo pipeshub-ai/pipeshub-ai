@@ -508,10 +508,11 @@ def engine_checkout(claim: NodeClaim, context: Any) -> GitCheckout | None:  # no
 
 
 def engine_grant(registry: ToolRegistry, effects: dict[str, ToolEffect], allowed: Callable[[ToolEffect], bool]) -> dict[str, ToolEffect]:
-    """What an engine may call of a run's catalog: the profile's classes, never the loop's own tools."""
+    """What an engine may call of a run's catalog: the profile's classes, never the loop's own tools and never a
+    retired tool name, which the loop answers for saved calls and nothing offers."""
     granted: dict[str, ToolEffect] = {}
     for name, effect in effects.items():
-        if name in _META_TOOLS or not allowed(effect):
+        if name in _META_TOOLS or registry.is_hidden(name) or not allowed(effect):
             continue
         if is_loop_internal(registry.resolve_by_name(name), registry.tags_for_name(name)):
             continue
@@ -665,6 +666,8 @@ class PipesHubEngineAssembler:
                     memory=run_memory(run, claim, log),
                     check_skills=False,
                     plan=False,
+                    # ADR-MEM-04 D4: a forget is asked for in chat, of the chat's own model.
+                    forget=False,
                     log=log,
                     lazy_mcp=mcp_at_first_use(policy.tool_disclosure(), deep=False),
                 )

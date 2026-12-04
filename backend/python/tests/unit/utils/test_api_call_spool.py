@@ -1,6 +1,7 @@
 """The connector-stream download (path B) writes a large body to the spool as it arrives, as the signed-URL one does."""
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 import aiohttp
@@ -226,3 +227,149 @@ async def test_a_relay_whose_client_leaves_before_the_body_starts_closes_the_ups
     with pytest.raises((OSError, BaseExceptionGroup)):
         await relayed({"type": "http"}, receive, send)
     assert closed.count("ClientResponse") >= 1 and closed.count("ClientSession") == 1
+
+
+JSON_FILE = b'{\n  "zeta": 1,\n  // a comment\n  "alpha": [\n    1,\n    2\n  ]\n}\n'
+
+
+@pytest.mark.parametrize("spool_body", [True, False])
+@pytest.mark.parametrize("max_bytes", [None, 10 * MIB])
+async def test_a_raw_body_is_the_files_own_bytes_even_when_served_as_json(serve, spool, spool_body, max_bytes) -> None:  # noqa: F811
+    """A repository's `.json` is indexed as its lines: decoding it would give one re-ordered line."""
+    async def j(_r: web.Request) -> web.Response:
+        return web.Response(body=JSON_FILE, content_type="application/json")
+
+    serve.add("/j", j)
+    base = await serve.up()
+    got = await make_api_call(f"{base}/j", "t", spool_body=spool_body, max_bytes=max_bytes, raw_body=True)
+    assert got == {"is_json": False, "data": JSON_FILE}
+    assert spool_files(spool) == []
+
+
+async def test_a_raw_body_of_json_is_never_decoded_whatever_it_holds(serve, spool) -> None:  # noqa: F811
+    body = b'{"b": 2, "a": 1}\n'
+
+    async def j(_r: web.Request) -> web.Response:
+        return web.Response(body=body, content_type="application/json")
+
+    serve.add("/j", j)
+    base = await serve.up()
+    assert (await make_api_call(f"{base}/j", "t", raw_body=True))["data"] == body
+    assert (await make_api_call(f"{base}/j", "t"))["data"] == {"b": 2, "a": 1}, "the default is unchanged"
+
+
+async def test_a_slow_downstream_consumer_is_not_cut_by_a_total_timeout(serve, monkeypatch) -> None:  # noqa: F811
+    """Starlette waits for each send, so a slow client paces the whole body. The upstream is healthy: no total limit
+    may end the relay. A 0.4 s total stands in for the default 300 s; the consumer takes longer than it.
+    Kills: a session with the default timeout (its total includes the body)."""
+    import asyncio
+
+    from app.utils.api_call import relay_stored_file
+
+    monkeypatch.setattr(aiohttp.client, "DEFAULT_TIMEOUT", aiohttp.ClientTimeout(total=0.4))
+    serve.add("/f", body_handler(4 * MIB))
+    base = await serve.up()
+    relayed = await relay_stored_file(base + "/f", "t", media_type="application/octet-stream")
+    got = 0
+    async for chunk in relayed.body_iterator:
+        got += len(chunk)
+        await asyncio.sleep(0.25)  # under the read limit, 4 chunks: 1 s in all
+    assert got == 4 * MIB
+
+
+async def test_an_upstream_that_stalls_past_the_read_limit_fails_the_relay(serve, monkeypatch) -> None:  # noqa: F811
+    """Kills: no read limit at all (a stalled storage service would hold the relay for ever)."""
+    import asyncio
+
+    from app.utils import api_call
+    from app.utils.api_call import relay_stored_file
+
+    monkeypatch.setattr(api_call, "_RELAY_SOCK_READ_S", 0.3)
+
+    release = asyncio.Event()
+
+    async def stalls(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse()
+        response.content_length = 2 * MIB
+        await response.prepare(request)
+        await response.write(b"s" * MIB)
+        await release.wait()  # held until the test is done: only a read limit can end the relay before that
+        return response
+
+    serve.add("/f", stalls)
+    base = await serve.up()
+    relayed = await relay_stored_file(base + "/f", "t", media_type="application/octet-stream")
+    try:
+        with pytest.raises(aiohttp.SocketTimeoutError):
+            async with asyncio.timeout(10):  # a missing read limit shows as this deadline, not as the error
+                async for _ in relayed.body_iterator:
+                    pass
+    finally:
+        release.set()
+
+
+async def test_the_relay_bounds_its_connection_phase_but_not_the_body(monkeypatch) -> None:
+    """With no total, only ``connect`` bounds name resolution and the wait for a connection. Kills: leaving it unset."""
+    from app.utils import api_call
+
+    seen: list[aiohttp.ClientTimeout] = []
+
+    class Stop(Exception):
+        pass
+
+    class Session:
+        def __init__(self, *a, timeout: aiohttp.ClientTimeout, **k) -> None:
+            seen.append(timeout)
+
+        async def get(self, *a, **k):  # noqa: ANN202
+            raise Stop
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(api_call.aiohttp, "ClientSession", Session)
+    with pytest.raises(Stop):
+        await api_call.relay_stored_file("http://storage/f", "t", media_type="application/octet-stream")
+    # Exact values: aiohttp reads 0 (and None) as "no limit", so a truthiness check would pass an unbounded wait.
+    assert seen and seen[0].total is None
+    assert (seen[0].connect, seen[0].sock_connect, seen[0].sock_read) == (
+        api_call._RELAY_CONNECT_S, api_call._RELAY_SOCK_CONNECT_S, api_call._RELAY_SOCK_READ_S,
+    )
+    assert min(seen[0].connect, seen[0].sock_connect, seen[0].sock_read) > 0
+
+
+@pytest.mark.parametrize("status", [500, 200])
+async def test_a_buffered_answer_that_drips_is_cut_at_its_overall_limit(serve, monkeypatch, status) -> None:  # noqa: F811
+    """An error body (non-2xx) and the legacy JSON answer are read whole; a chunk now and then resets the read stall,
+    so only an overall limit ends them. The proof is an order, not a duration: the client leaves (and the server sees
+    it) while the drip still has most of its chunks to send. Kills: reading them with no overall limit (the drip then
+    runs to its end before the call returns)."""
+    from app.utils import api_call
+    from tests.support.settle import settle
+
+    monkeypatch.setattr(api_call, "_RELAY_BUFFERED_READ_S", 0.3)
+    chunks, sent = 100, {"n": 0}
+    server_done = asyncio.Event()
+
+    async def drip(req: web.Request) -> web.StreamResponse:
+        resp = web.StreamResponse(status=status, headers={"Content-Type": "application/json"})
+        await resp.prepare(req)
+        try:
+            for _ in range(chunks):
+                await resp.write(b" ")
+                sent["n"] += 1
+                await asyncio.sleep(0.05)
+            await resp.write_eof()
+        except (ConnectionResetError, ConnectionError):
+            pass  # the client left: what this test waits for
+        finally:
+            server_done.set()
+        return resp
+
+    serve.add("/f", drip)
+    base = await serve.up()
+    with pytest.raises(TimeoutError):
+        await api_call.relay_stored_file(base + "/f", "t", media_type="application/octet-stream")
+    assert sent["n"] < chunks              # the call returned while the drip was still sending
+    await settle(server_done.wait())       # a hang guard only: the server sees the client gone
+    assert sent["n"] < chunks              # and it never got to send them all

@@ -116,14 +116,18 @@ export async function orgHarnessOn(
   orgId: string | null | undefined,
   env: AgentHarnessEnvironment = process.env,
 ): Promise<boolean> {
-  if (!agentHarnessSwitchedOn(env) || !orgId || orgHarnessReader === null) {
-    return false;
-  }
-  try {
-    return await orgHarnessReader(orgId);
-  } catch {
-    return false;
-  }
+  if (!agentHarnessSwitchedOn(env) || !orgId) return false;
+  return (await orgHarnessLabsFlag(orgId).catch(() => null)) ?? false;
+}
+
+/**
+ * The org's Labs Agent harness switch alone: null before a reader is recorded, and a rejection when the setting
+ * cannot be read, so a caller can tell "off" from "unknown" (the engine setup check, the harness namespace).
+ */
+export async function orgHarnessLabsFlag(
+  orgId: string,
+): Promise<boolean | null> {
+  return orgHarnessReader === null ? null : orgHarnessReader(orgId);
 }
 
 /** Told when an org's harness turns on from a Labs save; recorded by the harness's background services. */

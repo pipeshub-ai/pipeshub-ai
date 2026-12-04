@@ -30,10 +30,12 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.agents.actions.knowledge_graph.ops.scope import resolve_scope
+from app.modules.agents.privacy.ledger import note_shown
 from app.modules.agents.qna.chat_state import (
     ChatState,
     remember_record_ids,
 )
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.types import ToolResult
@@ -206,7 +208,7 @@ class KnowledgeHub:
             logger_instance = self.state.get("logger", logger)
             graph_provider = self.state.get("graph_provider")
             org_id = self.state.get("org_id", "")
-            user_id = self.state.get("user_id", "")
+            user_id = knowledge_user_id_of(self.state)
 
             if not graph_provider:
                 return False, json.dumps({
@@ -351,11 +353,12 @@ class KnowledgeHub:
                 record_group_ids=use_record_group_ids,
             )
 
+            fetchable = _record_ids_in_items(response.items)
             remember_record_ids(
-                self.state,
-                _record_ids_in_items(response.items),
-                names={item.id: item.name for item in response.items or []},
+                self.state, fetchable, names={item.id: item.name for item in response.items or []},
             )
+            # Containers are named too: record groups, collections, apps.
+            note_shown(nodes=[item.id for item in response.items or [] if item.id and item.id not in fetchable])
             return _format_browse_response(response)
 
         except Exception as e:

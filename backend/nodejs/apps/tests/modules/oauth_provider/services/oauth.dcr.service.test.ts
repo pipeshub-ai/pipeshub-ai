@@ -6,7 +6,7 @@ import { OAuthDcrService } from '../../../../src/modules/oauth_provider/services
 import { OAuthGrantType } from '../../../../src/modules/oauth_provider/schema/oauth.app.schema'
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
-import { BadRequestError, ForbiddenError } from '../../../../src/libs/errors/http.errors'
+import { BadRequestError, ForbiddenError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors'
 import { setUserRepository } from '../../../../src/libs/repositories/user'
 import { setIdentityPort } from '../../../../src/libs/repositories/identity'
 import { createMockLogger, createSnakeCaseLogKeyGuard, MockLogger } from '../../../helpers/mock-logger'
@@ -130,7 +130,8 @@ describe('OAuthDcrService', () => {
     const error = await empty
       .register({ client_name: 'Cursor', redirect_uris: ['http://127.0.0.1/cb'], scope: 'user:read' })
       .catch((e: unknown) => e)
-    expect(error).to.be.instanceOf(BadRequestError)
+    // Not the client's metadata: the instance is not set up yet, so the client may retry (503).
+    expect(error).to.be.instanceOf(ServiceUnavailableError)
   })
 
   it('should register a public client without returning a secret', async () => {
@@ -336,7 +337,7 @@ describe('OAuthDcrService', () => {
     })
 
     it('stores nothing until store(), then a public dynamic app under the URL', async () => {
-      const { app, store } = await service.resolveAuthorizeClient(CID)
+      const { app, store } = await service.resolveAuthorizeClient(CID, 'o1')
 
       expect(mockOAuthAppService.createDynamicClient.called).to.be.false
       expect(app.clientId).to.equal(CID)
@@ -370,7 +371,7 @@ describe('OAuthDcrService', () => {
           return 'org-shared'
         },
       )
-      const { store } = await placed.resolveAuthorizeClient(CID)
+      const { store } = await placed.resolveAuthorizeClient(CID, 'o1')
       await store(CONSENTER)
 
       expect(asked).to.deep.equal([CONSENTER])
@@ -385,7 +386,7 @@ describe('OAuthDcrService', () => {
 
     it('allows refresh_token when the document names no grant types', async () => {
       setClientMetadataGetter(async () => JSON.stringify({ ...doc, grant_types: undefined }))
-      const { app } = await service.resolveAuthorizeClient(CID)
+      const { app } = await service.resolveAuthorizeClient(CID, 'o1')
       expect(app.allowedGrantTypes).to.deep.equal([
         OAuthGrantType.AUTHORIZATION_CODE,
         OAuthGrantType.REFRESH_TOKEN,
@@ -404,7 +405,7 @@ describe('OAuthDcrService', () => {
         isDynamic: true,
       }
 
-      const { app } = await service.resolveAuthorizeClient(CID)
+      const { app } = await service.resolveAuthorizeClient(CID, 'o1')
 
       expect(mockOAuthAppService.createDynamicClient.called).to.be.false
       expect(setDynamicGrant.called).to.be.false
@@ -423,7 +424,7 @@ describe('OAuthDcrService', () => {
         isDynamic: true,
       }
 
-      const { app } = await service.resolveAuthorizeClient(CID)
+      const { app } = await service.resolveAuthorizeClient(CID, 'o1')
 
       expect(app.allowedScopes).to.deep.equal(['user:read', 'kb:read'])
       expect(setDynamicGrant.calledOnceWith('org-1', 'app-1', {
@@ -437,7 +438,7 @@ describe('OAuthDcrService', () => {
         stored = { clientId: CID, name: 'n', redirectUris: [], isDynamic: true }
         throw new Error('Duplicate key')
       })
-      const { store } = await service.resolveAuthorizeClient(CID)
+      const { store } = await service.resolveAuthorizeClient(CID, 'o1')
       const app = await store(CONSENTER)
       expect(app.clientId).to.equal(CID)
     })
@@ -447,7 +448,7 @@ describe('OAuthDcrService', () => {
       ;(service as any).appConfig.mcpScopes = ['openid', 'offline_access', 'kb:read', 'user:read', 'org:admin']
       mockScopeValidatorService.getAllowedScopeNamesForRole.returns(['offline_access', 'kb:read', 'user:read'])
 
-      const { app } = await service.resolveAuthorizeClient(CID)
+      const { app } = await service.resolveAuthorizeClient(CID, 'o1')
 
       expect(app.allowedScopes).to.deep.equal(['offline_access', 'kb:read', 'user:read'])
     })
@@ -455,7 +456,7 @@ describe('OAuthDcrService', () => {
     it('refuses a document that names only a retired scope instead of giving it the default', async () => {
       setClientMetadataGetter(async () => JSON.stringify({ ...doc, scope: 'config:write' }))
       try {
-        await service.resolveAuthorizeClient(CID)
+        await service.resolveAuthorizeClient(CID, 'o1')
         expect.fail('should have thrown')
       } catch (e) {
         expect(e).to.be.instanceOf(InvalidScopeError)
@@ -466,7 +467,7 @@ describe('OAuthDcrService', () => {
 
     it('surfaces a create failure that is not a lost race', async () => {
       mockOAuthAppService.createDynamicClient = sinon.stub().rejects(new Error('db down'))
-      const { store } = await service.resolveAuthorizeClient(CID)
+      const { store } = await service.resolveAuthorizeClient(CID, 'o1')
       try {
         await store(CONSENTER)
         expect.fail('should have thrown')
@@ -478,7 +479,7 @@ describe('OAuthDcrService', () => {
     it('rejects a document without the authorization_code grant', async () => {
       setClientMetadataGetter(async () => JSON.stringify({ ...doc, grant_types: ['refresh_token'] }))
       try {
-        await service.resolveAuthorizeClient(CID)
+        await service.resolveAuthorizeClient(CID, 'o1')
         expect.fail('should have thrown')
       } catch (e) {
         expect(e).to.be.instanceOf(InvalidClientError)
@@ -488,13 +489,14 @@ describe('OAuthDcrService', () => {
 
     it('looks the client id up as a registered client when CIMD is off', async () => {
       process.env.PIPESHUB_ENABLE_CIMD = 'false'
+      mockOAuthAppService.getAppForOrg = sinon.stub().rejects(new InvalidClientError('Invalid client_id'))
       let fetched = false
       setClientMetadataGetter(async () => {
         fetched = true
         return JSON.stringify(doc)
       })
       try {
-        await service.resolveAuthorizeClient(CID)
+        await service.resolveAuthorizeClient(CID, 'o1')
         expect.fail('should have thrown')
       } catch (e) {
         expect(e).to.be.instanceOf(InvalidClientError)
@@ -502,9 +504,34 @@ describe('OAuthDcrService', () => {
       expect(fetched).to.be.false
     })
 
-    it('passes a plain client id straight to the registered-client lookup', async () => {
-      mockOAuthAppService.getAppByClientId = sinon.stub().resolves({ clientId: 'abc' })
-      const { app, store } = await service.resolveAuthorizeClient('abc')
+    it('refuses a metadata document client at the token endpoint when CIMD is off, without fetching', async () => {
+      process.env.PIPESHUB_ENABLE_CIMD = 'false'
+      let fetched = false
+      setClientMetadataGetter(async () => {
+        fetched = true
+        return JSON.stringify(doc)
+      })
+      try {
+        await service.authenticateMetadataClient(CID, {})
+        expect.fail('should have thrown')
+      } catch (e) {
+        expect(e).to.be.instanceOf(InvalidClientError)
+        expect((e as Error).message).to.include('turned off')
+      }
+      expect(fetched).to.be.false
+      // A registered client is not affected.
+      await service.authenticateMetadataClient('abc', {})
+    })
+
+    it('lets a none metadata document client through the token endpoint without an assertion', async () => {
+      setClientMetadataGetter(async () => JSON.stringify(doc))
+      await service.authenticateMetadataClient(CID, {})
+    })
+
+    it('passes a plain client id to the registered-client lookup of the caller\'s workspace', async () => {
+      mockOAuthAppService.getAppForOrg = sinon.stub().resolves({ clientId: 'abc' })
+      const { app, store } = await service.resolveAuthorizeClient('abc', 'o1')
+      expect(mockOAuthAppService.getAppForOrg.calledOnceWith('abc', 'o1')).to.be.true
       expect(app.clientId).to.equal('abc')
       expect(await store(CONSENTER)).to.equal(app)
     })

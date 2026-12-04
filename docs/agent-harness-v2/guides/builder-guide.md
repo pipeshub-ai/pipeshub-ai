@@ -156,7 +156,7 @@ bodies (`TurnRunGates` in the OpenAPI file). There is no screen to set them yet;
 | `planApproval: "required"` | Only reads run until a person approves the plan the run submits. A declined plan ends the run |
 | `verify` | Checks the result before the run ends: a workspace file exists and opens, a file matches a JSON schema, the answer's citations hold, or a command passes. Up to 16 checks; `onFail` is `flag` or `continue`; `maxRounds` 1–3 |
 
-A request with gates on a chat the harness does not serve is refused with `gates_need_harness`.
+A request with gates on a chat the harness does not serve is refused with 409 `HTTP_AGENT_HARNESS_GATES_NEED_RUNTIME`.
 
 ## Budgets
 

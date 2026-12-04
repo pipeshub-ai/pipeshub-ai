@@ -5,8 +5,11 @@ queue on their locks until the server ends its transaction with
 ``Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration``, or, for a statement
 queued on the lock, ``LockClientStopped``. Both are a ``ClientError``, not transient, so they were
 not retried and the sync failed. Here a second session holds a record's
-write lock, as indexing does, and the transaction timeout is 10 s (``NEO4J_TRANSACTION_TIMEOUT``, when set,
-wins: on a heavily loaded host one record write takes longer). The retried write's own limit, unit-tested
+write lock, as indexing does, and the transaction timeout is 4 s (``NEO4J_TRANSACTION_TIMEOUT``, when set,
+wins: on a heavily loaded host one record write takes longer). It must be shorter than the server's own wait for a lock
+(``db.lock_acquisition_timeout``, 10 s in the integration Compose file, for other suites): a writer queued on the held lock
+meets whichever limit comes first, and the server's ends it with ``LockAcquisitionTimeout``, a transient error a different
+retry handles, not the transaction timeout this file is about (at an equal 10 s the test took either by chance). The retried write's own limit, unit-tested
 in ``test_transaction_timeout_classification.py``, is set to the same here so it measures the retry, not the
 host. The wait before the retry is where the holder lets go, so each test is deterministic.
 
@@ -18,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import uuid
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -93,15 +97,46 @@ class _Env:
         return await self.provider.get_document(record_id, CollectionNames.RECORDS.value)
 
 
+_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|s|m|h|d)")
+_DURATION_UNITS = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
+
+
+def _seconds(value: object) -> float:
+    """A Neo4j duration setting in seconds: ``10s``, ``2m``, and the compound form ``SHOW SETTINGS`` prints (``1s500ms``). ``0s`` is no limit (0.0).
+    A value that is not a duration fails the test, not "no limit": that would skip the check this exists for."""
+    text = str(value).strip().lower()
+    parts = _DURATION_PART.findall(text)
+    if not parts or "".join(n + u for n, u in parts) != text.replace(" ", ""):
+        pytest.fail(f"cannot read the server's lock acquisition timeout {value!r} as a duration")
+    return sum(float(n) * _DURATION_UNITS[u] for n, u in parts)
+
+
+@pytest.mark.parametrize(("text", "seconds"), [("10s", 10.0), ("1s500ms", 1.5), ("2m", 120.0), ("1h2m3s", 3723.0), ("0s", 0.0), ("250ms", 0.25)])
+def test_a_neo4j_duration_is_read_whole_including_the_compound_form(text: str, seconds: float) -> None:
+    assert _seconds(text) == pytest.approx(seconds)
+
+
+def test_a_value_that_is_not_a_duration_fails_rather_than_meaning_no_limit() -> None:
+    with pytest.raises(pytest.fail.Exception):
+        _seconds("soon")
+
+
 @pytest.fixture
 async def env(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Env]:
-    timeout = os.environ.get("NEO4J_TRANSACTION_TIMEOUT", "10")
+    timeout = os.environ.get("NEO4J_TRANSACTION_TIMEOUT", "4")
     monkeypatch.setenv("NEO4J_TRANSACTION_TIMEOUT", timeout)
     monkeypatch.setattr(graph_data_store, "_RETRY_TRANSACTION_TIMEOUT", float(timeout), raising=False)
     try:
         provider = await connect_neo4j(logger, monkeypatch)
     except Exception as exc:
         backend_unavailable("neo4j", exc)
+    lock_wait = await provider.client.execute_query(
+        "SHOW SETTINGS YIELD name, value WHERE name = 'db.lock_acquisition_timeout' RETURN value", plain=True)
+    waits = _seconds(lock_wait[0]["value"]) if lock_wait else 0.0
+    if waits and float(timeout) >= waits:
+        await provider.disconnect()
+        pytest.fail(f"the transaction timeout ({timeout} s) must be below the server's lock acquisition timeout ({waits:g} s), or a writer on a "
+                    "held lock gets LockAcquisitionTimeout, not the transaction timeout this file tests")
     e = _Env(provider, uuid.uuid4().hex[:8])
     try:
         yield e

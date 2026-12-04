@@ -30,9 +30,10 @@ const MODEL_ACCESS: ReadonlySet<string> = new Set<string>([
 /**
  * The text for an admission the server refused, from its code (null: no code, e.g. a network failure). A quota
  * refusal names its rule in `reasonCode`: the cap on chats answering at once is waited out by an answer ending, not
- * by a minute passing, so it has its own words.
+ * by a minute passing, so it has its own words. A code this build has no words for reads as the server's own message
+ * when it sent a readable one (`serverMessage`), else as the generic refusal.
  */
-export function admissionRefusalText(code: string | null, reasonCode?: string | null): string {
+export function admissionRefusalText(code: string | null, reasonCode?: string | null, serverMessage?: string | null): string {
   const name = bare(code)?.replace(/^AGENT_HARNESS_/, '') ?? null;
   switch (name) {
     case 'QUOTA_EXCEEDED':
@@ -63,10 +64,12 @@ export function admissionRefusalText(code: string | null, reasonCode?: string | 
       // ADR-SEC-01 D7: the image is there but its profile is signed by no key this deployment trusts.
       if (reasonCode === 'engine_profile_untrusted') return i18n.t('chatStream.admission.engineProfileUntrusted');
       return i18n.t('chatStream.admission.engineUnavailable');
+    // ENGINE-SETUP: the server's setup is not finished. Whoever reads it gets the sentence members read on the
+    // settings pages, never the admin's install text: the checklist in AI settings holds each fix.
     case 'ENGINE_SANDBOX_MISSING':
-      return i18n.t('chatStream.admission.engineSandboxMissing');
     case 'ENGINE_RUNS_OFF':
-      return i18n.t('chatStream.admission.engineRunsOff');
+    case 'ENGINE_ISOLATION_UNAVAILABLE':
+      return i18n.t('chatStream.runError.engineNotSetUp');
     case 'RUN_CONFIG_UNAVAILABLE':
       return i18n.t('chatStream.admission.configUnavailable');
     // WP-64: today's loop would serve it and holds no gates; only an admin can turn the runtime on.
@@ -98,9 +101,8 @@ export function admissionRefusalText(code: string | null, reasonCode?: string | 
     case null:
       return i18n.t('chatStream.admission.network');
     default:
-      return name !== null && MODEL_ACCESS.has(name)
-        ? i18n.t('chatStream.admission.modelAccess')
-        : i18n.t('chatStream.admission.failed');
+      if (name !== null && MODEL_ACCESS.has(name)) return i18n.t('chatStream.admission.modelAccess');
+      return serverMessage?.trim() || i18n.t('chatStream.admission.failed');
   }
 }
 
@@ -256,10 +258,10 @@ export function runErrorText(
     // WP103-FU-2: the egress proxy refused a compressed model call it cannot inspect; the engine's setup is the cause.
     case 'model_call_encoded':
       return i18n.t('chatStream.runError.engineUnavailable');
-    // The engine's floor is gVisor and this server has no runsc: only an admin can install it. Each locale holds
-    // the guide's address itself (QA17-U1 reads the words as catalogued); gvisor-notice.test.tsx keeps it current.
+    // The engine's floor is gVisor and this server has no runsc: setup is not finished (ENGINE-SETUP), and the
+    // checklist in AI settings holds the install command, so the run ends with the same sentence as the admission.
     case 'gvisor_unavailable':
-      return i18n.t('chatStream.runError.gvisorUnavailable');
+      return i18n.t('chatStream.runError.engineNotSetUp');
     // ADR-SEC-01: the run's image signature is missing or not trusted here; only an admin can fix it.
     case 'image_untrusted':
       return i18n.t('chatStream.runError.imageUntrusted');
@@ -291,8 +293,10 @@ export class DurableAdmissionError extends Error {
     readonly reasonCode: string | null = null,
     /** The refusal's HTTP status; undefined when no answer came. A card's send reads it (CARDFAIL). */
     readonly status?: number,
+    /** The server's readable message, said when the code is one this build has no words for. */
+    readonly serverMessage: string | null = null,
   ) {
-    super(admissionRefusalText(code, reasonCode));
+    super(admissionRefusalText(code, reasonCode, serverMessage));
     this.name = 'DurableAdmissionError';
   }
 }
@@ -313,15 +317,39 @@ const isToolErrorCode = (code: unknown): code is ToolErrorCode =>
 
 /**
  * A failed call's sentence: by its code (an older worker's failure without one reads as `failed`), and "nothing
- * was sent" for a write whose outcome is definite.
+ * was sent" for a write whose outcome is definite. A recovered call (`recoveredFailures`) says the agent made it
+ * again with success, so it never reads like one still failing.
  */
 export function toolFailureText(
   failure: { errorCode?: string | null; nothingSent?: boolean },
   tool: string,
+  recovered = false,
 ): string {
+  if (recovered) return i18n.t('chatStream.toolFailure.recovered', { tool });
   const code = isToolErrorCode(failure.errorCode) ? failure.errorCode : 'failed';
   const text = TOOL_FAILURES[code](tool);
   return failure.nothingSent === true ? `${text} ${i18n.t('chatStream.toolFailure.nothingSent')}` : text;
+}
+
+type CallOutcome = { type?: string; toolCallId?: string; toolName?: string; status?: string; errorCode?: string | null };
+
+/**
+ * The calls the agent made incorrectly (`invalid_call`) and then made again with success, by id. Nothing went wrong
+ * for the person, so they are not drawn as a failure. "Again" is any later successful call of the same tool, whatever
+ * its arguments: the tool worked for the agent, not necessarily the same call fixed.
+ */
+export function recoveredFailures(parts: readonly CallOutcome[]): ReadonlySet<string> {
+  const recovered = new Set<string>();
+  const succeededLater = new Set<string | undefined>();
+  for (let index = parts.length - 1; index >= 0; index -= 1) {
+    const part = parts[index]!;
+    if (part.type !== 'tool_call') continue;
+    if (part.status === 'completed') succeededLater.add(part.toolName);
+    else if (part.status === 'failed' && part.errorCode === 'invalid_call' && part.toolCallId && succeededLater.has(part.toolName)) {
+      recovered.add(part.toolCallId);
+    }
+  }
+  return recovered;
 }
 
 /** An error answer's words (QA17-O2), so neither the worker's English nor a provider's message reaches the reader. */
