@@ -79,6 +79,44 @@ describe('DeletionProgress', () => {
     expect(useConnectorsStore.getState().instances[0].status).toBeNull();
   });
 
+  it('keeps polling after a failed poll, and sees the removal end', async () => {
+    removalsStartedHere.add('c1');
+    getDeletionStatus
+      .mockResolvedValueOnce(deleting())
+      .mockRejectedValueOnce(Object.assign(new Error('down'), { statusCode: 503 }))
+      .mockRejectedValue(notFound);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderProgress();
+      await screen.findByText(/Records left/);
+      await vi.advanceTimersByTimeAsync(DELETION_POLL_MS);
+      await vi.advanceTimersByTimeAsync(DELETION_POLL_MS);
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(useConnectorsStore.getState().instances).toEqual([]));
+  });
+
+  it('a removal asked for again does not reuse the last one\'s put-back answer', async () => {
+    const cache = new Map();
+    const mount = () =>
+      renderInTheme(
+        <SWRConfig value={{ provider: () => cache, dedupingInterval: 0 }}>
+          <DeletionProgress instance={instance} />
+        </SWRConfig>
+      );
+    getDeletionStatus.mockResolvedValueOnce(deleting({ status: null, recordsLeft: null, startedAt: null }));
+    mount();
+    await waitFor(() => expect(toasts()).toHaveLength(1));
+    cleanup();
+    useConnectorsStore.setState({ activeConnectors: [instance], instances: [instance] });
+    getDeletionStatus.mockResolvedValue(deleting());
+    mount();
+    expect(await screen.findByText(/Records left/)).toBeTruthy();
+    expect(toasts()).toHaveLength(1);
+    expect(useConnectorsStore.getState().instances[0].status).toBe('DELETING');
+  });
+
   it('a 404 as the first answer is gone when this tab started the removal', async () => {
     removalsStartedHere.add('c1');
     getDeletionStatus.mockRejectedValue(notFound);

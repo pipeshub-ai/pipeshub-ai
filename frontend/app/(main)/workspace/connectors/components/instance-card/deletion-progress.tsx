@@ -34,10 +34,21 @@ export function DeletionProgress({ instance }: { instance: ConnectorInstance }) 
   const [stopped, setStopped] = useState(false);
   const followed = useRef(false);
 
+  // Per mount: a removal asked for again must not start from the last one's cached answer (a put-back status).
+  const [mountedAt] = useState(() => Date.now());
+
   const { data, error } = useSWR(
-    id && !stopped ? ['connector-deletion', id] : null,
+    id && !stopped ? ['connector-deletion', id, mountedAt] : null,
     () => ConnectorsApi.getDeletionStatus(id as string),
-    { refreshInterval: DELETION_POLL_MS, shouldRetryOnError: false, revalidateOnFocus: false }
+    {
+      refreshInterval: DELETION_POLL_MS,
+      revalidateOnFocus: false,
+      // SWR runs no interval refresh while an error is cached, so a failed poll is retried here; a 404 is final.
+      onErrorRetry: (err, _key, _config, revalidate, { retryCount }) => {
+        if ((err as ProcessedError | undefined)?.statusCode === 404) return;
+        setTimeout(() => void revalidate({ retryCount }), DELETION_POLL_MS);
+      },
+    }
   );
   useEffect(() => {
     if (data?.status === CONNECTOR_INSTANCE_STATUS.DELETING) followed.current = true;
