@@ -212,11 +212,25 @@ async def test_with_the_workers_turned_off_a_thread_past_its_deadline_keeps_the_
         )
         assert first.status_code == 422 and "took too long to read" in first.detail
 
+        gate = documents._gate()
+        acquire = gate.acquire
+        second_at_gate, second_admitted = asyncio.Event(), asyncio.Event()
+
+        async def acquire_seen() -> bool:
+            second_at_gate.set()
+            got = await acquire()
+            second_admitted.set()
+            return got
+
+        monkeypatch.setattr(gate, "acquire", acquire_seen)
         second = asyncio.create_task(_upload(
             make_docx("H", ["p"]), AsyncMock(),
             **threads_off, **{"app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S": 5.0},
         ))
-        await asyncio.sleep(0.3)
+        await asyncio.wait_for(second_at_gate.wait(), 5)
+        # A free gate admits without suspending, so a gate given back early would already have admitted it here.
+        await asyncio.sleep(0)
+        assert not second_admitted.is_set() and gate.locked()
         assert order == ["first-started"]
     finally:
         first_may_end.set()
