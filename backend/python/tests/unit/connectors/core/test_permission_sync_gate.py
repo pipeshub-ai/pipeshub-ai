@@ -299,6 +299,15 @@ async def test_licensed_and_limited_an_incremental_start_owes_a_full_sync() -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("full_sync", [False, True])
+async def test_licensed_and_limited_a_start_that_cannot_lift_owes_nothing(full_sync: bool) -> None:
+    proc, _ = _gate_processor(LICENSED, _app(limit=AccessLimit.CREATOR.value))
+    assert await proc.apply_licence_gate(CONNECTOR, full_sync=full_sync, can_lift=False) is False
+    proc.data_store_provider.graph_provider.update_node.assert_not_awaited()
+    proc.set_access_limit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_licensed_and_limited_a_full_start_is_the_one_that_may_lift() -> None:
     proc, _ = _gate_processor(LICENSED, _app(limit=AccessLimit.CREATOR.value))
     assert await proc.apply_licence_gate(CONNECTOR, full_sync=True) is True
@@ -724,7 +733,10 @@ async def test_the_limit_stays_after_a_licensed_incremental_sync_and_lifts_after
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case",
-    ["skipped_during_run", "incomplete", "wrote_nothing", "unlicensed_at_end", "sync_points_not_reset", "access_kept"],
+    [
+        "skipped_during_run", "incomplete", "windowed", "partial_listing", "wrote_nothing", "unlicensed_at_end",
+        "sync_points_not_reset", "access_kept",
+    ],
 )
 async def test_a_full_sync_that_may_not_have_rewritten_everything_keeps_the_limit(case: str) -> None:
     app = _app(limit=AccessLimit.CREATOR.value)
@@ -734,7 +746,12 @@ async def test_a_full_sync_that_may_not_have_rewritten_everything_keeps_the_limi
     connector = _connector(
         proc,
         writes=case != "wrote_nothing",
-        coverage=FullSyncCoverage(complete=False) if case == "incomplete" else None,
+        coverage={
+            "incomplete": FullSyncCoverage(complete=False),
+            # A record outside the window kept grants the run did not rewrite.
+            "windowed": FullSyncCoverage(window_start_ms=1_700_000_000_000),
+            "partial_listing": FullSyncCoverage(lists_everything=False),
+        }.get(case),
         skip_during_run=case == "skipped_during_run",
     )
     original = connector.run_sync
@@ -755,6 +772,22 @@ async def test_a_full_sync_that_may_not_have_rewritten_everything_keeps_the_limi
     )
 
     assert ran == [True], "the connector's sync ran to its end"
+    proc.clear_access_limit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_date_filtered_limited_connector_is_not_owed_full_syncs_that_cannot_lift_it() -> None:
+    """Each would read the same window and keep the limit, so owing one would make every other sync a full one."""
+    app = _app(limit=AccessLimit.CREATOR.value)
+    proc, _ = _gate_processor(LICENSED, app)
+    gp = _runner_graph(app)
+    _wire(proc, gp)
+    windowed = FullSyncCoverage(window_start_ms=1_700_000_000_000)
+
+    await run_sync_task(_connector(proc, coverage=windowed), CONNECTOR, gp, _LOG, start_status=AppStatus.SYNCING.value)
+    await run_sync_task(_connector(proc, coverage=windowed), CONNECTOR, gp, _LOG, start_status=AppStatus.FULL_SYNCING.value)
+
+    assert not any(c.args[2].get(ConnectorStateKeys.PENDING_FULL_SYNC) for c in gp.update_node.await_args_list)
     proc.clear_access_limit.assert_not_awaited()
 
 

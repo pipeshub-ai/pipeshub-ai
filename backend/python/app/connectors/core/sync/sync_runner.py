@@ -872,6 +872,18 @@ async def _finish_full_sync_memberships(
     return True
 
 
+def _full_sync_coverage(connector: "BaseConnector") -> FullSyncCoverage:
+    coverage = getattr(connector, "full_sync_coverage", None)
+    coverage = coverage() if callable(coverage) else None
+    return coverage if isinstance(coverage, FullSyncCoverage) else FullSyncCoverage()
+
+
+def _reads_whole_source(coverage: FullSyncCoverage) -> bool:
+    """Whether a full sync with this coverage lists everything the source holds: no date window, no partial listing.
+    Only such a sync rewrites the access of every record the connector keeps."""
+    return coverage.window_start_ms is None and coverage.lists_everything
+
+
 async def _unlink_what_full_sync_missed(
     connector: "BaseConnector",
     connector_id: str,
@@ -886,10 +898,7 @@ async def _unlink_what_full_sync_missed(
     going to see. Returns False when another full sync is owed: the removal
     failed, or the sync skipped part of the source (one retry, not a chain of them).
     """
-    coverage = getattr(connector, "full_sync_coverage", None)
-    coverage = coverage() if callable(coverage) else None
-    if not isinstance(coverage, FullSyncCoverage):
-        coverage = FullSyncCoverage()
+    coverage = _full_sync_coverage(connector)
     if not coverage.lists_everything:
         logger.debug("Full sync: the source lists only part of itself; nothing is unlinked")
         if not coverage.complete:
@@ -949,9 +958,16 @@ async def _lift_access_limit(
     the limit set while the connector was unlicensed goes, and its type's permission model comes back. Not after one
     that kept stored grants for a user it could not read (``kept_unread_access``). A failure is
     logged: the limit stays, and the next sync owes another full sync (``apply_licence_gate``)."""
-    coverage = getattr(connector, "full_sync_coverage", None)
-    coverage = coverage() if callable(coverage) else None
-    if isinstance(coverage, FullSyncCoverage) and not coverage.complete:
+    coverage = _full_sync_coverage(connector)
+    if not coverage.complete:
+        return
+    if not _reads_whole_source(coverage):
+        # A record outside a date window, or one the source no longer lists, kept grants this run did not rewrite;
+        # one the source withdrew while the connector was unlicensed would read again once the limit goes.
+        logger.warning(
+            "Full sync with a licence read only part of the source (a date filter); the connector's access limit "
+            "stays until a full sync without the date filter runs"
+        )
         return
     # Grants it kept for a user whose access it could not read may be ones the source has since withdrawn.
     if getattr(connector, "kept_unread_access", False) is True:
@@ -1152,7 +1168,14 @@ async def run_sync_task(
         gate = getattr(connector, "data_entities_processor", None)
         if not isinstance(gate, DataSourceEntitiesProcessor):
             gate = None
-        lifts_limit = gate is not None and await gate.apply_licence_gate(connector_id, full_sync=full_sync)
+        if gate is not None:
+            try:
+                can_lift = _reads_whole_source(_full_sync_coverage(connector))
+            except Exception:  # read again after the run, where it decides; here it only spares futile full syncs
+                can_lift = True
+            lifts_limit = await gate.apply_licence_gate(connector_id, full_sync=full_sync, can_lift=can_lift)
+        else:
+            lifts_limit = False
         incomplete: IncompleteSyncError | None = None
         try:
             # Sync spends the vendor budget its org's agents share, behind their interactive calls (G-31).
