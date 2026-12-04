@@ -58,9 +58,17 @@ fail the test, after a settle window.
 | TC-JSIM-ACC-005 | `jira_sim_incremental_test.py` | A person deactivated in Jira, then reactivated |
 | TC-JSIM-EDGE-001 | `jira_sim_incremental_test.py` | 429s and 503s during a sync |
 | TC-JSIM-FIL-001 | `jira_sim_filter_test.py` | Project keys: one, two, then only the second |
-| TC-JSIM-FIL-002 | `jira_sim_filter_test.py` | Created date after, then before, a cut |
-| TC-JSIM-FIL-003 | `jira_sim_filter_test.py` | Modified date after a cut |
+| TC-JSIM-FIL-002 | `jira_sim_filter_test.py` | Created date after, then before, a cut (xfail, see below) |
+| TC-JSIM-FIL-003 | `jira_sim_filter_test.py` | Modified date after a cut (xfail, see below) |
 | TC-JSIM-IDX-001 | `jira_sim_filter_test.py` | Issue indexing off: issues synced, not indexed |
+
+## Known bugs
+
+- TC-JSIM-FIL-002 and TC-JSIM-FIL-003 xfail (and fail once fixed): when a date filter keeps an issue but leaves
+  out its parent in the same project, the full sync that applies the filter unlinks the stored parent, and the
+  kept issue, which inherits only from that parent, is served to nobody, with its sub-tasks and attachments.
+  Only a placeholder parent is noted as seen by a full sync
+  (`backend/python/app/connectors/core/base/data_processor/data_source_entities_processor.py:1347`).
 
 ## Not covered here
 
