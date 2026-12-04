@@ -222,4 +222,15 @@ describe('the edition hears of every answer of yours that finished (stream.onAns
     notifyAnswerFinishedInBackground(seed('conv-1'), true);
     expect(hook).not.toHaveBeenCalled();
   });
+
+  it('a hook that throws still leaves the unread mark and the toast', () => {
+    hook.mockImplementation(() => {
+      throw new Error('edition broke');
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    notifyAnswerFinishedInBackground(seed('conv-1'), false, 'answer-7');
+    expect(toasts()).toHaveLength(1);
+    expect(unread()).toEqual(['conv-1']);
+    warn.mockRestore();
+  });
 });
