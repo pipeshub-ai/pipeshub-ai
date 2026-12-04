@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import functools
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
 from app.core.org_context import spawn_in_request
 
@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from concurrent.futures import Executor
 
 _T = TypeVar("_T")
+_P = ParamSpec("_P")
 
 
 async def to_thread_settled(fn: Callable[[], _T]) -> _T:
@@ -39,7 +40,7 @@ async def _in_thread(fn: Callable[[], _T]) -> _T:
     return await asyncio.to_thread(fn)
 
 
-async def to_thread_in(executor: Executor | None, fn: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:
+async def to_thread_in(executor: Executor | None, fn: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> _T:
     """``asyncio.to_thread`` on ``executor`` (None: the loop's default one), with the caller's context vars."""
     call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
     return await asyncio.get_running_loop().run_in_executor(executor, call)
