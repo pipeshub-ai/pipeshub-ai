@@ -162,6 +162,47 @@ class SeededRepoTest(unittest.TestCase):
         self.workflow("mocha --dry-run tests/stores/a.itest.ts", "mocha 'tests/modules/**/*.itest.ts'")
         self.assertEqual(nir.unchecked_store_steps(self.repo), [])
 
+    def test_a_dry_run_does_not_run_its_files(self):
+        self.workflow(
+            "mocha --dry-run --reporter-option output=d.json tests/stores/a.itest.ts \\\n  > /dev/null\n"
+            "mocha --reporter-option output=lib.xml tests/libs/lib.itest.ts\n"
+            "python3 scripts/assert_no_skips.py lib.xml"
+        )
+        self.assertEqual(self.ran(), ["tests/libs/lib.itest.ts"])
+        self.assertEqual(nir.unchecked_store_steps(self.repo), [])
+
+    def test_a_later_command_in_the_check_step_does_not_count(self):
+        self.workflow(
+            'mocha --reporter-option output="$RUNNER_TEMP/a.xml" tests/stores/a.itest.ts',
+            'mocha --reporter-option output="$RUNNER_TEMP/b.xml" tests/libs/lib.itest.ts',
+            'python3 scripts/assert_no_skips.py "$RUNNER_TEMP/other.xml" && echo "$RUNNER_TEMP/a.xml"\n'
+            'python3 scripts/assert_no_skips.py \\\n  "$RUNNER_TEMP/b.xml"',
+        )
+        self.assertEqual(len(nir.unchecked_store_steps(self.repo)), 1)
+        self.assertIn("a.xml", nir.unchecked_store_steps(self.repo)[0])
+
+    def test_a_check_in_another_folder_does_not_count(self):
+        self.workflow(
+            'mocha --reporter-option output="$RUNNER_TEMP/unchecked/result.xml" tests/stores/a.itest.ts',
+            'python3 scripts/assert_no_skips.py "$RUNNER_TEMP/checked/result.xml"',
+        )
+        self.assertEqual(len(nir.unchecked_store_steps(self.repo)), 1)
+
+    def test_report_paths_resolve_from_the_working_directory_and_variables(self):
+        (self.repo / ".github/workflows/w.yml").write_text(
+            "defaults:\n  run:\n    working-directory: backend\njobs:\n  j:\n    steps:\n"
+            "      - working-directory: backend/nodejs/apps\n"
+            "        run: mocha --reporter-option output=./out/a.xml tests/stores/a.itest.ts\n"
+            "      - run: mocha --reporter-option output=out/lib.xml tests/libs/lib.itest.ts\n"
+            "      - working-directory: backend/nodejs/apps\n"
+            '        run: mocha --reporter-option output="$RUNNER_TEMP/one.xml" tests/scripts/mig/one.itest.ts\n'
+            "      - working-directory: .\n"
+            "        run: |\n"
+            '          T="backend/nodejs/apps/out"\n'
+            '          python3 scripts/assert_no_skips.py "${T}/a.xml" backend/out/lib.xml "$RUNNER_TEMP/one.xml"\n'
+        )
+        self.assertEqual(nir.unchecked_store_steps(self.repo), [])
+
 
 if __name__ == "__main__":
     unittest.main()
