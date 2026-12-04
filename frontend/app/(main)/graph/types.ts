@@ -37,6 +37,9 @@ export type GraphStatus =
   | 'retrying'
   | 'failed'
   | 'too_large'
+  | 'partial'
+  | 'waiting_on_memory'
+  | 'deferred_disk'
   | 'unknown';
 
 export interface ExpandRequest {

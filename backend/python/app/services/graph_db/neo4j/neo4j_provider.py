@@ -26,10 +26,10 @@ from functools import lru_cache
 from logging import Logger
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, override
 
-from fastapi import Request
+from fastapi import Request  # noqa: TC002
 from neo4j.exceptions import ClientError, Neo4jError, TransientError
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import ConfigurationService  # noqa: TC001
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
     HIERARCHY_RELATION_TYPES,
@@ -60,7 +60,10 @@ from app.services.graph_db.common.inheritance_walk import (
     WalkBounds,
     walk_inheritance,
 )
-from app.services.graph_db.common.query_shape import clamp_hops
+from app.services.graph_db.common.query_shape import (
+    check_max_generation_text_inputs,
+    clamp_hops,
+)
 from app.services.graph_db.common.trash_rules import live_held_records
 from app.services.graph_db.common.uncalled_scan import (
     DEFAULT_CHUNK,
@@ -923,6 +926,7 @@ _CONTAINMENT_RELATIONS = ("PARENT_CHILD", "ATTACHMENT")
 # The CASE fixes the order, so a file organizer's list drops a deleted folder's
 # files on their batch mate before reading their parent or type.
 _TRASH_LIST_INDEXES = "record_connector_deleted_at and record_delete_batch"
+_CODE_LINK_GROUP_HINT = "USING INDEX rel:RECORD_LINK(recordGroupId)"
 _TRASH_ROOTS_HINT = "USING INDEX SEEK r:Record(connectorId, deletedAtTimestamp)"
 _TRASH_BATCH_HINT = "USING INDEX SEEK x:Record(deleteBatchId)"
 
@@ -1420,7 +1424,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     # ==================== Transaction Management ====================
 
     async def begin_transaction(
-        self, read: list[str], write: list[str], explicit: bool | None = None,
+        self, read: list[str], write: list[str], explicit: bool | None = None,  # noqa: FBT001
     ) -> str:
         """
         Begin a Neo4j transaction.
@@ -2091,6 +2095,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         indexes.append(_KH_CHILDREN_ORDER_DDL)
         # the flagged (external-collaborator) app memberships: the reaper and the memberships a write without a transaction makes again
         indexes.append("CREATE INDEX user_app_external IF NOT EXISTS FOR ()-[r:USER_APP_RELATION]-() ON (r.isExternalUser)")
+        # The code graph's build counter restarts above the highest generation of a repo's edges (``max_edge_generation``):
+        # a seek on the repo's group, not a scan of every link of every organisation.
+        indexes.append("CREATE INDEX code_link_group IF NOT EXISTS FOR ()-[r:RECORD_LINK]-() ON (r.recordGroupId)")
         return indexes
 
     def _generate_fulltext_indexes(self) -> list[str]:
@@ -2971,7 +2978,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         collection: str,
         node: dict,
         match_field: str,
-        match_value: Any,
+        match_value: Any,  # noqa: ANN401
         transaction: str | None = None,
         *,
         expected: dict[str, Any] | None = None,
@@ -4755,6 +4762,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         filters: dict[str, Any] | None = None,
         transaction: str | None = None,
         exclude: dict[str, Any] | None = None,
+        older_than: dict[str, int] | None = None,
     ) -> int:
         if not source_keys:
             return 0
@@ -4766,6 +4774,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # `<>` on a missing property is null, which would keep the edge.
                 conditions.append(f"(rel.{field} IS NULL OR rel.{field} <> $exclude_{field})")
                 parameters[f"exclude_{field}"] = value
+            for field, value in (older_than or {}).items():
+                conditions.append(f"(rel.{field} IS NULL OR rel.{field} < $older_{field})")
+                parameters[f"older_{field}"] = value
             parameters["source_ids"] = source_ids
             where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
             query = f"""
@@ -4781,6 +4792,26 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return int(rows[0].get("deleted", 0)) if rows else 0
         except Exception:
             raise
+
+    async def max_edge_generation(self, edge_collection: str, filters: dict[str, Any], transaction: str | None = None) -> int:
+        # The relationship type and the filter keys are written into the statement's text, so both are checked here, not trusted to the
+        # caller: an unmapped collection name would be upper-cased into the text, and a key is a property name only if it is on the list.
+        check_max_generation_text_inputs(edge_collection, filters, (*EDGE_COLLECTION_TO_RELATIONSHIP, CollectionNames.RECORD_LINKS.value))
+        relationship = edge_collection_to_relationship(edge_collection)
+        conditions, parameters = self._filter_conditions(filters, var="rel")
+        # vocabulary: closed (checked above: the filter keys must be in MAX_GENERATION_FILTER_KEYS and the edge collection in the mapping, else ValueError before any text is built; values travel as parameters, the hint is a module constant)
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        # Seek the repo's group (index ``code_link_group``): left to itself the planner may scan the whole relationship index and filter it.
+        # The hint is refused where the index is still building (``_execute_hinted``); the unhinted statement is then run.
+        # vocabulary: closed (checked above: the filter keys must be in MAX_GENERATION_FILTER_KEYS and the edge collection in the mapping, else ValueError before any text is built; values travel as parameters, the hint is a module constant)
+        plain = f"MATCH ()-[rel:{relationship}]->() {where_clause} RETURN max(coalesce(rel.buildGeneration, 0)) AS generation"
+        # vocabulary: closed (checked above: the filter keys must be in MAX_GENERATION_FILTER_KEYS and the edge collection in the mapping, else ValueError before any text is built; values travel as parameters, the hint is a module constant)
+        hinted = f"MATCH ()-[rel:{relationship}]->() {_CODE_LINK_GROUP_HINT} {where_clause} RETURN max(coalesce(rel.buildGeneration, 0)) AS generation"
+        if relationship == "RECORD_LINK" and "recordGroupId" in filters:
+            rows = await self._execute_hinted(hinted, plain, parameters, transaction, index="code_link_group")
+        else:
+            rows = await self.client.execute_query(plain, parameters=parameters, txn_id=transaction)
+        return int((rows[0].get("generation") if rows else 0) or 0)
 
     async def count_nodes_by_filters(
         self,
@@ -5542,7 +5573,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             // Walk step by step — each hop filtered BEFORE expanding next level
 
             """.strip()
-            step_count = len(path) 
+            step_count = len(path)
             step_blocks:list[str] = []
             for i in range(1,step_count):
                 prev_node = f"n{i-1}"
@@ -5586,7 +5617,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         offset: int = 0,
         transaction: str | None = None,
         record_group_id: str | None = None,
-        is_placeholder: bool | None = None,
+        is_placeholder: bool | None = None,  # noqa: FBT001
         after_key: str | None = None,
         exclude_statuses: list[str] | None = None,
         visibility: RecordVisibility = RecordVisibility.LIVE,
@@ -6942,7 +6973,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             RETURN reduce(s = "", name IN clean_path | 
                 CASE WHEN s = "" THEN name ELSE s + '/' + name END
             ) AS file_path
-            """
+            """  # noqa: W291
             results = await self.client.execute_query(
                 query,
                 parameters={"record_id": record_id},
@@ -8587,7 +8618,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return False
 
     @staticmethod
-    def _extract_legacy_record_group_ids(raw_filters) -> list[str] | None:
+    def _extract_legacy_record_group_ids(raw_filters) -> list[str] | None:  # noqa: ANN001
         """Parse a legacy KB knowledge entry's `filters` (stringified JSON or
         dict) and return its `recordGroups` id list, or None if absent/empty
         (meaning "no restriction — search every KB", the pre-migration
@@ -10778,6 +10809,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: Optional[str] = None,
         *,
         count_created: bool = False,
+        keep_newer: bool = False,
     ) -> bool | int:
         """
         Batch upsert record relation edges.
@@ -10871,7 +10903,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     {endpoints}
                     MERGE (from)-[r:{rel_type} {{relationshipType: edge.relationshipType, constraintName: edge.constraintName}}]->(to)
                     ON CREATE SET r += edge.props{f", r.{_EDGE_NEW} = true" if report else ""}
-                    ON MATCH SET r += edge.updateProps
+                    ON MATCH SET r += CASE WHEN $keepNewer AND coalesce(r.buildGeneration, 0) > coalesce(edge.props.buildGeneration, 0)
+                        THEN {{}} ELSE edge.updateProps END
                     {f"WITH edge, from, to, r, coalesce(r.{_EDGE_NEW}, false) AS isNew" if report else ""}
                     {f"REMOVE r.{_EDGE_NEW}" if report else ""}
                     {("WITH edge, from, to, r, isNew" if report else "WITH from, to, r") if refresh else ""}
@@ -10880,7 +10913,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     """
                     result = await self.client.execute_query(
                         query,
-                        parameters={"edges": rows},
+                        parameters={"edges": rows, "keepNewer": keep_newer},
                         txn_id=transaction,
                     )
                     if report:
@@ -10935,7 +10968,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             output = []
             for record in results:
-                output.append({
+                output.append({  # noqa: PERF401
                     "record_id": record["record_id"],
                     "childTable": record.get("childTable", ""),
                     "sourceColumn": record.get("sourceColumn", ""),
@@ -11024,7 +11057,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             output = []
             for record in results:
-                output.append({
+                output.append({  # noqa: PERF401
                     "record_id": record["record_id"],
                     "parentTable": record.get("parentTable", ""),
                     "sourceColumn": record.get("sourceColumn", ""),
@@ -14846,7 +14879,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def get_account_type(
         self,
         org_id: str,
-        is_external: bool = False,
+        is_external: bool = False,  # noqa: FBT001, FBT002
         transaction: str | None = None
     ) -> str | None:
         """
@@ -15305,7 +15338,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def organization_exists(
         self,
         organization_name: str,
-        is_external: bool = False,
+        is_external: bool = False,  # noqa: FBT001, FBT002
     ) -> bool:
         """Check if an organization exists"""
         try:
@@ -16254,7 +16287,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         record_ids: list[str],
         connector_id: str,
         transaction: str | None = None,
-        cascade_children: bool = True,
+        cascade_children: bool = True,  # noqa: FBT001, FBT002
         within_folder_id: str | None = None,
         *,
         include_trashed_roots: bool = False,
@@ -16279,7 +16312,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "total_requested": 0, "successfully_deleted": 0, "failed_count": 0,
                     "eventData": None,
                 }
-            node_collections = [
+            node_collections = [  # noqa: RUF005
                 CollectionNames.RECORDS.value,
                 # blocks is not an isOfType target, so it is absent from the type
                 # mapping, but a code record's blocks are deleted with it.
@@ -16289,7 +16322,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if transaction is None:
                 txn_id = await self.begin_transaction(
                     read=[],
-                    write=node_collections + [
+                    write=node_collections + [  # noqa: RUF005
                         CollectionNames.NODE_RELATIONS.value,
                         CollectionNames.IS_OF_TYPE.value,
                         CollectionNames.BELONGS_TO.value,
@@ -17176,7 +17209,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "total_requested": 0, "successfully_deleted": 0, "failed_count": 0,
                     "eventData": None,
                 }
-            node_collections = [
+            node_collections = [  # noqa: RUF005
                 CollectionNames.RECORDS.value,
                 # blocks is not an isOfType target, so it is absent from the type
                 # mapping, but a code record's blocks are deleted with it.
@@ -17186,7 +17219,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if transaction is None:
                 txn_id = await self.begin_transaction(
                     read=[],
-                    write=node_collections + [
+                    write=node_collections + [  # noqa: RUF005
                         CollectionNames.NODE_RELATIONS.value,
                         CollectionNames.IS_OF_TYPE.value,
                         CollectionNames.BELONGS_TO.value,
@@ -30344,7 +30377,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         search: str | None = None,
         sort_by: str | None = None,
         sort_order: str | None = None,
-        is_deleted: bool = False,
+        is_deleted: bool = False,  # noqa: FBT001, FBT002
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
@@ -30457,7 +30490,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             sort_field = sort_by or "updatedAtTimestamp"
             is_asc = (sort_order or "desc").lower() == "asc"
 
-            def sort_key(doc: dict) -> Any:
+            def sort_key(doc: dict) -> Any:  # noqa: ANN401
                 primary = doc.get(sort_field)
                 if primary is None and sort_field != "updatedAtTimestamp":
                     primary = doc.get("updatedAtTimestamp")
@@ -30465,7 +30498,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     primary = doc.get("createdAtTimestamp")
                 return (primary,)
 
-            try:
+            try:  # noqa: SIM105
                 agents.sort(key=sort_key, reverse=not is_asc)
             except Exception:
                 pass

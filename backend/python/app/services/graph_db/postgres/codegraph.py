@@ -477,7 +477,7 @@ class CodeGraphMixin(PgBase):
 
     # ---- code links ----------------------------------------------------------------------------------------------
     async def batch_upsert_node_relations(
-        self, edges: list[dict], transaction: str | None = None, *, count_created: bool = False
+        self, edges: list[dict], transaction: str | None = None, *, count_created: bool = False, keep_newer: bool = False
     ) -> bool | int:
         if count_created:  # this store does not report which edges a write created; the store's before/after comparison covers it
             raise NotImplementedError("batch_upsert_node_relations(count_created=True) is not supported on the PostgreSQL graph store")
@@ -512,8 +512,9 @@ class CodeGraphMixin(PgBase):
             SELECT $1, $2, fcoll, fi, tcoll, ti, k, (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(doc) AS _nv WHERE _nv.value <> 'null'::jsonb) FROM src
             ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(graph.edges.doc || (
                 SELECT s.doc - 'createdAtTimestamp' FROM src s WHERE s.fcoll = graph.edges.from_coll AND s.fi = graph.edges.from_id
-                AND s.tcoll = graph.edges.to_coll AND s.ti = graph.edges.to_id AND s.k = graph.edges.ekey)) AS _nv WHERE _nv.value <> 'null'::jsonb)""",
-                                                  org, _LINKS, _j(rows), list(_LINK_ENDS)), transaction, write=True)
+                AND s.tcoll = graph.edges.to_coll AND s.ti = graph.edges.to_id AND s.k = graph.edges.ekey)) AS _nv WHERE _nv.value <> 'null'::jsonb)
+              WHERE NOT $5::bool OR coalesce((graph.edges.doc->>'buildGeneration')::numeric, 0) <= coalesce((excluded.doc->>'buildGeneration')::numeric, 0)""",
+                                                  org, _LINKS, _j(rows), list(_LINK_ENDS), keep_newer), transaction, write=True)
         return True
 
     async def get_neighbors_by_relationship_types(self, node_key: str, node_collection: str, relationship_types: list[str], direction: str,
@@ -619,7 +620,8 @@ class CodeGraphMixin(PgBase):
         return [f"{r['coll']}/{r['key']}" for r in rows]
 
     async def delete_edges_by_source_keys(self, source_keys: list[str], edge_collection: str, filters: dict[str, Any] | None = None,
-                                          transaction: str | None = None, exclude: dict[str, Any] | None = None) -> int:
+                                          transaction: str | None = None, exclude: dict[str, Any] | None = None,
+                                          older_than: dict[str, int] | None = None) -> int:
         org = current_org_id()
         if not source_keys:
             return 0
@@ -627,6 +629,8 @@ class CodeGraphMixin(PgBase):
         keys, vals, ins = _filters(filters)
         ex_keys = [_field(k) for k in (exclude or {})]
         ex_vals = [_j(v) for v in (exclude or {}).values()]      # a missing property keeps the edge
+        old_keys = [_field(k) for k in (older_than or {})]
+        old_vals = [int(v) for v in (older_than or {}).values()]
         pcolls, kind = _edge_scope(edge_collection)
         return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.delete_edges_by_source_keys */ WITH d AS (DELETE FROM graph.edges e
             USING unnest($3::text[], $4::text[]) s(c, i) WHERE e.org_id = $1 AND e.coll = ANY($2::text[]) AND e.from_id = s.i AND (s.c = '' OR e.from_coll = s.c)
@@ -634,7 +638,25 @@ class CodeGraphMixin(PgBase):
             AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE e.doc->f.k IS DISTINCT FROM f.v::jsonb)
                 AND NOT EXISTS (SELECT 1 FROM jsonb_each($8::jsonb) f WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(f.value) x WHERE x = e.doc->f.key))
             AND NOT (cardinality($9::text[]) > 0 AND EXISTS (SELECT 1 FROM unnest($9::text[], $10::text[]) x(k, v) WHERE e.doc->x.k = x.v::jsonb))
-            RETURNING 1) SELECT count(*) FROM d""", org, pcolls, ends, ids, kind, keys, vals, ins, ex_keys, ex_vals), transaction, write=True) or 0)
+            AND NOT EXISTS (SELECT 1 FROM unnest($11::text[], $12::bigint[]) o(k, v) WHERE (e.doc->>o.k)::bigint >= o.v)
+            RETURNING 1) SELECT count(*) FROM d""", org, pcolls, ends, ids, kind, keys, vals, ins, ex_keys, ex_vals, old_keys, old_vals), transaction, write=True) or 0)
+
+    async def max_edge_generation(self, edge_collection: str, filters: dict[str, Any], transaction: str | None = None) -> int:
+        org = current_org_id()
+        keys, vals, _ins = _filters(filters)
+        pcolls, kind = _edge_scope(edge_collection)
+        group = filters.get("recordGroupId")
+        if isinstance(group, str) and group:
+            # By the vetted read: row-level security keeps the group's equality (a jsonb field read, not leakproof) out of the index conditions
+            # of a statement it binds, so a plain statement could not seek ``edges_by_record_group``.
+            return int(await self._q(lambda tx: tx.fetchval(
+                """/* pipeshub:graph.edges_max_generation */ SELECT generation FROM graph.edges_max_generation($1::text[], $2, $3, $4::text[], $5::jsonb[])""",
+                pcolls, kind, group, keys, vals), transaction) or 0)   # text; none when no edge carries one
+        return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.max_edge_generation */ SELECT coalesce(max((e.doc->>'buildGeneration')::numeric), 0)::bigint
+            FROM graph.edges e WHERE e.org_id = $1 AND e.coll = ANY($2::text[])
+            AND ($3::int = 0 OR ($3::int = 1 AND e.ekey = '') OR ($3::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> '')))
+            AND NOT EXISTS (SELECT 1 FROM unnest($4::text[], $5::text[]) f(k, v) WHERE e.doc->f.k IS DISTINCT FROM f.v::jsonb)""",
+                                                  org, pcolls, kind, keys, vals), transaction) or 0)
 
     async def delete_edges_touching_nodes(self, node_keys: list[str], node_collection: str, edge_collection: str, transaction: str | None = None) -> int:
         org = current_org_id()

@@ -13,6 +13,11 @@ class FakeSyncPoints:
         # Called after a settle reads state and before it writes: lets a test
         # land a request in exactly that window.
         self.before_cas = None
+        # The highest ``buildGeneration`` on the repo's edges (what ``max_edge_generation`` answers).
+        self.edge_generation = 0
+
+    async def max_edge_generation(self, edge_collection, filters, transaction=None) -> int:
+        return self.edge_generation
 
     async def get_all_orgs(self, **_) -> list[dict]:
         return [{"_key": o} for o in sorted({p["orgId"] for p in self.points.values() if p.get("orgId")})]
