@@ -40,7 +40,11 @@ def _connector(response: MagicMock) -> object:
     async def get_config(key: str, *_: object, **__: object) -> object:
         return saved.get(key)
 
+    async def delete_config(key: str) -> bool:
+        return saved.pop(key, None) is not None
+
     connector.config_service.set_config = set_config
+    connector.config_service.delete_config = delete_config
     connector.config_service.list_keys_in_directory = list_keys_in_directory
     connector.config_service.get_config = get_config
     connector.saved = saved  # type: ignore[attr-defined]
@@ -111,3 +115,18 @@ async def test_a_field_list_that_cannot_be_read_or_saved_leaves_the_sync_without
     await connector._load_attribute_fields()
     assert connector._attribute_fields == {}
     assert connector._extract_issue_data(_make_issue(), {})["source_attributes"] == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("values_written")
+@pytest.mark.parametrize("payload", [{"errorMessages": ["rate limited"]}, None, "fields"])
+async def test_a_field_list_that_is_not_a_list_keeps_the_stored_catalog(payload: object) -> None:
+    connector = _connector(_make_mock_response(200, FIELD_LIST))
+    await connector._load_attribute_fields()
+    stored = dict(connector.saved)
+    assert stored[f"{CATALOG_ROOT}/org-cov-1/conn-jira-cov/00000"]
+
+    connector.data_source.get_fields = AsyncMock(return_value=_make_mock_response(200, payload))
+    await connector._load_attribute_fields()
+    assert connector.saved == stored
+    assert connector._attribute_fields == {}
