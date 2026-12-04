@@ -18,6 +18,7 @@ on:
       - 'backend/db/**'
       - 'scripts/prepare_pg_test_db.sh'
       - 'scripts/ensure_pg_cluster.sh'
+      - 'scripts/assert_no_skips.py'
       - '.github/workflows/node-kv-cas.yml'
 
 permissions:
@@ -90,4 +91,9 @@ jobs:
           set -a
           . "$RUNNER_TEMP/pg.env"
           set +a
-          KV_IT_REDIS_PORT=6389 KV_IT_ETCD_PORT=2389 npm run test:kv-cas
+          KV_IT_REDIS_PORT=6389 KV_IT_ETCD_PORT=2389 npm run test:kv-cas -- --reporter xunit --reporter-option output="$RUNNER_TEMP/kv-cas-junit.xml"
+
+      # A suite without its store skips itself; here that means the workflow is broken.
+      - name: No unexpected skips
+        if: ${{ always() }}
+        run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/kv-cas-junit.xml"
