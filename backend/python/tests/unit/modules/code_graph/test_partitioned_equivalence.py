@@ -100,8 +100,11 @@ async def test_a_budgeted_build_shrinks_its_units_when_another_build_takes_memor
         return allowed
 
     budget.unit_bytes = spy
-    await build_partitioned_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph,
-                                  batch_files=1, partition_files=1, budget=budget)
+    try:
+        await build_partitioned_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph,
+                                      batch_files=1, partition_files=1, budget=budget)
+    finally:
+        budget.release()          # the 2 GiB it reserved: the ledger is process-wide
     assert edge_rows(graph) == want
     assert len(units) >= 3 and units[-1] < units[0], units   # the unit allowance shrank once the other process took memory
 

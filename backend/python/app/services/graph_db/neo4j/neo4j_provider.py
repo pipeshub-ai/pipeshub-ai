@@ -60,7 +60,10 @@ from app.services.graph_db.common.inheritance_walk import (
     WalkBounds,
     walk_inheritance,
 )
-from app.services.graph_db.common.query_shape import clamp_hops
+from app.services.graph_db.common.query_shape import (
+    check_max_generation_text_inputs,
+    clamp_hops,
+)
 from app.services.graph_db.common.trash_rules import live_held_records
 from app.services.graph_db.common.uncalled_scan import (
     DEFAULT_CHUNK,
@@ -924,8 +927,6 @@ _CONTAINMENT_RELATIONS = ("PARENT_CHILD", "ATTACHMENT")
 # files on their batch mate before reading their parent or type.
 _TRASH_LIST_INDEXES = "record_connector_deleted_at and record_delete_batch"
 _CODE_LINK_GROUP_HINT = "USING INDEX rel:RECORD_LINK(recordGroupId)"
-# The keys of the filters of the build counter's statement are written into its text (their values are parameters): only these may be.
-_MAX_GENERATION_FILTER_KEYS = frozenset({"source", "orgId", "recordGroupId"})
 _TRASH_ROOTS_HINT = "USING INDEX SEEK r:Record(connectorId, deletedAtTimestamp)"
 _TRASH_BATCH_HINT = "USING INDEX SEEK x:Record(deleteBatchId)"
 
@@ -4795,20 +4796,16 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def max_edge_generation(self, edge_collection: str, filters: dict[str, Any], transaction: str | None = None) -> int:
         # The relationship type and the filter keys are written into the statement's text, so both are checked here, not trusted to the
         # caller: an unmapped collection name would be upper-cased into the text, and a key is a property name only if it is on the list.
-        if edge_collection not in EDGE_COLLECTION_TO_RELATIONSHIP and edge_collection != CollectionNames.RECORD_LINKS.value:
-            raise ValueError(f"max_edge_generation: {edge_collection!r} is not a mapped edge collection")
-        unknown = sorted(set(filters) - _MAX_GENERATION_FILTER_KEYS)
-        if unknown:
-            raise ValueError(f"max_edge_generation: filter keys {unknown!r} are not among {sorted(_MAX_GENERATION_FILTER_KEYS)!r}")
+        check_max_generation_text_inputs(edge_collection, filters, (*EDGE_COLLECTION_TO_RELATIONSHIP, CollectionNames.RECORD_LINKS.value))
         relationship = edge_collection_to_relationship(edge_collection)
         conditions, parameters = self._filter_conditions(filters, var="rel")
-        # vocabulary: closed (checked above: the filter keys must be in _MAX_GENERATION_FILTER_KEYS and the edge collection in the mapping, else ValueError before any text is built; values travel as parameters, the hint is a module constant)
+        # vocabulary: closed (checked above: the filter keys must be in MAX_GENERATION_FILTER_KEYS and the edge collection in the mapping, else ValueError before any text is built; values travel as parameters, the hint is a module constant)
         where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         # Seek the repo's group (index ``code_link_group``): left to itself the planner may scan the whole relationship index and filter it.
         # The hint is refused where the index is still building (``_execute_hinted``); the unhinted statement is then run.
-        # vocabulary: closed (checked above: the filter keys must be in _MAX_GENERATION_FILTER_KEYS and the edge collection in the mapping, else ValueError before any text is built; values travel as parameters, the hint is a module constant)
+        # vocabulary: closed (checked above: the filter keys must be in MAX_GENERATION_FILTER_KEYS and the edge collection in the mapping, else ValueError before any text is built; values travel as parameters, the hint is a module constant)
         plain = f"MATCH ()-[rel:{relationship}]->() {where_clause} RETURN max(coalesce(rel.buildGeneration, 0)) AS generation"
-        # vocabulary: closed (checked above: the filter keys must be in _MAX_GENERATION_FILTER_KEYS and the edge collection in the mapping, else ValueError before any text is built; values travel as parameters, the hint is a module constant)
+        # vocabulary: closed (checked above: the filter keys must be in MAX_GENERATION_FILTER_KEYS and the edge collection in the mapping, else ValueError before any text is built; values travel as parameters, the hint is a module constant)
         hinted = f"MATCH ()-[rel:{relationship}]->() {_CODE_LINK_GROUP_HINT} {where_clause} RETURN max(coalesce(rel.buildGeneration, 0)) AS generation"
         if relationship == "RECORD_LINK" and "recordGroupId" in filters:
             rows = await self._execute_hinted(hinted, plain, parameters, transaction, index="code_link_group")

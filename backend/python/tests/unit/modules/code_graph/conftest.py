@@ -312,3 +312,16 @@ def _quiet_builder_warnings() -> Iterator[None]:
         yield
     finally:
         logging.disable(before)
+
+
+@pytest.fixture(autouse=True)
+def _budget_ledger_is_restored() -> Iterator[None]:
+    """A build budget's reservation lives in a process-wide ledger; a test that admits one and does not release it must not leave it for the
+    next test (a budget caught in a reference cycle is released only when the collector runs)."""
+    from app.modules.code_graph import build_budget
+    with build_budget._LEDGER_LOCK:
+        before = dict(build_budget._LEDGER)
+    yield
+    with build_budget._LEDGER_LOCK:
+        build_budget._LEDGER.clear()
+        build_budget._LEDGER.update(before)

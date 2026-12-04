@@ -6,7 +6,6 @@ rest of the chunk after the allowance was spent, so a unit could hold up to a wh
 from __future__ import annotations
 
 import random
-from typing import TYPE_CHECKING
 
 import pytest
 
@@ -16,20 +15,7 @@ from app.modules.code_graph.build_budget import BuildBudget
 from .conftest import FakeGraphProvider
 from .partition_worlds import GENERATORS, GROUP_ID, ORG_ID, prepass_build, project
 
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
 ALLOWANCE = 3000           # bytes of facts: a few of this world's files
-
-
-@pytest.fixture(autouse=True)
-def _release_reservations() -> Iterator[None]:
-    """A budget's reservation lives in a process-wide ledger: the ones these tests make are given back."""
-    from app.modules.code_graph import build_budget
-    before = dict(build_budget._LEDGER)
-    yield
-    for owner in set(build_budget._LEDGER) - set(before):
-        build_budget._LEDGER.pop(owner, None)
 
 
 class _Plenty:
