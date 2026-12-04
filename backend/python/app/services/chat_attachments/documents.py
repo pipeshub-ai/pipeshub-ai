@@ -9,7 +9,9 @@ the upload is cancelled. Logs carry the record id and the request's correlation 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
+import functools
 import logging
 import time
 import weakref
@@ -132,6 +134,8 @@ async def read_document(content: bytes, file_name: str, *, deadline: float, reco
     except TimeoutError as exc:
         _log("parse", record_id, started, len(content), outcome="busy")
         raise DocumentAttachmentError(503, _busy(file_name)) from exc
+    # Set when a conversion thread outlives the request: the thread, not the request, then gives the gate back.
+    handed_off = False
     try:
         async with asyncio.timeout_at(deadline):
             if parse_pool.parse_pool_workers() > 0:
@@ -144,7 +148,16 @@ async def read_document(content: bytes, file_name: str, *, deadline: float, reco
             else:
                 # Workers off (PARSE_POOL_WORKERS=0, or no POSIX): read in a thread as before, with no memory limit
                 # (it would bind the whole service) and no way to stop it past the deadline, only to stop waiting.
-                blocks = await asyncio.to_thread(docx_to_blocks, content, _THREAD_CAPS)
+                # The thread keeps the gate until it ends, or a second document would convert beside it.
+                conversion = loop.run_in_executor(
+                    None, functools.partial(contextvars.copy_context().run, docx_to_blocks, content, _THREAD_CAPS),
+                )
+                try:
+                    blocks = await asyncio.shield(conversion)
+                finally:
+                    if not conversion.done():
+                        conversion.add_done_callback(functools.partial(_release_after_thread, gate, record_id))
+                        handed_off = True
     except DocumentRefused as refused:
         _log("parse", record_id, started, len(content), outcome=refused.reason, cause=refused.cause or "-")
         raise _refusal(file_name, refused) from refused
@@ -174,9 +187,19 @@ async def read_document(content: bytes, file_name: str, *, deadline: float, reco
         _log("parse", record_id, started, len(content), outcome="failed", error=type(exc).__name__)
         raise DocumentAttachmentError(400, unreadable(file_name)) from exc
     finally:
-        gate.release()
+        if not handed_off:
+            gate.release()
     _log("parse", record_id, started, len(content), outcome="ok", blocks=len(blocks.blocks))
     return blocks
+
+
+def _release_after_thread(gate: asyncio.Semaphore, record_id: str, conversion: asyncio.Future[object]) -> None:
+    if not conversion.cancelled():
+        # Retrieved so the loop does not report an exception nobody awaited; the request already answered.
+        conversion.exception()
+    gate.release()
+    log_event(logger, "chat_attachment.document", level=logging.INFO, phase="parse", outcome="thread_ended_late",
+              record_id=record_id)
 
 
 def _busy(file_name: str) -> str:

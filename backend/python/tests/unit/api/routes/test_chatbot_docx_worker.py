@@ -181,6 +181,53 @@ async def test_with_the_workers_turned_off_a_document_is_still_read_in_a_thread(
 
 
 @pytest.mark.asyncio
+async def test_with_the_workers_turned_off_a_thread_past_its_deadline_keeps_the_gate_until_it_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first upload is answered at its deadline, but its thread cannot be stopped: a second upload must not
+    start converting beside it, only once it ends."""
+    import threading
+
+    first_may_end = threading.Event()
+    order: list[str] = []
+
+    def read(_content: bytes, _caps: object) -> BlocksContainer:
+        if not order:
+            order.append("first-started")
+            first_may_end.wait(10)
+            order.append("first-ended")
+        else:
+            order.append("second-started")
+        return _blocks()
+
+    monkeypatch.setattr(documents, "_PARSE_RESERVE_S", 0.2)
+    threads_off = {
+        "app.services.chat_attachments.documents.parse_pool.parse_pool_workers": MagicMock(return_value=0),
+        "app.services.chat_attachments.documents.docx_to_blocks": read,
+    }
+    try:
+        first, _ = await _upload(
+            make_docx("H", ["p"]), AsyncMock(),
+            **threads_off, **{"app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S": 0.5},
+        )
+        assert first.status_code == 422 and "took too long to read" in first.detail
+
+        second = asyncio.create_task(_upload(
+            make_docx("H", ["p"]), AsyncMock(),
+            **threads_off, **{"app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S": 5.0},
+        ))
+        await asyncio.sleep(0.3)
+        assert order == ["first-started"]
+    finally:
+        first_may_end.set()
+
+    out, _ = await second
+    assert out["attachments"][0]["parseMode"] == "docling"
+    assert order == ["first-started", "first-ended", "second-started"]
+    assert not documents._gate().locked()
+
+
+@pytest.mark.asyncio
 async def test_a_document_still_waiting_for_capacity_near_the_deadline_is_told_the_service_is_busy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
