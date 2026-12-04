@@ -16,11 +16,11 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Sequence
 
     from app.services.vector_db.models import SearchResult
 
@@ -58,21 +58,39 @@ _SYMBOL = re.compile(r"[^\w\s?.,!'’]")
 _ASCII_WORDISH = re.compile(r"[\w./-]+", re.ASCII)
 
 
-def _tokens(query: str) -> list[tuple[str, bool]]:
-    """``(token, pascal_only)`` for each exact token ``query`` carries; see ``lookup_tokens``."""
+@dataclass(frozen=True)
+class _Token:
+    text: str
+    quoted: bool  # typed between quotes: matches inside any text, as typed
+    pascal_only: bool  # found only by the PascalCase pattern: held back when common in the window
+
+    def matches(self, text: str) -> bool:
+        """Quoted and CJK text match by substring (``\\w`` matches CJK, so no boundary exists there); an unquoted
+        ASCII identifier matches whole, so ``SUP-34`` is not in ``SUP-346``."""
+        if self.quoted or not _ASCII_WORDISH.fullmatch(self.text):
+            return self.text in text
+        return self.text in text and _bounded(self.text).search(text) is not None
+
+
+def _bounded(token: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<!\w){re.escape(token)}(?!\w)")
+
+
+def _tokens(query: str) -> list[_Token]:
+    """The exact tokens ``query`` carries; see ``lookup_tokens``."""
     if len(query) > MAX_QUERY_CHARS:
         return []
-    found = [(next(g for g in m.groups() if g), False) for m in QUOTED.finditer(query)]
-    found += [(t, _PASCAL_ONLY.fullmatch(t) is not None) for t in (m.group(0) for m in IDENTIFIER.finditer(query))]
+    found = [_Token(next(g for g in m.groups() if g), True, False) for m in QUOTED.finditer(query)]
+    found += [_Token(t, False, _PASCAL_ONLY.fullmatch(t) is not None) for t in (m.group(0) for m in IDENTIFIER.finditer(query))]
     if not found and "\n" not in query and len(query.split()) <= 4 and _SYMBOL.search(query):
-        found = [(query.strip(), False)]
-    first: dict[str, bool] = {}
-    for token, pascal_only in found:  # quoted spans come first, so a quoted "OpenAI" is never held back
-        if token.strip():
-            first.setdefault(token, pascal_only)
-    unique = list(first.items())
+        found = [_Token(query.strip(), False, False)]
+    first: dict[str, _Token] = {}
+    for token in found:  # quoted spans come first, so a quoted "OpenAI" is matched as typed and never held back
+        if token.text.strip():
+            first.setdefault(token.text, token)
+    unique = list(first.values())
     # Dropped only when it is a whole token of the longer one: "SCH-7" in "UI3-SCH-7" goes, "SUP-3" beside "SUP-34" stays.
-    tokens = [t for t in unique if not any(t[0] != o[0] and _matcher(t[0])(o[0]) for o in unique)]
+    tokens = [t for t in unique if not any(t.text != o.text and t.matches(o.text) for o in unique)]
     return tokens if len(tokens) <= MAX_TOKENS else []
 
 
@@ -83,16 +101,7 @@ def lookup_tokens(query: str) -> list[str]:
     token. A token that is a whole token of a longer one (``SCH-7`` in ``UI3-SCH-7``) is dropped, and the query is
     not a lookup past ``MAX_TOKENS`` tokens or ``MAX_QUERY_CHARS`` characters.
     """
-    return [token for token, _ in _tokens(query)]
-
-
-def _matcher(token: str) -> Callable[[str], bool]:
-    """ASCII identifiers match whole (``SUP-34`` is not in ``SUP-346``); quoted and CJK text by substring, as
-    ``\\w`` matches CJK and would never see a boundary there."""
-    if _ASCII_WORDISH.fullmatch(token):
-        bounded = re.compile(rf"(?<!\w){re.escape(token)}(?!\w)")
-        return lambda text: token in text and bounded.search(text) is not None
-    return lambda text: token in text
+    return [token.text for token in _tokens(query)]
 
 
 def _holder_index(query: str, hits: Sequence[SearchResult]) -> int | None:
@@ -100,10 +109,9 @@ def _holder_index(query: str, hits: Sequence[SearchResult]) -> int | None:
     texts = [hit.payload.get("page_content") if isinstance(hit.payload, dict) else None for hit in hits[:PIN_DEPTH]]
     texts = [text if isinstance(text, str) else "" for text in texts]
     best = None
-    for token, pascal_only in _tokens(query):
-        match = _matcher(token)
-        holders = [index for index, text in enumerate(texts) if match(text)]
-        if holders and not (pascal_only and len(holders) > PASCAL_MAX_HOLDERS):
+    for token in _tokens(query):
+        holders = [index for index, text in enumerate(texts) if token.matches(text)]
+        if holders and not (token.pascal_only and len(holders) > PASCAL_MAX_HOLDERS):
             best = holders[0] if best is None else min(best, holders[0])
     return best
 

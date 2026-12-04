@@ -93,20 +93,45 @@ class TestLookupTokens:
         assert pin_exact_matches([opener * 40_000 + " isIdValue"], batches) is batches
 
     def test_adversarial_queries_under_the_cap_stay_cheap(self) -> None:
-        """Every pattern's repeat is anchored by a separator, so no input under the cap can backtrack for long; the
-        bound is generous so a loaded CI box cannot flake it (each query takes well under a millisecond)."""
+        """Every pattern's repeat is anchored by a separator, so no input under the cap can backtrack for long.
+
+        Timed against ordinary queries of the same length in this test, not a fixed number: today the adversarial set
+        takes about 4 times as long, and catastrophic backtracking would take thousands of times as long.
+        """
         n = MAX_QUERY_CHARS
-        queries = [
+        adversarial = [
             *(opener * n for opener in ("«", "„", "「", "『", '"', "`", "“")),
             ("«„「『\"`“" * n)[:n], ("AB-" * n)[:n], ("「複" * n)[:n], ("a/" * n)[:n], ("/a" * n)[:n],
             ("a." * n)[:n], ("a_" * n)[:n], ("aB" * n)[:n], ("Ab" * n)[:n], ("A-1" * n)[:n], "x" * n,
         ]
-        started = time.perf_counter()
-        for query in queries:
-            assert len(query) <= n
-            lookup_tokens(query)
-            pin_exact_matches([query], [_batch(PIN_DEPTH)])
-        assert time.perf_counter() - started < 2.0
+        phrases = [
+            "where is isIdValue defined in the record cut module ",
+            "how does the service validate repository path segments ",
+            'Kde je definován text "Akce se nepodařilo načíst." v projektu ',
+            "When is invoice INV-2026-0789 due and who approved it ",
+            "請問「複製詳細資料給管理員」是在哪裡定義的？ ",
+            "see src/app.py and app.utils.fusion for the ranking ",
+        ]
+        ordinary = [(phrases[i % len(phrases)] * n)[:n] for i in range(len(adversarial))]
+
+        def cost(queries: list[str]) -> float:
+            def once() -> float:
+                started = time.perf_counter()
+                for query in queries:
+                    lookup_tokens(query)
+                    pin_exact_matches([query], [_batch(PIN_DEPTH)])
+                return time.perf_counter() - started
+
+            return min(once() for _ in range(3))
+
+        control = cost(ordinary)
+        assert cost(adversarial) < 50 * control
+
+    @pytest.mark.parametrize("query", ["«" * MAX_QUERY_CHARS, ("AB-" * MAX_QUERY_CHARS)[:MAX_QUERY_CHARS],
+                                       ("a_" * MAX_QUERY_CHARS)[:MAX_QUERY_CHARS], ("「複" * MAX_QUERY_CHARS)[:MAX_QUERY_CHARS]])
+    def test_an_adversarial_query_pins_nothing_no_hit_holds(self, query: str) -> None:
+        batches = [_batch(PIN_DEPTH, holder_at=3)]
+        assert pin_exact_matches([query], batches) is batches
 
 
 class TestPin:
@@ -165,6 +190,16 @@ class TestPin:
     def test_quoted_and_cjk_text_match_inside_text(self) -> None:
         cjk = "請問「複製詳細資料給管理員」是在哪裡定義的？"
         (pinned,) = pin_exact_matches([cjk], [[_hit("a", 1.0), _hit("b", 0.9, "按鈕：複製詳細資料給管理員。")]])
+        assert pinned[0].id == "b"
+
+    def test_quoted_ascii_text_matches_inside_a_longer_word(self) -> None:
+        (pinned,) = pin_exact_matches(['where is "fooBar" used'], [[_hit("a", 1.0), _hit("b", 0.9, "x = fooBarBaz()")]])
+        assert pinned[0].id == "b"
+
+    def test_the_same_identifier_unquoted_must_match_whole(self) -> None:
+        batches = [[_hit("a", 1.0), _hit("b", 0.9, "x = fooBarBaz()")]]
+        assert pin_exact_matches(["where is fooBar used"], batches) is batches
+        (pinned,) = pin_exact_matches(["where is fooBar used"], [[_hit("a", 1.0), _hit("b", 0.9, "x = fooBar()")]])
         assert pinned[0].id == "b"
 
     def test_the_match_is_case_sensitive(self) -> None:
