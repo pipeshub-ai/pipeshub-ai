@@ -67,6 +67,11 @@ APPLY_NEW = """/* pipeshub:graph.stats_apply_new */ INSERT INTO graph.stats_reco
 ADD_COUNTS = """/* pipeshub:graph.stats_add_counts */ INSERT INTO graph.stats_counts AS c (org_id, app_id, record_type, indexing, extraction, entities, n)
     SELECT $1, * FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::bigint[])
     ON CONFLICT (org_id, app_id, record_type, indexing, extraction, entities) DO UPDATE SET n = c.n + excluded.n"""
+# A key that counts nothing any more is no row: a read skips it either way, and a deleted connector leaves none behind.
+DROP_ZERO = """/* pipeshub:graph.stats_drop_zero */ DELETE FROM graph.stats_counts WHERE org_id = $1 AND app_id = ANY($2::text[]) AND n = 0"""
+# The counted-whole mark of an app the graph no longer holds (an app that comes back is counted whole again, as a new one).
+GONE_MARKS = """/* pipeshub:graph.stats_gone_marks */ DELETE FROM graph.stats_apps s WHERE s.org_id = $1 AND s.app_id = ANY($2::text[])
+    AND NOT EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = s.app_id)"""
 PENDING = "/* pipeshub:graph.stats_pending */ SELECT id, keys FROM graph.stats_changes WHERE org_id = $1 ORDER BY id LIMIT $2"
 DONE = "/* pipeshub:graph.stats_done */ DELETE FROM graph.stats_changes WHERE org_id = $1 AND id = ANY($2::bigint[])"
 COUNTING = """/* pipeshub:graph.stats_counting */ SELECT EXISTS (SELECT 1 FROM graph.stats_sweeps WHERE org_id = $1)
@@ -97,7 +102,15 @@ SWEEP_SET = """/* pipeshub:graph.stats_sweep_set */ INSERT INTO graph.stats_swee
     ON CONFLICT (org_id) DO UPDATE SET after = excluded.after, done = excluded.done"""
 MARK_ALL = """/* pipeshub:graph.stats_mark_all */ INSERT INTO graph.stats_apps (org_id, app_id) SELECT $1, n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'apps'
     ON CONFLICT DO NOTHING"""
-SEED_MARK = "/* pipeshub:graph.stats_seed_mark */ INSERT INTO graph.stats_apps (org_id, app_id) VALUES ($1, $2) ON CONFLICT DO NOTHING"
+# Once per org and process: the marks and zero rows a drain will never meet again (of an app deleted before the drain removed them). An org's marks are
+# one per app and its counts a few per app and key, so one statement each stays bounded.
+TIDY_MARKS = """/* pipeshub:graph.stats_tidy_marks */ DELETE FROM graph.stats_apps s WHERE s.org_id = $1
+    AND NOT EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = s.app_id)"""
+TIDY_ZERO = "/* pipeshub:graph.stats_tidy_zero */ DELETE FROM graph.stats_counts WHERE org_id = $1 AND n = 0"
+_tidied: set[str] = set()
+# Only an app that is there: one deleted since UNSEEDED listed it logs its deletion after this unit, and nothing would drop a mark made now.
+SEED_MARK = """/* pipeshub:graph.stats_seed_mark */ INSERT INTO graph.stats_apps (org_id, app_id) SELECT $1, $2
+    WHERE EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = $2) ON CONFLICT DO NOTHING"""
 UNSEEDED = """/* pipeshub:graph.stats_unseeded */ SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'apps'
     AND NOT EXISTS (SELECT 1 FROM graph.stats_apps a WHERE a.org_id = $1 AND a.app_id = n.id) ORDER BY n.id LIMIT $2"""
 SEEDED = "/* pipeshub:graph.stats_seeded */ SELECT EXISTS (SELECT 1 FROM graph.stats_apps WHERE org_id = $1 AND app_id = $2)"
@@ -131,6 +144,8 @@ async def _apply(tx: Tx, org: str, ids: list[str]) -> None:
         keys = [k for k, n in diff.items() if n]
         if keys:
             await tx.execute(ADD_COUNTS, org, *map(list, zip(*keys, strict=True)), [diff[k] for k in keys])
+            if any(n < 0 for n in diff.values()):
+                await tx.execute(DROP_ZERO, org, sorted({k[0] for k, n in diff.items() if n < 0}))
 
 
 async def drain(db: KernelDB, org: str) -> int | None:
@@ -161,6 +176,8 @@ async def drain(db: KernelDB, org: str) -> int | None:
             ids |= {r["id"] for r in await tx.fetch(SUBTREE, org, sorted(keys["g"]), sorted(keys["a"]))}
             ids |= {r["record_id"] for r in await tx.fetch(BY_APP, org, sorted(keys["a"]))}
         await _apply(tx, org, sorted(ids))
+        if keys["a"]:
+            await tx.execute(GONE_MARKS, org, sorted(keys["a"]))
         await tx.execute(DONE, org, [r["id"] for r in rows])
         return len(rows)
     with bind(_ctx(org)):
@@ -190,10 +207,24 @@ async def seed(db: KernelDB, org: str, app_id: str) -> bool:
         return await db.run(go, write=True)
 
 
+async def tidy(db: KernelDB, org: str) -> bool:
+    """Remove the org's marks of apps the graph no longer holds and its zero rows, in one unit under the org's stats lock; False when another unit holds the org."""
+    async def go(tx: Tx) -> bool:
+        if not await _locked(tx, org):
+            return False
+        await tx.execute(TIDY_MARKS, org)
+        await tx.execute(TIDY_ZERO, org)
+        return True
+    with bind(_ctx(org)):
+        return await db.run(go, write=True)
+
+
 async def run(db: KernelDB, org: str, *, stop: asyncio.Event | None = None) -> int:
     """One pass over an org: drain its log (at most ``UNITS_PER_PASS`` units), then at most as many units of counting whole an app not counted yet. The log rows and
     units done."""
     done = n = 0
+    if org not in _tidied and await tidy(db, org):
+        _tidied.add(org)
     for _ in range(UNITS_PER_PASS):
         if stop is not None and stop.is_set():
             return done

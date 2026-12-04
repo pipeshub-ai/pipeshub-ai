@@ -18,6 +18,7 @@ from app.api.middlewares.request_log import (
     install_request_logging,
     mark_request_failure,
 )
+from app.api.middlewares.websocket_auth import AuthenticateWebSockets
 from app.api.validation_errors import input_free_422
 from app.core.envelope import configure_from_config as configure_envelope
 from app.core.org_context import for_org, spawn_detached, system
@@ -1275,6 +1276,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as e:
             logger.error(f"Could not release queued syncs at startup: {e}")
 
+        # After the drain: once a licence key is entered, it queues the full sync that lifts each limited connector;
+        # when the licence lapses, it limits the connectors that copy access.
+        from app.connectors.core.sync.licence_lift import watch_licence
+
+        app.state.licence_watch_task = spawn_detached(
+            watch_licence(app_container.config_service(), graph_provider, logger, data_store=data_store),
+            name="licence_watch",
+        )
+
         # After the consumers, so the reconciler shares the event service (and
         # its lock client and task manager) the code-graph consumer created.
         async def start_reconciler() -> None:
@@ -1447,7 +1457,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     for task_name in (
         "connector_metrics_task", "trash_purge_task", "storage_release_task",
         "late_write_sweep_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
-        "flat_storage_migration_task", "stale_sync_repair_task", "janitor_task",
+        "flat_storage_migration_task", "stale_sync_repair_task", "licence_watch_task", "janitor_task",
     ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():
@@ -1531,6 +1541,9 @@ async def authenticate_requests(request: Request, call_next) -> JSONResponse:
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
     # A route's exception is logged and answered by http.request.end (request_log).
     return await call_next(authenticated_request)
+
+
+app.add_middleware(AuthenticateWebSockets, authenticate=authMiddleware, is_open=lambda path: path in EXCLUDE_PATHS)
 
 
 # Trace context and the request line — outside auth, so both see every request.

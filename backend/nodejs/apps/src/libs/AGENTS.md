@@ -56,6 +56,20 @@ flowchart LR
 
 **A service's 5xx sentence is shown only from the allowlist.** To let one through, add the exact text to `READER_WRITTEN_MESSAGES` with a comment naming the file and constant it comes from, and a case in `backend-error-reaches-client.test.ts`. Matching is exact after whitespace is collapsed; a sentence that only looks readable is not enough.
 
+**Which status a refusal gets.** Pick the class by what is wrong with the request, judged by RFC 9110:
+
+| The request … | Answer |
+| --- | --- |
+| conflicts with the target's current state: it is already in the state asked for, or clashes with another object (a duplicate, an app already linked, a file on another storage vendor, a run still going) | 409 `ConflictError`, same sentence |
+| names a target that does not exist, or one the caller may not know exists | 404 `NotFoundError` |
+| reaches a feature whose routes disappear while it is off (the agent-harness namespace, publications) | 404 with its `*_DISABLED` code |
+| is refused by a rule about this caller on something they can see (a policy, an owner's choice, a token scope) | 403 `ForbiddenError` |
+| needs something an admin must set up or turn on first (the org's email) | 400 `BadRequestError` with a `reasonCode` |
+| is malformed, or asks for what can never succeed (activating a revoked OAuth app) | 400 `BadRequestError` |
+| failed because our own store or queue failed | 5xx, never a 4xx: a crawling run that could not be cleared stays 500, while one still running is 409 |
+
+Older duplicate refusals in `user_management` (an email already in use, an invite already accepted) still answer 400; do not copy them. Pinned by `tests/modules/enterprise_search/controller/archive-state-conflict.test.ts` and `tests/modules/crawling_manager/routes/cm_routes.http.test.ts`.
+
 **Attach a cause with `withCause`, not by building a message.** It adds a non-enumerable `cause`, so the log line shows why and the response body never carries it. An existing cause is kept.
 
 **Calls to PipesHub services go through a service command or `upstreamFetch`; third parties use axios or an SDK.** `checkUpstreamUrl` refuses anything that is not an `http:`/`https:` URL without credentials under a registered base, by whole path segments and after decoding, so `..%2F` cannot climb out. A redirect is followed only to a URL that passes the same check. A refused URL is never sent, writes no `upstream.call.end`, answers 500 with `serverFailureMessage('reach one of its services')`, and is not retried (`isUpstreamRefusal`). Which check refused is the error's `cause` (`{ reason }`), so it is in the `http.request.error` line and never in the body. Never send a third-party URL through `upstreamFetch`. Tested in `upstream-call.test.ts` ("upstreamFetch sends only to a registered PipesHub service", "follows a redirect only to a registered service") and `upstream-refusal.reaches-client.test.ts`.

@@ -6,7 +6,7 @@ import { OAuthDcrService } from '../../../../src/modules/oauth_provider/services
 import { OAuthGrantType } from '../../../../src/modules/oauth_provider/schema/oauth.app.schema'
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
-import { BadRequestError, ForbiddenError } from '../../../../src/libs/errors/http.errors'
+import { BadRequestError, ForbiddenError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors'
 import { setUserRepository } from '../../../../src/libs/repositories/user'
 import { setIdentityPort } from '../../../../src/libs/repositories/identity'
 import { createMockLogger, createSnakeCaseLogKeyGuard, MockLogger } from '../../../helpers/mock-logger'
@@ -130,7 +130,8 @@ describe('OAuthDcrService', () => {
     const error = await empty
       .register({ client_name: 'Cursor', redirect_uris: ['http://127.0.0.1/cb'], scope: 'user:read' })
       .catch((e: unknown) => e)
-    expect(error).to.be.instanceOf(BadRequestError)
+    // Not the client's metadata: the instance is not set up yet, so the client may retry (503).
+    expect(error).to.be.instanceOf(ServiceUnavailableError)
   })
 
   it('should register a public client without returning a secret', async () => {
@@ -501,6 +502,30 @@ describe('OAuthDcrService', () => {
         expect(e).to.be.instanceOf(InvalidClientError)
       }
       expect(fetched).to.be.false
+    })
+
+    it('refuses a metadata document client at the token endpoint when CIMD is off, without fetching', async () => {
+      process.env.PIPESHUB_ENABLE_CIMD = 'false'
+      let fetched = false
+      setClientMetadataGetter(async () => {
+        fetched = true
+        return JSON.stringify(doc)
+      })
+      try {
+        await service.authenticateMetadataClient(CID, {})
+        expect.fail('should have thrown')
+      } catch (e) {
+        expect(e).to.be.instanceOf(InvalidClientError)
+        expect((e as Error).message).to.include('turned off')
+      }
+      expect(fetched).to.be.false
+      // A registered client is not affected.
+      await service.authenticateMetadataClient('abc', {})
+    })
+
+    it('lets a none metadata document client through the token endpoint without an assertion', async () => {
+      setClientMetadataGetter(async () => JSON.stringify(doc))
+      await service.authenticateMetadataClient(CID, {})
     })
 
     it('passes a plain client id to the registered-client lookup of the caller\'s workspace', async () => {
