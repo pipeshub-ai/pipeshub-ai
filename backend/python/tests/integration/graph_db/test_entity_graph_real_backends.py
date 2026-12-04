@@ -17,7 +17,7 @@ These check what only a server can show:
 
 Needs the graph services, and skips each one whose variable is unset:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 \\
     pytest tests/integration/graph_db/test_entity_graph_real_backends.py -m integration
@@ -1056,6 +1056,19 @@ class TestRecordPeopleEdges:
 
     async def test_arango(self, arango) -> None:
         provider, org_id = arango
+        from app.config.constants.arangodb import Connectors, OriginTypes
+        from app.models.entities import Record, RecordType
+
+        # A person-role edge is refused for a record the graph cannot read: its pair could not be noted.
+        record = Record(
+            id=f"{org_id}-rec", org_id=org_id, record_name="doc", record_type=RecordType.FILE,
+            external_record_id=f"ext-{org_id}", version=0, origin=OriginTypes.CONNECTOR,
+            connector_name=Connectors.KNOWLEDGE_BASE, connector_id="c-it",
+        ).to_arango_base_record()
+        record.pop("reason", None)
+        await provider.http_client.execute_aql(
+            f"INSERT @doc INTO {CollectionNames.RECORDS.value}", {"doc": record},
+        )
         edges = [
             {"_from": f"records/{org_id}-rec", "_to": f"users/{org_id}-user", "edgeType": t,
              "createdAtTimestamp": 1, "itOrg": org_id}

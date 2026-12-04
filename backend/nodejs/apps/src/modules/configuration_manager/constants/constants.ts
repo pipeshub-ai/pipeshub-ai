@@ -119,6 +119,8 @@ export interface PlatformFeatureFlagDef {
    * effective flags leave it out, as a release without the harness.
    */
   requiresAgentHarness?: boolean;
+  /** Labs marks it **Beta**: a feature still in beta, whether or not it is the agent harness's. */
+  beta?: boolean;
 }
 
 export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
@@ -132,6 +134,7 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     defaultEnabled: false,
     previousDefault: true,
     requiresAgentHarness: true,
+    beta: true,
   },
   {
     key: 'ENABLE_BETA_CONNECTORS',
@@ -184,6 +187,13 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     defaultEnabled: false,
   },
   {
+    key: 'ENABLE_PROMPT_LIBRARY',
+    label: 'Enable Prompt Library (Beta)',
+    description:
+      'Let people save prompts and use them again from the chat box, and let admins publish their own to the organization. Disable to hide the prompt library button and reject its requests; saved prompts are kept.',
+    defaultEnabled: false,
+  },
+  {
     key: 'ENABLE_SKILLS',
     label: 'Enable Skills (Beta)',
     description:
@@ -211,6 +221,30 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     label: 'Classify Records When First Used',
     description:
       'Make records searchable without classifying them, and classify a record (summary, categories, topics, departments) the first time a search returns it. Saves the classification model calls for records nobody searches for; until then a record has no summary and does not match category or department filters. Disable to classify every record right after it is indexed; records already waiting then stay unclassified until they are reindexed.',
+    defaultEnabled: false,
+    advanced: true,
+  },
+  {
+    key: 'KNOWLEDGE_GRAPH_TOOLS',
+    label: 'Knowledge Graph Entity Tools',
+    description:
+      "Let agents look up the knowledge graph's entities (departments, topics, record groups, record titles) and list or search the records connected to one, and tell them how in their instructions. Disable to remove these tools and that guidance; agents still search, browse and read records.",
+    defaultEnabled: true,
+    advanced: true,
+  },
+  {
+    key: 'KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES',
+    label: 'People and Companies in the Knowledge Graph',
+    description:
+      'Let the knowledge graph entity tools also find colleagues and companies (and, with Extract Named Entities on, the organizations, products and places named in documents), and the records connected to them. Disable to limit those tools to departments, topics, record groups and record titles. Needs Knowledge Graph Entity Tools.',
+    defaultEnabled: true,
+    advanced: true,
+  },
+  {
+    key: 'KNOWLEDGE_GRAPH_RECORD_QUERY',
+    label: 'Exact Record Queries in the Knowledge Graph',
+    description:
+      'Let agents filter, count, total and group records exactly (for example by status, priority, dates, amount, person or organisation) with one tool that reads every record the user may open, instead of counting search results. Needs Knowledge Graph Entity Tools; not available when the knowledge graph is stored in PostgreSQL.',
     defaultEnabled: false,
     advanced: true,
   },
@@ -250,9 +284,9 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     key: 'ENABLE_SCHEDULED_RUNS',
     label: 'Scheduled and Triggered Agent Runs (Experimental)',
     description:
-      'Let people run an agent on a schedule (for example every Monday at 9:00) or when a webhook or a connector event arrives. Each run acts as the person who created the schedule, with their access checked again every time; a run that needs an approval waits for them until its deadline. Needs the durable agent harness.',
+      'Let people run an agent on a schedule (for example every Monday at 9:00), once at a later time, or when a webhook or a connector event arrives. Each run acts as the person who created the schedule, with their access checked again every time; a run that needs an approval waits for them until its deadline. Runs use the agent harness where it is on for the organization and standard chat otherwise; a cost cap per run applies only on the agent harness.',
     defaultEnabled: false,
-    requiresAgentHarness: true,
+    beta: true,
   },
   {
     key: 'ENABLE_KNOWLEDGE_PUBLICATIONS',
@@ -261,6 +295,7 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
       'Let owners of a knowledge base or record group publish it to chosen people, teams or the whole organization, for answers only or with full access, until an expiry. Searches and agents then use what is published to the reader as well as what the reader can open; content published for answers only can be quoted in an answer but never opened, downloaded or shared beyond the audience. Service-account agents then answer each caller only from what that caller can read or was published to them.',
     defaultEnabled: false,
     requiresAgentHarness: true,
+    beta: true,
   },
   {
     key: 'ENABLE_RECORD_PREVIEW_CACHE',

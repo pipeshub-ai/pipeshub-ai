@@ -1,0 +1,4860 @@
+{
+ "source": "Recorded against a live Box enterprise (a free developer account with an admin and a member) on 2026-11-27 with GET requests and the writes that set the scene; sanitised (logins and names replaced, IPs and sessions blanked) and then reduced by scripts/build_box_live_fixtures.py. The enterprise stream (admin_logs_streaming); one example per variant, every id, name, login and token synthetic.",
+ "variants": {
+  "CHANGE_FOLDER_PERMISSION/group": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App"
+    },
+    "created_at": "2026-11-27T06:31:03-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000001",
+    "event_type": "CHANGE_FOLDER_PERMISSION",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "group_id": "90000002",
+     "group_name": "group-1"
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.group_id": [
+     "string"
+    ],
+    "[].source.group_name": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "COLLABORATION_ACCEPT/group-folder": {
+   "count": 2,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "collab_id": "90000006",
+     "is_performed_by_admin": false,
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "type": "box://event/additional_details/collaboration"
+    },
+    "created_at": "2026-11-27T06:24:11-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000002",
+    "event_type": "COLLABORATION_ACCEPT",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "folder_id": "90000003",
+     "folder_name": "folder-1",
+     "group_id": "90000004",
+     "group_name": "group-2",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000005",
+      "name": "folder-2",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.collab_id": [
+     "string"
+    ],
+    "[].additional_details.is_performed_by_admin": [
+     "bool"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.type": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.folder_id": [
+     "string"
+    ],
+    "[].source.folder_name": [
+     "string"
+    ],
+    "[].source.group_id": [
+     "string"
+    ],
+    "[].source.group_name": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "COLLABORATION_INVITE/user-file": {
+   "count": 1,
+   "example": {
+    "accessible_by": {
+     "id": "90000007",
+     "login": "user-2@example.test",
+     "name": "User 2",
+     "type": "user"
+    },
+    "action_by": null,
+    "additional_details": {
+     "collab_id": "90000009",
+     "is_performed_by_admin": false,
+     "role": "Viewer",
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "type": "box://event/additional_details/collaboration",
+     "version_id": "90000010"
+    },
+    "created_at": "2026-11-27T06:24:10-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000003",
+    "event_type": "COLLABORATION_INVITE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "file_id": "90000008",
+     "file_name": "file-1.txt",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000005",
+      "name": "folder-2",
+      "type": "folder"
+     },
+     "user_id": "90000007",
+     "user_name": "User 2"
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].accessible_by": [
+     "object"
+    ],
+    "[].accessible_by.id": [
+     "string"
+    ],
+    "[].accessible_by.login": [
+     "string"
+    ],
+    "[].accessible_by.name": [
+     "string"
+    ],
+    "[].accessible_by.type": [
+     "string"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.collab_id": [
+     "string"
+    ],
+    "[].additional_details.is_performed_by_admin": [
+     "bool"
+    ],
+    "[].additional_details.role": [
+     "string"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.type": [
+     "string"
+    ],
+    "[].additional_details.version_id": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.file_id": [
+     "string"
+    ],
+    "[].source.file_name": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].source.user_id": [
+     "string"
+    ],
+    "[].source.user_name": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "COLLABORATION_INVITE/user-folder": {
+   "count": 6,
+   "example": {
+    "accessible_by": {
+     "id": "90000007",
+     "login": "user-2@example.test",
+     "name": "User 2",
+     "type": "user"
+    },
+    "action_by": null,
+    "additional_details": {
+     "collab_id": "90000012",
+     "is_performed_by_admin": false,
+     "role": "Viewer",
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "type": "box://event/additional_details/collaboration"
+    },
+    "created_at": "2026-11-27T06:24:10-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000004",
+    "event_type": "COLLABORATION_INVITE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "folder_id": "90000011",
+     "folder_name": "folder-3",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000005",
+      "name": "folder-2",
+      "type": "folder"
+     },
+     "user_id": "90000007",
+     "user_name": "User 2"
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].accessible_by": [
+     "object"
+    ],
+    "[].accessible_by.id": [
+     "string"
+    ],
+    "[].accessible_by.login": [
+     "string"
+    ],
+    "[].accessible_by.name": [
+     "string"
+    ],
+    "[].accessible_by.type": [
+     "string"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.collab_id": [
+     "string"
+    ],
+    "[].additional_details.is_performed_by_admin": [
+     "bool"
+    ],
+    "[].additional_details.role": [
+     "string"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.type": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.folder_id": [
+     "string"
+    ],
+    "[].source.folder_name": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].source.user_id": [
+     "string"
+    ],
+    "[].source.user_name": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "COLLABORATION_REMOVE/group-folder": {
+   "count": 2,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "collab_id": "90000006",
+     "is_performed_by_admin": false,
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "type": "box://event/additional_details/collaboration"
+    },
+    "created_at": "2026-11-27T06:24:22-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000005",
+    "event_type": "COLLABORATION_REMOVE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "folder_id": "90000003",
+     "folder_name": "folder-1",
+     "group_id": "90000004",
+     "group_name": "group-2",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000005",
+      "name": "folder-2",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.collab_id": [
+     "string"
+    ],
+    "[].additional_details.is_performed_by_admin": [
+     "bool"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.type": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.folder_id": [
+     "string"
+    ],
+    "[].source.folder_name": [
+     "string"
+    ],
+    "[].source.group_id": [
+     "string"
+    ],
+    "[].source.group_name": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "COLLABORATION_REMOVE/user-file": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "collab_id": "90000009",
+     "is_performed_by_admin": false,
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "type": "box://event/additional_details/collaboration",
+     "version_id": "90000010"
+    },
+    "created_at": "2026-11-27T06:24:22-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000006",
+    "event_type": "COLLABORATION_REMOVE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "file_id": "90000008",
+     "file_name": "file-1.txt",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000005",
+      "name": "folder-2",
+      "type": "folder"
+     },
+     "user_id": "90000007",
+     "user_name": "User 2"
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.collab_id": [
+     "string"
+    ],
+    "[].additional_details.is_performed_by_admin": [
+     "bool"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.type": [
+     "string"
+    ],
+    "[].additional_details.version_id": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.file_id": [
+     "string"
+    ],
+    "[].source.file_name": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].source.user_id": [
+     "string"
+    ],
+    "[].source.user_name": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "COLLABORATION_REMOVE/user-folder": {
+   "count": 2,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "collab_id": "90000012",
+     "is_performed_by_admin": false,
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "type": "box://event/additional_details/collaboration"
+    },
+    "created_at": "2026-11-27T06:24:22-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000007",
+    "event_type": "COLLABORATION_REMOVE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "folder_id": "90000011",
+     "folder_name": "folder-3",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000005",
+      "name": "folder-2",
+      "type": "folder"
+     },
+     "user_id": "90000007",
+     "user_name": "User 2"
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.collab_id": [
+     "string"
+    ],
+    "[].additional_details.is_performed_by_admin": [
+     "bool"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.type": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.folder_id": [
+     "string"
+    ],
+    "[].source.folder_name": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].source.user_id": [
+     "string"
+    ],
+    "[].source.user_name": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "COLLABORATION_ROLE_CHANGE/group-folder": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "collab_id": "90000015",
+     "is_performed_by_admin": false,
+     "role": "Editor",
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "type": "box://event/additional_details/collaboration"
+    },
+    "created_at": "2026-11-27T06:31:03-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000008",
+    "event_type": "COLLABORATION_ROLE_CHANGE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "folder_id": "90000013",
+     "folder_name": "folder-4",
+     "group_id": "90000002",
+     "group_name": "group-1",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000014",
+      "name": "folder-5",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.collab_id": [
+     "string"
+    ],
+    "[].additional_details.is_performed_by_admin": [
+     "bool"
+    ],
+    "[].additional_details.role": [
+     "string"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.type": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.folder_id": [
+     "string"
+    ],
+    "[].source.folder_name": [
+     "string"
+    ],
+    "[].source.group_id": [
+     "string"
+    ],
+    "[].source.group_name": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "COLLABORATION_ROLE_CHANGE/user-folder": {
+   "count": 6,
+   "example": {
+    "accessible_by": {
+     "id": "90000007",
+     "login": "user-2@example.test",
+     "name": "User 2",
+     "type": "user"
+    },
+    "action_by": null,
+    "additional_details": {
+     "collab_id": "90000012",
+     "is_performed_by_admin": false,
+     "role": "Previewer",
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "type": "box://event/additional_details/collaboration"
+    },
+    "created_at": "2026-11-27T06:24:13-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000009",
+    "event_type": "COLLABORATION_ROLE_CHANGE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "folder_id": "90000011",
+     "folder_name": "folder-3",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000005",
+      "name": "folder-2",
+      "type": "folder"
+     },
+     "user_id": "90000007",
+     "user_name": "User 2"
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].accessible_by": [
+     "object"
+    ],
+    "[].accessible_by.id": [
+     "string"
+    ],
+    "[].accessible_by.login": [
+     "string"
+    ],
+    "[].accessible_by.name": [
+     "string"
+    ],
+    "[].accessible_by.type": [
+     "string"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.collab_id": [
+     "string"
+    ],
+    "[].additional_details.is_performed_by_admin": [
+     "bool"
+    ],
+    "[].additional_details.role": [
+     "string"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.type": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.folder_id": [
+     "string"
+    ],
+    "[].source.folder_name": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].source.user_id": [
+     "string"
+    ],
+    "[].source.user_name": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "COPY/file": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "original_item_id": "90000018",
+     "original_item_name": "file-3.txt",
+     "original_item_type": "file",
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "size": 7,
+     "version_id": "90000017"
+    },
+    "created_at": "2026-11-27T06:31:01-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000010",
+    "event_type": "COPY",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000016",
+     "item_name": "file-2.txt",
+     "item_type": "file",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000013",
+      "name": "folder-4",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.original_item_id": [
+     "string"
+    ],
+    "[].additional_details.original_item_name": [
+     "string"
+    ],
+    "[].additional_details.original_item_type": [
+     "string"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.size": [
+     "int"
+    ],
+    "[].additional_details.version_id": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "COPY/folder": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "original_item_id": "90000020",
+     "original_item_name": "folder-7",
+     "original_item_type": "folder",
+     "service_id": "7000001",
+     "service_name": "Example App"
+    },
+    "created_at": "2026-11-27T06:24:19-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000011",
+    "event_type": "COPY",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000019",
+     "item_name": "folder-6",
+     "item_type": "folder",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000005",
+      "name": "folder-2",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.original_item_id": [
+     "string"
+    ],
+    "[].additional_details.original_item_name": [
+     "string"
+    ],
+    "[].additional_details.original_item_type": [
+     "string"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "DELETE/file": {
+   "count": 13,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "size": 18,
+     "version_id": "90000023"
+    },
+    "created_at": "2026-11-27T06:24:21-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000012",
+    "event_type": "DELETE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000021",
+     "item_name": "file-4.txt",
+     "item_type": "file",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000022",
+      "name": "folder-8",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.size": [
+     "int"
+    ],
+    "[].additional_details.version_id": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "DELETE/folder": {
+   "count": 16,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App"
+    },
+    "created_at": "2026-11-27T06:24:26-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000013",
+    "event_type": "DELETE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000003",
+     "item_name": "folder-1",
+     "item_type": "folder",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000005",
+      "name": "folder-2",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "DELETE/web_link": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App"
+    },
+    "created_at": "2026-11-27T06:31:10-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000014",
+    "event_type": "DELETE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000024",
+     "item_name": "link-1",
+     "item_type": "web_link",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000013",
+      "name": "folder-4",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "DOWNLOAD/file": {
+   "count": 3,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "ekm_id": "00000000-0000-4000-8000-000000000016",
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "size": 7,
+     "version_id": "90000026"
+    },
+    "created_at": "2026-11-27T06:31:02-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000015",
+    "event_type": "DOWNLOAD",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000018",
+     "item_name": "file-3.txt",
+     "item_type": "file",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000025",
+      "name": "folder-9",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.ekm_id": [
+     "string"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.size": [
+     "int"
+    ],
+    "[].additional_details.version_id": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "EDIT/file": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "ekm_id": "00000000-0000-4000-8000-000000000018",
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "size": 3,
+     "version_id": "90000028"
+    },
+    "created_at": "2026-11-27T06:24:19-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000017",
+    "event_type": "EDIT",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000027",
+     "item_name": "file-5.txt",
+     "item_type": "file",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000011",
+      "name": "folder-3",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.ekm_id": [
+     "string"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.size": [
+     "int"
+    ],
+    "[].additional_details.version_id": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "EDIT_USER/user": {
+   "count": 4,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App"
+    },
+    "created_at": "2026-11-27T06:24:23-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000019",
+    "event_type": "EDIT_USER",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "id": "90000007",
+     "login": "user-2@example.test",
+     "name": "User 2",
+     "type": "user"
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.id": [
+     "string"
+    ],
+    "[].source.login": [
+     "string"
+    ],
+    "[].source.name": [
+     "string"
+    ],
+    "[].source.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "GROUP_ADD_USER/user": {
+   "count": 2,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "group_id": "90000004",
+     "group_name": "group-2",
+     "service_id": "7000001",
+     "service_name": "Example App"
+    },
+    "created_at": "2026-11-27T06:24:11-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000020",
+    "event_type": "GROUP_ADD_USER",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "id": "90000007",
+     "login": "user-2@example.test",
+     "name": "User 2",
+     "type": "user"
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.group_id": [
+     "string"
+    ],
+    "[].additional_details.group_name": [
+     "string"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.id": [
+     "string"
+    ],
+    "[].source.login": [
+     "string"
+    ],
+    "[].source.name": [
+     "string"
+    ],
+    "[].source.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "GROUP_CREATION/group": {
+   "count": 2,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App"
+    },
+    "created_at": "2026-11-27T06:24:10-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000021",
+    "event_type": "GROUP_CREATION",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "group_id": "90000004",
+     "group_name": "group-2"
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.group_id": [
+     "string"
+    ],
+    "[].source.group_name": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "GROUP_DELETION/group": {
+   "count": 2,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App"
+    },
+    "created_at": "2026-11-27T06:24:27-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000022",
+    "event_type": "GROUP_DELETION",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "group_id": "90000004",
+     "group_name": "group-2"
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.group_id": [
+     "string"
+    ],
+    "[].source.group_name": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "GROUP_EDITED/group": {
+   "count": 2,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App"
+    },
+    "created_at": "2026-11-27T06:24:22-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000023",
+    "event_type": "GROUP_EDITED",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "group_id": "90000004",
+     "group_name": "group-2"
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.group_id": [
+     "string"
+    ],
+    "[].source.group_name": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "GROUP_REMOVE_ITEM/group": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App"
+    },
+    "created_at": "2026-11-27T06:24:22-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000024",
+    "event_type": "GROUP_REMOVE_ITEM",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "group_id": "90000004",
+     "group_name": "group-2"
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.group_id": [
+     "string"
+    ],
+    "[].source.group_name": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "GROUP_REMOVE_USER/user": {
+   "count": 2,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "group_id": "90000004",
+     "group_name": "group-2",
+     "service_id": "7000001",
+     "service_name": "Example App"
+    },
+    "created_at": "2026-11-27T06:24:22-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000025",
+    "event_type": "GROUP_REMOVE_USER",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "id": "90000007",
+     "login": "user-2@example.test",
+     "name": "User 2",
+     "type": "user"
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.group_id": [
+     "string"
+    ],
+    "[].additional_details.group_name": [
+     "string"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.id": [
+     "string"
+    ],
+    "[].source.login": [
+     "string"
+    ],
+    "[].source.name": [
+     "string"
+    ],
+    "[].source.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "ITEM_SHARED_UPDATE/file": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "sharedLinkSettings": {
+      "newCanDownload": true,
+      "newCanEdit": false,
+      "newCanPreview": true,
+      "newIsExpirationDateSet": false,
+      "newIsPasswordProtected": false,
+      "newVisibilityStatus": "Company",
+      "oldCanDownload": true,
+      "oldCanEdit": false,
+      "oldCanPreview": true,
+      "oldIsExpirationDateSet": false,
+      "oldIsPasswordProtected": false,
+      "oldOneTimePasscodeSettings": {
+       "mode": "none"
+      },
+      "oldVisibilityStatus": "Open"
+     },
+     "shared_link_id": "sharedlinktoken00000000000000001",
+     "size": 18,
+     "version_id": "90000029"
+    },
+    "created_at": "2026-11-27T06:24:16-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000026",
+    "event_type": "ITEM_SHARED_UPDATE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000027",
+     "item_name": "file-5.txt",
+     "item_type": "file",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000011",
+      "name": "folder-3",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.sharedLinkSettings": [
+     "object"
+    ],
+    "[].additional_details.sharedLinkSettings.newCanDownload": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.newCanEdit": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.newCanPreview": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.newIsExpirationDateSet": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.newIsPasswordProtected": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.newVisibilityStatus": [
+     "string"
+    ],
+    "[].additional_details.sharedLinkSettings.oldCanDownload": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.oldCanEdit": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.oldCanPreview": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.oldIsExpirationDateSet": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.oldIsPasswordProtected": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.oldOneTimePasscodeSettings": [
+     "object"
+    ],
+    "[].additional_details.sharedLinkSettings.oldOneTimePasscodeSettings.mode": [
+     "string"
+    ],
+    "[].additional_details.sharedLinkSettings.oldVisibilityStatus": [
+     "string"
+    ],
+    "[].additional_details.shared_link_id": [
+     "string"
+    ],
+    "[].additional_details.size": [
+     "int"
+    ],
+    "[].additional_details.version_id": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "MOVE/file": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "size": 18,
+     "version_id": "90000031"
+    },
+    "created_at": "2026-11-27T06:24:18-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000027",
+    "event_type": "MOVE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000030",
+     "item_name": "file-6.txt",
+     "item_type": "file",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000022",
+      "name": "folder-10",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.size": [
+     "int"
+    ],
+    "[].additional_details.version_id": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "MOVE/folder": {
+   "count": 3,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App"
+    },
+    "created_at": "2026-11-27T06:24:20-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000028",
+    "event_type": "MOVE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000020",
+     "item_name": "folder-7",
+     "item_type": "folder",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000005",
+      "name": "folder-2",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "RENAME/file": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "size": 18,
+     "version_id": "90000023"
+    },
+    "created_at": "2026-11-27T06:24:17-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000029",
+    "event_type": "RENAME",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000021",
+     "item_name": "file-4.txt",
+     "item_type": "file",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000022",
+      "name": "folder-10",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.size": [
+     "int"
+    ],
+    "[].additional_details.version_id": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "RENAME/folder": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App"
+    },
+    "created_at": "2026-11-27T06:24:20-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000030",
+    "event_type": "RENAME",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000022",
+     "item_name": "folder-8",
+     "item_type": "folder",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000011",
+      "name": "folder-3",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "SHARE/file": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "sharedLinkSettings": {
+      "newCanDownload": true,
+      "newCanEdit": false,
+      "newCanPreview": true,
+      "newIsExpirationDateSet": false,
+      "newIsPasswordProtected": false,
+      "newVisibilityStatus": "Open"
+     },
+     "shared_link_id": "sharedlinktoken00000000000000001",
+     "size": 18,
+     "version_id": "90000029"
+    },
+    "created_at": "2026-11-27T06:24:16-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000031",
+    "event_type": "SHARE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000027",
+     "item_name": "file-5.txt",
+     "item_type": "file",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000011",
+      "name": "folder-3",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.sharedLinkSettings": [
+     "object"
+    ],
+    "[].additional_details.sharedLinkSettings.newCanDownload": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.newCanEdit": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.newCanPreview": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.newIsExpirationDateSet": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.newIsPasswordProtected": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.newVisibilityStatus": [
+     "string"
+    ],
+    "[].additional_details.shared_link_id": [
+     "string"
+    ],
+    "[].additional_details.size": [
+     "int"
+    ],
+    "[].additional_details.version_id": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "SHARE/folder": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "sharedLinkSettings": {
+      "newCanDownload": true,
+      "newCanEdit": false,
+      "newCanPreview": true,
+      "newIsExpirationDateSet": false,
+      "newIsPasswordProtected": false,
+      "newVisibilityStatus": "Open"
+     },
+     "shared_link_id": "sharedlinktoken00000000000000002"
+    },
+    "created_at": "2026-11-27T06:31:00-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000032",
+    "event_type": "SHARE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000013",
+     "item_name": "folder-4",
+     "item_type": "folder",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000014",
+      "name": "folder-5",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.sharedLinkSettings": [
+     "object"
+    ],
+    "[].additional_details.sharedLinkSettings.newCanDownload": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.newCanEdit": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.newCanPreview": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.newIsExpirationDateSet": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.newIsPasswordProtected": [
+     "bool"
+    ],
+    "[].additional_details.sharedLinkSettings.newVisibilityStatus": [
+     "string"
+    ],
+    "[].additional_details.shared_link_id": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "UNDELETE/file": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "size": 18,
+     "version_id": "90000023"
+    },
+    "created_at": "2026-11-27T06:24:21-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000033",
+    "event_type": "UNDELETE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000021",
+     "item_name": "file-4.txt",
+     "item_type": "file",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000022",
+      "name": "folder-8",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.size": [
+     "int"
+    ],
+    "[].additional_details.version_id": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "UNSHARE/file": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "size": 18,
+     "version_id": "90000029"
+    },
+    "created_at": "2026-11-27T06:24:17-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000034",
+    "event_type": "UNSHARE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000027",
+     "item_name": "file-5.txt",
+     "item_type": "file",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000011",
+      "name": "folder-3",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.size": [
+     "int"
+    ],
+    "[].additional_details.version_id": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "UNSHARE/folder": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App"
+    },
+    "created_at": "2026-11-27T06:31:00-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000035",
+    "event_type": "UNSHARE",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000013",
+     "item_name": "folder-4",
+     "item_type": "folder",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000014",
+      "name": "folder-5",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "UPLOAD/file": {
+   "count": 10,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "ekm_id": "00000000-0000-4000-8000-000000000037",
+     "service_id": "7000001",
+     "service_name": "Example App",
+     "size": 18,
+     "version_id": "90000029"
+    },
+    "created_at": "2026-11-27T06:24:06-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000036",
+    "event_type": "UPLOAD",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000027",
+     "item_name": "file-5.txt",
+     "item_type": "file",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000011",
+      "name": "folder-3",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.ekm_id": [
+     "string"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].additional_details.size": [
+     "int"
+    ],
+    "[].additional_details.version_id": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "UPLOAD/folder": {
+   "count": 15,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App"
+    },
+    "created_at": "2026-11-27T06:24:03-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000038",
+    "event_type": "UPLOAD",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000005",
+     "item_name": "folder-2",
+     "item_type": "folder",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "0",
+      "name": "All Files",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  },
+  "UPLOAD/web_link": {
+   "count": 1,
+   "example": {
+    "action_by": null,
+    "additional_details": {
+     "service_id": "7000001",
+     "service_name": "Example App"
+    },
+    "created_at": "2026-11-27T06:31:01-08:00",
+    "created_by": {
+     "id": "90000001",
+     "login": "user-1@example.test",
+     "name": "User 1",
+     "type": "user"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000039",
+    "event_type": "UPLOAD",
+    "ip_address": "0.0.0.0",
+    "session_id": null,
+    "source": {
+     "item_id": "90000024",
+     "item_name": "link-1",
+     "item_type": "web_link",
+     "owned_by": {
+      "id": "90000001",
+      "login": "user-1@example.test",
+      "name": "User 1",
+      "type": "user"
+     },
+     "parent": {
+      "id": "90000013",
+      "name": "folder-4",
+      "type": "folder"
+     }
+    },
+    "type": "event"
+   },
+   "paths": {
+    "$": [
+     "array"
+    ],
+    "[]": [
+     "object"
+    ],
+    "[].action_by": [
+     "null"
+    ],
+    "[].additional_details": [
+     "object"
+    ],
+    "[].additional_details.service_id": [
+     "string"
+    ],
+    "[].additional_details.service_name": [
+     "string"
+    ],
+    "[].created_at": [
+     "string"
+    ],
+    "[].created_by": [
+     "object"
+    ],
+    "[].created_by.id": [
+     "string"
+    ],
+    "[].created_by.login": [
+     "string"
+    ],
+    "[].created_by.name": [
+     "string"
+    ],
+    "[].created_by.type": [
+     "string"
+    ],
+    "[].event_id": [
+     "string"
+    ],
+    "[].event_type": [
+     "string"
+    ],
+    "[].ip_address": [
+     "string"
+    ],
+    "[].session_id": [
+     "null"
+    ],
+    "[].source": [
+     "object"
+    ],
+    "[].source.item_id": [
+     "string"
+    ],
+    "[].source.item_name": [
+     "string"
+    ],
+    "[].source.item_type": [
+     "string"
+    ],
+    "[].source.owned_by": [
+     "object"
+    ],
+    "[].source.owned_by.id": [
+     "string"
+    ],
+    "[].source.owned_by.login": [
+     "string"
+    ],
+    "[].source.owned_by.name": [
+     "string"
+    ],
+    "[].source.owned_by.type": [
+     "string"
+    ],
+    "[].source.parent": [
+     "object"
+    ],
+    "[].source.parent.id": [
+     "string"
+    ],
+    "[].source.parent.name": [
+     "string"
+    ],
+    "[].source.parent.type": [
+     "string"
+    ],
+    "[].type": [
+     "string"
+    ]
+   }
+  }
+ }
+}

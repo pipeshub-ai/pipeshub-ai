@@ -80,6 +80,7 @@ from app.services.graph_db.common.utils import (
 from app.services.graph_db.neo4j import neo4j_provider as neo4j_provider_module
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.integration.kb_org import bound_to_org
 from tests.integration.test_record_visibility_e2e import _ids_anywhere
 from tests.integration.test_soft_delete_e2e import (
     _connect_arango,
@@ -266,6 +267,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
             kb_id=f"kb-rst-{suffix}", drive_id=f"drive-rst-{suffix}",
         )
         processor.org_id = w.org_id
+        bound_to_org(service, w.org_id)
         cleanup.push_async_callback(_remove, graph, w)
         await _seed(w)
         yield w

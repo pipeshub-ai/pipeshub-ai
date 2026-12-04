@@ -213,6 +213,8 @@ export interface OAuthTokenRepository {
   issueRefresh(input: NewRefreshToken): Promise<RefreshTokenDto>;
   /** The refresh token with this hash, revoked or not. */
   findRefreshByHash(tokenHash: string): Promise<RefreshTokenDto | null>;
+  /** The access token with this hash, revoked or not (which token a revoke request just ended). */
+  findAccessByHash(tokenHash: string): Promise<AccessTokenDto | null>;
   /**
    * Rotation: revokes a still-live refresh token and stamps `rotated`, as one
    * conditional write. True for exactly one of any number of concurrent callers.
@@ -319,6 +321,11 @@ export interface OAuthTokenRepository {
   deleteExpiredCodes(): Promise<number>;
   deleteUnusedCodesForUser(userId: string): Promise<void>;
   deleteUnusedCodesForClient(clientId: string): Promise<void>;
+  /**
+   * Whether the client holds any access token, refresh token, authorization code or device authorization that is
+   * unexpired or was created after `since`: the retention purge keeps such an app.
+   */
+  hasGrantRowsSince(clientId: string, since: Date): Promise<boolean>;
 
   // device authorizations (not tied to an org until approved)
   createDevice(input: NewDeviceCode): Promise<void>;
