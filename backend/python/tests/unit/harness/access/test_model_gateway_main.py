@@ -149,6 +149,14 @@ class Config:
         return default
     async def get_redis_config(self):
         raise RuntimeError("none")
+    # What the AI-mode resolver reads besides get_config: the change feed, which this store keeps live.
+    def add_change_listener(self, listener):
+        pass
+    def change_feed_seen_at(self):
+        import time
+        return time.monotonic()
+    async def publish_change_heartbeat(self):
+        pass
 
 async def main():
     gateway = await create_gateway(Config(), node_url="http://127.0.0.1:9")

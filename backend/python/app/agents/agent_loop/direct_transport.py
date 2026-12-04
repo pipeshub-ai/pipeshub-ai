@@ -29,6 +29,7 @@ from app.agent_loop_lib.transport.prompt_cache import (
 )
 from app.agents.agent_loop.prompt_cache import cache_target
 from app.agents.agent_loop.prompt_cache.strategies import ANTHROPIC_PARAM
+from app.ai_mode.local_wire import local_runtime_async_client
 from app.services.model_identity.transport.instrument import identity_async_http_client
 
 if TYPE_CHECKING:
@@ -67,7 +68,10 @@ def build_direct_transport(
     # The LangChain model's own client when identity forwarding is enabled on its
     # connection, so a direct request carries the same identity (and egress guard)
     # a LangChain request does. Nothing is passed otherwise: the default is unchanged.
-    http = {"http_client": client} if (client := identity_async_http_client(llm)) is not None else {}
+    # A local model's client in a Private mode carries the slot, salt and budget (``app/ai_mode/local_wire.py``): the
+    # direct transport sends through it too.
+    client = identity_async_http_client(llm) or local_runtime_async_client(llm)
+    http = {"http_client": client} if client is not None else {}
 
     def _openai_cache() -> dict[str, Any]:
         if cache_settings is None:

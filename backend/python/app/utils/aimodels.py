@@ -70,24 +70,29 @@ _SdkModel = TypeVar("_SdkModel")
 def _decorate_chat_model(model, provider, model_name, config):  # noqa: ANN001, ANN202
     # Imported here: edition_services pulls in connector and graph code that
     # every service using this module should not have to load.
+    from app.ai_mode.guard import install_ai_mode_guards
     from app.edition_services import decorate_chat_model
     from app.services.model_identity.transport.instrument import instrument_model
 
-    # Before the edition decorators, so they wrap a model that already carries identity.
-    return decorate_chat_model(instrument_model(model, provider, config), provider, model_name, config)
+    # Before the edition decorators, so they wrap a model that already carries identity and the AI mode's guards.
+    guarded = install_ai_mode_guards(instrument_model(model, provider, config), "llm", provider, config)
+    return decorate_chat_model(guarded, provider, model_name, config)
 
 
 def _decorate_embeddings(
     embeddings: Embeddings, provider: str, model_name: str | None, config: dict[str, Any]
 ) -> Embeddings:
+    from app.ai_mode.guard import install_ai_mode_guards
     from app.edition_services import decorate_embeddings
     from app.services.model_identity.transport.instrument import instrument_model
     from app.utils.embedding_response_adapter import decode_embedding_responses
 
-    # Every OpenAI-protocol embeddings client decodes its responses off the event loop (see the adapter's docstring).
-    return decorate_embeddings(
-        instrument_model(decode_embedding_responses(embeddings), provider, config), provider, model_name, config
+    # Every OpenAI-protocol embeddings client decodes its responses off the event loop (see the adapter's docstring);
+    # the decoder sends through the SDK's own client, so the AI-mode guards installed on it still see every request.
+    guarded = install_ai_mode_guards(
+        instrument_model(decode_embedding_responses(embeddings), provider, config), "embedding", provider, config
     )
+    return decorate_embeddings(guarded, provider, model_name, config)
 
 def coerce_message_content_to_text(content: Any) -> str:
     """Normalize a LangChain message ``content`` value to plain text.

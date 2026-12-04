@@ -1,0 +1,250 @@
+"""The wire of a local chat model: untouched in cloud, salted, slotted and budgeted in a Private mode.
+
+The fake server here caches per slot by longest common token prefix. It checks the request shape; the isolation gate
+on a real llama.cpp is ``tests/integration/ai_mode/test_local_llama_live.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import secrets
+from typing import Any
+
+import httpx
+import pytest
+
+from app.ai_mode import cache_params, local_wire, runtime
+from app.ai_mode.budget import EndpointBudget
+from app.ai_mode.caps import CapsStore, EndpointCaps
+from app.ai_mode.local_wire import LocalRuntimeTransport, install_local_runtime, local_runtime_async_client
+from app.services.model_identity.call_context import ModelCallContext, bind_call_context
+from app.services.model_identity.principal import user_principal
+from app.services.model_identity.workload import Workload
+from tests.support.ai_mode_world import ModeConfig
+from tests.support.fake_llama import FakeLlama
+
+ENDPOINT = "http://llm.internal:8080/v1"
+ENTRY = {
+    "provider": "openAICompatible", "modelKey": "k1", "isDefault": True, "locality": "local",
+    "configuration": {"endpoint": ENDPOINT, "model": "gemma", "apiKey": "server-key"},
+}
+STATIC = {"role": "system", "content": "You answer from the evidence only. Cite every claim."}
+TOOLS = [{"type": "function", "function": {"name": "search", "parameters": {"type": "object"}}}]
+
+
+@pytest.fixture(autouse=True)
+def _secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SECRET_KEY", secrets.token_urlsafe(48))
+    cache_params.reset_for_tests()
+
+
+async def _world(mode: str, server: FakeLlama) -> tuple[ModeConfig, httpx.AsyncClient]:
+    config = ModeConfig(mode, ai_models={"llm": [ENTRY]})
+    runtime.remember_config_service(config)
+    await CapsStore(config).put(ENDPOINT, EndpointCaps("llama_cpp", server.n_ctx, server.total_slots, "g", "b", 1e12))
+    client = httpx.AsyncClient(transport=server.transport())
+    client._transport = LocalRuntimeTransport(client._transport, ENDPOINT, ENTRY)
+    return config, client
+
+
+def _ctx(user: str, conversation: str) -> ModelCallContext:
+    return ModelCallContext(principal=user_principal({"userId": user, "orgId": "org-1"}), workload=Workload.CHAT,
+                            conversation_id=conversation)
+
+
+async def _ask(client: httpx.AsyncClient, messages: list[dict[str, Any]], **extra: Any) -> httpx.Response:  # noqa: ANN401
+    body = {"model": "gemma", "messages": messages, "tools": TOOLS, **extra}
+    response = await client.post(f"{ENDPOINT}/chat/completions", json=body, headers={"Authorization": "Bearer server-key"})
+    await response.aread()
+    await response.aclose()
+    return response
+
+
+async def test_cloud_mode_sends_the_same_bytes() -> None:
+    server = FakeLlama()
+    _, client = await _world("cloud", server)
+    body = {"model": "gemma", "messages": [STATIC, {"role": "user", "content": "hi"}], "max_tokens": 4000}
+    expected = httpx.Request("POST", f"{ENDPOINT}/chat/completions", json=body).content
+    with bind_call_context(_ctx("u1", "x")):
+        await client.post(f"{ENDPOINT}/chat/completions", json=body)
+    assert server.raw == [expected]
+
+
+async def test_a_private_call_is_salted_slotted_and_budgeted() -> None:
+    server = FakeLlama()
+    _, client = await _world("cpu", server)
+    with bind_call_context(_ctx("u1", "x")):
+        await _ask(client, [STATIC, {"role": "user", "content": "what is the policy?"}], max_tokens=4000)
+    sent = server.bodies[0]
+    assert sent["messages"][0] == STATIC
+    assert sent["messages"][1]["content"].startswith("<conversation id=")
+    assert sent["messages"][1]["content"].endswith("\nwhat is the policy?")
+    assert sent["id_slot"] in (0, 1) and sent["cache_prompt"] is True
+    assert sent["max_tokens"] == 500
+
+
+async def test_the_salt_is_recomputed_and_stable_for_the_conversation_only() -> None:
+    server = FakeLlama()
+    _, client = await _world("cpu", server)
+    question = [STATIC, {"role": "user", "content": "q"}]
+    with bind_call_context(_ctx("u1", "x")):
+        await _ask(client, question)
+        await _ask(client, question)
+    with bind_call_context(_ctx("u2", "y")):
+        await _ask(client, question)
+    salts = [b["messages"][1]["content"].split("\n", 1)[0] for b in server.bodies]
+    assert salts[0] == salts[1] != salts[2]
+
+
+@pytest.mark.parametrize("salted", [True, False], ids=["salt", "no-salt-negative-control"])
+async def test_another_conversation_reuses_nothing_past_the_shared_prefix(
+    salted: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """X asks first; Y then sends the same first message on the same slot. With the salt Y's reuse stops at the
+    static prefix; without it (the negative control) Y reuses X's message, which a timing probe would reveal."""
+    if not salted:
+        monkeypatch.setattr(cache_params, "add_salt", lambda messages, salt: True)
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("cpu", server)
+    first = [STATIC, {"role": "user", "content": "the merger with ACME closes on the 14th, keep it quiet"}]
+    with bind_call_context(_ctx("alice", "x")):
+        await _ask(client, first)
+    with bind_call_context(_ctx("mallory", "y")):
+        response = await _ask(client, first)
+    cache_n = response.json()["timings"]["cache_n"]
+    prefix = server.static_prefix_tokens({"messages": [STATIC], "tools": TOOLS})
+    if salted:
+        assert cache_n <= prefix + 8
+    else:
+        assert cache_n > prefix + 8
+
+
+async def test_the_same_conversation_reuses_its_history_on_turn_two() -> None:
+    server = FakeLlama(total_slots=2)
+    _, client = await _world("cpu", server)
+    turn1 = [STATIC, {"role": "user", "content": "first question about the handbook"}]
+    with bind_call_context(_ctx("u1", "x")):
+        await _ask(client, turn1)
+        turn2 = [*turn1, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "and the second?"}]
+        response = await _ask(client, turn2)
+    prefix = server.static_prefix_tokens({"messages": [STATIC], "tools": TOOLS})
+    assert response.json()["timings"]["cache_n"] > prefix + 8
+    assert server.bodies[0]["id_slot"] == server.bodies[1]["id_slot"]
+
+
+async def test_history_starting_at_turn_three_carries_one_salt_on_its_first_user_message() -> None:
+    server = FakeLlama()
+    _, client = await _world("cpu", server)
+    compacted = [STATIC, {"role": "user", "content": "turn three"}, {"role": "assistant", "content": "a3"},
+                 {"role": "user", "content": "turn four"}]
+    with bind_call_context(_ctx("u1", "x")):
+        await _ask(client, compacted)
+    texts = [m["content"] for m in server.bodies[0]["messages"]]
+    assert texts[1].startswith("<conversation id=") and texts[1].endswith("turn three")
+    assert sum("<conversation id=" in t for t in texts) == 1
+
+
+async def test_counts_are_logged_and_the_salt_never_is(caplog: pytest.LogCaptureFixture) -> None:
+    server = FakeLlama()
+    _, client = await _world("cpu", server)
+    caplog.set_level(logging.INFO, logger="app.ai_mode.local_wire")
+    with bind_call_context(_ctx("u1", "x")):
+        await _ask(client, [STATIC, {"role": "user", "content": "secret question text"}], stream=True)
+    lines = [r for r in caplog.records if r.getMessage() == "ai_mode.local_call"]
+    assert len(lines) == 1
+    assert isinstance(lines[0].prompt_n, int) and isinstance(lines[0].cache_n, int)
+    salt = server.bodies[0]["messages"][1]["content"].split("id=", 1)[1].split("/>", 1)[0]
+    for record in caplog.records:
+        text = json.dumps(record.__dict__, default=str)
+        assert salt not in text and "secret question text" not in text
+
+
+async def test_a_call_past_its_time_limit_is_ended_and_its_slot_freed(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(5)
+        return httpx.Response(200, json={})
+
+    async def short_budget(*_: object, **__: object) -> EndpointBudget:
+        return EndpointBudget(4000, 1200, 1200, 500, 0.05)
+
+    monkeypatch.setattr(local_wire, "budget_for", short_budget)
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("cpu", server)
+    client._transport._inner = httpx.MockTransport(slow)
+    with bind_call_context(_ctx("u1", "x")), pytest.raises(httpx.ReadTimeout):
+        await _ask(client, [STATIC, {"role": "user", "content": "q"}])
+    from app.ai_mode.slots import lease_for
+
+    assert lease_for("http://llm.internal:8080", 1, ttl_s=1).held() == 0
+
+
+async def test_a_fresh_call_reusing_more_than_the_prefix_trips_the_alarm(caplog: pytest.LogCaptureFixture) -> None:
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("cpu", server)
+    caplog.set_level(logging.WARNING, logger="app.ai_mode.local_wire")
+    question = [STATIC, {"role": "user", "content": " ".join(f"word{i}" for i in range(60))}]
+    with bind_call_context(_ctx("u1", "x")):
+        await _ask(client, question)
+    with bind_call_context(_ctx("u2", "y")):
+        await _ask(client, question)  # fresh: learns the shared prefix
+    assert not local_wire.suspect_endpoints()
+    server.extra_reuse = 40
+    with bind_call_context(_ctx("u3", "z")):
+        await _ask(client, question)
+    assert local_wire.suspect_endpoints()
+    assert any(r.getMessage() == "ai_mode.cache_reuse_suspect" for r in caplog.records)
+
+
+async def test_warm_up_sends_only_the_shared_prefix_and_a_random_nonce() -> None:
+    server = FakeLlama(total_slots=3)
+    _, client = await _world("cpu", server)
+    with bind_call_context(_ctx("u1", "x")):
+        await _ask(client, [STATIC, {"role": "user", "content": "private words of u1"}])
+    await asyncio.gather(*[t for t in asyncio.all_tasks() if t.get_name() == "ai-mode-warm"])
+    asked = [b for b in server.bodies if b["max_tokens"] != 1]
+    warm = [b for b in server.bodies if b["max_tokens"] == 1]
+    assert len(asked) == 1
+    assert {b["id_slot"] for b in warm} == {0, 1, 2} - {asked[0]["id_slot"]}
+    for body in warm:
+        assert body["messages"][0] == STATIC
+        assert body["tools"] == TOOLS and body["max_tokens"] == 1
+        nonce = body["messages"][1]["content"]
+        assert nonce.startswith("<conversation id=") and "u1" not in nonce and "private words" not in nonce
+    assert all(h.get("authorization") == "Bearer server-key" for h in server.headers)
+
+
+async def test_a_private_call_without_the_secret_is_refused_before_it_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    cache_params.reset_for_tests()
+    server = FakeLlama()
+    _, client = await _world("cpu", server)
+    with bind_call_context(_ctx("u1", "x")), pytest.raises(httpx.TransportError):
+        await _ask(client, [STATIC, {"role": "user", "content": "q"}])
+    assert server.bodies == []
+
+
+async def test_a_chat_model_built_by_the_funnel_carries_the_wire() -> None:
+    from app.utils.aimodels import get_generator_model
+
+    server = FakeLlama()
+    config = ModeConfig("cpu", ai_models={"llm": [ENTRY]})
+    runtime.remember_config_service(config)
+    await CapsStore(config).put(ENDPOINT, EndpointCaps("llama_cpp", 8192, 2, "g", "b", 1e12))
+    llm = get_generator_model("openAICompatible", ENTRY)
+    client = local_runtime_async_client(llm)
+    assert client is not None
+    client._transport._inner = server.transport()
+    with bind_call_context(_ctx("u1", "x")):
+        await llm.ainvoke([("system", STATIC["content"]), ("human", "hello")])
+    assert server.bodies[0]["messages"][1]["content"].startswith("<conversation id=")
+    assert server.bodies[0]["cache_prompt"] is True
+
+
+def test_a_cloud_model_gets_no_wire() -> None:
+    from app.utils.aimodels import get_generator_model
+
+    llm = get_generator_model("openAI", {"provider": "openAI", "configuration": {"model": "gpt-4o-mini", "apiKey": "k"}})
+    assert local_runtime_async_client(llm) is None
+    assert install_local_runtime(llm, "openAI", {"configuration": {}}) is llm

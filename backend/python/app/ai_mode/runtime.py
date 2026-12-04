@@ -1,0 +1,132 @@
+"""The AI mode as a model call sees it: one resolver per configuration service, and the org a call is made for.
+
+A model call learns its org from the bound org context, else from the model call context
+(``app/services/model_identity``). A call with neither reads the deployment's document: in this build it is the
+only one, and an edition that keeps one per org answers its own default for an empty org.
+"""
+
+from __future__ import annotations
+
+import threading
+import weakref
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from app.ai_mode.resolver import AiModeResolver, ResolvedMode
+
+_lock = threading.Lock()
+# Keyed by identity: a configuration service need not be hashable. The resolver holds its service, so the entry
+# lives as long as the process keeps the resolver; one per service, a handful per process.
+_resolvers: dict[int, tuple[Any, AiModeResolver]] = {}
+# The configuration service the model funnel last checked a model with: what a model's wire reads the mode through.
+_process_config: weakref.ref[Any] | None = None
+# Whether each org's mode was Private when last resolved for a model call, for code that cannot await a read.
+_last_private: dict[str, bool] = {}
+
+
+class _ChangeFeedView:
+    """A configuration service as the resolver reads it. One without a change feed (a stand-in some processes and
+    tools build) reads as a feed not known to deliver: the resolver then keeps its cache short and never falls back
+    to cloud on a failed read, the conservative path."""
+
+    def __init__(self, config_service: Any) -> None:  # noqa: ANN401
+        self._config = config_service
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self._config, name)
+
+    def add_change_listener(self, listener: Any) -> None:  # noqa: ANN401
+        add = getattr(self._config, "add_change_listener", None)
+        if callable(add):
+            add(listener)
+
+    def change_feed_seen_at(self) -> float | None:
+        seen = getattr(self._config, "change_feed_seen_at", None)
+        return seen() if callable(seen) else None
+
+    async def publish_change_heartbeat(self) -> None:
+        publish = getattr(self._config, "publish_change_heartbeat", None)
+        if callable(publish):
+            await publish()
+
+
+def shared_resolver(config_service: Any) -> AiModeResolver:  # noqa: ANN401 - the process's ConfigurationService
+    """The resolver for ``config_service``; one per service, so its cache and last-known modes are shared."""
+    from app.ai_mode.caps import StoredCapsReader
+    from app.ai_mode.resolver import AiModeResolver
+
+    with _lock:
+        held = _resolvers.get(id(config_service))
+        if held is not None and held[0] is config_service:
+            return held[1]
+        resolver = AiModeResolver(_ChangeFeedView(config_service), caps=StoredCapsReader(config_service))
+        _resolvers[id(config_service)] = (config_service, resolver)
+        return resolver
+
+
+def remember_config_service(config_service: Any) -> None:  # noqa: ANN401
+    global _process_config  # noqa: PLW0603 - one configuration service per process
+    try:
+        _process_config = weakref.ref(config_service)
+    except TypeError:
+        _process_config = None
+
+
+def process_config_service() -> Any | None:  # noqa: ANN401
+    ref = _process_config
+    return ref() if ref is not None else None
+
+
+def note_mode(org_id: str, *, private: bool) -> None:
+    with _lock:
+        _last_private[org_id] = private
+
+
+def last_known_private(org_id: str) -> bool | None:
+    with _lock:
+        return _last_private.get(org_id)
+
+
+def call_org_id() -> str:
+    """The org the current model call is made for; empty when nothing names one."""
+    from app.core.org_context import bound_org_id
+    from app.services.model_identity.call_context import peek_call_context
+
+    org = bound_org_id()
+    if org:
+        return org
+    ctx = peek_call_context()
+    return ctx.principal.org_id if ctx is not None and ctx.principal.org_id else ""
+
+
+def call_conversation_id() -> str | None:
+    """The conversation the current model call belongs to, from the model call context; None outside one."""
+    from app.services.model_identity.call_context import peek_call_context
+
+    ctx = peek_call_context()
+    return ctx.conversation_id if ctx is not None and ctx.conversation_id else None
+
+
+def call_is_interactive() -> bool:
+    from app.services.model_identity.call_context import peek_call_context
+    from app.services.model_identity.workload import WorkloadClass
+
+    ctx = peek_call_context()
+    return ctx is not None and ctx.workload_class is WorkloadClass.INTERACTIVE
+
+
+async def resolve_for_call(config_service: Any, org_id: str | None = None) -> ResolvedMode:  # noqa: ANN401
+    """The mode for this call's org. Raises ``AiModeUnavailable`` when it cannot be decided."""
+    org = org_id if org_id is not None else call_org_id()
+    remember_config_service(config_service)
+    resolved = await shared_resolver(config_service).resolve(org)
+    note_mode(org, private=resolved.private)
+    return resolved
+
+
+def reset_for_tests() -> None:
+    global _process_config  # noqa: PLW0603
+    with _lock:
+        _resolvers.clear()
+        _last_private.clear()
+    _process_config = None

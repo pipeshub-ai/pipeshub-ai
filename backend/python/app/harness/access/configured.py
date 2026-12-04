@@ -335,6 +335,16 @@ class ConfiguredModelAccess:
             raise RouteNotConfigured(f"the configured model has no usable key ({exc.reason_code})") from None
         return secret.version, secret.material
 
+    async def _private_mode_allows(self, org_id: str, provider: str, entry: dict[str, object]) -> None:
+        """In a Private AI mode only a local model is served, on every resolve (a cached route included)."""
+        from app.ai_mode.funnel import require_local_in_private_mode
+        from app.utils.llm import ModelNotAllowedError
+
+        try:
+            await require_local_in_private_mode(self._config_service, "llm", provider, entry, org_id=org_id)
+        except ModelNotAllowedError as refused:
+            raise RouteNotConfigured("the organization's Private AI mode allows only models on its network") from refused
+
     def _cached(self, key: tuple[str, str], digest: str, version: str) -> ResolvedRoute | None:
         cached = self._cache.get(key)
         return cached[2] if cached is not None and cached[:2] == (digest, version) else None
@@ -350,6 +360,7 @@ class ConfiguredModelAccess:
         if entry is None:
             raise RouteNotConfigured("the pinned model is not configured")
         provider = str(entry.get("provider") or "")
+        await self._private_mode_allows(tenant, provider, entry)
         key = str(entry.get("modelKey") or "")
         models = models_of(entry)
         model_name = route.config_model or (models[0] if models else "")
@@ -422,6 +433,7 @@ class ConfiguredModelAccess:
         spec = ACCOUNT_PROVIDERS.get(provider)
         if spec is None:
             raise ProviderUnsupported("the gateway has no transport for this account's provider")
+        await self._private_mode_allows(tenant, provider, {"provider": provider, "configuration": {}})
         pricing_model = model_name
         if spec.anthropic_model is not None:
             named = spec.anthropic_model(model_name)

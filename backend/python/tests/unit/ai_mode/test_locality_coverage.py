@@ -1,0 +1,127 @@
+"""Every path that builds or calls a model in a Private mode refuses a cloud model: chat, an indexing role, page OCR
+with a multimodal model, embeddings at index and query time, the harness's run model and model gateway, the admin's
+health check, and a client built earlier and kept (where only the per-request hook stands)."""
+
+from __future__ import annotations
+
+import logging
+import secrets
+from typing import Any
+
+import httpx
+import pytest
+
+from app.ai_mode import cache_params, runtime
+from app.ai_mode.funnel import AI_MODE_PLACEMENT_REFUSED, ModelNotLocalError
+from app.ai_mode.guard import LocalityRefused
+from tests.support.ai_mode_world import ModeConfig
+
+CLOUD_MM = {"provider": "openAI", "modelKey": "cloud", "isDefault": True, "isMultimodal": True,
+            "configuration": {"model": "gpt-4o", "apiKey": "k"}}
+LOCAL = {"provider": "openAICompatible", "modelKey": "local", "locality": "local", "isMultimodal": True,
+         "configuration": {"model": "gemma", "endpoint": "http://llm.internal:8080/v1", "apiKey": "k"}}
+CLOUD_EMBEDDING = {"provider": "openAI", "configuration": {"model": "text-embedding-3-small", "apiKey": "k"}}
+
+
+@pytest.fixture(autouse=True)
+def _secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SECRET_KEY", secrets.token_urlsafe(48))
+    cache_params.reset_for_tests()
+
+
+def _world(**buckets: Any) -> ModeConfig:  # noqa: ANN401
+    config = ModeConfig("cpu", ai_models={"llm": [CLOUD_MM], **buckets})
+    runtime.remember_config_service(config)
+    return config
+
+
+def test_the_refusal_names_its_code() -> None:
+    assert ModelNotLocalError.code == AI_MODE_PLACEMENT_REFUSED
+
+
+async def test_chat_refuses_a_cloud_model() -> None:
+    from app.utils.llm import build_chat_model
+
+    config = _world()
+    with pytest.raises(ModelNotLocalError):
+        await build_chat_model(config, "openAI", CLOUD_MM, "gpt-4o")
+    assert await build_chat_model(config, "openAICompatible", LOCAL, "gemma") is not None
+
+
+async def test_an_indexing_role_refuses_a_cloud_default() -> None:
+    from app.utils.llm import get_llm_for_role
+
+    config = _world()
+    with pytest.raises(ModelNotLocalError):
+        await get_llm_for_role(config, "indexing")
+
+
+async def test_page_ocr_with_a_multimodal_model_refuses_a_cloud_model() -> None:
+    """``ocr_textless_pages`` hands textless pages to the VLM OCR strategy, which builds its model here."""
+    from app.modules.parsers.pdf.vlm_ocr_strategy import VLMOCRStrategy
+
+    config = _world()
+    strategy = VLMOCRStrategy(logging.getLogger("test"), config)  # type: ignore[arg-type]
+    with pytest.raises(ModelNotLocalError):
+        await strategy._create_llm_from_config(CLOUD_MM)
+    assert await strategy._create_llm_from_config(LOCAL) is not None
+
+
+async def test_embeddings_refuse_a_cloud_model_and_keep_the_built_in_one() -> None:
+    from app.utils.llm import build_embeddings, require_embeddings_placement
+
+    config = _world()
+    with pytest.raises(ModelNotLocalError):
+        await build_embeddings(config, CLOUD_EMBEDDING)
+    with pytest.raises(ModelNotLocalError):
+        await require_embeddings_placement(config, CLOUD_EMBEDDING)  # asked again before each use of a built client
+    await require_embeddings_placement(config, None)
+
+
+async def test_the_model_gateway_refuses_a_cloud_route() -> None:
+    from app.harness.access.configured import ConfiguredModelAccess
+    from harness_core.access.errors import RouteNotConfigured
+    from harness_core.access.types import PinnedRoute
+
+    config = _world()
+
+    async def transports(*_: object) -> object:
+        raise AssertionError("no transport may be built")
+
+    access = ConfiguredModelAccess(config, transports=transports)  # type: ignore[arg-type]
+    with pytest.raises(RouteNotConfigured, match="Private AI mode"):
+        await access.resolve("org-1", PinnedRoute("openai", "gpt-4o", config_key="cloud", config_model="gpt-4o"))
+
+
+async def test_a_health_check_of_a_cloud_model_is_refused_before_it_runs() -> None:
+    from app.api.routes import health
+
+    config = _world()  # held: the runtime keeps only a weak reference
+    for model_type, entry in (("llm", CLOUD_MM), ("embedding", CLOUD_EMBEDDING)):
+        response = await health._settings_refusal(model_type, entry)
+        assert response is not None and response.status_code == 400
+    assert config.reads
+
+async def test_a_kept_client_built_in_cloud_mode_sends_nothing_after_the_switch() -> None:
+    """A service that built its model before the switch (search's process-wide model) only meets the request hook."""
+    from app.services.llm_gateway.wire import find_http_clients
+    from app.utils.aimodels import get_embedding_model, get_generator_model
+
+    config = ModeConfig("cloud")
+    runtime.remember_config_service(config)
+    sent: list[httpx.Request] = []
+    models = [get_generator_model("openAI", CLOUD_MM), get_embedding_model("openAI", CLOUD_EMBEDDING)]
+    clients = [c for m in models for c in find_http_clients(m) if isinstance(c, httpx.AsyncClient)]
+    assert clients
+    originals = [c._transport for c in clients]
+    try:
+        for client in clients:
+            client._transport = httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(200, json={}))
+        config.set_mode("cpu")
+        for client in clients:
+            with pytest.raises(LocalityRefused):
+                await client.post("https://api.openai.com/v1/chat/completions", json={})
+        assert sent == []
+    finally:
+        for client, original in zip(clients, originals):
+            client._transport = original

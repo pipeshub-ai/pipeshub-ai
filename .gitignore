@@ -136,6 +136,7 @@ deployment/docker-compose/.env
 deployment/docker-compose/backups/
 deployment/docker-compose/.engines-src/
 deployment/docker-compose/pgbackrest.env
+deployment/docker-compose/local-ai/
 env/
 venv/
 ENV/

@@ -79,7 +79,8 @@ if [[ $EUID -ne 0 ]] && \
               SANDBOX_MODE SANDBOX_BROKER_WAIT_SECS DOCKER_HOST MONGO_URI \
               PIPESHUB_ENGINES HARNESS_ENGINE_RUNS PIPESHUB_APP_PINNED AGENT_HARNESS_WORKER_ENABLED \
               HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS PG_MONITOR_PASSWORD \
-              PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT; do
+              PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
+              LOCAL_LLM_THREADS; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -202,6 +203,7 @@ ENGINES_ENV_CHANGED=false
 ENGINES_BUILT=""
 ENGINES_PULLED=""
 CLI_VERSION=""
+CLI_AI_MODE=""
 
 # ── CLI argument parsing ──────────────────────────────────────────────────────
 usage() {
@@ -260,6 +262,12 @@ Options:
                        changes nothing. Exits 0 ready, 1 not ready, 2 when the app could not be
                        asked. --enable-engines, an install and --upgrade run it at the end while
                        engines are on
+      --ai-mode MODE   Hold the install to an AI mode: cpu, gpu_small or gpu_large (every model call stays on this
+                       network; an admin cannot pick a cloud model), or cloud (the admin's choice, the default).
+                       cpu also starts a local chat model (llama.cpp, profile local-ai) and downloads its weights
+                       (about 5.2 GB; set HF_TOKEN after accepting the Gemma terms on Hugging Face). Then add it in
+                       Workspace -> AI Models as an OpenAI-compatible model at http://local-llm:8080/v1, declared
+                       local. gpu_small and gpu_large expect your own GPU model server on this network
       --stop           Stop the running stack (data preserved)
       --uninstall      Stop and remove ALL data volumes (irreversible)
       --delete-postgres  With --uninstall: also delete the PostgreSQL data volume. Without it, --yes keeps that volume and an
@@ -327,6 +335,7 @@ while [[ $# -gt 0 ]]; do
         [[ "$CLAUDE_CODE_BINARY" == /* ]] || CLAUDE_CODE_BINARY="${INVOKED_DIR}/${CLAUDE_CODE_BINARY}"
       fi ;;
     --doctor)            FLAG_DOCTOR=true ;;
+    --ai-mode)           [[ $# -lt 2 ]] && die "--ai-mode requires a mode (cpu, gpu_small, gpu_large or cloud)"; CLI_AI_MODE="$2"; shift ;;
     --stop)              FLAG_STOP=true ;;
     --uninstall)         FLAG_UNINSTALL=true ;;
     --delete-postgres)   FLAG_DELETE_POSTGRES=true ;;
@@ -335,6 +344,11 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+case "$CLI_AI_MODE" in
+  ""|cpu|gpu_small|gpu_large|cloud) ;;
+  *) die "--ai-mode must be cpu, gpu_small, gpu_large or cloud, not '${CLI_AI_MODE}'" ;;
+esac
 
 if [[ -n "$OFFLINE_BUNDLE" ]]; then
   $FLAG_BUILD && die "--offline-bundle loads release images; it cannot be combined with --build."
@@ -735,12 +749,62 @@ opt_in_profiles() {
       echo "$o"
     fi
   done
+  # The bundled local model server runs while the install is held to cpu (--ai-mode cpu).
+  if [[ "$(ai_mode_floor)" == cpu ]]; then echo "local-ai"; fi
   [[ "${PG_METRICS_CHOICE:-}" == off ]] && return 0
   if [[ ",${have}," == *,postgres,* || ",${have}," == *,postgres-metrics,* \
      || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* \
      || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]]; then
     echo postgres-metrics
   fi
+}
+
+# The AI mode the install is held to (blank: none, the admin's choice): this run's --ai-mode, else the one saved in .env.
+# Read from the flag, not PIPESHUB_AI_MODE: the saved .env is loaded over the shell's variables.
+ai_mode_floor() {
+  case "$CLI_AI_MODE" in
+    "") _unquote "$(_saved_env_val PIPESHUB_AI_MODE)" ;;
+    cloud) ;;
+    *) printf '%s' "$CLI_AI_MODE" ;;
+  esac
+}
+
+# Write the AI mode's settings to .env (--ai-mode). cpu also gets the bundled model server: its key (only the app and
+# the server hold it), its size, and its weights, which are downloaded and checked against their pinned checksum.
+apply_ai_mode() {
+  [[ -n "$CLI_AI_MODE" ]] || return 0
+  PIPESHUB_AI_MODE="$(ai_mode_floor)"
+  export PIPESHUB_AI_MODE
+  persist_env_var PIPESHUB_AI_MODE "$PIPESHUB_AI_MODE"
+  if [[ "$CLI_AI_MODE" == cloud ]]; then
+    persist_env_var PIPESHUB_LOCAL_LLM_URL ""
+    success "AI mode: cloud (the admin chooses the models)"
+    return 0
+  fi
+  persist_env_var PIPESHUB_PRIVATE_AI_MODES true
+  if [[ "$CLI_AI_MODE" != cpu ]]; then
+    persist_env_var PIPESHUB_LOCAL_LLM_URL ""
+    success "AI mode: ${CLI_AI_MODE}. Add your GPU model server in Workspace -> AI Models, declared local."
+    return 0
+  fi
+  local key threads cpus
+  key="$(_unquote "$(_saved_env_val LOCAL_LLM_API_KEY)")"
+  [[ -n "$key" ]] || key="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)"
+  threads=$(( cpus > 16 ? 16 : cpus ))
+  persist_env_var LOCAL_LLM_API_KEY "$key"
+  persist_env_var PIPESHUB_LOCAL_LLM_URL "http://local-llm:8080/v1"
+  persist_env_var LOCAL_LLM_MODEL_FILE "gemma-4-E4B_q4_0-it.gguf"
+  persist_env_var LOCAL_LLM_SLOTS "${LOCAL_LLM_SLOTS:-2}"
+  persist_env_var LOCAL_LLM_CTX "${LOCAL_LLM_CTX:-16384}"
+  persist_env_var LOCAL_LLM_THREADS "${LOCAL_LLM_THREADS:-$threads}"
+  if $FLAG_PRINT_ENV_ONLY; then
+    info "Download the local model before starting: ${SCRIPT_DIR}/scripts/local-ai-model.sh"
+  else
+    "${SCRIPT_DIR}/scripts/local-ai-model.sh" "$(_unquote "$(_saved_env_val LOCAL_LLM_MODELS_DIR)")" \
+      || die "The local model could not be downloaded or checked; see above. Run the install again when it can be."
+  fi
+  success "AI mode: cpu, with a local chat model at http://local-llm:8080/v1 (add it in Workspace -> AI Models, declared local)"
 }
 
 # Derive the COMPOSE_PROFILES that the *currently configured* services require,
@@ -3973,6 +4037,7 @@ fi
 # this, reusing an .env written by an older installer (or hand-edited) can start
 # the app while leaving its graph DB / broker container down, so the health
 # check can never pass. Derive the correct set, fix it in memory, and persist it.
+apply_ai_mode
 _EXPECTED_PROFILES="$(derive_compose_profiles)"
 if [[ "${COMPOSE_PROFILES:-}" != "$_EXPECTED_PROFILES" ]]; then
   warn "COMPOSE_PROFILES in .env ('${COMPOSE_PROFILES:-}') does not match the configured services"

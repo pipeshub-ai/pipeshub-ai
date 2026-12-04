@@ -1,16 +1,28 @@
-"""What the deployment's local model endpoints can serve, as far as the mode resolver needs to know.
+"""What the deployment's local model endpoints can serve, as far as the mode resolver and the budgets need to know.
 
-The probes that fill it in are not built yet; until they are, every answer is "unknown", which clamps nothing.
+A probe (``app/ai_mode/probe.py``) reads each local chat endpoint's server kind, context per slot and slot count and
+stores them under ``/services/aiEndpointCaps``, keyed by the endpoint's address without credentials. Python owns the
+key; ``/services/aiModels`` is never written from here. Nothing probed means "unknown", which clamps nothing.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, Protocol
+import time
+from dataclasses import asdict, dataclass
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from app.ai_mode.contract import AiMode
 
 CardState = Literal["unknown", "available", "blocked"]
+ServerKind = Literal["llama_cpp", "vllm", "openai_compatible"]
+
+ENDPOINT_CAPS_KEY: Final = "/services/aiEndpointCaps"
+CAPS_MAX_AGE_S: Final = 30.0
+# Smallest context per slot each Private mode needs: its starting prompt and answer budgets, with room to spare.
+MODE_MIN_SLOT_CONTEXT: Final[dict[str, int]] = {"cpu": 0, "gpu_small": 16_384, "gpu_large": 32_768}
+_PRIVATE_ORDER: Final = ("cpu", "gpu_small", "gpu_large")
 
 
 class EndpointCapsReader(Protocol):
@@ -30,3 +42,129 @@ class NullCapsReader:
 
     async def card_availability(self) -> dict[AiMode, CardState]:
         return {"cloud": "unknown", "cpu": "unknown", "gpu_small": "unknown", "gpu_large": "unknown"}
+
+
+@dataclass(frozen=True)
+class EndpointCaps:
+    server_kind: ServerKind
+    # Context of one slot (llama.cpp splits -c across its slots), or the model's context on other servers.
+    n_ctx_per_slot: int | None
+    # Concurrent sequences the server keeps a cache for; None when the server does not say.
+    total_slots: int | None
+    model: str | None
+    build: str | None
+    probed_at: float
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_json(cls, raw: object) -> EndpointCaps | None:
+        if not isinstance(raw, dict):
+            return None
+        data = cast("dict[str, Any]", raw)
+        kind = data.get("server_kind")
+        if kind not in ("llama_cpp", "vllm", "openai_compatible"):
+            return None
+        probed_at = data.get("probed_at")
+        return cls(
+            server_kind=kind,
+            n_ctx_per_slot=_positive_int(data.get("n_ctx_per_slot")),
+            total_slots=_positive_int(data.get("total_slots")),
+            model=data.get("model") if isinstance(data.get("model"), str) else None,
+            build=data.get("build") if isinstance(data.get("build"), str) else None,
+            probed_at=float(probed_at) if isinstance(probed_at, (int, float)) else 0.0,
+        )
+
+    def age_s(self, now: float | None = None) -> float:
+        return (time.time() if now is None else now) - self.probed_at
+
+    def serves(self, mode: str) -> bool:
+        need = MODE_MIN_SLOT_CONTEXT.get(mode)
+        return need is not None and (self.n_ctx_per_slot or 0) >= need
+
+
+def _positive_int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def endpoint_key(url: str) -> str:
+    """The endpoint as stored and leased: scheme, host, port and path, lower-cased host, without credentials, query,
+    a trailing slash or a trailing ``/v1``, so ``http://llm:8080/v1`` and ``http://LLM:8080/`` are one endpoint."""
+    parts = urlsplit(url if "://" in url else f"http://{url}")
+    host = (parts.hostname or "").lower()
+    if ":" in host:
+        host = f"[{host}]"
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    path = parts.path.rstrip("/")
+    if path.endswith("/v1"):
+        path = path[: -len("/v1")]
+    netloc = f"{host}:{port}" if port is not None else host
+    return f"{parts.scheme.lower()}://{netloc}{path}"
+
+
+class CapsStore:
+    """Reads and writes ``/services/aiEndpointCaps``. Writes are read-modify-write without compare-and-set: two
+    probes finishing together can drop one result, which the next probe restores."""
+
+    def __init__(self, config_service: Any) -> None:  # noqa: ANN401 - the process's ConfigurationService
+        self._config = config_service
+
+    async def all(self) -> dict[str, EndpointCaps]:
+        raw = await self._config.get_config(ENDPOINT_CAPS_KEY, use_cache=True, max_age_seconds=CAPS_MAX_AGE_S)
+        endpoints = raw.get("endpoints") if isinstance(raw, dict) else None
+        if not isinstance(endpoints, dict):
+            return {}
+        found: dict[str, EndpointCaps] = {}
+        for key, value in cast("dict[str, object]", endpoints).items():
+            caps = EndpointCaps.from_json(value)
+            if caps is not None:
+                found[key] = caps
+        return found
+
+    async def get(self, url: str) -> EndpointCaps | None:
+        return (await self.all()).get(endpoint_key(url))
+
+    async def put(self, url: str, caps: EndpointCaps) -> bool:
+        current = await self._config.get_config(ENDPOINT_CAPS_KEY, use_cache=False, raise_on_error=True)
+        document = dict(current) if isinstance(current, dict) else {}
+        endpoints = dict(document.get("endpoints") or {}) if isinstance(document.get("endpoints"), dict) else {}
+        endpoints[endpoint_key(url)] = caps.to_json()
+        document["endpoints"] = endpoints
+        document["version"] = 1
+        return bool(await self._config.set_config(ENDPOINT_CAPS_KEY, document))
+
+
+class StoredCapsReader:
+    """``EndpointCapsReader`` over the probed endpoints: the most demanding Private mode any of them can serve."""
+
+    def __init__(self, config_service: Any) -> None:  # noqa: ANN401 - the process's ConfigurationService
+        self._store = CapsStore(config_service)
+
+    async def _caps(self) -> list[EndpointCaps]:
+        try:
+            return [caps for caps in (await self._store.all()).values() if caps.n_ctx_per_slot is not None]
+        except Exception:
+            # Unknown capacity clamps nothing; the mode's own locality still holds.
+            return []
+
+    async def max_private_mode(self) -> AiMode | None:
+        known = await self._caps()
+        if not known:
+            return None
+        best: str = "cpu"
+        for mode in _PRIVATE_ORDER:
+            if any(caps.serves(mode) for caps in known):
+                best = mode
+        return cast("AiMode", best)
+
+    async def card_availability(self) -> dict[AiMode, CardState]:
+        known = await self._caps()
+        states: dict[AiMode, CardState] = {"cloud": "unknown"}
+        for mode in _PRIVATE_ORDER:
+            state: CardState = "unknown" if not known else ("available" if any(c.serves(mode) for c in known) else "blocked")
+            states[cast("AiMode", mode)] = state
+        return states

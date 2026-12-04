@@ -2471,6 +2471,54 @@ echo "== The Qdrant walk runs after image verification and before anything start
     || fail "the walk runs before MongoDB's fixes in each launch path (walks $walks, mongo $mongos)"
 )
 
+# --ai-mode cpu: the install is held to cpu, starts the bundled local model server (profile local-ai) with a key of
+# its own, and the server's command keeps the flags that keep conversations' cached prompts apart. Another --ai-mode
+# run keeps the key; cloud takes the floor off and the server's profile with it.
+(
+  work="$TMP_ROOT/ai-mode"; mkdir -p "$work/scripts"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\necho "model script ran $1" >> "$(dirname "$0")/../model.log"\n' >"$work/scripts/local-ai-model.sh"
+  chmod +x "$work/scripts/local-ai-model.sh"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"
+  (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
+    && pass "--ai-mode cpu exits 0" || fail "--ai-mode cpu exits 0"
+  env_text="$(cat "$work/.env")"
+  check "--ai-mode cpu holds the install to cpu" "$env_text" "PIPESHUB_AI_MODE=cpu"
+  check "--ai-mode cpu turns Private modes on" "$env_text" "PIPESHUB_PRIVATE_AI_MODES=true"
+  check "--ai-mode cpu points the app at the bundled server" "$env_text" "PIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1"
+  check "--ai-mode cpu starts the local-ai profile" ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | tail -1 | cut -d= -f2-)," ",local-ai,"
+  key="$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | tail -1 | cut -d= -f2-)"
+  [[ ${#key} -ge 32 ]] && pass "--ai-mode cpu writes a server key" || fail "--ai-mode cpu writes a server key"
+  [[ ! -f "$work/model.log" ]] && pass "--print-env-only downloads no model" || fail "--print-env-only downloads no model"
+  (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1)
+  check_exact "a second run keeps the server key" "$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | tail -1 | cut -d= -f2-)" "$key"
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    cmd="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml config --format json 2>/dev/null \
+      | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["local-llm"]; print(" ".join(s["command"]), "|", s.get("ports"), "|", s["image"])')"
+    for flag in "--no-kv-unified" "--cache-reuse 0" "--cache-ram 0" "--no-cache-idle-slots" "--no-slots" \
+                "--api-key-file /run/secrets/local_llm_api_key" "-lm none" "-np 2"; do
+      check "the local model server runs with $flag" "$cmd" "$flag"
+    done
+    for flag in "--slot-save-path" "--props" " -lv" "--swa-full" "--cache-type-k"; do
+      [[ "$cmd" != *"$flag"* ]] && pass "the local model server runs without $flag" \
+        || fail "the local model server runs without $flag"
+    done
+    check "the local model server publishes no port" "$cmd" "| None |"
+    check "the local model server's image is pinned by digest" "$cmd" "llama.cpp@sha256:"
+  else
+    pass "the local model server's flags (skipped: no docker compose here)"
+  fi
+  (cd "$work" && bash ./install.sh --ai-mode cloud --yes --print-env-only >/dev/null 2>&1)
+  check "--ai-mode cloud takes the floor off" "$(cat "$work/.env")" "PIPESHUB_AI_MODE="
+  [[ "$(grep '^PIPESHUB_AI_MODE=' "$work/.env" | tail -1)" == "PIPESHUB_AI_MODE=" ]] \
+    && pass "--ai-mode cloud leaves no floor" || fail "--ai-mode cloud leaves no floor"
+  [[ ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | tail -1 | cut -d= -f2-)," != *",local-ai,"* ]] \
+    && pass "--ai-mode cloud stops the local-ai profile" || fail "--ai-mode cloud stops the local-ai profile"
+  out="$(cd "$work" && bash ./install.sh --ai-mode turbo --yes --print-env-only 2>&1)"
+  check "an unknown --ai-mode is refused" "$out" "--ai-mode must be cpu, gpu_small, gpu_large or cloud"
+)
+
 PASS="$(wc -l <"$PASS_FILE" | tr -d ' ')"
 FAIL="$(wc -l <"$FAIL_FILE" | tr -d ' ')"
 printf "Results: %s passed, %s failed\n" "$PASS" "$FAIL"

@@ -173,6 +173,8 @@ class PinnedRunPolicy:
     async def _build(
         self, run: RunContext, services: RunServices, model_key: str | None, provider: str, model: str
     ) -> ResolvedModel:
+        from app.ai_mode.funnel import require_local_in_private_mode
+        from app.ai_mode.guard import refuse_unguarded
         from app.harness.assembly.context import ModelChoice
         from app.harness.credentials.sources import configured_llm_entries
         from app.utils.aimodels import get_generator_model_async
@@ -189,7 +191,11 @@ class PinnedRunPolicy:
             self._log.warning("run_policy.model_refused", reasonCode=MODEL_NO_LONGER_CONFIGURED_CODE, provider=provider)
             raise RunRefused(MODEL_NO_LONGER_CONFIGURED_CODE, MODEL_NO_LONGER_CONFIGURED)
         try:
+            await require_local_in_private_mode(
+                services.config_service(), "llm", str(entry.get("provider")), entry, org_id=run.org_id
+            )
             llm = await get_generator_model_async(str(entry.get("provider")), entry, model, run.model.reasoning_effort)
+            await refuse_unguarded(services.config_service(), llm, org_id=run.org_id)
         except Exception as exc:
             raise model_refusal(exc) from exc
         choice = ModelChoice(

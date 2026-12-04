@@ -87,8 +87,11 @@ async def _bind_health_check_identity(request: Request) -> AsyncIterator[None]:
     container = getattr(request.app, "container", None)
     config_service = container.config_service() if container is not None else None
     # Imported here: edition_services pulls in connector and graph code.
+    from app.ai_mode.runtime import remember_config_service
     from app.edition_services import bind_request_org_root
 
+    if config_service is not None:
+        remember_config_service(config_service)
     await bind_request_org_root(config_service)
     async with call_scope(
         principal_from_request_user(user if isinstance(user, dict) else None),
@@ -823,10 +826,58 @@ def _endpoint_path_refusal(config: dict) -> JSONResponse | None:
 async def _settings_refusal(model_type: str, config: dict) -> JSONResponse | None:
     """A 400 for settings that need no provider call to reject, else None."""
     return (
-        _endpoint_path_refusal(config)
+        await _private_mode_refusal(model_type, config)
+        or _endpoint_path_refusal(config)
         or await _endpoint_refusal(config)
         or _missing_credential_refusal(model_type, config)
     )
+
+
+async def _private_mode_refusal(model_type: str, config: dict) -> JSONResponse | None:
+    """A 400 when the org runs a Private AI mode and the model is not local: its check would send a probe out."""
+    from app.ai_mode.funnel import require_local_in_private_mode
+    from app.ai_mode.runtime import process_config_service
+    from app.exceptions.indexing_exceptions import AISettingsUnavailableError
+    from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError, ModelNotAllowedError
+
+    config_service = process_config_service()
+    if config_service is None or not isinstance(config, dict):
+        return None
+    try:
+        await require_local_in_private_mode(
+            config_service, model_type, str(config.get("provider") or ""), config, what="model"
+        )
+    except ModelNotAllowedError as refused:
+        return _ai_mode_refusal(400, str(refused), "AI_MODE_MODEL_NOT_LOCAL")
+    except (LLMUnavailableError, LLMNotConfiguredError, AISettingsUnavailableError):
+        return _ai_mode_refusal(
+            503, "This workspace's AI mode could not be read just now, so nothing was sent to the model. Try again.",
+            "AI_MODE_UNREADABLE",
+        )
+    return None
+
+
+def _ai_mode_refusal(status: int, message: str, code: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status,
+        content={"status": "not healthy", "error": message, "code": code, "timestamp": get_epoch_timestamp_in_ms()},
+    )
+
+
+async def _probe_local_endpoint(config: dict, logger: Logger) -> None:
+    """After a healthy check of a local chat model: read what its server can serve (``app/ai_mode/probe.py``).
+    Best effort: the health check's answer does not depend on it."""
+    from app.ai_mode.probe import PROBE_TIMEOUT_S, probe_and_store
+    from app.ai_mode.runtime import process_config_service
+    from app.utils.error_class import log_failure
+
+    config_service = process_config_service()
+    if config_service is None:
+        return
+    try:
+        await asyncio.wait_for(probe_and_store(config_service, config), PROBE_TIMEOUT_S * 3)
+    except Exception as exc:
+        log_failure(logger, "ai_mode.endpoint_probe_failed", exc, include_error_text=False)
 
 
 def _missing_credential_refusal(model_type: str, config: dict) -> JSONResponse | None:
@@ -1051,6 +1102,7 @@ async def llm_health_check(request: Request, llm_configs: list[dict] = Body(...)
         response = await _settings_refusal("llm", llm_config) or await perform_llm_health_check(llm_config, logger)
         if response.status_code != 200:
             return response
+        await _probe_local_endpoint(llm_config, logger)
 
     return JSONResponse(
         status_code=200,
@@ -2635,7 +2687,10 @@ async def _check_embedding(request: Request, model_config: dict, logger: Logger)
 
 
 async def _check_llm(_request: Request, model_config: dict, logger: Logger) -> JSONResponse:
-    return await perform_llm_health_check(model_config, logger)
+    response = await perform_llm_health_check(model_config, logger)
+    if getattr(response, "status_code", None) == 200:
+        await _probe_local_endpoint(model_config, logger)
+    return response
 
 
 async def _check_image(_request: Request, model_config: dict, logger: Logger) -> JSONResponse:

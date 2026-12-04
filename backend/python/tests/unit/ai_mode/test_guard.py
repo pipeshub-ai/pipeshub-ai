@@ -1,0 +1,220 @@
+"""Locality on every request: a client built before a switch to a Private mode, a proxied route, a local name that
+resolves to a public address and a client no hook can see all send nothing."""
+
+from __future__ import annotations
+
+import secrets
+import socket
+from typing import Any
+
+import httpcore
+import httpx
+import pytest
+
+from app.ai_mode import cache_params, guard, runtime
+from app.ai_mode.guard import (
+    EndpointNotPrivate,
+    LocalityRefused,
+    _PrivateOnlyAsyncBackend,
+    guard_http_client,
+    install_ai_mode_guards,
+    refuse_unguarded,
+)
+from app.utils.llm import ModelNotAllowedError
+from tests.support.ai_mode_world import ModeConfig
+
+CLOUD = {"provider": "openAI", "configuration": {"model": "gpt-4o-mini", "apiKey": "k"}}
+LOCAL = {"provider": "openAICompatible", "locality": "local",
+         "configuration": {"endpoint": "http://llm.internal:8080/v1", "model": "gemma"}}
+
+
+@pytest.fixture(autouse=True)
+def _secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SECRET_KEY", secrets.token_urlsafe(48))
+    cache_params.reset_for_tests()
+
+
+class Sink:
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+
+async def test_a_cached_cloud_client_is_refused_after_the_switch_and_sends_nothing() -> None:
+    """The client was built (and used) in cloud mode, as a long-lived service keeps it; then the org goes cpu."""
+    from app.services.llm_gateway.wire import find_http_clients
+    from app.utils.aimodels import get_generator_model
+
+    config = ModeConfig("cloud")
+    runtime.remember_config_service(config)
+    llm = get_generator_model("openAI", CLOUD)
+    clients = [c for c in find_http_clients(llm) if isinstance(c, httpx.AsyncClient)]
+    assert clients
+    sink = Sink()
+    client = clients[0]
+    client._transport = httpx.MockTransport(sink)
+    await client.post("https://api.openai.com/v1/chat/completions", json={"messages": []})
+    assert len(sink.requests) == 1
+    config.set_mode("cpu")
+    with pytest.raises(LocalityRefused):
+        await client.post("https://api.openai.com/v1/chat/completions", json={"messages": []})
+    assert len(sink.requests) == 1
+
+
+async def test_a_proxied_route_to_a_local_model_is_refused_in_a_private_mode() -> None:
+    config = ModeConfig("cpu")  # held: the runtime keeps only a weak reference
+    runtime.remember_config_service(config)
+    sink = Sink()
+    client = httpx.AsyncClient(transport=httpx.MockTransport(sink), mounts={"http://": httpx.MockTransport(sink)})
+    guard_http_client(client, "llm", "openAICompatible", LOCAL)
+    with pytest.raises(LocalityRefused, match="proxy"):
+        await client.post("http://llm.internal:8080/v1/chat/completions", json={})
+    assert sink.requests == []
+
+
+async def test_a_local_model_is_allowed_and_a_private_mode_without_the_secret_refuses_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = ModeConfig("cpu")
+    runtime.remember_config_service(config)
+    sink = Sink()
+    client = httpx.AsyncClient(transport=httpx.MockTransport(sink))
+    guard_http_client(client, "llm", "openAICompatible", LOCAL)
+    await client.get("http://llm.internal:8080/v1/models")
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    with pytest.raises(LocalityRefused, match="SECRET_KEY"):
+        await client.get("http://llm.internal:8080/v1/models")
+    assert len(sink.requests) == 1
+
+
+async def test_with_no_configuration_service_the_deployment_floor_decides(monkeypatch: pytest.MonkeyPatch) -> None:
+    sink = Sink()
+    client = httpx.AsyncClient(transport=httpx.MockTransport(sink))
+    guard_http_client(client, "llm", "openAI", CLOUD)
+    await client.get("https://api.openai.com/v1/models")
+    monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+    with pytest.raises(LocalityRefused):
+        await client.get("https://api.openai.com/v1/models")
+    assert len(sink.requests) == 1
+
+
+def test_a_blocking_client_follows_the_mode_last_resolved_for_the_org() -> None:
+    sink = Sink()
+    client = httpx.Client(transport=httpx.MockTransport(sink))
+    guard_http_client(client, "llm", "openAI", CLOUD)
+    client.get("https://api.openai.com/v1/models")
+    runtime.note_mode("", private=True)
+    with pytest.raises(LocalityRefused):
+        client.get("https://api.openai.com/v1/models")
+    assert len(sink.requests) == 1
+
+
+class Dialled(httpcore.AsyncNetworkBackend):
+    def __init__(self) -> None:
+        self.hosts: list[str] = []
+
+    async def connect_tcp(self, host: str, port: int, **_: Any) -> Any:  # noqa: ANN401
+        self.hosts.append(host)
+        return object()
+
+    async def connect_unix_socket(self, path: str, **_: Any) -> Any:  # noqa: ANN401
+        raise AssertionError
+
+    async def sleep(self, seconds: float) -> None:
+        return None
+
+
+def _resolves_to(monkeypatch: pytest.MonkeyPatch, *addresses: str) -> None:
+    async def getaddrinfo(host: str, port: int, **_: Any) -> list[Any]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in addresses]
+
+    monkeypatch.setattr(guard.anyio, "getaddrinfo", getaddrinfo)
+
+
+@pytest.mark.parametrize("answers", [("8.8.8.8",), ("10.0.0.5", "8.8.8.8"), ("169.254.169.254",)])
+async def test_a_local_name_that_resolves_outside_the_network_is_never_dialled(
+    answers: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _resolves_to(monkeypatch, *answers)
+    inner = Dialled()
+    with pytest.raises(EndpointNotPrivate):
+        await _PrivateOnlyAsyncBackend(inner).connect_tcp("gpu.internal", 8080)
+    assert inner.hosts == []
+
+
+async def test_a_local_name_on_a_private_address_is_dialled_by_that_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    _resolves_to(monkeypatch, "10.0.0.5")
+    inner = Dialled()
+    await _PrivateOnlyAsyncBackend(inner).connect_tcp("gpu.internal", 8080)
+    assert inner.hosts == ["10.0.0.5"]
+
+
+def test_a_local_model_client_gets_the_dial_guard_and_a_cloud_one_does_not() -> None:
+    local = httpx.AsyncClient()
+    cloud = httpx.AsyncClient()
+    assert guard_http_client(local, "llm", "openAICompatible", LOCAL)
+    guard_http_client(cloud, "llm", "openAI", CLOUD)
+    assert isinstance(local._transport._pool._network_backend, _PrivateOnlyAsyncBackend)
+    assert not isinstance(cloud._transport._pool._network_backend, _PrivateOnlyAsyncBackend)
+    assert guard.GUARD_MARKER in vars(local) and guard.GUARD_MARKER in vars(cloud)
+
+
+async def test_a_model_no_hook_can_see_is_refused_in_a_private_mode() -> None:
+    class Opaque:
+        pass
+
+    model = install_ai_mode_guards(Opaque(), "llm", "bedrock", {"provider": "bedrock", "configuration": {}})
+    await refuse_unguarded(ModeConfig("cloud"), model)
+    with pytest.raises(ModelNotAllowedError):
+        await refuse_unguarded(ModeConfig("cpu"), model)
+
+
+def test_a_botocore_client_is_refused_while_the_org_is_private() -> None:
+    guard._boto_refusal()
+    runtime.note_mode("", private=True)
+    with pytest.raises(LocalityRefused):
+        guard._boto_refusal()
+
+
+async def test_the_embedding_server_client_is_guarded() -> None:
+    from app.utils.embedding_server_client import EmbeddingServerEmbeddings
+
+    embeddings = EmbeddingServerEmbeddings()
+    for client in (embeddings._http, embeddings._http_async):
+        assert vars(client)[guard.GUARD_MARKER] is True  # the built-in server at a private address is local
+    config = ModeConfig("cpu")
+    runtime.remember_config_service(config)
+    sink = Sink()
+    embeddings._http_async._transport = httpx.MockTransport(sink)
+    await embeddings._http_async.get("http://localhost:8002/health")
+    assert len(sink.requests) == 1
+
+
+async def test_a_health_check_of_a_cloud_model_in_a_private_mode_is_refused() -> None:
+    from app.api.routes import health
+
+    private, cloud = ModeConfig("cpu"), ModeConfig("cloud")
+    runtime.remember_config_service(private)
+    response = await health._private_mode_refusal("llm", CLOUD)
+    assert response is not None and response.status_code == 400
+    assert await health._private_mode_refusal("llm", LOCAL) is None
+    runtime.remember_config_service(cloud)
+    assert await health._private_mode_refusal("llm", CLOUD) is None
+
+
+async def test_requests_to_the_bundled_server_carry_its_key_and_others_never_do(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PIPESHUB_LOCAL_LLM_URL", "http://local-llm:8080/v1")
+    monkeypatch.setenv("PIPESHUB_LOCAL_LLM_API_KEY", "bundled-key")
+    sink = Sink()
+    bundled = dict(LOCAL, configuration={"endpoint": "http://local-llm:8080/v1", "model": "m", "apiKey": "x"})
+    client = httpx.AsyncClient(transport=httpx.MockTransport(sink))
+    guard_http_client(client, "llm", "openAICompatible", bundled)
+    await client.post("http://local-llm:8080/v1/chat/completions", json={}, headers={"Authorization": "Bearer x"})
+    other = httpx.AsyncClient(transport=httpx.MockTransport(sink))
+    guard_http_client(other, "llm", "openAICompatible", LOCAL)
+    await other.post("http://llm.internal:8080/v1/chat/completions", json={})
+    assert sink.requests[0].headers["authorization"] == "Bearer bundled-key"
+    assert "authorization" not in sink.requests[1].headers

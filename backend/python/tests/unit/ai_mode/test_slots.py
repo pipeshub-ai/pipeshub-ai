@@ -1,0 +1,128 @@
+"""Slot leases: never more calls in flight than slots, a conversation back on its slot, chat before background work,
+and a dead holder's slot taken back."""
+
+from __future__ import annotations
+
+import asyncio
+import random
+
+import pytest
+
+from app.ai_mode.slots import SlotLease
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def test_a_conversation_gets_its_slot_back_and_others_take_the_longest_free() -> None:
+    clock = Clock()
+    lease = SlotLease(2, ttl_s=60, clock=clock)
+    x = await lease.acquire("x", interactive=True, timeout_s=1)
+    clock.now = 1
+    lease.release(x)
+    y = await lease.acquire("y", interactive=True, timeout_s=1)
+    assert y.slot != x.slot  # the slot free longest is the one x never used
+    clock.now = 2
+    lease.release(y)
+    again = await lease.acquire("x", interactive=True, timeout_s=1)
+    assert again.slot == x.slot
+    assert not again.fresh
+    assert y.fresh and x.fresh
+
+
+async def test_affinity_beats_the_slot_free_longest() -> None:
+    clock = Clock()
+    lease = SlotLease(2, ttl_s=60, clock=clock)
+    x = await lease.acquire("x", interactive=True, timeout_s=1)
+    y = await lease.acquire("y", interactive=True, timeout_s=1)
+    clock.now = 1
+    lease.release(y)
+    clock.now = 2
+    lease.release(x)
+    # y's slot has been free longer, but x's history is in its own slot.
+    assert (await lease.acquire("x", interactive=True, timeout_s=1)).slot == x.slot
+
+
+async def test_a_slot_another_conversation_used_is_fresh() -> None:
+    lease = SlotLease(1, ttl_s=60)
+    lease.release(await lease.acquire("x", interactive=True, timeout_s=1))
+    y = await lease.acquire("y", interactive=True, timeout_s=1)
+    assert y.fresh
+
+
+async def test_never_more_holders_than_slots_and_chat_goes_first() -> None:
+    lease = SlotLease(1, ttl_s=60)
+    held = await lease.acquire("a", interactive=True, timeout_s=1)
+    order: list[str] = []
+
+    async def take(name: str, interactive: bool) -> None:
+        got = await lease.acquire(name, interactive=interactive, timeout_s=5)
+        order.append(name)
+        assert lease.held() == 1
+        lease.release(got)
+
+    background = asyncio.create_task(take("indexing", False))
+    await asyncio.sleep(0)
+    chat = asyncio.create_task(take("chat", True))
+    await asyncio.sleep(0)
+    lease.release(held)
+    await asyncio.gather(background, chat)
+    assert order == ["chat", "indexing"]
+
+
+async def test_a_waiter_that_runs_out_of_time_leaves_the_queue() -> None:
+    lease = SlotLease(1, ttl_s=60)
+    held = await lease.acquire("a", interactive=True, timeout_s=1)
+    with pytest.raises(TimeoutError):
+        await lease.acquire("b", interactive=True, timeout_s=0.01)
+    lease.release(held)
+    assert (await lease.acquire("c", interactive=True, timeout_s=0.1)).slot == 0
+
+
+async def test_a_lease_held_past_its_ttl_is_taken_back_and_its_late_release_does_nothing() -> None:
+    lease = SlotLease(1, ttl_s=0.05)
+    dead = await lease.acquire("a", interactive=True, timeout_s=1)
+    taken = await lease.acquire("b", interactive=True, timeout_s=1)
+    assert taken.slot == dead.slot
+    lease.release(dead)
+    assert lease.held() == 1
+    lease.release(taken)
+    assert lease.held() == 0
+
+
+async def test_try_take_never_jumps_a_waiting_call_nor_takes_a_used_slot() -> None:
+    lease = SlotLease(1, ttl_s=60)
+    held = await lease.acquire("a", interactive=True, timeout_s=1)
+    waiter = asyncio.create_task(lease.acquire("b", interactive=True, timeout_s=1))
+    await asyncio.sleep(0)
+    assert lease.try_take(0) is None
+    lease.release(held)
+    lease.release(await waiter)
+    assert lease.try_take(0) is None  # a conversation used it: a warm-up would replace its history
+    assert lease.try_take(0, unused_only=False) is not None
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+async def test_many_conversations_on_few_slots_with_crashes_never_oversubscribe(seed: int) -> None:
+    """M conversations on N slots (M much larger than N), some holders dying without a release."""
+    rng = random.Random(seed)
+    slots = 3
+    lease = SlotLease(slots, ttl_s=0.05)
+    peak = 0
+
+    async def turn(conversation: str) -> None:
+        nonlocal peak
+        got = await lease.acquire(conversation, interactive=rng.random() < 0.7, timeout_s=5)
+        peak = max(peak, lease.held())
+        await asyncio.sleep(rng.random() * 0.01)
+        if rng.random() < 0.1:
+            return  # the holder crashed: no release
+        lease.release(got)
+
+    await asyncio.gather(*(turn(f"c{rng.randrange(40)}") for _ in range(200)))
+    assert peak <= slots

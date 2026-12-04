@@ -1,0 +1,331 @@
+"""Locality on every request: in a Private mode a model request leaves only for a local model at a private address.
+
+The build-time check (``app/ai_mode/funnel.py``) refuses early with a clear reason; this module is what holds when a
+client outlives a mode change (a model cached by a long-lived service) or was built on a path that skipped the
+funnel. Every model client PipesHub builds gets, through ``install_ai_mode_guards`` (called where every chat and
+embeddings model is decorated, ``app/utils/aimodels.py``), and the embedding-server, rerank and OCR clients through
+``guard_http_client``:
+
+- **a request hook**, first in the client's hooks, that resolves the org's mode for that request and, in a Private
+  mode, refuses a request to a model that is not local, a request routed through a proxy, and every Private request
+  when the deployment has no secret for the conversation salt. Nothing is sent; the request never reaches the wire
+  hooks that count sends;
+- **for a local model, a dial guard** that resolves the name when a connection opens and refuses it unless every
+  address is on this machine or a private network. A name that looks local but resolves to a public address never
+  gets a connection, in any mode;
+- **for a botocore client**, a ``before-send`` refusal while the org's last resolved mode was Private (botocore
+  cannot await a read). Such clients only ever serve cloud models.
+
+A model that has no client to hook is recorded; the funnel refuses it in a Private mode (``refuse_unguarded``).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+import socket
+import weakref
+from collections.abc import Mapping
+from typing import Any, Final
+
+import anyio
+import httpcore
+import httpx
+
+from app.ai_mode import runtime
+from app.ai_mode.provider_targets import SELF, entry_is_local, target_field
+
+logger = logging.getLogger(__name__)
+
+GUARD_MARKER: Final = "_pipeshub_ai_mode_guard"
+BUNDLED_URL_ENV: Final = "PIPESHUB_LOCAL_LLM_URL"
+BUNDLED_KEY_ENV: Final = "PIPESHUB_LOCAL_LLM_API_KEY"
+IN_PROCESS_PROVIDERS: Final = frozenset({"huggingFace", "sentenceTransformers"})
+_unguarded: weakref.WeakSet[Any] = weakref.WeakSet()
+
+NOT_LOCAL: Final = "Nothing was sent: this workspace runs in a Private AI mode and this model is not on this network."
+MODE_UNKNOWN: Final = "Nothing was sent: this workspace's AI mode could not be read just now. Try again in a moment."
+PROXIED: Final = "Nothing was sent: in a Private AI mode a model is never reached through a proxy."
+NO_SECRET: Final = (
+    "Nothing was sent: a Private AI mode needs the deployment's SECRET_KEY, and this service was started without it."
+)
+
+
+class LocalityRefused(httpx.TransportError):
+    """A request a Private mode does not allow. Raised before anything is sent."""
+
+
+class EndpointNotPrivate(httpcore.ConnectError):
+    """A local model's name resolved to an address that is not on this machine or a private network."""
+
+
+def _entry(provider: str, config: Mapping[str, Any] | None) -> dict[str, Any]:
+    entry = dict(config) if isinstance(config, Mapping) else {}
+    if not entry.get("provider"):
+        entry["provider"] = provider
+    return entry
+
+
+def secret_available() -> bool:
+    from app.utils.encryption.secret_key_ring import deployment_ring
+
+    try:
+        return deployment_ring() is not None
+    except Exception:
+        return False
+
+
+async def check_request(client: Any, request: httpx.Request, *, local: bool) -> None:  # noqa: ANN401 - an httpx client
+    """Raise ``LocalityRefused`` when this request may not leave in the org's mode."""
+    from app.ai_mode.errors import AiModeUnavailable
+
+    config_service = runtime.process_config_service()
+    if config_service is None:
+        # No configuration service in this process, so no stored mode can apply here: the deployment's floor does.
+        if _floor_is_private():
+            _refuse_private(client, request, local=local)
+        return
+    try:
+        resolved = await runtime.resolve_for_call(config_service)
+    except AiModeUnavailable as exc:
+        if local:
+            return
+        raise LocalityRefused(MODE_UNKNOWN) from exc
+    if not resolved.private:
+        return
+    _refuse_private(client, request, local=local)
+
+
+def _refuse_private(client: Any, request: httpx.Request, *, local: bool) -> None:  # noqa: ANN401
+    if not local:
+        raise LocalityRefused(NOT_LOCAL)
+    transport_for_url = getattr(client, "_transport_for_url", None)
+    if callable(transport_for_url) and transport_for_url(request.url) is not getattr(client, "_transport", None):
+        raise LocalityRefused(PROXIED)
+    if not secret_available():
+        raise LocalityRefused(NO_SECRET)
+
+
+def _floor_is_private() -> bool:
+    from app.ai_mode.contract import env_deployment_floor
+
+    try:
+        return env_deployment_floor() is not None
+    except Exception:
+        return True
+
+
+def _private_now_sync() -> bool:
+    """The org's mode as last resolved in this process, for code that cannot await: unknown reads as the
+    deployment's floor."""
+    known = runtime.last_known_private(runtime.call_org_id())
+    return known if known is not None else _floor_is_private()
+
+
+def bundled_server_key(url: str) -> str | None:
+    """The key of the local model server the deployment bundles (``PIPESHUB_LOCAL_LLM_URL``), for a request to it.
+    Only the Python services hold it, so a model entry for that server needs no key of its own."""
+    from app.ai_mode.caps import endpoint_key
+
+    bundled = os.getenv(BUNDLED_URL_ENV, "").strip()
+    key = os.getenv(BUNDLED_KEY_ENV, "").strip()
+    if not bundled or not key:
+        return None
+    return key if endpoint_key(url) == endpoint_key(bundled) else None
+
+
+def _authorize_bundled(request: httpx.Request) -> None:
+    root = str(request.url.copy_with(path="/", query=None, fragment=None))
+    key = bundled_server_key(root)
+    if key is not None:
+        request.headers["authorization"] = f"Bearer {key}"
+
+
+def _request_hooks(client: Any, *, local: bool) -> Any:  # noqa: ANN401
+    ref = weakref.ref(client)
+    if isinstance(client, httpx.AsyncClient):
+        async def hook(request: httpx.Request) -> None:
+            await check_request(ref(), request, local=local)
+            if local:
+                _authorize_bundled(request)
+        return hook
+
+    def sync_hook(request: httpx.Request) -> None:
+        if _private_now_sync():
+            _refuse_private(ref(), request, local=local)
+        if local:
+            _authorize_bundled(request)
+    return sync_hook
+
+
+class _PrivateOnlyAsyncBackend(httpcore.AsyncNetworkBackend):
+    def __init__(self, inner: httpcore.AsyncNetworkBackend) -> None:
+        self._inner = inner
+
+    async def connect_tcp(self, host: str, port: int, timeout: float | None = None, local_address: str | None = None,
+                          socket_options: Any = None) -> httpcore.AsyncNetworkStream:  # noqa: ANN401
+        from app.utils.model_egress import parse_answers
+        from app.utils.url_fetcher import literal_ip
+
+        literal = literal_ip(host)
+        if literal is not None:
+            addresses = [literal]
+        else:
+            try:
+                with anyio.fail_after(timeout):
+                    infos = await anyio.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            except TimeoutError as exc:
+                raise httpcore.ConnectTimeout("timed out looking up a local model endpoint") from exc
+            except socket.gaierror as exc:
+                raise httpcore.ConnectError("a local model endpoint does not resolve") from exc
+            addresses = parse_answers(infos)
+        checked = _private_addresses(host, addresses)
+        options = {"timeout": timeout, "local_address": local_address, "socket_options": socket_options}
+        *fallbacks, last = checked
+        for ip in fallbacks:
+            with contextlib.suppress(httpcore.ConnectError, httpcore.ConnectTimeout):
+                return await self._inner.connect_tcp(str(ip), port, **options)
+        return await self._inner.connect_tcp(str(last), port, **options)
+
+    async def connect_unix_socket(self, path: str, timeout: float | None = None,
+                                  socket_options: Any = None) -> httpcore.AsyncNetworkStream:  # noqa: ANN401
+        raise EndpointNotPrivate("a model endpoint cannot be a unix socket")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+class _PrivateOnlySyncBackend(httpcore.NetworkBackend):
+    def __init__(self, inner: httpcore.NetworkBackend) -> None:
+        self._inner = inner
+
+    def connect_tcp(self, host: str, port: int, timeout: float | None = None, local_address: str | None = None,
+                    socket_options: Any = None) -> httpcore.NetworkStream:  # noqa: ANN401
+        from app.utils.model_egress import parse_answers
+        from app.utils.url_fetcher import literal_ip
+
+        literal = literal_ip(host)
+        if literal is not None:
+            addresses = [literal]
+        else:
+            try:
+                addresses = parse_answers(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+            except socket.gaierror as exc:
+                raise httpcore.ConnectError("a local model endpoint does not resolve") from exc
+        checked = _private_addresses(host, addresses)
+        options = {"timeout": timeout, "local_address": local_address, "socket_options": socket_options}
+        *fallbacks, last = checked
+        for ip in fallbacks:
+            with contextlib.suppress(httpcore.ConnectError, httpcore.ConnectTimeout):
+                return self._inner.connect_tcp(str(ip), port, **options)
+        return self._inner.connect_tcp(str(last), port, **options)
+
+    def connect_unix_socket(self, path: str, timeout: float | None = None,
+                            socket_options: Any = None) -> httpcore.NetworkStream:  # noqa: ANN401
+        raise EndpointNotPrivate("a model endpoint cannot be a unix socket")
+
+    def sleep(self, seconds: float) -> None:
+        self._inner.sleep(seconds)
+
+
+def _private_addresses(host: str, addresses: list[Any]) -> list[Any]:
+    from app.ai_mode.locality import _address_is_local
+
+    if not addresses:
+        raise httpcore.ConnectError("a local model endpoint does not resolve to any address")
+    if not all(_address_is_local(ip) for ip in addresses):
+        # Every answer must be private: the client may dial any of them. The addresses are not logged.
+        logger.warning("ai_mode.local_endpoint_not_private", extra={"host_is_name": host != str(addresses[0])})
+        raise EndpointNotPrivate("a local model endpoint resolves to an address outside this network")
+    return addresses
+
+
+def _pool(client: Any) -> Any:  # noqa: ANN401
+    transport = getattr(client, "_transport", None)
+    inner = getattr(transport, "inner", None)
+    return getattr(inner if inner is not None else transport, "_pool", None)
+
+
+def _install_dial_guard(client: Any) -> bool:  # noqa: ANN401
+    pool = _pool(client)
+    if isinstance(pool, httpcore.AsyncConnectionPool):
+        if not isinstance(pool._network_backend, _PrivateOnlyAsyncBackend):
+            pool._network_backend = _PrivateOnlyAsyncBackend(pool._network_backend)
+        return True
+    if isinstance(pool, httpcore.ConnectionPool):
+        if not isinstance(pool._network_backend, _PrivateOnlySyncBackend):
+            pool._network_backend = _PrivateOnlySyncBackend(pool._network_backend)
+        return True
+    return False
+
+
+def guard_http_client(client: Any, model_type: str, provider: str, config: Mapping[str, Any] | None) -> bool:  # noqa: ANN401
+    """Install the request hook (and, for a local model, the dial guard) on one httpx client. Idempotent. False
+    when ``client`` is not an httpx client or a local model's connections cannot be guarded."""
+    if not isinstance(client, (httpx.Client, httpx.AsyncClient)):
+        return False
+    local = entry_is_local(model_type, _entry(provider, config))
+    if getattr(client, GUARD_MARKER, None) is None:
+        hooks = client.event_hooks
+        hooks["request"] = [_request_hooks(client, local=local), *hooks.get("request", [])]
+        client.event_hooks = hooks
+        setattr(client, GUARD_MARKER, local)
+    if local and not _install_dial_guard(client):
+        logger.warning("ai_mode.local_client_unguarded", extra={"model_type": model_type})
+        return False
+    return True
+
+
+def _boto_refusal(**_: object) -> None:
+    if _private_now_sync():
+        raise LocalityRefused(NOT_LOCAL)
+
+
+def install_ai_mode_guards(model: Any, model_type: str, provider: str, config: Mapping[str, Any] | None) -> Any:  # noqa: ANN401
+    """Guard every client of a chat or embeddings model, and wrap a local chat model's wire (``local_wire``).
+    Returns ``model``."""
+    from app.services.llm_gateway.wire import _boto_clients, find_http_clients
+
+    entry = _entry(provider, config)
+    configuration = entry.get("configuration")
+    endpoint = configuration.get("endpoint") if isinstance(configuration, Mapping) else None
+    if target_field(model_type, provider) == SELF and not endpoint and provider in IN_PROCESS_PROVIDERS:
+        # The model runs in this process: nothing is sent anywhere, and its object graph holds tensors, not clients.
+        return model
+    try:
+        clients = find_http_clients(model)
+        botos = _boto_clients(model)
+    except Exception:
+        clients, botos = [], []
+    for client in clients:
+        guard_http_client(client, model_type, provider, entry)
+    for boto in botos:
+        with contextlib.suppress(Exception):
+            boto.meta.events.register("before-send", _boto_refusal)
+    if not clients and not botos:
+        with contextlib.suppress(TypeError):
+            _unguarded.add(model)
+    if model_type in ("llm", "slm", "reasoning", "multiModal"):
+        from app.ai_mode.local_wire import install_local_runtime
+
+        install_local_runtime(model, provider, entry)
+    return model
+
+
+def is_unguarded(model: Any) -> bool:  # noqa: ANN401
+    try:
+        return model in _unguarded
+    except TypeError:
+        return False
+
+
+async def refuse_unguarded(config_service: Any, model: Any, *, org_id: str | None = None) -> None:  # noqa: ANN401
+    """Refuse, in a Private mode, a model whose requests no hook can see."""
+    if not is_unguarded(model):
+        return
+    from app.utils.llm import ModelNotAllowedError
+
+    resolved = await runtime.resolve_for_call(config_service, org_id)
+    if resolved.private:
+        raise ModelNotAllowedError(NOT_LOCAL)

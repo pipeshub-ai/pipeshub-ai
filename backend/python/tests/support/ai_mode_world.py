@@ -1,0 +1,51 @@
+"""A configuration service the AI-mode resolver can read, with a settable mode and endpoint answers."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+AI_MODELS = "/services/aiModels"
+
+
+class ModeConfig:
+    def __init__(self, mode: str | None = None, ai_models: dict[str, Any] | None = None) -> None:
+        self.values: dict[str, Any] = {AI_MODELS: dict(ai_models or {})}
+        if mode is not None:
+            self.set_mode(mode)
+        self.listeners: list[Any] = []
+        self.fail_reads = False
+        self.reads = 0
+
+    def set_mode(self, mode: str | None) -> None:
+        document = dict(self.values.get(AI_MODELS) or {})
+        if mode is None:
+            document.pop("aiMode", None)
+        else:
+            document["aiMode"] = {"mode": mode}
+        self.values[AI_MODELS] = document
+        for listener in getattr(self, "listeners", []):
+            listener(AI_MODELS)
+
+    def add_change_listener(self, listener: Any) -> None:  # noqa: ANN401
+        self.listeners.append(listener)
+
+    def change_feed_seen_at(self) -> float:
+        return time.monotonic()
+
+    async def publish_change_heartbeat(self) -> None:
+        return None
+
+    async def get_config(self, key: str, default: Any = None, **kwargs: Any) -> Any:  # noqa: ANN401
+        self.reads += 1
+        if self.fail_reads:
+            if kwargs.get("raise_on_error"):
+                raise ConnectionError("store down")
+            return default
+        return self.values.get(key, default)
+
+    async def set_config(self, key: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
+        self.values[key] = value
+        for listener in self.listeners:
+            listener(key)
+        return True
