@@ -1212,6 +1212,13 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.listAnswerClosures(org, [doc('one')._id, 'nothing@here'])).get(doc('one')._id)).to.deep.equal(doc('one'));
       await repo.saveAnswerClosures(org, [doc('two')]);
       expect((await repo.listAnswerClosures(org, [doc('two')._id])).get(doc('two')._id)?.digest).to.equal('two');
+      // a batch that names one key twice keeps one closure under it (the other entries of the batch are written too)
+      const otherKey = { ...doc('three'), _id: `${fx.newId()}@${ver}` };
+      await repo.saveAnswerClosures(org, [doc('three'), otherKey, doc('four')]);
+      const twice = await repo.listAnswerClosures(org, [doc('four')._id, otherKey._id]);
+      expect(twice.size).to.equal(2);
+      expect(['three', 'four']).to.include(twice.get(doc('four')._id)?.digest);
+      await repo.saveAnswerClosures(org, [doc('two')]);
       expect((await repo.listAnswerClosures(other, [doc('two')._id])).size, 'another org').to.equal(0);
       await repo.saveAnswerClosures(other, [doc('theirs')]);
       expect((await repo.listAnswerClosures(org, [doc('two')._id])).get(doc('two')._id)?.digest, 'a closure of another org is not written').to.equal('two');
@@ -1386,6 +1393,24 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const [c] = await repo.createCitations([{ id, content: 'c', chunkIndex: 0, citationType: 't', metadata: meta }]);
       expect(c!._id).to.equal(id);
       expect((await repo.getCitations([id], org)).map((x) => x._id)).to.deep.equal([id]);
+    });
+
+    it('createCitations refuses a citation without a record id, or with a named id that is not an id', async () => {
+      const org = fx.newId();
+      const meta = { orgId: org, mimeType: 'm', recordName: 'n', origin: 'o' };
+      const refused = async (work: () => Promise<unknown>): Promise<boolean> => {
+        try {
+          await work();
+          return false;
+        } catch {
+          return true;
+        }
+      };
+      expect(await refused(() => repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: meta }])), 'no record id').to.equal(true);
+      expect(
+        await refused(() => repo.createCitations([{ id: 'not-an-id', content: 'c', chunkIndex: 0, citationType: 't', metadata: { ...meta, recordId: 'r1' } }])),
+        'a named id that is not an id',
+      ).to.equal(true);
     });
 
     it('createCitations keeps a live source\'s kind and id, an explicit null box, and drops unknown metadata', async () => {

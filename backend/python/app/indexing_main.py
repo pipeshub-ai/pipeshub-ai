@@ -45,6 +45,7 @@ from app.core.org_context import (
     spawn_detached,
     system,
 )
+from app.core.org_jobs import all_org_ids
 from app.edition import check_runtime_settings
 from app.edition_containers import IndexingAppContainer
 from app.edition_services import (
@@ -168,6 +169,7 @@ from app.telemetry.ops_exporter import exporter_from_env
 from app.telemetry.setup import setup_telemetry
 from app.utils.concurrency import indexing_llm_stats
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
+from app.utils.gc_startup import freeze_startup_heap
 from app.utils.indexing_workers import indexing_worker_count
 from app.utils.llm import is_local_cpu_embedding_configured
 from app.utils.logger import install_log_redaction
@@ -183,6 +185,7 @@ from app.utils.user_errors import (
     RECOVERY_REQUEUED,
     RECOVERY_RETRY,
 )
+from harness_core.logs import HarnessLog
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -695,8 +698,8 @@ async def recover_in_progress_records(
 
         # One organisation at a time: its page read and each record's follow-up are bound to it. The orgId filter
         # keeps a store that scans globally from returning the same records for every org.
-        # Every organisation, active or not, internal or external: the scan this replaces was global, so a stuck record
-        # in any of them is still recovered.
+        # Every organisation, active or not: the scan this replaces was global, so a stuck record in any of them is still
+        # recovered.
         try:
             org_ids = await _all_org_ids(graph_provider)
         except Exception as e:
@@ -869,6 +872,7 @@ async def recover_in_progress_records(
                 producer=retry_producer,
                 run_coordination=run_coordination,
                 org_ids=org_ids,
+                deleted_orgs=deleted_orgs,
                 logger=logger,
             )
 
@@ -964,15 +968,8 @@ def _org_pass_failed(logger: logging.Logger, job: str, org_id: str, exc: Excepti
 
 
 async def _all_org_ids(graph_provider: IGraphDBProvider) -> list[str]:
-    """Every organisation, active or not, internal or external, read under a system context."""
-    found: set[str] = set()
-    with system("recovery_orgs"):
-        for active in (True, False):
-            for is_external in (False, True):
-                for o in await graph_provider.get_all_orgs(active=active, is_external=is_external, raise_on_error=True) or []:
-                    if o.get("_key") or o.get("id"):
-                        found.add(str(o.get("_key") or o.get("id")))
-    return sorted(found)
+    """Every organisation, active or not, read under a system context."""
+    return await all_org_ids(graph_provider, "recovery_orgs")
 
 
 async def _deleted_org_ids(graph_provider: IGraphDBProvider, logger: logging.Logger) -> set[str]:
@@ -982,8 +979,7 @@ async def _deleted_org_ids(graph_provider: IGraphDBProvider, logger: logging.Log
         with system("recovery_orgs"):
             return {
                 str(o.get("_key") or o.get("id"))
-                for is_external in (False, True)
-                for o in await graph_provider.get_all_orgs(active=False, is_external=is_external, raise_on_error=True) or []
+                for o in await graph_provider.get_all_orgs(active=False, raise_on_error=True) or []
                 if isinstance(o, dict) and o.get("isActive") is False and (o.get("_key") or o.get("id"))
             }
     except Exception as e:
@@ -1458,10 +1454,12 @@ async def _repair_records_without_points(
     producer: "IMessagingProducer",
     run_coordination: Callable[[Awaitable[Any]], Awaitable[Any]],
     org_ids: list[str],
+    deleted_orgs: set[str],
     logger: logging.Logger,
 ) -> int:
     """Re-index, per organisation and within its budget, the COMPLETED records whose virtual record lost its points (see
-    ``points_repair``). Returns how many were re-queued."""
+    ``points_repair``). The organisations this pass listed as deleted are skipped without a read. Returns how many were
+    re-queued."""
     settings = RepairSettings.from_env()
     if settings.mode == REPAIR_MODE_OFF:
         return 0
@@ -1475,6 +1473,8 @@ async def _repair_records_without_points(
 
     requeued = 0
     for org_id in org_ids:
+        if org_id in deleted_orgs:
+            continue
         try:
             with for_org(org_id, job="points_repair"):
                 result = await repair_completed_without_points(
@@ -3636,6 +3636,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.class_units_task = spawn_detached(
             run_class_units_backfill(app_container, graph_provider, _all_org_ids)
         )
+
+    # What start-up built lives as long as the process: no gen-2 collection walks it again. Each walk held the GIL for
+    # about half a second, and a burst of records triggers several.
+    _ = freeze_startup_heap(HarnessLog(logger))
 
     yield
     # Shutdown

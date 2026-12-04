@@ -3,6 +3,7 @@ import { ConfidenceLevel, ReasoningEffort } from '../constants/constants';
 import { ICitation } from '../schema/citation.schema';
 import type { PipeshubTurnLabel } from '../../agent-harness/contracts/generated/ext/pipeshub';
 import type { RunCommand } from '../../agent-harness/domain/commands';
+import type { SourcesRead } from '../../agent-harness/domain/sources-read';
 import type { CutShortReason } from '../../agent-harness/contracts/generated/core/enums';
 import type { OutcomeView } from '../../agent-harness/projection/outcome-view';
 import type { CouldNotDoView, NotFoundView } from '../../agent-harness/projection/timeline';
@@ -313,6 +314,12 @@ export interface IMessage {
    * hides such an answer from everyone but its asker. Absent on rows written before it was recorded.
    */
   earlierResults?: boolean;
+  /**
+   * The records the run that wrote the row read through its tools, cited or not (`SourcesRead`): another person reads
+   * the answer only when every one is readable to them. Never leaves the server. Absent on rows written before it was
+   * recorded, and on answers whose run read no record.
+   */
+  sourcesRead?: SourcesRead;
   /**
    * The run that wrote the row: the activity panel finds a durable run after a reload (UX5), the row's archived label
    * keeps it, and a file the run wrote names it.
@@ -681,6 +688,8 @@ export interface IAIResponse {
   events?: unknown[];
   /** The answer's label as the AI backend built it; read only through `answerLabelFrom`, never returned. */
   provenance?: unknown;
+  /** The records the turn's tools read, cited or not (`SourcesRead`); checked before it is stored. */
+  sourcesRead?: unknown;
 }
 
 export interface IAIModel {

@@ -548,9 +548,16 @@ def read_statements() -> list[str]:
     return [r.LITERALS]
 
 
+def gone_statements() -> list[str]:
+    """The cleanup of gone nodes and connectors: composed once, at import, from one list of the columns that can name a key (``kg.gone._NAMED``)."""
+    g = importlib.import_module("app.services.graph_db.postgres.kg.gone")
+    return [g.PAGE_FREE, g.GONE_APPS]
+
+
 READ = "python/app/services/graph_db/postgres/kg/read.py"
+GONE = "python/app/services/graph_db/postgres/kg/gone.py"
 RENDERED = {LISTING: listing_statements, HIERARCHY: hierarchy_statements, COUNTS: counts_statements, TRASH: trash_statements, KB_ROOT: kb_root_statements,
-            KB_FOLDER: kb_folder_statements, READ: read_statements}
+            KB_FOLDER: kb_folder_statements, READ: read_statements, GONE: gone_statements}
 
 
 def sources() -> dict[str, tuple[list[str], list[str]]]:
