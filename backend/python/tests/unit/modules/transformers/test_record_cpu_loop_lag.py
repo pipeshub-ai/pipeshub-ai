@@ -1,0 +1,100 @@
+"""Chunking large records must not starve the event loop the records share.
+
+Sentence-splitting a record is pure-Python CPU work run in a thread, and a thread holds the GIL while
+it runs. A burst of large text records (a repository's locale files, ~10k sentences each) chunked in
+the loop's default executor ran in up to 32 threads at once, and the loop waited seconds for the GIL
+between two of its own steps. Chunking now runs on two threads; the GIL runs one at a time anyway.
+"""
+import asyncio
+import threading
+import time
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+import app.modules.transformers.vectorstore as vectorstore
+from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
+from tests.unit.modules.transformers.test_vectorstore_deep import _make_vectorstore
+
+# 16 records of 20 blocks of _TEXT chunked at once kept the loop waiting 0.16-1.05 s on 32 threads, 0.02-0.06 s on two.
+_RECORDS = 16
+_BLOCKS = 20
+_MAX_LAG_S = 0.12
+# Short sentences, like a locale file's values: many points per block, and the most splitting work.
+_TEXT = " ".join(f"Bitte bitten Sie Ihren Administrator um eine neue Einladung {i}." for i in range(60))
+
+
+def _container(blocks: int) -> BlocksContainer:
+    return BlocksContainer(blocks=[
+        Block(index=i, type=BlockType.TEXT, format=DataFormat.TXT, data=_TEXT) for i in range(blocks)
+    ], block_groups=[])
+
+
+def _record(n: int, container: BlocksContainer) -> MagicMock:
+    return MagicMock(id=f"rec-{n}", virtual_record_id=f"vr-{n}", org_id="org-1", semantic_metadata=None,
+                     record_name="de-DE.json", external_record_id="locales/de-DE.json", block_containers=container)
+
+
+def _store() -> MagicMock:
+    vs = _make_vectorstore()
+    vs.get_embedding_model_instance = AsyncMock(return_value=False)
+    vs._process_document_chunks = AsyncMock()
+    vs.delete_blocks_by_ids = AsyncMock()
+    return vs
+
+
+async def _index_burst(vs: MagicMock, records: int = _RECORDS, blocks: int = _BLOCKS) -> float:
+    """Index ``records`` large text records at once; returns the loop's worst lateness meanwhile."""
+    worst = 0.0
+    done = asyncio.Event()
+
+    async def probe() -> None:
+        nonlocal worst
+        while not done.is_set():
+            t = time.perf_counter()
+            await asyncio.sleep(0.01)
+            worst = max(worst, time.perf_counter() - t - 0.01)
+
+    watcher = asyncio.create_task(probe())
+    containers = [_container(blocks) for _ in range(records)]
+    await asyncio.gather(*[
+        vs.index_documents(c, "org-1", f"rec-{n}", f"vr-{n}", record=_record(n, c)) for n, c in enumerate(containers)
+    ])
+    done.set()
+    await watcher
+    return worst
+
+
+@pytest.mark.asyncio
+async def test_a_burst_of_large_records_is_chunked_two_at_a_time_off_the_loop(monkeypatch) -> None:
+    active, most, threads = 0, 0, set()
+    guard = threading.Lock()
+    split = vectorstore._process_text_blocks
+
+    def counted(*args: object, **kwargs: object) -> list:
+        nonlocal active, most
+        with guard:
+            active += 1
+            most = max(most, active)
+            threads.add(threading.current_thread().name)
+        try:
+            return split(*args, **kwargs)
+        finally:
+            with guard:
+                active -= 1
+
+    monkeypatch.setattr(vectorstore, "_process_text_blocks", counted)
+    vs = _store()
+    await _index_burst(vs, records=8, blocks=4)
+
+    assert vs._process_document_chunks.await_count == 8
+    assert most <= 2
+    assert threads and all(name.startswith("record-cpu") for name in threads)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("frozen_heap")
+async def test_the_loop_keeps_running_while_a_burst_of_large_records_is_chunked() -> None:
+    # The suite's heap is frozen as the service freezes its start-up heap: a gen-2 walk of it is not chunking.
+    worst = await _index_burst(_store())
+    assert worst < _MAX_LAG_S, f"the loop stalled {worst:.3f}s while records were chunked"
