@@ -278,14 +278,21 @@ _FREE = {
     "__hash__", "__repr__", "__str__", "__format__", "__sizeof__", "__reduce__", "__reduce_ex__", "__getnewargs__",
     "__setattr__", "__delattr__", "__init__", "__getstate__", "maketrans", "__mod__", "__rmod__",
 }
-_BOUNDED = {"find", "rfind", "index", "rindex", "count", "startswith", "endswith"}  # read start..end, not the whole string
+_BOUNDED = {"find", "rfind", "index", "rindex", "count"}  # read start..end, not the whole string
+_AFFIX = {"startswith", "endswith"}  # compare only the prefix or suffix they are given
 
 
 def _wrap(name: str) -> Callable[..., object]:
     original = getattr(str, name)
 
     def method(self: str, *args: object, **kwargs: object) -> object:
-        if name in _BOUNDED:
+        if name in _AFFIX:
+            lo = args[1] if len(args) > 1 and isinstance(args[1], int) else 0
+            hi = args[2] if len(args) > 2 and isinstance(args[2], int) else len(self)
+            candidates = args[0] if args and isinstance(args[0], tuple) else args[:1]
+            longest = max((len(c) for c in candidates if isinstance(c, str)), default=0)
+            _CHARGED[0] += min(longest, max(0, min(hi, len(self)) - max(lo, 0)))
+        elif name in _BOUNDED:
             lo = args[1] if len(args) > 1 and isinstance(args[1], int) else 0
             hi = args[2] if len(args) > 2 and isinstance(args[2], int) else len(self)
             _CHARGED[0] += max(0, min(hi, len(self)) - max(lo, 0))
@@ -315,9 +322,16 @@ for _name in dir(str):
         setattr(_Counted, _name, _wrap(_name))
 
 
-def _chars_read(text: str) -> tuple[int, int]:
-    """``(windows, characters read)`` for cutting *text* into windows, counting reads by string operations, ``re``,
-    ``unicodedata`` and ``operator.contains``; an instrument that watches data, not call sites or opcodes."""
+_PATTERN_CALLS = {"search", "match", "fullmatch", "findall", "finditer", "sub", "subn", "split"}
+
+
+def _chars_read(text: str, cut: Callable[[str], object] | None = None) -> tuple[int, int]:
+    """``(windows, characters read)`` for cutting *text* into windows with *cut* (the parser's by default), counting reads
+    by string operations, ``re`` functions, a compiled ``re.Pattern`` (made at import or inside the call), ``unicodedata``
+    and ``operator.contains``; an instrument that watches data, not call sites or opcodes.
+
+    A ``Pattern`` method takes its subject in C where nothing can be wrapped, so each call is charged the longest counted
+    string among the caller's locals: the subject is one of them."""
     import operator
     import re
     import sys
@@ -326,6 +340,8 @@ def _chars_read(text: str) -> tuple[int, int]:
 
     from app.modules.parsers.text import plain_text_parser as parser
 
+    cut = cut or parser._numbered_windows
+
     def counting(function: Callable[..., object]) -> Callable[..., object]:
         def call(*args: object, **kwargs: object) -> object:
             _CHARGED[0] += sum(len(a) for a in (*args, *kwargs.values()) if isinstance(a, _Counted))
@@ -333,36 +349,78 @@ def _chars_read(text: str) -> tuple[int, int]:
 
         return call
 
-    targets = [(re, n) for n in ("search", "match", "fullmatch", "findall", "finditer", "sub", "subn", "split")]
+    def profile(frame: object, event: str, arg: object) -> None:
+        if event == "c_call" and isinstance(getattr(arg, "__self__", None), re.Pattern) and arg.__name__ in _PATTERN_CALLS:
+            held = [len(v) for v in frame.f_locals.values() if isinstance(v, _Counted)]
+            _CHARGED[0] += max(held, default=0)
+
+    targets = [(re, n) for n in _PATTERN_CALLS]
     targets += [(unicodedata, "normalize"), (unicodedata, "is_normalized"), (operator, "contains")]
-    outer_trace, outer_profile = sys.gettrace(), sys.getprofile()  # coverage or a debugger may be running: leave it alone
+    outer_trace, outer_profile = sys.gettrace(), sys.getprofile()  # coverage or a debugger may be running: put it back
     patches = [patch.object(module, name, counting(getattr(module, name))) for module, name in targets]
     for p in patches:
         p.start()
     try:
-        parser._numbered_windows(_Counted("a\nb\n"))  # warm-up: first calls specialise and cache
+        cut(_Counted("a\nb\n"))  # warm-up: first calls specialise and cache
         _CHARGED[0] = 0
-        windows = parser._numbered_windows(_Counted(text))
+        sys.setprofile(profile)
+        windows = cut(_Counted(text))
     finally:
+        sys.setprofile(outer_profile)
         for p in patches:
             p.stop()
         assert (sys.gettrace(), sys.getprofile()) == (outer_trace, outer_profile)
     return len(windows), _CHARGED[0]
 
 
-def test_cutting_a_long_line_reads_it_a_bounded_number_of_times() -> None:
-    """Reading the whole line once per window (strip, isspace, a regex, ``in``, ``max``, ``set``, a slice, ``normalize``, a
-    loop over its characters) is quadratic: the characters read per character of input grow with the line, and this fails.
-    A bounded extra read per window (``x in (x,)``, ``min(len(piece), n)``) does not."""
+def _growth(cut: Callable[[str], object] | None = None) -> dict[int, float]:
+    """Characters read per input character for a line of 25, 50 and 100 windows."""
     from app.modules.parsers.text import plain_text_parser as parser
 
     per_char = {}
     for windows in (25, 50, 100):
         text = " " * (parser.WINDOW_CHARS * windows) + "x\nnext\n"
-        count, read = _chars_read(text)
+        count, read = _chars_read(text, cut)
         assert count > windows
         per_char[windows] = read / len(text)
+    return per_char
+
+
+def test_cutting_a_long_line_reads_it_a_bounded_number_of_times() -> None:
+    """Reading the whole line once per window (strip, isspace, a regex, ``in``, ``max``, ``set``, a slice, ``normalize``, a
+    loop over its characters) is quadratic: the characters read per character of input grow with the line, and this fails.
+    A bounded extra read per window (``x in (x,)``, ``min(len(piece), n)``, ``line.startswith(" ")``) does not."""
+    per_char = _growth()
     assert per_char[100] <= per_char[25] * 1.25 + 0.5, per_char
+
+
+def test_the_counter_sees_a_compiled_pattern_searched_once_per_window_and_not_a_prefix_check() -> None:
+    """Stand-ins for a parser: a pattern compiled at import that scans the whole line per window is caught; a prefix check
+    per window is not (it reads only the prefix)."""
+    import re
+
+    blank = re.compile(r"\S")  # compiled before the call, as a module-level pattern is
+
+    def scans_with_a_compiled_pattern(text: str) -> list[int]:
+        out = []
+        for line in text.split("\n"):
+            for start in range(0, len(line), 4000):
+                blank.search(line)  # the whole line, once per window
+                out.append(start)
+        return out
+
+    def checks_a_prefix(text: str) -> list[int]:
+        out = []
+        for line in text.split("\n"):
+            for start in range(0, len(line), 4000):
+                line.startswith(" ")
+                out.append(start)
+        return out
+
+    grown = _growth(scans_with_a_compiled_pattern)
+    assert grown[100] > grown[25] * 1.5, grown
+    flat = _growth(checks_a_prefix)
+    assert flat[100] <= flat[25] * 1.25 + 0.5, flat
 
 
 def test_a_trace_and_profile_hook_installed_before_the_counter_is_left_alone_even_when_the_parser_raises() -> None:
