@@ -55,6 +55,27 @@ def guard_admits(query: str, source: str) -> bool:
     return all(t.name.lower() == "orders" and (t.schema or default).lower() == default for t in parsed.tables)
 
 
+class _OwnPool:
+    """The client with another pool in place of its own: asyncpg's ``Pool.acquire`` cannot be replaced on the pool."""
+
+    def __init__(self, client: object, pool: object) -> None:
+        self._client = client
+        self._other_pool = pool
+
+    def get_pool(self) -> object:
+        return self._other_pool
+
+    async def __aenter__(self) -> _OwnPool:
+        await self._client.__aenter__()  # type: ignore[attr-defined]
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self._client.__aexit__(*exc)  # type: ignore[attr-defined]
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._client, name)
+
+
 async def run_product(query: str, source: str, client: object, *, limited: bool = True) -> dict:
     builder = MagicMock()
     builder.get_client.return_value = client
@@ -212,9 +233,21 @@ def test_pg_the_same_texts_run_as_before_on_a_connector_with_no_limits(pg_env: t
 
 
 def test_pg_the_search_path_is_in_effect_when_the_query_runs(pg_env: tuple) -> None:
+    """``current_setting`` is no function a limited query may call, so the runner the limited path uses is called
+    directly to read the setting."""
+    from app.utils.sql_limited_run import run_limited_postgres
+
     query = "SELECT current_setting('search_path') AS sp"
-    limited = asyncio.run(run_product(query, "postgres", _pg_client(pg_env)))
-    assert limited["ok"] is True and limited["raw_rows"] == [(POSTGRES_SEARCH_PATH,)], limited
+
+    async def limited_run() -> list:
+        client = _pg_client(pg_env)
+        try:
+            _columns, rows = await run_limited_postgres(client, query, [], timeout_s=5)
+            return rows
+        finally:
+            await client.close()
+
+    assert asyncio.run(limited_run()) == [(POSTGRES_SEARCH_PATH,)]
     free = asyncio.run(run_product(query, "postgres", _pg_client(pg_env), limited=False))
     assert free["raw_rows"] != [(POSTGRES_SEARCH_PATH,)]
 
@@ -273,20 +306,31 @@ def test_pg_the_checks_and_the_query_run_on_one_connection_in_one_transaction(pg
     client = _pg_client(pg_env)
     acquired: list[int] = []
 
-    async def go() -> dict:
-        await client.connect()
-        pool = client.get_pool()
-        real_acquire = pool.acquire
+    class Counting:
+        def __init__(self, pool: object) -> None:
+            self.pool = pool
 
-        def counting(**kwargs: object) -> object:
+        def acquire(self, **kwargs: object) -> object:
             acquired.append(1)
-            return real_acquire(**kwargs)
+            return self.pool.acquire(**kwargs)  # type: ignore[attr-defined]
 
-        pool.acquire = counting  # type: ignore[method-assign]
-        return await run_product("SELECT current_setting('transaction_read_only') AS ro FROM public.orders", "postgres", client)
+    async def go() -> tuple[dict, list]:
+        from app.utils.sql_limited_run import run_limited_postgres
 
-    result = asyncio.run(go())
-    assert result["ok"] is True and result["raw_rows"] == [("on",)] and acquired == [1], (result, acquired)
+        await client.connect()
+        result = await run_product(
+            "SELECT name FROM public.orders", "postgres", _OwnPool(client, Counting(client.get_pool())),
+        )
+        # ``current_setting`` is no function a limited query may call: the runner reads it directly.
+        _columns, read_only = await run_limited_postgres(
+            client, "SELECT current_setting('transaction_read_only') AS ro", [], timeout_s=5,
+        )
+        await client.close()
+        return result, read_only
+
+    result, read_only = asyncio.run(go())
+    assert result["ok"] is True and acquired == [1], (result, acquired)
+    assert read_only == [("on",)]
 
 
 def test_pg_a_function_created_while_the_query_runs_is_never_called(pg_env: tuple) -> None:
