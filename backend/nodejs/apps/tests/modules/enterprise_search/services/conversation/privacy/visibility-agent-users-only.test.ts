@@ -320,7 +320,7 @@ describe('a turn kept to the users of an agent (agentUsersOnly)', () => {
       expect(forUser.map((r) => (r as Row)._id)).to.deep.equal([before._id, q._id, a._id])
     })
 
-    it("a note replying to the hidden turn shows, its quote withheld; the agent user reads the quote", async () => {
+    it("a note replying to the hidden turn shows as a reply to nothing: no quote, no placeholder, no id; the agent user reads the quote", async () => {
       const { q, a } = hiddenTurn()
       const toQuestion = {
         ...question('Agreed.', { authorUserId: USER, messageType: 'note' }),
@@ -334,19 +334,125 @@ describe('a turn kept to the users of an agent (agentUsersOnly)', () => {
       // The hidden turn is not on the page: the quotes are judged on their own.
       const { rows } = await readerView(reader(OTHER), session, [toQuestion, toAnswer], { deps: w.deps, member: true })
       expect((rows[0] as Row).content).to.equal('Agreed.')
-      expect((rows[0] as Row).replyTo).to.deep.include({ excerpt: '', withheld: true, kind: 'message' })
-      expect((rows[1] as Row).replyTo).to.deep.include({ excerpt: '', withheld: true, kind: 'answer' })
-      expect((rows[1] as Row).replyTo).to.not.have.property('agentKey')
-      expect(JSON.stringify(rows)).to.not.include('hello')
-      expect(JSON.stringify(rows)).to.not.include('quoted text')
+      expect((rows[1] as Row).content).to.equal('Nice.')
+      // "You can't see the quoted answer" would say there is an answer: the reply quotes nothing at all.
+      for (const row of rows) expect(row as Row).to.not.have.property('replyTo')
+      const sent = JSON.stringify(rows)
+      expect(sent).to.not.include('hello')
+      expect(sent).to.not.include('quoted text')
+      expect(sent).to.not.include(String(q._id))
+      expect(sent).to.not.include(String(a._id))
+      expect(sent).to.not.include(AGENT)
+      expect(sent).to.not.include('withheld')
 
       // On the page with the turn, the same.
       const page = await readerView(reader(OTHER), session, [q, a, toQuestion, toAnswer], { deps: w.deps, member: true })
       expect(withoutAbsent(page.rows).map((r) => (r as Row)._id)).to.deep.equal([toQuestion._id, toAnswer._id])
-      expect((page.rows[2] as Row).replyTo).to.deep.include({ excerpt: '', withheld: true })
+      expect(page.rows[2] as Row).to.not.have.property('replyTo')
+      expect(page.rows[3] as Row).to.not.have.property('replyTo')
 
       const forUser = await readerView(reader(USER), session, [toQuestion], { deps: w.deps, member: true })
       expect((forUser.rows[0] as Row).replyTo).to.deep.include({ excerpt: 'What does the quoted text say?' })
+    })
+
+    it('a reply that stored no words of the hidden answer is no reply to anything either, so it names neither the answer nor its agent', async () => {
+      const { a } = hiddenTurn()
+      const wordless = {
+        ...question('Thanks.', { authorUserId: USER, messageType: 'note' }),
+        replyTo: { messageId: a._id, authorUserId: ASKER, kind: 'answer', agentKey: AGENT, excerpt: '', ver: a.labelVer },
+      }
+      const w = world([a, wordless])
+      const { rows } = await readerView(reader(OTHER), session, [wordless], { deps: w.deps, member: true })
+      expect(rows[0] as Row).to.include({ content: 'Thanks.' })
+      expect(rows[0] as Row).to.not.have.property('replyTo')
+      expect(JSON.stringify(rows)).to.not.include(AGENT)
+      // Whoever may use the agent still sees what it replies to.
+      const forUser = await readerView(reader(USER), session, [wordless], { deps: w.deps, member: true })
+      expect((forUser.rows[0] as Row).replyTo).to.deep.include({ messageId: a._id, kind: 'answer' })
+    })
+
+    it('with the label rule off, a reply to the hidden turn still quotes nothing for who may not use the agent', async () => {
+      const { a } = hiddenTurn()
+      const toAnswer = {
+        ...question('Nice.', { authorUserId: USER, messageType: 'note' }),
+        replyTo: { messageId: a._id, authorUserId: ASKER, kind: 'answer', agentKey: AGENT, excerpt: 'It says hello.', ver: a.labelVer },
+      }
+      const w = world([a, toAnswer])
+      w.deps.labelRule = async () => false
+      const view = { deps: w.deps, member: true, perRecordView: async <R extends object>(list: R[]) => list }
+      const { rows } = await readerView(reader(OTHER), session, [toAnswer], view)
+      expect(rows[0] as Row).to.include({ content: 'Nice.' })
+      expect(rows[0] as Row).to.not.have.property('replyTo')
+      const sent = JSON.stringify(rows)
+      expect(sent).to.not.include('hello')
+      expect(sent).to.not.include(String(a._id))
+      expect(sent).to.not.include(AGENT)
+      const forUser = await readerView(reader(USER), session, [toAnswer], view)
+      expect((forUser.rows[0] as Row).replyTo).to.deep.include({ messageId: a._id, kind: 'answer' })
+    })
+
+    it('with the label rule off, an agent-only answer also given earlier results stays absent, so a reply to it quotes nothing', async () => {
+      const { q, a } = hiddenTurn()
+      const given = { ...a, earlierResults: true }
+      const toAnswer = {
+        ...question('Nice.', { authorUserId: USER, messageType: 'note' }),
+        replyTo: { messageId: given._id, authorUserId: ASKER, kind: 'answer', agentKey: AGENT, excerpt: 'It says hello.', ver: given.labelVer },
+      }
+      const w = world([q, given, toAnswer])
+      w.deps.labelRule = async () => false
+      const view = { deps: w.deps, member: true, perRecordView: async <R extends object>(list: R[]) => list }
+      const { rows } = await readerView(reader(OTHER), session, [q, given, toAnswer], view)
+      expect(rows[2] as Row).to.include({ content: 'Nice.' })
+      expect(rows[2] as Row).to.not.have.property('replyTo')
+      expect(JSON.stringify(rows[2])).to.not.include('hello')
+    })
+
+    it('a question quoting an answer of a row the reader may not have at all is a reply to nothing, not a withheld quote', async () => {
+      const { q } = hiddenTurn()
+      const quoting = {
+        ...question('Why?', { authorUserId: USER }),
+        replyTo: { messageId: q._id, authorUserId: ASKER, kind: 'message', excerpt: 'Quoted excerpt:\n"""\nIt says hello.\n"""' },
+      }
+      const w = world([q, quoting])
+      const { rows } = await readerView(reader(OTHER), session, [quoting], { deps: w.deps, member: true })
+      expect(rows[0] as Row).to.not.have.property('replyTo')
+      expect(JSON.stringify(rows)).to.not.include(String(q._id))
+      expect(JSON.stringify(rows)).to.not.include('withheld')
+    })
+
+    it('an agent the read was granted keeps the reply to its thread\'s answer, even when asking about the agent fails', async () => {
+      // An answer of the agent's own thread (another session), replied to in the room.
+      const a = answer('It says hello.', { sessionId: nextId() })
+      const toAnswer = {
+        ...question('Nice.', { authorUserId: USER, messageType: 'note' }),
+        replyTo: { messageId: a._id, authorUserId: ASKER, kind: 'answer', agentKey: AGENT, excerpt: 'It says hello.', ver: a.labelVer },
+      }
+      const w = world([a, toAnswer])
+      w.deps.canUseAgent = async () => {
+        throw new Error('agent service down')
+      }
+      const { rows } = await readerView(reader(USER), session, [toAnswer], { deps: w.deps, member: true, usableAgents: [AGENT] })
+      expect((rows[0] as Row).replyTo).to.deep.include({ messageId: a._id, kind: 'answer' })
+    })
+
+    it('a reply to an answer hidden for its sources (not kept to an agent) keeps "You can\'t see the quoted answer"', async () => {
+      const record = { records: ['r-board-deck'], vrids: ['v-board-deck'], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      const hidden = answer('Four runbooks.', {}, { direct: record })
+      const reply = {
+        ...question('Noted.', { authorUserId: USER, messageType: 'note' }),
+        replyTo: { messageId: hidden._id, authorUserId: ASKER, kind: 'answer', excerpt: 'Four runbooks.', ver: hidden.labelVer },
+      }
+      const w = world([hidden, reply])
+      w.deps.readable = async (_who, ids) => ({
+        readable: new Set<string>(),
+        asked: new Set(ids),
+        deleted: new Set(),
+        failed: false,
+        validUntil: Date.now() + 30_000,
+      })
+      const { rows } = await readerView(reader(OTHER), session, [reply], { deps: w.deps, member: true })
+      expect((rows[0] as Row).replyTo).to.deep.include({ messageId: hidden._id, excerpt: '', withheld: true })
+      expect(JSON.stringify(rows)).to.not.include('Four runbooks')
     })
 
     it("a person's quote of another person's question is kept when that question is no one's to hide", async () => {
