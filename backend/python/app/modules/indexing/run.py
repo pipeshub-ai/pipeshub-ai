@@ -74,6 +74,14 @@ BULK_DELETE_TEST_DELAY_SECONDS = float(os.getenv("BULK_DELETE_TEST_DELAY_SECONDS
 PURGE_SCAN_PAGE_SIZE = 500
 PURGE_SCAN_MAX_POINTS = 100_000
 
+# A connector purge deletes its exclusive points a slice at a time: at most QDRANT_BULK_DELETE_BATCH_SIZE virtual records
+# and, unless one record alone holds more, this many points. One filter-wide delete of a large connector holds the
+# store's update lock for minutes, and every read of the collection waits behind it.
+PURGE_SLICE_MAX_POINTS = 20_000
+# Wall-clock bound on one purge's slicing, under RECORD_PROCESSING_TIMEOUT's 1,800 s default: past it the event fails
+# and its retry resumes from what is left.
+PURGE_SLICES_MAX_SECONDS = 1_500
+
 # How many points one page of the connector-delete rewrite pass pulls back.
 CONNECTOR_DELETE_SCROLL_PAGE_SIZE = 500
 
@@ -318,54 +326,30 @@ class IndexingPipeline:
             }
 
         dead_group_ids = {g for g in (record_group_ids or []) if g}
-
-        # Before pass 1, not after: once those points are gone there is nothing
-        # left to read their VRIDs from, and pass 3 needs them to reclaim the
-        # mapping rows.
-        exclusive = await self._scan_exclusively_owned_vrids(
-            collections, ctx.connector_id
-        )
+        org_id = org_for_filter(ctx.org_id or None)
 
         exclusive_filter = await self.vector_db_service.filter_collection(
-            must={"orgId": org_for_filter(ctx.org_id or None), CONNECTOR_IDS_FIELD: ctx.connector_id},
+            must={"orgId": org_id, CONNECTOR_IDS_FIELD: ctx.connector_id},
             max_values={CONNECTOR_IDS_FIELD: 1},
         )
         for name in collections:
+            # Each slice releases its mapping rows strictly after its points are
+            # deleted — these rows are the only handle the orphan sweeper has on
+            # a point set, so they must outlive it — and strictly *before* the
+            # strip pass below, which can raise: a row whose points are gone
+            # cannot be found again by a re-run.
+            await self._delete_exclusive_in_slices(collections, name, ctx.connector_id, org_id)
+            # The slices have found every exclusive point they can read, so this
+            # is a near no-op; it is the backstop for one no page showed.
             # refresh: the strip pass below re-reads the matched set to decide
-            # when it is done, so it must not see points this loop deleted.
+            # when it is done, so it must not see points this deleted.
             await self.vector_db_service.delete_points(
                 collection_name=name, filter=exclusive_filter, refresh=True
             )
 
-        # Strictly after the delete above — these rows are the only handle the
-        # orphan sweeper has on a point set, so they must outlive it — and
-        # strictly *before* the strip pass, which can raise: pass A cannot be
-        # re-run once B has deleted the points it reads, so a later failure
-        # would leak every one of these rows permanently.
-        #
-        # Confirmed, not assumed: A classifies from a payload snapshot while B
-        # re-evaluates server-side at delete time. A live connector that
-        # deduplicates onto one of these VRIDs in between leaves the points
-        # alive under its own id, and forgetting the row then strands a record
-        # that is still searchable.
-        # The proof and the release under one guard: a duplicate attaching to one of
-        # these between them would lose its stored content. A busy one keeps its row
-        # for the orphan sweep.
-        await self._reclaim_unpointed(collections, exclusive.ids, org_for_filter(ctx.org_id or None))
-
         rewritten, orphans, complete = await self._strip_connector_from_shared_points(
             collections, ctx.connector_id, dead_group_ids
         )
-
-        if not exclusive.complete:
-            self.logger.warning(
-                "Scan of %s hit its bound before enumerating every exclusively "
-                "owned virtual record id for connector %s; %d mapping row(s) "
-                "reclaimed here and the rest left to the orphan sweeper",
-                collections,
-                ctx.connector_id,
-                len(exclusive.ids),
-            )
 
         if not complete:
             # The caller acks on success, so reporting True here would retire the
@@ -449,6 +433,94 @@ class IndexingPipeline:
             ctx.connector_id,
         )
         return list(scope.collection_names)
+
+    async def _delete_exclusive_in_slices(
+        self,
+        collections: Sequence[str],
+        collection_name: str,
+        connector_id: str,
+        org_id: str,
+    ) -> None:
+        """Delete the points of ``collection_name`` that name this connector and no other, a slice at a time, releasing
+        each slice's mapping rows as it goes.
+
+        A page of the connector's points nominates the exclusive VRIDs it shows. The cursor stays put after a slice, so
+        the page's leftovers are read again, and moves on once a page shows none. Walks repeat from the start until one
+        finds nothing new, which also catches points a positional cursor skipped after a delete. Classifies on the payload
+        rather than scrolling with an array-length bound, which Redis cannot express in a query.
+
+        Safe to re-run: deleted points are gone and the rest are found again. A retry after a failure between a slice's
+        delete and its release leaves that slice's rows to the orphan sweeper.
+        """
+        scan_filter = await self.vector_db_service.filter_collection(
+            must={"orgId": org_id, CONNECTOR_IDS_FIELD: connector_id}
+        )
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + PURGE_SLICES_MAX_SECONDS
+        sliced: set[str] = set()
+        while True:
+            offset = None
+            found_new = False
+            while True:
+                if loop.time() > deadline:
+                    # Not an ack with points left: the retry resumes from what is left.
+                    raise EmbeddingDeletionError(
+                        f"Connector vector cleanup of {collection_name} ran past {PURGE_SLICES_MAX_SECONDS} s",
+                        record_id=connector_id,
+                        details={"connector_id": connector_id, "virtual_records_deleted": len(sliced)},
+                    )
+                page = await self.vector_db_service.scroll(
+                    collection_name=collection_name,
+                    scroll_filter=scan_filter,
+                    limit=PURGE_SCAN_PAGE_SIZE,
+                    offset=offset,
+                    with_payload=[VIRTUAL_RECORD_ID_FIELD, CONNECTOR_IDS_FIELD],
+                )
+                points = list(getattr(page, "points", None) or [])
+                batch: list[str] = []
+                for point in points:
+                    parsed = VectorChunkPayload.from_dict(point.payload or {})
+                    vrid = parsed.metadata.virtualRecordId
+                    if vrid and vrid not in sliced and vrid not in batch and len(parsed.connectorIds) <= 1:
+                        batch.append(vrid)
+                        if len(batch) == QDRANT_BULK_DELETE_BATCH_SIZE:
+                            break
+                if batch:
+                    batch = await self._cap_slice(collection_name, org_id, batch)
+                    await self.vector_db_service.delete_points(
+                        collection_name=collection_name,
+                        filter=await self.vector_db_service.filter_collection(
+                            must={"orgId": org_id, CONNECTOR_IDS_FIELD: connector_id, "virtualRecordId": batch},
+                            max_values={CONNECTOR_IDS_FIELD: 1},
+                        ),
+                        refresh=True,
+                    )
+                    sliced.update(batch)
+                    found_new = True
+                    # Proven and released under their guard: a live connector that deduplicated onto one of these keeps
+                    # its points, and so its row.
+                    await self._reclaim_unpointed(collections, batch, org_id)
+                    continue
+                next_offset = getattr(page, "next_offset", None)
+                if not points or next_offset is None or next_offset == offset:
+                    break
+                offset = next_offset
+            if not found_new:
+                return
+
+    async def _cap_slice(self, collection_name: str, org_id: str, batch: list[str]) -> list[str]:
+        """The longest head of ``batch`` holding at most ``PURGE_SLICE_MAX_POINTS`` points, halving to find it; one
+        virtual record is returned as it is, since a slice cannot split it. Counts every point of the ids, shared ones
+        too, so it errs small."""
+        while len(batch) > 1:
+            counted = await self.vector_db_service.count_points(
+                collection_name,
+                await self.vector_db_service.filter_collection(must={"orgId": org_id, "virtualRecordId": batch}),
+            )
+            if counted <= PURGE_SLICE_MAX_POINTS:
+                break
+            batch = batch[: len(batch) // 2]
+        return batch
 
     async def _scan_exclusively_owned_vrids(
         self, collections: Sequence[str], connector_id: str

@@ -536,6 +536,7 @@ class TestPurgeConnectorByMembership:
         pipeline.vector_db_service.filter_collection = AsyncMock(
             side_effect=lambda **kw: kw
         )
+        pipeline.vector_db_service.count_points = AsyncMock(return_value=0)
         pipeline._forget_virtual_record_mappings = AsyncMock()
         return pipeline
 
