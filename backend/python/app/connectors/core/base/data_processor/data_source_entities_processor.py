@@ -6836,7 +6836,7 @@ class DataSourceEntitiesProcessor:
                 raise GraphMemoryLimitError(
                     f"{len(skipped)} of {len(user_groups)} user groups were not written because the graph "
                     "server's transaction memory pool refused their member list (the others are written and "
-                    f"not retried): {', '.join(skipped[:20])}. Raise NEO4J_HEAP_MAX (with NEO4J_MEMORY_LIMIT)",
+                    f"not retried): {', '.join(skipped[:20])}. Raise NEO4J_MEMORY_LIMIT (the transaction memory is derived from it) or, if you pinned them, NEO4J_HEAP_MAX, NEO4J_dbms_memory_transaction_total_max or NEO4J_db_memory_transaction_max",
                     operation="group replace",
                     groups=skipped,
                 )

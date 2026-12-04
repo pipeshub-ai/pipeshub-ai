@@ -161,7 +161,9 @@ import {
   resolvePreviewMimeAfterStream,
   streamRecordForPreview,
 } from '@/app/components/file-preview/utils';
-import { KnowledgeBaseApi } from '@/knowledge-base/api';
+import { KnowledgeBaseApi, KnowledgeHubApi } from '@/knowledge-base/api';
+import type { KnowledgeHubApiResponse, NodeType } from '@/knowledge-base/types';
+import { FolderDetailsSidebar } from '@/knowledge-base/components/dialogs/folder-details-sidebar';
 import { TextPreviewDialog } from '../text-preview-dialog';
 import { isPastedTextAttachment } from '../../utils/paste-attachment';
 import { useTranslation } from 'react-i18next';
@@ -309,6 +311,9 @@ export interface ChatResponseProps {
   /** Row layout from the list body. */
   layout?: ChatResponseLayout;
 }
+
+/** The newest preview request across every reply row: the preview is one shared panel, so a request from another row is stale too. */
+let latestPreviewRequest = 0;
 
 export const ChatResponse = React.memo(function ChatResponse({
   question,
@@ -472,54 +477,67 @@ export const ChatResponse = React.memo(function ChatResponse({
   /** Attachment currently shown in the lightweight text preview dialog (pasted-text attachments only). */
   const [textPreviewAttachment, setTextPreviewAttachment] = useState<AttachmentRef | null>(null);
 
+  /**
+   * Opens a file in the preview panel. Uploaded attachments show the preview only;
+   * collection and connector records (`withDetails`) also get the Details tab.
+   */
   const handleAttachmentPreview = useCallback(
-    async (att: AttachmentRef) => {
-      setPreviewFile({
-        id: att.recordId,
-        name: att.recordName,
-        url: '',
-        type: att.mimeType,
-        isLoading: true,
-        hideFileDetails: true,
-        showDownload: true,
-      });
-      setPreviewMode('sidebar');
+    async (att: AttachmentRef, options?: { withDetails?: boolean }) => {
+      const requestSeq = ++latestPreviewRequest;
+      // Stale when another file was opened since, or the preview was closed.
+      const isStale = () =>
+        requestSeq !== latestPreviewRequest || useChatStore.getState().previewFile?.id !== att.recordId;
+      const hideFileDetails = !options?.withDetails;
+      const base = { id: att.recordId, name: att.recordName, hideFileDetails, showDownload: true };
+      setPreviewFile({ ...base, url: '', type: att.mimeType, isLoading: true });
+      setPreviewMode('panel');
 
       try {
+        // Details first, as in All records, so a record that can't be previewed skips the stream.
+        const recordDetails = options?.withDetails
+          ? await KnowledgeBaseApi.getRecordDetails(att.recordId, { suppressErrorToast: true }).catch(() => undefined)
+          : undefined;
+        if (isStale()) return;
+        const record = recordDetails?.record;
+        const mimeType = record?.mimeType || att.mimeType;
+        const name = record?.recordName || att.recordName;
+        const details = {
+          recordDetails,
+          hideFileDetails: hideFileDetails || !recordDetails,
+          webUrl: record?.webUrl || undefined,
+          size: record?.sizeInBytes ?? record?.fileRecord?.sizeInBytes ?? undefined,
+        };
+        if (record?.previewRenderable === false) {
+          setPreviewFile({ ...base, ...details, url: '', type: mimeType, isLoading: false, previewRenderable: false });
+          return;
+        }
         const { blob, asPdf } = await streamRecordForPreview(
-          (options) => KnowledgeBaseApi.streamRecord(att.recordId, options),
-          att.mimeType,
-          att.recordName,
+          (streamOptions) => KnowledgeBaseApi.streamRecord(att.recordId, streamOptions),
+          mimeType,
+          name,
         );
-        const resolvedType = resolvePreviewMimeAfterStream(
-          att.mimeType,
-          att.recordName,
-          blob,
-          asPdf,
-        );
-        const isDocx = isDocxFile(att.mimeType, att.recordName, att.recordName, att.extension, att.extension);
+        if (isStale()) return;
+        const resolvedType = resolvePreviewMimeAfterStream(mimeType, name, blob, asPdf);
+        const extension = record?.fileRecord?.extension ?? att.extension;
+        const isDocx = isDocxFile(mimeType, att.recordName, name, att.extension, extension);
         const url = isDocx ? '' : URL.createObjectURL(blob);
         setPreviewFile({
-          id: att.recordId,
-          name: att.recordName,
+          ...base,
+          ...details,
           url,
           blob: isDocx ? blob : undefined,
           type: resolvedType,
           isLoading: false,
           previewRenderable: true,
-          hideFileDetails: true,
-          showDownload: true,
         });
       } catch (error) {
+        if (isStale()) return;
         setPreviewFile({
-          id: att.recordId,
-          name: att.recordName,
+          ...base,
           url: '',
           type: att.mimeType,
           error: getUserFacingErrorMessage(error, t('artifacts.previewFailed')),
           isLoading: false,
-          hideFileDetails: true,
-          showDownload: true,
         });
       }
     },
@@ -527,6 +545,43 @@ export const ChatResponse = React.memo(function ChatResponse({
   );
 
   const artifactActions = useArtifactActions(latestArtifactVersions);
+
+  /** Folder, collection or connector chip: its details panel (nothing to preview). */
+  const [containerDetails, setContainerDetails] = useState<KnowledgeHubApiResponse | null>(null);
+  // The container the user opened last: an earlier, slower response, or one after the sidebar closed, is dropped.
+  const containerRequestRef = useRef<string | null>(null);
+
+  /** A node mentioned in, or scoped to, the question: files preview with details, containers show details. */
+  const handleNodePreview = useCallback(
+    async (node: { id: string; name: string; nodeType?: string; mimeType?: string | null; extension?: string | null }) => {
+      if (!node.nodeType || node.nodeType === 'record') {
+        void handleAttachmentPreview(
+          {
+            recordId: node.id,
+            recordName: node.name,
+            mimeType: node.mimeType ?? '',
+            extension: node.extension ?? '',
+            virtualRecordId: '',
+          },
+          { withDetails: true },
+        );
+        return;
+      }
+      containerRequestRef.current = node.id;
+      try {
+        // Files count towards "Total items", as in the All records details panel.
+        const details = await KnowledgeHubApi.getNodeChildren(node.nodeType as NodeType, node.id, {
+          limit: 1,
+          onlyContainers: false,
+          include: 'counts,permissions,breadcrumbs',
+        });
+        if (containerRequestRef.current === node.id) setContainerDetails(details);
+      } catch {
+        // The API client already showed the error.
+      }
+    },
+    [handleAttachmentPreview],
+  );
 
   const pendingAskUserQuestion = useChatStore((s) =>
     answerSlotId ? s.slots[answerSlotId]?.pendingAskUserQuestion ?? null : null
@@ -1566,7 +1621,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       {/* Applied filter chips — shown when connector/KB filters were scoped on this query */}
       {appliedFilters && ext.showAppliedFilters !== false && filterChips && (
         <Box style={{ marginBottom: 'var(--space-3)' }}>
-          <AppliedFilters appliedFilters={appliedFilters} />
+          <AppliedFilters appliedFilters={appliedFilters} onOpenNode={handleNodePreview} />
         </Box>
       )}
 
@@ -1751,6 +1806,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           headline={ext.headline}
           mentions={appliedNodes}
           withheldSources={withheldSources}
+          onOpenNode={handleNodePreview}
         />
         {/* Under the question, when it was sent; an extension may draw its own line instead (a room's byline has it). */}
         {ext.questionMeta !== undefined ? (
@@ -1839,6 +1895,16 @@ export const ChatResponse = React.memo(function ChatResponse({
       {!unanswered && !answerHidden && !columnMode && !ext.approvalCardAnswered && !ext.hideActions && activeTab === 'answer' && !(status === 'stopped' && !isStreaming && !visibleAnswer.trim()) && renderActions()}
 
       {previewDialog}
+      <FolderDetailsSidebar
+        open={!!containerDetails}
+        onOpenChange={(open) => {
+          if (!open) {
+            containerRequestRef.current = null;
+            setContainerDetails(null);
+          }
+        }}
+        tableData={containerDetails}
+      />
     </Box>
   );
 

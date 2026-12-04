@@ -1005,6 +1005,7 @@
     "clearSearch": "Vymazat hledání",
     "rowActions": {
       "open": "Otevřít",
+      "details": "Details",
       "preview": "Náhled",
       "goToParent": "Přejít na nadřazenou složku",
       "goToNamed": "Přejít do {{name}}",
@@ -1314,6 +1315,7 @@
     "sidebarRunning": "Pracuje se na pozadí",
     "sidebarRunningOpen": "Pracuje se",
     "pinFailed": "Chat se nepodařilo připnout",
+    "answerInProgressSidebar": "Počkejte, až odpověď dokončí, nebo nejprve stiskněte Zastavit.",
     "unpinFailed": "Chat se nepodařilo odepnout",
     "export": {
       "menuItem": "Exportovat",
@@ -4195,8 +4197,11 @@
       "refreshAllInstances": "Obnovit vše",
       "refreshInstance": "Obnovit údaje instance",
       "saveConfig": "Uložit konfiguraci",
-      "continueToConfiguration": "Pokračovat ke konfiguraci →",
+      "continueToConfiguration": "Pokračovat ke konfiguraci",
+      "createConnector": "Create connector",
       "oauthSigningIn": "Dokončete přihlášení u svého poskytovatele…",
+      "oauthNotConfirmed": "Přihlášení se nepodařilo potvrdit. Pokud jste okno zavřeli, zkuste to znovu výběrem možnosti Přihlásit se. Pokud jste přihlášení dokončili, zavřete tento panel a znovu jej otevřete a zkontrolujte, zda se zobrazuje Připojeno.",
+      "oauthTimedOut": "Přihlášení vypršelo po 5 minutách. Zkuste to znovu výběrem možnosti Přihlásit se.",
       "authRequiredBeforeConfig": "Před nastavením synchronizace a filtrů dokončete autorizaci OAuth",
       "backToCredentials": "Zpět k přihlašovacím údajům",
       "backFromConfigure": "Zpět",
@@ -4616,7 +4621,9 @@
         "title": "Filtry indexování a synchronizace",
         "description": "Filtry indexování platí vždy – podle potřeby přepněte logické hodnoty nebo upravte hodnoty. U filtrů synchronizace přidávejte jen to, co potřebujete; filtry seznamů a dat používají operátor a hodnotu a filtr synchronizace můžete vymazat, pokud dané omezení nechcete.",
         "syncTitle": "Filtry synchronizace",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "Filtry indexování",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "Přidat filtr",
         "incomplete": "Aby se zde zobrazil souhrn, doplňte u každého filtru níže operátor a hodnotu.",
         "empty": "Zatím žádné filtry. Pomocí \"Přidat filtr\" vyberte jeden z podporovaných filtrů.",
@@ -5861,6 +5868,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "Uložené prompty se nepodařilo načíst"
+      },
       "label": "Systémový prompt",
       "labelDescription": "Definujte chování a osobnost asistenta AI",
       "title": "Vlastní systémový prompt",
@@ -7256,6 +7266,7 @@
     "chatLabelNoName": "Verze agenta {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "Váš prohlížeč nepovolil celou obrazovku.",
     "sections": {
       "documentSummary": "Shrnutí",
       "documentFields": "Dokument",
@@ -7584,7 +7595,9 @@
       "showPassword": "Zobrazit heslo",
       "hidePassword": "Skrýt heslo",
       "accountDisabled": "Váš účet byl deaktivován.",
-      "tooManyIncorrectCredentials": "Zadali jste nesprávné přihlašovací údaje příliš mnohokrát"
+      "tooManyIncorrectCredentials": "Zadali jste nesprávné přihlašovací údaje příliš mnohokrát",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "Přihlášení odesláno do PipesHub",

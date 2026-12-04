@@ -14,12 +14,13 @@ describe('ConversationHeaderOverlay', () => {
     cleanup();
   });
 
-  it('pins the share group top-right', () => {
+  it('pins the share group top-right, centred in the chat top bar', () => {
     render(<ConversationHeaderOverlay conversationId="c1" shareGroup={share} />);
 
     const row = box('share');
     expect(row.style.position).toBe('absolute');
-    expect(row.style.top).toBe('12px');
+    expect(row.style.top).toBe('0px');
+    expect(row.style.height).toBe('var(--space-7)');
     expect(row.style.right).toBe('16px');
     expect(row.lastElementChild).toBe(screen.getByTestId('share'));
   });
