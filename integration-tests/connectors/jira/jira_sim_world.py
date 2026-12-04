@@ -203,6 +203,7 @@ class JiraSimWorld:
         self.scope_keys: set[str] = set()
         self.in_scope: Callable[[dict[str, Any]], bool] = lambda issue: True
         self._undo: list[Callable[[], Any]] = []
+        self.known_seen: list[dict[str, Any]] = []
 
     # ---- the connector -------------------------------------------------------------------------------
 
@@ -461,21 +462,28 @@ class JiraSimWorld:
                 out.append({"type": "OPEN", "user": viewer.email, "record": rid, "listed": should, "status": status})
         return out
 
-    async def assert_matches_source(self, label: str) -> dict[str, int]:
+    async def assert_matches_source(self, label: str,
+                                    known: Optional[Callable[[dict[str, Any]], bool]] = None) -> dict[str, int]:
         """Every probed person lists exactly the issues Jira shows them (in the scope, readable by the connector),
-        with their attachments; nothing missing, stale or stored twice. Returns per-person expected counts."""
+        with their attachments; nothing missing, stale or stored twice. Returns per-person expected counts.
+
+        ``known`` picks out the differences a known PipesHub bug causes: they do not fail this check, and are kept
+        in ``self.known_seen`` for the test to turn into an xfail (or a failure once the bug is fixed)."""
+        known = known or (lambda problem: False)
         deadline = time.monotonic() + SETTLE_TIMEOUT_SEC
         while True:
             problems = await self.differences()
-            if not problems or time.monotonic() >= deadline:
+            unknown = [p for p in problems if not known(p)]
+            if not unknown or time.monotonic() >= deadline:
                 break
             await asyncio.sleep(SETTLE_POLL_SEC)
-        assert not problems, (
-            f"{label}: PipesHub differs from Jira in {len(problems)} way(s) "
-            f"({dict(Counter(p['type'] for p in problems))}): {problems[:25]}")
+        self.known_seen = [p for p in problems if known(p)]
+        assert not unknown, (
+            f"{label}: PipesHub differs from Jira in {len(unknown)} way(s) "
+            f"({dict(Counter(p['type'] for p in unknown))}): {unknown[:25]}")
         expected = self._expected(World.read(self.sim))
         counts = {v.email: len(expected[v.expect_as]) for v in self.people}
-        logger.info("%s: parity for %d people: %s", label, len(counts), counts)
+        logger.info("%s: parity for %d people: %s (known bug: %d)", label, len(counts), counts, len(self.known_seen))
         return counts
 
 
