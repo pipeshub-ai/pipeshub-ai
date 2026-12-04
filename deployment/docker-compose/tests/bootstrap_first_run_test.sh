@@ -352,7 +352,7 @@ if grep -q '"connectorType":"Demo"' "$CURL_LOG" && grep -q '"scope":"team"' "$CU
 else
   fail "Demo connector created as a team connector"
 fi
-for system in GitHub Jira Slack "Google Drive" ServiceNow Zendesk Confluence Gmail Salesforce; do
+for system in GitHub Jira Slack "Google Drive" ServiceNow Zendesk Confluence Gmail Salesforce Linear; do
   if grep -q "\"instanceName\":\"Acme Corp demo data:.*${system}" "$CURL_LOG"; then
     pass "Demo connector name lists $system"
   else

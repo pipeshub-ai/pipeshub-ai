@@ -492,7 +492,7 @@ if [[ "$DEMO_DATA" == "1" ]]; then
   # The agent picks which sources to search by their names, so the name says
   # what the sample company's records imitate: every system of the fixture's
   # containers (test_demo_fixture.py keeps the two in step).
-  printf '{"connectorType":"Demo","instanceName":"Acme Corp demo data: GitHub, Jira, Slack, Google Drive, ServiceNow, Zendesk, Confluence, Gmail and Salesforce","scope":"team","authType":"NONE"}' >"$WORKDIR/demo-create.json"
+  printf '{"connectorType":"Demo","instanceName":"Acme Corp demo data: GitHub, Jira, Slack, Google Drive, ServiceNow, Zendesk, Confluence, Gmail, Salesforce and Linear","scope":"team","authType":"NONE"}' >"$WORKDIR/demo-create.json"
   ph_request POST "/api/v1/connectors/" "$WORKDIR/demo-create.json" bearer
   DEMO_CONNECTOR_ID="$(json_str "$WORKDIR/last.body" "connector.connectorId")"
   # Saving any config marks the instance configured, which enabling requires.
