@@ -96,8 +96,10 @@ from app.modules.parse_engine.inspection import (
 )
 from app.modules.parsers.code_parser.routing import (
     CodeFileRoute,
+    has_grammar,
     plan_code_file,
-    repository_text_skip,
+    plan_reads_as_lines,
+    repository_skip,
 )
 from app.modules.parsers.code_parser.secret_scan import redact_secrets_bytes
 from app.modules.parsers.encryption import raise_if_password_protected_office
@@ -407,9 +409,15 @@ class EventProcessor:
     @classmethod
     def _reads_as_lines(
         cls, connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
-        event_data: Mapping[str, Any], content: object,
+        event_data: Mapping[str, Any], content: object, record_type: str | None = None,
     ) -> bool:
         """Whether a repository file is indexed as its own lines: no reader of the parsing service is involved."""
+        if record_type == "CODE_FILE" and not plan_reads_as_lines(record_name, code_ext, extension):
+            return False  # the code route reads this code file as code (a grammar, or line spans), whatever mime was stored
+        if has_grammar(record_name, code_ext, extension):
+            # Source the code route parses with a grammar is code. A mime that routes it elsewhere (text/html for a .cc) is the
+            # connector's mislabel and is not corrected here: that file keeps the reader its mime names.
+            return False
         return bool(content) and (
             reads_as_source_text(connector, route, record_name)
             or cls._repository_code_file_as_lines(connector, route, record_name, code_ext, extension, event_data, content)
@@ -423,7 +431,7 @@ class EventProcessor:
         """Whether a repository file read on the code path (a CODE_FILE, which GitHub and GitLab store as ``text/plain``) is a data or
         text file with no grammar: it takes the lines route whatever its stored mime, as its parser label says.
 
-        Generated, LFS-pointer and line-delimited files stay on the code path, which skips them with their reason."""
+        Generated, LFS-pointer and line-delimited files are skipped with their reason here as on the code path."""
         if route is not Route.CODE or not is_repository_connector(connector) or is_document_name(record_name):
             return False
         data = content.encode("utf-8") if isinstance(content, str) else bytes(content)  # type: ignore[call-overload]
@@ -2904,7 +2912,7 @@ class EventProcessor:
             # A repository file indexed as its own lines never calls the parsing service, so its outage does not stop it.
             lines_route = self._reads_as_lines(
                 connector or doc.get("connectorName"), dispatch.route if dispatch is not None else None, record_name,
-                code_ext, extension, event_data, file_content,
+                code_ext, extension, event_data, file_content, doc.get("recordType"),
             )
             if self._use_service_pipeline() and not lines_route and self.parsing_client.circuit_open:
                 raise ServiceUnavailableError(
@@ -3249,11 +3257,14 @@ class EventProcessor:
                 # lines is kept whole (its line numbers are the file's) and held to the code size limit below instead.
                 file_content, _truncated = await bound_text(file_content)
 
-            if self._reads_as_lines(connector or doc.get("connectorName"), route, record_name, code_ext, extension, event_data, file_content):
+            if self._reads_as_lines(
+                connector or doc.get("connectorName"), route, record_name, code_ext, extension, event_data, file_content,
+                doc.get("recordType"),
+            ):
                 # A repository's file is source: its lines are kept as they are, whichever reader its type names.
                 # Like any repository text file, it is held to the code size limit and refused when binary.
                 lines_bytes = file_content.encode("utf-8") if isinstance(file_content, str) else bytes(file_content)
-                if (skip := repository_text_skip(lines_bytes)) is not None:
+                if (skip := repository_skip(record_name, event_data.get("filePath"), lines_bytes)) is not None:
                     async for event in self.processor._skip_code_file(
                         record_name, record_id, len(lines_bytes), skip.skip_cause.value, skip.skip_reason,
                         org_id=org_id, virtual_record_id=virtual_record_id,
