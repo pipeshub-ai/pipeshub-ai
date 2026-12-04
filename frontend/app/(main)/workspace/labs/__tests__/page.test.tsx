@@ -72,8 +72,8 @@ vi.mock('@/lib/store/toast-store', () => ({
     selector({ addToast: vi.fn() }),
 }));
 
-vi.mock('@/app/components/ui/lottie-loader', () => ({
-  LottieLoader: () => <div>loading</div>,
+vi.mock('@/app/(main)/workspace/components/settings-skeletons', () => ({
+  LabsSkeleton: () => <div>loading</div>,
 }));
 
 vi.mock('../../connectors/components/vector-store-actions', () => ({

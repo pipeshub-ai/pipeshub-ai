@@ -1,5 +1,8 @@
 import { NextFunction, RequestHandler, Response } from 'express';
-import { UnauthorizedError } from '../../../../../libs/errors/http.errors';
+import {
+  BadRequestError,
+  UnauthorizedError,
+} from '../../../../../libs/errors/http.errors';
 import { AuthenticatedUserRequest } from '../../../../../libs/middlewares/types';
 import { callerIdentityOf } from '../../../../../libs/types/caller-identity';
 import {
@@ -20,6 +23,7 @@ import {
   type ChatSessionDto,
   type ListAccess,
 } from '../../../../../libs/repositories/conversation';
+import { TEMPORARY_CHAT_ACTION_ERROR } from '../../../utils/temporary-chat';
 import { ConversationNotFoundError } from '../domain/errors';
 import { Caller, ConversationOperation, GrantedRole } from '../domain/types';
 import { ScopedSession } from '../scoped-session';
@@ -56,6 +60,16 @@ const INITIATOR_OPERATIONS: Readonly<
     'linkProject',
   ]),
 };
+/** What a temporary chat refuses: it stays the owner's, off every list, and is removed only by its own purge route. */
+const TEMPORARY_REFUSED: ReadonlySet<ConversationOperation> =
+  new Set<ConversationOperation>([
+    'manageSharing',
+    'linkProject',
+    'rename',
+    'fork',
+    'archiveSelf',
+    'delete',
+  ]);
 
 /** What a grant keeps of the session: its identity and the fields access is decided on. */
 const scopedSessionOf = (row: ChatSessionDto): ScopedSession => ({
@@ -74,6 +88,7 @@ const scopedSessionOf = (row: ChatSessionDto): ScopedSession => ({
   ...(row.isArchived !== undefined && { isArchived: row.isArchived }),
   ...(row.agentKey !== undefined && { agentKey: row.agentKey }),
   ...(row.sessionType !== undefined && { sessionType: row.sessionType }),
+  ...(row.isTemporary !== undefined && { isTemporary: row.isTemporary }),
 });
 
 export interface DefaultConversationGuardsDeps {
@@ -234,6 +249,10 @@ export class DefaultConversationGuards implements IConversationGuards {
     );
     if (!legacyAllows(kind, op, via)) {
       throw new ConversationNotFoundError();
+    }
+    // After the access check, so a stranger still cannot tell a temporary chat from a missing one.
+    if (session.isTemporary === true && TEMPORARY_REFUSED.has(op)) {
+      throw new BadRequestError(TEMPORARY_CHAT_ACTION_ERROR);
     }
     const caller: Caller = { userId, orgId, teamIds: 'unresolved' };
     setConversationContext(req, {

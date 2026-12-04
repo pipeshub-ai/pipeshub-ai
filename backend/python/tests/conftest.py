@@ -481,6 +481,26 @@ def _scope_generation_is_per_test() -> Iterator[None]:
         module._resolved["generation"] = before
 
 
+def _clear_gone_state() -> None:
+    stats = sys.modules.get("app.services.graph_db.postgres.connector_stats")
+    if stats is not None:
+        stats._tidied.clear()
+    gone = sys.modules.get("app.services.graph_db.postgres.kg.gone")
+    if gone is not None:
+        gone._cursor.clear()
+        gone._due.clear()
+        gone._fast.clear()
+
+
+@pytest.fixture(autouse=True)
+def _gone_cleanup_state_is_per_test() -> Iterator[None]:
+    """The connector stats keep the orgs they have tidied, and kg.gone each org's sweep cursor and pace, per process: one test must not decide
+    whether a later one, reusing an org against fresh storage, tidies or sweeps."""
+    _clear_gone_state()
+    yield
+    _clear_gone_state()
+
+
 @pytest.fixture(autouse=True)
 def _sse_shutdown_state_is_per_test() -> Iterator[None]:
     """sse_starlette ends every SSE stream in the process once a uvicorn server it watched saw an exit
@@ -539,6 +559,17 @@ def _reset_log_once() -> Iterator[None]:
     if logging_fields is not None:
         logging_fields._log_once_last.clear()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_loop_lag_monitor_left_registered() -> Iterator[None]:
+    """A started ``LoopLagMonitor`` registers for its loop's thread; one a test never stopped must not answer
+    ``loop_held_seconds`` in the next test on that thread."""
+    yield
+    loop_lag_monitor = sys.modules.get("app.utils.loop_lag_monitor")
+    if loop_lag_monitor is not None:
+        with loop_lag_monitor._monitors_lock:
+            loop_lag_monitor._monitors.clear()
 
 
 @pytest.fixture(autouse=True)

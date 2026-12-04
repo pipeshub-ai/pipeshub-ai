@@ -1258,6 +1258,20 @@ class TestBuildTextDocuments:
         assert len(docs) > 2
         assert sum(1 for d in docs if d.metadata["isBlock"]) == 1
 
+    def test_danda_prose_routed_to_english_rules_gets_a_point_per_sentence(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A plain-text block of Punjabi (detected as English) is cut at each danda, not embedded as one sentence."""
+        from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+        from app.modules.transformers.vectorstore import _build_text_documents
+        monkeypatch.setenv("EMBED_SENTENCE_MIN_WORDS", "100")
+        # Distinct sentences: identical ones would share one point id and collapse into one stored point.
+        sentences = [f"ਕਿਰਪਾ ਕਰਕੇ ਸਿੰਕ {n} ਸ਼ੁਰੂ ਕਰਨ ਤੋਂ ਪਹਿਲਾਂ ਆਪਣੀ ਸੈਟਿੰਗ ਦੀ ਜਾਂਚ ਕਰੋ।" for n in range(12)]
+        blocks = plain_text_to_blocks(" ".join(sentences)).blocks
+        assert len(blocks) == 1 and len(blocks[0].data.split()) > 100
+        docs = _build_text_documents(blocks, "vr-1", "org-1", "en")
+        sentence_points = [d for d in docs if not d.metadata["isBlock"]]
+        assert [d.page_content.strip() for d in sentence_points] == sentences
+        assert [d.page_content for d in docs if d.metadata["isBlock"]] == [blocks[0].data]
+
     def test_zero_min_words_splits_every_multi_sentence_block(self, monkeypatch):
         from app.models.blocks import Block
         from app.modules.transformers.vectorstore import _build_text_documents

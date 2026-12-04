@@ -103,6 +103,10 @@ const chatSessionSchema = new Schema<IChatSessionDocument>(
      * missing rows in a descending sort and scramble recency order.
      */
     isPinned: { type: Boolean },
+    // Same sparse shape as isPinned: only temporary chats store `true`.
+    // A default `false` would appear on every list DTO and break strict response schemas.
+    isTemporary: { type: Boolean },
+    expiresAt: { type: Date },
     /** Identifies the run that currently owns the thread, so only it can release or keep it alive. Internal: never selected. */
     activeRunId: { type: String, select: false },
     status: {
@@ -207,6 +211,10 @@ chatSessionSchema.index(
     name: 'erasure_requested',
     partialFilterExpression: { erasureRequestedAt: { $exists: true } },
   },
+);
+chatSessionSchema.index(
+  { expiresAt: 1 },
+  { partialFilterExpression: { isTemporary: true } },
 );
 
 schemaExtensions.chatSession(chatSessionSchema);

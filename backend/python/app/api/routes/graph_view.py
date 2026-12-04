@@ -25,6 +25,7 @@ from app.api.routes.code_graph import (
 )
 from app.modules.graph_view.models import (  # noqa: TC001 -- FastAPI reads the annotations at runtime
     ExpandRequest,
+    PathRequest,
     ResolveRequest,
     RevalidateRequest,
 )
@@ -67,7 +68,7 @@ router = APIRouter(prefix="/graph", route_class=_NoStoreRoute, dependencies=[Dep
 
 
 async def _run(
-    request: Request, operation: str, body: ExpandRequest | ResolveRequest | RevalidateRequest,
+    request: Request, operation: str, body: ExpandRequest | PathRequest | ResolveRequest | RevalidateRequest,
     call: Callable[[GraphViewService, RecordAccess, VisibilityPolicy], Awaitable[dict[str, Any]]],
 ) -> JSONResponse:
     started, outcome, items = time.perf_counter(), "ok", {}
@@ -131,6 +132,11 @@ async def resolve(request: Request, body: ResolveRequest) -> JSONResponse:
         return await service.resolve(body, repo.connector_id, repo.group_id, access=access, policy=policy)
 
     return await _run(request, "resolve", body, call)
+
+
+@router.post("/path")
+async def path(request: Request, body: PathRequest) -> JSONResponse:
+    return await _run(request, "path", body, lambda s, access, policy: s.path(body, access=access, policy=policy))
 
 
 @router.post("/revalidate")
