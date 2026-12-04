@@ -10,15 +10,18 @@ import inspect
 import logging
 import re
 import time
+from typing import TYPE_CHECKING
 
 import pytest
 
-from app.core.db.uow import Tx
 from app.services.graph_db.postgres.lookups import LookupsMixin
 from tests.support import plan_gate
 
 from .pg_support import OrgBound, StandInProvider, new_org
 from .test_code_hop_paging import _admin
+
+if TYPE_CHECKING:
+    from app.core.db.uow import Tx
 
 pytestmark = pytest.mark.integration
 
