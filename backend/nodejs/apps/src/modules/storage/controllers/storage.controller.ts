@@ -2856,7 +2856,7 @@ export class StorageController {
 
       // TODO: fix this usage
       if (document.storageVendor !== storageVendorInETCD) {
-        throw new BadRequestError(
+        throw new ConflictError(
           'Storage vendor mismatch, provided storage vendor is not the same as the one used to create the document',
         );
       }

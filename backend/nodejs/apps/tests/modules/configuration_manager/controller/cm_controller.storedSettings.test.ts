@@ -255,6 +255,21 @@ describe('Configuration manager stored settings', () => {
         body: { name: 'Clone', botToken: 'x', signingSecret: 'y', agentId: 'agent-1' },
       });
 
+      expect(error).to.be.instanceOf(ConflictError);
+      expect(error.message).to.match(/already linked/);
+      expect(kv.writes).to.deep.equal([]);
+    });
+
+    it('refuses to move a bot onto an agent another bot is linked to', async () => {
+      const other = { ...existingBot, id: 'bot-2', agentId: 'agent-2', botToken: 'xoxb-2', signingSecret: 'sig-2' };
+      kv.values.set(configPaths.slackBot, seal({ configs: [existingBot, other] }));
+
+      const { error } = await run(updateSlackBotConfig(store()), {
+        params: { configId: 'bot-2' },
+        body: { name: 'Sales bot', botToken: 'xoxb-2', signingSecret: 'sig-2', agentId: 'agent-1' },
+      });
+
+      expect(error).to.be.instanceOf(ConflictError);
       expect(error.message).to.match(/already linked/);
       expect(kv.writes).to.deep.equal([]);
     });

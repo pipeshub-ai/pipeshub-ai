@@ -14,6 +14,7 @@ import http from 'http';
 import { Container } from 'inversify';
 import { Logger } from './libs/services/logger.service';
 import { useRateLimitCache } from './libs/middlewares/shared-rate-limit-store';
+import { useClientAssertionReplayStore } from './modules/oauth_provider/services/client_assertion';
 import { ICacheService } from './libs/services/cache/cacheService.interface';
 import { ensureSessionClock } from './libs/utils/session-clock';
 import { createHealthRouter } from './modules/tokens_manager/routes/health.routes';
@@ -495,6 +496,7 @@ export class Application {
         const cache =
           this.tokenManagerContainer.get<ICacheService>('RedisService');
         useRateLimitCache(cache);
+        useClientAssertionReplayStore(cache);
       }
 
       this.configurationManagerContainer =

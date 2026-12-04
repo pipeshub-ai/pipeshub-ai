@@ -52,6 +52,7 @@ import {
 import { Logger } from '../../../libs/services/logger.service';
 import {
   BadRequestError,
+  ConflictError,
   GatewayTimeoutError,
   InternalServerError,
   NotFoundError,
@@ -4200,7 +4201,7 @@ async function archiveGranted(
       action,
     );
     if (state.archived === (action === 'archive')) {
-      throw new BadRequestError(words.unchanged);
+      throw new ConflictError(words.unchanged);
     }
     const updated = state.update
       ? await convRepo().applyEditionUpdate(
@@ -5434,14 +5435,14 @@ export const archiveSearch = async (
       String(orgId),
       String(userId),
       searchId as string,
-      { query: narrowing },
+      { archived: 'any', query: narrowing },
     );
     if (!search) {
       throw new NotFoundError('Search Id not found or no archive permission');
     }
 
     if (search.isArchived) {
-      throw new BadRequestError('Search already archived');
+      throw new ConflictError('Search already archived');
     }
 
     const updatedSearch = await searches().archive(
@@ -5510,14 +5511,14 @@ export const unarchiveSearch = async (
       String(orgId),
       String(userId),
       searchId as string,
-      { archived: true, query: narrowing },
+      { archived: 'any', query: narrowing },
     );
     if (!search) {
       throw new NotFoundError('Search Id not found or no unarchive permission');
     }
 
     if (!search.isArchived) {
-      throw new BadRequestError('Search is not archived');
+      throw new ConflictError('Search is not archived');
     }
 
     const updatedSearch = await searches().unarchive(

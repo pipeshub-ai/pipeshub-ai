@@ -8,6 +8,7 @@ The query service does not wire ``FeatureFlagService`` with an ``EtcdProvider``
 from __future__ import annotations
 
 import logging
+from collections import OrderedDict
 from contextvars import ContextVar
 from functools import cache
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional
@@ -15,12 +16,14 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional
 from app import edition
 from app.config.secret_key_registry_data import REGISTRY
 from app.services.featureflag.config.config import CONFIG
+from app.utils import error_class
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_flags import AGENT_HARNESS_WORKER_ENABLED, env_flag
 from app.utils.env_utils import high_accuracy_mode
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Collection, Iterable, Mapping
 
     from app.config.configuration_service import ConfigurationService
 
@@ -43,6 +46,9 @@ PLATFORM_FLAG_DEFAULTS: dict[str, bool] = {
     CONFIG.ENABLE_VECTOR_STORE_REBUILD: False,
     CONFIG.ENABLE_BETA_CONNECTORS: False,
     CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION: False,
+    CONFIG.KNOWLEDGE_GRAPH_TOOLS: True,
+    CONFIG.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: True,
+    CONFIG.KNOWLEDGE_GRAPH_RECORD_QUERY: False,
     CONFIG.ENABLE_KH_SCOPE_LISTING: False,
     CONFIG.ENABLE_API_TOOLSETS: False,
     CONFIG.ENABLE_CLASSIFY_ON_FIRST_USE: False,
@@ -155,7 +161,6 @@ async def read_platform_feature_flag(
             from app.config.configuration_service import (
                 ConfigStoreUnavailable,  # local: no new top-level line (kv access map pins lines)
             )
-            from app.utils import error_class
 
             # An admin page's gate: a store that can't be reached is unavailable (503), not "the flag is off". The store's
             # own text can quote what was sent, so it is never logged.
@@ -177,6 +182,67 @@ async def read_platform_feature_flag(
             fallback,
             e,
             exc_info=True,
+        )
+        return fallback
+
+
+def _flags_from_settings(settings: object, defaults: Mapping[str, bool]) -> dict[str, bool]:
+    """``defaults`` with each flag the settings blob saves answered as saved."""
+    flags = settings.get("featureFlags") if isinstance(settings, dict) else None
+    if not isinstance(flags, dict):
+        return dict(defaults)
+    # Keys are normalized to upper-case, matching `EtcdProvider`.
+    normalized = {str(k).upper(): v for k, v in flags.items()}
+    return {
+        name: bool(normalized[str(name).upper()]) if str(name).upper() in normalized else default
+        for name, default in defaults.items()
+    }
+
+
+async def read_platform_feature_flags(
+    flag_names: Iterable[str],
+    config_service: ConfigurationService,
+    *,
+    use_cache: bool = False,
+    fail_closed: bool = False,
+    raise_on_error: bool = False,
+    closed_on_failure: Collection[str] = (),
+) -> dict[str, bool]:
+    """Several flags from one read of the settings: ``{flag: value}`` for every
+    name, each one its release default (``PLATFORM_FLAG_DEFAULTS``) when absent.
+    A read that fails answers each flag as ``read_platform_feature_flag`` does:
+    its registry safe value when that differs from its default, when the
+    settings cannot be decrypted, with ``fail_closed`` or when it is in
+    ``closed_on_failure``; else its default. A flag whose safe value is
+    ``"refuse"`` re-raises then, and with ``raise_on_error`` a store that could
+    not answer raises instead."""
+    defaults = {name: platform_flag_default(name) for name in flag_names}
+    safe = {name: flag_safe_value(name) for name in defaults}
+    closed = {name for name in defaults if fail_closed or name in closed_on_failure or safe[name] != defaults[name]}
+    try:
+        if closed or raise_on_error:
+            settings = await config_service.get_config(
+                PLATFORM_SETTINGS_KEY, default={}, use_cache=use_cache, raise_on_error=True,
+            )
+        else:
+            settings = await config_service.get_config(
+                PLATFORM_SETTINGS_KEY, default={}, use_cache=use_cache,
+            )
+        return _flags_from_settings(settings, defaults)
+    except Exception as e:
+        if raise_on_error and error_class.retry_later(e):
+            raise
+        undecryptable = isinstance(e, SecretUnavailable)
+        held = set(defaults) if undecryptable else closed
+        if any(safe[name] == "refuse" for name in held):
+            raise
+        fallback = {name: safe[name] if name in held else default for name, default in defaults.items()}
+        logger.error(
+            "Failed to read %s for feature flags %s; using %s: %s",
+            PLATFORM_SETTINGS_KEY,
+            ", ".join(defaults),
+            fallback,
+            type(e).__name__,
         )
         return fallback
 
@@ -295,6 +361,105 @@ async def is_named_entity_extraction_enabled(config_service: ConfigurationServic
     if high_accuracy_mode():
         return True
     return await _platform_flag(config_service, CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION)
+
+
+class KnowledgeGraphFlags(NamedTuple):
+    """The Labs flags that decide a request's knowledge-graph mode, read once."""
+
+    tools: bool
+    people_and_companies: bool
+    named_entities: bool
+    record_query: bool = False
+
+
+_KNOWLEDGE_GRAPH_FLAGS: tuple[str, ...] = (
+    CONFIG.KNOWLEDGE_GRAPH_TOOLS,
+    CONFIG.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES,
+    CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION,
+    CONFIG.KNOWLEDGE_GRAPH_RECORD_QUERY,
+)
+
+
+# The flags whose value widens what a request may reach. A read that failed never turns one on.
+_EXPOSURE_FLAGS: tuple[str, ...] = (
+    CONFIG.KNOWLEDGE_GRAPH_TOOLS,
+    CONFIG.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES,
+    CONFIG.KNOWLEDGE_GRAPH_RECORD_QUERY,
+)
+_LAST_READ_ORGS = 1024
+# Per org, each flag as the last successful read of that org's settings answered it.
+_LAST_READ: OrderedDict[str, dict[str, bool]] = OrderedDict()
+
+
+def reset_last_read_knowledge_graph_flags() -> None:
+    _LAST_READ.clear()
+
+
+def _remember_read(org_id: str | None, flags: Mapping[str, bool]) -> None:
+    if org_id is None:
+        return
+    _LAST_READ.setdefault(org_id, {}).update(flags)
+    _LAST_READ.move_to_end(org_id)
+    while len(_LAST_READ) > _LAST_READ_ORGS:
+        _LAST_READ.popitem(last=False)
+
+
+def _unreadable(org_id: str | None, unpinned: Iterable[str], reason: str) -> dict[str, bool]:
+    """The flags when the settings could not be read: the org's last successful read where there is one, else every
+    exposure flag off, so an outage never turns on what an org turned off (or has not been shown to want on)."""
+    last = _LAST_READ.get(org_id, {}) if org_id is not None else {}
+    flags = {
+        flag: last[flag] if flag in last else (False if flag in _EXPOSURE_FLAGS else platform_flag_default(flag))
+        for flag in unpinned
+    }
+    log_event(
+        logger, "knowledge_graph_flags.unreadable", level=logging.WARNING, reason=reason,
+        from_last_read=org_id is not None and org_id in _LAST_READ, org_id=org_id,
+        tools=flags.get(CONFIG.KNOWLEDGE_GRAPH_TOOLS),
+        people_and_companies=flags.get(CONFIG.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES),
+        record_query=flags.get(CONFIG.KNOWLEDGE_GRAPH_RECORD_QUERY),
+    )
+    return flags
+
+
+async def knowledge_graph_flags(
+    config_service: ConfigurationService | None = None, *, org_id: str | None = None,
+) -> KnowledgeGraphFlags:
+    """``KNOWLEDGE_GRAPH_TOOLS``, ``KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES``,
+    ``KNOWLEDGE_GRAPH_RECORD_QUERY`` and the named-entity flag as
+    ``is_named_entity_extraction_enabled`` answers it: a pinned run's stages
+    first, the rest from one live read of the settings.
+
+    A failed read never widens exposure. The org's last successfully read
+    values answer it; with none (a first read, or an unknown ``org_id``) tools,
+    people and companies and record query are all off. No ``config_service``
+    is the same case. Each answer logs ``knowledge_graph_flags.unreadable``."""
+    pinned = {flag: pinned_stage(flag) for flag in _KNOWLEDGE_GRAPH_FLAGS}
+    unpinned = [flag for flag, value in pinned.items() if value is None]
+    flags: dict[str, bool] = {}
+    if unpinned:
+        if config_service is None:
+            flags = _unreadable(org_id, unpinned, "no_config_service")
+        else:
+            try:
+                settings = await config_service.get_config(
+                    PLATFORM_SETTINGS_KEY, default={}, use_cache=False, raise_on_error=True,
+                )
+            except Exception as e:
+                error_class.log_failure(
+                    logger, "knowledge_graph_flags.read_failed", e, include_error_text=False,
+                )
+                flags = _unreadable(org_id, unpinned, "read_failed")
+            else:
+                flags = _flags_from_settings(settings, {flag: platform_flag_default(flag) for flag in unpinned})
+                _remember_read(org_id, flags)
+    flags.update({flag: value for flag, value in pinned.items() if value is not None})
+    return KnowledgeGraphFlags(
+        tools=flags[CONFIG.KNOWLEDGE_GRAPH_TOOLS],
+        people_and_companies=flags[CONFIG.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES],
+        named_entities=high_accuracy_mode() or flags[CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION],
+        record_query=flags[CONFIG.KNOWLEDGE_GRAPH_RECORD_QUERY],
+    )
 
 
 async def is_artifact_write_enabled(config_service: ConfigurationService | None = None) -> bool:

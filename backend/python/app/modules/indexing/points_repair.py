@@ -141,12 +141,13 @@ async def repair_completed_without_points(
     last_run = state.get("lastRunAt")
     if isinstance(last_run, (int, float)) and now - last_run < settings.interval_s * 1000:
         return None
-    if await rebuild_running():
-        logger.info("points repair skipped: rebuild in progress (org %s)", org_id)
-        return None
+    # Liveness first: a deleted org never saves a state key, so it reaches here every pass and must stay cheap.
     if not await _org_live(graph_provider, config_service, org_id):
         # Its state key is erased with the org: writing it again would outlive the erase.
         logger.info("points repair skipped: org %s is deleted or being erased", org_id)
+        return None
+    if await rebuild_running():
+        logger.info("points repair skipped: rebuild in progress (org %s)", org_id)
         return None
 
     apps = sorted(
