@@ -38,9 +38,6 @@ def _config(licence: object) -> MagicMock:
 
 async def _turn(agent: dict[str, Any], licence: object = LICENSED, *, strict: bool = True) -> tuple[list[str], dict]:
     """The knowledge ``_turn_scope`` hands to main's filter resolution, and the filters it returns."""
-    from app.connectors.core.base.data_processor import permission_sync_gate
-
-    permission_sync_gate._licence_answers.clear()
     run = RunContext.from_claim(claim(pinned_spec(tool_ids=[], strict_scope=strict)))
     resolve = AsyncMock(return_value={"apps": [], "kb": ["kb-c"]})
     with patch("app.harness.assembly.scope.bounded_agent_knowledge", AsyncMock(side_effect=lambda k, *_: k)), \
@@ -103,9 +100,6 @@ async def test_an_unlicensed_bound_agent_keeps_its_team_connectors() -> None:
 
 
 async def _resolve_kwargs(agent: dict[str, Any], licence: object = LICENSED) -> dict[str, Any]:
-    from app.connectors.core.base.data_processor import permission_sync_gate
-
-    permission_sync_gate._licence_answers.clear()
     run = RunContext.from_claim(claim(pinned_spec(tool_ids=[])))
     resolve = AsyncMock(return_value={"apps": [], "kb": ["kb-c"]})
     with patch("app.harness.assembly.scope.bounded_agent_knowledge", AsyncMock(side_effect=lambda k, *_: k)), \
