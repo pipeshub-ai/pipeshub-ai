@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from jwt import PyJWTError as JWTError
+from starlette.datastructures import MutableHeaders
 
 from app.api.middlewares import auth as auth_module
 from app.api.middlewares.auth import (
@@ -386,7 +387,7 @@ def _session_payload(role="member", token="session.token"):
 
 def _make_fake_request(authorization=None):
     """Build a fake FastAPI Request with mocked container/logger."""
-    headers = {}
+    headers = MutableHeaders()
     if authorization is not None:
         headers["Authorization"] = authorization
 

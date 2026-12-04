@@ -113,6 +113,11 @@ from app.connectors.core.base.connector.connector_service import (
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    PERSONAL_CAP_CHECK_FAILED,
+    PersonalConnectorCapReachedError,
+    PersonalConnectorCapUnavailableError,
+)
 from app.connectors.core.base.error.stream_errors import (
     connection_failure,
     not_downloadable,
@@ -149,6 +154,7 @@ from app.connectors.core.registry.connector_registry import (
     ConnectorRegistry,
 )
 from app.connectors.core.registry.filters import (
+    FilterOptionsResponse,
     SyncFilterKey,
     sync_filter_selection_problems,
 )
@@ -352,6 +358,8 @@ NAME_TAKEN = "That name is already used by another connector. Pick a different n
 
 
 def _setup_failure_message(exc: ValueError) -> str:
+    if isinstance(exc, PersonalConnectorCapReachedError):
+        return str(exc)
     text = str(exc)
     if "already exists" in text:
         return NAME_TAKEN
@@ -3620,9 +3628,16 @@ async def cleanup_vector_store(
     kafka_service: KafkaService = Depends(get_kafka_service),
 ) -> dict:
     """Drop and recreate the shared records vector collection. Admin only."""
-    return await _accept_vector_store_job(
-        request, operation="cleanup", kafka_service=kafka_service
-    )
+    try:
+        return await _accept_vector_store_job(
+            request, operation="cleanup", kafka_service=kafka_service
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("start the search index cleanup")
+        ) from e
 
 
 @router.post(
@@ -3639,9 +3654,16 @@ async def reindex_vector_store(
     kafka_service: KafkaService = Depends(get_kafka_service),
 ) -> dict:
     """Re-embed every connector from blob storage. Admin only. Does not drop the collection."""
-    return await _accept_vector_store_job(
-        request, operation="reindex", kafka_service=kafka_service
-    )
+    try:
+        return await _accept_vector_store_job(
+            request, operation="reindex", kafka_service=kafka_service
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("start the search index rebuild")
+        ) from e
 
 
 @router.post("/api/v1/connectors/{connector_id}/reindex", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC, OAuthScopes.KB_WRITE)), Depends(require_connector_not_locked)])
@@ -3705,7 +3727,7 @@ async def reindex_connector(
                     )
                 user_key = user.get("_key")
                 
-                user_role = await graph_provider.get_user_kb_permission(connector_id, user_key)
+                user_role = await graph_provider.get_user_kb_permission(connector_id, user_key, org_id=org_id)
                 if user_role in ("OWNER", "WRITER", "READER"):
                     # Build minimal instance dict from app doc to continue
                     instance = {
@@ -5641,6 +5663,12 @@ async def create_connector_instance(
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=_setup_failure_message(e)
+            ) from e
+        except PersonalConnectorCapUnavailableError as e:
+            logger.error("create_connector_instance could not check the personal connector cap: %s", e, exc_info=True)
+            raise HTTPException(
+                status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
+                detail=PERSONAL_CAP_CHECK_FAILED
             ) from e
         except ConnectorInstanceNotDeletedError as e:
             # The instance write failed part way and its node could not be removed (logged by the registry).
@@ -8540,6 +8568,11 @@ async def get_connector_instance_filters(
             detail=action_failed("load what this connector syncs")
         ) from e
 
+
+# Saved values one filter options call may look up (``ids``).
+MAX_FILTER_LABEL_IDS = 100
+
+
 @router.get("/api/v1/connectors/{connector_id}/filters/{filter_key}/options", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
 async def get_filter_field_options(
     connector_id: str,
@@ -8567,6 +8600,15 @@ async def get_filter_field_options(
                 "Repeat for each GitLab group namespace path to exclude. When set, "
                 "project_ids options omit repositories under these groups (GitLab only). "
                 "Mutually exclusive with `contextGroupPath`."
+            ),
+        ),
+    ] = None,
+    ids: Annotated[
+        list[str] | None,
+        Query(
+            description=(
+                "Repeat for each saved value to look up instead of listing options: the answer holds one option "
+                f"per value that still names something, and `missing` lists the rest (at most {MAX_FILTER_LABEL_IDS})."
             ),
         ),
     ] = None,
@@ -8693,15 +8735,23 @@ async def get_filter_field_options(
                 "_request_filter_context_exclude_group_paths",
                 exclude_paths,
             )
-        try:
-            # Call get_filter_options method on initialized connector
-            response = await connector.get_filter_options(
-                filter_key=filter_key,
-                page=page,
-                limit=limit,
-                search=search,
-                cursor=cursor,
+        wanted = list(dict.fromkeys(v for v in (ids or []) if v and v.strip()))
+        if len(wanted) > MAX_FILTER_LABEL_IDS:
+            raise HTTPException(
+                status_code=HttpStatusCode.BAD_REQUEST.value,
+                detail=f"Look up at most {MAX_FILTER_LABEL_IDS} values at once.",
             )
+        try:
+            if wanted:
+                response = await _filter_option_labels(connector, filter_key, wanted, limit)
+            else:
+                response = await connector.get_filter_options(
+                    filter_key=filter_key,
+                    page=page,
+                    limit=limit,
+                    search=search,
+                    cursor=cursor,
+                )
         except HTTPException:
             raise
         except Exception as e:
@@ -8750,6 +8800,20 @@ def _get_connector_from_container(container: ConnectorAppContainer, connector_id
         return container.connectors_map.get(connector_id)
 
     return None
+
+
+async def _filter_option_labels(
+    connector: BaseConnector, filter_key: str, values: list[str], limit: int,
+) -> FilterOptionsResponse:
+    """The saved values' labels; ``missing`` is None when the connector cannot look them up."""
+    found = await connector.get_filter_option_labels(filter_key, values)
+    if found is None:
+        return FilterOptionsResponse(success=True, options=[], page=1, limit=limit, has_more=False)
+    named = {option.id for option in found}
+    return FilterOptionsResponse(
+        success=True, options=found, page=1, limit=limit, has_more=False,
+        missing=[value for value in values if value not in named],
+    )
 
 
 def _find_filter_field_config(
@@ -11379,8 +11443,15 @@ async def get_permission_status(
     connector_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
 ) -> dict[str, Any]:
     """Admin only (`_admin_connector_app`)."""
-    app = await _admin_connector_app(request, connector_id, graph_provider)
-    return access_status.status(app, reach_minutes=await _sync_interval_minutes(request, connector_id), store_time=await store_now(graph_provider))
+    try:
+        app = await _admin_connector_app(request, connector_id, graph_provider)
+        return access_status.status(app, reach_minutes=await _sync_interval_minutes(request, connector_id), store_time=await store_now(graph_provider))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("load this connector's permission status")
+        ) from e
 
 
 class PermissionFilterRequest(BaseModel):
@@ -11394,13 +11465,20 @@ async def set_permission_filter(
     """Admin only (`_admin_connector_app`). Sets the connector's own permission filter mode and answers with its `filter` status. `scopes` is
     refused (409, with the blockers) when this deployment cannot search any connector with the scope filter; `legacy` and `inherit` are always
     accepted, so a rollback never depends on the state it rolls back from."""
-    app = await _admin_connector_app(request, connector_id, graph_provider)
-    default, store_serves = AclFilterMode.from_env(), access_status.store_serves_scope_filter()
-    if body.mode == "scopes" and (found := access_status.blockers(default, store_serves=store_serves)):
-        raise HTTPException(status_code=HttpStatusCode.CONFLICT.value, detail={"error": "not_switchable", "blockers": found})
-    # the app document is the one record of the mode: the serving plan reads it (`currency.switched_connectors`), so there is nothing to keep in step
-    if not await graph_provider.update_node(connector_id, CollectionNames.APPS.value, {MODE_KEY: body.mode}):
-        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
-    logger.info("audit: permission filter of connector %s set from %s to %s by user %s",
-                connector_id, chosen_mode(app), body.mode, request.state.user.get("userId"))
-    return access_status.filter_state({**app, MODE_KEY: body.mode}, default, store_serves=store_serves)
+    try:
+        app = await _admin_connector_app(request, connector_id, graph_provider)
+        default, store_serves = AclFilterMode.from_env(), access_status.store_serves_scope_filter()
+        if body.mode == "scopes" and (found := access_status.blockers(default, store_serves=store_serves)):
+            raise HTTPException(status_code=HttpStatusCode.CONFLICT.value, detail={"error": "not_switchable", "blockers": found})
+        # the app document is the one record of the mode: the serving plan reads it (`currency.switched_connectors`), so there is nothing to keep in step
+        if not await graph_provider.update_node(connector_id, CollectionNames.APPS.value, {MODE_KEY: body.mode}):
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
+        logger.info("audit: permission filter of connector %s set from %s to %s by user %s",
+                    connector_id, chosen_mode(app), body.mode, request.state.user.get("userId"))
+        return access_status.filter_state({**app, MODE_KEY: body.mode}, default, store_serves=store_serves)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("change this connector's permission filter")
+        ) from e
