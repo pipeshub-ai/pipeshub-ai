@@ -25,6 +25,21 @@ MAX_TEXT_BLOCK_CHARS = 50_000
 _SENTENCE_BOUNDARY_RE = re.compile(r"(?<=[.!?])\s+")
 _WHITESPACE_RE = re.compile(r"\s")
 
+# Sentence terminators that the rules a misdetected or undetectable language falls back to (English) do not know:
+# danda and double danda (Devanagari, Bengali, Gurmukhi), Urdu full stop, Arabic question mark, Ethiopic full stop and
+# question mark, Myanmar section, Armenian full stop, Khmer khan. Every pysbd rule set that knows one cuts at it
+# unconditionally, so cutting at them whatever the language changes only text whose rules missed them. CJK 。！？ are
+# left out (English rules already cut them), and so is the Greek question mark, which NFC turns into an ASCII ";".
+_SCRIPT_TERMINATORS = "।॥۔؟።፧။։។"
+_SCRIPT_TERMINATOR_RE = re.compile(f"[{_SCRIPT_TERMINATORS}]")
+# A run of terminators and any closing quotes or brackets end a sentence, unless a digit follows: verse numbers
+# (॥१॥) and times written with the Armenian full stop as a colon (12։30) stay whole. Possessive, so ।।२ cannot
+# backtrack into a cut between the two dandas; anchored at the start of a run, so a run followed by a digit is tried
+# once, not once per character (quadratic: 200,000 dandas and a digit took 69 s).
+_SCRIPT_BOUNDARY_RE = re.compile(
+    f"(?<![{_SCRIPT_TERMINATORS}])[{_SCRIPT_TERMINATORS}]++[\"'”’»)\\]]*+(?!\\d)\\s*"
+)
+
 
 def _split_between_words(text: str, max_chars: int) -> list[str]:
     """Cut text that has no sentence boundary into pieces of at most *max_chars*,
@@ -129,6 +144,10 @@ def split_into_sentences(text: str, language: str = "en") -> list[str]:
     Text longer than ``MAX_TEXT_BLOCK_CHARS`` goes to a regex splitter instead,
     as does text pysbd raises on — indexing must never fail or stall solely
     because sentence sub-chunking did.
+
+    The script terminators in ``_SCRIPT_TERMINATORS`` (danda, Urdu full stop, …)
+    end a sentence whatever *language* is: the record's language is a guess, and
+    a wrong or unsupported one falls back to English rules, which ignore them.
     """
     if not text or not text.strip():
         return []
@@ -139,16 +158,32 @@ def split_into_sentences(text: str, language: str = "en") -> list[str]:
     # oversized-block path, which packs sentences into windows, so a missed
     # abbreviation there just moves a window boundary.
     if len(text) > MAX_TEXT_BLOCK_CHARS:
-        return _split_at_sentence_punctuation(text)
+        return _cut_at_script_terminators(_split_at_sentence_punctuation(text))
     try:
         segmenter = _get_segmenter(language)
-        return [s for s in segmenter.segment(text) if s and s.strip()]
+        segments = [s for s in segmenter.segment(text) if s and s.strip()]
     except Exception:
-        return _split_at_sentence_punctuation(text)
+        segments = _split_at_sentence_punctuation(text)
+    return _cut_at_script_terminators(segments)
 
 
 def _split_at_sentence_punctuation(text: str) -> list[str]:
     return [s for s in _SENTENCE_BOUNDARY_RE.split(text) if s and s.strip()]
+
+
+def _cut_at_script_terminators(segments: list[str]) -> list[str]:
+    """*segments* cut after each script sentence terminator, as contiguous slices, so no text is lost or moved."""
+    pieces: list[str] = []
+    for segment in segments:
+        if not _SCRIPT_TERMINATOR_RE.search(segment):
+            pieces.append(segment)
+            continue
+        at = 0
+        for match in _SCRIPT_BOUNDARY_RE.finditer(segment):
+            pieces.append(segment[at : match.end()])
+            at = match.end()
+        pieces.append(segment[at:])
+    return [p for p in pieces if p.strip()]
 
 
 # ---------------------------------------------------------------------------
