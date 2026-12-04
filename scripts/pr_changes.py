@@ -311,7 +311,7 @@ CONNECTOR_SHARDS = {
     ),
     "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
     "connectors-4": ("google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim"),
-    "connectors-5": ("google_drive_workspace", "s3"),
+    "connectors-5": ("google_drive_workspace", "s3", "box_sim"),
 }
 # The shards a pull request can run, in the workflow's order. Each one waits for
 # an approval and then takes about three hours, so these rules save the most.
@@ -380,7 +380,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     **{
         name: ()
         for name in (
-            "airtable", "asana", "bitbucket", "box", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
+            "airtable", "asana", "bitbucket", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
             "dropbox_individual", "drupal_wiki", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
             "lumos", "monday", "pagerduty", "posthog", "redshift", "trello", "workday",
             "zoom",
@@ -390,6 +390,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "azure_blob": ("azure_blob",),
     "azure_files": ("azure_files",),
     "bookstack": ("bookstack", "bookstack_sim"),
+    "box": ("box_sim",),
     "cifs": ("smb",),
     "demo": ("demo",),
     # external/bookstack imports external/dropbox.
@@ -418,6 +419,7 @@ CONNECTOR_TESTS = "integration-tests/connectors"
 # test_pr_changes.py checks that every test file in a folder carries one of them.
 CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "bookstack": ("bookstack", "bookstack_sim"),
+    "box": ("box_sim",),
     "servicenow": ("servicenow", "servicenow_sim"),
     "zammad": ("zammad", "zammad_sim"),
     "github_personal": ("github",),
