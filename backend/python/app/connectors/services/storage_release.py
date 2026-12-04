@@ -33,7 +33,10 @@ from app.connectors.services.connector_intents import (
     exists_in_any_org,
     held_by_another_org,
 )
-from app.connectors.services.paid_results_cleanup import connector_record_ids, purge_paid_results
+from app.connectors.services.paid_results_cleanup import (
+    connector_record_ids,
+    purge_paid_results,
+)
 from app.connectors.services.vector_cleanup_events import (
     build_connector_cleanup_events,
     build_gone_connector_cleanup_events,
