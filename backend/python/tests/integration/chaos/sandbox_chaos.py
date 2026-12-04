@@ -1136,11 +1136,15 @@ class Controller:
                     storm_held_s += now - held_since
                     held_since = None
                 elapsed = now - start - held_s
-                storm_ends = bool(phases) and elapsed >= phases[0][0] and self.control.get("phase") == "storm"
+                # A storm ends at the next scripted phase, or at the end of the run when it is the last one.
+                storm_end = phases[0][0] if phases else cfg.duration_s
+                storm_ends = (
+                    cfg.phase_script is not None and elapsed >= storm_end and self.control.get("phase") == "storm"
+                )
                 if storm_ends and cfg.storm_alert_hold_s:
                     if storm_held_s < cfg.storm_alert_hold_s and not self.alerted():
                         held_since = now
-                        elapsed = phases[0][0] - 1e-6
+                        elapsed = storm_end - 1e-6
                     else:
                         # Logged at every scripted storm end, held or not (0 s when the alert was already out).
                         self.faults("storm_held", seconds=round(storm_held_s, 2),
@@ -1155,6 +1159,8 @@ class Controller:
                             self.storm_alerts = self.critical_alerts()
                         self.write_control(phase)
                         self.faults("phase", phase=phase)
+                        if phase == "storm" and cfg.storm_alert_hold_s:
+                            break  # the next pass checks the storm's end, even one due in this pass
                 elif now >= phase_end:
                     names = [n for n in PHASES if n != "calm"]
                     long_calm = since_calm >= 3

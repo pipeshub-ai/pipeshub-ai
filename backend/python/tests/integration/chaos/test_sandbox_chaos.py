@@ -140,6 +140,22 @@ def test_each_storm_gets_its_own_hold(tmp_path: Path, monkeypatch: pytest.Monkey
     assert len(storm_lengths) == 2 and min(storm_lengths) >= 1.0, phases
 
 
+@pytest.mark.parametrize("phase_script", [
+    pytest.param([(0, "storm")], id="last-phase-ends-with-the-run"),
+    pytest.param([(0, "storm"), (0, "calm")], id="ends-in-the-pass-it-begins"),
+])
+def test_every_scripted_storm_end_is_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase_script: list[tuple[float, str]],
+) -> None:
+    """A storm that runs to the end of the run, and one whose end is due in the same pass as its start, are held
+    like any other."""
+    monkeypatch.setattr(Controller, "alerted", lambda self: False)
+    run_chaos(_hold_config(duration_s=1.0, drain_s=2.0, storm_alert_hold_s=1.0, phase_script=phase_script),
+              tmp_path / "run")
+    held = _storm_held(tmp_path / "run")
+    assert [(f["seconds"] >= 1.0, f["alerted"]) for f in held] == [(True, False)], held
+
+
 def _hold_config(**overrides: object) -> ChaosConfig:
     return ChaosConfig(**{
         "name": "ci-hold", "seed": 12, "duration_s": 8.0, "workers": 3, "indexers": 1,
