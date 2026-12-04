@@ -203,7 +203,7 @@ describe('durable follow-ups that reuse an earlier search without citing it, in 
     expect(closed.answerHidden).to.deep.equal(HIDDEN)
     for (const follow of [reused, again]) {
       expect(follow.answerHidden).to.deep.equal(HIDDEN)
-      expect(follow.content).to.equal("You can't see this answer. It used sources you can't open.")
+      expect(follow.content).to.equal("You can't see this answer. It used content you don't have access to.")
     }
   })
 
