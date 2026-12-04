@@ -1034,7 +1034,7 @@ export function createConnectorRouter(
    */
   router.get(
     '/:connectorId/deletion',
-    authMiddleware.authenticate,
+    authMiddleware.authenticate.bind(authMiddleware),
     requireScopes(OAuthScopeNames.CONNECTOR_READ),
     ValidationMiddleware.validate(connectorIdParamSchema),
     getConnectorDeletionStatus(config),
