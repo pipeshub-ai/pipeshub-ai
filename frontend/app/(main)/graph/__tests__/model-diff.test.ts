@@ -80,10 +80,13 @@ describe('diffModel', () => {
     expect(diff.removeIds).toContain(moreId(KEY));
   });
 
-  it('removes a revoked node and its edges', () => {
+  it('removes a revoked node, its edges, and the heading of a group it leaves empty', () => {
     const first = built();
     const diff = diffModel(first, removeNodes(first, ['block:lib']));
-    expect(diff.removeIds.sort()).toEqual(['block:lib', 'e:1']);
+    const [heading, ...rest] = diff.removeIds.filter((id) => !['block:lib', 'e:1'].includes(id));
+    expect(diff.removeIds).toEqual(expect.arrayContaining(['block:lib', 'e:1']));
+    expect(rest).toEqual([]);
+    expect(heading).toMatch(/head/);
   });
 
   it('updates a node whose record arrived fuller', () => {

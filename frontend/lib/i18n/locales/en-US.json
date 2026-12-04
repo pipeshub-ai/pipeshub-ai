@@ -8035,6 +8035,7 @@
         "results": "Search results",
         "noRepos": "No code repositories you can read.",
         "noMatches": "No matches.",
+        "noneShown": "No match you can open among the first ones searched. Type more of the name to narrow the search.",
         "chooseFirst": "Choose a repository first",
         "minChars": "Type at least 2 characters.",
         "more": "Showing the first matches. Type more to narrow the search."
@@ -8155,6 +8156,25 @@
         "out": "contains",
         "in": "inside"
       }
+    },
+    "code": {
+      "title": "Code",
+      "loading": "Loading the code…",
+      "failed": "The code couldn't be loaded.",
+      "open": "Open in the repository",
+      "atLine": "The code at line {{n}}"
+    },
+    "path": {
+      "start": "Find how it connects",
+      "startHint": "Find how this symbol reaches another one.",
+      "picking": "Finding how {{name}} connects. Search for the other symbol above, or select it in the graph.",
+      "cancel": "Cancel",
+      "toHere": "Find path to here",
+      "title": "How {{from}} reaches {{to}}",
+      "reversed": "{{to}} does not reach {{from}}, so this path runs the other way.",
+      "none": "No path of up to 6 steps joins these two in the code you can see.",
+      "limited": "The search stopped before it could check every link, and found no path within what it checked. The two may still be joined further out.",
+      "back": "Back to the graph"
     }
   },
   "accessNotice": {

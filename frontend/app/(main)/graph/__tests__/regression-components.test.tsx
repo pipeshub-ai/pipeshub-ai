@@ -228,7 +228,8 @@ describe('search says what is needed and ignores a repo it cannot offer', () => 
     const box = screen.getByRole('combobox', { name: en.graph.ui.search.label });
     await act(async () => { fireEvent.change(box, { target: { value: 'xy' } }); });
     await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
-    expect(screen.getByRole('listbox').style.position).toBe('absolute');
+    // The list and its hint share one popover over the page.
+    expect(screen.getByRole('listbox').parentElement!.style.position).toBe('absolute');
   });
 });
 

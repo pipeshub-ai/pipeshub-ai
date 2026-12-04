@@ -6273,6 +6273,8 @@ components:
               recordId: { type: string, description: "The file the symbol is in." }
               file: { type: string, example: src/auth.py }
               line: { type: integer }
+              qualifiedName: { type: string, example: 'method:Emitter.fire', description: "The owner-qualified name, so two symbols with one name can be told apart." }
+              endLine: { type: integer }
         edges:
           type: array
           items:
@@ -6294,7 +6296,8 @@ components:
             required: [id, total]
             properties:
               id: { type: string }
-              total: { type: integer, description: "Edges the read held for this anchor, counted up to the first edge after the page. Exact when `page.truncated` is false; a lower bound when it is true." }
+              total: { type: integer, description: "Edges the read held for this anchor, counted up to the first edge after the page. Exact when `page.truncated` is false; a lower bound when it is true. On a counted read (`count: true`, first page), the edges the caller may see, up to 1,000." }
+              atLeast: { type: boolean, description: "Present on a counted read. True when the count stopped at 1,000 or at the scan budget, so `total` is a lower bound." }
         page:
           type: object
           additionalProperties: false
@@ -95238,6 +95241,7 @@ paths:
                 includeTests: { type: boolean, default: false }
                 limit: { type: integer, minimum: 1, maximum: 100, default: 50 }
                 cursor: { type: string, maxLength: 256, description: "`page.nextCursor` of the previous response, with the same other fields." }
+                count: { type: boolean, default: false, description: "On the first page, count each anchor's edges the caller may see (up to 1,000) into `anchors[].total`, with `anchors[].atLeast`. Ignored with a `cursor`." }
       responses:
         '200':
           description: The neighbours the caller may see
@@ -95332,6 +95336,77 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: The `repo` matches more than one repository the caller can read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: The connected app's knowledge limit is too large to check.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
+  /graph/path:
+    post:
+      tags:
+        - Code Graph
+      summary: Find how one code symbol reaches another
+      description: |
+        The hops from `fromId` to `toId`: calls, imports and heritage the way they point, with containment to step
+        in and out of a class, up to `maxDepth` hops. When the first does not reach the second, the path the other
+        way is returned with `reversed: true`. Every node and edge is checked as `/graph/expand` checks them; a
+        path that passes through anything the caller cannot read is no path (`found: false`). The search has a
+        frontier and a visited-node cap; when it stops at one without finding a path, the answer is `found: false`
+        with `limited: true`, which means none was found within what was searched, not that none exists. A hidden or
+        missing end is `404` with the same body. Answers are never cached (`Cache-Control: private, no-store`).
+      operationId: findGraphPath
+      security:
+        - bearerAuth: []
+        - oauth2: [code:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, fromId, toId]
+              properties:
+                source: { type: string, enum: [code] }
+                fromId: { type: string, minLength: 1, maxLength: 200 }
+                toId: { type: string, minLength: 1, maxLength: 200 }
+                includeTests: { type: boolean, default: false }
+                maxDepth: { type: integer, minimum: 1, maximum: 8, default: 6 }
+      responses:
+        '200':
+          description: "The path, or `found: false` when none was found that the caller may see (`limited: true`: the search stopped at its cap)"
+          headers:
+            Cache-Control:
+              schema: { type: string, example: 'private, no-store' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [found, nodes, edges]
+                properties:
+                  found: { type: boolean }
+                  reversed: { type: boolean, description: "The path runs from `toId` to `fromId`." }
+                  limited: { type: boolean, description: "With `found: false`: the search stopped at its cap, so a longer search might find a path." }
+                  nodes: { $ref: '#/components/schemas/GraphExpandResponse/properties/nodes' }
+                  edges: { $ref: '#/components/schemas/GraphExpandResponse/properties/edges' }
+        '400':
+          description: The body fails validation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
+        '404':
+          description: An end is not readable. The same answer for hidden and missing.
           content:
             application/json:
               schema:
