@@ -4,7 +4,6 @@ anything is deleted, change detection by sha, and the object reader's checks."""
 # ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
-import contextlib
 import os
 import random
 from unittest.mock import AsyncMock, patch
@@ -507,28 +506,22 @@ def test_a_lease_on_a_removed_repository_is_refused_and_leaves_nothing(world):
     assert not world.dir.exists()
 
 
-def test_a_lease_racing_the_removal_of_its_repository_never_brings_the_database_back(tmp_path, monkeypatch):
-    import threading
+def test_a_lease_racing_the_removal_of_its_repository_never_brings_the_database_back(world, monkeypatch):
+    """The removal is forced to land exactly between the lease's look at the database and its transaction (no timing involved): the transaction must
+    find the database gone and refuse, not make a new one beside a repository that no longer exists."""
+    from app.connectors.sources.local_repo.manifest_db import ManifestDB
 
-    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
-    for i in range(20):
-        key = f"race-lease-{i:04d}"
-        repo = store.Repo("org-1", "u1", key)
-        repo.save_meta(name="x")
-        repo.store([{"path": "a.py", "sha256": sha("abc\n"), "content": "abc\n"}])  # staged only: a commit's build is not what races here
-        start = threading.Barrier(2)
+    push(world, **{"a.py": "abc\n"})
+    real = ManifestDB._begin
 
-        def lease(repo=repo, start=start):
-            start.wait()
-            with contextlib.suppress(FileNotFoundError, store.StoreError):
-                repo.pin_lease(60)
+    def removal_lands_first(self):
+        world.destroy()  # after pin_lease opened the database handle, before its transaction begins
+        return real(self)
 
-        thread = threading.Thread(target=lease)
-        thread.start()
-        start.wait()
-        store.Repo("org-1", "u1", key).destroy()
-        thread.join()
-        assert not repo.dir.exists(), sorted(p.name for p in repo.dir.rglob("*"))
+    monkeypatch.setattr(ManifestDB, "_begin", removal_lands_first)
+    with pytest.raises(FileNotFoundError):
+        world.pin_lease(60)
+    assert not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))
 
 
 async def test_a_resend_request_stays_when_its_file_could_not_be_read_this_run(world, monkeypatch):
