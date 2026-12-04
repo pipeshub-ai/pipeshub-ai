@@ -1515,13 +1515,20 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             if record_update.is_deleted or record_update.is_updated:
                 await flush()
                 await self._handle_record_updates(record_update)
+                # A content change is indexed by its own event; a metadata-only update does not decide indexing.
+                if record_update.is_deleted or record_update.content_changed or not self._reopens_indexing(
+                    record, record_update
+                ):
+                    return
             elif record and await self._replace_unchanged_record_permissions(record, permissions, record_update):
+                if not self._reopens_indexing(record, record_update):
+                    return
+            elif not record:
                 return
-            elif record:
-                batch_records.append((record, permissions))
-                total_processed += 1
-                if len(batch_records) >= self.batch_size:
-                    await flush()
+            batch_records.append((record, permissions))
+            total_processed += 1
+            if len(batch_records) >= self.batch_size:
+                await flush()
 
         try:
             modified_after, modified_before, created_after, created_before = self._get_date_filters()
@@ -1537,6 +1544,21 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             self.logger.error(f"❌ Failed to sync site '{site_name}': {e}")
             self.stats['sites_failed'] += 1
             raise
+
+    @staticmethod
+    def _reopens_indexing(record: Record | None, record_update: RecordUpdate) -> bool:
+        """Whether a stored record left unindexed (AUTO_INDEX_OFF) is now to be indexed, so it must be saved.
+
+        The save decides indexing again for a record stored AUTO_INDEX_OFF. A record whose eTag is unchanged is
+        otherwise not saved, so turning Enable Manual Indexing off, or a Documents or Pages switch on, never
+        reached the records synced before: they stayed unindexed through every full sync.
+        """
+        return (
+            record is not None
+            and not record.is_placeholder
+            and record_update.stored_indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
+            and record.indexing_status != ProgressStatus.AUTO_INDEX_OFF.value
+        )
 
     async def _replace_unchanged_record_permissions(
         self, record: Record, permissions: list[Permission], record_update: RecordUpdate
@@ -2937,6 +2959,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             permissions_changed=access is not None,
             new_permissions=permissions,
             permissions_known=access is not None,
+            stored_indexing_status=existing_record.indexing_status if existing_record else None,
         )
 
     async def _drive_item_access(self, item: DriveItem, drive_id: str, site_id: str) -> tuple[bool, list[Permission]] | None:
@@ -3577,6 +3600,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 permissions_changed=page_access is not None,
                 new_permissions=permissions,
                 permissions_known=page_access is not None,
+                stored_indexing_status=existing_record.indexing_status if existing_record else None,
             ))
             self.stats['pages_processed'] += 1
             pages_processed_count += 1
