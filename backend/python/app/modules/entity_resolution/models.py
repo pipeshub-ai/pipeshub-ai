@@ -174,6 +174,53 @@ class EntityResolution:
         key = (collection, name_key(collection, name))
         return self.by_extracted.get(key) or self.entries.get(key)
 
+    def snapshot(self) -> dict[str, Any]:
+        """What a settle of another record on the same content needs, with no resolver and no model.
+
+        Per collection and canonical slot: the canonical key, name and normalized name, and the extracted
+        names the record's edges carry. Everything is already resolved (``is_new`` is false on the way back,
+        and there are no aliases to add). Slot-index assignments are not kept: the graph transformer reads
+        entries by collection and name.
+        """
+        return {
+            "mode": self.mode.value,
+            "entries": [
+                {
+                    "slot": entity.kind.slot,
+                    "collection": entity.kind.collection,
+                    "key": entity.key,
+                    "name": entity.name,
+                    "normalized": entity.normalized,
+                    "extractedNames": list(entity.extracted_names),
+                }
+                for entity in self.entries.values()
+            ],
+        }
+
+    @classmethod
+    def from_snapshot(cls, org_id: str, snapshot: dict[str, Any]) -> "EntityResolution":
+        """Rebuild ``entries`` and ``by_extracted`` from :meth:`snapshot`, so ``get(collection, name)``
+        finds the same canonical keys the owner's edges carry."""
+        kinds = {kind.collection: kind for kind in (*KINDS_BY_COLLECTION.values(), ORGANIZATION)}
+        resolution = cls(org_id=org_id, mode=ResolutionMode(snapshot.get("mode", ResolutionMode.APPLY.value)))
+        for raw in snapshot.get("entries", []):
+            kind = kinds.get(raw.get("collection"))
+            if kind is None:
+                continue
+            entity = ResolvedEntity(
+                kind=kind,
+                key=raw["key"],
+                name=raw["name"],
+                normalized=raw["normalized"],
+                is_new=False,
+                decision="snapshot",
+                extracted_names=list(raw.get("extractedNames", [])),
+            )
+            resolution.add(entity)
+            for extracted in entity.extracted_names:
+                resolution.by_extracted[(kind.collection, name_key(kind.collection, extracted))] = entity
+        return resolution
+
     def decisions_for_log(self) -> list[dict[str, Any]]:
         """What was decided, by id and count: extracted names are document
         content and stay out of logs."""

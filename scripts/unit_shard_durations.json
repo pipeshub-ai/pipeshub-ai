@@ -4703,6 +4703,13 @@
   "tests/unit/web/tools/test_fetch_url.py": 0.012,
   "tests/unit/web/tools/test_views.py": 0.005,
   "tests/unit/web/tools/test_web_search.py": 0.002,
-  "tests/unit/web/tools/test_wp70_host_refusals.py": 0.002
+  "tests/unit/web/tools/test_wp70_host_refusals.py": 0.002,
+  "tests/unit/modules/indexing/test_owed_markers_leave_with_the_revision.py": 0.015,
+  "tests/unit/modules/named_entities/test_mention_snapshot.py": 0.0,
+  "tests/unit/modules/pipeline/test_dup_mutants_runner.py": 0.002,
+  "tests/unit/modules/pipeline/test_followers_conformance.py": 0.003,
+  "tests/unit/modules/pipeline/test_followers_model.py": 3.967,
+  "tests/unit/test_indexing_followers_wiring.py": 0.0,
+  "tests/unit/test_stranded_sweep_lost_handoff.py": 0.04
  }
 }
