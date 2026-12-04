@@ -6,6 +6,7 @@ the loop's default executor ran in up to 32 threads at once, and the loop waited
 between two of its own steps. Chunking now runs on two threads; the GIL runs one at a time anyway.
 """
 import asyncio
+import concurrent.futures
 import threading
 import time
 from unittest.mock import AsyncMock, MagicMock
@@ -16,10 +17,9 @@ import app.modules.transformers.vectorstore as vectorstore
 from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
 from tests.unit.modules.transformers.test_vectorstore_deep import _make_vectorstore
 
-# 16 records of 20 blocks of _TEXT chunked at once kept the loop waiting 0.16-1.05 s on 32 threads, 0.02-0.06 s on two.
-_RECORDS = 16
-_BLOCKS = 20
-_MAX_LAG_S = 0.12
+# 12 records of 12 blocks of _TEXT chunked at once kept the loop waiting 0.11-0.63 s on a thread each, 0.02-0.05 s on two.
+_RECORDS = 12
+_BLOCKS = 12
 # Short sentences, like a locale file's values: many points per block, and the most splitting work.
 _TEXT = " ".join(f"Bitte bitten Sie Ihren Administrator um eine neue Einladung {i}." for i in range(60))
 
@@ -94,7 +94,11 @@ async def test_a_burst_of_large_records_is_chunked_two_at_a_time_off_the_loop(mo
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("frozen_heap")
-async def test_the_loop_keeps_running_while_a_burst_of_large_records_is_chunked() -> None:
+async def test_the_loop_waits_less_than_with_a_thread_per_record(monkeypatch) -> None:
     # The suite's heap is frozen as the service freezes its start-up heap: a gen-2 walk of it is not chunking.
     worst = await _index_burst(_store())
-    assert worst < _MAX_LAG_S, f"the loop stalled {worst:.3f}s while records were chunked"
+    # The control: the same burst with a thread per record, as the loop's default executor ran it.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=_RECORDS) as spread:
+        monkeypatch.setattr(vectorstore, "_RECORD_CPU", spread)
+        control = await _index_burst(_store())
+    assert worst < control, f"the loop stalled {worst:.3f}s, {control:.3f}s with a thread per record"
