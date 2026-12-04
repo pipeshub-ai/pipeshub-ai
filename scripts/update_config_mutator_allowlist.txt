@@ -66,3 +66,10 @@ backend/python/app/modules/indexing/points_repair.py::_save: points repair's own
 backend/python/app/services/janitor/state.py::save_state: a janitor task's own state, written whole by the task's run (under the task's lease when it has one; an unleased task works on its own host's things)
 backend/python/app/services/principal_lifecycle/org_purge.py::_indexing_gate: the org purge's own wait state for one org: when the wait began, then what it went on past; written whole
 backend/python/app/services/principal_lifecycle/purge_results.py::_store: a purge's result record, written whole by the purge that produced it
+backend/python/app/connectors/sources/box/connector.py::BoxConnector._report_folders_held: the connector's own record of which held folders it already told admins about, written whole after the notices went out
+backend/python/app/connectors/sources/box/connector.py::BoxConnector._write_owner_hints: the connector's own owner hints for chosen folders, written whole (bounded) from the picker's answer
+backend/python/app/connectors/sources/microsoft/sharepoint_online/connector.py::SharePointConnector._tell_creators_not_found: the connector's own record of the Created by entries it told admins about, written whole after the notice went out
+backend/python/app/connectors/sources/microsoft/sharepoint_online/connector.py::SharePointConnector._tell_folders_not_found: the connector's own notice record, read at the start of the same run and written back with what it told
+backend/python/app/connectors/sources/microsoft/sharepoint_online/connector.py::SharePointConnector._tell_folders_not_synced: the connector's own notice record, read at the start of the same run and written back with what it told
+backend/python/app/connectors/sources/microsoft/sharepoint_online/created_by_scope.py::save_applied_key: the Created by filter's applied mark, the connector's own sync state, written whole by the one sync of that connector
+backend/python/app/connectors/sources/microsoft/sharepoint_online/created_by_scope.py::save_resolved_key: the Created by filter's resolved mark, the connector's own sync state, written whole by the one sync of that connector

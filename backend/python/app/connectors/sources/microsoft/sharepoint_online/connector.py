@@ -2142,7 +2142,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             )
             if outcome is not NotificationOutcome.SENT:
                 return
-        await self.config_service.set_config(path, {**state, "told": now}, keep_in_cache=False)
+        await self.config_service.update_config(path, lambda _current: {**state, "told": now}, keep_in_cache=False)
 
     async def _keep_unwritten(
         self, external_id: str, found_outside: dict[str, tuple[Record, Ancestry]], below: _ListedBelow,
@@ -2422,7 +2422,9 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             if outcome is not NotificationOutcome.SENT:
                 return False
             told = True
-        await self.config_service.set_config(path, {**state, "not_synced": now}, keep_in_cache=False)
+        await self.config_service.update_config(
+            path, lambda _current: {**state, "not_synced": now}, keep_in_cache=False,
+        )
         return told
 
     @override
@@ -2728,7 +2730,9 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             if outcome is not NotificationOutcome.SENT:
                 return
         try:
-            await self.config_service.set_config(path, {"told": now, "not_in": scope.exclude}, keep_in_cache=False)
+            await self.config_service.update_config(
+                path, lambda _current: {"told": now, "not_in": scope.exclude}, keep_in_cache=False,
+            )
         except Exception as e:  # told again by the next run, which is the lesser harm
             error_class.log_failure(self.logger, "sharepoint.created_by.notice_unsaved", e, level=logging.WARNING,
                                     include_error_text=False, connector_id=self.connector_id)

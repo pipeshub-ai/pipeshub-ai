@@ -3248,7 +3248,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         # The most recent last: hints for folders no filter names yet (a picker's) are kept up to a bound.
         kept = dict(list(owners.items())[-_MAX_OWNER_HINTS:])
         try:
-            await self.config_service.set_config(self._chosen_owners_path(), {"owners": kept}, keep_in_cache=False)
+            await self.config_service.update_config(self._chosen_owners_path(), lambda _current: {"owners": kept}, keep_in_cache=False)
         except Exception as e:
             error_class.log_failure(self.logger, "box.scope.chosen_owners_unsaved", e, include_error_text=False)
 
@@ -3649,7 +3649,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             except Exception as e:
                 error_class.log_failure(self.logger, "box.scope.held_notice_failed", e, include_error_text=False)
                 return
-        await self.config_service.set_config(path, {"told": now, "left_out": left_out}, keep_in_cache=False)
+        await self.config_service.update_config(path, lambda _current: {"told": now, "left_out": left_out}, keep_in_cache=False)
 
     def folder_scope(self, sync_filters: FilterCollection | None) -> FolderIdScope:
         """Folder IDs as saved, or parsed from folder links (``scope.box_folder_id``)."""

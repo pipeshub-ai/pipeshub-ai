@@ -483,7 +483,7 @@ async def forget_applied_scope(
     """
     if await _read_applied(config_service, connector_id, filter_key) is None:
         return
-    if not await config_service.set_config(_applied_path(connector_id, filter_key), {"applied": None}, keep_in_cache=False):
+    if not await _saved(config_service, _applied_path(connector_id, filter_key), {"applied": None}):
         raise FilterSettingsUnavailableError(
             f"The folder filter connector {connector_id} last applied could not be cleared"
         )
