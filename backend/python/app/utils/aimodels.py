@@ -61,6 +61,7 @@ from app.utils.url_fetcher import (
     literal_ip,
     private_addresses_blocked,
 )
+from app.utils.url_redaction import redact_url
 
 _SdkModel = TypeVar("_SdkModel")
 
@@ -197,6 +198,11 @@ def _is_locally_served_endpoint(endpoint: str | None) -> bool:
     return "." not in host
 
 
+def _shown(endpoint: object) -> str:
+    """*endpoint* as it may appear in an error or log line: no userinfo, query or fragment."""
+    return repr(redact_url(endpoint)) if isinstance(endpoint, str) else repr(type(endpoint).__name__)
+
+
 _URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://")
 
 
@@ -218,7 +224,7 @@ def _endpoint_host(endpoint: object) -> str:
             # "．" as dots: "169.254．169.254" is dialed as 169.254.169.254.
             host = host.encode("idna").decode("ascii")
     except ValueError as e:
-        raise ValueError(f"Model endpoint {endpoint!r} must be an http(s) URL.") from e
+        raise ValueError(f"Model endpoint {_shown(endpoint)} must be an http(s) URL.") from e
     return host.removesuffix(".")
 
 
@@ -241,7 +247,7 @@ def require_allowed_endpoint(endpoint: str | None) -> None:
     ip = literal_ip(host)
     if (ip is not None and is_never_allowed_address(ip)) or host == "metadata.google.internal":
         raise ValueError(
-            f"Model endpoint {endpoint!r} is a link-local or cloud metadata address, which is never allowed."
+            f"Model endpoint {_shown(endpoint)} is a link-local or cloud metadata address, which is never allowed."
         )
     if (
         private_addresses_blocked()
@@ -249,7 +255,7 @@ def require_allowed_endpoint(endpoint: str | None) -> None:
         and (_ip_is_blocked(ip) if ip is not None else _is_locally_served_endpoint(f"//{host}"))
     ):
         raise ValueError(
-            f"Model endpoint {endpoint!r} is a private or internal address, which this deployment "
+            f"Model endpoint {_shown(endpoint)} is a private or internal address, which this deployment "
             f"does not allow ({PRIVATE_ADDRESS_SWITCH_ENV})."
         )
 
@@ -261,8 +267,8 @@ def _resolved_addresses(host: str) -> list[IPAddress]:
 
 def _unresolved_reason(endpoint: str, error: Exception | None) -> str:
     if isinstance(error, socket.gaierror) and error.errno == socket.EAI_AGAIN:
-        return f"Model endpoint {endpoint!r} could not be checked: temporary DNS failure. Try again."
-    return f"Model endpoint {endpoint!r} does not resolve: no address was found for its host name."
+        return f"Model endpoint {_shown(endpoint)} could not be checked: temporary DNS failure. Try again."
+    return f"Model endpoint {_shown(endpoint)} does not resolve: no address was found for its host name."
 
 
 async def require_public_endpoint(endpoint: str | None) -> None:
@@ -294,7 +300,7 @@ async def require_public_endpoint(endpoint: str | None) -> None:
         raise ValueError(_unresolved_reason(endpoint, lookup_error)) from lookup_error
     reason = address_refusal(addresses, allow_private=private_allowed_for(endpoint))
     if reason is not None:
-        raise ValueError(f"Model endpoint {endpoint!r} resolves to {reason}.")
+        raise ValueError(f"Model endpoint {_shown(endpoint)} resolves to {reason}.")
 
 
 def _endpoint_client_kwargs(base_url: str, config: Mapping[str, Any] | None = None) -> dict[str, Any]:
