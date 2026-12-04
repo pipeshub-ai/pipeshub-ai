@@ -358,7 +358,9 @@ def _chars_read(text: str, cut: Callable[[str], object] | None = None) -> tuple[
 
     Known blind spots. Reads in C that skip the string: an unbound ``str.method(line)`` call, ``bytes(line, encoding)`` and
     ``memoryview``. Patterns this cannot reach: one held in a class attribute, nested more than one level, or closed over
-    by a function; the test guards one parser module, not every route to a scan."""
+    by a function; the test guards one parser module, not every route to a scan. A pattern call charges the range it is
+    given, an upper bound: an anchored ``match(line, start)`` with no ``endpos`` is charged the rest of the line though it
+    reads one character, so pass ``endpos`` to a bounded match."""
     import importlib
     import operator
     import re
