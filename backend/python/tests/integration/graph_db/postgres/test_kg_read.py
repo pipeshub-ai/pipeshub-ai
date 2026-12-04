@@ -211,7 +211,7 @@ async def test_linked_source_accounts_answered_from_kg_equal_the_walk_and_the_or
     """The worlds that link a user to a source account, the account stored as a SourceAccount node: kg (its stamps take the account's grants as
     literals) answers as the walk and the oracle do."""
     layer.variant = "accounts"
-    worlds = ([s.final_world() for s in corpus() if s.final_world().links] if kind == "scenarios"
+    worlds = ([s.final_world() for s in load_all() if s.final_world().links] if kind == "scenarios"
               else [w for name, w in gen.linked(25) if name.startswith(f"{kind}-")])
     assert worlds
     for start in range(0, len(worlds), CHUNK):
