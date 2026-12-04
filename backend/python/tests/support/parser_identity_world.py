@@ -104,6 +104,7 @@ class World:
         processor.sink_orchestrator.blob_storage.get_actual_content_path = AsyncMock(return_value="stored/path")
         processor.process_txt_document = MagicMock(side_effect=self._parse)
         processor.process_md_document = MagicMock(side_effect=self._parse)
+        processor.process_plain_text_document = MagicMock(side_effect=self._parse)
         self.processor = processor
         self.ingress = MagicMock()
         self.ingress.handoff_lost = AsyncMock(return_value=False)

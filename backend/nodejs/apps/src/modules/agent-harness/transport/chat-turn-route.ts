@@ -136,10 +136,6 @@ export function chatTurnFieldRole(
   return key in LEGACY_ONLY_FIELDS ? 'legacy' : undefined;
 }
 
-/** A gated turn that only today's loop could serve (the harness is off for it, or routing chose the classic path). */
-export const GATES_NEED_HARNESS =
-  'gates_need_harness: dry runs, plan approval and verification run only on the agent harness, which is not serving this chat';
-
 /**
  * The body field a turn asks for the durable harness with (ASSIST1). Only the
  * assistant's Agent mode reads it; the org setting still decides.
@@ -505,7 +501,7 @@ export function chatTurnMiddleware(
     const legacy = async (route?: ResolvedRoute): Promise<void> => {
       if (sentGates.kind === 'gates') {
         // Today's loop has no gates: a dry run there would act for real, so the turn is refused, never run ungated.
-        next(new BadRequestError(GATES_NEED_HARNESS));
+        next(transportError(gatesNeedRuntime()));
         return;
       }
       // Without group access nothing is awaited: today's loop is reached in the same tick (QA6-F11).

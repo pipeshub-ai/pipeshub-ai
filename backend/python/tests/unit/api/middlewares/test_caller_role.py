@@ -208,6 +208,22 @@ class TestFetchCallerRole:
 
         assert seen[0].headers["x-pipeshub-mcp-relay"] == "relay-1"
 
+    async def test_a_relay_header_outside_ascii_is_not_sent_on(self) -> None:
+        # The HTTP client cannot encode it; Node judges the call without it (a real relay header is a JWT, so ASCII).
+        seen = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json={"role": "member"})
+
+        headers = {"Authorization": "Bearer caller-token", "X-Pipeshub-Mcp-Relay": "caf\xe9"}
+        with _node(handler):
+            result = await fetch_caller_role(_request(headers), _config_service())
+
+        assert result.status is CallerRoleStatus.VALID
+        assert seen[0].headers["authorization"] == "Bearer caller-token"
+        assert "x-pipeshub-mcp-relay" not in seen[0].headers
+
     async def test_carries_a_caller_role_service_token_for_nodes_rate_limiter(self):
         seen: list = []
         request = _request({**_BEARER, "X-Service-Authorization": "Bearer from-the-client"})

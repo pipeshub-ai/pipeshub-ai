@@ -106,6 +106,7 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("POST", f"{_CM}/authConfig/google", admin="invalid"),
     AdminRoute("POST", f"{_CM}/platform/settings", admin="invalid"),
     AdminRoute("GET", f"{_CM}/platform/settings"),
+    AdminRoute("GET", f"{_CM}/platform/janitor"),
     AdminRoute("GET", f"{_CM}/platform/feature-flags/available"),
     AdminRoute("GET", f"{_CM}/secretReveal"),
     AdminRoute("GET", f"{_CM}/slack-bot"),

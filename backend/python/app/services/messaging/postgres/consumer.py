@@ -480,9 +480,11 @@ class PgMessagingConsumer(IMessagingConsumer):
                         self.config.group_id, held, self._visibility_s
                     )
                 await self._renew_leases()
-                if self.config.broadcast:
+                sweep_due = time.monotonic() - self._last_sweep > _SWEEP_EVERY_S
+                # a durable group is refreshed too, less often: the janitor drops one nobody has read for weeks
+                if self.config.broadcast or sweep_due:
                     await self.queue.touch(self.config.group_id, self.config.topics)
-                if time.monotonic() - self._last_sweep > _SWEEP_EVERY_S:
+                if sweep_due:
                     self._last_sweep = time.monotonic()
                     await self.queue.sweep()
                     if self._handback_log:

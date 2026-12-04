@@ -113,6 +113,14 @@ def _invalid_credentials(reason: str) -> AuthRejected:
     return AuthRejected(status.HTTP_401_UNAUTHORIZED, "Could not validate credentials", reason=reason, headers=_BEARER)
 
 
+def _check_failed() -> AuthRejected:
+    # A bug in the check is ours, not the token's: a 401 would tell the client to drop a token that is fine.
+    rejected = AuthRejected(status.HTTP_500_INTERNAL_SERVER_ERROR, "Internal server error", reason="auth_error")
+    # The request line classifies a 500 by its cause; one that carries a status (an HTTP client's 404) is still ours.
+    error_class.mark_error(rejected, "internal")
+    return rejected
+
+
 async def get_config_service(request: Request) -> ConfigurationService:
     """Get configuration service from request container."""
     container = request.app.container
@@ -138,7 +146,7 @@ def extract_bearer_token(authorization_header: Optional[str]) -> str:
             status.HTTP_401_UNAUTHORIZED, "Authorization header is missing", reason="missing_header", headers=_BEARER,
         )
 
-    if not authorization_header.startswith("Bearer "):
+    if not authorization_header.isascii() or not authorization_header.startswith("Bearer "):
         raise AuthRejected(
             status.HTTP_401_UNAUTHORIZED, "Authorization header must start with 'Bearer '", reason="bad_scheme",
             headers=_BEARER,
@@ -332,7 +340,7 @@ async def isJwtTokenValid(request: Request) -> dict:
         ) from e
     except Exception as e:
         error_class.log_failure(logger, "auth.unexpected_error", e, error_class="internal", include_error_text=False)
-        raise _invalid_credentials("auth_error") from e
+        raise _check_failed() from e
 
 
 # Dependency for injecting authentication
@@ -368,7 +376,7 @@ async def authMiddleware(request: Request) -> Request:
     except Exception as e:
         raise_if_unavailable(e)
         error_class.log_failure(logger, "auth.unexpected_error", e, error_class="internal", include_error_text=False)
-        raise AuthRejected(status.HTTP_401_UNAUTHORIZED, "Not authenticated", reason="auth_error", headers=_BEARER) from e
+        raise _check_failed() from e
 
     return request
 
@@ -475,7 +483,11 @@ def _session_end_time(recorded: object) -> float | None:
     return _epoch_ms(recorded)
 
 
-def _unconfirmed() -> AuthRejected:
+def unconfirmed_caller() -> AuthRejected:
+    """Node, or the store it records session ends in, could not say whether the caller is still signed in or what
+    role they hold: retry, don't refuse.
+
+    A new exception per call: an exception carries its request's traceback and must not be shared."""
     return AuthRejected(
         status.HTTP_503_SERVICE_UNAVAILABLE,
         "We couldn't confirm your sign-in just now. Please try again in a few seconds.",
@@ -491,7 +503,7 @@ async def _read_session_end(config_service: ConfigurationService, key: str) -> o
             timeout=SESSION_ENDED_READ_TIMEOUT_SECONDS,
         )
     except Exception as exc:  # a timeout or any store failure is "cannot confirm"
-        raise _unconfirmed() from exc
+        raise unconfirmed_caller() from exc
 
 
 async def _refuse_if_session_ended(config_service: ConfigurationService, payload: dict[str, Any]) -> None:
@@ -529,12 +541,7 @@ def _refuse_unconfirmed(caller: CallerRole, rejected_detail: str, rejected_reaso
         raise AuthRejected(status.HTTP_401_UNAUTHORIZED, rejected_detail, reason=rejected_reason, headers=_BEARER)
     if caller.status is CallerRoleStatus.UNKNOWN:
         # Without Node's answer a revoked token looks exactly like a valid one.
-        raise AuthRejected(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "We couldn't confirm your sign-in just now. Please try again in a few seconds.",
-            reason="unconfirmed",
-            headers={"Retry-After": "5"},
-        )
+        raise unconfirmed_caller()
 
 
 @dataclass(frozen=True)

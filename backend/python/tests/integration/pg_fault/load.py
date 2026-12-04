@@ -685,7 +685,8 @@ class Reads(Component):
             async def _ns(self, world: Any) -> Any:  # noqa: ANN401
                 await super()._ns(world)
                 return _Ns(self._prefix[world])
-        # scenarios can share a world: each is asked once; ``step``/``kh_step`` keep every n-th (a shorter run)
+        # scenarios can share a world: each is asked once; ``step``/``kh_step`` keep every n-th (a shorter run). The corpus
+        # PostgreSQL is held to (pg_support.corpus): its gate does not have the access-limit rule yet.
         self.worlds = list({s.final_world(): s.id for s in corpus()}.items())[::step]
         self.kh_worlds = self.worlds[::kh_step]
         self.writer = writer

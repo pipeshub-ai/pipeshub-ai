@@ -1390,13 +1390,25 @@ def card_turn(ctx: Ctx, features: list[str], decision: str) -> list[Line]:
             ok = effects == 0 and status in ("completed", "failed", "cancelled", "ended") and (bool(cards) or ctx.path == "classic")
             out.append((f, ok, f"{head}; nothing sent: {effects == 0}"))
         elif f == "approval.org_rule":
-            ok = (bool(cards) and "org" in rule) or (ctx.path == "classic" and effects == 0)
-            out.append((f, ok, f"{head}; the card's rule {rule or 'none'}"))
+            ok = (bool(cards) and names_seeded_rule(cards[0])) or (ctx.path == "classic" and effects == 0)
+            out.append((f, ok, f"{head}; the card's rule {rule or 'none'} (want {RULE_LAYER}/tool)"))
         elif f == "approval.allow":
             ok = bool(cards) and effects == 1 and t.last == "RUN_FINISHED" and say in sh.answer(t.frames) and child_ok
             detail = f"{head}; {child_detail}; written once {effects == 1}, answered after it {say in sh.answer(t.frames)}"
             out.append((f, ok, detail))
     return out
+
+
+# Where the stack's admin rule lives: seed_config.py writes create_ticket's Ask into the operator's approvals document.
+# Org approval policy is an edition's (edition_config.org_approval_rules; owner, 2026-11-19), so a card on this tree
+# names the deployment's rule; an edition that seeds an org rule sets this to "org".
+RULE_LAYER = "deployment"
+
+
+def names_seeded_rule(card: Json) -> bool:
+    """The card says the admin's tool rule asks (``rule: tool``) and whose it is, not the tool kind's default."""
+    reason = card.get("reason") or {}
+    return reason.get("layer") == RULE_LAYER and reason.get("rule") == "tool"
 
 
 def rule_of(card: Json) -> str:

@@ -87,4 +87,14 @@ describe('MongoAgentCallRepository (queries)', () => {
     expect(sent.limit).to.equal(25);
     expect(rows).to.deep.equal([{ _id: 'e1', route: '/x' }]);
   });
+
+  it("deleteForUser removes the person's calls in their org, and nothing for an id that is not one", async () => {
+    const del = sinon.stub(AgentCallEvent, 'deleteMany').resolves({ deletedCount: 3 } as never);
+    expect(await repo.deleteForUser(org, user)).to.equal(3);
+    const filter = del.firstCall.args[0] as unknown as { orgId: { $eq: unknown }; userId: { $eq: unknown } };
+    expect(String(filter.orgId.$eq)).to.equal(org);
+    expect(String(filter.userId.$eq)).to.equal(user);
+    expect(await repo.deleteForUser(org, 'not-an-id')).to.equal(0);
+    expect(del.calledOnce).to.equal(true);
+  });
 });

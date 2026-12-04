@@ -141,10 +141,10 @@ async def test_a_secret_read_that_fails_for_another_reason_than_an_outage_is_aut
     assert isinstance(exc.__cause__, ValueError) and exc.__cause__.__cause__ is cause
 
 
-async def test_an_unexpected_validation_error_is_auth_error() -> None:
+async def test_an_unexpected_validation_error_is_the_500_auth_error() -> None:
     exc = await _refusal(f"Bearer {_token(USER_CLAIMS)}", keys="not-a-mapping")
 
-    _same_as_main(exc, 401, "Could not validate credentials", BEARER, "auth_error")
+    _same_as_main(exc, 500, "Internal server error", None, "auth_error")
     assert isinstance(exc.__cause__, AttributeError)
 
 
@@ -171,12 +171,12 @@ def _assert_database_unreachable(exc: HTTPException, outage: Exception) -> None:
     assert exc.__cause__ is outage
 
 
-async def test_an_unexpected_middleware_error_is_auth_error() -> None:
+async def test_an_unexpected_middleware_error_is_the_500_auth_error() -> None:
     bug = RuntimeError("bug")
     with patch("app.api.middlewares.auth.resolve_request_role", new_callable=AsyncMock, side_effect=bug):
         exc = await _refusal(f"Bearer {_token(USER_CLAIMS)}")
 
-    _same_as_main(exc, 401, "Not authenticated", BEARER, "auth_error")
+    _same_as_main(exc, 500, "Internal server error", None, "auth_error")
     assert exc.__cause__ is bug
 
 
