@@ -23,6 +23,8 @@ export function searchResultToCitationData(result: SearchResultItem): CitationDa
     extension: metadata.extension ?? '',
     pageNum: metadata.pageNum?.filter((p): p is number => p !== null),
     blockNum: metadata.blockNum?.filter((b): b is number => b !== null),
+    sheetName: typeof metadata.sheetName === 'string' && metadata.sheetName.length > 0
+      ? metadata.sheetName : undefined,
     previewRenderable: metadata.previewRenderable ?? true,
     hideWeburl: metadata.hideWeburl ?? false,
     citationType: result.citationType,
