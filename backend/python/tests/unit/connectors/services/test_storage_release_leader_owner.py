@@ -14,7 +14,9 @@ import pytest
 from app.connectors.core.sync import sync_coordinator
 from app.connectors.core.sync.sync_coordinator import leader_owner_identity
 from app.connectors.services import storage_release
-from app.modules.indexing.vector_membership_backfill import VectorMembershipBackfillLeaderLock
+from app.modules.indexing.vector_membership_backfill import (
+    VectorMembershipBackfillLeaderLock,
+)
 
 fakeredis = pytest.importorskip("fakeredis.aioredis")
 
