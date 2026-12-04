@@ -76,6 +76,9 @@ def test_names_inside_strings_and_comments_are_not_calls() -> None:
 
 def test_a_text_that_is_not_read_the_plain_way_lists_nothing() -> None:
     assert called_names("SELECT 1 --;SELECT 2", "postgres") is None
+    # A call the plain text would list: None here is the lexing refusal, not a text with no calls.
+    assert "strpos" in _names("SELECT strpos(a, 'x') FROM t")
+    assert called_names("SELECT strpos(a, 'x') FROM t --;SELECT 2", "postgres") is None
     assert called_names("SELECT lower(a) FROM t", "oracle") is None
     assert called_names("SELECT $$x$$", "postgres") is None
 
