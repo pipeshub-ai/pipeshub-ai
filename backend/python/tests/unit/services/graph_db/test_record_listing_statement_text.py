@@ -52,7 +52,7 @@ def test_the_visibility_test_has_no_or_so_the_seek_stays_in_index_order() -> Non
     """``isDeleted IS NULL OR isDeleted = false`` plans a Union and sorts the connector when nothing is deleted."""
     for statuses in (None, ["QUEUED"], ["QUEUED", "FAILED"]):
         text = _statement(statuses)
-        assert "coalesce(r.isDeleted, false) = false" in text and " OR " not in text, text
+        assert "coalesce(r.isDeleted, false) <> true" in text and " OR " not in text, text
 
 
 def test_a_status_filter_is_one_seek_per_status_of_the_status_index() -> None:

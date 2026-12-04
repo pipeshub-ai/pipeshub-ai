@@ -102,11 +102,12 @@ def cypher_record_visibility_flat(var: str, visibility: RecordVisibility) -> str
     """``cypher_record_visibility`` without an OR: the same records, in a form that keeps a seek in index order.
 
     ``isDeleted IS NULL OR isDeleted = false`` is planned as two seeks and a ``Union``/``Distinct`` when the store holds
-    no deleted record, and the result is then sorted whole before the limit; ``coalesce(..) = false`` is one seek.
+    no deleted record, and the result is then sorted whole before the limit; one comparison of a ``coalesce`` is one seek. It is ``<> true``,
+    not ``= false``: a stored value that is not a boolean is live (as in ``cypher_live_record``), and ``= false`` would drop it.
     """
     visibility = RecordVisibility(visibility)
     if visibility is RecordVisibility.LIVE:
-        return f"coalesce({var}.isDeleted, false) = false"
+        return f"coalesce({var}.isDeleted, false) <> true"
     return cypher_record_visibility(var, visibility)
 
 
