@@ -104,18 +104,18 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/services/resource_governor",
         "tests/unit/telemetry",
     ),
-    # The agent harness: its service tests and its engines; and the SharePoint folder-filter behaviour suites, which held
-    # connectors-a over the bound.
+    # The agent harness: its service tests and its engines.
     "harness": (
         "tests/unit/harness",
         "tests/unit/harness_engines",
-        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_*.py",
     ),
-    # The harness kernel, its generated contracts and the control plane.
+    # The harness kernel, its generated contracts and the control plane; and the SharePoint folder-filter behaviour
+    # suites (~16 min, no committed minutes yet), which held connectors-a and then harness over the bound.
     "harness-contracts": (
         "tests/unit/harness_core",
         "tests/unit/contracts_harness",
         "tests/unit/control_plane",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_*.py",
     ),
     # Top-level test files, sources, models and the rest, and the parser engine's suite, which makes room for
     # services/messaging in connectors-b.
