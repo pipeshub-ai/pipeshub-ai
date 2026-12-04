@@ -53294,7 +53294,9 @@ paths:
           description: |
             Presentations are being read for other uploads and this one could not start in time
             (`<name> wasn't attached because other presentations are being read right now. Try again
-            in a minute.`), or this server cannot read presentations right now. Nothing is kept.
+            in a minute.`), or this server cannot read presentations right now: no worker can read the deck,
+            or LibreOffice failed while converting a `.ppt` (`<name> wasn't attached because presentations
+            can't be read on this server right now. Try again later, or attach it as a PDF.`). Nothing is kept.
           content:
             application/json:
               schema:
@@ -62112,7 +62114,9 @@ paths:
           description: |
             Presentations are being read for other uploads and this one could not start in time
             (`<name> wasn't attached because other presentations are being read right now. Try again
-            in a minute.`), or this server cannot read presentations right now. Nothing is kept.
+            in a minute.`), or this server cannot read presentations right now: no worker can read the deck,
+            or LibreOffice failed while converting a `.ppt` (`<name> wasn't attached because presentations
+            can't be read on this server right now. Try again later, or attach it as a PDF.`). Nothing is kept.
           content:
             application/json:
               schema:
