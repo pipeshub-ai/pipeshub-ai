@@ -40,7 +40,6 @@ from app.connectors.core.base.data_store.graph_data_store import (
 )
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSyncSeen
-from app.connectors.core.sync.shares_outside_window import settle_shares_outside_window
 from app.connectors.core.sync.full_sync_delete import delete_what_full_sync_missed
 from app.connectors.core.sync.run_context import (
     GraphTimeoutBudget,
@@ -52,6 +51,7 @@ from app.connectors.core.sync.run_context import (
     reset_timeout_budget,
     set_run_sync_id,
 )
+from app.connectors.core.sync.shares_outside_window import settle_shares_outside_window
 from app.connectors.core.sync.sync_coordinator import (
     SyncCoordinator,
     SyncLease,
